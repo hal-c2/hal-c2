@@ -75,16 +75,30 @@ defmodule HalC2.ProviderUpdatesTest do
   end
 
   # The advisory once it shows `command`: each answer that arrives is announced.
-  defp shown(driver, path, current, command) do
-    case HalC2.ProviderUpdates.advisory(driver, path, current) do
+  defp shown(driver, path, current, command, instance \\ nil) do
+    case HalC2.ProviderUpdates.advisory(driver, path, current, instance) do
       %{"updateCommand" => ^command} = advisory ->
         advisory
 
       _ ->
         assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
-        shown(driver, path, current, command)
+        shown(driver, path, current, command, instance)
     end
   end
+
+  # What an answer of pnpm's is kept by, for an instance with no variables of its own.
+  defp no_env, do: :crypto.hash(:sha256, :erlang.term_to_binary([]))
+
+  # Whatever is kept, or being asked, of the pnpm at `program`.
+  defp pnpm_terms(program) do
+    for {key, _} <- :persistent_term.get(),
+        is_tuple(key) and elem(key, 0) == HalC2.ProviderUpdates,
+        is_tuple(elem(key, 1)) and program in Tuple.to_list(elem(key, 1)),
+        do: key
+  end
+
+  defp forget_after(program),
+    do: on_exit(fn -> Enum.each(pnpm_terms(program), &:persistent_term.erase/1) end)
 
   test "a Homebrew install updates with brew", %{tmp_dir: dir} do
     path = install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
@@ -569,12 +583,21 @@ defmodule HalC2.ProviderUpdatesTest do
     # Nothing is known of this pnpm yet.
     assert command.() == "pnpm add -g @openai/codex@latest"
 
-    known({:pnpm, program, "@openai/codex"}, "0.2.0")
-    known({:pnpm_version, program}, "10.3.9")
+    known({{:pnpm, no_env()}, program, "@openai/codex"}, "0.2.0")
+    known({{:pnpm_version, no_env()}, program}, "10.3.9")
     assert command.() == "pnpm add -g @openai/codex@0.2.0"
 
-    known({:pnpm_version, program}, "10.4.0")
+    known({{:pnpm_version, no_env()}, program}, "10.4.0")
     assert command.() == "pnpm add -g --allow-build=@openai/codex @openai/codex@0.2.0"
+
+    # What pnpm offers may be a prerelease; what is no version is never put in a command.
+    known({{:pnpm, no_env()}, program, "@openai/codex"}, "0.2.0-beta.1+b7")
+
+    assert command.() ==
+             "pnpm add -g --allow-build=@openai/codex @openai/codex@0.2.0-beta.1+b7"
+
+    known({{:pnpm, no_env()}, program, "@openai/codex"}, "0.2.0-beta.1 --force")
+    assert command.() == "pnpm add -g --allow-build=@openai/codex @openai/codex@latest"
   end
 
   test "a pnpm install is compared with what pnpm would install, or has when that is all",
@@ -593,15 +616,7 @@ defmodule HalC2.ProviderUpdatesTest do
       esac
       """)
 
-    on_exit(fn ->
-      for key <- [
-            {:pnpm_version, pnpm}
-            | for(p <- ["@openai/codex", "opencode-ai"], do: {:pnpm, pnpm, p})
-          ] do
-        :persistent_term.erase({HalC2.ProviderUpdates, key})
-        :persistent_term.erase({HalC2.ProviderUpdates, key, :reading})
-      end
-    end)
+    forget_after(pnpm)
 
     for {driver, package, current, latest} <- [
           {"codex", "@openai/codex", "0.1.0", "0.2.0"},
@@ -612,6 +627,57 @@ defmodule HalC2.ProviderUpdatesTest do
       command = "pnpm add -g --allow-build=#{package} #{package}@#{latest}"
       # What it would install and which pnpm it is are asked for apart.
       assert %{"latestVersion" => ^latest} = shown(driver, path, current, command)
+    end
+  end
+
+  test "pnpm is asked with each instance's own variables", %{tmp_dir: dir} do
+    checks_on(dir)
+
+    pnpm =
+      installer(dir, "pnpm", """
+      case "$*" in
+        --version) echo 10.4.1 ;;
+        *) echo '{"@openai/codex":{"latest":"'"${npm_config_registry:-0.2.0}"'"}}'; exit 1 ;;
+      esac
+      """)
+
+    forget_after(pnpm)
+    path = install(dir, "share/pnpm/global/5/node_modules/@openai/codex/bin/cli", "pnpm/codex")
+
+    environment = [%{"name" => "npm_config_registry", "value" => "0.3.0", "sensitive" => false}]
+
+    instances = %{"codex-work" => %{"driver" => "codex", "environment" => environment}}
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "providerInstances", instances))
+
+    for {instance, latest} <- [{"codex", "0.2.0"}, {"codex-work", "0.3.0"}] do
+      command = "pnpm add -g --allow-build=@openai/codex @openai/codex@#{latest}"
+
+      assert %{"latestVersion" => ^latest} =
+               shown("codex", path, "0.1.0", command, instance)
+    end
+  end
+
+  test "with version checks off, or its provider off, listing asks pnpm nothing",
+       %{tmp_dir: dir} do
+    checks_on(dir)
+    pnpm = installer(dir, "pnpm", "echo 10.4.1")
+    forget_after(pnpm)
+    path = install(dir, "share/pnpm/global/5/node_modules/@openai/codex/bin/cli", "pnpm/codex")
+
+    for settings <- [
+          %{"enableProviderUpdateChecks" => false},
+          %{
+            "enableProviderUpdateChecks" => true,
+            "providers" => %{"codex" => %{"enabled" => false}}
+          }
+        ] do
+      {:ok, _} = HalC2.Settings.update(&Map.merge(&1, settings))
+
+      assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+               "pnpm add -g @openai/codex@latest"
+
+      # Nothing is being asked in the background either.
+      assert pnpm_terms(pnpm) == []
     end
   end
 

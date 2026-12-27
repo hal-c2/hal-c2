@@ -2671,8 +2671,9 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     World.put_os_env("PATH", Path.dirname(pnpm) <> ":" <> System.get_env("PATH"))
 
     ExUnit.Callbacks.on_exit(fn ->
-      for key <- [{:pnpm, pnpm, package}, {:pnpm_version, pnpm}],
-          do: :persistent_term.erase({HalC2.ProviderUpdates, key})
+      for {{HalC2.ProviderUpdates, asked} = key, _} <- :persistent_term.get(),
+          is_tuple(asked) and pnpm in Tuple.to_list(asked),
+          do: :persistent_term.erase(key)
     end)
 
     World.put_app_env(:provider_update_checks, true)

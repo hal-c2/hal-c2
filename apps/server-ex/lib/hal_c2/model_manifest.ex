@@ -39,10 +39,17 @@ defmodule HalC2.ModelManifest do
 
   @doc "The manifest in use: read from memory, never from the network."
   def current do
-    case :persistent_term.get(@key, nil) do
-      nil -> put(load())
-      manifest -> manifest
-    end
+    with nil <- :persistent_term.get(@key, nil), do: load_once()
+  end
+
+  # One at a time, and only while there is none: a slow read of the disk copy would else
+  # put it over a manifest fetched meanwhile.
+  defp load_once do
+    :global.trans(
+      {{__MODULE__, :load}, self()},
+      fn -> with nil <- :persistent_term.get(@key, nil), do: put(load()) end,
+      [node()]
+    )
   end
 
   @new_badge_ms 7 * 24 * 60 * 60 * 1000
@@ -201,12 +208,13 @@ defmodule HalC2.ModelManifest do
     with true <- HalC2.Settings.settings()["enableProviderUpdateChecks"] != false,
          :ok <- HalC2.PersistentTerm.put(@tried_at, now_ms()),
          {:ok, manifest} <- fetch(),
-         :ok <- HalC2.PersistentTerm.put(@fetched_at, now_ms()),
-         # `main` can trail a release that is still being cut, and a CDN what it served last.
-         false <- max(updated_ms(bundled()), updated_ms(current)) > updated_ms(manifest) do
-      write_cache(manifest)
+         :ok <- HalC2.PersistentTerm.put(@fetched_at, now_ms()) do
+      # `main` can trail a release that is still being cut, and a CDN what it served last.
+      older? = max(updated_ms(bundled()), updated_ms(current)) > updated_ms(manifest)
+      # Written either way: a restart reads from it when a download last came.
+      write_cache(if older?, do: current, else: manifest)
 
-      if manifest == current do
+      if older? or manifest == current do
         :unchanged
       else
         before_change.()

@@ -197,9 +197,9 @@ defmodule HalC2.ModelManifestPropTest do
       {edited, _} = made when edited >= 0 and edited >= elem(state.used, 0) ->
         %{state | used: made, fetched: state.now, kept: state.now}
 
-      # Taken in, but older than the one in use, so not kept.
+      # Older than the one in use, which stays, now known to have been compared with it.
       _older ->
-        %{state | fetched: state.now}
+        %{state | fetched: state.now, kept: state.now}
     end
   end
 

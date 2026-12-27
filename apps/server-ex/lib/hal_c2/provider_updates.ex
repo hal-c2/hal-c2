@@ -67,14 +67,14 @@ defmodule HalC2.ProviderUpdates do
   # What the user is shown is what `run/3` runs. A mise upgrade goes under the name mise
   # configures the tool by once it has been asked, else under the provider's short name
   # (always as `mise`). A pnpm install names the release it was checked against, which
-  # pnpm's own `latest` may not be, and lets the package finish installing. Listing
-  # providers never waits on either.
+  # pnpm's own `latest` may not be, and lets the package finish installing. This asks for
+  # neither: who shows or runs the command does.
   defp shown_command(_driver, path, _instance, ["mise", "upgrade", short], _latest),
     do: ["mise", "upgrade", known_mise(path)[:name] || short]
 
   defp shown_command(driver, _path, instance, ["pnpm", "add", "-g", package], latest) do
     name = @packages[driver]
-    release = if plain_release?(latest), do: name <> "@" <> latest, else: package
+    release = if release?(latest), do: name <> "@" <> latest, else: package
     allowed = if pnpm_allows?(driver, instance), do: ["--allow-build=" <> name], else: []
     ["pnpm", "add", "-g"] ++ allowed ++ [release]
   end
@@ -103,6 +103,9 @@ defmodule HalC2.ProviderUpdates do
     checks? = HalC2.Settings.settings()["enableProviderUpdateChecks"] != false
     if checks? and on?(driver, instance), do: ask_mise(driver, path, instance)
     update = update_command(driver, path, instance)
+
+    if checks? and match?(["pnpm" | _], update) and on?(driver, instance),
+      do: known(pnpm_version(driver, instance))
 
     # One that is off, or cannot say what it is, is behind nothing: no release is looked up.
     latest =
@@ -210,6 +213,12 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
+  # What is known without asking for it.
+  defp heard({:pinned, version}), do: version
+
+  defp heard({:asked, key, _ask}),
+    do: elem(:persistent_term.get({__MODULE__, key}, {nil, nil}), 0)
+
   defp read({:npm, driver, update}), do: read_latest(driver, update)
   defp read({:channel, channel}), do: read_channel(channel)
   defp read(:choco), do: read_choco()
@@ -310,10 +319,12 @@ defmodule HalC2.ProviderUpdates do
             do: {driver, path, instance}
 
       installs
-      # Instances of one executable share its release, but for Claude's channel, which
-      # each instance's own settings choose.
+      # Instances of one executable share its release, but for Claude's channel and what
+      # pnpm is told, which each instance's own settings choose.
       |> Enum.uniq_by(fn {driver, path, instance} ->
-        {driver, path, driver == "claudeAgent" && claude_channel(instance)}
+        {driver, path, driver == "claudeAgent" && claude_channel(instance),
+         match?(["pnpm" | _], update_command(driver, path, instance)) &&
+           env_id(update_env(driver, instance, ["pnpm"]))}
       end)
       |> Task.async_stream(
         fn {driver, path, instance} ->
@@ -1562,10 +1573,17 @@ defmodule HalC2.ProviderUpdates do
     env = update_env(driver, instance, ["pnpm"])
 
     case on_path("pnpm", env) do
-      nil -> {:pinned, nil}
-      pnpm -> {:asked, {:pnpm, pnpm, package}, fn -> pnpm_latest(pnpm, package, env) end}
+      nil ->
+        {:pinned, nil}
+
+      pnpm ->
+        {:asked, {{:pnpm, env_id(env)}, pnpm, package}, fn -> pnpm_latest(pnpm, package, env) end}
     end
   end
+
+  # pnpm answers for the registry, home and release age its variables name, so an answer is
+  # kept for those it was asked with.
+  defp env_id(env), do: :crypto.hash(:sha256, :erlang.term_to_binary(Enum.sort(env)))
 
   defp pnpm_latest(pnpm, package, env) do
     with {:ok, out} <- ask(pnpm, ["outdated", "-g", "--format", "json", package], env, [0, 1]),
@@ -1594,7 +1612,7 @@ defmodule HalC2.ProviderUpdates do
   # From 10.4 pnpm runs a package's install script when the command names the package, and
   # from 10 not otherwise.
   defp pnpm_allows?(driver, instance) do
-    version = known(pnpm_version(driver, instance))
+    version = heard(pnpm_version(driver, instance))
     is_binary(version) and not newer?("10.4.0", version)
   end
 
@@ -1606,7 +1624,7 @@ defmodule HalC2.ProviderUpdates do
         {:pinned, nil}
 
       pnpm ->
-        {:asked, {:pnpm_version, pnpm},
+        {:asked, {{:pnpm_version, env_id(env)}, pnpm},
          fn ->
            with {:ok, version} <- ask(pnpm, ["--version"], env, [0]),
                 true <- plain_release?(version),
@@ -1650,6 +1668,14 @@ defmodule HalC2.ProviderUpdates do
 
   defp plain_release?(version),
     do: is_binary(version) and Regex.match?(~r/\A\d+\.\d+\.\d+\z/, version)
+
+  # One with a prerelease or build part too, such as `2.0.0-beta.1`.
+  defp release?(version) do
+    part = "[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*"
+
+    is_binary(version) and
+      Regex.match?(~r/\A\d+\.\d+\.\d+(-#{part})?(\+#{part})?\z/, version)
+  end
 
   defp real_path(path) do
     case :file.read_link_all(path) do
