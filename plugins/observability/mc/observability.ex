@@ -16,6 +16,9 @@ defmodule HalC2Plugins.Observability do
   Its process holds nothing but its settings: exporting runs in the caller
   (`export_traces/2` reads the settings the host hands it), and the page's
   calls read the sampler as they come. Nothing is kept on disk.
+
+  OpenTelemetry's own switch, `OTEL_SDK_DISABLED`, is read as the plugin starts: while
+  it is true, client spans are exported nowhere, whatever the settings say.
   """
   use GenServer
   @behaviour HalC2.Plugins.Extension
@@ -26,6 +29,9 @@ defmodule HalC2Plugins.Observability do
   alias HalC2Plugins.Observability.{ExportNode, Exporter}
 
   @id "observability"
+
+  # Whether the standard switch turned export off, read by every export in its caller.
+  @switched_off {__MODULE__, :switched_off}
 
   # The history windows the page offers, held to what the sampler keeps.
   @windows %{
@@ -51,7 +57,7 @@ defmodule HalC2Plugins.Observability do
 
   @impl HalC2.Plugins.Extension
   def export_traces(payload, %{settings: settings}) do
-    case Exporter.endpoint_for(settings, "traces") do
+    case Exporter.endpoint_for(exporting(settings), "traces") do
       nil ->
         :ok
 
@@ -66,8 +72,12 @@ defmodule HalC2Plugins.Observability do
   def export_traces(_payload, _context), do: :ok
 
   @impl HalC2.Plugins.Extension
-  def trace_export_status(%{settings: settings}), do: Exporter.status(settings)
+  def trace_export_status(%{settings: settings}), do: Exporter.status(exporting(settings))
   def trace_export_status(_context), do: nil
+
+  # The settings exports go by: none while the standard switch is off.
+  defp exporting(settings),
+    do: if(:persistent_term.get(@switched_off, false), do: %{}, else: settings)
 
   # --- the page ---------------------------------------------------------------------
 
@@ -81,6 +91,10 @@ defmodule HalC2Plugins.Observability do
 
   def call("status", _input, context), do: {:ok, status(context.settings)}
 
+  # The user asked, so the standard switch does not stop it: nothing of theirs is in it.
+  def call("test", %{"signal" => signal} = input, context),
+    do: Exporter.test(context.settings, signal, input["url"])
+
   def call(method, _input, _context), do: {:error, "observability has no method #{method}."}
 
   # What the page shows of the export: each signal's redacted endpoint and whether
@@ -93,7 +107,7 @@ defmodule HalC2Plugins.Observability do
       end
 
     %{
-      "export" => Exporter.status(settings),
+      "export" => Exporter.status(exporting(settings)),
       "recordCount" => traces["recordCount"],
       "failureCount" => traces["failureCount"],
       "windows" => Map.keys(@windows)
@@ -103,7 +117,18 @@ defmodule HalC2Plugins.Observability do
   # --- server -------------------------------------------------------------------------
 
   @impl GenServer
-  def init(settings), do: {:ok, %{settings: settings}}
+  def init(settings) do
+    switch = Exporter.switch(System.get_env("OTEL_SDK_DISABLED"))
+
+    if switch == :unknown,
+      do:
+        Logger.warning(
+          "The value of OTEL_SDK_DISABLED is not recognised, so traces are still exported. Only true turns export off."
+        )
+
+    :persistent_term.put(@switched_off, switch == :off)
+    {:ok, %{settings: settings}}
+  end
 
   @impl GenServer
   def handle_call({:settings, settings}, _from, state),
@@ -137,7 +162,7 @@ defmodule HalC2Plugins.Observability do
       "groups" => Exporter.groups(snapshot),
       "attribution" => snapshot["attribution"],
       "power" => snapshot["power"],
-      "export" => Exporter.status(settings)
+      "export" => Exporter.status(exporting(settings))
     }
   end
 end

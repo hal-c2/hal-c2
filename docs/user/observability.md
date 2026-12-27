@@ -30,6 +30,10 @@ The spans clients send the MC are then posted there as OTLP JSON. If your
 collector wants a key or other headers, put them in **Export headers** as
 `name=value` pairs joined by commas; they are sent only to your endpoints.
 
+To stop the export without touching these settings, start the MC with
+`OTEL_SDK_DISABLED=true` in its environment, the switch OpenTelemetry programs
+share. Spans are still written to the local trace file.
+
 The metrics and logs endpoints are there for when the MC produces those
 signals; today only traces are exported, and the resource monitor page says so.
 
