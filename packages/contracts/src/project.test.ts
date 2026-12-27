@@ -161,6 +161,7 @@ describe("shared project payloads", () => {
       autoPull: false,
       defaultModelSelection: null,
       faviconPath: null,
+      archived: false,
     });
     const envelope = { commandId: "command", projectId: "project" };
     expect(decodeProjectMutation({ type: "project.create", ...envelope, ...create })).toEqual({
@@ -176,8 +177,11 @@ describe("shared project payloads", () => {
       autoPull: false,
       defaultModelSelection: null,
       faviconPath: null,
+      archived: false,
     });
     expect(Object.hasOwn(create, "scripts")).toBe(false);
+    // A client that says nothing of the pin must not clear it.
+    expect(Object.hasOwn(update, "pinned")).toBe(false);
     expect(Object.hasOwn(update, "title")).toBe(false);
     // Internal RPC callers may explicitly supply undefined, as before the extraction.
     expect(

@@ -36,7 +36,10 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "the project is titled {string}", %{args: [title]} = context do
-    assert {:ok, %{"title" => ^title}} = context.reply
+    assert {:ok, project} = context.reply
+    # A project started from just a name answers with its id alone.
+    row = if project["title"], do: project, else: World.await_row(project["projectId"], & &1)
+    assert row["title"] == title
     context
   end
 
@@ -384,17 +387,18 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "a clone of {string} finishes into an empty folder", %{args: [repository]} = context do
-    dest = "/home/sam/shop"
-    File.mkdir_p!(Host.path(context, dest))
-    files = Map.put(@gated_files, "favicon.svg", context.favicon)
-    context = gated_clone(context, repository, dest, files)
+    context |> clone_with_favicon(repository) |> finish_clone()
+  end
 
-    # A client that shows the project meanwhile finds no icon in it.
-    {{404, _}, context} = icon(context, repository)
+  step "a repository with a favicon is being cloned as a project", context do
+    icon = ~s(<svg xmlns="http://www.w3.org/2000/svg"><title>storefront</title></svg>)
+    # The client the user has open, which stays connected throughout.
+    context = context |> Map.put(:favicon, icon) |> clone_with_favicon("storefront")
+    Map.put(context, :open_socket, Mint.HTTP.get_socket(World.client(context).conn))
+  end
 
-    context = to_checkout(context)
-    CloneGate.release(context.gate, "ok")
-    await_clone(context, &(&1["phase"] == "done"), 15_000)
+  step "the clone finishes", context do
+    finish_clone(context)
   end
 
   step "the project's icon is the repository's favicon, not a letter", context do
@@ -402,6 +406,21 @@ defmodule HalC2.Steps.Files.AddingProjects do
     assert icon == {200, context.favicon}
     # Nor was a letter set for it.
     refute World.await_row(context.clone.id, & &1)["icon"]
+    context
+  end
+
+  step "the project shows the repository's favicon instead of a generated monogram", context do
+    {icon, context} = icon(context, "storefront")
+    assert icon == {200, context.favicon}
+    refute World.await_row(context.clone.id, & &1)["icon"]
+    context
+  end
+
+  step "no reload is needed", context do
+    # The client that had the project open before the clone is told it finished, on the
+    # connection it has: what it needs to ask for the icon again.
+    assert %{"phase" => "done"} = context.clone_snapshot
+    assert World.client(context).conn |> Mint.HTTP.get_socket() == context.open_socket
     context
   end
 
@@ -1411,6 +1430,24 @@ defmodule HalC2.Steps.Files.AddingProjects do
         fun
       )
     end
+  end
+
+  # A clone of `repository`, whose favicon is `context.favicon`, held before its files.
+  defp clone_with_favicon(context, repository) do
+    dest = "/home/sam/" <> World.slug(repository)
+    File.mkdir_p!(Host.path(context, dest))
+    files = Map.put(@gated_files, "favicon.svg", context.favicon)
+    context = gated_clone(context, repository, dest, files)
+
+    # A client that shows the project meanwhile finds no icon in it.
+    {{404, _}, context} = icon(context, repository)
+    context
+  end
+
+  defp finish_clone(context) do
+    context = to_checkout(context)
+    CloneGate.release(context.gate, "ok")
+    await_clone(context, &(&1["phase"] == "done"), 15_000)
   end
 
   # What the client of a project's icon is served, as `{status, body}`.

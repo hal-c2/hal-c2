@@ -85,6 +85,8 @@ defmodule HalC2.Environment do
         "threadVisitedTracking" => true,
         "threadTitleRegeneration" => true,
         "projectCloneTracking" => true,
+        # Projects keep `pinned` and `archived` (`HalC2.Projects`).
+        "projectOrganization" => true,
         "ignoredFileListing" => true,
         "ignoredFileSearch" => true,
         # Settings keep secret providers and read credentials from them
