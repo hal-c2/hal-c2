@@ -37,6 +37,15 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   the config folder, sign-in variables and organization it was read under stand. Under any
   others that account and its windows are gone and the failure shows (#1372). An account a
   version that recorded none of these left is kept.
+
+  A turn that fails at its usage limit has its instance read again, and marks its model as
+  stopped until the reset the provider named, whatever that check says. The mark goes with
+  a completed turn on that model, another account signing in, a redeemed reset, changed
+  settings of the instance and a restart, and with nothing else.
+
+  Muse's limits are only what its threads were told: the newest observation stands whatever
+  order they arrive in, checks of the others leave it alone, and changed settings or a
+  restart forget it.
   """
 
   use ExUnit.Case, async: false
@@ -59,6 +68,11 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   @codex ~w(codex codex-work)
   @claude ~w(claudeAgent claude-work)
   @instances @codex ++ @claude
+
+  # Told, never read (`HalC2.ProviderUsageLimits.Muse`).
+  @muse "muse"
+  @models ~w(m1 m2)
+  @stop_reset "2099-01-01T00:00:00Z"
 
   # An instance no probe reads, for the accounts `account/1` says a probe saw.
   @other "codex-other"
@@ -219,6 +233,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     {:ok, _} =
       Settings.put(
         %{
+          "providers" => %{@muse => %{"enabled" => true}},
           "providerInstances" => %{
             "codex-work" => %{
               "driver" => "codex",
@@ -282,10 +297,15 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # whether the account counted them; read_for: the Codex instances whose windows are
   # known to be of the workspace their login was for; accounts: the setup each Claude
   # instance's account was read under (:same, or :unknown to an older version), nil without
-  # one; failed: how its last check failed, `:kept` or `{:lost, setup}`.
+  # one; failed: how its last check failed, `:kept` or `{:lost, setup}`; stopped: the
+  # `{instance, model}` whose turn last stopped at a limit with a known reset; login: what
+  # the last check found codex signed in with; observed: when the newest Muse report is of.
   def initial_state do
     %{
-      windows: Map.new(@instances, fn instance -> {instance, @baseline[@driver[instance]]} end),
+      windows:
+        @instances
+        |> Map.new(fn instance -> {instance, @baseline[@driver[instance]]} end)
+        |> Map.put(@muse, %{}),
       names: %{"claudeAgent" => "Fable 1", "claude-work" => "Opus 2"},
       frozen: MapSet.new(),
       pending: MapSet.new(),
@@ -295,6 +315,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       read_for: MapSet.new(@codex),
       accounts: Map.new(@claude, &{&1, :same}),
       failed: %{},
+      stopped: MapSet.new(),
+      login: :chatgpt,
+      observed: 0,
       # The last account signed in to @other since the service started, as plugins
       # compare the next one with (`HalC2.Plugins.provider_account/1`).
       signed_in: nil
@@ -339,6 +362,15 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
        {:call, __MODULE__, :sandboxed_report, [oneof(@instances), integer(0, 100), boolean()]}},
       {4, {:call, __MODULE__, :read, []}},
       {4, {:call, __MODULE__, :account, [oneof(Map.keys(@accounts))]}},
+      {4,
+       {:call, __MODULE__, :limit_reached,
+        [oneof(@instances), oneof(@models), boolean(), integer(1, 3)]}},
+      {2, {:call, __MODULE__, :turn_completed, [oneof(@instances), oneof(@models)]}},
+      {4, {:call, __MODULE__, :stops, []}},
+      {4,
+       {:call, __MODULE__, :muse_event,
+        [integer(1, 6), oneof([nil, integer(0, 100)]), oneof([nil, integer(0, 100)])]}},
+      {1, {:call, __MODULE__, :change_settings, [oneof(["codex-work", "claude-work", @muse])]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -421,6 +453,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
         state
         |> counted(grant)
         |> Map.update!(:unanswered, &Map.delete(&1, grant))
+        |> forget_stops("claudeAgent")
         |> probed("claudeAgent")
     end
   end
@@ -429,7 +462,42 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     state
     |> put_in([:windows, "codex"], %{})
     |> Map.update!(:frozen, &MapSet.put(&1, "codex"))
+    |> login(:api_key)
   end
+
+  # The stop is marked before the check, whose account may be another one.
+  def next_state(state, _result, {:call, _, :limit_reached, [instance, model, resets?, _count]}) do
+    state =
+      if resets?, do: update_in(state.stopped, &MapSet.put(&1, {instance, model})), else: state
+
+    probed(state, instance)
+  end
+
+  def next_state(state, _result, {:call, _, :turn_completed, [instance, model]}),
+    do: update_in(state.stopped, &MapSet.delete(&1, {instance, model}))
+
+  def next_state(state, _result, {:call, _, :muse_event, [observed, session, weekly]}) do
+    if observed < state.observed or {session, weekly} == {nil, nil} do
+      state
+    else
+      state = %{state | observed: observed}
+
+      state =
+        if session,
+          do: merge_window(state, @muse, "session", {norm(session), nil, 300}),
+          else: state
+
+      if weekly,
+        do: merge_window(state, @muse, "weekly", {norm(weekly), @epoch, 10_080}),
+        else: state
+    end
+  end
+
+  def next_state(state, _result, {:call, _, :change_settings, [@muse]}),
+    do: %{state | observed: 0, windows: %{state.windows | @muse => %{}}}
+
+  def next_state(state, _result, {:call, _, :change_settings, [instance]}),
+    do: state |> forget_stops(instance) |> probed(instance)
 
   # A failed check keeps the windows, but not those of a workspace the login has left. That
   # is told once: what turns report from then on is the new workspace's.
@@ -481,12 +549,22 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # state, but not the keys of redemptions without an answer.
   def next_state(state, _result, {:call, _, :restart, []}) do
     probed = Enum.reduce(@instances, state, &probed(&2, &1))
-    %{probed | signed_in: nil}
+
+    %{
+      probed
+      | signed_in: nil,
+        stopped: MapSet.new(),
+        observed: 0,
+        windows: %{probed.windows | @muse => %{}}
+    }
   end
 
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :read, _}, view), do: view == state.windows
+
+  def postcondition(state, {:call, _, :stops, _}, {stopped, windows}),
+    do: stopped == state.stopped and windows == MapSet.size(stopped)
 
   def postcondition(state, {:call, _, :shown, _}, shown) do
     shown ==
@@ -582,10 +660,24 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     redrawn(%{state | offered: offered}, instance)
   end
 
+  defp probed(state, "codex" = instance) do
+    state
+    |> login(:chatgpt)
+    |> Map.update!(:read_for, &MapSet.put(&1, instance))
+    |> redrawn(instance)
+  end
+
   defp probed(state, instance) when instance in @codex,
     do: state |> Map.update!(:read_for, &MapSet.put(&1, instance)) |> redrawn(instance)
 
   defp probed(state, instance), do: redrawn(state, instance)
+
+  # Another account signed in to codex: turns stopped on the one before it.
+  defp login(%{login: login} = state, login), do: state
+  defp login(state, login), do: %{state | login: login} |> forget_stops("codex")
+
+  defp forget_stops(state, instance),
+    do: update_in(state.stopped, &MapSet.reject(&1, fn {id, _model} -> id == instance end))
 
   defp redrawn(state, instance) do
     state
@@ -746,6 +838,59 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     after
       0 -> count
     end
+  end
+
+  # `count` turns of `model` stopped at the limit before the service hears of the first.
+  def limit_reached(instance, model, resets?, count) do
+    :ok = :sys.suspend(Limits)
+    for _ <- 1..count, do: Limits.limit_reached(instance, model, if(resets?, do: @stop_reset))
+    :ok = :sys.resume(Limits)
+    settle()
+  end
+
+  def turn_completed(instance, model) do
+    Limits.turn_completed(instance, model)
+    settle()
+  end
+
+  # The models marked as stopped, and how many such windows `Limits.windows/0` lists.
+  def stops do
+    stopped = for id <- @instances, model <- @models, Limits.stopped(id, model), do: {id, model}
+    {MapSet.new(stopped), Enum.count(Limits.windows(), &(&1["id"] == "stopped"))}
+  end
+
+  # What a Muse thread's CLI tells of the account, observed at `observed`.
+  def muse_event(observed, session, weekly) do
+    {:ok, reset, _} = DateTime.from_iso8601(@epoch)
+
+    Limits.muse_event(@muse, %{
+      "observedAtMs" => observed,
+      "tier" => "Muse Pro",
+      "window" => session && %{"usedPercent" => session, "windowDurationMins" => 300},
+      "weekly" =>
+        weekly &&
+          %{"usedPercent" => weekly, "resetsAtMs" => DateTime.to_unix(reset, :millisecond)}
+    })
+
+    settle()
+  end
+
+  # Another binary for Muse, another variable for the rest: read again where one can be.
+  def change_settings(instance) do
+    {settings, version} = Settings.get()
+    changed = Integer.to_string(System.unique_integer([:positive]))
+
+    settings =
+      if instance == @muse,
+        do: put_in(settings, ["providers", @muse, "binaryPath"], "/nowhere/" <> changed),
+        else:
+          update_in(settings, ["providerInstances", instance, "environment"], fn environment ->
+            [%{"name" => "PROP_CHANGED", "value" => changed} | List.wrap(environment)]
+            |> Enum.uniq_by(& &1["name"])
+          end)
+
+    {:ok, _} = Settings.put(settings, version)
+    settle()
   end
 
   def restart do
@@ -920,7 +1065,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     :sys.replace_state(pid, fn state ->
       # Nor did it record what a Claude account was read under, or that a check failed.
       for key <- [:checked, :failed], do: :ets.match_delete(Limits, {{key, :_}, :_})
-      {keys, state} = state |> Map.delete(:redeemed) |> Map.pop(:redeem_keys)
+      {keys, state} = state |> Map.drop([:redeemed, :probed_at]) |> Map.pop(:redeem_keys)
       state |> Map.put(:claude_names, "Fable 1") |> Map.put(:redeem_key, keys[{"codex", nil}])
     end)
 
@@ -930,7 +1075,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     settle()
   end
 
-  def read, do: Map.new(@instances, fn instance -> {instance, view(Limits.get(instance))} end)
+  def read,
+    do: Map.new([@muse | @instances], fn instance -> {instance, view(Limits.get(instance))} end)
 
   # Casts are handled before this call returns.
   defp settle do
