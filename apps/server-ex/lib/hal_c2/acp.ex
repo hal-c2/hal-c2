@@ -118,13 +118,22 @@ defmodule HalC2.Acp do
   def version(id), do: :persistent_term.get({__MODULE__, id, :version}, nil)
 
   @doc """
-  Whether the OpenCode server on this machine that instance `id` names was found running
-  another version than the CLI installed here, as it does from an update until it restarts.
+  Whether the OpenCode server on this machine that instance `id` names runs another version
+  than the CLI installed here, as it does from an update until it restarts. Asks the server,
+  for up to ten seconds, so it is for the end of an update and no read of the instance.
   """
   @spec server_behind?(String.t()) :: boolean
   def server_behind?(id) do
-    running = :persistent_term.get({__MODULE__, id, :server_version}, nil)
-    running != nil and running != version(id)
+    settings = HalC2.Settings.settings()
+
+    with {"opencode", entry} <- instance(id, settings),
+         {server, password} when is_binary(server) <- server(id, entry, settings),
+         true <- HalC2.Acp.OpenCode.Server.local?(server),
+         running when is_binary(running) <- HalC2.Acp.OpenCode.Server.version(server, password) do
+      running != version(id)
+    else
+      _ -> false
+    end
   end
 
   @doc """
@@ -1107,7 +1116,7 @@ defmodule HalC2.Acp do
     Process.put(:antigravity_disk_check, mode == :disk)
 
     try do
-      result = read_agent(id, dir)
+      result = read_agent(id, dir, mode)
       # Worked out before the lock, which only `:persistent_term` work may run under.
       error = error_message(id, result)
       if error, do: log_read_failure(id, error)
@@ -1395,7 +1404,7 @@ defmodule HalC2.Acp do
 
   defp describe(reason), do: HalC2.ProviderEnding.words(reason)
 
-  defp read_agent(id, dir) do
+  defp read_agent(id, dir, mode) do
     settings = HalC2.Settings.settings()
     {driver, entry} = instance(id, settings)
 
@@ -1408,26 +1417,61 @@ defmodule HalC2.Acp do
         else: read_agent(id, dir, driver, entry)
 
     if is_binary(server) and HalC2.Acp.OpenCode.Server.local?(server),
-      do: local_versions(id, entry, server, password, result)
+      do: local_version(id, entry, mode)
 
     if driver == "opencode" and result == :ok, do: saved_models(id, server)
     result
   end
 
-  # A server on this machine keeps the version it was started with: the instance's is the
-  # installed CLI's, which its threads run on and an update moves, and the server's is kept
-  # beside it (`server_behind?/1`).
-  defp local_versions(id, entry, server, password, result) do
+  # The version of an instance whose server is on this machine is the installed CLI's,
+  # which its threads run on and an update moves; the server keeps the one it was started
+  # with (`server_behind?/1`).
+  defp local_version(id, entry, mode) do
     program = HalC2.ProviderCli.target(id, binary(id, "opencode", entry, "opencode"))
 
     with path when is_binary(path) <- System.find_executable(program),
-         {:ok, out} <- ask_version(path, instance_env(id), 10_000),
-         [version] <- Regex.run(@cli_version, out) do
-      stage(id, :version, version)
+         version when is_binary(version) <- cli_version(path, instance_env(id), mode),
+         do: stage(id, :version, version)
+  end
 
-      running = if result == :ok, do: HalC2.Acp.OpenCode.Server.version(server, password)
-      stage(id, :server_version, running)
+  # Read once per executable, as Codex's and Claude's are, and again by a `reload/1`
+  # (`:spawn`): a refresh by hand, or an update. Of the reads of one executable the one that
+  # began last stands, so one from before an update cannot put the old version back. A CLI
+  # that did not answer is asked again by the next read.
+  defp cli_version(path, env, mode) do
+    case :persistent_term.get({__MODULE__, :version}, %{}) do
+      %{^path => {_began, version}} when mode == :disk and is_binary(version) ->
+        version
+
+      _ ->
+        began = System.unique_integer([:monotonic])
+        keep_cli_version(path, began, read_cli_version(path, env))
     end
+  end
+
+  defp read_cli_version(path, env) do
+    with {:ok, out} <- ask_version(path, env, 10_000),
+         [version] <- Regex.run(@cli_version, out),
+         do: version,
+         else: (_ -> nil)
+  end
+
+  # The version that stands for `path` once the read that `began` then found `version`, nil
+  # when the CLI did not say.
+  defp keep_cli_version(path, began, version) do
+    locked(:version, fn ->
+      versions = :persistent_term.get({__MODULE__, :version}, %{})
+
+      case versions do
+        %{^path => {later, kept}} when later > began ->
+          kept
+
+        _ ->
+          kept = Map.put(versions, path, {began, version})
+          HalC2.PersistentTerm.put({__MODULE__, :version}, kept)
+          version
+      end
+    end)
   end
 
   # The address of an OpenCode instance's server and the password to send it, of one read of
@@ -3201,7 +3245,6 @@ defmodule HalC2.Acp do
     for key <- [
           :models,
           :version,
-          :server_version,
           :capabilities,
           :auth_methods,
           :unauthenticated,
