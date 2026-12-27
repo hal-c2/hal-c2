@@ -423,7 +423,7 @@ Feature: Tool calls and file changes
       | command | "rg \"ENOENT\""                     |
 
   # Upstream #21146: reasoning rows are no longer scanned for failure text.
-  @backlog @desktop @mobile @tui
+  @backlog-desktop @backlog-mobile @desktop @mobile @tui
   Scenario: Reasoning that mentions a failed exit code is not shown as a failed call
     Given the agent's reasoning says "the last command exited with exit code 1"
     When the user reads the activity group

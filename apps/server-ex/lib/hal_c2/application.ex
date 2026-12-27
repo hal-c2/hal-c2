@@ -21,6 +21,7 @@ defmodule HalC2.Application do
         :ok = prepare_files()
         # A failure to open the file leaves the console log as it was.
         _ = HalC2.LogFile.install()
+        :ok = load_policy()
         :ok = check_store()
         children()
       else
@@ -331,14 +332,29 @@ defmodule HalC2.Application do
         :ok
 
       {:error, message} ->
-        Logger.error(message)
-        # The handlers write from processes of their own, which the halt would cut off.
-        for %{id: id, module: module} <- :logger.get_handler_config(),
-            module in [:logger_std_h, HalC2.LogOutput],
-            do: module.filesync(id)
-
-        System.halt(@store_damaged)
+        refuse(message, @store_damaged)
     end
+  end
+
+  # The exit status of an MC whose managed policy cannot be enforced (EX_NOPERM). It fails
+  # the same way until an administrator fixes the policy.
+  @policy_refused 77
+
+  # Before any service starts, so nothing runs without the limits the policy sets.
+  defp load_policy do
+    with {:error, message} <- HalC2.ManagedPolicy.load(), do: refuse(message, @policy_refused)
+  end
+
+  # Ends a start with one message, in the log file and on the console.
+  @spec refuse(String.t(), pos_integer) :: no_return
+  defp refuse(message, status) do
+    Logger.error(message)
+    # The handlers write from processes of their own, which the halt would cut off.
+    for %{id: id, module: module} <- :logger.get_handler_config(),
+        module in [:logger_std_h, HalC2.LogOutput],
+        do: module.filesync(id)
+
+    System.halt(status)
   end
 
   @doc """

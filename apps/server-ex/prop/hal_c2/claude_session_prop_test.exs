@@ -82,6 +82,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   project's trust can also become unreadable for a while (#1965): a live process then
   keeps the trust it launched with, and one that starts meanwhile starts untrusted.
 
+  A turn that a Claude Code mod holds on its terminal pane, which only Claude Code's own
+  terminal can show, fails naming the mod and stops its process, with the background work
+  that ran there; the next turn resumes the conversation in a new one (upstream #24320).
+
   A turn's usage (`turnTokenUsage`, `HalC2.Claude.TurnUsage`) adds what every result in
   it reports: each part a steer cut short, the turn of its own a resumed process ran
   first, and the last, also when several steers reach Claude at once, each cutting a part
@@ -115,6 +119,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     never_start: "never start a turn",
     never_start_streaming: "never start a turn, mid-answer",
     start_failing: "start a turn, then fail",
+    mod_pane: "mod pane run: rm -r build",
     which_tools: "which tools",
     halfway: "answer halfway",
     waiting: "wait for me"
@@ -445,6 +450,13 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
+  # Checked by the model on every run (upstream #24320): the next turn resumes the
+  # conversation in a new process, whether the pane's was up before its turn or not.
+  test "a turn held on a mod's terminal pane fails and stops its process" do
+    walk([:background, :mod_pane, :which_mode, {:let_go, []}, :mod_pane, :hello])
+    walk([:mod_pane, :hello])
+  end
+
   # Checked by the model on every run, however PropEr draws the steers and the ending.
   for how <- [:result, :quick, :exit, :stop, :current, :older] do
     test "a steered turn counts every part's usage once (#{how})" do
@@ -718,11 +730,13 @@ defmodule HalC2.ClaudeSessionPropTest do
       state.access and not reused?(state, model, fast) and not refused?(state, model, fast) and
         state.missed == [] and not state.marked and not state.lost and not state.broken
 
-  # How `/compact` meets a session that has to start over is not modelled.
+  # How `/compact` meets a session that has to start over is not modelled. The fake finds
+  # a mod's pane at the start of a message only, so nothing goes before that one.
   def precondition(%{held: nil} = state, {:call, _, :turn, [_n, model, fast, text]}),
     do:
       not (refused?(state, model, fast) and text in @failing) and
-        not (text == :compact and (state.marked or state.lost))
+        not (text == :compact and (state.marked or state.lost)) and
+        not (text == :mod_pane and (history?(state, text) or state.note))
 
   # The MC lets go of an idle runtime only; a transcript is lost with no process up,
   # and only one Claude wrote: not that of a new session it never started.
@@ -800,6 +814,10 @@ defmodule HalC2.ClaudeSessionPropTest do
               ),
             said: state.said or text != :compact
         }
+
+      # The turn ends with its process, and the work that one ran.
+      text == :mod_pane ->
+        %{ran(state, model, fast, text) | session: false, background: false}
 
       true ->
         ran(state, model, fast, text)
@@ -1009,6 +1027,15 @@ defmodule HalC2.ClaudeSessionPropTest do
         seen.status == "failed" and not seen.never_started and
           started?(state, model, fast, text, seen) and
           not seen.background and
+          sent?(state, text, seen.sent)
+
+      # Nobody here can answer a mod's terminal pane: the turn fails naming the mod, and
+      # its process is gone, whether it was up before the turn or started for it.
+      text == :mod_pane ->
+        seen.status == "failed" and not seen.never_started and
+          seen.failure =~ ~s(mod "blast-radius") and not seen.reused and
+          started?(state, model, fast, text, %{seen | reused: seen.starts == []}) and
+          not seen.background and session() == nil and
           sent?(state, text, seen.sent)
 
       # The fake answers what it finds first in a message, so one that carries refused

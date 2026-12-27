@@ -58,12 +58,8 @@ import type { TuiClient } from "../connection.ts";
 import { formatAssistantCitationLink } from "../citation.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
-import {
-  projectLabel,
-  type TuiQueuedMessage,
-  type TuiThreadExtras,
-} from "../orchestrationV2Adapter.ts";
-import { organizeProjects } from "./projectCheckouts.ts";
+import { type TuiQueuedMessage, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import { machinesOf, organizeProjects, projectScopes, scopeNames } from "./projectCheckouts.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -74,6 +70,7 @@ import { placeNewThread } from "../loadBalancing.ts";
 import {
   defaultModelSlug,
   effortReadout,
+  flattenModelOptions,
   fallbackModelSlug,
   modelOptionStates,
   isModelFavorite,
@@ -113,12 +110,15 @@ import {
 } from "../promptEditor.ts";
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
+import { formatUpcomingTimestamp, type TimestampFormat } from "../timestampFormat.ts";
 import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
 import { promptAfter } from "../rewind.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
+import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
+import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { idFromKey, projectKey } from "./sidebarState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
@@ -161,6 +161,11 @@ export interface ComposerOptions {
   readonly onInterrupt?: (turnId: string) => void;
   /** The host's clock, for when a limit window resets. */
   readonly nowMs?: () => number;
+  /** The environment the client is on, for what this device keeps per machine. */
+  readonly environmentId?: () => string | null;
+  readonly timestampFormat?: () => TimestampFormat;
+  /** Where this device keeps the fallback notices it dismissed (default: this run only). */
+  readonly dismissedFallbacks?: MutedThreadsStore;
   /** The connection to the environment is lost: nothing can be sent. */
   readonly offline?: () => boolean;
   /** The popover's inner width and content rows; an open picker windows to them. */
@@ -356,6 +361,16 @@ export interface TuiComposerState {
   readonly notice: string | null;
   /** The notice wrapped to the composer, one entry per row. */
   readonly noticeLines: ReadonlyArray<string>;
+  /**
+   * The new thread starts on the fallback model because the default is out of usage: the
+   * text wrapped to the composer, its last row (or "") the one that holds the actions.
+   */
+  readonly fallback: {
+    readonly lines: ReadonlyArray<string>;
+    readonly lastLine: string;
+    /** The action that goes back to the default, as "Use GPT-6.1 Sol". */
+    readonly use: string;
+  } | null;
   /** What "/usage-limits" answered, until the next message is sent: one entry per row. */
   readonly limitLines: ReadonlyArray<string>;
   /** Rows besides the editor: borders, footer, question, attachments, context row. */
@@ -605,6 +620,8 @@ const barGlyphs = (count: number) =>
   ).join("");
 // The project-scope picker's "All projects" value.
 const ALL_PROJECTS = "__all__";
+/** Between the projects of one line of the filter; no id holds a line break. */
+const SCOPE_IDS = "\n";
 const NEW_TARGET = "new";
 // The new thread's project picker's last option.
 const ADD_PROJECT = "__add-project__";
@@ -720,6 +737,8 @@ export interface Composer {
     readonly interactionMode: ProviderInteractionMode;
     readonly attachmentCount: number;
     readonly referenceCount: number;
+    /** The default the shown fallback notice is about, by name. */
+    readonly fallbackFor: string | null;
   };
 }
 
@@ -758,7 +777,11 @@ export const providerInFolder = (provider: ServerProvider, cwd: string): ServerP
 /** A project row, with the new-thread defaults its MC resolves (absent from older MCs). */
 type ProjectRow = NonNullable<Parameters<typeof resolveProjectSettings>[2]> & {
   readonly newThreadModelSelection?: ModelSelection | null | undefined;
+  readonly newThreadFallback?:
+    | { readonly defaultModelSelection: ModelSelection; readonly resetsAt: string | null }
+    | undefined;
   readonly newThreadRuntimeMode?: RuntimeMode | undefined;
+  readonly machineId?: string | undefined;
 };
 
 /** A thread's id, as the client's thread calls take it. */
@@ -1025,9 +1048,10 @@ export function createComposer(options: ComposerOptions): Composer {
     });
     publish();
   };
+  const nowMs = () => options.nowMs?.() ?? Date.now();
   /** The limits of one driver's accounts (this machine's and its hubs'), a row each. */
   const limitRows = (driver: ServerProvider["driver"]): string[] => {
-    const now = options.nowMs?.() ?? Date.now();
+    const now = nowMs();
     const shown = new Map([
       [
         "local" as never,
@@ -1333,6 +1357,79 @@ export function createComposer(options: ComposerOptions): Composer {
       selection ? (resolveModelSelection(modelOptions, selection) ?? selection) : null,
     );
   };
+  const fallbackDismissals = createFallbackDismissals(
+    options.dismissedFallbacks ?? memoryMutedThreads(),
+  );
+  /** The machine a project is on, named the same whether or not the environment is in a cluster. */
+  const machineOf = (project: ProjectRow): string => {
+    const home = store.getState().shell?.machines?.[0]?.id;
+    return project.machineId === undefined || project.machineId === home
+      ? (options.environmentId?.() ?? home ?? "")
+      : project.machineId;
+  };
+  /**
+   * The default the prompt's new thread does without, while `model` is there in its place:
+   * its project's MC chose the fallback and the user picked no model.
+   */
+  const spentDefault = (model: ModelSelection | null) => {
+    const page = newDraft ? null : openPage();
+    const picked = newDraft
+      ? newDraft.pickedModel && runsThere(newDraft, newDraft.pickedModel)
+      : page && pageChoices.get(page.key)?.modelSelection;
+    if (picked) return null;
+    const project: ProjectRow | null = page ? pageProject(page) : newProject();
+    const fallback = project?.newThreadFallback;
+    const instead = project?.newThreadModelSelection;
+    if (!project || !fallback || !model) return null;
+    // An account that cannot run here was replaced by another (`runnable`).
+    if (instead?.instanceId !== model.instanceId || instead.model !== model.model) return null;
+    return {
+      machineId: machineOf(project),
+      model: fallback.defaultModelSelection,
+      resetsAt: fallback.resetsAt,
+    };
+  };
+  /** The same, unless the user dismissed its notice for this usage window. */
+  const fallbackNotice = (model: ModelSelection | null) => {
+    const spent = spentDefault(model);
+    return spent && !fallbackDismissals.dismissed(spent, nowMs()) ? spent : null;
+  };
+  /** Takes the default after all, as the user's own pick: unpicked, the MC falls back again. */
+  const useFallbackDefault = () => {
+    const spent = fallbackNotice(activeModel());
+    if (!spent) return;
+    const selection = spent.model;
+    const page = openPage();
+    if (newDraft) {
+      if (!runsThere(newDraft, selection)) {
+        store.setStatus(
+          `${newProject()?.title}'s machine cannot run ${newThreadModelLabel(selection)}.`,
+          "warning",
+        );
+        return;
+      }
+      newDraft = { ...newDraft, pickedModel: selection };
+    } else if (page) choosePage(page, { modelSelection: selection });
+    store.setStatus(`Model → ${selection.model} (next turn)`, "success");
+    publish();
+  };
+  const dismissFallback = () => {
+    const spent = fallbackNotice(activeModel());
+    if (!spent) return;
+    fallbackDismissals.dismiss(spent);
+    publish();
+  };
+  /** A default with no reset time has usage again once some project's new threads start on it. */
+  const settleFallbacks = () =>
+    fallbackDismissals.settle((key) => {
+      const rows = projects() as ReadonlyArray<ProjectRow>;
+      const names = (row: ProjectRow, model: ModelSelection | null | undefined) =>
+        !!model && spentDefaultKey({ machineId: machineOf(row), model }) === key;
+      return (
+        rows.some((row) => !row.newThreadFallback && names(row, row.newThreadModelSelection)) &&
+        !rows.some((row) => names(row, row.newThreadFallback?.defaultModelSelection))
+      );
+    });
   const pageRuntime = (page: ComposerPage): RuntimeMode =>
     pageChoices.get(page.key)?.runtimeMode ??
     newThreadRuntime(pageProjectId(page), pageProject(page));
@@ -1491,18 +1588,19 @@ export function createComposer(options: ComposerOptions): Composer {
               ? resumeRefusals.get(key)
               : undefined) ?? providerNotice(model));
     // Wrapped to the box by word, so the way to fix it is never cut off.
+    const noticeRoom = Math.max(8, surfaceWidth - 6);
     const noticeLines: string[] = [];
     if (notice) {
-      const room = Math.max(8, surfaceWidth - 6);
       let line = "";
       for (const word of printable(notice).split(" ")) {
-        if (line !== "" && Bun.stringWidth(`${line} ${word}`) > room) {
+        if (line !== "" && Bun.stringWidth(`${line} ${word}`) > noticeRoom) {
           noticeLines.push(line);
           line = word;
         } else line = line === "" ? word : `${line} ${word}`;
       }
       noticeLines.push(line);
     }
+    const fallback = fallbackRows(model, noticeRoom);
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     chromeParts = {
@@ -1510,7 +1608,7 @@ export function createComposer(options: ComposerOptions): Composer {
       attachments: attachments.length === 0 ? 0 : options.inlineImages ? 4 : 1,
       compact: compact ? 1 : 0,
       context: context ? 1 : 0,
-      notice: noticeLines.length + limitLines.length,
+      notice: noticeLines.length + (fallback ? fallback.lines.length + 1 : 0) + limitLines.length,
       references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
@@ -1623,6 +1721,7 @@ export function createComposer(options: ComposerOptions): Composer {
       context,
       notice,
       noticeLines,
+      fallback,
       limitLines,
       chromeRows,
     };
@@ -1647,6 +1746,58 @@ export function createComposer(options: ComposerOptions): Composer {
       modelOptions.find((option) => option.instanceId === model.instanceId)?.providerLabel ??
       model.instanceId
     );
+  };
+
+  /**
+   * A model or its account by name where a new thread runs: on another machine by that
+   * machine's own list, once it has answered.
+   */
+  const accountThere = (model: ModelSelection): ServerProvider | undefined => {
+    const there = newDraft?.providersThere;
+    return Array.isArray(there)
+      ? (there as ReadonlyArray<ServerProvider>).find(
+          (entry) => entry.instanceId === model.instanceId,
+        )
+      : undefined;
+  };
+  const newThreadModelLabel = (model: ModelSelection): string => {
+    const account = accountThere(model);
+    const listed = account ? flattenModelOptions([account]) : modelOptions;
+    return (
+      listed.find(
+        (option) => option.instanceId === model.instanceId && option.model === model.model,
+      )?.label ?? model.model
+    );
+  };
+  const newThreadAccountLabel = (model: ModelSelection): string => {
+    const account = accountThere(model);
+    return account ? providerName(account) : providerLabel(model);
+  };
+
+  /** The fallback notice wrapped to `room`, its actions on the last row while they fit there. */
+  const fallbackRows = (
+    model: ModelSelection | null,
+    room: number,
+  ): TuiComposerState["fallback"] => {
+    const spent = fallbackNotice(model);
+    if (!model || !spent) return null;
+    const wanted = newThreadModelLabel(spent.model);
+    // One account can be out of usage for one of its models only.
+    const who =
+      spent.model.instanceId === model.instanceId ? wanted : newThreadAccountLabel(spent.model);
+    const resets =
+      spent.resetsAt === null
+        ? ""
+        : ` · resets ${formatUpcomingTimestamp(spent.resetsAt, options.timestampFormat?.() ?? "locale", nowMs())}`;
+    const lines = wrapCells(
+      `Using ${newThreadModelLabel(model)}: ${who} is out of usage${resets}`,
+      room,
+    );
+    const use = clip(printable(`Use ${wanted}`), Math.max(1, room - 4));
+    const last = lines.at(-1) ?? "";
+    // " [Use …]" and " ×".
+    const fits = Bun.stringWidth(last) + Bun.stringWidth(use) + 5 <= room;
+    return { lines: fits ? lines.slice(0, -1) : lines, lastLine: fits ? last : "", use };
   };
 
   /** Why the selected model's provider cannot run a turn right now, and how to fix it. */
@@ -2481,26 +2632,29 @@ export function createComposer(options: ComposerOptions): Composer {
         value: ALL_PROJECTS,
         checked: scope.length === 0,
       },
-      ...pickable.map((project) => ({
-        label: projectLabel(project),
-        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
-        value: project.id as string,
-        checked: scope.includes(project.id),
+      ...projectScopes(pickable).map(({ label, ids, checkouts }) => ({
+        label,
+        description: `${pinned.has(ids[0]!) ? "Pinned · " : ""}${
+          checkouts.length > 1
+            ? `On ${machinesOf(checkouts).join(", ")}`
+            : checkouts[0]!.workspaceRoot
+        }`,
+        value: ids.join(SCOPE_IDS),
+        checked: ids.every((id) => scope.includes(id)),
       })),
     ];
   };
+  /** The projects a line of the filter stands for: every checkout of one on several machines. */
+  const scopeOf = (value: string) => (value === ALL_PROJECTS ? [] : value.split(SCOPE_IDS));
   /** Adds the highlighted project to the filter, or takes it out; the picker stays open. */
   const toggleProjectScope = (): boolean => {
     const value = picker?.kind === "project-scope" && picker.options[picker.index]?.value;
     if (!picker || !value) return false;
     const scope = store.getState().projectScopeIds;
-    setProjectScope(
-      value === ALL_PROJECTS
-        ? []
-        : scope.includes(value)
-          ? scope.filter((id) => id !== value)
-          : [...scope, value],
-    );
+    const ids = scopeOf(value);
+    const others = scope.filter((id) => !ids.includes(id));
+    const chosen = ids.every((id) => scope.includes(id));
+    setProjectScope(value === ALL_PROJECTS ? [] : chosen ? others : [...others, ...ids]);
     picker = { ...picker, options: projectScopeOptions() };
     publish();
     return true;
@@ -2547,9 +2701,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const setProjectScope = (projectIds: ReadonlyArray<string>) => {
     store.setProjectScope(projectIds);
-    const titles = projectIds.map(
-      (id) => projects().find((project) => project.id === id)?.title ?? id,
-    );
+    const titles = scopeNames(projects(), projectIds);
     store.setStatus(
       titles.length === 0 ? "Showing all projects." : `Project → ${titles.join(", ")}`,
       "success",
@@ -4257,7 +4409,7 @@ export function createComposer(options: ComposerOptions): Composer {
         setWorkspaceMode(value as NewThreadWorkspaceMode);
         return;
       case "project-scope":
-        setProjectScope(value === ALL_PROJECTS ? [] : [value]);
+        setProjectScope(scopeOf(value));
         return;
       case "choice":
         current.request?.onChoose(value);
@@ -4320,6 +4472,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     settlePick(detail);
     endVanishedEdit(detail);
+    settleFallbacks();
     publish();
   };
 
@@ -4412,6 +4565,12 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.run.resume":
         resumeRun();
+        return true;
+      case "composer.fallback.useDefault":
+        useFallbackDefault();
+        return true;
+      case "composer.fallback.dismiss":
+        dismissFallback();
         return true;
       case "composer.notice.allowHost":
         allowHost();
@@ -4736,7 +4895,9 @@ export function createComposer(options: ComposerOptions): Composer {
     context: () => {
       const detail = selectedDetail();
       const page = openPage();
+      const spent = fallbackNotice(activeModel());
       return {
+        fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
         newDraft: newDraft !== null,
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,

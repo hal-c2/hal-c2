@@ -10,10 +10,11 @@ import {
   type KeyNameOf,
   type KeyBindingGroup,
 } from "../keymap.ts";
-import { loadPreferenceForWeight } from "../loadBalancing.ts";
+import { loadBalancingSummary } from "../loadBalancing.ts";
 import { THEME } from "../theme.ts";
 import { LOCAL_ONLY_HINT, type TuiClusterState } from "./clusterState.ts";
 import type { TuiLoadBalancingState } from "./loadBalancingState.ts";
+import { wrapWords } from "./settingsSections.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 import { sigil } from "../linkNames.ts";
 
@@ -35,8 +36,8 @@ export interface TuiSettingsGroup {
  * Published under `settings`: the contract's navigation model plus the
  * terminal's overview (the selected thread's provider and git state, this
  * machine's cluster and how it balances new threads, then the keybinding
- * reference by context). The cluster and load balancing change through
- * palette commands; other editing stays in the desktop app.
+ * reference by context). The cluster changes through palette commands and load
+ * balancing on its own page; other editing stays in the desktop app.
  */
 export interface TuiSettingsState extends ShellSettingsState {
   readonly groups: ReadonlyArray<TuiSettingsGroup>;
@@ -107,20 +108,29 @@ function clusterRows(cluster: TuiClusterState, width: number, palette: string): 
   return rows;
 }
 
-/** Whether new threads are balanced, then how often each machine gets them. */
+/** Whether new threads are balanced, and which machines are not at Normal. */
 function loadBalancingRows(
   balancing: TuiLoadBalancingState,
   width: number,
-  palette: string,
+  key: string | null,
 ): TuiSettingsRow[] {
   const { settings } = balancing;
   if (settings === null) return [row("balance load", balancing.error ?? "reading…", width)];
+  const summary = loadBalancingSummary(settings, balancing.machines);
+  // A lone letter is typed as it is: "B" would read as Shift+B.
+  const typed = key?.length === 1 ? key.toLowerCase() : key;
   return [
-    row("balance load", settings.enabled ? "On" : "Off", width),
-    ...balancing.machines.map((machine) =>
-      row(machine.label, loadPreferenceForWeight(settings.weights[machine.id]).label, width),
+    row("balance load", settings.enabled ? "On" : summary, width),
+    ...(settings.enabled && summary !== ""
+      ? wrapWords(summary, Math.max(8, width - 20)).map((text, line) =>
+          row(line === 0 ? "preferences" : "", text, width),
+        )
+      : []),
+    row(
+      key === null ? "in the palette" : `press ${typed}`,
+      "turn it on or off, set preferences",
+      width,
     ),
-    row("", `change these from the palette${palette}`, width),
   ];
 }
 
@@ -146,7 +156,8 @@ export function buildTuiSettingsState(input: {
   readonly keyGroups?: ReadonlyArray<KeyBindingGroup>;
 }): TuiSettingsState {
   const width = input.width;
-  const paletteKey = (input.keyName ?? DEFAULT_KEY_NAMES)("palette.open");
+  const keyName = input.keyName ?? DEFAULT_KEY_NAMES;
+  const paletteKey = keyName("palette.open");
   const palette = paletteKey === null ? "" : ` (${paletteKey})`;
   const controls = composerControls(input.detail);
   const status = input.vcsStatus;
@@ -188,7 +199,11 @@ export function buildTuiSettingsState(input: {
         ? [
             {
               title: "Load balancing",
-              rows: loadBalancingRows(input.loadBalancing, width, palette),
+              rows: loadBalancingRows(
+                input.loadBalancing,
+                width,
+                keyName("settings.loadBalancing", "settings"),
+              ),
             },
           ]
         : []),

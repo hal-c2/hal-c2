@@ -6,6 +6,7 @@ defmodule HalC2.TextGenerationTest do
   alias HalC2.Test.{FakeBwrap, Loaderless}
   alias HalC2.TextGeneration.{Prompts, Style}
   import HalC2.Subprocess.Priority, only: [binary_hint: 1]
+  import HalC2.Test.Shell, only: [sh: 1]
 
   @moduletag :tmp_dir
   @fake Path.expand("../support/fake_text_cli.py", __DIR__)
@@ -1642,6 +1643,43 @@ defmodule HalC2.TextGenerationTest do
 
     assert {:ok, _} = TextGeneration.thread_title(repo, "Fix the login redirect loop")
     assert [%{"claudeConfigDir" => ^home}] = calls(log)
+  end
+
+  # Upstream #28367.
+  describe "a Claude writer saves no session" do
+    test "and is asked once", %{repo: repo, log: log} do
+      install([:claude])
+      assert {:ok, _} = TextGeneration.thread_title(repo, "Fix the login page")
+      assert [%{"argv" => argv}] = calls(log)
+      assert "--no-session-persistence" in argv
+    end
+
+    test "unless its Claude Code does not know the flag", %{repo: repo, log: log} do
+      install([:claude])
+      TestEnv.put_system("FAKE_TEXT_MUST_SAVE", "1")
+      assert {:ok, _} = TextGeneration.thread_title(repo, "Fix the login page")
+      assert [%{"argv" => argv}] = calls(log)
+      refute "--no-session-persistence" in argv
+    end
+
+    test "and any other failure is not tried again", %{repo: repo, tmp_dir: dir} do
+      claude = Path.join(dir, "claude")
+      runs = Path.join(dir, "runs")
+
+      # What it printed before it failed is its answer, not its reason.
+      File.write!(claude, """
+      #!/bin/sh
+      cat >/dev/null
+      echo run >> #{sh(runs)}
+      echo "unknown option '--no-session-persistence'"
+      echo "out of credit" >&2
+      exit 1
+      """)
+
+      File.chmod!(claude, 0o755)
+      assert title_failure(repo, claude) =~ "out of credit"
+      assert File.read!(runs) == "run\n"
+    end
   end
 
   test "OpenCode's text model must be written as provider/model", %{repo: repo} do

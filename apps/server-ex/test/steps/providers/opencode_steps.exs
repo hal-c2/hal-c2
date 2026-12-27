@@ -10,7 +10,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.{FakeAcp, Mc}
+  alias HalC2.Test.{FakeAcp, Mc, OpencodeBackground}
   alias HalC2.Test.Mc.World
 
   # A supported OpenCode (1.14.19 is the oldest HAL-C2 runs) connected to `models`.
@@ -2286,8 +2286,8 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
-  defp subagents(context) do
-    World.thread_id(context, @thread)
+  defp subagents(context, title \\ @thread) do
+    World.thread_id(context, title)
     |> HalC2.Streams.state()
     |> StreamState.list("subagent")
   end
@@ -3681,6 +3681,99 @@ defmodule HalC2.Steps.Providers.Opencode do
              FakeAcp.entry("opencode")["workspaceSnapshots"]
 
     context
+  end
+
+  # OpenCode loads a folder when a session is opened there, its scan for skills included.
+  step ~r|^the OpenCode server has not yet served project "(?<name>[^"]+)"$|,
+       %{args: [name]} = context do
+    context =
+      context |> cold(%{"waitForFileOn" => %{"session/new" => "scanned"}}) |> skills_of(name)
+
+    assert asked_for_commands(context) == 0
+    context
+  end
+
+  step ~r|^the user opens the "\$" skill picker in "(?<name>[^"]+)"$|,
+       %{args: [name]} = context do
+    {_, context} = context |> skills_of(name) |> FakeAcp.open_config()
+    id = System.unique_integer([:positive])
+    params = %{"instanceId" => "opencode", "cwd" => context.skills_cwd}
+
+    client =
+      Mc.rpc(World.client(context), context.mc.environment, id, "server.refreshProviders", params)
+
+    context |> World.put_client(client) |> Map.put(:skills_read, id)
+  end
+
+  step "HAL-C2 waits for OpenCode's directory scan to finish instead of caching an empty skill list",
+       context do
+    await_fake(context, fn _log -> asked_for_commands(context) == 1 end)
+    client = Mc.refute_frame(World.client(context), Mc.reply?(context.skills_read))
+    assert FakeAcp.entry("opencode")["workspaceSnapshots"] == []
+
+    File.write!(Path.join(FakeAcp.fake(context).dir, "scanned"), "")
+    {reply, client} = Mc.await(client, Mc.reply?(context.skills_read))
+    assert reply["t"] == "rpc.result"
+    assert offered(context) == ["deploy"]
+    World.put_client(context, client)
+  end
+
+  step "OpenCode's workspace command list did not arrive within ten seconds", context do
+    context = context |> cold(%{}) |> skills_of("shop")
+    {{:ok, _}, context} = read_commands(context)
+    assert offered(context) == ["deploy"]
+
+    # The read's bound, shortened, and an OpenCode that never sends its list.
+    World.put_app_env(:opencode_workspace_timeout_ms, 300)
+    FakeAcp.configure(context, &Map.put(&1, "hangMethods", ["session/new"]))
+    {{:error, _, _}, context} = read_commands(context)
+    Application.delete_env(:hal_c2, :opencode_workspace_timeout_ms)
+    FakeAcp.configure(context, &Map.put(&1, "hangMethods", []))
+    Map.put(context, :asked_before, asked_for_commands(context))
+  end
+
+  step "the MC checks OpenCode again", context do
+    assert %{"models" => [_ | _]} = FakeAcp.probe("opencode")
+    context
+  end
+
+  step "the commands it read before are still offered", context do
+    assert offered(context) == ["deploy"]
+    context
+  end
+
+  step "the command list is asked for again", context do
+    FakeAcp.configure(context, &Map.put(&1, "availableCommands", [%{"name" => "ship"}]))
+    {{:ok, _}, context} = read_commands(context)
+    assert asked_for_commands(context) == context.asked_before + 1
+    assert offered(context) == ["ship"]
+    context
+  end
+
+  defp cold(context, config) do
+    deploy = %{"name" => "deploy", "description" => "Deploy the project"}
+    probed(context, Map.put(config, "availableCommands", [deploy]))
+  end
+
+  defp skills_of(context, project),
+    do: Map.put(context, :skills_cwd, World.project(context, project).root)
+
+  defp read_commands(context) do
+    params = %{"instanceId" => "opencode", "cwd" => context.skills_cwd}
+    World.call(context, "server.refreshProviders", params)
+  end
+
+  # How often a session was opened in the project's folder, which is how it is read.
+  defp asked_for_commands(%{skills_cwd: cwd} = context) do
+    Enum.count(FakeAcp.log(context), fn line ->
+      match?(%{"recv" => %{"method" => "session/new", "params" => %{"cwd" => ^cwd}}}, line)
+    end)
+  end
+
+  # What the folder's lists hold.
+  defp offered(%{skills_cwd: cwd}) do
+    [%{"cwd" => ^cwd} = lists] = FakeAcp.entry("opencode")["workspaceSnapshots"]
+    Enum.map(lists["slashCommands"] ++ lists["skills"], & &1["name"])
   end
 
   # --- attachments -----------------------------------------------------------------------------
@@ -6794,6 +6887,116 @@ defmodule HalC2.Steps.Providers.Opencode do
       assert Enum.map(messages, & &1["text"]) == [turn["prompt"], turn["result"]]
     end
 
+    context
+  end
+
+  # --- a background subagent of OpenCode 1 (upstream pingdotgg/t3code#36887, #36523) ------
+  #
+  # OpenCode 1.19 with its experimental background subagents on. Its server's events say how
+  # the sessions go; ACP says nothing of them.
+  defp opencode_1_background(context, turns) do
+    turns =
+      for {match, steps} <- turns, do: %{"match" => match, "steps" => List.flatten(steps)}
+
+    context
+    |> FakeAcp.install("opencode", %{"version" => "1.19.0", "turns" => turns}, enabled: true)
+  end
+
+  # Lets the fake go on from `{"waitFile": name}`.
+  defp let(context, name), do: File.write!(Path.join(FakeAcp.fake(context).dir, name), "")
+
+  defp await_subagents(context, title, status) do
+    World.await_value(context, title, fn state ->
+      match?([%{"status" => ^status}], StreamState.list(state, "subagent"))
+    end)
+  end
+
+  step "an OpenCode 1.x background agent finishes after the foreground run has settled",
+       context do
+    context =
+      opencode_1_background(context, [
+        {"in the background",
+         [
+           OpencodeBackground.launch("Started."),
+           %{"waitFile" => "child-ends"},
+           OpencodeBackground.child_ends("CHILD_OK"),
+           %{"waitFile" => "follow-up"},
+           OpencodeBackground.wakes("CHILD_OK"),
+           OpencodeBackground.said("The subagent "),
+           # ACP is behind the server's word that the reply is whole.
+           OpencodeBackground.replied("The subagent says OK."),
+           OpencodeBackground.said("says OK.")
+         ]}
+      ])
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("work in the background")
+
+    World.await_runs(context, @thread, ["completed"])
+    assert [%{"status" => "running"}] = subagents(context)
+    let(context, "child-ends")
+    await_subagents(context, @thread, "completed")
+    assert [%{"result" => "CHILD_OK"}] = subagents(context)
+    assert [_the_users] = World.runs(context, @thread)
+    context
+  end
+
+  step "OpenCode follows up in the parent session", context do
+    let(context, "follow-up")
+    context
+  end
+
+  step "a new run shows the follow-up once in the parent thread", context do
+    state = World.await_runs(context, @thread, ["completed", "completed"])
+    [first, second] = state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+    said =
+      for %{"type" => "assistant_message"} = item <- StreamState.list(state, "turn-item"),
+          do: {item["runId"], item["text"]}
+
+    assert Enum.sort(said) ==
+             Enum.sort([{first["id"], "Started."}, {second["id"], "The subagent says OK."}])
+
+    # OpenCode follows up by itself: the MC asks for nothing.
+    assert [_the_users] = prompts(context)
+    context
+  end
+
+  # Each way for the subagent to end, and what it is then reported as.
+  @child_ends [
+    {"finishes", "completed", OpencodeBackground.child_ends("CHILD_OK")},
+    {"is aborted", "interrupted",
+     OpencodeBackground.child_ends("", %{"name" => "MessageAbortedError"})},
+    {"disconnects", "failed", [%{"exit" => 1}]}
+  ]
+
+  step "an OpenCode 1.x thread launches a background subagent session", context do
+    turns =
+      for {how, _status, ends} <- @child_ends,
+          do: {how, [OpencodeBackground.launch("Started."), %{"waitFile" => how}, ends]}
+
+    context = opencode_1_background(context, turns)
+
+    for {how, _status, _ends} <- @child_ends, reduce: context do
+      context -> context |> FakeAcp.thread(how) |> FakeAcp.send_message(how, how)
+    end
+  end
+
+  step "the launch call returns while the child session is still active", context do
+    for {how, _status, _ends} <- @child_ends,
+        do: World.await_runs(context, how, ["completed"])
+
+    context
+  end
+
+  step "the subagent stays reported as running until the child session finishes, aborts or disconnects",
+       context do
+    for {how, status, _ends} <- @child_ends do
+      assert [%{"status" => "running", "completedAt" => nil}] = subagents(context, how)
+      let(context, how)
+      await_subagents(context, how, status)
+    end
+
+    assert [%{"result" => "CHILD_OK"}] = subagents(context, "finishes")
     context
   end
 end

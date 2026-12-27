@@ -624,7 +624,7 @@ defmodule HalC2.TextGeneration do
           do: [],
           else: ["--setting-sources", "user"]
         ) ++
-        ["--disable-slash-commands", "--strict-mcp-config", "--permission-mode", "dontAsk"]
+        ["--disable-slash-commands", "--permission-mode", "dontAsk"]
 
     # The instance's own env and config folder, as its sessions get them.
 
@@ -648,7 +648,7 @@ defmodule HalC2.TextGeneration do
       in_dir(root, fn dir ->
         cli = [label: "Claude", unexpected: unexpected(opts), env: env, contain: contain]
 
-        case exec_cli(command, dir, prompt, cli) do
+        case unsaved(command ++ HalC2.Claude.Provider.strict_mcp(contain), dir, prompt, cli) do
           {:ok, out} ->
             with {:ok, decoded} <- JSON.decode(out),
                  %{} = result <- structured(decoded) do
@@ -664,6 +664,19 @@ defmodule HalC2.TextGeneration do
             {:error, reason}
         end
       end)
+    end
+  end
+
+  @unsaved "--no-session-persistence"
+
+  # Runs Claude without a session of its own in the user's list. Claude Code 2.0.60 to
+  # 2.0.62 do not know the flag and say so before they read the prompt, so those run
+  # again and save it (upstream #28367).
+  defp unsaved(command, dir, prompt, cli) do
+    with {:failed, _out, message} = failed <- exec_cli(command ++ [@unsaved], dir, prompt, cli) do
+      if message =~ "unknown option '#{@unsaved}'",
+        do: exec_cli(command, dir, prompt, cli),
+        else: failed
     end
   end
 

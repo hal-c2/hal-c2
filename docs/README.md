@@ -10,6 +10,7 @@
 - [Terminal history](./user/terminal.md)
 - [Source control](./user/source-control.md)
 - [Project settings](./user/project-settings.md)
+- [Managed policy](./user/managed-policy.md)
 - [Appearance and themes](./user/appearance.md)
 - [Tabs in the centre](./user/stage.md)
 - [The browser](./user/browser.md)

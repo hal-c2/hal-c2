@@ -229,6 +229,8 @@ export interface HostOptions {
   readonly appVersion?: string | null;
   /** Where this device keeps the update notices it dismissed (default: this run only). */
   readonly dismissedUpdates?: MutedThreadsStore;
+  /** Where this device keeps the fallback model notices it dismissed (default: this run only). */
+  readonly dismissedFallbacks?: MutedThreadsStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -356,6 +358,7 @@ const SHOWN_WITH_THE_THREADS = new Set([
   "settings.open",
   "settings.importSessions",
   "settings.environments",
+  "settings.loadBalancing",
   "files.open",
   "space.open",
   "flows.open",
@@ -1214,7 +1217,18 @@ export function createHost(options: HostOptions): Host {
       ? "Your message is still being sent. Try again once it has gone."
       : null;
   };
+  const loadBalancing = createLoadBalancingController({
+    client,
+    store,
+    pick: (request) => composer!.pick(request),
+    publish: () => {
+      if (settingsOpen) publishSettings();
+      sections!.relayout();
+      palette.sync();
+    },
+  });
   registerSettingsSections(sections, {
+    loadBalancing,
     environments: options.environments
       ? {
           environments: options.environments,
@@ -1264,16 +1278,6 @@ export function createHost(options: HostOptions): Host {
       if (machineOf(shown.projectId) !== searched.machineId) return false;
       sections!.close();
       return dispatch("files.view", { path, line });
-    },
-  });
-  // Load balancing: in settings, on / off and each machine's preference from the palette.
-  const loadBalancing = createLoadBalancingController({
-    client,
-    store,
-    pick: (request) => composer!.pick(request),
-    publish: () => {
-      if (settingsOpen) publishSettings();
-      palette.sync();
     },
   });
   /** The file in the browser or viewer as a page, when the MC counts it Space content. */
@@ -1349,6 +1353,9 @@ export function createHost(options: HostOptions): Host {
     onInterrupt: (turnId) => threadView.turnInterrupted(turnId),
     offline: () => offline(),
     nowMs: () => Date.parse(now()),
+    environmentId: () => environmentId,
+    timestampFormat: () => timestampFormat,
+    ...(options.dismissedFallbacks ? { dismissedFallbacks: options.dismissedFallbacks } : {}),
     onRowsChange: (rows) => {
       editorRows = rows;
       publishLayout();
@@ -1626,7 +1633,12 @@ export function createHost(options: HostOptions): Host {
         return true;
       case "sidebar.scope": {
         const key = payloadField(payload, "projectKey");
-        store.setProjectScope(typeof key === "string" ? [idFromKey(key)] : []);
+        const keys = payloadField(payload, "projectKeys");
+        store.setProjectScope(
+          (Array.isArray(keys) ? keys : [key])
+            .filter((entry) => typeof entry === "string")
+            .map(idFromKey),
+        );
         return true;
       }
       case "sidebar.section.toggle": {
@@ -1739,6 +1751,8 @@ export function createHost(options: HostOptions): Host {
         return sections!.dispatch(action, payload);
       case "settings.importSessions":
         return dispatch("section.open", { id: "agentImport" });
+      case "settings.loadBalancing":
+        return loadBalancing.state() !== null && dispatch("section.open", { id: "loadBalancing" });
       case "settings.environments":
         return (
           options.environments !== undefined && dispatch("section.open", { id: "environments" })
@@ -1918,6 +1932,7 @@ export function createHost(options: HostOptions): Host {
         timestampFormat = format;
         timestampFormats.save(format);
         threadView.dispatch("timeline.tick", null);
+        composer?.sync();
         store.setStatus(`Times → ${TIMESTAMP_FORMAT_LABELS[format]}`, "success");
         return true;
       }

@@ -14,6 +14,7 @@ import {
   readSnoozeOptions,
   resolveProviderInstanceEnabled,
   ServerSettings,
+  ServerSettingsError,
   ServerSettingsPatch,
 } from "./settings.ts";
 
@@ -24,6 +25,7 @@ const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const decodeMcSettingsDocument = Schema.decodeUnknownSync(McSettingsDocument);
+const decodeServerSettingsError = Schema.decodeUnknownSync(ServerSettingsError);
 
 describe("McSettingsDocument", () => {
   it("reads the settings an MC shares across its cluster", () => {
@@ -35,9 +37,29 @@ describe("McSettingsDocument", () => {
     expect(reply.shared).toEqual(["defaultRuntimeMode", "keybindings"]);
   });
 
+  it("reads which settings the machine's policy locks", () => {
+    const managedPolicy = { organization: "Acme", lockedSettings: ["defaultRuntimeMode"] };
+    const reply = decodeMcSettingsDocument({ settings: {}, version: 3, managedPolicy });
+    expect(reply.managedPolicy).toEqual(managedPolicy);
+  });
+
   it("reads an MC from before shared settings", () => {
     const reply = decodeMcSettingsDocument({ settings: {}, version: 0 });
     expect(reply).toEqual({ settings: {}, version: 0 });
+  });
+});
+
+describe("ServerSettingsError", () => {
+  it("names a locked setting and who manages it", () => {
+    const error = decodeServerSettingsError({
+      _tag: "ServerSettingsError",
+      settingsPath: "/etc/hal-c2/policy.json",
+      operation: "write-managed-setting",
+      managedSetting: "defaultRuntimeMode",
+      managedBy: "Acme",
+      message: "defaultRuntimeMode is managed by Acme and cannot be changed.",
+    });
+    expect(error.message).toBe("defaultRuntimeMode is managed by Acme and cannot be changed.");
   });
 });
 

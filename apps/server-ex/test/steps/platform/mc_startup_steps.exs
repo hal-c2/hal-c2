@@ -458,42 +458,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   folder, so nothing it does reaches the user's own.
   """
   def boot_damaged(%{damaged: %{home: home}} = context),
-    do: Map.put(context, :damaged_boot, boot_own_vm(home))
-
-  # An MC on `{:mc, home}` in a VM of its own, from this checkout: its output and exit
-  # status.
-  defp boot_own_vm(home) do
-    user = home <> "-user"
-    env_file = Path.join(user, "app-env")
-    File.mkdir_p!(user)
-
-    app_env =
-      HalC2.Test.PeerEnv.app_env(start_mc: true, home: {:mc, home}, port: 0, migrate: false)
-
-    File.write!(env_file, :erlang.term_to_binary(app_env))
-
-    expr = """
-    for {key, value} <- :erlang.binary_to_term(File.read!(#{inspect(env_file)})),
-      do: Application.put_env(:hal_c2, key, value)
-    IO.inspect(Application.ensure_all_started(:hal_c2), label: "started")
-    System.halt(0)
-    """
-
-    xdg =
-      for kind <- ~w(config data state cache),
-          do: {"XDG_#{String.upcase(kind)}_HOME", Path.join(user, kind)}
-
-    unset =
-      for name <- ~w(NOTIFY_SOCKET HAL_C2_SERVICE HAL_C2_WAIT_FOR_HOME HAL_C2_BOOTSTRAP_STDIN
-                     HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT MISE_TASK_NAME),
-          do: {name, nil}
-
-    env = [{"HOME", user} | xdg] ++ unset
-
-    args = Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)]) ++ ["-e", expr]
-    elixir = System.find_executable("elixir") || flunk("these steps need elixir")
-    System.cmd("timeout", ["120", elixir | args], stderr_to_stdout: true, env: env)
-  end
+    do: Map.put(context, :damaged_boot, HalC2.Test.OwnVm.boot(home))
 
   # --- the runtime record -----------------------------------------------------------------
 
@@ -2270,7 +2235,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # This checkout stands in for the worktree: the second MC starts from its Mix project
   # on the same home, as `mise run mc --home` does.
   step "the user tries to start another from a linked worktree", context do
-    Map.put(context, :second_boot, boot_own_vm(context.served_home))
+    Map.put(context, :second_boot, HalC2.Test.OwnVm.boot(context.served_home))
   end
 
   # Run from anywhere, the command pairs with the MC the home's record names.

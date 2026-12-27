@@ -120,7 +120,7 @@ Feature: Browsing workspace files and projects in the terminal
     When the user renames the project "shop" to "storefront"
     Then the project is listed as "storefront"
 
-  @backlog @tui
+  @tui
   Scenario: Projects on several environments group as one
     Given the project "shop" exists on two environments
     Then the thread list groups both under one "shop"

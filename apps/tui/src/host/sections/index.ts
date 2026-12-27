@@ -9,9 +9,12 @@ import type { ProjectScript } from "@hal-c2/contracts";
 import { connectionsSection } from "./connections.ts";
 import { diagnosticsSection } from "./diagnostics.ts";
 import { environmentsSection } from "./environments.ts";
+import { fallbackModelSection } from "./fallbackModel.ts";
 import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection, type SearchWorkspace } from "./projectSearch.ts";
+import { loadBalancingSection } from "./loadBalancing.ts";
+import type { LoadBalancingController } from "../loadBalancingState.ts";
 import { plannerSection } from "./planner.ts";
 import { reviewsSection } from "./reviews.ts";
 import { mcpConnectorsSection } from "./mcpConnectors.ts";
@@ -52,6 +55,7 @@ export function registerSettingsSections(
     /** The MC that has the project keeps its pin and archive. */
     readonly keepsOrganization: (project: TuiProjectShell) => boolean;
     readonly plugins: PluginsPageHost;
+    readonly loadBalancing: LoadBalancingController;
     /** The workspace a content search covers, and opening one of its files at a line. */
     readonly searchWorkspace: () => SearchWorkspace | null;
     readonly openFile: (workspace: SearchWorkspace, path: string, line: number) => boolean;
@@ -80,6 +84,7 @@ export function registerSettingsSections(
   if (environments)
     sections.register("environments", (host) => environmentsSection(host, environments));
   sections.register("connections", connectionsSection);
+  sections.register("loadBalancing", () => loadBalancingSection(options.loadBalancing));
   sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
@@ -91,6 +96,7 @@ export function registerSettingsSections(
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
   sections.register("snoozeOptions", snoozeOptionsSection);
+  sections.register("fallbackModel", fallbackModelSection);
   sections.register("textGeneration", textGenerationSection);
   sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);

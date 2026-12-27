@@ -127,6 +127,39 @@ defmodule HalC2.ClaudeWakeOriginTest do
     says(pid, %{"type" => "result", "subtype" => "success", "is_error" => false, "result" => "ok"})
   end
 
+  # PR #4250 review: the meter's compaction point was gone while a wake ran.
+  test "a wake's meter", %{context: context, tmp_dir: dir} do
+    config = Path.join(dir, "claude-config")
+    File.mkdir_p!(config)
+    File.write!(Path.join(config, "settings.json"), ~s({"autoCompactWindow": 150000}))
+    World.put_os_env("CLAUDE_CONFIG_DIR", config)
+    for name <- ["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"], do: World.put_os_env(name, nil)
+
+    pid = runtime(context)
+
+    says(pid, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-wake",
+        "content" => [%{"type" => "text", "text" => "The build passed"}],
+        "usage" => %{"input_tokens" => 1_000, "output_tokens" => 10}
+      }
+    })
+
+    says(pid, %{"type" => "result", "subtype" => "success", "is_error" => false, "result" => "ok"})
+
+    World.await_runs(context, @thread, ["completed", "completed"])
+    wake = context |> World.runs(@thread) |> Enum.max_by(& &1["ordinal"])
+
+    assert [%{"tokenUsage" => usage}] =
+             context
+             |> World.entities(@thread, "provider-turn")
+             |> Enum.filter(&String.ends_with?(&1["id"], wake["id"]))
+
+    assert usage["usedTokens"] == 1_010
+    assert usage["autoCompactThreshold"] == 117_000
+  end
+
   defp says(pid, message),
     do: send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
 

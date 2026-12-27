@@ -170,7 +170,10 @@ export function environmentsSection(
   const rowsFor = (environment: KnownEnvironment): SectionItem[] => {
     const { key, label } = environment;
     const { text, tone } = environment.current
-      ? { text: PHASES[options.phase()], tone: "success" as const }
+      ? {
+          text: PHASES[options.phase()],
+          tone: options.phase() === "connected" ? ("success" as const) : ("warning" as const),
+        }
       : checkText(checks.get(key) ?? "checking");
     return [
       {

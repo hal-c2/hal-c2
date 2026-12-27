@@ -316,6 +316,41 @@ defmodule HalC2.Acp.OpenCode do
     end
   end
 
+  @doc """
+  The sessions of `folder` that work now. nil from a release that does not list them.
+  """
+  @spec busy(server, String.t()) :: {:ok, [String.t()] | nil} | {:error, String.t()}
+  def busy(server, folder) do
+    case request(server, :get, "/session/status", nil, [within(folder)]) do
+      {:ok, 200, %{} = statuses} ->
+        {:ok, for({session, %{"type" => type}} <- statuses, type != "idle", do: session)}
+
+      {:ok, 404, _body} ->
+        {:ok, nil}
+
+      other ->
+        {:error, failure("list the working sessions", other)}
+    end
+  end
+
+  @doc """
+  What the session said last: the id and the text of its newest message, nil unless that is
+  the agent's.
+  """
+  @spec last_said(server, String.t()) ::
+          {:ok, %{id: String.t(), text: String.t()} | nil} | {:error, String.t()}
+  def last_said(server, session) do
+    with {:ok, list} <- messages(server, session, 1) do
+      case List.last(list) do
+        %{"info" => %{"role" => "assistant", "id" => id}, "parts" => parts} ->
+          {:ok, %{id: id, text: for(%{"type" => "text", "text" => t} <- parts, into: "", do: t)}}
+
+        _ ->
+          {:ok, nil}
+      end
+    end
+  end
+
   @doc "The permission asks waiting for an answer in `folder`, whatever their session."
   @spec asks(server, String.t()) :: {:ok, [map]} | {:error, String.t()}
   def asks(server, folder) do

@@ -11,6 +11,7 @@ import {
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
   keyNameOf,
+  liveGroups,
   hasOverrides,
   rebindLayers,
   retiredKeys,
@@ -184,5 +185,20 @@ describe("describeAction", () => {
   it("names the planner's sideways scroll for ←/→ on a settings page", () => {
     expect(describeAction("section.scrollLeft", "section")).toContain("Planner list");
     expect(describeAction("section.scrollRight", "section")).toContain("Planner list");
+  });
+
+  it("tells b in Settings from b on a Space page", () => {
+    expect(describeAction("settings.loadBalancing", "settings")).toBe("Settings: load balancing");
+    expect(describeAction("space.links", "space")).toContain("a page's links");
+  });
+});
+
+describe("liveGroups", () => {
+  it("names load balancing's own key once it is moved", () => {
+    const layers = rebindLayers(KEYMAP_LAYERS, "settings.loadBalancing", "z");
+    const entry = liveGroups(layers, undefined)
+      .flatMap((group) => group.bindings)
+      .find((binding) => binding.description === "Settings: load balancing");
+    expect(entry?.keys).toBe("Z");
   });
 });

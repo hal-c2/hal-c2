@@ -19,6 +19,12 @@ defmodule HalC2.Claude.Protocol do
           | {:message, map}
           | {:invalid, binary}
 
+  @strict_mcp ["--strict-mcp-config"]
+
+  @doc """
+  The arguments a session starts `claude` with. `:strict_mcp` is what keeps an untrusted
+  project's MCP servers out (`HalC2.Claude.Provider.strict_mcp/1`).
+  """
   @spec cli_args(keyword) :: [String.t()]
   def cli_args(opts) do
     base = [
@@ -41,7 +47,7 @@ defmodule HalC2.Claude.Protocol do
       flag("--model", opts[:model]) ++
       flag("--effort", opts[:effort]) ++
       if(opts[:trusted] == false,
-        do: ["--setting-sources", "user", "--strict-mcp-config"],
+        do: ["--setting-sources", "user"] ++ Keyword.get(opts, :strict_mcp, @strict_mcp),
         else: []
       ) ++
       if(settings in [nil, %{}],
