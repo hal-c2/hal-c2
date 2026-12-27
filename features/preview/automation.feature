@@ -601,7 +601,7 @@ Feature: Agents drive the preview browser
       And the password appears nowhere in the page text, including fields drawn as dots
 
     # Upstream #20446: a snapshot it cannot vouch for fails instead of risking a leak.
-    @mc @desktop @backlog-mc
+    @mc @desktop
     Scenario: A snapshot of a page that changes while it is read fails instead of leaking
       Given an agent's current tab shows a password field whose value changes while the snapshot is taken
       When the agent takes a snapshot
@@ -665,7 +665,8 @@ Feature: Agents drive the preview browser
       And the tool result gives the saved file's path
 
     # Upstream #28255: a saved screenshot was the image the agent sees, shrunk to 1280 pixels wide.
-    @backlog @mc @desktop @priority-low
+    # The MC asks for the whole capture (`fullScreenshot`) and saves it; the desktop does not send it yet.
+    @mc @desktop @backlog-desktop @priority-low
     Scenario: A saved screenshot keeps the capture's full resolution
       Given an agent's current tab is 1280×800 on a display scaled to 150%
       When the agent takes a snapshot, asks for the image and saves it
@@ -1044,7 +1045,8 @@ Feature: Agents drive the preview browser
       Then the system file picker opens
 
     # Upstream #22062: a page's file request outlived the page, so the next page still asked for a file.
-    @backlog @mc
+    # Waits for a preview upload tool: agents have none, and no page's file request reaches the MC.
+    @backlog @blocked @mc
     Scenario: A file request ends when its page is replaced
       Given a page on the preview tab "Upload" is asking for a file
       When the tab navigates to another page before the request is answered
@@ -1064,7 +1066,7 @@ Feature: Agents drive the preview browser
       Then the click goes to "Shop"
 
     # Upstream #26570: agents refused a page's WebMCP write tool even when the user asked for that change.
-    @backlog @mc
+    @mc
     Scenario: An agent uses a page's write tool when the user asked for the change
       Given the page in "Notes" offers a WebMCP tool that saves a note
       When the user asks the agent to save the note "buy milk" on that page
@@ -1163,7 +1165,8 @@ Feature: Agents drive the preview browser
       Then the action times out and the tab accepts further actions
 
     # Upstream #30299: desktop preview uploads accept files over 50 MB.
-    @backlog @mc @desktop
+    # Waits for a preview upload tool: agents have none yet.
+    @backlog @blocked @mc @desktop
     Scenario: An agent uploads large local files to a desktop preview
       Given the desktop and MC share a filesystem
       When an agent uploads a 55 MB local file to the preview
@@ -1235,7 +1238,8 @@ Feature: Agents drive the preview browser
     # Upstream #24130: preview_snapshot timed out at 10 seconds while reporting a misleading 5-second
     # timeout message and hiding which capture stage stalled.
     # Here the deadline is the call's timeoutMs, or the MC's 15-second default (preview_automation.ex @default_timeout).
-    @backlog @mc @desktop
+    # The MC names the stages a desktop's timeout reports (`detail.pendingStages`); the desktop reports none yet.
+    @mc @desktop @backlog-desktop
     Scenario: A preview snapshot timeout reports the deadline it used and the stalled stage
       Given taking a preview snapshot stalls until the capture deadline passes
       When an agent calls "preview_snapshot"
@@ -1599,7 +1603,8 @@ Feature: Agents drive the preview browser
     And once the user clicks, types or navigates, downloads show the Save dialog again
 
   # Upstream #25436: downloads saved by tabs still open when the server stopped stayed on disk with no way to reach them.
-  @backlog @mc @priority-low
+  # Waits for the maintainers: the MC runs no browser of its own, so it has no such tab or download.
+  @backlog @blocked @mc @priority-low
   Scenario: Downloads no tab can reach are cleared when the MC starts
     Given a browser tab the MC runs saved a download
     And the MC stopped while that tab was open
@@ -1652,7 +1657,7 @@ Feature: Agents drive the preview browser
     Then the composer keeps keyboard focus
 
     # Upstream #33666: reloading the desktop window lost the preview tab a background agent drove.
-    @backlog @desktop @mc
+    @mc @desktop @backlog-desktop
     Scenario: An agent's preview tab survives a reload of the desktop window
       Given a background agent is driving a preview tab
       When the desktop window reloads
@@ -1682,7 +1687,7 @@ Feature: Agents drive the preview browser
       And the machine's display can sleep afterwards
   # Upstream #34252: a tab the desktop let go of while it was being set up never finished setting
   # up, and every later tab waited behind it.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: A tab let go of while it is set up does not hold up later tabs
     Given the desktop lets go of an agent's tab while the MC is setting it up
     When the agent opens another tab
