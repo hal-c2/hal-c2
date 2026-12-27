@@ -32,6 +32,27 @@ defmodule HalC2.SourceControlNamesTest do
              })
   end
 
+  # Upstream #26068: az takes the project apart from the name.
+  test "an Azure project/name is looked up as the name in that project", %{tmp_dir: dir} do
+    log = Path.join(dir, "az.log")
+    az = Path.join(dir, "az-show")
+    File.write!(az, "#!/bin/sh\necho \"$*\" >> #{log}\necho '{}'\n")
+    File.chmod!(az, 0o755)
+    Application.put_env(:hal_c2, :az_command, az)
+
+    lookup = &HalC2.SourceControl.lookup(%{"provider" => "azure-devops", "repository" => &1})
+    for name <- ["shop/notes", "acme/shop/notes", "notes"], do: lookup.(name)
+
+    in_shop =
+      "repos show --detect true --repository notes --project shop --only-show-errors --output json"
+
+    assert log |> File.read!() |> String.split("\n", trim: true) ==
+             [in_shop, in_shop, String.replace(in_shop, "--project shop ", "")]
+
+    assert {:error, %{"detail" => detail}} = lookup.("shop/-notes")
+    assert detail =~ "invalid repository name"
+  end
+
   # Follow-up to #1837 (#1851): the host of a pasted GitHub address is
   # kept for every host, github.com included, or `gh` would read the
   # repository on its default host (GH_HOST, or a sole Enterprise login).
@@ -72,7 +93,17 @@ defmodule HalC2.SourceControlNamesTest do
                HalC2.SourceControl.lookup(%{"provider" => "github", "repository" => given})
     end
 
-    for given <- [".git", " / ", "--web"] do
+    for {given, asked} <- [
+          {"acme/web.git/", "acme/web"},
+          {"github.com/acme/web/x", "github.com/acme/web"}
+        ] do
+      assert {:ok, %{"nameWithOwner" => ^asked}} =
+               HalC2.SourceControl.lookup(%{"provider" => "github", "repository" => given})
+    end
+
+    refused = [".git", " / ", "--web", "", "me/", "/notes", "me/.git", "me//notes", "a/b/c/d"]
+
+    for given <- refused ++ ["two words", "me/two words", "https://github.com/me"] do
       assert {:error, %{"detail" => detail}} =
                HalC2.SourceControl.lookup(%{"provider" => "github", "repository" => given})
 
