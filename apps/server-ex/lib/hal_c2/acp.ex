@@ -16,6 +16,7 @@ defmodule HalC2.Acp do
 
   import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
 
+  alias HalC2.Acp.ModelOptions
   alias HalC2.JsonRpc.Connection
 
   @agents %{
@@ -1254,14 +1255,22 @@ defmodule HalC2.Acp do
   # option still offers it.
   defp publish_staged(id, :config, config) do
     set = :persistent_term.get({__MODULE__, id, :session_set}, %{})
+    held = ModelOptions.learn(model_options(id), config, model_options(id).current)
 
     config =
       Enum.map(config, fn option ->
-        value = set[option["id"]]
+        value = Map.get(set, {held.current, option["id"]}, set[option["id"]])
         if offers?(option, value), do: Map.put(option, "currentValue", value), else: option
       end)
 
+    put_model_options(id, ModelOptions.learn(held, config, held.current))
     HalC2.PersistentTerm.put({__MODULE__, id, :config}, config)
+  end
+
+  defp publish_staged(id, :model_options, models) do
+    held = ModelOptions.advertise(model_options(id), models)
+    current = if is_map(models), do: text(models["currentModelId"])
+    put_model_options(id, %{held | current: current})
   end
 
   # What to offer when no list was ever read; a failed read drops none it knew.
@@ -1643,6 +1652,8 @@ defmodule HalC2.Acp do
               end
 
             if driver == @registry, do: end_probe_session(conn, id, init, session)
+            # Ahead of the options, which are kept for the model named here.
+            if driver == @registry, do: stage(id, :model_options, session["models"])
             stage(id, :config, session_config(session))
             # Whether Cursor's model list failed: its session then offers Auto alone.
             catalog_error = driver == "cursor" && get_in(session, ["_meta", "catalogError"])
@@ -2486,14 +2497,12 @@ defmodule HalC2.Acp do
   # What a registry agent's running session advertises (`put_commands/2`), and its
   # session options with every model (`session_options/1`).
   defp driver_fields(entry, "acpRegistry", id, _instance) do
-    options = session_options(id)
-
     entry
     |> Map.merge(%{
       "slashCommands" => :persistent_term.get({__MODULE__, id, :commands}, []),
       "skills" => :persistent_term.get({__MODULE__, id, :skills}, [])
     })
-    |> Map.update!("models", &with_options(&1, options))
+    |> Map.update!("models", &with_options(&1, id))
   end
 
   defp driver_fields(entry, _driver, _id, _instance), do: entry
@@ -3086,8 +3095,9 @@ defmodule HalC2.Acp do
   Forgets what was read from an instance's agent, so it is probed again. Workspace
   snapshots (`:workspaces`, kept by Pi, Cursor, Grok and OpenCode per folder) stay: they are what
   the user already saw for a folder, and only the next workspace refresh replaces
-  them. So do the values a running session set on its options (`put_option/4`): the
-  next probe's options keep those they still offer. `drop/1` is for an instance that
+  them. So do the values a running session set on its options (`put_option/5`), and the
+  options of each model (`HalC2.Acp.ModelOptions`): the next probe's options keep those
+  they still offer. `drop/1` is for an instance that
   is gone, or that names another agent now.
   """
   def forget(id) do
@@ -3102,6 +3112,7 @@ defmodule HalC2.Acp do
     locked(id, fn ->
       forget_now(id)
       :persistent_term.erase({__MODULE__, id, :session_set})
+      :persistent_term.erase({__MODULE__, id, :model_options})
       :persistent_term.erase({__MODULE__, id, :workspaces})
       :persistent_term.erase({__MODULE__, id, :workspace_reads})
       HalC2.PersistentTerm.put({__MODULE__, id, :workspaces_epoch}, epoch(id) + 1)
@@ -3318,47 +3329,84 @@ defmodule HalC2.Acp do
   keeps its models, so its session options follow what it last offered. `agent` is
   the agent the session's runtime was launched on (`config.agentId`); a runtime left
   on an agent the instance no longer names writes nothing. `:any` skips that check.
+  `model` is the model the session is on, for options that do not name it.
   """
-  def put_config(id, config_options, agent \\ :any)
+  def put_config(id, config_options, agent \\ :any, model \\ nil)
 
-  def put_config(id, config_options, agent) when is_list(config_options) do
+  def put_config(id, config_options, agent, model) when is_list(config_options) do
+    learned = fn -> ModelOptions.learn(model_options(id), config_options, model) end
+
     if driver(id) == "acpRegistry" and
-         :persistent_term.get({__MODULE__, id, :config}, nil) != config_options and
+         (:persistent_term.get({__MODULE__, id, :config}, nil) != config_options or
+            learned.() != model_options(id)) and
          locked(id, fn ->
-           runs?(id, agent) and
+           if runs?(id, agent) do
+             put_model_options(id, learned.())
              HalC2.PersistentTerm.put({__MODULE__, id, :config}, config_options)
+           end
          end) == :ok,
        do: HalC2.Settings.notify_providers()
 
     :ok
   end
 
-  def put_config(_id, _config_options, _agent), do: :ok
+  def put_config(_id, _config_options, _agent, _model), do: :ok
+
+  # What each of a registry instance's models has for its own options.
+  defp model_options(id),
+    do: :persistent_term.get({__MODULE__, id, :model_options}, %ModelOptions{})
+
+  defp put_model_options(id, held) do
+    if held != model_options(id),
+      do: HalC2.PersistentTerm.put({__MODULE__, id, :model_options}, held)
+
+    :ok
+  end
 
   @doc """
   Records `value` as what the registry session option `option` now holds because a
-  session set it, as `put_config/3` does for `agent`'s runtime. A probe keeps it over
-  the agent's default (`publish_staged/3`); defaults a session merely reports do not.
+  session on `model` set it, as `put_config/4` does for `agent`'s runtime. A probe keeps
+  it over the agent's default (`publish_staged/3`); defaults a session merely reports do
+  not.
   """
-  def put_option(id, option, value, agent \\ :any) do
+  def put_option(id, option, value, agent \\ :any, model \\ nil) do
     # Recorded apart too, for a probe that publishes after a `forget/1` emptied the
     # config; and in one lock with the config, so a probe's publish is not undone.
     if driver(id) == "acpRegistry" and
          locked(id, fn ->
            if runs?(id, agent) do
-             session_set(id, %{option => value})
              key = {__MODULE__, id, :config}
              old = :persistent_term.get(key, [])
+             held = model_options(id)
+
+             own? =
+               model != nil and
+                 Enum.any?(
+                   old ++ Map.get(held.learned, model, []),
+                   &(&1["id"] == option and ModelOptions.own?(&1))
+                 )
+
+             models =
+               if own?, do: ModelOptions.set(held, old, model, option, value), else: held
+
+             session_set(id, %{if(own?, do: {model, option}, else: option) => value})
+             put_model_options(id, models)
+
+             # The config may describe another model, that of the last session to report.
+             others? = own? and model != held.current
 
              new =
-               Enum.map(
-                 old,
-                 &if(&1["id"] == option, do: Map.put(&1, "currentValue", value), else: &1)
-               )
+               for o <- old,
+                   do:
+                     if(o["id"] == option and not others?,
+                       do: Map.put(o, "currentValue", value),
+                       else: o
+                     )
 
-             new != old and HalC2.PersistentTerm.put(key, new) == :ok
+             if new != old, do: HalC2.PersistentTerm.put(key, new)
+             if new != old or models != held, do: :ok
            end
-         end),
+         end) == :ok,
        do: HalC2.Settings.notify_providers()
 
     :ok
@@ -3416,6 +3464,19 @@ defmodule HalC2.Acp do
 
   def session_options(_config), do: []
 
+  @doc "The session options offered with the model `model` of a registry instance."
+  def session_options(id, model) do
+    options = :persistent_term.get({__MODULE__, id, :config}, [])
+    id |> model_options() |> ModelOptions.for_model(options, model) |> session_options()
+  end
+
+  @doc """
+  The options of a session gone from the model `from`, where it reported `options`, to
+  `model` without saying what it offers there.
+  """
+  def moved_options(id, options, from, model),
+    do: ModelOptions.for_model(%{model_options(id) | current: from}, options, model)
+
   @doc """
   Checks a value a client picked for a registry session option against the option
   `session_options/1` offers: `:ok`, `:skip` for an option the session does not
@@ -3453,10 +3514,19 @@ defmodule HalC2.Acp do
   defp plan_option?(%{"category" => "mode"} = option) do
     option
     |> choices()
-    |> Enum.any?(&(&1["value"] in ["plan", "architect"]))
+    |> Enum.any?(&plan_mode?(&1["value"]))
   end
 
   defp plan_option?(_option), do: false
+
+  @doc """
+  Whether a mode is the agent's own for planning, `plan` or `architect`. Copilot names its
+  modes by address (".../session-modes#plan"), where the part after the "#" says.
+  """
+  def plan_mode?(mode) when is_binary(mode),
+    do: mode |> String.split("#") |> List.last() |> Kernel.in(["plan", "architect"])
+
+  def plan_mode?(_mode), do: false
 
   # Whether `value` is one `option` can hold: a choice it lists, or a boolean's.
   defp offers?(_option, nil), do: false
@@ -3526,12 +3596,14 @@ defmodule HalC2.Acp do
 
   defp option_label(option), do: text(option["name"]) || option["id"]
 
-  defp with_options(models, []), do: models
-
-  defp with_options(models, options) do
+  defp with_options(models, id) do
     Enum.map(models, fn model ->
       own = get_in(model, ["capabilities", "optionDescriptors"]) || []
-      Map.put(model, "capabilities", %{"optionDescriptors" => own ++ taken(options, model)})
+
+      case id |> session_options(model["slug"]) |> taken(model) do
+        [] -> model
+        options -> Map.put(model, "capabilities", %{"optionDescriptors" => own ++ options})
+      end
     end)
   end
 
