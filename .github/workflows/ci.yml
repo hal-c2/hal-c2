@@ -471,8 +471,8 @@ jobs:
   # GPL-3.0 (PropCheck), so in their own environment: apps/server-ex/prop/README.md.
   # They run the real code on sampled cases and take over an hour, nearly all of it one
   # file at a time, split by file so one failed property re-runs a part of that. New files
-  # join a partition on their own. Five partitions take about 12 minutes each: of three,
-  # most ran into the job's limit (#2579), so add one before they near it again.
+  # join a partition on their own. Five partitions take about 12 minutes each, where
+  # most of three ran into the job's limit (#2579): add another before they near it again.
   # ExUnit deals the files to partitions round-robin by name, blind to their cost, so the
   # two heaviest, the planner's at about eight minutes and the code review's at up to
   # fifteen, run in a shard each: the partition that drew the planner's with the next
