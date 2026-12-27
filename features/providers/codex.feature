@@ -2204,8 +2204,11 @@ Feature: Codex
     When the user runs a turn and checks usage
     Then the session and usage for that turn come from the configured CODEX_HOME
 
-  # Upstream #36526: resume stopped provider threads natively.
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. Codex runs a turn with no
+  # input on the thread as it stands since 0.133; before, it ended one at once, so the MC
+  # refuses the resume there and asks for a message (hal-c2/hal-c2#2717). Desktop and mobile
+  # offer Resume; neither has run this scenario yet.
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Codex resumes a stopped thread without a new user message
     When the user resumes a stopped Codex turn whose input was accepted
     Then Codex continues its saved session with an empty prompt

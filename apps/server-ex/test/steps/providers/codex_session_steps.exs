@@ -8,6 +8,7 @@ defmodule HalC2.Steps.Providers.CodexSession do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.JsonRpc.Connection
+  alias HalC2.StreamState
   alias HalC2.Subprocess.Orphans
   alias HalC2.Test.Mc.World
 
@@ -47,6 +48,58 @@ defmodule HalC2.Steps.Providers.CodexSession do
     assert {pid, runtime.conn, Connection.os_pid(runtime.conn)} == context.session
     assert count(context, "thread/start") == 1
     assert count(context, "thread/resume") == 0
+    context
+  end
+
+  # --- resuming a stopped turn -------------------------------------------------------
+
+  # The user stops a turn Codex had taken up, then resumes the thread with nothing new
+  # to say.
+  step "the user resumes a stopped Codex turn whose input was accepted", context do
+    context = context |> World.agents() |> World.launch_on("Resumed", "codex", "wait for it")
+
+    World.await_thread(context, "Resumed", fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["startedAt"] != nil))
+    end)
+
+    [running] = World.runs(context, "Resumed")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "Resumed"),
+        "runId" => running["id"]
+      })
+
+    World.await_runs(context, "Resumed", ["interrupted"])
+
+    context =
+      World.dispatch_message(context, "Resumed", "", %{
+        "manualContinuationOfRunId" => running["id"]
+      })
+
+    assert {:ok, _} = context.reply
+    Map.put(context, :stopped_run, running["id"])
+  end
+
+  step "Codex continues its saved session with an empty prompt", context do
+    World.await_runs(context, "Resumed", ["interrupted", "completed"])
+    [_, resumed] = World.runs(context, "Resumed")
+    assert resumed["id"] != context.stopped_run
+    [first, again] = World.codex_requests(context, "turn/start")
+    assert again["threadId"] == first["threadId"]
+    assert again["input"] == []
+
+    messages = context |> World.stream("Resumed") |> StreamState.list("message")
+    shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
+    assert shown == ["wait for it"]
+    assert answers(context, "Resumed") == ["continued the stopped turn"]
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed thread")
+           )
+
     context
   end
 

@@ -2472,10 +2472,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Only a native thread that has run nothing takes it (`:unused`), since a rewind of Codex
   # cannot take it back out (`givenHistory` on the provider turn). What a conversation
   # already going missed stays ahead of the message, as does all of it on a Codex from
-  # before `thread/inject_items` (0.121).
+  # before `thread/inject_items` (0.121), and what a resume with nothing else to say is
+  # handed (`Handoff.bare_resume?/1`).
   defp give_history(state, turn) do
     with true <- state.native_thread_id != nil and state[:unused] == state.native_thread_id,
-         {items, text} <- history_items(turn) do
+         {items, text} <- history_items(turn),
+         false <- turn[:resume] == true and String.trim(text) == "" do
       case inject(state, items) do
         {:ok, _} -> {:ok, Map.merge(turn, %{text: text, given_history: true})}
         {:error, reason} -> not_given(turn, reason)

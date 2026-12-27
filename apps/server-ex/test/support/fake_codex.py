@@ -398,6 +398,7 @@ page_size = int(os.environ.get("FAKE_CODEX_PAGE_SIZE", "0"))
 turns = 0
 finishing = False  # "finishing": the turn ends as a steer for it arrives
 closing = False  # "closing": the turn takes a steer, answers it and ends before it replies
+stopped_last = False  # turn/interrupt ended the last turn
 overloading = False  # "overloaded": the turn, and the MC's retries of it, end overloaded
 for line in sys.stdin:
     msg = json.loads(line)
@@ -699,6 +700,13 @@ for line in sys.stdin:
         if overloading:
             error = {"message": "Selected model is at capacity. Please try a different model.", "codexErrorInfo": "serverOverloaded"}
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": error}}})
+            continue
+        # With no input a stopped turn goes on, here as the first turn of a later app-server
+        # too, and says so.
+        resumed = not params["input"] and (stopped_last or turns == 1)
+        stopped_last = False
+        if resumed:
+            say(ctx, "say continued the stopped turn")
             continue
         if not params["input"]:
             waiting_ctx = ctx
@@ -1286,6 +1294,7 @@ for line in sys.stdin:
         )
         if not ignore:
             interrupted_turns.add(params["turnId"])
+            stopped_last = True
         # While the file FAKE_CODEX_HOLD_INTERRUPT names exists, a stop waits, bounded as a
         # held steer is.
         hold_deadline = time.time() + 120

@@ -505,9 +505,10 @@ defmodule HalC2.Orchestration.Rollback do
   # How many of the user's messages the `dropped` turns of the runs `later` gave the
   # provider, which is what a Codex that drops by count counts. A run gave its own
   # once, however many turns it took (each retry of an overloaded one is another), and
-  # none when it only had Codex go on with its goal. What the user steered it to counts
-  # too, but only in a run that completed: a stopped or failed one may hold a steer Codex
-  # never read. Too few leaves some of a dropped turn; too many drops one the user kept.
+  # none when it only had Codex go on with its goal or a stopped turn. What the user
+  # steered it to counts too, but only in a run that completed: a stopped or failed one
+  # may hold a steer Codex never read. Too few leaves some of a dropped turn; too many
+  # drops one the user kept.
   defp user_messages(state, later, dropped) do
     ordinals = MapSet.new(dropped, & &1["ordinal"])
     runs = for run <- later, run["ordinal"] in ordinals, into: %{}, do: {run["id"], run}
@@ -520,7 +521,7 @@ defmodule HalC2.Orchestration.Rollback do
         own = id == run["userMessageId"]
 
         cond do
-          own and goal_resumed?(message) -> count - 1
+          own and (goal_resumed?(message) or turn_resumed?(message)) -> count - 1
           own or run["status"] != "completed" or message["steer"] != nil -> count
           true -> count + 1
         end
@@ -534,6 +535,12 @@ defmodule HalC2.Orchestration.Rollback do
     do:
       message["attachments"] in [nil, []] and
         HalC2.Codex.Goals.parse(message["text"] || "") == :resume
+
+  # A Resume with nothing to say (`Handoff.bare_resume?/1`).
+  defp turn_resumed?(message),
+    do:
+      is_binary(message["resumedRunId"]) and message["attachments"] in [nil, []] and
+        String.trim(message["text"] || "") == ""
 
   defp rewind_refusal(provider_thread) do
     instance = provider_thread["providerInstanceId"]
