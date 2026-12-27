@@ -8,7 +8,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Steps.SourceControl.Shared
+  alias HalC2.Steps.SourceControl.{PullRequestThreads, Shared}
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -428,7 +428,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   end
 
   step ~r/^"(?<repository>[^"]+)" reports it is unavailable because (?<reason>.+)$/,
-       %{args: [_repository, reason]} = context do
+       %{args: [repository, reason]} = context do
     case {reason, context.reply} do
       {"the user should run az login", {:ok, %{"providers" => providers, "errors" => errors}}} ->
         # Listed beside the GitHub projects, the Azure one is reported, not raised.
@@ -444,6 +444,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
         assert detail["provider"] == "azure-devops"
         assert detail["reason"] == "cli-unauthenticated"
         assert message =~ "az login"
+
+      {_, {:ok, %{"errors" => errors}}} ->
+        assert [error] = for(e <- errors, e["repository"] == repository, do: e)
+        assert reason =~ ~r/ cannot see it$/
+        # The environment's token is named by its variable as well.
+        reason = String.replace(reason, "environment token", "environment token (GH_TOKEN)")
+        assert error["message"] =~ reason
+        refute error["message"] =~ context.credential.token
 
       {_, reply} ->
         assert {:error, message, detail} = reply
@@ -465,6 +473,80 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
         assert detail["reason"] == "cli-unauthenticated"
         assert message =~ "gh auth login" and message =~ "retry"
     end
+  end
+
+  # Every credential the row's one wins over is there as well, so naming the wrong one shows.
+  step ~r/^the pull requests of the private repository "(?<repository>[^"]+)" are read with (?<credential>the GitHub token saved in Settings|the MC's environment token|the GitHub CLI's login)$/,
+       %{args: [repository, credential]} = context do
+    context = context |> World.gh_config() |> World.gh_sign_in_enterprise("github.com")
+    login = "no token"
+    env = "env-#{System.unique_integer([:positive])}"
+    saved = "saved-#{System.unique_integer([:positive])}"
+
+    if credential != "the GitHub CLI's login", do: World.put_os_env("GH_TOKEN", env)
+    context = World.github_project(context, repository)
+
+    {token, context} =
+      case credential do
+        "the GitHub token saved in Settings" -> {saved, save_github_token(context, saved)}
+        "the MC's environment token" -> {env, context}
+        "the GitHub CLI's login" -> {login, context}
+      end
+
+    Map.put(context, :credential, %{name: credential, token: token})
+  end
+
+  defp save_github_token(context, token) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.SecretResolver)
+    {read, context} = World.call!(context, "hal-c2.readSettings")
+    host = %{"provider" => "github", "token" => %{"value" => token}}
+    settings = Map.put(read["settings"], "sourceControlHosts", %{"github.com" => host})
+    write = %{"settings" => settings, "version" => read["version"]}
+    {_, context} = World.call!(context, "hal-c2.writeSettings", write)
+    HalC2.SecretResolver.await_idle()
+    context
+  end
+
+  # As GitHub hides a private repository: nothing found, then no such repository.
+  step "GitHub says that credential cannot see {string}", %{args: [repository]} = context do
+    World.cli_rules(context, [
+      %{
+        "args" => ["api graphql"],
+        "repository" => repository,
+        "stdin" => ["PullRequestListRepository"],
+        "stderr" => "gh: Could not resolve to a Repository with the name '#{repository}'.\n",
+        "exit" => 1
+      },
+      %{"args" => ["api graphql"], "stdin" => ["PullRequestListSearch"], "pulls" => []},
+      %{"args" => ["api graphql"], "stdin" => ["PullRequestListIndexed"], "pulls" => []}
+    ])
+  end
+
+  step ~r/^it says what to do about (?<credential>.+)$/, %{args: [credential]} = context do
+    assert credential == context.credential.name
+    assert {:ok, %{"errors" => [%{"message" => message}]}} = context.reply
+
+    assert message =~
+             %{
+               "the GitHub token saved in Settings" =>
+                 "Give the token access, or change it in Settings › Source Control.",
+               "the MC's environment token" =>
+                 "Give the token access, or save another in Settings › Source Control",
+               "the GitHub CLI's login" =>
+                 "`gh auth login`, or save a token in Settings › Source Control."
+             }[credential]
+
+    # And it is the one the refused read was sent with.
+    sent =
+      for call <- World.cli_calls(context, "api graphql"),
+          call["stdin"] =~ "PullRequestListRepository",
+          do: call["ghToken"] || ""
+
+    expected = if credential == "the GitHub CLI's login", do: "", else: context.credential.token
+    assert [_ | _] = sent
+    assert Enum.uniq(sent) == [expected]
+    context
   end
 
   defp bad_gateway(repository) do
@@ -690,6 +772,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   end
 
   step "the user is looking at the pull request list", context do
+    watch_refreshes(context)
+  end
+
+  defp watch_refreshes(context) do
     Mc.ensure(HalC2.PullRequests.Refreshes)
     id = System.unique_integer([:positive])
     shape = %{"type" => "pullRequestRefreshes", "mc" => Atom.to_string(node())}
@@ -727,13 +813,17 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   end
 
   step "the client is told to refresh the list", context do
+    await_refresh(context)
+  end
+
+  defp await_refresh(context) do
     {id, before} = context.refreshes
 
     {frame, client} =
       Mc.await(World.client(context), &(&1["t"] == "pullRequestRefreshes" and &1["id"] == id))
 
     assert frame["revision"] > before
-    World.put_client(context, client)
+    context |> World.put_client(client) |> Map.put(:refreshes, {id, frame["revision"]})
   end
 
   step "the user refreshes the pull request list by hand", context do
@@ -3160,5 +3250,144 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     assert {:ok, %{"errors" => []}} = context.reply
     assert Enum.sort(hosted_numbers(context)) == Enum.to_list(1..90)
     context
+  end
+
+  # The page lists the project before the user types. GitHub lists the pull request then,
+  # and answers a search for "toa", of whole words, with none.
+  step "pull request {int} is titled {string}", %{args: [number, title]} = context do
+    Mc.ensure(HalC2.PullRequests.Reads)
+
+    context =
+      context
+      |> World.cli_rules([
+        %{"args" => ["api graphql"], "stdin" => ["PullRequestListSearch", "toa"], "pulls" => []},
+        # The search holds the repositories, so its empty answer stands.
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestListIndexed"],
+          "pulls" => [Shared.gh_pr("acme/shop", number)]
+        },
+        %{
+          "args" => ["api graphql"],
+          "repository" => "acme/shop",
+          "stdin" => ["PullRequestList"],
+          "pulls" => [Shared.gh_pr("acme/shop", number, %{"title" => title})]
+        }
+      ])
+      |> list()
+
+    assert {"acme/shop", number} in listed(context)
+    context
+  end
+
+  step "pull request {int} is listed", %{args: [number]} = context do
+    assert Enum.map(entries(context), &{&1["repository"], &1["number"]}) ==
+             [{"acme/shop", number}]
+
+    Map.put(context, :pr_number, number)
+  end
+
+  step "it is still listed once the host's own search has answered", context do
+    assert [search] =
+             Enum.filter(
+               listings_of(context, "acme/shop"),
+               &((&1["variables"]["q"] || "") =~ ~s("#{context.query}"))
+             )
+
+    assert search["query"] =~ "PullRequestListSearch"
+    assert {:ok, %{"errors" => []}} = context.reply
+    assert {"acme/shop", context.pr_number} in listed(context)
+    context
+  end
+
+  step "{string} and {string} work on #12 and {string} is settled",
+       %{args: [live, settled, settled]} = context do
+    context =
+      context
+      |> PullRequestThreads.link("acme/shop", 12, live)
+      |> PullRequestThreads.link("acme/shop", 12, settled)
+
+    id = World.thread_id(context, settled)
+    {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  step "the user continues #12 from the pull requests page", context do
+    {context, threads} = linked_threads(context, 12)
+    Map.put(context, :continued, Map.new(threads, &{&1["title"], &1}))
+  end
+
+  step "{string} can be opened directly", %{args: [title]} = context do
+    id = World.thread_id(context, title)
+
+    assert %{"id" => ^id, "settled" => false, "archivedAt" => nil} = context.continued[title]
+    context
+  end
+
+  step "{string} is offered under the pull request's settled threads",
+       %{args: [title]} = context do
+    id = World.thread_id(context, title)
+    assert %{"id" => ^id, "archivedAt" => nil} = context.continued[title]
+    settled = for {title, %{"settled" => true}} <- context.continued, do: title
+    assert settled == [title]
+    context
+  end
+
+  # What the new thread is made from.
+  step "starting a new thread on #12 is still offered", context do
+    pull = Shared.gh_pr("acme/shop", 12, %{"isCrossRepository" => false})
+    context = World.cli_rules(context, %{"args" => ["pr view 12 "], "stdout" => pull})
+    input = %{"cwd" => World.project(context, "acme/shop").root, "reference" => "12"}
+
+    assert {{:ok, %{"pullRequest" => %{"number" => 12, "state" => "open"}}}, context} =
+             World.call(context, "git.resolvePullRequest", input)
+
+    context
+  end
+
+  step "the user is viewing the Pull Requests list", context do
+    context = context |> watch_refreshes() |> list()
+    assert {"acme/shop", 1} in listed(context)
+    assert {context, []} = linked_threads(context, 1)
+    context
+  end
+
+  # Each change is told to the client, which reads the count once for it. The sync that
+  # reads the hosts on a timer has none here (`PullRequestThreads.link/4`).
+  step "a thread is linked to or unlinked from a pull request", context do
+    context = context |> PullRequestThreads.link("acme/shop", 1, "Tax work") |> await_refresh()
+    {context, linked} = linked_threads(context, 1)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.pull-request.unlink",
+        "threadId" => World.thread_id(context, "Tax work"),
+        "host" => "github.com",
+        "repository" => "acme/shop",
+        "number" => 1
+      })
+
+    context = await_refresh(context)
+    {context, unlinked} = linked_threads(context, 1)
+    Map.put(context, :linked_counts, {length(linked), length(unlinked)})
+  end
+
+  step "the pull request's linked-thread count updates immediately from the link change event without polling",
+       context do
+    assert context.linked_counts == {1, 0}
+    assert :sys.get_state(HalC2.PullRequests.Sync).interval == nil
+    context
+  end
+
+  defp linked_threads(context, number) do
+    {%{"threads" => threads}, context} =
+      World.call!(context, "pullRequests.linkedThreads", %{
+        "projectId" => World.project(context, "acme/shop").id,
+        "repository" => "acme/shop",
+        "number" => number
+      })
+
+    {context, threads}
   end
 end

@@ -473,6 +473,93 @@ defmodule HalC2.PullRequestSyncTest do
     assert :ok = Discovery.sweep()
   end
 
+  describe "the threads linked to a pull request" do
+    setup %{dir: dir} do
+      rules!(dir, [stack_rule(404), summary_rule("OPEN", nil)])
+      start_supervised!(HalC2.PullRequests.Refreshes)
+      {:ok, _} = HalC2.PullRequests.Refreshes.subscribe(self())
+      start_supervised!({Sync, interval: nil})
+      # The start's own.
+      assert_receive {:hal_c2_pull_request_refreshes, _, _}, HalC2.Test.Wait.ms()
+      :ok
+    end
+
+    # What a client that reads when told shows after `fun`, and how often it was told.
+    defp told(id, fun) do
+      {:ok, _} = fun.()
+      for _ <- 1..2, do: told_rows(id)
+      :sys.get_state(HalC2.PullRequests.Refreshes)
+      ref = Map.put(ref(5), "projectId", "p1")
+      {:ok, %{"threads" => threads}} = HalC2.PullRequests.linked_threads(ref)
+      {bumps(0), Enum.map(threads, &{&1["title"], &1["settled"], &1["archivedAt"] != nil})}
+    end
+
+    # The thread's row reaches the sync, which may write to the thread for it.
+    defp told_rows(id) do
+      :ok = HalC2.Streams.flush_shell(id)
+      :sys.get_state(HalC2.Shell)
+      for _ <- 1..3, do: :sys.get_state(Sync)
+    end
+
+    defp bumps(n) do
+      receive do
+        {:hal_c2_pull_request_refreshes, _, _} -> bumps(n + 1)
+      after
+        0 -> n
+      end
+    end
+
+    test "are told to clients when a link or its thread changes, not when a sync reads" do
+      id = thread!("t-told")
+      command = &Orchestration.dispatch(Map.merge(%{"threadId" => id}, &1))
+
+      assert {1, [{"t-told", false, false}]} = told(id, fn -> link(id, 5, "manual") end)
+      assert [%{"snapshot" => %{"state" => "open"}}] = pull_requests(id)
+
+      assert {0, [_]} = told(id, fn -> {:ok, Sync.sweep()} end)
+
+      assert {1, [{"t-told", true, false}]} =
+               told(id, fn -> command.(%{"type" => "thread.settle"}) end)
+
+      assert {1, [{"t-told", false, false}]} =
+               told(id, fn -> command.(%{"type" => "thread.unsettle"}) end)
+
+      assert {1, [{"t-told", false, true}]} =
+               told(id, fn -> command.(%{"type" => "thread.archive"}) end)
+
+      assert {1, [_]} = told(id, fn -> command.(%{"type" => "thread.unarchive"}) end)
+      assert {1, []} = told(id, fn -> unlink(id, 5) end)
+      # A thread that links nothing is on no pull request.
+      assert {0, []} = told(id, fn -> command.(%{"type" => "thread.settle"}) end)
+    end
+
+    test "are told to clients once a sync runs again" do
+      id = thread!("t-down")
+      assert {1, [_]} = told(id, fn -> link(id, 5, "manual") end)
+      :ok = stop_supervised(Sync)
+      {:ok, _} = unlink(id, 5)
+      :ok = HalC2.Streams.flush_shell(id)
+      assert bumps(0) == 0
+
+      assert {1, []} = told(id, fn -> {:ok, start_supervised!({Sync, interval: nil})} end)
+    end
+
+    # A release upgrade from before clients were told of links (upstream #35865).
+    test "are told to clients by a sync upgraded from before it did" do
+      id = thread!("t-upgraded")
+      assert {1, [_]} = told(id, fn -> link(id, 5, "manual") end)
+      new = thread!("t-new")
+
+      :ok = :sys.suspend(Sync)
+      :sys.replace_state(Sync, &Map.delete(&1, :linked))
+      :ok = :sys.change_code(Sync, Sync, nil, nil)
+      :ok = :sys.resume(Sync)
+
+      assert :sys.get_state(Sync).linked == %{}
+      assert {1, [_, _]} = told(new, fn -> link(new, 5, "manual") end)
+    end
+  end
+
   test "a settled thread discovery could not decide is decided after a restart",
        %{dir: dir, root: root} do
     clock = :atomics.new(1, [])
@@ -1661,6 +1748,24 @@ defmodule HalC2.PullRequestSyncTest do
 
     assert %{^gone => %{"state" => "open"}} = HalC2.PullRequests.summaries([ref(1), ref(2), gone])
     assert length(folders.()) == before + 1
+  end
+
+  test "github.com is read with no checkout there, a self-hosted server is not", %{
+    dir: dir,
+    root: root
+  } do
+    {_, 0} = System.cmd("git", ~w(remote remove origin), cd: root)
+    rules!(dir, [reopened_rule(), stack_rule()])
+    enterprise = %{ref(1) | "host" => "github.acme.test"}
+
+    assert %{"state" => "open"} = HalC2.PullRequests.summaries([ref(1)])[ref(1)]
+    assert {:ok, %{"layers" => [_ | _]}} = HalC2.PullRequests.stack(ref(1), false)
+
+    # Which account an action there would act as, nothing says.
+    assert {:error, _} = HalC2.PullRequests.detail(ref(1))
+
+    assert %{^enterprise => {:error, :no_checkout}} = HalC2.PullRequests.summaries([enterprise])
+    assert length(graphql_calls(dir, "PullRequestSummaries")) == 1
   end
 
   # Upstream #17800, #36901.

@@ -38,6 +38,7 @@ defmodule HalC2.PullRequests do
     Reads,
     Refreshes,
     SeenCommit,
+    Sync,
     ViewedMarks
   }
 
@@ -708,14 +709,14 @@ defmodule HalC2.PullRequests do
               ),
             else: page.items
 
-        %{
-          key: key(project),
-          entries:
-            for(
-              item <- items,
+        read =
+          for item <- items,
               GitHub.row_match?(item, input["filters"], viewer, false),
               do: entry(project, item, viewer, at)
-            ),
+
+        %{
+          key: key(project),
+          entries: read ++ missed_by_search(project, opts, page),
           errors: [],
           truncated: page.truncated,
           next:
@@ -728,6 +729,46 @@ defmodule HalC2.PullRequests do
       {:error, _} = error ->
         failed(project, unreadable(project, error))
     end
+  end
+
+  # GitHub's search matches whole words only. The rows of the listing without the words,
+  # as last read, that hold them as typed and that `page` does not: those that belong on
+  # this page by their update time, so a continuation repeats none. A row cannot be judged
+  # by its checks, so a search narrowed by them is left as GitHub answered it.
+  defp missed_by_search(project, opts, page) do
+    words = String.downcase(String.trim(opts.query || ""))
+    key = reads_key(project, nil, {:list, %{opts | query: nil, cursor: nil}})
+
+    with true <- words != "" and opts.filters["checks"] == nil,
+         {:ok, listing, at} <- key && Reads.last_good(key, now(), @last_good) do
+      read = MapSet.new(page.items, & &1["number"])
+      last = if page.truncated and page.items != [], do: oldest(page.items)
+
+      for item <- listing.items,
+          item["number"] not in read,
+          GitHub.row_match?(item, opts.filters, opts.viewer, false),
+          holds?(item, words),
+          on_page?(item, opts.cursor, last),
+          do: entry(project, item, opts.viewer, at)
+    else
+      _ -> []
+    end
+  end
+
+  defp holds?(item, words),
+    do:
+      Enum.any?(
+        [item["title"], item["headBranch"], "##{item["number"]}"],
+        &String.contains?(String.downcase(&1), words)
+      )
+
+  defp on_page?(item, cursor, last) do
+    at = item["updatedAt"]
+
+    (last == nil or older?(last, at)) and
+      (cursor == nil or
+         (no_newer?(at, cursor.boundary) and
+            not (same_instant?(at, cursor.boundary) and item["number"] in cursor.seen)))
   end
 
   # A repository GitHub keeps giving up on is held back from background reads
@@ -856,6 +897,9 @@ defmodule HalC2.PullRequests do
       detail =~ ~r/HTTP 401|bad credentials/i ->
         "#{host} did not accept the sign-in. Sign in again and retry."
 
+      project.kind == "github" and unseen?(detail) ->
+        "#{host} refused #{project.repository}: #{unseen_by(HalC2.GitHub.credential(host))}"
+
       detail =~ ~r/HTTP 403/ ->
         "#{host} refused access to #{project.repository}. Check that this account may read it."
 
@@ -866,6 +910,26 @@ defmodule HalC2.PullRequests do
         detail
     end
   end
+
+  # GitHub answers a private repository a credential cannot see as one that is not there.
+  defp unseen?(detail),
+    do: detail =~ ~r/HTTP 40[34]|Could not resolve to a Repository|cannot be searched/
+
+  # Several credentials can be there at once, so the refused one is named, with the way out.
+  defp unseen_by(:saved),
+    do:
+      "the GitHub token saved in Settings cannot see it. Give the token access, or change " <>
+        "it in Settings › Source Control."
+
+  defp unseen_by({:env, name}),
+    do:
+      "the MC's environment token (#{name}) cannot see it. Give the token access, or save " <>
+        "another in Settings › Source Control, which is used instead."
+
+  defp unseen_by(:login),
+    do:
+      "the GitHub CLI's login cannot see it. Switch to an account that can with " <>
+        "`gh auth login`, or save a token in Settings › Source Control."
 
   defp reason({:error, {reason, detail}}) when is_atom(reason),
     do: @requirements[reason] || detail
@@ -1543,18 +1607,26 @@ defmodule HalC2.PullRequests do
   def stack(ref, details? \\ true) do
     # Only GitHub has native stacks; on another host a pull request is in none.
     if ref_kind(ref) in [nil, "github"],
-      do: read(ref, "stack", fn _project, ctx -> GitHub.stack(ctx, details?) end),
+      do:
+        read(
+          ref,
+          "stack",
+          fn _project, ctx -> GitHub.stack(ctx, details?) end,
+          ["github"],
+          with_public_hosts(projects())
+        ),
       else: {:ok, nil}
   end
 
   @doc """
-  Summaries for pull requests on this MC's GitHub, Forgejo, Bitbucket Cloud, Azure
-  DevOps and GitLab hosts, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
+  Summaries for pull requests on github.com, codeberg.org, Bitbucket Cloud and the GitHub,
+  Forgejo, Azure DevOps and GitLab hosts this MC has a checkout on, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
   when known, and `"knownActivities"` for GitHub activities that quote what was said,
   `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per checkout, up to
   four at once: the one of the ref's project when that is on its host, else any there, so
   refs naming no project share one batch per host; on Forgejo through the ref's own checkout when it is on that server, else any
-  checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
+  checkout there (`HalC2.PullRequests.Forgejo`); on github.com and codeberg.org with no
+  checkout there as the CLI is signed in to them; on Bitbucket Cloud over its API, with
   no checkout (`HalC2.PullRequests.Bitbucket`); on Azure DevOps through a checkout of
   the ref's repository (`HalC2.PullRequests.Azure`); on GitLab with `glab` through a
   checkout on its host (`HalC2.PullRequests.GitLab.summary/2`). A ref the host left unanswered is
@@ -1570,7 +1642,7 @@ defmodule HalC2.PullRequests do
     # A host whose plugin is off answers no summaries, so thread wakes and
     # linked-PR sync go quiet for it until the plugin is on again; the links
     # and subscriptions themselves are kept.
-    all_projects = projects()
+    all_projects = with_public_hosts(projects())
     gates = host_plugin_gates(all_projects)
     all = Enum.filter(all_projects, &gate_on?(gates, &1.kind))
     forgejo = Enum.filter(all, &(&1.kind == "forgejo"))
@@ -2318,7 +2390,7 @@ defmodule HalC2.PullRequests do
   for a refresh of review marks alone, which forgets those alone.
   """
   def invalidate(%{"filesViewedOnly" => true, "reference" => %{} = reference}) do
-    with {:ok, project} <- project_for(unpinned(reference), @kinds),
+    with {:ok, project} <- project_for(unpinned(reference), @kinds, projects()),
          do:
            Reads.forget_kinds(project.host, project.repository, reference["number"], [
              :files_viewed
@@ -2375,7 +2447,7 @@ defmodule HalC2.PullRequests do
   end
 
   defp forget(reference) do
-    with {:ok, project} <- project_for(unpinned(reference), @kinds) do
+    with {:ok, project} <- project_for(unpinned(reference), @kinds, projects()) do
       Limits.release(project.host, project.repository)
       Held.forget(project.host, project.repository, reference["number"])
       Reads.expire(project.host, project.repository, reference["number"])
@@ -2556,7 +2628,8 @@ defmodule HalC2.PullRequests do
           "id" => &1["id"],
           "projectId" => &1["projectId"],
           "title" => &1["title"] || "",
-          "archivedAt" => &1["archivedAt"]
+          "archivedAt" => &1["archivedAt"],
+          "settled" => Sync.settled?(&1)
         }
       )
 
@@ -2629,6 +2702,37 @@ defmodule HalC2.PullRequests do
       })
     end
     |> Enum.sort_by(& &1.id)
+  end
+
+  # Hosts `gh` and `fj` are signed in to by name, so a pull request there is read with no
+  # checkout to run them in (upstream #17167). A self-hosted server is known, and its kind
+  # told, by a checkout alone.
+  @public_hosts [
+    %{
+      id: :public,
+      title: "github.com",
+      root: nil,
+      host: "github.com",
+      repository: "",
+      kind: "github",
+      remote_url: nil
+    },
+    %{
+      id: :public,
+      title: "codeberg.org",
+      root: nil,
+      host: "codeberg.org",
+      repository: "",
+      kind: "forgejo",
+      remote_url: "https://codeberg.org"
+    }
+  ]
+
+  # `projects` and, for each public host none of them is on, a stand-in to read it through.
+  # For reads alone: an action runs as the account a checkout there would act as.
+  defp with_public_hosts(projects) do
+    projects ++
+      Enum.reject(@public_hosts, fn public -> Enum.any?(projects, &(&1.host == public.host)) end)
   end
 
   # Worktrees of one repository are separate projects; each repository is read once.
@@ -2966,9 +3070,9 @@ defmodule HalC2.PullRequests do
 
   # The project that serves a reference: its own when the repository is its own,
   # else, for a reference that names a host, a checkout on that host. Only GitHub is
-  # browsed; an operation names the other hosts it can serve in `kinds`.
-  defp project_for(ref, kinds) do
-    all = projects()
+  # browsed; an operation names the other hosts it can serve in `kinds`. `all` is the
+  # projects it may be served by.
+  defp project_for(ref, kinds, all) do
     own = Enum.find(all, &(&1.id == ref["projectId"]))
     repository = String.trim(ref["repository"] || "")
     host = ref["host"] && ref["host"] |> String.trim() |> String.downcase()
@@ -3182,8 +3286,8 @@ defmodule HalC2.PullRequests do
   end
 
   # A GitLab merge request's number goes into the API's paths, so it must be one.
-  defp read(ref, operation, fun, kinds \\ ["github"]) do
-    with {:ok, project} <- project_for(ref, kinds) do
+  defp read(ref, operation, fun, kinds \\ ["github"], projects \\ projects()) do
+    with {:ok, project} <- project_for(ref, kinds, projects) do
       case number_for(project, ref["number"], operation) do
         {:error, _} = refused -> refused
         number -> run(fun, project, number, operation)

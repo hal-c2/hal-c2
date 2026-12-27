@@ -362,6 +362,50 @@ defmodule HalC2.PullRequestsTest do
     refute error["message"] =~ "http"
   end
 
+  # `HalC2.GitHub.gh/3` picks the credential; the message has to name that one.
+  test "a repository GitHub hides names the credential it refused, not its value", %{dir: dir} do
+    names = ~w(GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR)
+    was = Map.new(names, &{&1, System.get_env(&1)})
+
+    on_exit(fn ->
+      for {n, v} <- was, do: if(v, do: System.put_env(n, v), else: System.delete_env(n))
+    end)
+
+    Enum.each(names, &System.delete_env/1)
+    System.put_env("GH_CONFIG_DIR", dir)
+
+    reason = fn stderr ->
+      rules!(dir, [
+        viewer_rule(),
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestList"],
+          "exit" => 1,
+          "stderr" => stderr
+        }
+      ])
+
+      {:ok, nil} = PullRequests.invalidate(%{})
+      assert {:ok, %{"errors" => [error]}} = PullRequests.list(%{"state" => "open"})
+      error["reason"]
+    end
+
+    hidden = "gh: Could not resolve to a Repository with the name 'acme/widgets'.\n"
+    sso = "gh: Resource protected by organization SAML enforcement. (HTTP 403)\n"
+
+    for stderr <- [hidden, sso, "gh: Not Found (HTTP 404)\n"],
+        do: assert(reason.(stderr) =~ "the GitHub CLI's login cannot see it.")
+
+    System.put_env("GITHUB_TOKEN", "s3cret-value")
+    named = reason.(hidden)
+    assert named =~ "the MC's environment token (GITHUB_TOKEN) cannot see it."
+    refute named =~ "s3cret"
+
+    # gh takes GH_TOKEN first.
+    System.put_env("GH_TOKEN", "s3cret-other")
+    assert reason.(hidden) =~ "(GH_TOKEN) cannot see it."
+  end
+
   test "a hiccup is worth trying again, a refusal is not, whatever names it quotes" do
     for detail <- [
           "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
@@ -449,6 +493,101 @@ defmodule HalC2.PullRequestsTest do
 
     assert {:ok, %{"entries" => [_ | _]}} = PullRequests.list(%{"state" => "open"})
     assert Enum.any?(listings(dir), &(&1["query"] =~ "PullRequestListRepository"))
+  end
+
+  describe "a search by part of a word" do
+    setup do
+      start_supervised!(HalC2.PullRequests.Reads)
+      :ok = clock(0)
+      on_exit(fn -> Application.delete_env(:hal_c2, :pull_requests_clock) end)
+    end
+
+    @toast "2026-03-05T00:00:00Z"
+
+    # GitHub lists `rows`, and answers a search for words with `found`.
+    defp partial_rules!(dir, rows, found) do
+      # A continuation asks for those last updated up to where the page before ended.
+      after_page =
+        for %{"updatedAt" => at} <- found do
+          up_to = Enum.filter(found, &(&1["updatedAt"] <= at))
+          %{"args" => ["api graphql"], "stdin" => ["updated:<=#{at}"], "pulls" => up_to}
+        end
+
+      rules!(
+        dir,
+        after_page ++
+          [
+            viewer_rule(),
+            %{"args" => ["api graphql"], "stdin" => ["PullRequestListIndexed"], "pulls" => rows},
+            %{
+              "args" => ["api graphql"],
+              "stdin" => ["PullRequestListSearch", ~S(\")],
+              "pulls" => found
+            },
+            %{"args" => ["api graphql"], "stdin" => ["PullRequestList"], "pulls" => rows}
+          ]
+      )
+    end
+
+    defp numbers(input) do
+      assert {:ok, %{"errors" => [], "entries" => entries} = listing} =
+               PullRequests.list(Map.put(input, "state", "open"))
+
+      {Enum.map(entries, & &1["number"]), listing}
+    end
+
+    test "keeps the rows already listed that hold it, beside what GitHub found", %{dir: dir} do
+      toast = pr(42, @toast, %{"title" => "Completed Toast"})
+      branch = pr(41, "2026-03-04T00:00:00Z", %{"headRefName" => "fix/toaster"})
+      other = pr(40, "2026-03-03T00:00:00Z", %{"title" => "Charge tax"})
+      body = pr(39, "2026-03-02T00:00:00Z", %{"title" => "Notices"})
+      partial_rules!(dir, [toast, branch, other, body], [toast, body])
+
+      # Nothing was listed before: what GitHub finds is all there is.
+      assert {[42, 39], _} = numbers(%{"query" => "toa"})
+
+      assert {[42, 41, 40, 39], _} = numbers(%{})
+      asked = length(listings(dir))
+      clock(31_000)
+      assert {[42, 41, 39], _} = numbers(%{"query" => " TOA "})
+      assert {[42], _} = numbers(%{"query" => "#42"}) |> then(fn {all, l} -> {all -- [39], l} end)
+      # The rows it kept were read before, so the searches are all it asked.
+      assert length(listings(dir)) == asked + 2
+    end
+
+    test "says nothing of a row's checks, nor of rows no longer remembered", %{dir: dir} do
+      partial_rules!(dir, [pr(42, @toast, %{"title" => "Completed toast"})], [])
+      assert {[42], _} = numbers(%{})
+      assert {[], _} = numbers(%{"query" => "toa", "filters" => %{"checks" => "failure"}})
+      assert {[42], _} = numbers(%{"query" => "toa"})
+      assert {:ok, nil} = PullRequests.invalidate(%{})
+      assert {[], _} = numbers(%{"query" => "toa"})
+    end
+
+    test "puts each row on the one page its update time belongs to", %{dir: dir} do
+      day = fn n -> "2026-03-#{String.pad_leading("#{n}", 2, "0")}T00:00:00Z" end
+      found = for n <- 28..1//-1, do: pr(n, day.(n), %{"title" => "toa #{n}"})
+      newer = pr(101, "2026-03-27T12:00:00Z", %{"title" => "Completed toast"})
+      older = pr(102, "2026-03-01T12:00:00Z", %{"title" => "Another toast"})
+      partial_rules!(dir, [newer, older], found)
+      assert {[101, 102], _} = numbers(%{"limit" => 10})
+
+      pages =
+        Stream.unfold(%{}, fn
+          nil ->
+            nil
+
+          input ->
+            {page, listing} = numbers(Map.merge(%{"query" => "toa", "limit" => 10}, input))
+            next = listing["nextCursors"]
+            {page, if(next != %{}, do: %{"cursors" => next})}
+        end)
+        |> Enum.take(6)
+
+      assert length(pages) > 1
+      assert 101 in hd(pages) and 102 in List.last(pages)
+      assert pages |> List.flatten() |> Enum.sort() == Enum.sort([101, 102 | Enum.to_list(1..28)])
+    end
   end
 
   test "a project on another host is unsupported", %{dir: dir} do

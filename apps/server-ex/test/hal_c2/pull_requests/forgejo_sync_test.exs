@@ -228,7 +228,13 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
 
   # Forgejo has no native stacks, GitHub does: one this MC cannot read stays as it was,
   # never recorded as none.
-  test "a GitHub pull request a Forgejo project's thread links is not taken for Forgejo's" do
+  test "a GitHub pull request a Forgejo project's thread links is not taken for Forgejo's",
+       %{tmp_dir: dir} do
+    gh = Path.join(dir, "gh")
+    File.write!(gh, "#!/bin/sh\necho 'gh was asked' >&2\nexit 1\n")
+    File.chmod!(gh, 0o755)
+    put_app_env(:gh_command, gh)
+
     ref = %{
       "projectId" => "p1",
       "host" => "github.com",
@@ -236,7 +242,8 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
       "number" => 7
     }
 
-    assert {:error, _} = HalC2.PullRequests.stack(ref)
+    assert {:error, %{"detail" => detail}} = HalC2.PullRequests.stack(ref)
+    assert detail =~ "gh was asked"
   end
 
   test "without a Forgejo login, a plugin's read says what Forgejo needs, not GitHub",

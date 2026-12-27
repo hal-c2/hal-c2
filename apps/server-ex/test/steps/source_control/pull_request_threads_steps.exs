@@ -24,9 +24,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   # --- resolving and preparing ---------------------------------------------------------
 
-  step ~r/^the user asks to work on the pull request (?<reference>\S+)$/,
+  step ~r/^the user asks to work on the pull request "?(?<reference>[^"\s]+)"?$/,
        %{args: [reference]} = context do
-    context = answer_view(context)
+    context = if context[:elsewhere], do: context, else: answer_view(context)
     root = World.project(context, @repository).root
 
     {reply, context} =
@@ -47,6 +47,102 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
              "headBranch" => "feature/tax",
              "state" => "open"
            }
+
+    context
+  end
+
+  # Pull request 42 of "acme/shop" and one of "acme/other", each with a head of its own.
+  step ~r/^the project's checkout is the Bitbucket repository "acme\/shop"$/, context do
+    context = push_head(context, %{"isCrossRepository" => false, "headRefName" => "feature/tax"})
+    root = context.cwd
+    World.git!(root, ~w(checkout -q -b other-source))
+    head = World.commit!(root, %{"refund.txt" => "refund\n"}, "Refund an order")
+    World.git!(root, ["init", "-q", "--bare", bare("acme/other")])
+    World.git!(root, ["push", "-q", bare("acme/other"), "HEAD:refs/heads/feature/refund"])
+    World.git!(root, ~w(checkout -q main))
+    World.git!(root, ~w(branch -q -D other-source))
+    World.git!(root, ~w(remote set-url origin git@bitbucket.org:acme/shop.git))
+
+    repository = fn name ->
+      %{
+        "full_name" => name,
+        "links" => %{
+          "html" => %{"href" => "https://bitbucket.org/#{name}"},
+          "clone" => [
+            %{"name" => "https", "href" => "https://bitbucket.org/#{name}.git"},
+            %{"name" => "ssh", "href" => "git@bitbucket.org:#{name}.git"}
+          ]
+        }
+      }
+    end
+
+    pull = fn name, title, branch, head ->
+      %{
+        "id" => 42,
+        "title" => title,
+        "state" => "OPEN",
+        "links" => %{
+          "html" => %{"href" => "https://bitbucket.org/#{name}/pull-requests/42"}
+        },
+        "source" => %{
+          "branch" => %{"name" => branch},
+          "repository" => %{"full_name" => name},
+          "commit" => %{"hash" => head}
+        },
+        "destination" => %{
+          "branch" => %{"name" => "main"},
+          "repository" => %{"full_name" => name}
+        }
+      }
+    end
+
+    {base, _log} =
+      FakeHttp.start(%{
+        "/2.0/repositories/acme/shop" => {200, repository.("acme/shop")},
+        "/2.0/repositories/acme/other" => {200, repository.("acme/other")},
+        "/2.0/repositories/acme/shop/pullrequests/42" =>
+          {200, pull.("acme/shop", "Charge tax at checkout", "feature/tax", context.pr_head)},
+        "/2.0/repositories/acme/other/pullrequests/42" =>
+          {200, pull.("acme/other", "Refund an order", "feature/refund", head)}
+      })
+
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "bitbucket-token")
+    Map.put(context, :elsewhere, head)
+  end
+
+  step "pull request {int} of {string} is resolved, not pull request {int} of {string}",
+       %{args: [number, "acme/other", number, "acme/shop"]} = context do
+    assert {:ok, %{"pullRequest" => pr}} = context.reply
+
+    assert pr == %{
+             "number" => number,
+             "title" => "Refund an order",
+             "url" => "https://bitbucket.org/acme/other/pull-requests/#{number}",
+             "baseBranch" => "main",
+             "headBranch" => "feature/refund",
+             "state" => "open"
+           }
+
+    context
+  end
+
+  step "checking it out fetches it from {string}", %{args: [repository]} = context do
+    link = "https://bitbucket.org/acme/other/pull-requests/42"
+
+    for mode <- ["local", "worktree"] do
+      # Not left on the branch the worktree is to have.
+      World.git!(context.cwd, ~w(checkout -q main))
+      assert %{reply: {:ok, prepared}} = prepare(context, mode, link)
+      assert %{"branch" => "feature/refund", "isOnPullRequestHead" => true} = prepared
+      path = prepared["worktreePath"] || context.cwd
+      assert World.git!(path, ~w(branch --show-current)) == "feature/refund"
+      assert World.git!(path, ~w(rev-parse HEAD)) == context.elsewhere
+      assert World.git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "acme/feature/refund"
+
+      assert World.git!(path, ~w(config remote.acme.url)) ==
+               "git@bitbucket.org:#{repository}.git"
+    end
 
     context
   end
@@ -117,6 +213,80 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   step "the user opens that pull request in a new worktree", context do
     start(context, "worktree")
+  end
+
+  step "a local branch already owns the prefix intended for a fork pull request", context do
+    context = fork(context, "sam/shop", "tax", false)
+
+    # Its name, then the one taken in its place.
+    owned =
+      for branch <- ["hal-c2/pr-42", "hal-c2-pr-42"], into: %{} do
+        World.git!(context.cwd, ["checkout", "-q", "-b", branch, "main"])
+        {branch, World.commit!(context.cwd, %{"mine.txt" => "mine\n"}, "Work on #{branch}")}
+      end
+
+    World.git!(context.cwd, ~w(checkout -q main))
+    Map.put(context, :owned, owned)
+  end
+
+  step "the user opens the pull request in a worktree", context do
+    start(context, "worktree")
+  end
+
+  step "the worktree uses a free branch name and preserves the existing branch", context do
+    assert %{"branch" => branch, "worktreePath" => path, "isOnPullRequestHead" => true} =
+             context.prepared
+
+    refute Map.has_key?(context.owned, branch)
+    assert World.git!(path, ~w(branch --show-current)) == branch
+    assert World.git!(path, ~w(rev-parse HEAD)) == context.pr_head
+
+    for {owned, head} <- context.owned,
+        do: assert(World.git!(context.cwd, ["rev-parse", "refs/heads/#{owned}"]) == head)
+
+    context
+  end
+
+  step "a GitHub remote fetches only selected branches excluding the pull request branch",
+       context do
+    context = answer_view(context)
+
+    rules = [
+      "+refs/heads/main:refs/remotes/origin/main",
+      "+refs/heads/release/*:refs/remotes/origin/release/*"
+    ]
+
+    World.git!(context.cwd, ~w(config --unset-all remote.origin.fetch))
+
+    for rule <- rules,
+        do: World.git!(context.cwd, ["config", "--add", "remote.origin.fetch", rule])
+
+    World.git!(context.cwd, ~w(update-ref -d refs/remotes/origin/feature/tax))
+    Map.put(context, :fetch_rules, rules)
+  end
+
+  step "the user checks out that pull request", context do
+    context = prepare(context, "local")
+    assert {:ok, prepared} = context.reply
+    Map.put(context, :prepared, prepared)
+  end
+
+  step "the new local branch tracks its remote branch", context do
+    assert %{"branch" => "feature/tax", "isOnPullRequestHead" => true} = context.prepared
+    root = context.cwd
+    assert World.git!(root, ~w(branch --show-current)) == "feature/tax"
+    assert World.git!(root, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature/tax"
+    assert World.git!(root, ~w(rev-parse @{upstream})) == context.pr_head
+    context
+  end
+
+  step "only that branch is added to the existing fetch mappings", context do
+    assert context.cwd
+           |> World.git!(~w(config --get-all remote.origin.fetch))
+           |> String.split("\n", trim: true) ==
+             context.fetch_rules ++ ["+refs/heads/feature/tax:refs/remotes/origin/feature/tax"]
+
+    context
   end
 
   step "the MC keeps the branch's local commits instead of force-resetting it to the pull request head",
@@ -804,6 +974,113 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
     context
   end
 
+  step ~r/^"(?<title>[^"]+)" is not in a project$/, %{args: [title]} = context do
+    World.create_thread(context, title, nil, %{"projectId" => nil})
+  end
+
+  step ~r/^the project of "(?<title>[^"]+)" has the remote "(?<url>[^"]+)"$/,
+       %{args: [title, url]} = context do
+    project = World.project(context, @repository)
+    World.git!(project.root, ["remote", "set-url", "origin", url])
+    repository = url |> URI.parse() |> Map.fetch!(:path) |> Path.rootname(".git")
+
+    context
+    |> thread(title)
+    |> Map.put(:remote_repository, String.trim_leading(repository, "/"))
+  end
+
+  step ~r/^no project in this environment is checked out from (?<host>\S+)$/,
+       %{args: [host]} = context do
+    # The background's project is on github.com until it has no remote.
+    if host == "github.com",
+      do: World.git!(World.project(context, @repository).root, ~w(remote remove origin))
+
+    refute Enum.any?(PullRequests.projects(), &(&1.host == host))
+    Map.put(context, :host, host)
+  end
+
+  step "the host's command line tool can read pull request {int} of {string}",
+       %{args: [number, repository]} = context do
+    {:ok, pull} = Agent.start_link(fn -> %{title: "Raise the curtain", state: "open"} end)
+
+    context
+    |> Map.put(:elsewhere, %{number: number, repository: repository, pull: pull})
+    |> serve_elsewhere()
+  end
+
+  # A client makes the link of an address itself; a number is made one by the MC, for the
+  # agent that links it in its thread's project.
+  step ~r/^the user links "(?<reference>[^"]+)" to "(?<title>[^"]+)"$/,
+       %{args: [reference, title]} = context do
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+
+    case Regex.run(
+           ~r{^https://([^/]+)/([^/]+/[^/]+)/(?:pull|pulls|pull-requests)/(\d+)$},
+           reference
+         ) do
+      [url, host, repository, number] ->
+        command = %{
+          "type" => "thread.pull-request.link",
+          "threadId" => World.thread_id(context, title),
+          "host" => host,
+          "repository" => repository,
+          "number" => String.to_integer(number),
+          "url" => url,
+          "source" => "manual"
+        }
+
+        {{:ok, _}, context} = World.dispatch(context, command)
+        Map.put(context, :linked, {title, String.to_integer(number)})
+
+      nil ->
+        "#" <> number = reference
+        number = String.to_integer(number)
+        Mc.ensure(HalC2.Mcp)
+
+        assert {:ok, %{"alreadyLinked" => false}} =
+                 World.mcp_tool(context, title, "link_pull_request", %{
+                   "repository" => context.remote_repository,
+                   "number" => number
+                 })
+
+        Map.put(context, :linked, {title, number})
+    end
+  end
+
+  step "the link points at {string}", %{args: [url]} = context do
+    {title, number} = context.linked
+    assert await_link(context, title, number, & &1)["url"] == url
+    context
+  end
+
+  step "{string} shows pull request {int} with its title and state",
+       %{args: [title, number]} = context do
+    :ok = HalC2.PullRequests.Sync.sweep()
+    link = await_link(context, title, number, &(&1["snapshot"] != nil))
+    assert %{"title" => "Raise the curtain", "state" => "open"} = link["snapshot"]
+    context
+  end
+
+  step "watching the pull request keeps it current", context do
+    {title, number} = context.linked
+    url = await_link(context, title, number, & &1)["url"]
+    Mc.ensure(HalC2.Mcp)
+
+    assert {:ok, %{"events" => [_ | _]}} =
+             World.mcp_tool(context, title, "subscribe_pull_request", %{"url" => url})
+
+    Agent.update(context.elsewhere.pull, fn _ ->
+      %{title: "Lower the curtain", state: "merged"}
+    end)
+
+    context = serve_elsewhere(context)
+    :ok = HalC2.PullRequests.Sync.sweep()
+    link = await_link(context, title, number, &(&1["snapshot"]["state"] == "merged"))
+    assert link["snapshot"]["title"] == "Lower the curtain"
+    assert link["accessRefused"] == nil
+    context
+  end
+
   step "the agent in {string} opens pull request {int} and links it with its tool",
        %{args: [title, number]} = context do
     Mc.ensure(HalC2.Mcp)
@@ -878,6 +1155,54 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
     items = HalC2.StreamState.list(World.state(context, title), "turn-item")
     assert Enum.any?(items, &(&1["input"] == context.command and &1["output"] =~ "/pull/"))
     assert (World.thread(context, title)["pullRequests"] || []) == []
+    context
+  end
+
+  # --- a GitLab branch's own merge request ---------------------------------------------
+
+  step "a GitLab project has an open merge request for branch {string}",
+       %{args: [branch]} = context do
+    root = context.cwd
+    World.git!(root, ~w(remote set-url origin git@gitlab.com:acme/shop.git))
+    World.git!(root, ["checkout", "-q", "-b", branch])
+    # Published, as a branch with a merge request is.
+    World.git!(root, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
+
+    context
+    |> World.fake_cli(["glab"])
+    |> Map.merge(%{branch: branch, merge_requests: [merge_request(5, branch, 1)]})
+  end
+
+  step "a fork opened a newer merge request from its own branch also named {string}",
+       %{args: [branch]} = context do
+    # GitLab lists the newest first.
+    merge_requests = [merge_request(9, branch, 2) | context.merge_requests]
+
+    World.cli_rules(context, %{
+      "cmd" => "glab",
+      "args" => ["api projects/:fullpath/merge_requests?source_branch=#{branch}&"],
+      "stdout" => merge_requests
+    })
+  end
+
+  step "the MC checks the GitLab merge request for the local {string} branch",
+       %{args: [branch]} = context do
+    assert World.git!(context.cwd, ~w(branch --show-current)) == branch
+    {{:ok, status}, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :status, status)
+  end
+
+  step "it fetches a full page of candidates, matches by owner and finds the project's own merge request",
+       context do
+    assert %{
+             "number" => 5,
+             "title" => "Merge request 5",
+             "state" => "open",
+             "url" => "https://gitlab.com/acme/shop/-/merge_requests/5"
+           } = context.status["pr"]
+
+    assert [_ | _] = reads = World.cli_calls(context, "merge_requests?")
+    for %{"args" => args} <- reads, do: assert(Enum.join(args, " ") =~ "per_page=100")
     context
   end
 
@@ -1209,6 +1534,115 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
   end
 
   # --- helpers -------------------------------------------------------------------------
+
+  # A merge request of "acme/shop" (project 1) from `branch` of the project `source`.
+  defp merge_request(number, branch, source),
+    do: %{
+      "iid" => number,
+      "title" => "Merge request #{number}",
+      "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/#{number}",
+      "source_branch" => branch,
+      "target_branch" => "main",
+      "source_project_id" => source,
+      "target_project_id" => 1,
+      "state" => "opened",
+      "draft" => false,
+      "updated_at" => "2026-09-20T10:00:00Z"
+    }
+
+  # The pull request `:elsewhere` as its host answers for it now, to the tool that is
+  # signed in there.
+  defp serve_elsewhere(%{host: "github.com", elsewhere: elsewhere} = context) do
+    %{title: title, state: state} = Agent.get(elsewhere.pull, & &1)
+
+    World.cli_rules(context, [
+      %{"args" => ["stacks?pull_request="], "stdout" => []},
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "summaries" => %{
+          "#{elsewhere.repository}##{elsewhere.number}" => %{
+            "number" => elsewhere.number,
+            "title" => title,
+            "url" => "https://github.com/#{elsewhere.repository}/pull/#{elsewhere.number}",
+            "state" => String.upcase(state),
+            "isDraft" => false,
+            "headRefName" => "curtain",
+            "baseRefName" => "main",
+            "updatedAt" => "2026-09-02T00:00:00Z",
+            "mergedAt" => if(state == "merged", do: "2026-09-03T00:00:00Z"),
+            "author" => %{"login" => "octocat"}
+          }
+        }
+      }
+    ])
+  end
+
+  defp serve_elsewhere(%{serving: true} = context), do: context
+
+  defp serve_elsewhere(%{host: "bitbucket.org", elsewhere: elsewhere} = context) do
+    %{repository: repository, number: number, pull: pull} = elsewhere
+
+    {base, _log} =
+      FakeHttp.start(%{
+        "/2.0/repositories/#{repository}/pullrequests/#{number}" => fn _conn ->
+          %{title: title, state: state} = Agent.get(pull, & &1)
+
+          {200,
+           %{
+             "id" => number,
+             "title" => title,
+             "state" => String.upcase(state),
+             "closed_on" => if(state == "merged", do: "2026-09-03T00:00:00Z"),
+             "links" => %{
+               "html" => %{
+                 "href" => "https://bitbucket.org/#{repository}/pull-requests/#{number}"
+               }
+             },
+             "source" => %{
+               "branch" => %{"name" => "curtain"},
+               "commit" => %{"hash" => "abc123"}
+             },
+             "destination" => %{"branch" => %{"name" => "main"}}
+           }}
+        end
+      })
+
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "bitbucket-token")
+    Map.put(context, :serving, true)
+  end
+
+  defp serve_elsewhere(%{host: "codeberg.org", elsewhere: elsewhere} = context) do
+    %{repository: repository, number: number, pull: pull} = elsewhere
+    base = "/api/v1/repos/#{repository}"
+
+    context
+    |> forgejo_api(%{
+      "/api/v1/user" => {200, %{"login" => "octocat"}},
+      "#{base}/collaborators" => {200, []},
+      "#{base}/pulls/#{number}" => fn _conn ->
+        %{title: title, state: state} = Agent.get(pull, & &1)
+
+        {200,
+         %{
+           "number" => number,
+           "title" => title,
+           "html_url" => "https://codeberg.org/#{repository}/pulls/#{number}",
+           "state" => if(state == "merged", do: "closed", else: state),
+           "merged" => state == "merged",
+           "merged_at" => if(state == "merged", do: "2026-09-03T00:00:00Z"),
+           "head" => %{"ref" => "curtain", "sha" => "abc123"},
+           "base" => %{"ref" => "main"}
+         }}
+      end,
+      "#{base}/pulls/#{number}/reviews" => {200, []},
+      "#{base}/issues/#{number}/comments" => {200, []},
+      "#{base}/commits/abc123/status" =>
+        {200, %{"state" => "success", "total_count" => 0, "statuses" => []}}
+    })
+    |> Map.put(:serving, true)
+  end
 
   # As the pull request dialog does: the pull request is prepared, then the thread is
   # made on the branch and worktree it was prepared in.
@@ -1660,8 +2094,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
       else: World.create_thread(context, title, @repository)
   end
 
-  # A manual link, as the link dialog makes it, synced by `HalC2.PullRequests.Sync`.
-  defp link(context, repository, number, title) do
+  @doc """
+  Links the thread `title`, made when the scenario has none, to pull request `number`,
+  as the link dialog does, synced by a `HalC2.PullRequests.Sync` with no timer.
+  """
+  def link(context, repository, number, title) do
     context = context |> thread(title) |> sync()
     id = World.thread_id(context, title)
 
