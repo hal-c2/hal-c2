@@ -947,7 +947,8 @@ defmodule HalC2.Claude.Provider do
   end
 
   # The version run's outcome, checked once per executable: the first reader runs
-  # it (readers while it runs see the check as pending), later ones read the record.
+  # it, later ones read the record. Readers while it runs see the check as pending, so its
+  # end is announced for them to read again.
   defp version_health(id, path) do
     records = :persistent_term.get(@health, %{})
 
@@ -970,6 +971,7 @@ defmodule HalC2.Claude.Provider do
 
         records = :persistent_term.get(@health, %{})
         HalC2.PersistentTerm.put(@health, Map.put(records, {id, path}, {:done, health}))
+        HalC2.Settings.notify_providers()
         health
     end
   end

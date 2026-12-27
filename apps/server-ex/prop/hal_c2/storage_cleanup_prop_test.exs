@@ -227,6 +227,8 @@ defmodule HalC2.StorageCleanupPropTest do
     }
 
   def command(state) do
+    late = Enum.reject(@late, &(&1 in state.files))
+
     session =
       if state.session,
         do: [
@@ -241,7 +243,7 @@ defmodule HalC2.StorageCleanupPropTest do
       [
         {3, {:call, __MODULE__, :put, [oneof(@kinds)]}},
         {3, {:call, __MODULE__, :effect, [oneof(@types), oneof(@statuses)]}},
-        {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}},
+        {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(late)]}},
         {1, {:call, __MODULE__, :restart_sweeper, []}},
         {1, {:call, __MODULE__, :failed_sweep, []}}
       ] ++ session
@@ -251,6 +253,7 @@ defmodule HalC2.StorageCleanupPropTest do
   def precondition(state, {:call, _, :put, [kind]}),
     do: not state.removed and kind not in state.files
 
+  def precondition(state, {:call, _, :sweep, [_choice, late]}), do: late not in state.files
   def precondition(state, {:call, _, :open_session, []}), do: not state.session
   def precondition(state, {:call, _, :stop_session, [_how]}), do: state.session
   def precondition(state, {:call, _, :release_idle, []}), do: not state.session
@@ -280,8 +283,10 @@ defmodule HalC2.StorageCleanupPropTest do
     if stop_sweeps?(state), do: swept(state, outcome(state, state.choice, nil)), else: state
   end
 
-  def postcondition(state, {:call, _, :sweep, [choice, late]}, {exists, intact}),
-    do: holds?(outcome(state, choice, late), exists, intact)
+  def postcondition(state, {:call, _, :sweep, [choice, late]}, {exists, intact, wrote}) do
+    holds?(outcome(state, choice, late), exists, intact) and
+      wrote == (late != nil and not state.removed and not stays?(state, choice))
+  end
 
   # A sweep whose worktree step failed changed nothing, not even what a stopped
   # session sweeps for.
@@ -314,18 +319,32 @@ defmodule HalC2.StorageCleanupPropTest do
   defp stop_sweeps?(state),
     do: state.choice != nil and ((state.kept and not state.removed) or state.fresh)
 
-  # A sweep that reaches removal (nothing pending, nothing to lose) is when the agent
-  # writes `late`, after every look but the last.
+  # A sweep that reaches removal (nothing pending, nothing to lose that its first looks
+  # see) is when the agent writes `late`, after every look but the last.
   defp outcome(state, choice, late) do
     late_files = if late, do: MapSet.put(state.files, late), else: state.files
 
     cond do
       state.removed -> :removed
-      state.session or pending?(state) or loses?(state.files, choice) -> {:kept, state.files}
+      stays?(state, choice) -> {:kept, state.files}
       loses?(late_files, choice) -> {:kept, late_files}
       true -> :removed
     end
   end
+
+  # Whether the sweep's first looks keep the worktree.
+  defp stays?(state, choice),
+    do: state.session or pending?(state) or Enum.any?(state.files, &(&1 in shown(choice)))
+
+  # What Git tells of a worktree under `choice`, which is what the first looks go by.
+  # The last look, right before removal, finds the rest of `@always`.
+  defp shown("tracked-changes"), do: [:tracked_edit, :hidden_edit]
+
+  defp shown("uncommitted-changes"),
+    do: shown("tracked-changes") ++ [:untracked, :nested_untracked]
+
+  defp shown(_any),
+    do: shown("uncommitted-changes") ++ [:ignored, :nested_ignored, :bare, :unreadable]
 
   defp pending?(state) do
     Enum.any?(state.effects, fn {type, status} ->
@@ -388,7 +407,8 @@ defmodule HalC2.StorageCleanupPropTest do
 
   # One sweep under `choice`, the agent writing `late` at removal.
   # A changed choice sweeps inside StorageCleanup on its own; a call queued behind that
-  # returns once it is done. `{worktree still there, every file in it as it was}`.
+  # returns once it is done. `{worktree still there, every file in it as it was, the
+  # agent wrote}`.
   def sweep(choice, late) do
     path = Process.get(:path)
     before = snapshot(path)
@@ -404,10 +424,11 @@ defmodule HalC2.StorageCleanupPropTest do
     end
 
     :ok = HalC2.StorageCleanup.sweep()
+    wrote = Application.get_env(:hal_c2, :storage_cleanup_hook) != hook
     Application.delete_env(:hal_c2, :storage_cleanup_hook)
     exists = File.dir?(path)
 
-    {exists, exists and Enum.all?(before, fn {file, read} -> File.read(file) == read end)}
+    {exists, exists and Enum.all?(before, fn {file, read} -> File.read(file) == read end), wrote}
   end
 
   # A sweep under the current choice whose worktree step fails as it starts; the
@@ -511,7 +532,9 @@ defmodule HalC2.StorageCleanupPropTest do
   end
 
   @doc false
+  # Once a sweep: with a changed choice the second of the two finds what it wrote.
   def write_at(kind, :removing, path) do
+    Application.delete_env(:hal_c2, :storage_cleanup_hook)
     if kind == :hidden_edit, do: git(path, ~w(update-index --skip-worktree local.txt))
     place(kind, path)
   end

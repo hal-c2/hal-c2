@@ -225,6 +225,14 @@ defmodule HalC2.Steps.Providers.UsageLimits.Vendor do
       else: send_resp(conn, 400, "")
   end
 
+  # A unified plan's one allowance, reported twice.
+  defp route(conn, "POST", "/unified/aiserver.v1.DashboardService/GetCurrentPeriodUsage") do
+    json(conn, %{
+      "billingCycleEnd" => "1790000000000",
+      "planUsage" => %{"totalPercentUsed" => 1.77, "autoPercentUsed" => 1.77}
+    })
+  end
+
   defp route(conn, "GET", "/opencode/usage") do
     window = &%{"percent" => &1, "resetsAt" => &2}
 
@@ -378,6 +386,40 @@ defmodule HalC2.Steps.Providers.UsageLimits do
            ] = limits["windows"]
 
     assert used == 1.0
+    context
+  end
+
+  step "a seat-based Codex workspace gives its members a monthly credit cap of zero", context do
+    context = World.fake_providers(context)
+    path = Path.join(context.mc.home, "codex-limits.json")
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    resets_at = System.system_time(:second) + 7200
+    cap = %{"individualLimit" => %{"remainingPercent" => 0, "resetsAt" => resets_at}}
+    Map.put(context, :codex_limits, {path, Map.put(cap, "limitId", "codex")})
+  end
+
+  step "the session and weekly limits have room left",
+       %{codex_limits: {path, reading}} = context do
+    window = fn used, minutes ->
+      resets_at = System.system_time(:second) + 60 * minutes
+      %{"usedPercent" => used, "windowDurationMins" => minutes, "resetsAt" => resets_at}
+    end
+
+    plan = %{"primary" => window.(30, 300), "secondary" => window.(14, 10_080)}
+    write_json(path, Map.merge(reading, plan))
+    context
+  end
+
+  step("the usage limits are read", context, do: limits(context))
+
+  step "Codex is not out of usage", context do
+    {limits, context} = usage_limits(context, "codex")
+
+    assert %{"individual" => 100, "primary" => 30, "secondary" => 14} ==
+             Map.new(limits["windows"], &{&1["id"], trunc(&1["usedPercent"])})
+
+    codex = %{"instanceId" => "codex", "model" => "gpt-5.5"}
+    assert HalC2.ProviderUsageLimits.Spent.until(codex) == nil
     context
   end
 
@@ -1996,6 +2038,37 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
         vendor_instance(context, "opencode", %{"XDG_DATA_HOME" => Path.join(dir, "data")})
     end
+  end
+
+  step "a Cursor account is on a unified usage plan", context do
+    dir = Path.join(context.mc.home, "vendor-auth/config")
+    write_json(Path.join(dir, "cursor/auth.json"), %{"accessToken" => "vendor-token"})
+
+    context
+    |> vendor_instance("cursor", %{"XDG_CONFIG_HOME" => dir})
+    |> tap(&merge_vendor_config(&1, "cursor", %{"apiEndpoint" => &1.vendor <> "/unified"}))
+  end
+
+  step "HAL-C2 reads its usage limits", context do
+    Mc.ensure(HalC2.ProviderUsageLimits)
+
+    {_, context} =
+      World.call!(context, "server.refreshProviders", %{"instanceId" => context.vendor_instance})
+
+    assert_received {:vendor, "/unified/aiserver.v1.DashboardService/GetCurrentPeriodUsage"}
+    context
+  end
+
+  step "the plan is shown as a single unified meter rather than duplicated across pools",
+       context do
+    {limits, context} = usage_limits(context, "cursor")
+    refute Map.has_key?(limits, "unavailable")
+
+    assert [%{"kind" => "monthly", "usedPercent" => 1.77, "resetsAt" => resets_at}] =
+             limits["windows"]
+
+    assert resets_at == "2026-09-21T14:13:20.000Z"
+    context
   end
 
   # Off macOS a Cursor login that is not in a file is its "memory" store. A file left by

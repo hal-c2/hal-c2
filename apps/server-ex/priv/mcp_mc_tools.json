@@ -26,5 +26,44 @@
       },
       "additionalProperties": true
     }
+  },
+  {
+    "name": "request_secret",
+    "description": "Get a secret only the user can give, such as a password, token, PIN, login or pairing code, without it entering the chat. Always use this instead of asking for the value in a message or a question. The user enters it on a private card in this thread, and you get the path of a private file your commands can read for 24 hours, never the value. One secret per call: for several, make one call for each. The call waits for the user; if it answers \"waiting\", call again with the same arguments. Asking on a card again with the same arguments gives the same file while it is there, so change the reason to ask for a new value. When the user already pasted the value into the chat, pass it as pastedSecret to get a file at once, with no card; each such call makes a new file. For a command that needs sudo, first check with `sudo -n true`: when that works, run the command once as it is and ask for nothing; otherwise ask for the password here and run `{ cat <path>; echo; } | sudo -S -p '' <command>`. Never print the file, and never put its content on a command line.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "What the one value is, in one line, such as \"GitHub token\". Shown on the card."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "What you need it for. Shown on the card as plain text."
+        },
+        "delivery": {
+          "type": "string",
+          "enum": ["file"],
+          "description": "How you get it: a private file, the only way there is."
+        },
+        "signInUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "The http or https address the user gets the value from, such as a CLI's device sign-in page. Shown on the card."
+        },
+        "pastedSecret": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Only when the user already pasted the value into the chat: that value, exactly as pasted."
+        }
+      },
+      "required": ["label", "reason"],
+      "additionalProperties": false
+    },
+    "_meta": { "anthropic/alwaysLoad": true }
   }
 ]

@@ -43,6 +43,17 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert DateTime.compare(time, DateTime.utc_now()) != :gt
   end
 
+  test "a provider says whether it goes on with a stopped turn, by the version it runs" do
+    assert codex()["resumesStoppedTurns"] == false
+
+    resumes? = &HalC2.Orchestration.Entities.resumes?/2
+    assert resumes?.("claudeAgent", "2.1.241")
+    assert resumes?.("opencode", "1.19.0")
+    assert resumes?.("opencode", nil)
+    refute resumes?.("opencode", "2.2.0")
+    refute resumes?.("grok", "1.0.0")
+  end
+
   test "a provider carries its instance's trimmed name and accent colour" do
     refute Map.has_key?(codex(), "displayName")
 

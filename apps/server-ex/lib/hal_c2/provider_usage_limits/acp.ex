@@ -307,9 +307,20 @@ defmodule HalC2.ProviderUsageLimits.Acp do
             |> HalC2.ProviderUsageLimits.put_present("resetsAt", resets_at)
           end
 
-        if windows == [],
-          do: unavailable(checked_at, "unsupported"),
-          else: limits(checked_at, windows)
+        case windows do
+          [] ->
+            unavailable(checked_at, "unsupported")
+
+          # A unified plan reports its one allowance as both the total and the auto pool.
+          [
+            %{"id" => "totalPercentUsed", "usedPercent" => used},
+            %{"id" => "autoPercentUsed", "usedPercent" => used} = pool
+          ] ->
+            limits(checked_at, [pool])
+
+          _ ->
+            limits(checked_at, windows)
+        end
 
       _ ->
         unavailable(checked_at, "probeFailed", "Cursor could not read usage limits.")

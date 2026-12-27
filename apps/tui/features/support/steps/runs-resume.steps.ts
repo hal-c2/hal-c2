@@ -3,13 +3,15 @@
 // them. The thread is the projection the MC sends (turnWorld.ts); Resume answers the way
 // the MC does (a refusal, or the stopped run's request sent again on a new run).
 import { expect } from "bun:test";
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import type { TuiComposerState } from "../../../src/host/composerState.ts";
 import type { TimelineState } from "../../../src/host/timelineState.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
-import { hostState, plain, recorded, type ThreadWorld } from "../threadWorld.ts";
+import { PROVIDERS, thread } from "../fakeClient.ts";
+import { hostState, openThread, plain, recorded, type ThreadWorld } from "../threadWorld.ts";
 import {
   addItem,
   linesOf,
@@ -150,6 +152,80 @@ step(
     expect(screen).not.toContain("■ Stopped");
   },
 );
+
+// --- Native resume (providers/claude.feature and providers/opencode.feature) ----------------
+
+/** A stopped turn the provider had taken, resumed as the MC does it: a run with no text. */
+async function resumesNatively(ctx: TurnWorld, instanceId: string, model: string) {
+  const provider = {
+    ...PROVIDERS.find((entry) => entry.instanceId === instanceId),
+    instanceId,
+    driver: instanceId,
+    displayName: instanceId === "claude" ? "Claude" : "OpenCode",
+    enabled: true,
+    models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+    resumesStoppedTurns: true,
+  };
+  await openThread(ctx, { ...thread(), modelSelection: { instanceId, model } } as never, {
+    getServerConfig: async () =>
+      ({ settings: DEFAULT_SERVER_SETTINGS, providers: [provider] }) as never,
+  });
+  await stoppedTurn(ctx, true);
+  expect(plain(timeline(ctx).stopped!.text)).toContain("Resume continues the turn.");
+  ctx.fake!.override("resumeRun", async () => {
+    const fixture = await turns(ctx);
+    await startRun(ctx, 0);
+    Object.assign(fixture.messages.at(-1)!, {
+      text: "",
+      resumedRunId: "run-1",
+      notification: {
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Resumed thread",
+      },
+    });
+    await addItem(ctx, "notification", {
+      id: "resumed",
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "Resumed thread",
+    });
+  });
+  await runPaletteCommand(ctx, "Resume");
+  await ctx.host!.settled();
+  await settle(ctx);
+}
+
+/** The turn went on by itself: nothing was sent, and the user's one message stands alone. */
+async function wentOnWithoutAMessage(ctx: TurnWorld) {
+  expect(recorded(ctx, "resumeRun")).toEqual([["t1", "run-1"]]);
+  expect(recorded(ctx, "sendReply")).toEqual([]);
+  expect(composer(ctx).text).toBe(DRAFT);
+  expect(userMessages(ctx)).toHaveLength(1);
+  const lines = shownLines(ctx);
+  expect(lines.filter((line) => line.includes("Resumed thread"))).toHaveLength(1);
+  expect(lines.join("\n")).not.toContain("interrupted by user");
+  expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-2", state: "running" });
+  expect(hostState(ctx, "timeline").working).not.toBeNull();
+  expect(timeline(ctx).stopped).toBeNull();
+  expect(await snapshot(ctx)).toContain("Resumed thread");
+}
+
+step(
+  "the user resumes an interrupted Claude turn whose input was accepted",
+  async (ctx: TurnWorld) => resumesNatively(ctx, "claude", "opus"),
+);
+
+step(
+  "Claude continues from the last valid history entry without interruption markers or another user message",
+  wentOnWithoutAMessage,
+);
+
+step("the user resumes a stopped OpenCode turn whose input was accepted", async (ctx: TurnWorld) =>
+  resumesNatively(ctx, "opencode", "anthropic/claude-opus-5-6"),
+);
+
+step("OpenCode continues its saved session with an empty prompt", wentOnWithoutAMessage);
 
 // --- A turn start the MC could not record ---------------------------------------------------
 

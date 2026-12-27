@@ -60,6 +60,8 @@ defmodule HalC2.HandoffHistoryProofTest do
         "whether a refused /compact has anything to wait for; it only picks the refusal's words",
       "HalC2.Orchestration.Handoff.prompt/2" =>
         "puts what history/2 gives ahead of the user's text",
+      "HalC2.Orchestration.Handoff.bare_resume?/1" =>
+        "whether a Resume's turn has nothing to say; one handed any history does",
       "HalC2.Orchestration.Handoff.legacy_summary/1" =>
         "a version 1 thread's history, kept from its newest message back; no runs",
       "HalC2.Orchestration.Handoff.ahead/2" =>

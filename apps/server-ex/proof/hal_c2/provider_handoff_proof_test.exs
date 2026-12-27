@@ -91,6 +91,8 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.conversation?/2" =>
         "whether a refused /compact has anything to wait for; it only picks the refusal's words",
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,
+      "HalC2.Orchestration.Handoff.bare_resume?/1" =>
+        "a Resume of the user's own stop, which no run here is; prop/hal_c2/resume_prop_test.exs holds when it is taken and what the provider gets",
       "HalC2.Orchestration.Handoff.fresh_refusal/1" =>
         "refuses a fresh session while a fork or a merge back waits for the thread's next message, which no run here has",
       "HalC2.Orchestration.Handoff.legacy_summary/1" => @handoff,
@@ -138,6 +140,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
+      "HalC2.Orchestration.TurnWriter.woken_by_request/3" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms a retry's budget; its expiry stops the turn through the runtime's interrupt",

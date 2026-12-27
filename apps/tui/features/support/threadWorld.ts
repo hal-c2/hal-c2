@@ -142,6 +142,7 @@ export interface QuestionFixture {
   readonly initialAnswer?: string;
   /** False for a question that takes only its options. */
   readonly allowCustomAnswer?: boolean;
+  readonly secret?: boolean;
 }
 
 export function questionRequest(
@@ -165,6 +166,7 @@ export function questionRequest(
         ...(entry.allowCustomAnswer === undefined
           ? {}
           : { allowCustomAnswer: entry.allowCustomAnswer }),
+        ...(entry.secret ? { secret: true } : {}),
       })),
     },
   });
