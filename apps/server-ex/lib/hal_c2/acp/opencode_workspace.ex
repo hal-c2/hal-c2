@@ -26,10 +26,7 @@ defmodule HalC2.Acp.OpenCodeWorkspace do
 
   @doc "Instance `id`'s snapshots (`refresh/2`), each with its `cwd`."
   @spec all(String.t()) :: [map]
-  def all(id) do
-    for {cwd, snapshot} <- :persistent_term.get({HalC2.Acp, id, :workspaces}, %{}),
-        do: Map.put(snapshot, "cwd", cwd)
-  end
+  defdelegate all(id), to: HalC2.Acp, as: :workspaces
 
   @doc """
   Reads what OpenCode offers in `cwd` and keeps it as that folder's snapshot on instance
