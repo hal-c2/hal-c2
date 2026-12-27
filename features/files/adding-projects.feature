@@ -1310,8 +1310,10 @@ Feature: Adding projects
       Then SSH uses an "ssh://" URL that keeps the percent-encoded path intact
       And switching back to HTTPS restores the original repository URL without double-encoding it
 
-  # Upstream #26767: a No project thread's folder becomes a project where it is
-  @backlog
+  # Upstream #26767: a No project thread's folder becomes a project where it is.
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119):
+  # the MC has no threads without a project yet, so none of this can start.
+  @backlog @blocked
   Rule: Turning a No project thread into a project
 
     Background:
