@@ -420,6 +420,7 @@ defmodule HalC2.Usage.Transcripts do
       ledger: false,
       pending: [],
       seen: %{},
+      answered: %{},
       tier: nil,
       turn: nil
     }
@@ -454,8 +455,9 @@ defmodule HalC2.Usage.Transcripts do
 
   A `token_usage_record` with a response id is counted as it is read, under a key made of
   the session and that id, since the totals leave out what compacting used and go back
-  when a session is resumed. Until the next turn, or the next record without an id, the
-  totals after it count nothing and only say where the next request starts from.
+  when a session is resumed. Written again, it is the same request, at its fullest.
+  Until the next turn, or the next record without an id, the totals after it count
+  nothing and only say where the next request starts from.
 
   With no running total yet, the first one's request is all that is new, so totals a
   fork inherited are not counted. The requests counted before it are added up as if from
@@ -515,7 +517,16 @@ defmodule HalC2.Usage.Transcripts do
           key = "codex:#{state.session}:#{id}"
           identified = for record <- records([request], state), do: put_elem(record, 5, key)
 
-          moved = Enum.reduce(state.pending ++ [request], state, &added(&2, elem(&1, 2)))
+          # Written again, it adds only what the copies before it did not hold.
+          held = Map.get(state.answered, hash(id), zero())
+          tokens = counts(usage)
+          fullest = zip(held, tokens, &max/2)
+
+          moved =
+            state.pending
+            |> Enum.reduce(state, &added(&2, elem(&1, 2)))
+            |> added(minus(tokens, held))
+            |> put_in([:answered, hash(id)], fullest)
 
           {records(state.pending, state) ++ identified,
            dated(%{moved | ledger: true, pending: []}, ts)}
@@ -577,7 +588,9 @@ defmodule HalC2.Usage.Transcripts do
         assumed: state.assumed and state.total != running
     }
 
-  defp total_key(running), do: :erlang.phash2(running, 4_294_967_296)
+  defp total_key(running), do: hash(running)
+
+  defp hash(term), do: :erlang.phash2(term, 4_294_967_296)
 
   defp dated(state, ts), do: %{state | total_at: max(state.total_at || ts, ts)}
 

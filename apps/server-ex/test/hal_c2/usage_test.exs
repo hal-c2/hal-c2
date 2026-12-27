@@ -160,6 +160,12 @@ defmodule HalC2.UsageTest do
     # One archived before HAL-C2 first counted it does too.
     File.write!(Path.join(archived, "rollout-b.jsonl"), codex_lines("codex-2", [13]))
     assert output_tokens(summary()) == 36
+
+    # Read already, an archived one counts when Codex has deleted it, as any other does.
+    File.rm!(Path.join(archived, "rollout-a.jsonl"))
+    assert output_tokens(summary()) == 36
+    restart_usage()
+    assert output_tokens(summary()) == 36
   end
 
   test "a history folder that is gone when listed counts as empty", ctx do
@@ -390,6 +396,16 @@ defmodule HalC2.UsageTest do
     # Read already, it counts when the folder is gone too.
     File.rm_rf!(default)
     assert output_tokens(summary()) == 14
+  end
+
+  test "a default home that cannot be listed and no account uses stops no scan", ctx do
+    default = Path.join(System.get_env("CODEX_HOME"), "sessions")
+    File.mkdir_p!(default)
+    File.write!(Path.join(ctx.codex, "rollout-new.jsonl"), codex_lines("new", [5]))
+    File.chmod!(default, 0o000)
+    on_exit(fn -> File.chmod(default, 0o755) end)
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 5
   end
 
   test "Claude's local error replies are not counted as a model", ctx do
@@ -693,6 +709,9 @@ defmodule HalC2.UsageTest do
     assert_in_delta hour.(10, 1_000_000), 1_000_000 * 2.0e-6, 1.0e-9
     assert_in_delta hour.(2, 1_000_000), 1_000_000 * 4.0e-6, 1.0e-9
     assert_in_delta hour.(1, 300_000), 300_000 * 4.0e-6, 1.0e-9
+    # The average is not rounded: just above the size is above it.
+    assert_in_delta hour.(2, 544_000), 544_000 * 2.0e-6, 1.0e-9
+    assert_in_delta hour.(2, 544_001), 544_001 * 4.0e-6, 1.0e-9
 
     # Grok reports a turn's requests as one sum.
     turn = {1_785_578_400_000, "gpt-6-sol", "s", {1_000_000, 0, 0, 0, 0}, nil, nil, nil, 0}
@@ -739,6 +758,10 @@ defmodule HalC2.UsageTest do
     # Regional ids alone, which cost more, give the bare name no price.
     only = Pricing.parse(%{"us.anthropic.claude-mythos-5-2" => regional})
     refute Map.has_key?(only, "claude-mythos-5-2")
+
+    # Nor does a region's folder give one to the base id.
+    gov = Pricing.parse(%{"bedrock/us-gov-west-1/anthropic.claude-mythos-5-2" => regional})
+    assert Map.keys(gov) == ["bedrock/us-gov-west-1/anthropic.claude-mythos-5-2"]
   end
 
   test "a model the table does not list asks for a new table once, and only a real one", ctx do
@@ -1492,6 +1515,18 @@ defmodule HalC2.UsageTest do
     ]
 
     assert codex_requests(ctx, events) == [20, 10, 15, 5, 2, 4, 1, 3, 5, 1]
+  end
+
+  test "a Codex response written again moves the total by what it adds alone", ctx do
+    turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+    # Cut off before a total was written; the next request is as large.
+    next = [turn, codex_count(3, {0, 0, 10}, {0, 0, 20})]
+    record = &identified(&1, {0, 0, &2}, "r1")
+
+    assert codex_requests(ctx, [record.(1, 10), record.(2, 10) | next]) == [10, 10, 10]
+    # A copy with less of it, and one with the rest.
+    assert codex_requests(ctx, [record.(1, 4), record.(2, 10) | next]) == [4, 10, 10]
+    assert codex_requests(ctx, [record.(1, 10), record.(2, 4) | next]) == [10, 4, 10]
   end
 
   test "a Codex response counts once in every rollout that holds it", ctx do

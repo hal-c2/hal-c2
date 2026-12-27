@@ -229,9 +229,11 @@ defmodule HalC2.Usage.Pricing do
   name (`gpt-5` for `openai/gpt-5`) is added when no entry has it: at the model maker's
   rate when a maker lists it (a reseller's markup does not count), else at the rate
   every reseller agrees on. Entries of the same kind that disagree leave it unpriced; one
-  that leaves out a faster tier or a long-context one does not disagree with one that has
-  it. Bedrock's own `anthropic.claude-…` id counts as a reseller; its regional ones
-  (`us.anthropic.…`, `bedrock/us-gov-west-1/anthropic.…`) carry a markup and do not.
+  that leaves out a faster tier, or lists no context sizes at all, does not disagree with
+  one that has them, while two that list different sizes do: they price the prompts between
+  those differently. Bedrock's own `anthropic.claude-…` id counts as a reseller; its
+  regional ones (`us.anthropic.…`, `bedrock/us-gov-west-1/anthropic.…`) carry a markup
+  and do not.
   """
   def parse(%{} = document) do
     table =
@@ -268,6 +270,10 @@ defmodule HalC2.Usage.Pricing do
 
   defp alias_of("anthropic." <> base = key),
     do: if(String.contains?(base, "/"), do: bare(key), else: base)
+
+  # Below a folder is a region's or a commitment's own rate.
+  defp alias_of("bedrock/" <> id = key),
+    do: if(String.contains?(id, "/"), do: "", else: bare(key))
 
   defp alias_of(key), do: bare(key)
 
@@ -424,7 +430,8 @@ defmodule HalC2.Usage.Pricing do
   def price(table, overrides, model, totals, reported, speed, one_hour \\ 0, requests \\ 1) do
     {uncached, cached, creation, output, _} = totals
     override = Map.get(overrides, String.trim(model))
-    prompt = if requests, do: div(uncached + cached + creation, max(requests, 1)), else: 0
+    # Compared as a sum, so that the average is not rounded.
+    prompt = if requests, do: {uncached + cached + creation, max(requests, 1)}, else: {0, 1}
 
     rate =
       override ||
@@ -453,8 +460,10 @@ defmodule HalC2.Usage.Pricing do
     end
   end
 
-  defp rate_at(entry, speed, prompt) do
-    context = Enum.find_value(entry.above, fn {over, rates} -> prompt > over && rates end)
+  defp rate_at(entry, speed, {prompt, requests}) do
+    context =
+      Enum.find_value(entry.above, fn {over, rates} -> prompt > over * requests && rates end)
+
     tier = %{"fast" => :fast, "ultrafast" => :ultrafast}[speed]
     rates = if context, do: [context, entry], else: [entry]
     Enum.find_value(rates, & &1[tier]) || hd(rates).standard

@@ -355,8 +355,9 @@ defmodule HalC2.Usage do
                 dirty: true
             }
 
+        # Nor does a default home fail the scan when it cannot be read and nobody uses it.
         unused? =
-          instance == :default and current == "" and
+          instance == :default and match?({:error, _}, File.ls(dir)) and
             not retained?(state.files, provider, dir, cutoff)
 
         if unused? or Enum.any?(dirs, &(&1.provider == provider and &1.dir == dir)),
@@ -411,9 +412,11 @@ defmodule HalC2.Usage do
   defp retained?(files, provider, dir, cutoff) do
     Enum.any?(files, fn {path, entry} ->
       entry.provider == provider and entry.mtime_ms >= cutoff and
-        (entry.records != [] or entry.tail != []) and within?(path, dir)
+        (entry.records != [] or entry.tail != []) and of_source?(path, provider, dir)
     end)
   end
+
+  defp of_source?(path, provider, dir), do: Enum.any?(roots(provider, dir), &within?(path, &1))
 
   defp within?(path, dir), do: String.starts_with?(path, dir <> "/")
 
@@ -429,9 +432,8 @@ defmodule HalC2.Usage do
          do: raise("cannot list #{dir}: #{reason}")
 
     if listing != {:error, :enoent} do
-      roots = roots(provider, dir)
       name = if provider == "grok", do: "updates.jsonl"
-      files = Enum.flat_map(roots, &Transcripts.list(&1, files_since, name))
+      files = Enum.flat_map(roots(provider, dir), &Transcripts.list(&1, files_since, name))
 
       changed =
         Enum.flat_map(files, fn file ->
@@ -461,7 +463,7 @@ defmodule HalC2.Usage do
         end)
 
       {state, unreadable} = state
-      state = if provider == "codex", do: drop_archived(state, roots, files), else: state
+      state = if provider == "codex", do: drop_archived(state, dir, files), else: state
       {Map.merge(source, %{paths: Enum.map(files, & &1.path), unreadable: unreadable}), state}
     else
       {Map.merge(source, %{paths: nil, unreadable: 0}), state}
@@ -475,14 +477,14 @@ defmodule HalC2.Usage do
   # A rollout keeps its name when Codex archives or compresses it. Once the new file is
   # read, what was saved of the old one is a second count of the same requests, made by
   # older rules perhaps, and its warnings are out of date.
-  defp drop_archived(state, roots, files) do
+  defp drop_archived(state, dir, files) do
     live = MapSet.new(files, & &1.path)
     read = for file <- files, state.files[file.path], into: MapSet.new(), do: rollout(file.path)
 
     stale =
       for {path, %{provider: "codex"}} <- state.files,
           path not in live and rollout(path) in read,
-          Enum.any?(roots, &within?(path, &1)) and not File.exists?(path),
+          of_source?(path, "codex", dir) and not File.exists?(path),
           do: path
 
     if stale == [],
@@ -551,7 +553,7 @@ defmodule HalC2.Usage do
     retained =
       for {path, entry} <- files,
           entry.provider == provider and entry.mtime_ms >= cutoff,
-          not MapSet.member?(live_set, path) and within?(path, dir),
+          not MapSet.member?(live_set, path) and of_source?(path, provider, dir),
           do: path
 
     for path <- live ++ retained, entry = files[path], entry != nil, do: entry

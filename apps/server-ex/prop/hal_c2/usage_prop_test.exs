@@ -138,11 +138,11 @@ defmodule HalC2.UsagePropTest do
       File.write!(path, bytes)
       whole = Transcripts.read(path, "codex")
       {grown, malformed} = grow(path, bytes, cuts)
-      read = for record <- whole.records, do: {elem(record, 0), elem(record, 3)}
-      keys = for record <- whole.records, key = elem(record, 5), do: key
+      # A response written again is the same record again, which counts once by its key.
+      counted = Enum.uniq_by(whole.records, &(elem(&1, 5) || make_ref()))
+      read = for record <- counted, do: {elem(record, 0), elem(record, 3)}
 
-      (read == made and grown == whole.records and malformed == 0 and whole.malformed == 0 and
-         keys == Enum.uniq(keys))
+      (read == made and grown == whole.records and malformed == 0 and whole.malformed == 0)
       |> when_fail(
         IO.puts("""
         Steps: #{inspect(steps)}
@@ -164,13 +164,18 @@ defmodule HalC2.UsagePropTest do
   # takes in none of the requests waiting for a total. `:interrupted` with `:same` is as
   # large as the last total, the size a total that did not move could be mistaken for.
   # `:ledger` is a turn of a newer Codex: each request has a record with its response's
-  # id, and a total too unless it was made by compacting (`false`).
+  # id, written `copies` times, and a total too unless it was made by compacting
+  # (`:compacting`) or cut off before its total was written (`:cut`). `:request` with
+  # `:same` is as large as the last request.
   defp codex_session do
+    total = oneof([:counted, :compacting, :cut])
+
     resize(
       30,
       list(
         frequency([
           {8, {:request, usage()}},
+          {2, {:request, :same}},
           {2, {:interrupted, usage()}},
           {2, {:interrupted, :same}},
           {3, {:unmoved}},
@@ -178,7 +183,7 @@ defmodule HalC2.UsagePropTest do
           {2, {:rewind, integer(1, 6)}},
           {2, {:compact}},
           {2, {:again, integer(0, 6)}},
-          {2, {:ledger, resize(3, non_empty(list({usage(), boolean()})))}}
+          {2, {:ledger, resize(3, non_empty(list({usage(), total, integer(1, 2)})))}}
         ])
       )
     )
@@ -210,6 +215,7 @@ defmodule HalC2.UsagePropTest do
       waiting: [],
       events: [],
       made: [],
+      last: nil,
       rewound: false
     }
 
@@ -218,6 +224,9 @@ defmodule HalC2.UsagePropTest do
 
     {lines, Enum.reverse(s.made)}
   end
+
+  defp play({:request, :same}, %{last: nil} = s), do: {[], s}
+  defp play({:request, :same}, s), do: play({:request, s.last}, s)
 
   defp play({:request, usage}, s) do
     # What was interrupted before it and never written as a total of its own is taken in
@@ -237,6 +246,7 @@ defmodule HalC2.UsagePropTest do
          s
          | counter: total,
            rewound: false,
+           last: usage,
            written: [total | s.written],
            known: total,
            events: [line | s.events],
@@ -296,7 +306,7 @@ defmodule HalC2.UsagePropTest do
     turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-prop"}}
 
     {lines, s} =
-      Enum.flat_map_reduce(requests, s, fn {usage, counted?}, s ->
+      Enum.flat_map_reduce(requests, s, fn {usage, total, copies}, s ->
         at = s.at + 1
 
         record = %{
@@ -305,18 +315,27 @@ defmodule HalC2.UsagePropTest do
           "payload" => %{"response_id" => "r#{at}", "usage" => usage_json(usage)}
         }
 
-        s = %{s | at: at, made: [{at, tokens(usage)} | s.made]}
+        records = List.duplicate(record, copies)
+        s = %{s | at: at, made: [{at, tokens(usage)} | s.made], last: usage}
         counter = add(s.counter, usage)
-        event = codex_event(at, usage, counter)
+        reader = s.known || {0, 0, 0, 0, 0}
+        known = add(reader, usage)
 
-        if counted? do
-          written = [counter | s.written]
-          events = [event | s.events]
-          s = %{s | counter: counter, written: written, known: counter, events: events}
-          {[record, event], %{s | rewound: false}}
-        else
+        case total do
+          :counted ->
+            event = codex_event(at, usage, counter)
+            written = [counter | s.written]
+            events = [event | s.events]
+            s = %{s | counter: counter, written: written, known: counter, events: events}
+            {records ++ [event], %{s | rewound: false}}
+
+          # The next total has it, going on from the one a reader knows.
+          :cut when reader == s.counter ->
+            {records, %{s | counter: counter, known: known}}
+
           # No total has it, so the next one is lower than a reader expects.
-          {[record], %{s | known: add(s.known || {0, 0, 0, 0, 0}, usage), rewound: true}}
+          _ ->
+            {records, %{s | known: known, rewound: true}}
         end
       end)
 
@@ -616,7 +635,16 @@ defmodule HalC2.UsagePropTest do
             File.write!(rates, JSON.encode!(%{"openai/gpt-prop" => price(1)}))
             HalC2.Prop.put_env(:usage_rates_url, rates)
             HalC2.Prop.start_services([HalC2.Usage])
-            start = %{home: home, files: %{}, gone: MapSet.new(), made: %{}, wrong: nil}
+
+            start = %{
+              home: home,
+              files: %{},
+              gone: MapSet.new(),
+              archives: %{},
+              made: %{},
+              wrong: nil
+            }
+
             s = Enum.reduce(steps ++ [{:scan}, {:restart}, {:scan}], start, &spread/2)
             HalC2.Prop.stop_services()
 
@@ -633,7 +661,7 @@ defmodule HalC2.UsagePropTest do
   # `:write` puts request `n` of a provider in one of its three transcripts, with `part`
   # of its usage for Claude, and for Grok in the process that began at `part`; `:copy`
   # puts all of one transcript behind another; `:archive` compresses or moves a rollout;
-  # `:delete` takes a transcript away once a scan has read it; `:upgrade` gives the running
+  # `:delete` takes a transcript, archived or not, away once a scan has read it; `:upgrade` gives the running
   # server a new version of its code.
   defp history do
     provider = oneof(["claude", "codex", "grok"])
@@ -645,8 +673,8 @@ defmodule HalC2.UsagePropTest do
         frequency([
           {8, {:write, provider, file, integer(1, 4), integer(1, 3)}},
           {2, {:copy, provider, file, file}},
-          {1, {:archive, file, oneof([:compressed, :moved])}},
-          {1, {:delete, provider, file}},
+          {2, {:archive, file, oneof([:compressed, :moved])}},
+          {2, {:delete, provider, file}},
           {2, {:scan}},
           {1, {:restart}},
           {1, {:upgrade}}
@@ -680,17 +708,19 @@ defmodule HalC2.UsagePropTest do
         else
           File.rm!(path)
 
-          case how do
-            :compressed ->
-              File.write!(path <> ".zst", IO.iodata_to_binary(:zstd.compress(bytes)))
+          {archived, bytes} =
+            case how do
+              :compressed ->
+                {path <> ".zst", IO.iodata_to_binary(:zstd.compress(bytes))}
 
-            :moved ->
-              archived = Path.join([s.home, "codex", "archived_sessions", Path.basename(path)])
-              File.mkdir_p!(Path.dirname(archived))
-              File.write!(archived, bytes)
-          end
+              :moved ->
+                {Path.join([s.home, "codex", "archived_sessions", Path.basename(path)]), bytes}
+            end
 
-          %{s | gone: MapSet.put(s.gone, {"codex", file})}
+          File.mkdir_p!(Path.dirname(archived))
+          File.write!(archived, bytes)
+          archives = Map.put(s.archives, {"codex", file}, archived)
+          %{s | gone: MapSet.put(s.gone, {"codex", file}), archives: archives}
         end
 
       _ ->
@@ -702,11 +732,17 @@ defmodule HalC2.UsagePropTest do
     s = spread({:scan}, s)
     key = {provider, file}
 
-    if is_map_key(s.files, key) and not MapSet.member?(s.gone, key) do
-      File.rm!(transcript(s, key))
-      %{s | gone: MapSet.put(s.gone, key)}
-    else
-      s
+    cond do
+      archived = s.archives[key] ->
+        File.rm!(archived)
+        %{s | archives: Map.delete(s.archives, key)}
+
+      is_map_key(s.files, key) and not MapSet.member?(s.gone, key) ->
+        File.rm!(transcript(s, key))
+        %{s | gone: MapSet.put(s.gone, key)}
+
+      true ->
+        s
     end
   end
 
@@ -1185,7 +1221,7 @@ defmodule HalC2.UsagePropTest do
 
   defp context({_, _, _, _, contexts}, {_, {uncached, cached, creation, _, _}, _, {_, count}}) do
     Enum.find_value(contexts, fn {size, rates} ->
-      if div(uncached + cached + creation, max(count, 1)) > size * 1000, do: rates
+      if (uncached + cached + creation) / max(count, 1) > size * 1000, do: rates
     end)
   end
 
