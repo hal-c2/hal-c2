@@ -133,6 +133,13 @@ step(
   },
 );
 
+step(
+  "a cluster of the machines {string}, {string} and {string}",
+  (ctx: World, ...labels: [string, string, string]) => {
+    env(ctx).machines = labels.map((label) => ({ id: `env-${label}`, label, online: true }));
+  },
+);
+
 step("the cluster also has the machine {string}, which is offline", (ctx: World, label: string) => {
   env(ctx).machines.push({ id: `env-${label}`, label, online: false });
 });

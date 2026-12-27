@@ -48,6 +48,8 @@ export interface TuiMachine {
   readonly id: string;
   readonly label: string;
   readonly online: boolean;
+  /** The user switched it off for the cluster; absent while it is on. */
+  readonly off?: boolean;
   /** Its MC keeps project pins and archives; absent for this machine, and until it has said. */
   readonly projectOrganization?: boolean;
 }

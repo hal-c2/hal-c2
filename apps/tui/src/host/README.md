@@ -166,12 +166,13 @@ turn first, what stays behind, which project) in the composer's picker
 (`Composer.pick`); the MC's message is the status.
 
 Load balancing (`loadBalancingState.ts`) is offered once the shell spans more
-than one machine: settings list whether it is on and each machine's
-preference, and the palette runs `loadBalancing.set {enabled}` and
-`loadBalancing.preference {id}` (a picker). Both write the home MC's settings
-document. A new thread's first message asks that MC where to start
-(`placeNewThread` in `../loadBalancing.ts`) unless the draft's branch or
-workspace was chosen by hand.
+than one machine that is switched on (`TuiMachine.off`): settings say whether it
+is on and which machines are not at Normal. `settings.loadBalancing` (`b` in
+settings) opens its page, `sections/loadBalancing.ts`, and the palette runs
+`loadBalancing.set {enabled}` and, while it is on, `loadBalancing.preference
+{id}` (a picker). Both write the home MC's settings document. A new thread's
+first message asks that MC where to start (`placeNewThread` in
+`../loadBalancing.ts`) unless the draft's branch or workspace was chosen by hand.
 
 `threadView.ts` publishes the open thread's keys and handles their actions
 (the timeline wraps at `layout.contentWidth`):

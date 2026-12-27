@@ -312,6 +312,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "Settings: environments · Files: edit in $EDITOR · Spaces: rename a Space, page or deck, edit a block or slide",
         chords: ["e"],
       },
+      { keys: "b", description: "Settings: load balancing", chords: ["b"] },
       {
         keys: "c",
         description: "Diff: note a line for the prompt · File: copy its text · Spaces: comment",
@@ -571,6 +572,7 @@ export const KEYMAP_LAYERS = {
     r: "keymap.rebind.open",
     i: "settings.importSessions",
     e: "settings.environments",
+    b: "settings.loadBalancing",
   },
   /** A settings page: its rows, then its one-line field and its yes / no question. */
   section: {
