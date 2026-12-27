@@ -471,11 +471,11 @@ defmodule HalC2.Rpc do
 
   # What a settings write needs depends on what is saved now, so one over another version
   # is told to read again, as `handle/2` tells it, before it is refused for settings it has
-  # not seen. The version is read after them: one that is still current was judged by the
-  # settings it changes. `handle/2` decides it again with the write.
+  # not seen. The scopes and the version are judged from the same settings, and
+  # `handle/2` decides the version again with the write.
   def handle_with_scopes("hal-c2.writeSettings" = method, %{"version" => _} = payload, scopes) do
-    missing = missing_scope(method, payload, scopes)
-    {_settings, version} = HalC2.Settings.get()
+    {current, version} = HalC2.Settings.get()
+    missing = missing_scope(scopes, fn -> settings_write_scopes(payload["settings"], current) end)
 
     cond do
       missing == "settings:write" -> {:error, HalC2.Auth.Scopes.required_error(missing)}
@@ -486,18 +486,18 @@ defmodule HalC2.Rpc do
   end
 
   def handle_with_scopes(method, payload, scopes) when method in @scoped_methods do
-    case missing_scope(method, payload, scopes) do
+    case missing_scope(scopes, fn -> required_scopes(method, payload) end) do
       nil -> handle(method, payload)
       scope -> {:error, HalC2.Auth.Scopes.required_error(scope)}
     end
   end
 
-  defp missing_scope(_method, _payload, :all), do: nil
+  defp missing_scope(:all, _required), do: nil
 
-  defp missing_scope(method, payload, scopes) do
+  defp missing_scope(scopes, required) do
     # A peer MC from before the scope split sends the grant as written: expanded here.
     granted = HalC2.Auth.Scopes.effective(scopes)
-    Enum.find(required_scopes(method, payload), &(&1 not in granted))
+    Enum.find(required.(), &(&1 not in granted))
   end
 
   defp stale_settings, do: %{"_tag" => "StaleSettings", "message" => "settings changed"}
@@ -703,12 +703,24 @@ defmodule HalC2.Rpc do
       when tag in ~w(workspace-file draft-workspace-file media-file),
       do: ["orchestration:read", "filesystem:read"]
 
+  def required_scopes("hal-c2.writeSettings", %{"settings" => settings}),
+    do: settings_write_scopes(settings, current_settings())
+
+  # A new instance names a driver to run, as a settings write adding one does.
+  def required_scopes("hal-c2.addProviderInstance", _payload),
+    do: ["providers:manage", "terminal:operate"]
+
+  # Runs the secret provider's CLI with the user's sign-in on the MC's machine.
+  def required_scopes("server.checkSecretSource", _payload),
+    do: ["orchestration:operate", "terminal:operate"]
+
+  def required_scopes(method, payload), do: [required_scope(method, payload)]
+
   # A settings write that changes what the MC executes (a provider binary, its
   # environment or launch args, a usage-limit source) needs the shell's scope, and
   # one changing what a provider runs also `providers:manage`, as adding one does; one
-  # that leaves those fields as they are stays a settings write.
-  def required_scopes("hal-c2.writeSettings", %{"settings" => %{} = settings}) do
-    current = current_settings()
+  # that leaves those fields as they are over `current` stays a settings write.
+  defp settings_write_scopes(%{} = settings, current) do
     was = exec_settings(current)
     settings = HalC2.Settings.KnownKeys.written(settings, current)
     will = exec_settings(HalC2.SecretProviders.restore(settings, current))
@@ -726,15 +738,7 @@ defmodule HalC2.Rpc do
     end
   end
 
-  # A new instance names a driver to run, as a settings write adding one does.
-  def required_scopes("hal-c2.addProviderInstance", _payload),
-    do: ["providers:manage", "terminal:operate"]
-
-  # Runs the secret provider's CLI with the user's sign-in on the MC's machine.
-  def required_scopes("server.checkSecretSource", _payload),
-    do: ["orchestration:operate", "terminal:operate"]
-
-  def required_scopes(method, payload), do: [required_scope(method, payload)]
+  defp settings_write_scopes(_settings, _current), do: ["settings:write"]
 
   # The settings as clients read them.
   defp client_settings(settings),
