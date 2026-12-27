@@ -55,6 +55,10 @@ export const OrchestrationProjectShell = Schema.Struct({
   // Optional so cached snapshots from older MCs still decode; absent means trusted.
   trusted: Schema.optional(Schema.Boolean),
   scripts: Schema.Array(ProjectScript),
+  // Pinned projects lead the project pickers; archived ones leave them. Null or absent,
+  // also from an older MC: neither.
+  pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

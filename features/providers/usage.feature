@@ -719,13 +719,13 @@ Feature: Usage
     Then the tokens of model 1319 are counted and priced as "Gemini 3.5 Flash"
     And this works while no Antigravity session is connected
   # Upstream #33721: Mythos 5.2 had no price, so its usage was not costed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Mythos 5.2 usage is priced at its Bedrock rate
     When a thread's usage includes Mythos 5.2 tokens
     Then their cost uses Mythos 5.2's Bedrock price
   # Upstream #20276: Claude writes copies of one request, and the first copy can carry only part
   # of the output, so keeping it undercounted subagent tokens and cost.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Copies of one Claude request count their fullest usage
     Given a Claude subagent transcript has two copies of one request
     And the first copy reports 10 output tokens and the second 900
@@ -733,7 +733,7 @@ Feature: Usage
     Then that request counts 900 output tokens, once
   # Upstream #25430: requests past a model's long-context threshold were priced at base rates, so
   # a large Codex request cost half what it did.
-  @backlog @mc
+  @mc
   Scenario: A request past the long-context threshold is priced at the higher rate
     Given the price table charges "gpt-6-sol" more per token above 272,000 input tokens
     When a turn on "gpt-6-sol" sends 300,000 input tokens
@@ -753,7 +753,7 @@ Feature: Usage
     Then the MC prices that usage using the "opencode_go" rates rather than the bare model's rates
   # Upstream #35179: usage buckets estimated unpriced tokens from the share of unpriced records,
   # skewing unpriced token totals and cost per million tokens when record sizes differed.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Usage model details count the actual tokens of unpriced records
     Given a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens
     When the user opens Usage and inspects that model's details
@@ -762,7 +762,7 @@ Feature: Usage
 
   # Upstream #35423: Claude 1-hour ephemeral cache writes were priced at the 5-minute cache write
   # rate instead of the 1-hour rate when the model's pricing table includes a 1-hour rate.
-  @backlog @mc @plugin-claude @shared
+  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude 1-hour cache writes are priced at the 1-hour rate
     Given a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens
     And the model has a distinct 1-hour cache-write rate
@@ -771,7 +771,7 @@ Feature: Usage
 
   # Upstream #35497: Codex usage scanning dropped tokens when context counters rewound on resume
   # or compaction, and kept stale skipped-record warnings after transcripts were compressed.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex usage counts per-request ledgers across resume and replaces archived cache entries
     Given a Codex transcript contains identified per-request ledger records across a resume and compaction
     And an older uncompressed transcript was later archived
@@ -788,28 +788,28 @@ Feature: Usage
     And current totals replace them when the scan finishes
 
   # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
-  @backlog @mc @shared @plugin-codex
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A repeated Codex usage snapshot adds no second charge
     Given Codex repeats an earlier cumulative total after newer usage records
     When the user checks the usage report
     Then the repeated snapshot adds no tokens and later increases count only once
 
   # Upstream #36727: keep default-home history after the default account moves.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Moving the default account keeps earlier usage
     Given the provider's default home contains usage history
     When the user changes the default account to use another home
     Then the usage report still includes the original home's history
 
   # Upstream #33725: refetch cached rates early for a model they do not list.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A missing model rate prompts an early price refresh
     Given the cached daily rates omit a model that now has a published price
     When the MC scans usage of that model
     Then the same scan uses the newly fetched price
 
   # Upstream #33725: refetch cached rates early for a model they do not list.
-  @backlog @mc
+  @mc
   Scenario: An unpriced model triggers only one successful check per price table
     Given the MC refreshed prices for a missing model and still found no rate
     When another scan finds the same model before the next daily refresh
@@ -841,7 +841,7 @@ Feature: Usage
 
   # Upstream #30694: Grok usage deduplicated turns by session and per-process prompt counter,
   # dropping turns after a session resumed in a new process where the counter restarted.
-  @backlog @mc @plugin-grok
+  @mc @plugin-grok
   Scenario: Grok usage counts turns from resumed sessions without dropping restarted prompt indices
     Given a Grok session ran turns, resumed in a new process, and ran additional turns whose prompt counter restarted
     When the MC aggregates Grok usage

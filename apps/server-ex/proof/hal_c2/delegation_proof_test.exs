@@ -171,6 +171,8 @@ defmodule HalC2.DelegationProofTest do
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
       "HalC2.Orchestration.Recovery.goes_on?/3" =>
         "reads whether a thread is still to be continued, as deliverable?/2; one not to be is skip-continue, or retry-off for one sent again",
+      "HalC2.Orchestration.Recovery.unstarted?/2" =>
+        "reads whether a run is still to start; changes nothing",
       "HalC2.Orchestration.Recovery.never_began?/1" =>
         "reads whether a run failed before its provider's turn began, as unstarted leaves one; changes nothing",
       "HalC2.Orchestration.ContinuationRetry.start_link/1" =>

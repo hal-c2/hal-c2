@@ -51,6 +51,27 @@ defmodule HalC2.ProjectCommandTest do
     assert {:ok, []} = ProjectCommand.run(["list"], dir, dir)
   end
 
+  test "adding an archived project's folder unarchives it", %{tmp_dir: dir} do
+    root = Path.join(dir, "api")
+    File.mkdir_p!(root)
+    {:ok, ["Added " <> line]} = ProjectCommand.run(["add", "api"], dir, dir)
+    [id | _] = String.split(line, "\t")
+
+    assert {:error, "An active project already" <> _} =
+             ProjectCommand.run(["add", root], dir, dir)
+
+    start_supervised!({HalC2.Store, path: HalC2.Store.home_path()})
+    start_supervised!(HalC2.Streams)
+    archive = %{"type" => "project.update", "projectId" => id, "archived" => true}
+    {:ok, _} = HalC2.Projects.mutate(archive)
+
+    assert {:ok, ["Unarchived " <> ^line]} =
+             ProjectCommand.perform(%{"command" => "add", "folder" => root})
+
+    assert [%{"id" => ^id} = project] = HalC2.Projects.stored()
+    refute Map.has_key?(project, "archivedAt")
+  end
+
   # With the MC stopped no Settings runs to drop the removed project's overrides; the
   # MC drops them as it starts, and keeps those of ids that are not projects here.
   test "overrides of a project removed with the MC stopped are dropped when the MC starts",

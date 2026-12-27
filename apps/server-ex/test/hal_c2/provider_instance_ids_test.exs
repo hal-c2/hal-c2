@@ -67,13 +67,14 @@ defmodule HalC2.ProviderInstanceIdsTest do
     test "an add derives the id, writes the instance and numbers the next one" do
       input = %{"driver" => "claudeAgent", "label" => " Work ", "accentColor" => ""}
 
-      assert {:ok, %{"instanceId" => "claudeAgent_work", "version" => 1}} =
+      assert {:ok, %{"instanceId" => "claudeAgent_work", "version" => first}} =
                Ids.add(input, fn -> [] end)
 
-      assert {:ok, %{"instanceId" => "claudeAgent_work_2", "version" => 2}} =
+      assert {:ok, %{"instanceId" => "claudeAgent_work_2", "version" => version}} =
                Ids.add(input, fn -> [] end)
 
-      assert {%{"providerInstances" => instances}, 2} = Settings.get()
+      assert version == first + 1
+      assert {%{"providerInstances" => instances}, ^version} = Settings.get()
 
       assert instances["claudeAgent_work"] == %{
                "driver" => "claudeAgent",
@@ -102,7 +103,7 @@ defmodule HalC2.ProviderInstanceIdsTest do
                Ids.add(%{"driver" => "cursor", "instanceId" => "cursor"}, fn -> ["cursor"] end)
 
       assert error["message"] == "An instance named 'cursor' already exists."
-      assert {%{}, 0} = Settings.get()
+      assert Settings.settings() == %{}
     end
 
     test "an add without a driver is refused" do
@@ -114,19 +115,22 @@ defmodule HalC2.ProviderInstanceIdsTest do
     # instance already held under one (written before the rules) is kept.
     test "a settings write refuses a new malformed instance id" do
       held = %{"providerInstances" => %{"1held" => %{"driver" => "codex"}}}
-      assert {:ok, 1} = Settings.put(held, 0)
+      assert {:ok, version} = Settings.put(held, elem(Settings.get(), 1))
 
       bad = put_in(held, ["providerInstances", "9lives"], %{"driver" => "codex"})
 
       assert {:error, %{"providerInstanceId" => "9lives", "message" => message}} =
-               HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => bad, "version" => 1})
+               HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => bad, "version" => version})
 
       assert message =~ "must start with a letter"
 
       kept = put_in(held, ["providerInstances", "1held", "enabled"], false)
 
-      assert {:ok, %{"version" => 2}} =
-               HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => kept, "version" => 1})
+      assert {:ok, %{"version" => _}} =
+               HalC2.Rpc.handle("hal-c2.writeSettings", %{
+                 "settings" => kept,
+                 "version" => version
+               })
     end
   end
 end

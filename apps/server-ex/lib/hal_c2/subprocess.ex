@@ -850,7 +850,11 @@ defmodule HalC2.Subprocess do
         0 -> if port_pid(proc), do: close_and_wait(proc, timeout), else: taken_exit(proc)
       end
 
-    Scopes.stop(scope)
+    with {:error, reason} <- Scopes.stop(scope) do
+      Logger.warning("could not stop an agent's scope #{scope}: #{inspect(reason)}")
+      if group = sub.group, do: Orphans.log_left(group.mark, group.leader)
+    end
+
     if status == :none, do: stop_group(sub, 2_000), else: status
   end
 
@@ -940,7 +944,11 @@ defmodule HalC2.Subprocess do
   # agent's scope held it, and a program that is no agent (`scope: false`) may leave some
   # on purpose. The key is read with a default: a live upgrade keeps handles without it.
   defp end_moved(%__MODULE__{group: %{mark: mark, leader: started}} = sub) do
-    if Map.get(sub, :unscoped_agent), do: Orphans.sweep_group(nil, :any, mark, started)
+    if Map.get(sub, :unscoped_agent) do
+      Orphans.ask_moved(nil, mark, started)
+      Orphans.sweep_group(nil, :any, mark, started)
+    end
+
     :ok
   end
 

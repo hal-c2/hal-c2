@@ -452,7 +452,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     # only the link's exit tells the runtime.
     Process.exit(conn, :kill)
 
-    # Well inside the load's 120 s wait the runtime has given up on it and answers again.
+    # Well inside the load's 90 s wait the runtime has given up on it and answers again.
     assert {:ok, _} = Task.await(dispatch, 5_000)
     assert %{replaying: false} = :sys.get_state(runtime, 5_000)
     await_statuses(thread_id, ["completed", "failed"])

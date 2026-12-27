@@ -2270,8 +2270,17 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ])
   end
 
+  # With `context.late`, what an agent said once its turn was stopped (its words, titles).
   step "the thread does not show them", context do
-    assert Acp.assistant_text(thread(context)) == "for this thread"
+    case context do
+      %{late: late} ->
+        shown = inspect(HalC2.StreamState.list(Acp.stream(thread(context)), "turn-item"))
+        for text <- late, do: refute(shown =~ text)
+
+      _ ->
+        assert Acp.assistant_text(thread(context)) == "for this thread"
+    end
+
     context
   end
 
@@ -5408,7 +5417,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
           do: {run, text}
 
     assert said[first] == "model: #{model}"
-    assert said[last] == "model: #{model}"
+    # The message the failed switch kept from the agent goes along with this one.
+    assert said[last] == "model: #{model} with 1 earlier turns"
     context
   end
 

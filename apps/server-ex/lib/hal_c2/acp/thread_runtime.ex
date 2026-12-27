@@ -45,7 +45,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
-  alias HalC2.Acp.SessionSignIn
+  alias HalC2.Acp.{SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
   @state_version 28
@@ -67,6 +67,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # sends meanwhile are the session's state now.
   @replayed ~w(user_message_chunk agent_message_chunk agent_thought_chunk tool_call tool_call_update
                 plan turn_completed)
+
+  # The updates that say how a session stands, applied to it as it opens (`reported_early/3`).
+  @reported ~w(current_mode_update config_option_update)
 
   # The updates that show the agent works on the prompt.
   @output ~w(agent_message_chunk agent_thought_chunk tool_call)
@@ -782,7 +785,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       flaw != nil ->
         {:noreply, dropped_update(state, flaw)}
 
-      state.replaying and update["sessionUpdate"] in @replayed ->
+      SessionOpening.replay?(params) or
+          (state.replaying and update["sessionUpdate"] in @replayed) ->
         {:noreply, state}
 
       OpenCode.hidden?(update) and HalC2.Acp.driver(state.agent) == "opencode" ->
@@ -1443,7 +1447,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp cancel_timed_out(state, run) do
     if state.turn && state.turn.ids.run == run && state.interrupted && state.conn do
       Connection.stop(state.conn)
-      state = end_turn(%{state | prompt: nil}, "interrupted", nil)
+      turn = Map.put(state.turn, :stop_reason, :unacknowledged)
+      state = end_turn(%{state | prompt: nil, turn: turn}, "interrupted", nil)
 
       {:noreply,
        released(%{stop_work(state, "interrupted") | conn: nil, session_id: nil, prompt: nil})}
@@ -2250,9 +2255,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     Logger.warning("#{driver} turn failed to start: #{redacted(instance, reason)}")
     label = HalC2.Acp.label(driver)
 
+    opening = ProviderEnding.opening(label, reason)
+
     failure =
       cond do
-        reason == :closed ->
+        opening || reason == :closed ->
           reason
 
         HalC2.Subprocess.Priority.not_started?(reason) ->
@@ -2263,7 +2270,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
 
     # An agent that died starting adds what it last printed.
-    failure = HalC2.Acp.Stderr.last_words(start_failure(label, failure), reason)
+    failure = HalC2.Acp.Stderr.last_words(opening || start_failure(label, failure), reason)
     finish(state, "failed", failure)
     %{state | turn: nil}
   end
@@ -2726,10 +2733,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # by itself: a second refusal is the turn's failure.
   defp open_signed_in(state, turn) do
     with {:error, %{"code" => -32000} = refusal, state} <-
-           open_session(state, turn),
+           state |> open_session(turn) |> ended_opening(),
          {:ok, state} <- sign_in(state, refusal),
-         do: open_session(state, turn)
+         do: state |> open_session(turn) |> ended_opening()
   end
+
+  # Marked for `ProviderEnding.opening/2`: the agent ended before its session was open.
+  defp ended_opening({:error, %{"ended" => true} = ended, state}),
+    do: {:error, Map.put(ended, "opening", true), state}
+
+  defp ended_opening(result), do: result
 
   # An agent that could not sign in may still be waiting on it, so it is stopped.
   defp sign_in(state, refusal) do
@@ -2768,15 +2781,19 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       is_map(get_in(caps, ["sessionCapabilities", "resume"])) ->
         case native_call(state.conn, "session/resume", params, 60_000) do
-          {:ok, result} -> {:ok, native, opened(state, result, turn, false, servers)}
-          {:error, reason} -> not_reopened(state, turn, reason)
+          {:ok, result} ->
+            result = reported_early(state.conn, native, result || %{})
+            {:ok, native, opened(state, result, turn, false, servers)}
+
+          {:error, reason} ->
+            not_reopened(state, turn, reason)
         end
 
       caps["loadSession"] == true ->
         {result, state} = load_session(state, params)
 
         case result do
-          {:ok, result} -> {:ok, native, opened(state, result || %{}, turn, false, servers)}
+          {:ok, result} -> {:ok, native, opened(state, result, turn, false, servers)}
           {:error, reason} -> not_reopened(state, turn, reason)
         end
 
@@ -2806,21 +2823,43 @@ defmodule HalC2.Acp.ThreadRuntime do
   # What the agent replays of the session while it loads is history, not this turn. It
   # all comes ahead of the load's reply, so the agent's messages are handled as they come
   # until then, as replayed (`replaying`); the runtime's other messages wait their turn.
-  defp load_session(state, params) do
+  # An agent may replay the session and never answer: once it has, and has gone quiet, the
+  # session is loaded (upstream's AcpSessionRuntime). An answer that comes later is ignored.
+  defp load_session(state, %{"sessionId" => session} = params) do
     tag = make_ref()
     Connection.ask(state.conn, "session/load", params, tag)
-    deadline = System.monotonic_time(:millisecond) + 120_000
-    await_load(%{state | replaying: true}, tag, deadline)
+    deadline = System.monotonic_time(:millisecond) + SessionOpening.load_timeout_ms()
+    # `:infinity`, as any atom, sorts after every number.
+    load = %{session: session, tag: tag, deadline: deadline, quiet: :infinity, seen: []}
+    {result, state, load} = await_load(%{state | replaying: true}, load)
+    state = %{state | replaying: false}
+
+    case result do
+      {:ok, result} ->
+        result =
+          Enum.reduce(
+            Enum.reverse(load.seen),
+            result || %{},
+            &SessionOpening.reported(&2, &1, session)
+          )
+
+        {{:ok, reported_early(state.conn, session, result)}, state}
+
+      error ->
+        {error, state}
+    end
   end
 
-  defp await_load(%{conn: conn} = state, tag, deadline) do
+  defp await_load(%{conn: conn} = state, %{tag: tag} = load) do
+    late? = System.monotonic_time(:millisecond) >= load.deadline
+
     receive do
       {:json_rpc, ^conn, {:reply, ^tag, reply}} ->
-        {reply, %{state | replaying: false}}
+        {reply, state, load}
 
-      {:json_rpc, ^conn, _} = message ->
+      {:json_rpc, ^conn, content} = message when not late? ->
         {:noreply, state} = handle_info(message, state)
-        await_load(state, tag, deadline)
+        await_load(state, heard_loading(load, content))
 
       # A connection killed without a goodbye ends the wait at once; the exit goes back
       # to the mailbox so `handle_info({:EXIT, ...})` still ends the turn and the work.
@@ -2833,10 +2872,42 @@ defmodule HalC2.Acp.ThreadRuntime do
             _ -> :closed
           end
 
-        {{:error, error}, %{state | replaying: false}}
+        {{:error, error}, state, load}
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        {{:error, :timeout}, %{state | replaying: false}}
+      max(min(load.quiet, load.deadline) - System.monotonic_time(:millisecond), 0) ->
+        if load.quiet < load.deadline do
+          Logger.info("#{state.agent} replayed a session without answering session/load")
+          {{:ok, %{}}, state, load}
+        else
+          {{:error, :timeout}, state, load}
+        end
+    end
+  end
+
+  defp heard_loading(load, {:notification, "session/update", %{"update" => update} = params}) do
+    load =
+      if SessionOpening.replays?(params, load.session),
+        do: %{load | quiet: System.monotonic_time(:millisecond) + SessionOpening.quiet_ms()},
+        else: load
+
+    if update["sessionUpdate"] in @reported,
+      do: %{load | seen: [params | load.seen]},
+      else: load
+  end
+
+  defp heard_loading(load, _content), do: load
+
+  # The mode and options the agent reported of the session ahead of its answer, which wait
+  # behind it: handled after the turn's own were set, they would undo those.
+  defp reported_early(conn, session, result) do
+    receive do
+      {:json_rpc, ^conn,
+       {:notification, "session/update",
+        %{"sessionId" => ^session, "update" => %{"sessionUpdate" => kind}} = params}}
+      when kind in @reported ->
+        reported_early(conn, session, SessionOpening.reported(result, params, session))
+    after
+      0 -> result
     end
   end
 
@@ -2870,6 +2941,7 @@ defmodule HalC2.Acp.ThreadRuntime do
            60_000
          ) do
       {:ok, %{"sessionId" => id} = result} ->
+        result = reported_early(state.conn, id, result)
         {:ok, id, opened(state, result, turn, true, servers)}
 
       {:ok, other} ->

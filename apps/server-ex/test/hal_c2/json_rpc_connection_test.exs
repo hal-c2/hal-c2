@@ -413,4 +413,34 @@ defmodule HalC2.JsonRpc.ConnectionTest do
     assert Task.await(open) == {:error, ended}
     assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^ended}}}, 5_000
   end
+
+  # main-check #2579: a version check's task, ending as its caller began to trap exits,
+  # left its exit in the mailbox of a caller that never asked for one.
+  test "trapping/1 leaves no exit of a process that ended well, and stops on one that failed" do
+    ended = spawn(fn -> :ok end)
+
+    assert :ran =
+             Connection.trapping(fn ->
+               for _ <- 1..2, do: send(self(), {:EXIT, ended, :normal})
+               :ran
+             end)
+
+    refute_received {:EXIT, _, _}
+
+    assert catch_exit(
+             Connection.trapping(fn ->
+               send(self(), {:EXIT, ended, :normal})
+               send(self(), {:EXIT, ended, :failed})
+             end)
+           ) == :failed
+
+    refute_received {:EXIT, _, _}
+  end
+
+  test "trapping/1 leaves a caller that traps exits the ones it was sent" do
+    Process.flag(:trap_exit, true)
+    ended = spawn(fn -> :ok end)
+    Connection.trapping(fn -> send(self(), {:EXIT, ended, :normal}) end)
+    assert_received {:EXIT, ^ended, :normal}
+  end
 end

@@ -9,6 +9,11 @@ defmodule HalC2.Projects do
   user trusts them. Records without the flag predate trust and stay trusted.
   Deleting sets `deletedAt`, which removes it from clients' sidebars.
 
+  A project the user pinned has `pinnedAt`, an archived one `archivedAt`, both set and
+  cleared by `project.update` (`pinned`, `archived`). They only tell clients where to
+  list it: its threads, settings, files and schedules go on. Adding an archived
+  project's folder again unarchives it.
+
   A project in a git checkout carries the contracts' `RepositoryIdentity`, keyed by
   its origin. Clients group projects on different machines by its `canonicalKey`,
   which is how a new thread's composer offers every machine with a checkout.
@@ -96,6 +101,7 @@ defmodule HalC2.Projects do
         {:error, "#{root} does not exist on this machine"}
 
       owner = owner(root, id) ->
+        if opts[:imported] != true, do: update(owner, &organize(&1, %{"archived" => false}))
         {:error, {:owned, "Workspace #{root} already belongs to project #{owner}.", owner}}
 
       opts[:imported] != true and worktree_container?(root) ->
@@ -177,7 +183,8 @@ defmodule HalC2.Projects do
         # An update that changes nothing keeps the update time, so nothing is recorded.
         update(id, fn current ->
           next = current |> Map.merge(fields) |> identify.()
-          if next == current, do: current, else: Map.put(next, "updatedAt", Entities.now())
+          next = if next == current, do: current, else: Map.put(next, "updatedAt", Entities.now())
+          organize(next, m)
         end)
 
       owner ->
@@ -281,6 +288,22 @@ defmodule HalC2.Projects do
           end
       end
     end)
+  end
+
+  # Pins, archives and their opposites asked for in `m`; anything but true or false leaves
+  # them as they are. One repeated keeps when it was first asked for.
+  defp organize(project, m) do
+    Enum.reduce(
+      [{"pinned", "pinnedAt"}, {"archived", "archivedAt"}],
+      project,
+      fn {asked, field}, project ->
+        case m[asked] do
+          true -> Map.put(project, field, project[field] || Entities.now())
+          false -> Map.delete(project, field)
+          _ -> project
+        end
+      end
+    )
   end
 
   defp changed(_id, :unchanged, project), do: {[], {:ok, contract(project)}}
@@ -570,7 +593,8 @@ defmodule HalC2.Projects do
     optional =
       Map.take(
         project,
-        ~w(repositoryIdentity faviconPath projectIcon defaultThreadEnvMode autoPull)
+        ~w(repositoryIdentity faviconPath projectIcon defaultThreadEnvMode autoPull
+           pinnedAt archivedAt)
       )
 
     Map.merge(optional, %{

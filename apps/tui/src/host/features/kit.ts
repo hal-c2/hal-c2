@@ -2,6 +2,7 @@ import type { AssistantCitation, KnownComposerContextRecord } from "@hal-c2/cont
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../../connection.ts";
+import type { TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import type { StatusKind, Store } from "../../store.ts";
 import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
@@ -33,6 +34,8 @@ export interface FeatureKit {
   readonly store: Store;
   /** This machine and the rest of its cluster, followed as they come and go. */
   readonly machines: MachineList;
+  /** The MC that has the project keeps its pin and archive. */
+  readonly keepsOrganization: (project: TuiProjectShell) => boolean;
   readonly state: PropertyMap;
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;

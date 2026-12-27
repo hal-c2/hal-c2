@@ -204,7 +204,11 @@ export interface SpaceControllerOptions {
   /** Leave the pane for a thread: the one a page's agent runs in. */
   readonly openThread: (threadId: string) => void;
   /** This MC's projects, whose files can be opened as pages. */
-  readonly projects?: () => ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly projects?: () => ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly archived?: boolean;
+  }>;
   /** Where this device keeps the projects whose sections the user expanded (default: this run only). */
   readonly projectSections?: MutedThreadsStore;
   /** Leave the pane for a project's file in the file viewer: a page's file. */
@@ -3742,7 +3746,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** Picks one of this MC's projects; one alone is picked without asking. */
   const pickProject = (title: string, then: (projectId: string) => void) => {
-    const projects = options.projects?.() ?? [];
+    const projects = (options.projects?.() ?? []).filter((project) => !project.archived);
     if (projects.length === 0) {
       options.status("There are no projects on this machine.", "info");
     } else if (projects.length === 1) {

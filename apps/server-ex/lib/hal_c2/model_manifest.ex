@@ -12,9 +12,11 @@ defmodule HalC2.ModelManifest do
 
   A refresh runs at boot and when the user refreshes every provider
   (`server.refreshProviders`), never on a provider check, so an offline MC pays no
-  timeout there. `enableProviderUpdateChecks` off stops the fetch, not the use of a
-  copy already on disk. The URL is `config :hal_c2, :model_manifest_url`; a value that
-  is not an http(s) URL is read as a file.
+  timeout there. A user who opens the model picker is looking for new models, so that
+  asks too (`check/1`), at most every five minutes. `enableProviderUpdateChecks` off
+  stops the fetch, not the use of a copy already on disk. The URL is
+  `config :hal_c2, :model_manifest_url`; a value that is not an http(s) URL is read as
+  a file.
   """
 
   @bundled_path Path.expand("../../priv/model-manifest.json", __DIR__)
@@ -23,6 +25,9 @@ defmodule HalC2.ModelManifest do
 
   @url "https://raw.githubusercontent.com/hal-c2/hal-c2/main/apps/server-ex/priv/model-manifest.json"
   @key {__MODULE__, :manifest}
+  # When a fetch was last tried, whatever came of it: epoch milliseconds.
+  @tried_at {__MODULE__, :tried_at}
+  @check_ms :timer.minutes(5)
 
   @doc "The manifest this release carries."
   def bundled, do: Application.get_env(:hal_c2, :model_manifest_bundled, @bundled)
@@ -104,31 +109,86 @@ defmodule HalC2.ModelManifest do
   @doc "Where the last fetched manifest is kept."
   def cache_path, do: Path.join(HalC2.Paths.cache_dir(), "model-manifest.json")
 
-  @doc "Forgets the manifest in memory; the next read loads the disk copy again."
-  def forget, do: :persistent_term.erase(@key)
+  @doc """
+  The current models of `driver` its CLI at `version` is too old for, by the version the
+  manifest asks of `adapter` (`"claudeCode"`, `"codex"`): `slug`, `name`, `minVersion` and
+  the badge. Clients say which update brings one, and never offer it. None while the
+  version is unknown.
+  """
+  @spec update_required(String.t(), String.t(), String.t() | nil) :: [map]
+  def update_required(driver, adapter, version) do
+    with {:ok, installed} <- Version.parse(version || "") do
+      for %{"status" => "current"} = model <- (catalog(driver) || %{})["models"] || [],
+          min when is_binary(min) <- [get_in(model, ["adapter", adapter, "minVersion"])],
+          {:ok, needed} <- [Version.parse(min)],
+          Version.compare(installed, needed) == :lt,
+          do: model |> Map.take(["slug", "name", "badge"]) |> Map.put("minVersion", min)
+    else
+      :error -> []
+    end
+  end
+
+  @doc """
+  Forgets the manifest in memory and when it was fetched, as a restart does; the next
+  read loads the disk copy again.
+  """
+  def forget do
+    :persistent_term.erase(@tried_at)
+    :persistent_term.erase(@key)
+  end
 
   @doc """
   Fetches the manifest and returns the one in use afterwards. Never fails: a fetch
-  that does not yield a usable manifest keeps the last one.
+  that does not yield a usable manifest keeps the last one. `before_change` runs when it
+  is another one, before anyone is offered what it lists.
   """
-  def refresh do
+  @spec refresh((-> term)) :: map
+  def refresh(before_change \\ fn -> :ok end) do
+    one_at_a_time(fn -> update(before_change) end)
+    current()
+  end
+
+  @doc """
+  `refresh/1` for a user who looks at the models: fetches unless one was tried within
+  five minutes. Answers whether the manifest changed.
+  """
+  @spec check((-> term)) :: :changed | :unchanged
+  def check(before_change) do
+    one_at_a_time(fn ->
+      tried = :persistent_term.get(@tried_at, nil)
+      now = now_ms()
+
+      # A clock set back leaves a try in the future, which holds nothing up.
+      if tried != nil and now >= tried and now - tried < @check_ms,
+        do: :unchanged,
+        else: update(before_change)
+    end)
+  end
+
+  # Two fetches at once could put an older copy over a newer one.
+  defp one_at_a_time(fun), do: :global.trans({{__MODULE__, :refresh}, self()}, fun, [node()])
+
+  defp update(before_change) do
     current = current()
 
     with true <- HalC2.Settings.settings()["enableProviderUpdateChecks"] != false,
+         :ok <- HalC2.PersistentTerm.put(@tried_at, now_ms()),
          {:ok, manifest} <- fetch(),
-         # `main` can trail a release that is still being cut.
-         false <- updated_ms(bundled()) > updated_ms(manifest) do
+         # `main` can trail a release that is still being cut, and a CDN what it served last.
+         false <- max(updated_ms(bundled()), updated_ms(current)) > updated_ms(manifest) do
       write_cache(manifest)
 
-      if manifest != current do
+      if manifest == current do
+        :unchanged
+      else
+        before_change.()
         put(manifest)
         # Model lists and advisories are built from it.
         HalC2.Settings.notify_providers()
+        :changed
       end
-
-      manifest
     else
-      _ -> current
+      _ -> :unchanged
     end
   end
 
@@ -152,7 +212,7 @@ defmodule HalC2.ModelManifest do
 
   defp write_cache(manifest) do
     path = cache_path()
-    cache = %{"fetchedAtMs" => System.system_time(:millisecond), "manifest" => manifest}
+    cache = %{"fetchedAtMs" => now_ms(), "manifest" => manifest}
     _ = File.mkdir_p(Path.dirname(path))
     _ = File.write(path, JSON.encode_to_iodata!(cache))
     :ok

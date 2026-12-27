@@ -32,4 +32,11 @@ defmodule HalC2.ApplicationTest do
     assert HalC2.Secrets.get("slack") == "kept"
     refute File.exists?(Path.join([dir, "tools", "cloudflared"]))
   end
+
+  test "updates the last MC left unfinished are ended before a client can ask for one" do
+    ids = for child <- HalC2.Application.children(), do: Supervisor.child_spec(child, []).id
+    at = &Enum.find_index(ids, fn id -> id == &1 end)
+    assert at.(HalC2.Settings) < at.(:cut_off_updates)
+    assert at.(:cut_off_updates) < at.(HalC2.Web)
+  end
 end

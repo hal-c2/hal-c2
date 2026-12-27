@@ -99,6 +99,21 @@ defmodule HalC2.PullRequests.GitLabDiffTest do
     )
   end
 
+  test "the lines per file come with the merge request's own totals", %{project: project} do
+    stats = [%{"path" => "a.ts", "additions" => 4, "deletions" => 1}]
+    mr = %{"diffStats" => stats, "diffStatsSummary" => %{"additions" => 9, "deletions" => 1}}
+
+    rules!(project, [
+      answer("api graphql", %{"data" => %{"project" => %{"mergeRequest" => mr}}})
+    ])
+
+    assert GitLab.file_lines(project, 5) == {:ok, [{"a.ts", 4, 1}], {9, 1}}
+
+    # A GitLab that refuses the read has said nothing about the files.
+    rules!(project, [refuse("api graphql", "glab: 500 Internal Server Error\n")])
+    assert {:error, _} = GitLab.file_lines(project, 5)
+  end
+
   defp omitted(%{"omittedFileStats" => stats}),
     do: Map.new(stats, &{&1["path"], {&1["additions"], &1["deletions"]}})
 

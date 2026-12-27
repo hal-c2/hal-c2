@@ -173,8 +173,10 @@ defmodule HalC2.Steps.Plugins.ProviderManifestSettings do
       }
     }
 
+    {%{"version" => version}, context} = World.call!(context, "hal-c2.readSettings")
+
     {_, context} =
-      World.call!(context, "hal-c2.writeSettings", %{"settings" => doc, "version" => 0})
+      World.call!(context, "hal-c2.writeSettings", %{"settings" => doc, "version" => version})
 
     context
   end

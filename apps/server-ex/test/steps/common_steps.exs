@@ -1505,8 +1505,14 @@ defmodule HalC2.Steps.Common do
   # projections: the thread is archived (a running turn keeps running), or,
   # after it was archived, still is. A thread cut off mid-turn (`context.cut_off`,
   # recovery-and-idle-sessions.feature) is archived as stored data, leaving its run
-  # as the restart finds it.
-  step "{string} is archived", %{args: [thread]} = context do
+  # as the restart finds it. In settings/projects.feature the name is a project's.
+  step "{string} is archived", %{args: [name]} = context do
+    if context[:projects_panel],
+      do: HalC2.Steps.Settings.Projects.archived(context, name),
+      else: thread_archived(context, name)
+  end
+
+  defp thread_archived(context, thread) do
     id = World.thread_id(context, thread)
 
     cond do

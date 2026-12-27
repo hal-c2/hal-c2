@@ -6,11 +6,13 @@ defmodule HalC2.Usage.Aggregator do
 
   De-duplication spans the whole scan, not one file: Claude Code copies a message's
   records forward when a session is resumed or forked, so one dedupe key shows up in
-  several transcripts. Days are wall-clock days in the requested IANA zone (UTC when
-  the zone is unknown).
+  several transcripts. A copy can hold less than the request used in the end, so the
+  copies are merged (`merge/2`) and a request is priced once all of them are read, in
+  `finish/1`. Until then one small tuple is held for each key. Days are wall-clock days in
+  the requested IANA zone (UTC when the zone is unknown).
   """
 
-  alias HalC2.Usage.Pricing
+  alias HalC2.Usage.{Pricing, Transcripts}
 
   @hour_ms 60 * 60 * 1000
   # Every zone's offset and transitions fall on quarter hours, so days are cached per
@@ -41,69 +43,103 @@ defmodule HalC2.Usage.Aggregator do
       overrides: opts[:overrides] || %{},
       asked_tiers: opts[:asked_tiers] || %{},
       days: %{},
-      seen: MapSet.new(),
+      # `{bucket key, record, count}` by dedupe key, or nil for one outside the window.
+      seen: %{},
       buckets: %{}
     }
   end
 
   @doc """
-  Folds one record in; `{contributed?, acc}`. `count` is how many responses it
-  stands for: 1 for a transcript's, more for a plugin's already summed hour.
+  One record of two copies of a request: the most of each kind of token and the higher
+  reported cost, with `held`'s time, model, session and speed.
+  """
+  def merge(held, copy) do
+    {ts, model, session, totals, reported, key, speed, one_hour} = held
+    {_, _, _, copied, copied_cost, _, _, copied_hour} = copy
+
+    totals =
+      Enum.zip_with(Tuple.to_list(totals), Tuple.to_list(copied), &max/2) |> List.to_tuple()
+
+    reported =
+      if reported && copied_cost, do: max(reported, copied_cost), else: reported || copied_cost
+
+    {ts, model, session, totals, reported, key, speed, max(one_hour, copied_hour)}
+  end
+
+  @doc """
+  Folds one record in; `{contributed?, acc}`, true for the first copy of a request in the
+  window. `count` is how many responses it stands for: 1 for a transcript's, more for a
+  plugin's already summed hour.
   """
   def add(acc, provider, record, count \\ 1)
 
-  def add(acc, provider, {ts, model, session, totals, reported, key, speed}, count) do
+  def add(acc, provider, record, count) do
+    {ts, model, _session, _totals, _reported, key, speed, _one_hour} = record
+
     # A Codex turn whose rollout recorded no tier runs at the one HAL-C2 asked for.
-    speed =
+    record =
       case speed do
-        {:asked, turn} -> acc.asked_tiers[turn]
-        speed -> speed
+        {:asked, turn} -> put_elem(record, 6, acc.asked_tiers[turn])
+        _ -> record
       end
 
-    cond do
-      key != nil and MapSet.member?(acc.seen, key) ->
+    case acc.seen do
+      %{^key => nil} ->
         {false, acc}
 
-      true ->
-        acc = if key, do: %{acc | seen: MapSet.put(acc.seen, key)}, else: acc
+      %{^key => {bucket, held, held_count}} ->
+        {false, put_in(acc.seen[key], {bucket, merge(held, record), held_count})}
 
-        case acc.window do
-          {since, until} when ts < since or ts >= until ->
+      _ ->
+        {place, acc} = place(acc, ts)
+        bucket = with {day, hour} <- place, do: {day, hour, provider, model}
+
+        cond do
+          key != nil ->
+            {bucket != nil, put_in(acc.seen[key], bucket && {bucket, record, count})}
+
+          bucket == nil ->
             {false, acc}
 
-          {since, _} ->
-            hour = since + div(ts - since, @hour_ms) * @hour_ms
-            # An hour sits on the day it starts in, even when a record in it is past
-            # midnight; one hour is one bucket.
-            {day, acc} = day(acc, hour)
-
-            {true,
-             put(acc, {day, iso(hour), provider, model}, session, totals, reported, speed, count)}
-
-          nil ->
-            case day(acc, ts) do
-              {day, acc} when day == nil or day < acc.since or day > acc.until ->
-                {false, acc}
-
-              {day, acc} ->
-                {true,
-                 put(acc, {day, nil, provider, model}, session, totals, reported, speed, count)}
-            end
+          true ->
+            {true, put(acc, {bucket, record, count})}
         end
     end
   end
 
-  @doc "What `record`, as `add/4` takes it, costs at the aggregator's rates."
-  def cost(acc, {_ts, model, _session, totals, reported, _key, speed}) do
-    {cost, _source, _savings} =
-      Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed)
+  # The `{day, hour | nil}` a record made at `ts` belongs to, nil outside the window.
+  defp place(%{window: {since, until}} = acc, ts) when ts < since or ts >= until, do: {nil, acc}
 
-    cost
+  # An hour sits on the day it starts in, even when a record in it is past midnight; one
+  # hour is one bucket.
+  defp place(%{window: {since, _}} = acc, ts) do
+    hour = since + div(ts - since, @hour_ms) * @hour_ms
+    {day, acc} = day(acc, hour)
+    {{day, iso(hour)}, acc}
   end
 
-  defp put(acc, {_, _, _, model} = bucket_key, session, totals, reported, speed, count) do
-    {cost, source, savings} =
-      Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed)
+  defp place(acc, ts) do
+    case day(acc, ts) do
+      {day, acc} when day == nil or day < acc.since or day > acc.until -> {nil, acc}
+      {day, acc} -> {{day, nil}, acc}
+    end
+  end
+
+  @doc "What `provider`'s `record`, as `add/4` takes it, costs at the aggregator's rates."
+  def cost(acc, provider, record, count), do: acc |> price(provider, record, count) |> elem(0)
+
+  defp price(acc, provider, record, count) do
+    {_ts, model, _session, totals, reported, _key, speed, one_hour} = record
+    # Grok reports a turn's usage as one sum, without how many requests it took.
+    requests = if provider != "grok", do: count
+    Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed, one_hour, requests)
+  end
+
+  defp put(acc, {{_day, _hour, provider, _model} = bucket_key, record, count}) do
+    {cost, source, savings} = price(acc, provider, record, count)
+    session = elem(record, 2)
+    totals = elem(record, 3)
+    unpriced? = source == "unpriced"
 
     bucket =
       Map.get(acc.buckets, bucket_key, %{
@@ -112,6 +148,7 @@ defmodule HalC2.Usage.Aggregator do
         savings: 0,
         records: 0,
         unpriced: 0,
+        unpriced_tokens: 0,
         reported: 0,
         sessions: MapSet.new()
       })
@@ -122,7 +159,9 @@ defmodule HalC2.Usage.Aggregator do
         cost: bucket.cost + cost,
         savings: bucket.savings + savings,
         records: bucket.records + count,
-        unpriced: bucket.unpriced + if(source == "unpriced", do: count, else: 0),
+        unpriced: bucket.unpriced + if(unpriced?, do: count, else: 0),
+        unpriced_tokens:
+          bucket.unpriced_tokens + if(unpriced?, do: Transcripts.total(totals), else: 0),
         reported: bucket.reported + if(source == "providerReported", do: count, else: 0),
         sessions:
           if(session == "", do: bucket.sessions, else: MapSet.put(bucket.sessions, session))
@@ -154,6 +193,11 @@ defmodule HalC2.Usage.Aggregator do
 
   @doc "The contract's buckets, ordered by day, hour, provider, and model."
   def finish(acc) do
+    acc =
+      for {_key, held} when held != nil <- acc.seen, reduce: acc do
+        acc -> put(acc, held)
+      end
+
     acc.buckets
     |> Enum.sort_by(fn {{day, hour, provider, model}, _} ->
       {day, hour || "", provider, model}
@@ -183,6 +227,7 @@ defmodule HalC2.Usage.Aggregator do
           end,
         "records" => b.records,
         "unpricedRecords" => b.unpriced,
+        "unpricedTokens" => b.unpriced_tokens,
         "sessions" => MapSet.size(b.sessions)
       }
 

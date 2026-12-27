@@ -46,7 +46,9 @@ defmodule HalC2.ProviderAuth do
   flow runs, and none starts until it is done.
 
   Instances that share one saved login (`login_key/1`) take turns: while one signs in or
-  out, starting either on another is refused.
+  out, starting either on another is refused. Once one has, the others' sessions, which
+  were working on the login as it was, stop as they do on their own sign-out, their agents
+  are read anew, and whoever watches their sign-in is told (`tell_sharing/1`).
   """
 
   use GenServer, restart: :temporary
@@ -72,6 +74,7 @@ defmodule HalC2.ProviderAuth do
   @in_progress "Provider setup is already in progress."
   @not_active "This sign-in is no longer active in this client."
   @shared "Another provider instance is changing this shared sign-in. Finish or cancel it first."
+  @shared_changed "This provider's shared sign-in changed."
 
   # --- RPCs ------------------------------------------------------------------------
 
@@ -223,14 +226,8 @@ defmodule HalC2.ProviderAuth do
   not sign in here yet: a Codex instance a ChatGPT account moves to becomes one.
   """
   def hold(instance, commit) when is_function(commit, 0) do
-    server =
-      case DynamicSupervisor.start_child(@supervisor, {__MODULE__, instance}) do
-        {:ok, pid} -> pid
-        {:error, {:already_started, pid}} -> pid
-      end
-
     # `commit` bounds itself (a move's call to the other MC does).
-    GenServer.call(server, {:hold, commit}, :infinity)
+    ask_running(instance, {:hold, commit}, :infinity)
   end
 
   @doc "Whether a sign-in is running for an instance."
@@ -263,18 +260,28 @@ defmodule HalC2.ProviderAuth do
   end
 
   defp call(instance, message) do
-    cond do
-      not HalC2.Acp.agent?(instance) and not codex?(instance) ->
-        error(instance, "start", "This provider does not sign in here.")
+    if HalC2.Acp.agent?(instance) or codex?(instance),
+      do: ask_running(instance, message, 60_000),
+      else: error(instance, "start", "This provider does not sign in here.")
+  end
 
-      true ->
-        server =
-          case DynamicSupervisor.start_child(@supervisor, {__MODULE__, instance}) do
-            {:ok, pid} -> pid
-            {:error, {:already_started, pid}} -> pid
-          end
+  # Asks the instance's process, started if it has none. One no one needs any more stops
+  # (`maybe_stop/1`), and may do so with this request still unread: a new one is asked then.
+  defp ask_running(instance, message, timeout) do
+    server =
+      case DynamicSupervisor.start_child(@supervisor, {__MODULE__, instance}) do
+        {:ok, pid} -> pid
+        {:error, {:already_started, pid}} -> pid
+      end
 
-        GenServer.call(server, message, 60_000)
+    try do
+      GenServer.call(server, message, timeout)
+    catch
+      :exit, {reason, _} when reason in [:normal, :noproc] -> :stopped
+    end
+    |> case do
+      :stopped -> ask_running(instance, message, timeout)
+      reply -> reply
     end
   end
 
@@ -510,7 +517,9 @@ defmodule HalC2.ProviderAuth do
 
     worker =
       spawn_link(fn ->
-        send(server, {:logged_out, self(), auth_module(kind(instance)).logout(instance, session)})
+        result = auth_module(kind(instance)).logout(instance, session)
+        if result == :ok, do: tell_sharing(instance)
+        send(server, {:logged_out, self(), result})
       end)
 
     {:noreply, %{state | stopping: %{from: from, worker: worker, owner: owner}}}
@@ -541,6 +550,13 @@ defmodule HalC2.ProviderAuth do
     do: handle_info({:methods, state.kind, result}, state)
 
   def handle_info(:refresh, state), do: {:noreply, read_methods(state)}
+
+  # Another instance changed the login this one shares (`tell_sharing/1`): what its last
+  # sign-in said no longer holds. One that started since says how it goes itself.
+  def handle_info(:shared_changed, %{flow: nil, stopping: nil} = state) do
+    auth = Map.merge(idle(state.instance, @shared_changed), methods(state))
+    {:noreply, publish(state, auth)}
+  end
 
   def handle_info({:held, worker, result}, %{stopping: %{worker: worker, hold: true}} = state),
     do: released(state, result)
@@ -877,10 +893,31 @@ defmodule HalC2.ProviderAuth do
     # The agent reads its new credentials when it is next started; a Codex
     # instance's sessions start Codex in its home each time.
     if state.flow.kind != :codex, do: HalC2.Acp.forget(state.instance)
+    tell_sharing(state.instance)
     HalC2.Settings.notify_providers()
     # The account the sign-in connected is the methods' to name now.
     state = maybe_reload_methods(state)
     finish(state, "succeeded", message)
+  end
+
+  # The login of `instance` changed, and with it that of every instance sharing it
+  # (`login_key/1`). The caller still holds the login (`claim/1`), so none of them starts a
+  # turn or a sign-in before its sessions have stopped.
+  defp tell_sharing(instance) do
+    key = login_key(instance)
+
+    sharing =
+      for other <- HalC2.Acp.instances(),
+          other != instance and key != nil and login_key(other) == key,
+          do: other
+
+    for other <- sharing do
+      HalC2.Acp.Antigravity.stop_sessions(other)
+      HalC2.Acp.forget(other)
+      for {server, _} <- lookup(other), do: send(server, :shared_changed)
+    end
+
+    if sharing != [], do: HalC2.Settings.notify_providers()
   end
 
   defp maybe_reload_methods(state) do

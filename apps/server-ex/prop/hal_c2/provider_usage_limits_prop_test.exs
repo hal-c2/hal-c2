@@ -266,7 +266,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
             }
           }
         },
-        0
+        elem(Settings.get(), 1)
       )
 
     # Waits for the probes of every instance.

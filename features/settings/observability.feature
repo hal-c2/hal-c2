@@ -2,7 +2,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36863
 #   plugins/observability/plugin.json (settings, permissions, migration, page, node type)
 #   plugins/observability/mc/observability.ex (export, page calls)
-#   plugins/observability/mc/exporter.ex (endpoints, headers, grouping)
+#   plugins/observability/mc/exporter.ex (endpoints, headers, the standard switch, testing an endpoint, grouping)
 #   plugins/observability/mc/export_node.ex (the observability.exportTraces node)
 #   plugins/observability/ui/ResourceMonitorPage.qml
 #   apps/server-ex/lib/hal_c2/traces.ex (accept/1 hands client spans to the exporters)
@@ -91,7 +91,7 @@ Feature: Observability plugin
       Then the collector receives them with the export headers
 
     # The standard OpenTelemetry switch turns export off without losing the local trace file.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: The standard telemetry switch stops the export
       Given a collector the traces endpoint points at
       And the observability plugin is on
@@ -106,7 +106,7 @@ Feature: Observability plugin
         | true  |
         | TRUE  |
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A standard telemetry switch that is not true is warned about and leaves export on
       Given a collector the traces endpoint points at
       And the observability plugin is on
@@ -152,7 +152,7 @@ Feature: Observability plugin
     # Upstream #29786: the collector addresses were read by decoding the whole settings
     # file, so a retired "token" streaming mode still on disk dropped them. The move
     # reads the document as it is, so an older value elsewhere must not lose them.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A settings file with a value from an older version keeps its collector
       Given the settings the core kept name a collector for traces
       And settings.json still sets the response streaming mode to the retired "token"
@@ -199,7 +199,7 @@ Feature: Observability plugin
       Then only the logs endpoint is saved for that environment
       And typing a field back to its saved value leaves nothing to save
 
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario Outline: Testing an export endpoint says whether it answers
       Given the traces endpoint is <endpoint>
       When the user tests it
@@ -212,7 +212,7 @@ Feature: Observability plugin
         | a host that nothing listens on          | Unreachable                  |
         | a collector that does not answer in 5 s | Timed out                    |
 
-    @backlog @mc
+    @mc
     Scenario: Testing an export endpoint sends its credentials only to its own endpoint
       Given the logs endpoint sends export headers
       When the user tests another URL for logs

@@ -91,17 +91,25 @@ defmodule HalC2.ProjectCommand do
   def perform(%{"command" => "list"}), do: {:ok, Enum.map(Projects.stored(), &line/1)}
 
   def perform(%{"command" => "add", "folder" => folder} = request) do
-    if at(folder) do
-      {:error, "An active project already exists for #{folder}."}
-    else
-      create = %{
-        "type" => "project.create",
-        "projectId" => HalC2.Environment.uuid4(),
-        "workspaceRoot" => folder,
-        "title" => request["title"]
-      }
+    case at(folder) do
+      nil ->
+        create = %{
+          "type" => "project.create",
+          "projectId" => HalC2.Environment.uuid4(),
+          "workspaceRoot" => folder,
+          "title" => request["title"]
+        }
 
-      with {:ok, project} <- Projects.mutate(create), do: {:ok, ["Added " <> line(project)]}
+        with {:ok, project} <- Projects.mutate(create), do: {:ok, ["Added " <> line(project)]}
+
+      %{"archivedAt" => at, "id" => id} when at != nil ->
+        update = %{"type" => "project.update", "projectId" => id, "archived" => false}
+
+        with {:ok, project} <- Projects.mutate(update),
+             do: {:ok, ["Unarchived " <> line(project)]}
+
+      _ ->
+        {:error, "An active project already exists for #{folder}."}
     end
   end
 

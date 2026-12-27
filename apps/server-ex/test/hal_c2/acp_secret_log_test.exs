@@ -97,7 +97,7 @@ defmodule HalC2.AcpSecretLogTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     id
@@ -210,7 +210,7 @@ defmodule HalC2.AcpSecretLogTest do
             "other" => %{"driver" => "grok"}
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     said = "neither of its own nor from the provider"
