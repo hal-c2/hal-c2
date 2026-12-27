@@ -12,7 +12,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     # An agent launched before workspace trust was launched trusted.
     assert upgraded.trusted
     assert ThreadRuntime.message_key(upgraded.turn, :assistant, "m1") == "assistant:run-1:m1"
@@ -36,7 +36,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     assert %{upgraded | agent_cancelled: true}.agent_cancelled
   end
 
@@ -51,7 +51,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v22 state gains the review budget's counts" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 22, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     assert upgraded.review_spent == %{}
   end
 
@@ -59,7 +59,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v23 state gains an unknown launch folder" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 23, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     assert upgraded.cwd == nil
   end
 
@@ -68,7 +68,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v24 state gains no last turn" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 24, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     assert upgraded.last_ids == nil
   end
 
@@ -77,7 +77,7 @@ defmodule HalC2.Acp.MessageKeyTest do
     before = %{v: 25, turn: %{ids: %{run: "run-1"}}, tasks: %{"task-1" => "item-1"}}
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     assert upgraded.finished == []
 
     assert {work, [{:ended, "task-1", "completed", %{}}]} =
@@ -104,7 +104,7 @@ defmodule HalC2.Acp.MessageKeyTest do
     before = %{v: 26, turn: nil, tasks: %{}, grok_work: work, finished: []}
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 27
+    assert upgraded.v == 28
     assert upgraded.ended_tasks == []
     assert [_, _] = waits = GrokWork.waits(upgraded.grok_work)
     assert {_work, []} = GrokWork.handle(upgraded.grok_work, {:ended, "task-1", "failed", %{}})
@@ -124,7 +124,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     assert {:noreply, state} = request(state, "mcp/connect", %{"serverId" => "hal-c2"})
     assert_receive {:"$gen_cast", {:respond, "mcp/connect", {:ok, %{"connectionId" => id}}}}
-    assert state.v == 27
+    assert state.v == 28
     assert state.mcp_connections == [id]
 
     assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => id})
@@ -135,6 +135,16 @@ defmodule HalC2.Acp.MessageKeyTest do
     state = %{v: 25, turn: nil, mcp_bridge: bridge()}
     assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => "before"})
     assert state.mcp_connections == []
+  end
+
+  # A runtime from before v28 has logged no update it dropped.
+  test "a v26 or v27 state has warned of nothing yet" do
+    for v <- [26, 27] do
+      before = %{v: v, turn: nil, tasks: %{}, grok_work: GrokWork.new()}
+      {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
+      assert upgraded.v == 28
+      assert upgraded.warned == []
+    end
   end
 
   defp waited(state, task),

@@ -6,6 +6,8 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   # from the instance's environment or the project's.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.TurnWatch
   alias HalC2.Test.{CallTrace, Env}
@@ -695,6 +697,109 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
         assert form_answers(dir) == List.duplicate(%{"action" => "cancel"}, runs)
       end
     end
+  end
+
+  test "an update without what it is about is left out of the turn and logged once",
+       %{work: work, dir: dir} do
+    thread_id = registry_thread(work, dir, "acme", "full-access")
+    usage = %{"sessionUpdate" => "usage_update", "cost" => "private"}
+
+    updates = [
+      reply("Half "),
+      usage,
+      %{"sessionUpdate" => "agent_message_chunk", "content" => "private"},
+      "private",
+      usage,
+      reply("done.")
+    ]
+
+    log =
+      capture_log(fn ->
+        {:ok, _} = send_message(thread_id, "m1", "wait for me")
+        await_statuses(thread_id, ["running"])
+        [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+        for update <- updates, do: deliver(runtime, %{"update" => update})
+        for params <- [nil, "private", %{}], do: deliver(runtime, params)
+        assert %{turn: %{}} = :sys.get_state(runtime)
+      end)
+
+    assert said(thread_id) == ["Half done."]
+
+    assert Regex.scan(~r/registry sent an update that was dropped: (.*) for method/, log)
+           |> Enum.map(&List.last/1) == [
+             ~s("update.used" is missing),
+             ~s("update.content" is not valid),
+             ~s("update" is not valid),
+             ~s("params" is not valid),
+             ~s("update" is missing)
+           ]
+
+    refute log =~ "private"
+  end
+
+  # Upstream #25704.
+  test "a session notice is an item of its own, and the message goes on past it",
+       %{work: work, dir: dir} do
+    thread_id = registry_thread(work, dir, "acme", "full-access")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_statuses(thread_id, ["running"])
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    notice = %{"sessionUpdate" => "notice", "severity" => "warning"}
+    skipped = Map.merge(notice, %{"title" => " Skill skipped ", "description" => " No name. "})
+
+    for update <- [
+          reply("Half "),
+          skipped,
+          skipped,
+          Map.put(notice, "title", String.duplicate("é", 2_000)),
+          Map.merge(notice, %{"title" => "  ", "description" => "Untold"}),
+          reply("done.")
+        ],
+        do: deliver(runtime, %{"update" => update})
+
+    :sys.get_state(runtime)
+    assert said(thread_id) == ["Half done."]
+
+    notices =
+      for %{"type" => "system_notice"} = item <-
+            thread_id
+            |> current()
+            |> StreamState.list("turn-item")
+            |> Enum.sort_by(& &1["ordinal"]),
+          # The MC's own notice, that the agent reads the project's configuration.
+          item["title"] != "Project configuration not deferred",
+          do: {item["title"], item["message"], item["status"]}
+
+    long = String.duplicate("é", 1_024)
+    told = {"Skill skipped", "Skill skipped\n\nNo name.", "completed"}
+    assert notices == [told, told, {long, long, "completed"}]
+  end
+
+  defp reply(text) do
+    %{
+      "sessionUpdate" => "agent_message_chunk",
+      "messageId" => "m1",
+      "content" => %{"type" => "text", "text" => text}
+    }
+  end
+
+  # Plays a session update of the agent's as the connection delivers it.
+  defp deliver(runtime, params) do
+    %{conn: conn, session_id: session} = :sys.get_state(runtime)
+    params = if is_map(params), do: Map.put(params, "sessionId", session), else: params
+    send(runtime, {:json_rpc, conn, {:notification, "session/update", params}})
+  end
+
+  defp said(thread_id) do
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    # Text is written in batches: the turn's end writes the last.
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+    await_statuses(thread_id, ["interrupted"])
+    :sys.get_state(runtime)
+
+    for %{"type" => "assistant_message", "text" => text} <-
+          StreamState.list(current(thread_id), "turn-item"),
+        do: text
   end
 
   # A thread on a registry instance of `agent`, run by the fake Acme agent.
