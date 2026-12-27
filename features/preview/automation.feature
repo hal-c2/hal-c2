@@ -1044,8 +1044,18 @@ Feature: Agents drive the preview browser
       When the user clicks a file input on "Upload"
       Then the system file picker opens
 
+    @backlog @mc
+    Scenario: An agent uploads a local file to the file input a page is asking for
+      Given a page on the agent's current tab opened a file picker from its file input
+      When the agent uploads a local file by its path
+      Then the page's file input holds that file
+      And the page no longer asks for a file
+      When the agent uploads a file while no file picker is open
+      Then the tool fails saying no file picker is open
+      And the page is given no file
+
     # Upstream #22062: a page's file request outlived the page, so the next page still asked for a file.
-    # Waits for a preview upload tool: agents have none, and no page's file request reaches the MC.
+    # Waits for "An agent uploads a local file to the file input a page is asking for".
     @backlog @blocked @mc
     Scenario: A file request ends when its page is replaced
       Given a page on the preview tab "Upload" is asking for a file
@@ -1165,7 +1175,7 @@ Feature: Agents drive the preview browser
       Then the action times out and the tab accepts further actions
 
     # Upstream #30299: desktop preview uploads accept files over 50 MB.
-    # Waits for a preview upload tool: agents have none yet.
+    # Waits for "An agent uploads a local file to the file input a page is asking for".
     @backlog @blocked @mc @desktop
     Scenario: An agent uploads large local files to a desktop preview
       Given the desktop and MC share a filesystem
@@ -1603,10 +1613,9 @@ Feature: Agents drive the preview browser
     And once the user clicks, types or navigates, downloads show the Save dialog again
 
   # Upstream #25436: downloads saved by tabs still open when the server stopped stayed on disk with no way to reach them.
-  # Waits for the maintainers: the MC runs no browser of its own, so it has no such tab or download.
-  @backlog @blocked @mc @priority-low
+  @backlog @mc @priority-low
   Scenario: Downloads no tab can reach are cleared when the MC starts
-    Given a browser tab the MC runs saved a download
+    Given a desktop preview tab saved a download into the MC's browser artifacts
     And the MC stopped while that tab was open
     When the MC starts again
     Then the saved download is removed before any tab opens
