@@ -59,8 +59,11 @@ defmodule HalC2.PullRequests.Wakes do
 
   Two more things end a watch, each told as it does. A merge or a close told to the
   thread: comments and reviews posted after it are heard without telling, until the pull
-  request is open again. And ten wakes in a row that brought nothing but comments: the
-  tenth says so (`:only_comments`) and leaves the link subscribed to nothing.
+  request is open again or the thread subscribes again. One that was merged or closed when
+  the thread began to watch it told nothing, so its comments still wake. And ten wakes in a
+  row that brought nothing but comments: the tenth says so (`:only_comments`), and the link
+  wakes for nothing until the thread subscribes again. Both ends are marks in `heard`, never
+  a change to `notify`: a release that does not know them goes on waking.
 
   Each sidebar row whose links may hold something to hear is checked, and every
   thread once at start. `sweep/0` checks every thread now and returns when it is done.
@@ -84,8 +87,6 @@ defmodule HalC2.PullRequests.Wakes do
   @longest_timer 30 * 24 * 60 * 60_000
   # The wakes in a row with nothing but comments that end a watch.
   @comment_wakes 10
-  # What a link keeps of its subscription.
-  @subscription ~w(notify notifyPassing)
   @comment_marks ~w(commentWakes onlyComments)
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -513,17 +514,17 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  # `heard` watched as `link` was: a wake that is not sent neither ends a watch nor
-  # counts, and a watch that ended before keeps what it was subscribed to.
-  defp still_subscribed(link, heard) do
-    marks = Map.take(link["heard"] || %{}, @comment_marks)
+  # `heard` watched as `link` was: a wake that is not sent neither ends a watch nor counts.
+  defp still_subscribed(link, %{"heard" => heard} = told) when is_map(heard) do
+    before = link["heard"] || %{}
+    heard = heard |> Map.drop(@comment_marks) |> Map.merge(Map.take(before, @comment_marks))
 
-    for {mark, kept} <- marks, reduce: forget_comments(heard) do
-      heard -> put_in(heard, ["heard", mark], kept)
-    end
-    |> Map.drop(@subscription)
-    |> Map.merge(Map.take(link, @subscription))
+    if before["endTold"] == heard["endTold"],
+      do: %{told | "heard" => heard},
+      else: %{told | "heard" => Map.delete(heard, "endTold")}
   end
+
+  defp still_subscribed(_link, told), do: told
 
   defp delegated?(thread),
     do: get_in(thread, ["lineage", "relationshipToParent"]) == "subagent"
@@ -623,17 +624,18 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  # Whether the thread was told that the pull request merged or closed, and it still is:
-  # its watch is over. A thread that hears of neither keeps hearing of the rest.
-  defp over?(%{"heard" => %{"state" => state}, "snapshot" => %{"state" => now}} = link),
-    do: state in ~w(merged closed) and now == state and state in subscribed(link)
+  # Whether the thread was told that the pull request merged or closed (`endTold`), and it
+  # still is: its watch is over. A thread that hears of neither, or that found it so when it
+  # began to watch, was not told and keeps hearing of the rest.
+  defp over?(%{"heard" => %{"endTold" => state}, "snapshot" => %{"state" => now}}),
+    do: now == state
 
   defp over?(_link), do: false
 
   # `commentWakes` counts the wakes in a row that told nothing of the pull request but
-  # comments; the one that reaches `@comment_wakes` ends the watch. `onlyComments` then
-  # keeps what the link was subscribed to, for `handed_over/1`; until it is subscribed
-  # again the link hears nothing more.
+  # comments; the one that reaches `@comment_wakes` ends the watch, which `onlyComments`
+  # says: until it is subscribed again the link hears nothing more. Its `notify` stays, for
+  # `handed_over/1`.
   defp hear_comments({link, []}), do: {link, []}
 
   defp hear_comments({%{"heard" => heard} = link, told}) do
@@ -649,9 +651,7 @@ defmodule HalC2.PullRequests.Wakes do
       true ->
         {link
          |> forget_comments()
-         |> put_in(["heard", "onlyComments"], Map.take(link, @subscription))
-         |> Map.delete("notifyPassing")
-         |> Map.put("notify", []), told ++ [:only_comments]}
+         |> put_in(["heard", "onlyComments"], true), told ++ [:only_comments]}
     end
   end
 
@@ -660,25 +660,19 @@ defmodule HalC2.PullRequests.Wakes do
 
   defp forget_comments(link), do: link
 
-  defp only_comments?(link), do: is_map((link["heard"] || %{})["onlyComments"])
+  defp forget_end(%{"heard" => heard} = link) when is_map(heard),
+    do: %{link | "heard" => Map.delete(heard, "endTold")}
+
+  defp forget_end(link), do: link
+
+  defp only_comments?(link), do: (link["heard"] || %{})["onlyComments"] == true
 
   @doc """
   `link` as a finished task's child hands it to its caller: a watch that ended by itself,
   for bringing only comments, is the caller's to have again, with what came since
   untold. One the child's agent ended stays ended.
   """
-  def handed_over(link) do
-    case link["heard"] do
-      %{"onlyComments" => subscription} when is_map(subscription) ->
-        link
-        |> forget_comments()
-        |> Map.drop(@subscription)
-        |> Map.merge(Map.take(subscription, @subscription))
-
-      _ ->
-        link
-    end
-  end
+  def handed_over(link), do: if(only_comments?(link), do: forget_comments(link), else: link)
 
   defp heard_refusal(link),
     do:
@@ -728,15 +722,20 @@ defmodule HalC2.PullRequests.Wakes do
       is_binary(link["accessRefused"]) and
         link["accessRefused"] != (link["heard"] || %{})["accessRefused"]
 
-  @doc "The kinds of news `link` wakes its thread with: its `notify`, or every kind."
-  def subscribed(%{"notify" => notify}) when is_list(notify), do: notify
-  def subscribed(_link), do: @events
+  @doc """
+  The kinds of news `link` wakes its thread with: its `notify`, or every kind; none once
+  its watch ended for bringing only comments.
+  """
+  def subscribed(link), do: if(only_comments?(link), do: [], else: asked(link))
+
+  defp asked(%{"notify" => notify}) when is_list(notify), do: notify
+  defp asked(_link), do: @events
 
   @doc """
   Whether `link` wakes its thread each time its checks pass, not only when they pass
   again after failing: its `notifyPassing`, which only a link subscribed to checks has.
   """
-  def passing?(link), do: link["notifyPassing"] == true
+  def passing?(link), do: link["notifyPassing"] == true and not only_comments?(link)
 
   # What `advance/3` moves past for each kind of news.
   @heard_fields %{
@@ -761,11 +760,11 @@ defmodule HalC2.PullRequests.Wakes do
   telling: it arrived while that kind was muted. News of a kind it was already
   subscribed to stays to be told. With `passing?`, and checks among its kinds, it wakes
   for passing checks too (`passing?/1`), those of now included unless it was told of them.
-  The wakes that brought only comments are counted anew.
+  The wakes that brought only comments are counted anew, and a watch that ended goes on.
   """
   def resubscribe(link, notify, passing? \\ false) do
     before = subscribed(link)
-    link = forget_comments(link)
+    link = link |> forget_comments() |> forget_end()
     link = if notify == nil, do: Map.delete(link, "notify"), else: Map.put(link, "notify", notify)
 
     link =
@@ -815,6 +814,18 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
+  @doc """
+  `link` without the kinds in `drop` (nil is every kind) among what wakes its thread. A
+  watch that ended stays ended: one that brought only comments loses them from what
+  `handed_over/1` gives its caller, and is the agent's own end once none is left.
+  """
+  def unsubscribe(link, drop) do
+    left = asked(link) -- (drop || @events)
+    link = Map.put(link, "notify", left)
+    link = if "checks" in left, do: link, else: Map.delete(link, "notifyPassing")
+    if only_comments?(link) and left != [], do: link, else: forget_comments(link)
+  end
+
   @doc "`{:ok, notify}` for a list of `events/0` (nil is every kind), or `{:error, message}`."
   def notify(nil), do: {:ok, nil}
 
@@ -860,7 +871,7 @@ defmodule HalC2.PullRequests.Wakes do
 
   @doc """
   What a thread has heard once it heard `snapshot` with its `changes`, of which it was
-  `told` some, which only `checksPassed` minds. A snapshot that
+  `told` some, which only `checksPassed` and `endTold` mind. A snapshot that
   does not say (no checks, mergeability unknown) keeps what was heard; the review and
   comment marker and the merge-queue removal marker are kept only once snapshots carry
   them, so links synced before they did are not woken for their whole history.
@@ -891,6 +902,7 @@ defmodule HalC2.PullRequests.Wakes do
     |> advance_conflict(heard, snapshot, mergeability)
     |> advance_no_checks(heard, snapshot)
     |> advance_passed(heard, snapshot, told)
+    |> advance_end(heard, told)
     |> advance_head(heard, "approvalHead", snapshot["checksAwaitingApproval"])
     |> advance_head(heard, "rebaseHead", snapshot["needsRebase"])
     |> advance_kept(heard)
@@ -928,6 +940,14 @@ defmodule HalC2.PullRequests.Wakes do
         else: before
 
     if passed, do: Map.put(next, "checksPassed", passed), else: next
+  end
+
+  # `endTold` is the end, `merged` or `closed`, the thread was told of, kept while the pull
+  # request stays as it was told (`over?/1`).
+  defp advance_end(%{"state" => state} = next, heard, told) do
+    if :merged in told or :closed in told or (state != nil and heard["endTold"] == state),
+      do: Map.put(next, "endTold", state),
+      else: next
   end
 
   # `accessRefused` is when the last watch the thread heard the host refuse ended

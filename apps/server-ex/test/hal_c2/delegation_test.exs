@@ -1763,14 +1763,11 @@ defmodule HalC2.Orchestration.DelegationTest do
       :ok = delegate("completed")
       :ok = link_child()
       [link] = links("c")
-      stopped = %{"onlyComments" => %{"notify" => ["checks"], "notifyPassing" => true}}
+      stopped = Map.put(@heard, "onlyComments", true)
+      ended = Map.merge(link, %{"notify" => ["checks"], "heard" => stopped})
 
-      ended =
-        link
-        |> Map.delete("notifyPassing")
-        |> Map.merge(%{"notify" => [], "heard" => Map.merge(@heard, stopped)})
-
-      dropped = Map.merge(ended, %{"number" => 8, "heard" => @heard})
+      dropped =
+        link |> Map.delete("notifyPassing") |> Map.merge(%{"number" => 8, "notify" => []})
 
       {:ok, _} =
         HalC2.Streams.commit("c", :thread, [

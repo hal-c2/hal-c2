@@ -394,6 +394,36 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
       end
     end
 
+    # CodeRabbit on #4256: the end was written as a subscription to nothing, which an MC
+    # from before it knew no way out of.
+    test "keeps what it was subscribed to, for a release that does not know it ended" do
+      before = commented(9)
+      {link, [_, :only_comments]} = hearing(before, comment(30))
+
+      assert Map.take(link, ~w(notify notifyPassing)) ==
+               Map.take(before, ~w(notify notifyPassing))
+
+      assert link["heard"]["onlyComments"] == true
+    end
+
+    # CodeRabbit on #4256: a child's agent that dropped one kind after the end took every
+    # kind from its caller.
+    test "that ended keeps for the caller what the agent did not unsubscribe from" do
+      {link, [_, :only_comments]} = hearing(commented(9), comment(30))
+
+      fewer = Wakes.unsubscribe(link, ["comments"])
+      assert Wakes.subscribed(fewer) == []
+      given = Wakes.handed_over(fewer)
+      assert Wakes.subscribed(given) == Wakes.events() -- ["comments"]
+      assert Wakes.passing?(given)
+
+      refute fewer |> Wakes.unsubscribe(["checks"]) |> Wakes.handed_over() |> Wakes.passing?()
+
+      for none <- [Wakes.unsubscribe(link, nil), Wakes.unsubscribe(fewer, Wakes.events())] do
+        assert Wakes.subscribed(Wakes.handed_over(none)) == []
+      end
+    end
+
     test "goes on when a wake in between told anything else" do
       {link, [_, _]} = hearing(commented(9), Map.put(comment(30), "checksState", "failing"))
 
@@ -431,9 +461,23 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
       assert text =~ "acme/shop#7 stays linked, but no longer watched"
       refute text =~ "linked and watched"
 
+      # The agent may ask for what follows.
+      assert {_, [{:activity, _}]} = hearing(Wakes.resubscribe(over, nil), comment(12))
+      assert {_, []} = hearing(Wakes.unsubscribe(over, ["checks"]), comment(12))
+
       # Open again, it is watched again, and what was said meanwhile stays heard.
       assert {again, []} = hearing(over, %{"state" => "open"})
       assert {_, [{:activity, _}]} = hearing(again, comment(12))
+    end
+  end
+
+  # CodeRabbit on #4256: such a watch was taken for one whose end had been told.
+  test "a pull request merged or closed before it was watched still tells what is said" do
+    for state <- ["merged", "closed"] do
+      unheard = Map.delete(link(:all, %{"checksState" => "passing"}), "heard")
+      assert {link, []} = hearing(unheard, Map.put(comment(10), "state", state))
+      assert {link, [{:activity, _}]} = hearing(link, comment(11))
+      assert {_, [{:activity, _}]} = hearing(link, comment(12))
     end
   end
 

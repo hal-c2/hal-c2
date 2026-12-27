@@ -78,14 +78,18 @@ defmodule HalC2.PullRequestWakesPropTest do
     rest, while a link subscribed to nothing hears it untold; that holds for a pull
     request never read (`refuse`, its snapshot still nil) too, whose first snapshot
     after is still a baseline, and a later read the host answers takes nothing back;
-  - a merge or a close it is told of ends the watch: reviews and comments after it are
-    heard untold until the pull request is open again, except by a link that does not
-    hear of that end, and so is a refusal;
+  - a merge or a close it is told of (`over`) ends the watch: reviews and comments after
+    it are heard untold until the pull request is open again or the agent subscribes
+    again, and so is a refusal. One that was so at the link's first snapshot, or as the
+    thread settled over it, was not told: the watch goes on;
   - ten wakes in a row that told nothing of a link but comments (`comments`, counted
     from the start again by any other news, and by a subscription) end its watch: the
-    tenth says so, and nothing more is told of it until the agent subscribes again. A
-    child done with its task hands such a watch to its caller as it was before it ended,
-    and one its agent ended as ended;
+    tenth says so, and nothing more is told of it until the agent subscribes again. What
+    it was subscribed to stays as it was (`ended` is a mark beside it), so a release
+    that does not know the mark goes on waking. A child done with its task hands such a
+    watch to its caller as it was before it ended, and one its agent ended as ended;
+  - an unsubscribe from some kinds (`drop`) leaves the rest, and starts no watch that
+    ended again: one that brought only comments keeps the rest for the caller;
     `chatter` lands many comments, a check after each, so that runs that long happen;
   - a check that settles the thread instead of waking it leaves every link's count, and
     what a watch that ended was subscribed to, as they were; `land` merges every link
@@ -268,7 +272,8 @@ defmodule HalC2.PullRequestWakesPropTest do
               {16, sync_call(state, linked)},
               {if(open_beside?(state), do: 6, else: 2), chatter_call(state, linked)},
               {if(ended?(state) and length(linked) > 1, do: 12, else: 1), land_call(state)},
-              {3, {:call, __MODULE__, :notify, [oneof(linked), notify(), boolean()]}}
+              {3, {:call, __MODULE__, :notify, [oneof(linked), notify(), boolean()]}},
+              {if(ended?(state), do: 12, else: 2), drop_call(state, linked)}
             ]
         end
     )
@@ -287,7 +292,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp check_weight(%{links: []}), do: 1
   defp check_weight(state), do: if(state.delegated and ended?(state), do: 40, else: 10)
 
-  defp ended?(state), do: Enum.any?(state.links, fn {_, link} -> link.ended != nil end)
+  defp ended?(state), do: Enum.any?(state.links, fn {_, link} -> link.ended end)
 
   # Whether a push now is what makes the thread wait.
   defp push_holds?(state),
@@ -475,6 +480,14 @@ defmodule HalC2.PullRequestWakesPropTest do
     end
   end
 
+  # An unsubscribe, mostly of a watch that ended for bringing only comments.
+  defp drop_call(state, linked) do
+    paused = for {n, %{ended: true}} <- state.links, do: n
+
+    let [n, events] <- [oneof(if(paused == [], do: linked, else: paused)), notify()],
+        do: {:call, __MODULE__, :drop, [n, events]}
+  end
+
   defp told_over(state) do
     if away?(state) or not Enum.any?(state.links, &match?({_, %{snapshot: %{state: "open"}}}, &1)),
       do: [],
@@ -511,6 +524,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   def precondition(state, {:call, _, :unlink, [n]}), do: n in linked(state)
   def precondition(state, {:call, _, :refuse, [n, _]}), do: n in unread(state)
   def precondition(state, {:call, _, :notify, [n, _, _]}), do: n in linked(state)
+  def precondition(state, {:call, _, :drop, [n, _]}), do: n in linked(state)
 
   # A sync is of a link that is there, and its activity is never older than the last,
   # with at most one of them new.
@@ -618,6 +632,16 @@ defmodule HalC2.PullRequestWakesPropTest do
     %{state | links: links}
   end
 
+  def next_state(state, _result, {:call, _, :drop, [n, events]}) do
+    links =
+      Enum.map(state.links, fn
+        {^n, link} -> {n, drop_from(link, events(link.notify) -- events(events))}
+        other -> other
+      end)
+
+    %{state | links: links}
+  end
+
   def next_state(state, _result, {:call, _, :unlink, [n]}),
     do: %{state | links: List.keydelete(state.links, n, 0)}
 
@@ -711,6 +735,11 @@ defmodule HalC2.PullRequestWakesPropTest do
     end
   end
 
+  defp drop_from(link, left) do
+    link = %{link | notify: left, passing: link.passing and "checks" in left}
+    if link.ended and left != [], do: link, else: %{link | comments: 0, ended: false}
+  end
+
   defp landed(state, landed) do
     Enum.reduce(landed, state, fn {n, snapshot}, state ->
       next_state(state, nil, {:call, __MODULE__, :sync, [n, snapshot]})
@@ -718,21 +747,21 @@ defmodule HalC2.PullRequestWakesPropTest do
   end
 
   # A link once heard, its wakes with only comments counted. One whose thread settles
-  # instead of being woken had no wake to count: no watch ends untold.
+  # instead of being woken had no wake to count, and was not told of the end it settled
+  # over: no watch ends untold.
   defp heard(state, link) do
     told = if state.busy or away?(state), do: [], else: link_news(state, link)
     link = hear(state, link)
+    link = %{link | over: if(link.over == (link.told || %{})[:state], do: link.over)}
 
     cond do
       told == [] or settles?(state) -> link
-      :only_comments in told -> ended(link)
+      :merged in told or :closed in told -> %{link | comments: 0, over: link.snapshot.state}
+      :only_comments in told -> %{link | comments: 0, ended: true}
       only_comments?(told) -> %{link | comments: link.comments + 1}
       true -> %{link | comments: 0}
     end
   end
-
-  defp ended(link),
-    do: %{link | comments: 0, ended: {link.notify, link.passing}, notify: [], passing: false}
 
   defp only_comments?(news), do: Enum.all?(news, &(&1 == {:activity, :comment}))
 
@@ -745,8 +774,10 @@ defmodule HalC2.PullRequestWakesPropTest do
       refused: nil,
       pushed: false,
       comments: 0,
-      # What it was subscribed to when its watch ended for bringing only comments.
-      ended: nil
+      # Whether its watch ended for bringing only comments, and the merge or close the
+      # thread was told of, while the pull request stays so.
+      ended: false,
+      over: nil
     }
 
   # The pull requests the thread's row waits on, in link order.
@@ -762,7 +793,7 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   defp awaited?(%{snapshot: %{state: "open"} = snapshot, refused: nil} = link),
     do:
-      "checks" in events(link.notify) and
+      "checks" in hears(link) and
         (snapshot.checks == "pending" or (link.pushed and snapshot.checks != nil))
 
   defp awaited?(_link), do: false
@@ -808,18 +839,14 @@ defmodule HalC2.PullRequestWakesPropTest do
   # Subscribing to a kind hears what of it is not told yet: it arrived while the link
   # was muted. News of a kind already subscribed to stays to be told, and a change that
   # subscribes to no new kind hears nothing.
-  defp resubscribe(state, link, notify),
-    do: rehear(state, %{link | comments: 0, ended: nil}, notify)
+  defp resubscribe(state, link, notify) do
+    enabled = events(notify) -- hears(link)
+    link = %{link | comments: 0, ended: false, over: nil}
 
-  defp rehear(state, %{told: told} = link, notify)
-       when is_map(told) and is_map_key(told, :state) do
-    case events(notify) -- events(link.notify) do
-      [] -> %{link | notify: notify}
-      enabled -> hear_enabled(state, link, notify, enabled)
-    end
+    if enabled != [] and is_map_key(link.told || %{}, :state),
+      do: hear_enabled(state, link, notify, enabled),
+      else: %{link | notify: notify}
   end
-
-  defp rehear(_state, link, notify), do: %{link | notify: notify}
 
   defp hear_enabled(state, %{told: told, snapshot: snapshot} = link, notify, enabled) do
     # A link that asks for checks that pass is told of those of now.
@@ -877,11 +904,12 @@ defmodule HalC2.PullRequestWakesPropTest do
       else: Enum.reject(news, &(&1 == {:activity, :comment}))
   end
 
-  # Its thread heard, and hears of, the merge or close it still shows.
-  defp over?(%{told: told, snapshot: snapshot} = link),
-    do:
-      snapshot.state != "open" and told.state == snapshot.state and
-        snapshot.state in events(link.notify)
+  # Its thread was told of the merge or close it still shows.
+  defp over?(link), do: link.over == link.snapshot.state
+
+  # What it is woken for: nothing once its watch ended for bringing only comments.
+  defp hears(%{ended: true}), do: []
+  defp hears(link), do: events(link.notify)
 
   defp events(nil), do: Wakes.events()
   defp events(notify), do: notify
@@ -904,7 +932,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # the thread hears nothing more; busy, news it is subscribed to waits and the rest is
   # heard. A refusal is heard after the rest, the same way. A watch that ended for bringing
   # only comments hears nothing more.
-  defp hear(_state, %{ended: {_, _}} = link), do: link
+  defp hear(_state, %{ended: true} = link), do: link
 
   defp hear(state, link) do
     case baseline(link) do
@@ -1034,18 +1062,18 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp passed_head(_told), do: nil
 
   # A watch the host refused is told once per ending, to a link subscribed to anything
-  # whose pull request it was not told has ended, now or before.
+  # whose pull request it is not told has ended, now or before.
   defp refused(link),
     do:
-      if(refused?(link) and events(link.notify) != [] and not end_heard?(link),
+      if(refused?(link) and hears(link) != [] and not end_told?(link),
         do: [:refused],
         else: []
       )
 
-  defp end_heard?(%{snapshot: nil}), do: false
+  defp end_told?(%{snapshot: %{state: now}, told: %{state: before}} = link),
+    do: over?(link) or (now != "open" and now != before and now in hears(link))
 
-  defp end_heard?(%{snapshot: snapshot, notify: notify}),
-    do: snapshot.state != "open" and snapshot.state in events(notify)
+  defp end_told?(_link), do: false
 
   defp refused?(link), do: link.refused != nil and link.refused != (link.told || %{})[:refused]
 
@@ -1111,8 +1139,7 @@ defmodule HalC2.PullRequestWakesPropTest do
     do:
       snapshot.head != nil and told[:conflict_head] != nil and snapshot.head != told.conflict_head
 
-  defp subscribed(%{notify: nil}, news), do: news
-  defp subscribed(%{notify: notify}, news), do: Enum.filter(news, &(event(&1) in notify))
+  defp subscribed(link, news), do: Enum.filter(news, &(event(&1) in hears(link)))
 
   defp event(:merged), do: "merged"
   defp event(:closed), do: "closed"
@@ -1195,13 +1222,18 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp marked?(%{delegated: true}, _marks), do: true
 
   defp marked?(state, marks),
-    do: marks == for({n, link} <- state.links, do: {n, link.comments, link.ended})
+    do:
+      marks ==
+        for(
+          {n, link} <- state.links,
+          do: {n, link.comments, link.ended, link.over, link.notify, link.passing}
+        )
 
-  # A link handed over is subscribed as it was, or as it was before its watch ended for
-  # bringing only comments.
+  # A link handed over is subscribed as it was, whether or not its watch ended for bringing
+  # only comments.
   defp given?(state, {n, notify, passing?}) do
     {_, link} = List.keyfind(state.links, n, 0)
-    (link.ended || {link.notify, link.passing}) == {notify, passing?}
+    {link.notify, link.passing} == {notify, passing?}
   end
 
   defp promised?(state, {:call, _, :check, []}, {result, wakes, shown}) do
@@ -1227,8 +1259,9 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp promised?(state, {:call, _, :archive, []}, {result, wakes, _}),
     do: wakes == [] and result == if(state.busy, do: {:error, @still_running}, else: :ok)
 
-  defp promised?(_state, {:call, _, :notify, [n, _, _]}, {result, wakes, shown}),
-    do: wakes == [] and (result == :ok or n not in shown)
+  defp promised?(_state, {:call, _, subscription, [n | _]}, {result, wakes, shown})
+       when subscription in [:notify, :drop],
+       do: wakes == [] and (result == :ok or n not in shown)
 
   defp promised?(_state, _call, {_result, wakes, _}), do: wakes == []
 
@@ -1305,7 +1338,12 @@ defmodule HalC2.PullRequestWakesPropTest do
   # The MC refuses a link the thread no longer shows; a wake starts a run, so a thread
   # delegated after one has handed its links over, which the model does not follow
   # (a sync or an unlink of such a link changes nothing).
-  def notify(n, events, passing?) do
+  def notify(n, events, passing?),
+    do: subscription(n, %{"notify" => events, "notifyPassing" => passing?})
+
+  def drop(n, events), do: subscription(n, %{"drop" => events})
+
+  defp subscription(n, change) do
     observe(fn ->
       command = %{
         "commandId" => "cmd-#{System.unique_integer([:positive])}",
@@ -1313,12 +1351,10 @@ defmodule HalC2.PullRequestWakesPropTest do
         "type" => "thread.pull-request-link.notify",
         "host" => "github.com",
         "repository" => "acme/app",
-        "number" => n,
-        "notify" => events,
-        "notifyPassing" => passing?
+        "number" => n
       }
 
-      case HalC2.Orchestration.dispatch(command) do
+      case HalC2.Orchestration.dispatch(Map.merge(command, change)) do
         {:ok, _} -> :ok
         {:error, "Thread t does not link " <> _} -> :not_linked
       end
@@ -1613,7 +1649,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # The command's result, the wakes it sent, whether the user decided the thread's
   # settledness by hand, which keeps it from settling on its own, the numbers of the
   # links it shows, and of those its row waits on, the links its caller was given, and
-  # what each of its own keeps of the wakes that brought only comments.
+  # what each of its own keeps of its subscription and of the wakes that ended it.
   defp observe(fun) do
     before = wakes()
     held = callers()
@@ -1632,10 +1668,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     marks =
       for %{"number" => n} = link <- HalC2.Projection.PullRequests.of(thread), n in shown do
         heard = link["heard"] || %{}
-        ended = heard["onlyComments"]
 
-        {n, heard["commentWakes"] || 0,
-         ended && {ended["notify"], ended["notifyPassing"] == true}}
+        {n, heard["commentWakes"] || 0, heard["onlyComments"] == true, heard["endTold"],
+         link["notify"], link["notifyPassing"] == true}
       end
 
     {result, wakes() -- before, thread["settledOverride"] != nil, shown, waits, callers() -- held,

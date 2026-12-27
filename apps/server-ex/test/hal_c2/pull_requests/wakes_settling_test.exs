@@ -48,10 +48,10 @@ defmodule HalC2.PullRequests.WakesSettlingTest do
     :ok
   end
 
-  # CodeRabbit on #4256: the merge of one link erased what another's ended watch was
-  # subscribed to, so the thread's caller was handed that watch as ended for good.
+  # CodeRabbit on #4256: the merge of one link erased that another's watch had ended for
+  # bringing only comments, so the thread's caller was handed neither end as it was.
   test "a watch that ended before is still handed over as it was" do
-    mark(12, %{"notify" => []}, %{"onlyComments" => @asked})
+    mark(12, @asked, %{"onlyComments" => true})
     mark(13, %{}, %{"commentWakes" => 4})
     sync(12, "merged")
     sync(13, "merged")
@@ -60,10 +60,15 @@ defmodule HalC2.PullRequests.WakesSettlingTest do
     assert wakes() == []
 
     # The check heard the merge, so it settled the thread rather than let it wait.
-    assert %{"heard" => %{"state" => "merged", "commentWakes" => 4}} = link(13)
+    assert %{"heard" => %{"state" => "merged", "commentWakes" => 4} = heard} = link(13)
+    # It was not told of the merge, so its watch goes on.
+    refute Map.has_key?(heard, "endTold")
 
-    assert %{"notify" => [], "heard" => %{"onlyComments" => @asked}} = link(12)
-    assert Map.take(Wakes.handed_over(link(12)), Map.keys(@asked)) == @asked
+    assert %{"heard" => %{"onlyComments" => true}} = link(12)
+    assert Wakes.subscribed(link(12)) == []
+    given = Wakes.handed_over(link(12))
+    assert Map.take(given, Map.keys(@asked)) == @asked
+    assert Wakes.subscribed(given) == @asked["notify"]
   end
 
   # Link `number` as the wakes before left it.
