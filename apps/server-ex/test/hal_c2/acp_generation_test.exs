@@ -149,10 +149,10 @@ defmodule HalC2.Acp.GenerationTest do
     answer = {:ok, %{"stopReason" => "max_tokens", "usage" => %{"inputTokens" => 1}}}
 
     assert {:hold, gen} = Generation.reply(prompting(), 7, "session/prompt", {:ok, %{}})
-    assert {[_], {7, ^answer}, %{prompts: open}} = Generation.heard(gen, ending)
+    assert {[], {7, ^answer}, %{prompts: open}} = Generation.heard(gen, ending)
     assert open == %{}
 
-    assert {[_], nil, gen} = Generation.heard(prompting(), ending)
+    assert {[], nil, gen} = Generation.heard(prompting(), ending)
 
     assert {:ok, ^answer, %{prompts: open}} =
              Generation.reply(gen, 7, "session/prompt", {:ok, %{}})
@@ -171,17 +171,17 @@ defmodule HalC2.Acp.GenerationTest do
   test "an idle report without a stop reason ends the turn, and one of another session does not" do
     {:hold, gen} = Generation.reply(prompting(), 7, "session/prompt", {:ok, %{}})
     other = update(%{"sessionUpdate" => "state_update", "state" => "idle"}, "elsewhere")
-    assert {[_], nil, ^gen} = Generation.heard(gen, other)
+    assert {[], nil, ^gen} = Generation.heard(gen, other)
     running = update(%{"sessionUpdate" => "state_update", "state" => "running"})
-    assert {[_], nil, ^gen} = Generation.heard(gen, running)
-    assert {[_], {7, {:ok, %{"stopReason" => "end_turn"}}}, _} = Generation.heard(gen, idle())
+    assert {[], nil, ^gen} = Generation.heard(gen, running)
+    assert {[], {7, {:ok, %{"stopReason" => "end_turn"}}}, _} = Generation.heard(gen, idle())
   end
 
   test "an idle report that carries a failure answers the prompt with it" do
     {:hold, gen} = Generation.reply(prompting(), 7, "session/prompt", {:ok, %{}})
     failed = %{"stopReason" => "error", "error" => %{"code" => 5, "message" => "Too long"}}
 
-    assert {[_], {7, {:error, %{"code" => 5, "message" => "Too long"}}}, _} =
+    assert {[], {7, {:error, %{"code" => 5, "message" => "Too long"}}}, _} =
              Generation.heard(gen, idle(failed))
   end
 
@@ -223,6 +223,100 @@ defmodule HalC2.Acp.GenerationTest do
 
     {messages, nil, _} = Generation.heard(gen, whole.("New", "n"))
     assert texts.(messages) == ["New"]
+  end
+
+  test "a message without content says nothing, and one without an id is said" do
+    {_, gen} = second()
+
+    for kind <- ["agent_message", "agent_thought"], content <- [%{}, %{"content" => nil}] do
+      whole = Map.merge(%{"sessionUpdate" => kind, "messageId" => "m"}, content)
+      assert {[], nil, ^gen} = Generation.heard(gen, update(whole))
+    end
+
+    block = %{"type" => "text", "text" => "Hi"}
+    whole = update(%{"sessionUpdate" => "agent_message", "content" => [block]})
+    {messages, nil, ^gen} = Generation.heard(gen, whole)
+    assert said(messages) == [%{"sessionUpdate" => "agent_message_chunk", "content" => block}]
+  end
+
+  describe "what a tool shows piece by piece" do
+    defp piece(text), do: %{"type" => "content", "content" => %{"type" => "text", "text" => text}}
+
+    defp chunk(text, id \\ "t"),
+      do:
+        update(%{
+          "sessionUpdate" => "tool_call_content_chunk",
+          "toolCallId" => id,
+          "content" => piece(text)
+        })
+
+    defp call(fields),
+      do: update(Map.merge(%{"sessionUpdate" => "tool_call_update", "toolCallId" => "t"}, fields))
+
+    # The updates each message is heard as, and the generation after them.
+    defp hear(gen, messages) do
+      Enum.map_reduce(messages, gen, fn message, gen ->
+        {heard, nil, gen} = Generation.heard(gen, message)
+        {said(heard), gen}
+      end)
+    end
+
+    test "each piece is heard as all of it so far, and an end without content keeps it" do
+      {_, gen} = second()
+
+      {heard, _} =
+        hear(gen, [
+          chunk("one"),
+          chunk("other", "u"),
+          chunk("two"),
+          call(%{"status" => "completed"}),
+          chunk("late")
+        ])
+
+      assert [
+               [%{"sessionUpdate" => "tool_call_update", "toolCallId" => "t"} = first],
+               [%{"toolCallId" => "u"} = other],
+               [second],
+               [%{"status" => "completed"} = ended],
+               []
+             ] = heard
+
+      assert first["content"] == [piece("one")]
+      assert other["content"] == [piece("other")]
+      assert second["content"] == [piece("one"), piece("two")]
+      assert ended["content"] == second["content"]
+    end
+
+    test "content sent whole replaces the pieces, and the next piece goes after it" do
+      {_, gen} = second()
+      whole = %{"content" => [piece("whole")]}
+
+      {heard, gen} = hear(gen, [chunk("one"), call(whole), call(%{"title" => "T"}), chunk("two")])
+      assert [_, [%{"content" => [said]}], [titled], [%{"content" => both}]] = heard
+      assert said == piece("whole")
+      refute Map.has_key?(titled, "content")
+      assert both == [piece("whole"), piece("two")]
+
+      ended = Map.put(whole, "status", "completed")
+      assert {[[%{"content" => [^said]}]], _} = hear(gen, [call(ended)])
+    end
+
+    test "only the newest pieces are kept, and none once the prompt ended" do
+      long = String.duplicate("x", div(HalC2.Orchestration.CommandTail.kept(), 3))
+      {:hold, gen} = Generation.reply(prompting(), 7, "session/prompt", {:ok, %{}})
+      {heard, gen} = hear(gen, for(n <- 1..5, do: chunk("#{n}" <> long)))
+      [%{"content" => kept}] = List.last(heard)
+      assert for(%{"content" => %{"text" => text}} <- kept, do: String.first(text)) == ["4", "5"]
+
+      assert {[], {7, _}, gen} = Generation.heard(gen, idle())
+      assert gen.tools == %{}
+    end
+
+    test "an agent adopted from an MC that kept no pieces goes on" do
+      {_, gen} = second()
+      {[[%{"content" => shown}]], _} = hear(Map.delete(gen, :tools), [chunk("one")])
+      assert shown == [piece("one")]
+    end
   end
 
   test "a permission request without a tool call names one" do

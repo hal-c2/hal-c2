@@ -304,6 +304,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryGenerations do
        %{args: ["acme"]} = context do
     ctx = context |> cued() |> run("wait")
     Acp.await_request(ctx, "acme", "session/prompt")
+    cue(ctx, [%{"sessionUpdate" => "state_update", "state" => "running"}])
     cue(ctx, [says("working on it", "m1")])
     await_saying(ctx)
     # Acknowledged, and still at it.
@@ -314,14 +315,13 @@ defmodule HalC2.Steps.Providers.AcpRegistryGenerations do
   step "the turn ends at the idle report, with the stop reason and usage it carries",
        context do
     assert [%{"status" => "failed"}] = Acp.await_runs(thread(context), 1)
-    assert Acp.assistant_text(thread(context)) == "working on it"
 
-    assert [%{"failure" => %{"code" => "max_tokens"}}] =
-             for(
-               %{"type" => "error"} = item <-
-                 StreamState.list(Acp.stream(thread(context)), "turn-item"),
-               do: item
-             )
+    # All the thread holds: nothing says that the agent was at work or idle.
+    assert [
+             %{"type" => "user_message"},
+             %{"type" => "assistant_message", "text" => "working on it"},
+             %{"type" => "error", "failure" => %{"code" => "max_tokens"}}
+           ] = items(context)
 
     # A thread shows only Cursor's usage, so it is read as the prompt's own answer.
     usage = %{"inputTokens" => 7, "outputTokens" => 2}
@@ -342,8 +342,21 @@ defmodule HalC2.Steps.Providers.AcpRegistryGenerations do
     Acp.await_log(context, "acme", fn log -> length(prompts(log)) == 3 end)
     cue(context, [says("done", "m2"), idle()])
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+
+    assert [_, _, _, %{"type" => "user_message"}, %{"text" => "done"} = said] = items(context)
+    assert said["type"] == "assistant_message"
     context
   end
+
+  # What the thread holds, in its order, but for the checkpoint the MC adds at some time
+  # after a turn's end.
+  defp items(ctx),
+    do:
+      thread(ctx)
+      |> Acp.stream()
+      |> StreamState.list("turn-item")
+      |> Enum.reject(&(&1["type"] == "checkpoint"))
+      |> Enum.sort_by(& &1["ordinal"])
 
   # Two of the thread, and the one of the connection of its own.
   defp prompts(log), do: Enum.filter(log, &(&1["method"] == "session/prompt"))
@@ -353,6 +366,57 @@ defmodule HalC2.Steps.Providers.AcpRegistryGenerations do
       "sessionId" => "s1",
       "prompt" => [%{"type" => "text", "text" => text}]
     })
+  end
+
+  # Long enough that each is due to be shown as it comes (`HalC2.Acp.Progress`).
+  @pieces for name <- ~w(first second third), do: name <> String.duplicate(" part", 60)
+
+  step "a tool of {string} sends its output in pieces and ends without repeating it",
+       %{args: ["acme"]} = context do
+    ctx = context |> cued() |> run("wait")
+    Acp.await_request(ctx, "acme", "session/prompt")
+    call = %{"sessionUpdate" => "tool_call", "toolCallId" => "build", "title" => "Build"}
+    cue(ctx, [Map.merge(call, %{"kind" => "other", "status" => "in_progress"})])
+
+    shown =
+      for piece <- @pieces do
+        cue(ctx, [
+          %{
+            "sessionUpdate" => "tool_call_content_chunk",
+            "toolCallId" => "build",
+            "content" => %{"type" => "content", "content" => %{"type" => "text", "text" => piece}}
+          }
+        ])
+
+        await_tool(ctx, &(is_binary(&1["output"]) and &1["output"] =~ piece))
+      end
+
+    ended = %{"sessionUpdate" => "tool_call_update", "toolCallId" => "build"}
+    cue(ctx, [Map.put(ended, "status", "completed"), idle()])
+    Map.put(ctx, :shown, shown)
+  end
+
+  step "the pieces sent so far are shown while the tool runs", context do
+    for {tool, sent} <- Enum.with_index(context.shown, 1) do
+      assert tool["output"] == @pieces |> Enum.take(sent) |> Enum.join("\n")
+      assert tool["status"] == "running"
+    end
+
+    context
+  end
+
+  step "the finished tool shows all of them", context do
+    tool = await_tool(context, &(&1["status"] == "completed"))
+    assert tool["output"] == Enum.join(@pieces, "\n")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert ["user_message", "dynamic_tool"] = Enum.map(items(context), & &1["type"])
+    context
+  end
+
+  defp await_tool(ctx, fun) do
+    Acp.await_stream(thread(ctx), fn state ->
+      Enum.find(StreamState.list(state, "turn-item"), &(&1["toolName"] == "Build" and fun.(&1)))
+    end)
   end
 
   step "{string} reports the session idle with a failure {string}",

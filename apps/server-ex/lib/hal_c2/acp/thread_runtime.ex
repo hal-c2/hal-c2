@@ -98,26 +98,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   @xai_plan ["x.ai/exit_plan_mode", "_x.ai/exit_plan_mode"]
   # A single text update is cut to this many characters.
   @max_chunk 65_536
-  # The session update kinds of the ACP schema, and the ones HAL-C2's agents add.
-  @session_updates [
-    "user_message_chunk",
-    "user_message",
-    "agent_message_chunk",
-    "agent_thought_chunk",
-    "tool_call",
-    "tool_call_update",
-    "plan",
-    "available_commands_update",
-    "current_mode_update",
-    "config_option_update",
-    "session_info_update",
-    "usage_update",
-    "proposed_plan",
-    "terminal_update",
-    "terminal_output_chunk",
-    "turn_completed",
-    "task_completed"
-  ]
 
   # ACP's client methods: this client answers each, or says it does not support it.
   @client_methods [
@@ -4606,7 +4586,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A registry agent's update of a kind the protocol does not name is shown in the
   # work log rather than dropped. Built-in agents send vendor kinds of their own.
   defp update(%{"sessionUpdate" => kind}, state) when is_binary(kind) do
-    if kind in @session_updates or HalC2.Acp.driver(state.agent) != "acpRegistry" do
+    if UpdateShape.known?(kind) or HalC2.Acp.driver(state.agent) != "acpRegistry" do
       state
     else
       text = "Unsupported ACP update: #{String.slice(kind, 0, 256)}"

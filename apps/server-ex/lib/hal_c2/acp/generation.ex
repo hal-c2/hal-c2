@@ -8,19 +8,29 @@ defmodule HalC2.Acp.Generation do
   under `info`. The version it states says nothing (Antigravity states 2 and speaks 1).
 
   The second generation acknowledges a prompt at once and ends it by saying that the
-  session is idle, so the prompt's answer is held until then.
+  session is idle, so the prompt's answer is held until then. It also sends what a tool
+  shows piece by piece, where the first sends all of it so far each time.
   """
 
   alias HalC2.Acp.PromptErrors
+  alias HalC2.Orchestration.CommandTail
 
   @typedoc """
   `v` is nil until the agent has answered. `prompts` is the open prompt of each session,
   as `{request id, acknowledged?, its end | nil}`, and `said` the length and checksum of
-  what each message has said so far.
+  what each message has said so far. `tools` is what each tool call of a session shows so
+  far, or `:ended`; one adopted from an earlier MC has none.
   """
-  @type t :: %{v: nil | 1 | 2, caps: map, prompts: map, said: map}
+  @type t :: %{
+          required(:v) => nil | 1 | 2,
+          required(:caps) => map,
+          required(:prompts) => map,
+          required(:said) => map,
+          optional(:tools) => map
+        }
   @type reply :: {:ok, term} | {:error, term}
 
+  @ended ~w(completed failed cancelled)
   @setups ~w(session/new session/load session/resume session/fork)
   @renamed %{"authenticate" => "auth/login", "logout" => "auth/logout"}
   # What an agent has only if it says so, whatever its generation (upstream #27771).
@@ -32,7 +42,7 @@ defmodule HalC2.Acp.Generation do
   }
 
   @spec new() :: t
-  def new, do: %{v: nil, caps: %{}, prompts: %{}, said: %{}}
+  def new, do: %{v: nil, caps: %{}, prompts: %{}, said: %{}, tools: %{}}
 
   @doc "How the call `method`, made as request `id`, is sent, or why it is not."
   @spec call(t, term, String.t(), term) :: {:ok, String.t(), term, t} | {:error, map}
@@ -203,6 +213,10 @@ defmodule HalC2.Acp.Generation do
   defp updates(gen, _session, %{"sessionUpdate" => "config_option_update"} = update),
     do: {[options(update)], gen}
 
+  # Whether the session works or is idle, which the first generation tells by a prompt that
+  # waits for its answer: `idle/3` gives that answer, so none of it goes on.
+  defp updates(gen, _session, %{"sessionUpdate" => "state_update"}), do: {[], gen}
+
   defp updates(gen, _session, %{"sessionUpdate" => "available_commands_update"} = update) do
     commands =
       for command <- List.wrap(update["availableCommands"]) do
@@ -232,22 +246,90 @@ defmodule HalC2.Acp.Generation do
     {size, _} = said = gen.said[key] || {0, 0}
     whole = Enum.map_join(blocks, &text/1)
     before = binary_part(whole, 0, min(size, byte_size(whole)))
-    chunk = &%{update | "sessionUpdate" => kind <> "_chunk", "content" => &1}
 
     cond do
       size == 0 ->
-        {Enum.map(blocks, chunk), put_in(gen.said[key], more(nil, whole))}
+        {Enum.map(blocks, &chunk(update, &1)), put_in(gen.said[key], more(nil, whole))}
 
       byte_size(whole) > size and more(nil, before) == said ->
         rest = binary_part(whole, size, byte_size(whole) - size)
-        {[chunk.(%{"type" => "text", "text" => rest})], put_in(gen.said[key], more(said, rest))}
+
+        {[chunk(update, %{"type" => "text", "text" => rest})],
+         put_in(gen.said[key], more(said, rest))}
 
       true ->
         {[], gen}
     end
   end
 
+  # One that says nothing, or that no chunks can be of.
+  defp updates(gen, _session, %{"sessionUpdate" => kind} = update)
+       when kind in ["agent_message", "agent_thought"] do
+    {for(%{} = block <- List.wrap(update["content"]), do: chunk(update, block)), gen}
+  end
+
+  # One more piece of what a tool call shows. An ended call shows what its end said.
+  defp updates(
+         gen,
+         session,
+         %{"sessionUpdate" => "tool_call_content_chunk", "content" => %{} = piece} = update
+       ) do
+    key = {session, update["toolCallId"]}
+
+    case tools(gen)[key] do
+      :ended ->
+        {[], gen}
+
+      shown ->
+        content = newest((shown || []) ++ [piece])
+        whole = %{update | "sessionUpdate" => "tool_call_update", "content" => content}
+        {[whole], tools(gen, key, content)}
+    end
+  end
+
+  # What a call shows is replaced by an update that says it, and stays with one that does
+  # not: an end without any ends the call with the pieces it sent.
+  defp updates(gen, session, %{"sessionUpdate" => kind, "toolCallId" => id} = update)
+       when kind in ["tool_call", "tool_call_update"] do
+    key = {session, id}
+    shown = tools(gen)[key]
+
+    cond do
+      update["status"] in @ended and is_list(shown) and not is_map_key(update, "content") ->
+        {[Map.put(update, "content", shown)], tools(gen, key, :ended)}
+
+      update["status"] in @ended ->
+        {[update], tools(gen, key, :ended)}
+
+      is_map_key(update, "content") ->
+        {[update], tools(gen, key, update["content"] |> List.wrap() |> newest())}
+
+      true ->
+        {[update], gen}
+    end
+  end
+
   defp updates(gen, _session, update), do: {[update], gen}
+
+  defp chunk(%{"sessionUpdate" => kind} = message, block),
+    do: %{message | "sessionUpdate" => kind <> "_chunk", "content" => block}
+
+  defp tools(gen), do: Map.get(gen, :tools, %{})
+  defp tools(gen, key, shown), do: Map.put(gen, :tools, Map.put(tools(gen), key, shown))
+
+  # The newest pieces, up to what the thread keeps of an output, and always the last one.
+  defp newest(content) do
+    content
+    |> Enum.reverse()
+    |> Enum.reduce_while({[], 0}, fn piece, {kept, size} ->
+      size = size + :erlang.external_size(piece)
+
+      if kept == [] or size <= CommandTail.kept(),
+        do: {:cont, {[piece | kept], size}},
+        else: {:halt, {kept, size}}
+    end)
+    |> elem(0)
+  end
 
   defp text(%{"type" => "text", "text" => text}) when is_binary(text), do: text
   defp text(_block), do: ""
@@ -279,7 +361,11 @@ defmodule HalC2.Acp.Generation do
 
   defp forget(gen, session) do
     said = Map.reject(gen.said, fn {{of, _, _}, _} -> of == session end)
-    %{gen | prompts: Map.delete(gen.prompts, session), said: said}
+    tools = Map.reject(tools(gen), fn {{of, _}, _} -> of == session end)
+
+    gen
+    |> Map.merge(%{prompts: Map.delete(gen.prompts, session), said: said})
+    |> Map.put(:tools, tools)
   end
 
   # The tool call a permission request is about, which the second generation may leave out.

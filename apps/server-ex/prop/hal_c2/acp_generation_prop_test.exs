@@ -9,7 +9,12 @@ defmodule HalC2.AcpGenerationPropTest do
     the first idle report since it was sent, with what that report says;
   - a prompt sent while the session has one open is refused at once and is not sent, and
     the open one is not disturbed;
-  - an idle report answers no prompt of another session, and none twice.
+  - an idle report answers no prompt of another session, and none twice;
+  - what a tool call sends piece by piece is heard as all of it so far, in order and of
+    that call only, until the call ends with it or its session's prompt ends;
+  - whatever else the second generation names, whole or with parts left out, is heard as
+    updates the thread runtime knows (`HalC2.Acp.UpdateShape`), so none of it shows as
+    unsupported, and what says only that the session works is not heard at all.
   """
 
   # Not async: kept programs are on, and the MC's home is the case's own.
@@ -17,6 +22,7 @@ defmodule HalC2.AcpGenerationPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  alias HalC2.Acp.UpdateShape
   alias HalC2.JsonRpc.Connection
   alias HalC2.Orchestration.Recovery
 
@@ -30,6 +36,41 @@ defmodule HalC2.AcpGenerationPropTest do
           sys.stdout.flush()
   """
   @sessions ["s1", "s2"]
+  @tools ["t1", "t2"]
+  @block %{"type" => "text", "text" => "a"}
+  # Every other update of the second generation, with all it may say. `piece/3`, `whole/3`
+  # and `idle/2` say the rest.
+  @updates [
+    %{"sessionUpdate" => "state_update", "state" => "running"},
+    %{"sessionUpdate" => "state_update", "state" => "requires_action"},
+    %{"sessionUpdate" => "user_message", "messageId" => "u", "content" => [@block]},
+    %{"sessionUpdate" => "user_message_chunk", "messageId" => "u", "content" => @block},
+    %{"sessionUpdate" => "agent_message", "messageId" => "m", "content" => [@block]},
+    %{"sessionUpdate" => "agent_message_chunk", "messageId" => "m", "content" => @block},
+    %{"sessionUpdate" => "agent_thought", "messageId" => "h", "content" => [@block]},
+    %{"sessionUpdate" => "agent_thought_chunk", "messageId" => "h", "content" => @block},
+    %{"sessionUpdate" => "plan", "entries" => []},
+    %{
+      "sessionUpdate" => "plan_update",
+      "plan" => %{"type" => "markdown", "planId" => "p", "content" => "a"}
+    },
+    %{"sessionUpdate" => "plan_removed", "planId" => "p"},
+    %{"sessionUpdate" => "available_commands_update", "availableCommands" => []},
+    %{"sessionUpdate" => "current_mode_update", "currentModeId" => "ask"},
+    %{"sessionUpdate" => "config_option_update", "configOptions" => []},
+    %{"sessionUpdate" => "session_info_update", "title" => "a"},
+    %{"sessionUpdate" => "usage_update", "used" => 1, "size" => 2},
+    %{
+      "sessionUpdate" => "compaction_update",
+      "compactionId" => "c",
+      "status" => "completed",
+      "summary" => [@block]
+    },
+    %{"sessionUpdate" => "compaction_summary_chunk", "compactionId" => "c", "content" => @block},
+    %{"sessionUpdate" => "terminal_update", "terminalId" => "x", "exitStatus" => nil},
+    %{"sessionUpdate" => "terminal_output_chunk", "terminalId" => "x", "data" => "YQ=="},
+    %{"sessionUpdate" => "tool_call_content_chunk", "toolCallId" => "x"}
+  ]
 
   property "a prompt is answered once, by the end the agent gives it",
     numtests: HalC2.Prop.numtests(30),
@@ -59,9 +100,10 @@ defmodule HalC2.AcpGenerationPropTest do
     end
   end
 
-  # --- model: the open prompt of each session, as `{number, acknowledged?, end}`
+  # --- model: the open prompt of each session, as `{number, acknowledged?, end}`, and the
+  # texts each tool call shows, or `:ended`
 
-  def initial_state, do: %{open: %{}, sent: 0}
+  def initial_state, do: %{open: %{}, sent: 0, tools: %{}}
 
   def command(state) do
     waiting = for {session, {_, false, _}} <- state.open, do: session
@@ -70,7 +112,11 @@ defmodule HalC2.AcpGenerationPropTest do
       [
         {:call, __MODULE__, :prompt, [elements(@sessions), state.sent + 1]},
         {:call, __MODULE__, :idle, [elements(@sessions), ending()]},
-        {:call, __MODULE__, :restart, []}
+        {:call, __MODULE__, :restart, []},
+        {:call, __MODULE__, :piece, [elements(@sessions), elements(@tools), text()]},
+        {:call, __MODULE__, :whole, [elements(@sessions), elements(@tools), list(text())]},
+        {:call, __MODULE__, :finish, [elements(@sessions), elements(@tools)]},
+        {:call, __MODULE__, :say_other, [elements(@sessions), other()]}
       ] ++
         if(waiting == [],
           do: [],
@@ -80,6 +126,16 @@ defmodule HalC2.AcpGenerationPropTest do
           ]
         )
     )
+  end
+
+  defp text, do: elements(["a", "b", "c"])
+
+  # One of `@updates` with some of its parts left out.
+  defp other do
+    let update <- elements(@updates) do
+      let left_out <- list(elements(Map.keys(update) -- ["sessionUpdate"])),
+          do: Map.drop(update, left_out)
+    end
   end
 
   defp ending,
@@ -93,6 +149,23 @@ defmodule HalC2.AcpGenerationPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, call), do: elem(expected(state, call), 1)
+
+  # The rest of what a session says ends no prompt and is known, unless it is dropped for
+  # what it lacks. Which of it is heard, and how, `HalC2.Acp.GenerationTest` says.
+  def postcondition(_state, {:call, _, :say_other, [session, update]}, heard) do
+    working? = update["sessionUpdate"] == "state_update"
+
+    (heard == [] or not working?) and
+      Enum.all?(heard, fn
+        {:update, ^session, said} ->
+          UpdateShape.known?(said["sessionUpdate"]) or
+            UpdateShape.flaw(%{"update" => said}) != nil
+
+        _ ->
+          false
+      end)
+  end
+
   def postcondition(state, call, heard), do: heard == elem(expected(state, call), 0)
 
   # The answers a command brings, and the state after it.
@@ -124,15 +197,36 @@ defmodule HalC2.AcpGenerationPropTest do
     end
   end
 
-  defp expected(state, {:call, _, :restart, []}), do: {[], state}
+  defp expected(state, {:call, _, kind, _}) when kind in [:restart, :say_other], do: {[], state}
 
-  defp close(state, session), do: %{state | open: Map.delete(state.open, session)}
+  defp expected(state, {:call, _, :piece, [session, tool, text]}) do
+    case state.tools[{session, tool}] do
+      :ended -> {[], state}
+      texts -> shows(state, session, tool, (texts || []) ++ [text])
+    end
+  end
+
+  defp expected(state, {:call, _, :whole, [session, tool, texts]}),
+    do: shows(state, session, tool, texts)
+
+  defp expected(state, {:call, _, :finish, [session, tool]}) do
+    texts = with :ended <- state.tools[{session, tool}], do: nil
+    {[{:shown, session, tool, texts}], put_in(state.tools[{session, tool}], :ended)}
+  end
+
+  defp shows(state, session, tool, texts),
+    do: {[{:shown, session, tool, texts}], put_in(state.tools[{session, tool}], texts)}
+
+  defp close(state, session) do
+    tools = Map.reject(state.tools, fn {{of, _}, _} -> of == session end)
+    %{state | open: Map.delete(state.open, session), tools: tools}
+  end
 
   defp answer(:unsaid), do: {:ok, "end_turn"}
   defp answer({:failed, message}), do: {:error, message}
   defp answer(reason), do: {:ok, reason}
 
-  # --- commands: each returns the prompts answered by it, in order
+  # --- commands: each returns the prompts answered by it and what tools show, in order
 
   def prompt(session, n) do
     before = :sys.get_state(conn()).next_id
@@ -161,8 +255,28 @@ defmodule HalC2.AcpGenerationPropTest do
         reason -> %{"stopReason" => reason}
       end
 
-    update = Map.merge(%{"sessionUpdate" => "state_update", "state" => "idle"}, fields)
+    tell(session, Map.merge(%{"sessionUpdate" => "state_update", "state" => "idle"}, fields))
+  end
 
+  def piece(session, tool, text),
+    do: tell(session, tool, "tool_call_content_chunk", %{"content" => content(text)})
+
+  def whole(session, tool, texts) do
+    fields = %{"status" => "in_progress", "content" => Enum.map(texts, &content/1)}
+    tell(session, tool, "tool_call_update", fields)
+  end
+
+  def say_other(session, update), do: tell(session, update)
+
+  def finish(session, tool),
+    do: tell(session, tool, "tool_call_update", %{"status" => "completed"})
+
+  defp content(text), do: %{"type" => "content", "content" => %{"type" => "text", "text" => text}}
+
+  defp tell(session, tool, kind, fields),
+    do: tell(session, Map.merge(fields, %{"sessionUpdate" => kind, "toolCallId" => tool}))
+
+  defp tell(session, update) do
     say(%{
       "method" => "session/update",
       "params" => %{"sessionId" => session, "update" => update}
@@ -226,6 +340,16 @@ defmodule HalC2.AcpGenerationPropTest do
       {:json_rpc, ^conn, {:checkpoint, saved}} ->
         Process.put(:saved, saved)
         heard(conn, mark, answers)
+
+      {:json_rpc, ^conn, {:notification, _, %{"update" => %{"toolCallId" => tool} = update} = at}}
+      when tool in @tools ->
+        texts =
+          with [_ | _] = all <- update["content"], do: Enum.map(all, & &1["content"]["text"])
+
+        heard(conn, mark, [{:shown, at["sessionId"], tool, texts} | answers])
+
+      {:json_rpc, ^conn, {:notification, "session/update", %{"update" => update} = at}} ->
+        heard(conn, mark, [{:update, at["sessionId"], update} | answers])
 
       {:json_rpc, ^conn, _} ->
         heard(conn, mark, answers)

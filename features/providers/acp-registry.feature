@@ -2532,6 +2532,13 @@ Feature: ACP registry agents
     Then the turn ends at the idle report, with the stop reason and usage it carries
     And an idle report that gives no stop reason ends the turn as an ordinary end of turn
 
+  # ACP v2's tool_call_content_chunk: one more piece of what a tool call shows
+  Scenario: On the newer generation what a tool prints piece by piece is shown whole
+    Given "acme" answered the initialization as generation 2
+    When a tool of "acme" sends its output in pieces and ends without repeating it
+    Then the pieces sent so far are shown while the tool runs
+    And the finished tool shows all of them
+
   # Upstream #21614: an idle report that carries a failure keeps the agent's explanation
   Scenario: An idle report that says the work failed fails the turn with the agent's reason
     Given "acme" answered the initialization as generation 2
