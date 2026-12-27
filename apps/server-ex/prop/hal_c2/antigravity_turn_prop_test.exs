@@ -1,22 +1,23 @@
 defmodule HalC2.AntigravityTurnPropTest do
   @moduledoc """
   A state machine over one long Antigravity turn (`HalC2.Acp.ThreadRuntime`,
-  `HalC2.Acp.Antigravity.Reads`): Antigravity announces reads of a few files, asks HAL-C2
-  for one of them (one of the files is missing, so it is refused), reports reads
-  completed or failed, in any order and as often as it likes, and asks the user to approve
-  commands, which the user declines sooner or later. It edits files of its own accord: it
-  announces an edit before or after the file holds it, or asks about it without a word
-  before, and says it again and reports it as it likes. Now and then the turn has said nothing
-  for as long as it may (`HalC2.Acp.Antigravity.Silence`), or for less.
+  `HalC2.Acp.Antigravity.Reads`): Antigravity announces reads of a few files, asks
+  HAL-C2 for one of them (one of the files is missing, so it is refused), reports reads
+  completed or failed, in any order and as often as it likes, and asks the user to
+  approve commands, which the user accepts or declines sooner or later. It edits files
+  of its own accord: it announces an edit before or after the file holds it, or asks
+  about it without a word before, with or without a way to allow it just once, and says
+  it again and reports it as it likes. Now and then the turn has said nothing for as
+  long as it may (`HalC2.Acp.Antigravity.Silence`), or for less.
 
   The promise: a read HAL-C2 served is completed and stays so whatever is reported of it
   later, a served file completes exactly one read of it (the oldest still open, else the
   oldest reported failed), and every other read is as Antigravity last reported it. An
   edit shows the diff it was announced or asked about with, and keeps it once the file
   holds the edit; one that was in the file already shows none; one only asked about ends
-  when it is declined. The turn fails for its silence exactly when it said nothing for the
-  whole limit while no read or edit ran and no approval waited, and its process is then
-  gone.
+  when it is declined, or accepted with no way to tell Antigravity so. The turn fails
+  for its silence exactly when it said nothing for the whole limit while no read or edit
+  ran and no approval waited, and its process is then gone.
 
   The turn runs on the scripted fake in `test/support/fake_acp_scripted.py`, which holds
   it; the test hands the runtime what Antigravity's connection would.
@@ -35,12 +36,11 @@ defmodule HalC2.AntigravityTurnPropTest do
   @tid "antigravity-turn-thread"
   @script Path.expand("../../test/support/fake_acp_scripted.py", __DIR__)
   @model %{"instanceId" => "antigravity", "model" => "antigravity-default"}
-  @wait_ms 10_000
   @files ~w(a.ts b.ts)
   @missing "missing.ts"
 
   property "a served read stays completed, and only a silent turn that waits for nothing fails",
-    numtests: HalC2.Prop.numtests(25),
+    numtests: HalC2.Prop.numtests(50),
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -65,7 +65,8 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   # reads: `{n, file, status, served?}` in the order they were announced. edits:
   # `{n, status, diff?}` likewise. asks: the approvals waiting for the user, `n` for a
-  # command and `{:edit, n}` for an edit, `next` the number of the next command's.
+  # command, `{:edit, n}` for an edit and `{:always, n}` for one that can only be allowed for
+  # good, `next` the number of the next command's.
   # stalled: the turn failed for its silence, which ends the case.
   def initial_state, do: %{reads: [], edits: [], asks: [], next: 1, stalled: false}
 
@@ -77,11 +78,15 @@ defmodule HalC2.AntigravityTurnPropTest do
         {4, {:call, __MODULE__, :read, [length(state.reads) + 1, file()]}},
         {4, {:call, __MODULE__, :ask, [file()]}},
         {5, {:call, __MODULE__, :approve, [state.next]}},
-        {4, {:call, __MODULE__, :edit, [length(state.edits) + 1, oneof(~w(new late asked)a)]}},
+        {4,
+         {:call, __MODULE__, :edit, [length(state.edits) + 1, oneof(~w(new late asked always)a)]}},
         # Mostly while the turn waits: a silent one that does not ends the case.
         {if(waits?(state), do: 5, else: 1), {:call, __MODULE__, :quiet, [boolean()]}}
       ] ++
-        for(n <- state.asks, do: {3, {:call, __MODULE__, :decline, [n]}}) ++
+        for(
+          n <- state.asks,
+          do: {5, {:call, __MODULE__, :answer, [n, oneof(~w(accept decline))]}}
+        ) ++
         if(state.reads != [],
           do: [
             {5,
@@ -117,7 +122,7 @@ defmodule HalC2.AntigravityTurnPropTest do
   def precondition(%{stalled: stalled}, {:call, _, :status, []}), do: stalled
   def precondition(%{stalled: true}, _call), do: false
   def precondition(state, {:call, _, :approve, [n]}), do: n == state.next
-  def precondition(state, {:call, _, :decline, [n]}), do: n in state.asks
+  def precondition(state, {:call, _, :answer, [n, _]}), do: n in state.asks
   def precondition(_state, {:call, _, :quiet, _}), do: true
   def precondition(state, {:call, _, :read, [n, _]}), do: n == length(state.reads) + 1
   def precondition(state, {:call, _, :report, [n, _]}), do: n in numbers(state)
@@ -130,18 +135,20 @@ defmodule HalC2.AntigravityTurnPropTest do
   def next_state(state, _result, {:call, _, :approve, [n]}),
     do: %{state | asks: state.asks ++ [n], next: n + 1}
 
-  def next_state(state, _result, {:call, _, :decline, [ask]}) do
+  def next_state(state, _result, {:call, _, :answer, [ask, decision]}) do
     state = %{state | asks: List.delete(state.asks, ask)}
 
-    case ask do
-      {:edit, n} -> put_edit(state, n, "cancelled")
-      _command -> state
+    case {ask, decision} do
+      {{:always, n}, _} -> put_edit(state, n, "cancelled")
+      {{:edit, n}, "decline"} -> put_edit(state, n, "cancelled")
+      _ -> state
     end
   end
 
   def next_state(state, _result, {:call, _, :edit, [n, how]}) do
-    asks = if how == :asked, do: state.asks ++ [{:edit, n}], else: state.asks
-    %{state | edits: state.edits ++ [{n, "running", how != :late}], asks: asks}
+    asks = for {^how, ask} <- [asked: :edit, always: :always], do: {ask, n}
+    edits = state.edits ++ [{n, "running", how != :late}]
+    %{state | edits: edits, asks: state.asks ++ asks}
   end
 
   def next_state(state, _result, {:call, _, :report_edit, [_, status, _]})
@@ -240,6 +247,7 @@ defmodule HalC2.AntigravityTurnPropTest do
 
     case how do
       :asked -> permission("approve-edit-#{n}", edit_call(n, "pending"))
+      :always -> permission("approve-edit-#{n}", edit_call(n, "pending"), "allow_always")
       _ -> update(Map.put(edit_call(n, "pending"), "sessionUpdate", "tool_call"))
     end
   end
@@ -271,7 +279,7 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   defp edited_file(n), do: Path.join(work(), "edit-#{n}.ts")
 
-  defp permission(id, call) do
+  defp permission(id, call, allow \\ "allow_once") do
     {_, state} = runtime()
 
     agent(
@@ -280,19 +288,19 @@ defmodule HalC2.AntigravityTurnPropTest do
          "sessionId" => state.session_id,
          "toolCall" => call,
          "options" => [
-           %{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"},
+           %{"optionId" => "allow", "name" => "Allow", "kind" => allow},
            %{"optionId" => "reject", "name" => "Reject", "kind" => "reject_once"}
          ]
        }}
     )
   end
 
-  def decline(ask) do
+  def answer(ask, decision) do
     {pid, state} = runtime()
-    rpc = with {:edit, n} <- ask, do: "edit-#{n}"
+    rpc = with {_, n} <- ask, do: "edit-#{n}"
     {id, _} = Enum.find(state.requests, fn {_, held} -> inspect(held) =~ ~s("approve-#{rpc}") end)
-    :ok = HalC2.Acp.ThreadRuntime.respond(@tid, id, %{"decision" => "decline"})
-    seen(:sys.get_state(pid))
+    :ok = HalC2.Acp.ThreadRuntime.respond(@tid, id, %{"decision" => decision})
+    seen(:sys.get_state(pid, HalC2.Test.Wait.ms()))
   end
 
   # The count runs out: the turn has been silent for the whole limit, or for half of it.
@@ -303,7 +311,7 @@ defmodule HalC2.AntigravityTurnPropTest do
     at = System.monotonic_time(:millisecond) - ago
     :sys.replace_state(pid, &put_in(&1.turn.heard_at, at))
     send(pid, {:antigravity_silence, run})
-    seen(:sys.get_state(pid))
+    seen(:sys.get_state(pid, HalC2.Test.Wait.ms()))
   end
 
   # A turn that stalled left no process.
@@ -326,7 +334,7 @@ defmodule HalC2.AntigravityTurnPropTest do
   defp agent(message) do
     {pid, state} = runtime()
     send(pid, {:json_rpc, state.conn, message})
-    seen(:sys.get_state(pid))
+    seen(:sys.get_state(pid, HalC2.Test.Wait.ms()))
   end
 
   # The run's status, each read's in the thread and each edit's, with whether the thread
@@ -353,19 +361,19 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   defp runtime do
     [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
-    {pid, :sys.get_state(pid)}
+    {pid, :sys.get_state(pid, HalC2.Test.Wait.ms())}
   end
 
   defp await_turn do
     with [{pid, _}] <- Registry.lookup(HalC2.Acp.Registry, @tid),
-         %{prompt: true} <- :sys.get_state(pid) do
+         %{prompt: true} <- :sys.get_state(pid, HalC2.Test.Wait.ms()) do
       :ok
     else
       _ ->
         receive do
           {:hal_c2_stream, @tid, _} -> await_turn()
         after
-          @wait_ms -> raise "the turn did not start"
+          HalC2.Test.Wait.ms() -> raise "the turn did not start"
         end
     end
   end

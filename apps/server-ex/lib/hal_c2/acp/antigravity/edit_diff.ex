@@ -7,6 +7,7 @@ defmodule HalC2.Acp.Antigravity.EditDiff do
   """
 
   alias HalC2.Acp.Antigravity.{ClientFiles, Protocol}
+  alias HalC2.PullRequests.GitHub
 
   @max_text 256 * 1024
   @max_diff 64_000
@@ -183,10 +184,11 @@ defmodule HalC2.Acp.Antigravity.EditDiff do
 
   defp count(ops, op), do: Enum.count(ops, &(elem(&1, 0) == op))
 
-  # The clients read a file's paths from its `---` and `+++` lines.
+  # The clients read a file's paths from its `---` and `+++` lines, quoted as git does.
   defp header(path, before) do
-    old = if before == nil, do: "/dev/null", else: "a/" <> path
-    "diff --git a/#{path} b/#{path}\n--- #{old}\n+++ b/#{path}\n"
+    {a, b} = {GitHub.quote_path("a/" <> path), GitHub.quote_path("b/" <> path)}
+    old = if before == nil, do: "/dev/null", else: a
+    "diff --git #{a} #{b}\n--- #{old}\n+++ #{b}\n"
   end
 
   # Changes with more than twice the context between them are hunks of their own.

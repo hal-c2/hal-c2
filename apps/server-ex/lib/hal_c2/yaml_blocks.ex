@@ -34,10 +34,11 @@ defmodule HalC2.YamlBlocks do
     depth =
       case Regex.run(~r/\d/, how) do
         [digit] -> indent + String.to_integer(digit)
-        nil -> block |> Enum.find("", &(not blank?(&1))) |> spaces()
+        nil -> depth(block)
       end
 
-    lines = for line <- block, do: if(blank?(line), do: "", else: unindent(line, depth))
+    # The spaces of an empty line past the text's own indentation are text.
+    lines = Enum.map(block, &unindent(&1, depth))
     {ending, lines} = lines |> Enum.reverse() |> Enum.split_while(&(&1 == ""))
     text = lines |> Enum.reverse() |> join(style)
 
@@ -45,6 +46,14 @@ defmodule HalC2.YamlBlocks do
       how =~ "+" -> text <> String.duplicate("\n", length(ending) + min(length(lines), 1))
       how =~ "-" or text == "" -> text
       true -> text <> "\n"
+    end
+  end
+
+  # As deep as the first line that is not empty, or with none, as the deepest.
+  defp depth(block) do
+    case Enum.find(block, &(not blank?(&1))) do
+      nil -> block |> Enum.map(&spaces/1) |> Enum.max(fn -> 0 end)
+      line -> spaces(line)
     end
   end
 

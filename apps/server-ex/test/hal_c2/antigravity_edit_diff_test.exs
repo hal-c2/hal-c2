@@ -125,6 +125,17 @@ defmodule HalC2.AntigravityEditDiffTest do
            """
   end
 
+  test "a path is quoted in the headers where git quotes it", %{ws: ws} do
+    name = "a\tb\n+++ c.ts"
+    File.write!(Path.join(ws, name), "one\n")
+    quoted = ~S(a\tb\n+++ c.ts")
+
+    assert %{"diffStr" => diff} = EditDiff.fields(diff("one\n", "1\n", name), ws)
+
+    assert ~s(diff --git "a/#{quoted} "b/#{quoted}\n--- "a/#{quoted}\n+++ "b/#{quoted}\n) <>
+             body(%{"diffStr" => diff}) == diff
+  end
+
   test "line ends are not a change", %{ws: ws, cart: file} do
     File.write!(file, "one\r\ntwo\r\n")
 

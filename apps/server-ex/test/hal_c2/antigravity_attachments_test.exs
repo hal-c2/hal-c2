@@ -7,7 +7,7 @@ defmodule HalC2.AntigravityAttachmentsTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp} do
-    Application.put_env(:hal_c2, :home, tmp)
+    HalC2.Test.Env.put_app(:home, tmp)
     File.mkdir_p!(HalC2.Attachments.dir())
     :ok
   end
@@ -29,17 +29,17 @@ defmodule HalC2.AntigravityAttachmentsTest do
   test "an MP4 is linked where the session takes one, and else only named in the message" do
     video = attached("demo day.mp4", "video/mp4", 3 * @mib)
 
-    assert Antigravity.attachment_blocks([video], true) ==
-             {:ok,
-              [
-                %{
-                  "type" => "resource_link",
-                  "uri" => "file://" <> video.path,
-                  "name" => "demo day.mp4",
-                  "mimeType" => "video/mp4",
-                  "size" => 3 * @mib
-                }
-              ]}
+    assert {:ok, [%{"uri" => "file://" <> path} = link]} =
+             Antigravity.attachment_blocks([video], true)
+
+    assert URI.decode(path) == video.path
+
+    assert Map.delete(link, "uri") == %{
+             "type" => "resource_link",
+             "name" => "demo day.mp4",
+             "mimeType" => "video/mp4",
+             "size" => 3 * @mib
+           }
 
     assert Antigravity.attachment_blocks([video]) == {:ok, []}
 
@@ -51,7 +51,7 @@ defmodule HalC2.AntigravityAttachmentsTest do
   end
 
   test "a link keeps the whole path of a file in a folder named with a # or a ?", %{tmp_dir: tmp} do
-    Application.put_env(:hal_c2, :home, Path.join(tmp, "a #1?"))
+    HalC2.Test.Env.put_app(:home, Path.join(tmp, "a #1?"))
     File.mkdir_p!(HalC2.Attachments.dir())
     video = attached("demo.mp4", "video/mp4", @mib)
 

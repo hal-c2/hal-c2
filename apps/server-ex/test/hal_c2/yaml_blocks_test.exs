@@ -18,6 +18,17 @@ defmodule HalC2.YamlBlocksTest do
     assert read("a: >-\n  one\n    - two\n  three") == [{0, "a", "one\n  - two\nthree"}]
   end
 
+  test "the spaces of an empty line past the indentation are text" do
+    assert read("a: >-\n  one\n    \n  two") == [{0, "a", "one\n  \ntwo"}]
+    assert read("a: |-\n  one\n    \n  two") == [{0, "a", "one\n  \ntwo"}]
+    assert read("a: >\n  one\n\n    \n  two") == [{0, "a", "one\n\n  \ntwo\n"}]
+    assert read("a: |\n  one\n    \n\nb: x") == [{0, "a", "one\n  \n"}, "b: x"]
+
+    # Those up to it are not, nor any where nothing else says how deep the text is.
+    assert read("a: >-\n  one\n \n  two") == [{0, "a", "one\ntwo"}]
+    assert read("a: |\n   \nb: x") == [{0, "a", ""}, "b: x"]
+  end
+
   test "the header says how the end is kept and how deep the text is" do
     assert [{0, "a", "one"}, "b: x"] = read("a: |-\n  one\n\nb: x")
     assert [{0, "a", "one\n\n"}, "b: x"] = read("a: |+\n  one\n\nb: x")

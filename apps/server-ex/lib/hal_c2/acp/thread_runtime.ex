@@ -718,7 +718,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       {{:permission, rpc_id, options, tool}, requests} ->
         decision = response["decision"] || "decline"
 
-        Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
+        answer = decided(state, options, decision)
+        Connection.respond(state.conn, rpc_id, {:ok, answer})
 
         state =
           %{state | requests: requests}
@@ -726,7 +727,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           |> ClientAccess.answered(request_id, decision)
           |> resolve_request(request_id, decision)
 
-        {:reply, :ok, refuse_edit(state, rpc_id, decision)}
+        {:reply, :ok, refuse_edit(state, rpc_id, decision, answer)}
 
       {{rpc_id, options}, requests} ->
         decision = response["decision"] || "decline"
@@ -4059,7 +4060,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # An edit Antigravity asks about before it announces it shows from the asking on, under
-  # the request it asked with: `refuse_edit/3` ends one the user declines.
+  # the request it asked with: `refuse_edit/4` ends one that is not allowed.
   defp announce_edit(state, rpc_id, %{"toolCallId" => id} = call) do
     with true <- antigravity_turn?(state) and not Map.has_key?(state.items, id),
          {:file, fields} <- tool_shape(call, state) do
@@ -4072,14 +4073,17 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp announce_edit(state, _rpc_id, _call), do: state
 
-  # Antigravity may never name a declined edit it did not announce: it does not stay running.
-  defp refuse_edit(state, rpc_id, decision) do
-    case Enum.find(state.items, &match?({_, %{asked: ^rpc_id}}, &1)) do
-      {id, _} when decision not in ~w(accept acceptForSession acceptAlways) ->
-        finish_item(state, id, "cancelled", & &1)
+  # Antigravity may never name an edit it did not announce and was not allowed: it does not
+  # stay running. One the user accepted is not allowed either when Antigravity offered no
+  # option that says so, and is told "cancelled".
+  defp refuse_edit(state, rpc_id, decision, answer) do
+    refused? =
+      decision not in ~w(accept acceptForSession acceptAlways) or
+        match?(%{"outcome" => %{"outcome" => "cancelled"}}, answer)
 
-      _ ->
-        state
+    case refused? && Enum.find(state.items, &match?({_, %{asked: ^rpc_id}}, &1)) do
+      {id, _} -> finish_item(state, id, "cancelled", & &1)
+      _ -> state
     end
   end
 
@@ -6243,8 +6247,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # client (`HalC2.Acp.ClientAccess`).
   defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
     if goes_ahead?(state, call, tool, covers) do
-      Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
-      state
+      answer = decided(state, options, "accept")
+      Connection.respond(conn, id, {:ok, answer})
+      refuse_edit(state, id, "accept", answer)
     else
       {state, request_id} = state |> flush() |> open.()
       request = {:permission, id, options, tool}

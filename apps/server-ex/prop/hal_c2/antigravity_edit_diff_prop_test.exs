@@ -20,9 +20,6 @@ defmodule HalC2.AntigravityEditDiffPropTest do
   property "the diff turns the file into the edited one, or the edit is not placed",
     numtests: HalC2.Prop.numtests(500) do
     forall {text, chunks} <- edit() do
-      ws = HalC2.Prop.scratch_home("agy-edit-diff")
-      File.write!(Path.join(ws, "f.txt"), text)
-
       input =
         for {old, new, from, to} <- chunks,
             do: %{
@@ -37,9 +34,8 @@ defmodule HalC2.AntigravityEditDiffPropTest do
         "rawInput" => %{"ReplacementChunks" => input}
       }
 
-      fields = EditDiff.fields(call, ws)
+      fields = fields(text, call)
       expected = edited(text, chunks)
-      File.rm_rf!(ws)
 
       outcome =
         if expected == nil or expected == text,
@@ -50,6 +46,16 @@ defmodule HalC2.AntigravityEditDiffPropTest do
       |> when_fail(IO.inspect({text, chunks, expected, fields}, label: "edit"))
       |> aggregate([if(fields, do: :placed, else: :not_placed)])
     end
+  end
+
+  defp fields(text, call) do
+    ws = HalC2.Prop.scratch_home("agy-edit-diff")
+    File.write!(Path.join(ws, "f.txt"), text)
+    fields = EditDiff.fields(call, ws)
+    File.rm_rf!(ws)
+    fields
+  after
+    HalC2.Prop.restore_env()
   end
 
   # --- what the edit does, read plainly -----------------------------------------------
