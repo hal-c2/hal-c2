@@ -252,12 +252,9 @@ defmodule HalC2.Muse do
     models =
       for %{"modelId" => id, "providerId" => "meta"} = model <- models,
           is_binary(id) and id != "" do
-        label =
-          if is_binary(model["displayLabel"]), do: String.trim(model["displayLabel"]), else: ""
-
         %{
           "slug" => id,
-          "name" => if(label == "", do: id, else: label),
+          "name" => name(id, model["displayLabel"]),
           "isCustom" => false,
           "isDefault" => model["isDefault"] == true,
           "capabilities" => capabilities(model)
@@ -269,6 +266,23 @@ defmodule HalC2.Muse do
 
   def models(%{"providerId" => _other}), do: {:error, "Muse returned another provider's catalog."}
   def models(_catalog), do: {:error, "Muse returned an unreadable model catalog."}
+
+  # Muse labels some of its own models with their id: "muse-wonder-full-1.0" reads
+  # "Muse Wonder Full 1.0".
+  defp name(id, label) do
+    label = if is_binary(label), do: String.trim(label), else: ""
+
+    case {label, id} do
+      {same, "muse-" <> _} when same in ["", id] ->
+        Regex.replace(~r/\b[a-z]/, String.replace(id, "-", " "), &String.upcase/1)
+
+      {"", _} ->
+        id
+
+      _ ->
+        label
+    end
+  end
 
   @doc """
   A model's reasoning picker (`reasoningEffort`) from its `model/list` row; without
