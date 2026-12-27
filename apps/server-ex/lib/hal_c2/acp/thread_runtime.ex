@@ -45,7 +45,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
-  alias HalC2.Acp.{OwnTools, Progress, SessionOpening, SessionSignIn}
+  alias HalC2.Acp.{OwnTools, Progress, PromptErrors, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
   @state_version 28
@@ -418,6 +418,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       answer_cut_off(state.conn, snapshot.channel)
 
+      if busy?(state), do: retry_later(state)
+
       {:reply, :ok,
        state |> Silence.watch() |> ClientAccess.gone() |> answer_children() |> resend_stop()}
     else
@@ -516,6 +518,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def handle_call({:interrupt, _run_id}, from, state), do: handle_call(:interrupt, from, state)
 
+  # The agent has not taken the turn's prompt (`busy_retry/2`), so there is no answer to
+  # wait for; what it is still at is stopped too.
+  def handle_call(:interrupt, _from, %{busy: true} = state) do
+    Connection.notify(state.conn, "session/cancel", %{"sessionId" => state.session_id})
+    {:reply, :ok, stopped_busy(state)}
+  end
+
   def handle_call(:interrupt, _from, %{prompt: prompt} = state) when prompt != nil do
     # Grok treats a Ctrl+C cancel as a barrier against stale background-task
     # wake prompts until the next genuine user turn.
@@ -566,7 +575,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_call({:steer, run_id, message}, _from, %{prompt: p} = state)
       when p != nil and not state.interrupted and state.turn.ids.run == run_id do
     cond do
-      not opencode?(state) ->
+      not opencode?(state) or busy?(state) ->
         {:reply, {:error, "this agent cannot be steered now"}, state}
 
       not OpenCode.says?(message) ->
@@ -762,7 +771,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{turn: %{}, prompt: prompt} = state
       )
       when prompt != nil,
-      do: answered(state, reply)
+      do: prompt_answered(state, reply)
 
   def handle_info({:json_rpc, _conn, {:response_after_restart, _method, _reply}}, state),
     do: {:noreply, state}
@@ -828,6 +837,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       state.turn == nil ->
         {:noreply, if(compacted?(update), do: forgotten(state), else: state)}
+
+      error = PromptErrors.idle(update) ->
+        went_idle(state, error)
 
       state.kimi ->
         {:noreply, update(Kimi.update(update), state)}
@@ -1168,6 +1180,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     state = %{state | prompts: :gen_server.reqids_new()}
 
     cond do
+      busy?(state) -> handle_info(exit, never_got(%{state | prompt: nil}))
       not unsent?(met) -> handle_info(exit, %{state | prompt: nil})
       resends?(state) or stopping?(state) -> {:noreply, resend(state, met)}
       true -> handle_info(exit, never_got(%{state | prompt: nil}))
@@ -1286,6 +1299,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   # on no turn and is dropped with the stopped connection.
   def handle_info({:acp_cancel_timeout, run}, state), do: cancel_timed_out(state, run)
 
+  # The agent that was busy gets the turn's prompt again, unless the turn was stopped.
+  def handle_info({:acp_busy_retry, run}, %{busy: true, turn: %{ids: %{run: run}}} = state) do
+    if stopping?(state) or run_ended?(state),
+      do: {:noreply, stopped_busy(state)},
+      else: {:noreply, prompt(state, state.turn)}
+  end
+
+  def handle_info({:acp_busy_retry, _run}, state), do: {:noreply, state}
+
   def handle_info({:opencode_asks, conn, event}, %{conn: conn} = state),
     do: {:noreply, child_ask(event, state)}
 
@@ -1298,7 +1320,8 @@ defmodule HalC2.Acp.ThreadRuntime do
         state = %{state | prompts: prompts}
 
         cond do
-          label != :prompt or not unsent?(met) -> answer(state, label, met_with(met))
+          label == :prompt and not unsent?(met) -> prompt_answered(state, met_with(met))
+          label != :prompt -> answer(state, label, met_with(met))
           resends?(state) or stopping?(state) -> {:noreply, resend(state, met)}
           true -> answer(never_got(state), label, met_with(met))
         end
@@ -1549,6 +1572,49 @@ defmodule HalC2.Acp.ThreadRuntime do
       else: {:noreply, %{state | answer: answer}}
   end
 
+  # The answer to the turn's prompt. An agent still busy with its last turn did not take
+  # it, and gets it again.
+  defp prompt_answered(state, result) do
+    if PromptErrors.busy?(result) and not state.interrupted and
+         :gen_server.reqids_size(state.prompts) == 0,
+       do: {:noreply, busy_retry(state)},
+       else: answer(state, :prompt, result)
+  end
+
+  # What the agent was told with the prompt it did not take goes with it again.
+  defp busy_retry(state) do
+    Logger.info("#{state.agent} is still busy; run #{state.turn.ids.run} waits for it")
+    retry_later(state)
+    Map.merge(state, %{busy: true, announced: Map.get(state, :told_before)})
+  end
+
+  defp retry_later(state),
+    do:
+      Process.send_after(
+        self(),
+        {:acp_busy_retry, state.turn.ids.run},
+        PromptErrors.retry_pause()
+      )
+
+  defp busy?(state), do: Map.get(state, :busy, false)
+
+  defp stopped_busy(state) do
+    {:noreply, state} =
+      answered(%{never_got(state) | interrupted: true}, {:ok, %{"stopReason" => "cancelled"}})
+
+    state
+  end
+
+  # The agent took the turn's prompt and went idle on an error, which its answer does not
+  # tell; that answer is not waited for. One still busy with the turn before means that one.
+  defp went_idle(%{prompt: prompt} = state, error) when prompt not in [nil, false] do
+    if busy?(state),
+      do: {:noreply, state},
+      else: answered(%{state | prompts: :gen_server.reqids_new()}, {:error, error})
+  end
+
+  defp went_idle(state, _error), do: {:noreply, state}
+
   # A Grok completion notice settles the turn's prompt when it names that
   # prompt (or names none while exactly one prompt waits) on this session,
   # and the prompt did not already complete. A subagent session's notice, a
@@ -1581,7 +1647,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # counts, as one for the turn before may arrive late, and neither a subagent's
   # (`agentId`) nor a stopped turn's does.
   defp copilot_event(%{prompt: prompt} = state, %{"type" => type} = params)
-       when prompt not in [nil, false] do
+       when prompt not in [nil, false] and not is_map_key(state, :busy) do
     data = if is_map(params["data"]), do: params["data"], else: %{}
     own? = params["sessionId"] == state.session_id and params["agentId"] in [nil, ""]
 
@@ -1658,9 +1724,8 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:ok, %{"stopReason" => _}} ->
           {"completed", nil}
 
-        # xAI's rate limit.
-        {:error, %{"code" => -32003}} ->
-          {"failed", "Grok usage limit reached. Try again later."}
+        {:ok, _} ->
+          {"failed", "#{HalC2.Acp.label(state.agent)} did not say how its turn ended"}
 
         # The agent ended before it answered, and its connection says how.
         {:error, %{"ended" => true} = error} ->
@@ -1710,7 +1775,22 @@ defmodule HalC2.Acp.ThreadRuntime do
       # Any other turn that did not complete takes its background work, and earlier
       # turns', down.
       state = if keeps_work?, do: state, else: stop_work(state, status)
-      {:noreply, if(ended?(result), do: dropped(state), else: state)}
+
+      cond do
+        ended?(result) ->
+          {:noreply, dropped(state)}
+
+        # Its next prompt starts Copilot again, on the thread's saved session.
+        status == "failed" and HalC2.Acp.copilot?(state.agent) and
+            PromptErrors.session_lost?(result) ->
+          conn = state.conn
+          state = dropped(state)
+          Connection.stop(conn)
+          {:noreply, state}
+
+        true ->
+          {:noreply, state}
+      end
     end
   end
 
@@ -1833,6 +1913,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   @opencode_limits ~w(provider.quota provider.rate-limit provider.free-limit provider.go-limit
                       provider.budget-limit provider.model-budget-limit provider.chatgpt-limit)
 
+  defp usage_limit(state, %{"code" => -32003} = error) do
+    # xAI's rate limit; another agent's error of that code is its own.
+    if grok?(state),
+      do: "Grok usage limit reached. Try again later.",
+      else: usage_limit(state, Map.delete(error, "code"))
+  end
+
   defp usage_limit(state, %{"message" => message} = error) when is_binary(message) do
     # Only OpenCode's errors are read this way, and a JSON-RPC `data` need not be a
     # map: check the driver first, then match its shape instead of walking into it.
@@ -1945,13 +2032,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   # an error with no message of its own (a model provider's error page names itself
   # in its title and status, and "<none>" is no message): that gets a plain sentence
   # instead of the raw payload, or of nothing at all.
-  defp prompt_failure(state, %{"message" => message} = error) when is_binary(message) do
-    if blank_message?(message),
-      do: detail_failure(state, error),
-      else: grok_failure(state, error, message)
-  end
+  # A registry agent's is kept with its code.
+  defp prompt_failure(state, error) do
+    message = error["message"]
 
-  defp prompt_failure(state, error), do: detail_failure(state, error)
+    text =
+      if is_binary(message) and not blank_message?(message),
+        do: grok_failure(state, error, message),
+        else: detail_failure(state, error)
+
+    if registry?(state), do: PromptErrors.failure(text, error["code"]), else: text
+  end
 
   defp blank_message?(message),
     do: String.trim(message) in ["", "<none>", "none"]
@@ -2437,7 +2528,10 @@ defmodule HalC2.Acp.ThreadRuntime do
          # (`HalC2.Mcp.AcpServers`): the MCP address, its credential and the
          # command to run one call with.
          mcp = HalC2.Mcp.for_agent(state.thread_id, instance),
-         env = env ++ HalC2.Mcp.AcpServers.build(%{}, mcp).env,
+         env =
+           env ++
+             HalC2.Mcp.AcpServers.build(%{}, mcp).env ++
+             [{"HAL_C2_THREAD_ID", state.thread_id}],
          agent = command,
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
@@ -7114,7 +7208,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     finish(state, status, failure)
 
     %{
-      state
+      Map.delete(state, :busy)
       | turn: nil,
         last_ids: state.turn.ids,
         grok_work: state.grok_work |> GrokWork.handle(:over) |> elem(0),
@@ -7295,6 +7389,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         state = recorded_from(state)
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
+        state = state |> Map.delete(:busy) |> Map.put(:told_before, state.announced)
         state = Map.put(state, :copilot_started, false)
 
         Silence.watch(%{

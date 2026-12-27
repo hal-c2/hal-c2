@@ -231,6 +231,7 @@ LOST_FILE = os.path.join(DIR, NAME + ".lost")
 MADE_FILE = os.path.join(DIR, NAME + ".sessions")
 GONE_FILE = os.path.join(DIR, NAME + ".gone")
 CRASH_FILE = os.path.join(DIR, NAME + ".crash")
+BUSY_FILE = os.path.join(DIR, NAME + ".busy")
 # While DIR/NAME.uncancelled is present, session/cancel goes unheard.
 UNCANCELLED_FILE = os.path.join(DIR, NAME + ".uncancelled")
 lost = bool(CONTROL.get("loseSessions")) and os.path.exists(LOST_FILE)
@@ -369,6 +370,10 @@ def prompt(pid, sid, text):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         while True:
             time.sleep(1)
+    # "refuse {...}": answers the prompt with that error.
+    m = re.search(r"refuse (\{.*\})", text)
+    if m and "<conversation_history>" not in text:
+        return send({"id": pid, "error": json.loads(m.group(1))})
     # "fail without a code": answers the prompt with an error that has no JSON-RPC code.
     if "fail without a code" in text:
         return send({"id": pid, "error": {"message": "Prompt refused"}})
@@ -492,11 +497,14 @@ def prompt(pid, sid, text):
             held = (pid, sid)
             return
         return finish(pid, sid, "printed")
-    # "updates [...]": sends each session update as given, then ends the turn, or holds it as
+    # "updates [...]": sends each session update as given, then ends the turn (without a stop
+    # reason when the text says "then answer nothing"), or holds it as
     # "print" does.
     m = re.search(r"updates (\[.*\])", text)
     if m and "<conversation_history>" not in text:
         updates(sid, json.loads(m.group(1)))
+        if "then answer nothing" in text:
+            return send({"id": pid, "result": {}})
         if "then hold" in text:
             held = (pid, sid)
             return
@@ -650,6 +658,11 @@ for line in sys.stdin:
 
     # Requests left unanswered, or answered with an error.
     if method in CONTROL.get("silent", []):
+        continue
+    # With DIR/NAME.busy present it is still at its last turn and takes no prompt.
+    if method == "session/prompt" and os.path.exists(BUSY_FILE):
+        send({"id": mid, "error": {"code": -32603, "message": "Agent is already processing. Use "
+              "steer() or followUp() to queue messages, or wait for completion."}})
         continue
     if method == "session/prompt" and CONTROL.get("promptError"):
         send({"id": mid, "error": {"code": -32603, "message": CONTROL["promptError"]}})

@@ -594,7 +594,6 @@ Feature: ACP registry agents
 
   # Upstream #30361: Claude and Codex sessions name their thread to the commands they run; ACP agents
   # did not, so two agents in one folder looked the same to a tool both started.
-  @backlog
   Scenario: A command an ACP agent runs knows which thread it belongs to
     Given the ACP threads "t1" and "t2" on "acme" work in the same folder
     When the agent of "t1" runs a command in its shell or terminal
@@ -624,7 +623,6 @@ Feature: ACP registry agents
 
   # Upstream #26651: after Copilot lost or locked its session it failed every later prompt the
   # same way until the app restarted; now the next message restarts it and reloads the session.
-  @backlog
   Scenario Outline: A Copilot session that was lost or locked restarts on the next message
     Given Copilot CLI runs over ACP in a thread
     And Copilot fails a prompt with an internal error saying "<cause>"
@@ -638,7 +636,6 @@ Feature: ACP registry agents
       | session lock unavailable during is_session_generation_current: acquisition timed out |
 
   # Upstream #26651: a lost or locked Copilot session restarts on the next message; other Copilot prompt errors keep their process.
-  @backlog
   Scenario: Copilot's other prompt errors keep its process
     Given Copilot CLI runs over ACP in a thread
     When Copilot fails a prompt with any other internal error
@@ -1595,7 +1592,6 @@ Feature: ACP registry agents
 
   # Upstream #24615: an agent that accepted a prompt and later reported an idle error had its
   # turn recorded as completed.
-  @backlog
   Scenario Outline: An agent's idle error fails its turn and the session takes the next prompt
     Given "acme" accepted a prompt
     When "acme" goes idle reporting <error>
@@ -1609,7 +1605,6 @@ Feature: ACP registry agents
       | an error without details                        | "Provider turn failed."               |
 
   # AcpRegistryAdapterV2.ts
-  @backlog
   Scenario: A prompt an agent refuses fails the turn with the agent's own words
     When "acme" refuses a prompt with the error "Model quota exhausted" and the code -32000
     Then the turn fails with "Model quota exhausted" and the code -32000
@@ -2867,7 +2862,6 @@ Feature: ACP registry agents
 
   # Upstream #35463: sending a follow-up right after an ACP turn ended failed the thread when
   # the agent still rejected prompts as busy; the MC now retries once a second until idle or stopped.
-  @backlog
   Scenario: An ACP follow-up sent while the agent is still busy is retried until idle
     Given an ACP agent finished its turn but briefly rejects new prompts as "Agent is already processing"
     When the user sends a follow-up message
@@ -2875,7 +2869,6 @@ Feature: ACP registry agents
     And if the user stops the turn while waiting to retry, no further prompt is sent after cancel
 
   # Upstream #26959: agents get T3's runtime notes once per session, not on every message.
-  @backlog
   Scenario: An ACP session receives runtime notes once per revision
     Given an ACP agent received the runtime notes with its first prompt
     When another prompt arrives in that session
