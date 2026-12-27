@@ -45,6 +45,8 @@ defmodule HalC2.Test.Mc do
     # A release's start readies its directories (`prepare_files/0`); a test MC
     # in one directory does the same for its own, without the migration.
     if is_binary(spec), do: HalC2.Paths.ensure!()
+    # The policy a step put on the scenario's machine, or none (`HalC2.Test.Policy`).
+    :ok = HalC2.ManagedPolicy.load()
 
     store = HalC2.Store.home_path()
     start_supervised!({HalC2.Store, path: store})
