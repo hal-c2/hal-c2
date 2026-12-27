@@ -332,13 +332,29 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
       assert %{"checksState" => "pending"} = summarize(base)
     end
 
+    # Upstream #23904: the required checks passing says nothing of the others.
+    test "the others are counted once they have all finished", %{tmp_dir: tmp} do
+      all = fn lint, docs ->
+        statuses = [{"ci / build", "success"}, {"lint", lint}, {"docs", docs}]
+        {base, _log} = protected(tmp, ["ci / build"], statuses)
+
+        assert %{"checksState" => "passing", "checksPassed" => 1} = summary = summarize(base)
+        Map.fetch!(summary, "checksAllPassed")
+      end
+
+      assert all.("success", "pending") == nil
+      assert all.("success", "failure") == nil
+      assert all.("success", "success") == 3
+    end
+
     test "a protection that requires no checks counts every status", %{tmp_dir: tmp} do
       {base, _log} = protected(tmp, [], [{"ci / build", "success"}, {"lint", "failure"}])
       assert %{"checksState" => "failing"} = failing = summarize(base)
       refute Map.has_key?(failing, "checksPassed")
 
       {base, _log} = protected(tmp, [], [{"ci / build", "success"}, {"lint", "success"}])
-      assert %{"checksState" => "passing", "checksPassed" => 2} = summarize(base)
+      assert %{"checksState" => "passing", "checksPassed" => 2} = passing = summarize(base)
+      refute Map.has_key?(passing, "checksAllPassed")
     end
   end
 

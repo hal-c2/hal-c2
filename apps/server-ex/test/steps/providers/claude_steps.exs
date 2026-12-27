@@ -407,11 +407,19 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :claude_home, home)
   end
 
+  # As Claude's own installer leaves it: a link there to the version under
+  # `.local/share/claude`. A script of its own there is a launcher, updated by hand
+  # ("Claude behind a launcher the MC cannot trace can only be updated by hand").
   step "the claude command lives in {string} of the user's home",
        %{args: [folder]} = context do
     context = World.fake_providers(context)
     home = Mc.tmp_dir(context.mc, "claude-home")
-    claude_at(context, home, Path.join(folder, "claude"))
+    context = claude_at(context, home, ".local/share/claude/versions/2.1.0")
+    link = Path.join([home, folder, "claude"])
+    File.mkdir_p!(Path.dirname(link))
+    File.ln_s!(Path.join(home, ".local/share/claude/versions/2.1.0"), link)
+    World.put_app_env(:claude_command, [link])
+    context
   end
 
   step "the claude command lives under {string} of the user's home",
@@ -1817,13 +1825,7 @@ defmodule HalC2.Steps.Providers.Claude do
           do: run["id"]
 
     if active == [] do
-      World.await_row(
-        id,
-        &match?(
-          [%{"taskId" => "mon-1", "taskType" => "dynamic_tool", "description" => "Monitor"}],
-          &1["runningBackgroundTasks"]
-        )
-      )
+      await_monitor(id)
     else
       assert [monitor] =
                for(
@@ -1841,19 +1843,24 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the user sends another message and its turn is running", context do
     # The monitor is background work before the next message lands.
-    World.await_row(
-      World.thread_id(context, @thread),
-      &match?(
-        [%{"taskId" => "mon-1", "taskType" => "dynamic_tool", "description" => "Monitor"}],
-        &1["runningBackgroundTasks"]
-      )
-    )
+    await_monitor(World.thread_id(context, @thread))
 
     # On the fakes the first turn started (`send_turn/3` would start the MC's MCP server
     # too, a new launch that ends the monitor with the CLI that runs it).
     context = World.post_message(context, @thread, "wait for me")
     World.await_running(context, @thread)
     context
+  end
+
+  # The row lists it as a monitor, named by what Claude says it watches.
+  defp await_monitor(thread_id) do
+    World.await_row(
+      thread_id,
+      &match?(
+        [%{"taskId" => "mon-1", "taskType" => "monitor", "description" => "Watch the dev log"}],
+        &1["runningBackgroundTasks"]
+      )
+    )
   end
 
   step "the monitor is not shown as a command", context do
@@ -8477,7 +8484,17 @@ defmodule HalC2.Steps.Providers.Claude do
        context do
     replies = World.replies(context, @thread)
     # The next turn ran on the process started at the revert; a new one resumes it all.
-    assert List.last(replies) == "resumed at None fork False history False", inspect(replies)
+    assert List.last(replies) == "resumed at None fork False history True", inspect(replies)
+
+    # All it is handed is the message of the turn that ended before Claude got it. The
+    # next turn was handed that too: a repeat costs less than a message Claude never sees.
+    prompt = last_prompt(context)
+    assert String.ends_with?(prompt, "</conversation_history>\n\nwhere are we"), prompt
+
+    assert ["User: try again"] =
+             Regex.scan(~r/^(?:User|Assistant): .*/m, prompt) |> List.flatten()
+
+    assert [_] = Regex.scan(~r/^## Run /m, prompt)
     context
   end
 

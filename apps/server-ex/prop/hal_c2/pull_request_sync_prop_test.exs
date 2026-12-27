@@ -25,6 +25,9 @@ defmodule HalC2.PullRequestSyncPropTest do
     in the sweep, with their count of refusals from the start;
   - a read elsewhere that saw a linked pull request in another state than its link
     shows (`seen/1`) reads it at once, and one that saw what the link shows does not;
+  - a state another environment tells of (`told/1`) does the same, but once in five
+    minutes for the same state of the same pull request, however often it is told, and
+    the link takes what the host answers, never what was told;
   - a link showing a merged pull request stays merged, whatever a later read answers,
     and keeps its merge time once it has one;
     a link made later shows what the host answers then;
@@ -175,7 +178,8 @@ defmodule HalC2.PullRequestSyncPropTest do
       merges: %{},
       busy: nil,
       missed: MapSet.new(),
-      absent: MapSet.new()
+      absent: MapSet.new(),
+      told: MapSet.new()
     }
 
   # An open pull request whose mergeability GitHub had worked out goes unknown often:
@@ -213,6 +217,7 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
           {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
           {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
+          {3, {:call, __MODULE__, :told, [oneof(@numbers), oneof(~w(open merged closed))]}},
           {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
           {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
           {4, {:call, __MODULE__, :mergeable_says, [oneof(@github), oneof(@mergeable)]}},
@@ -229,6 +234,7 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, left_out_replaced()}
         ] ++
         seen_differently(state) ++
+        told_again(state) ++
         requests_twice(state) ++ refused_apart(state) ++ sweeps_behind(state) ++ unknown
     )
   end
@@ -244,6 +250,10 @@ defmodule HalC2.PullRequestSyncPropTest do
 
     for {n, seen} <- differing, do: {2, {:call, __MODULE__, :seen, [n, seen]}}
   end
+
+  # What was told already, told again.
+  defp told_again(state),
+    do: for({n, seen} <- state.told, do: {2, {:call, __MODULE__, :told, [n, seen]}})
 
   # Two requests in a row for a linked pull request, each with what the host answers it.
   defp requests_twice(state) do
@@ -446,8 +456,18 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :seen, [n, seen]}),
     do: if(seen_differs?(state, n, seen), do: request_read(state, n), else: state)
 
+  def next_state(state, _result, {:call, _, :told, [n, seen]}) do
+    if told_news?(state, n, seen),
+      do: request_read(%{state | told: MapSet.put(state.told, {n, seen})}, n),
+      else: state
+  end
+
   def next_state(state, _result, {:call, _, :minutes_pass, []}),
-    do: %{state | read: Map.new(state.read, fn {n, _} -> {n, :stale} end)}
+    do: %{
+      state
+      | read: Map.new(state.read, fn {n, _} -> {n, :stale} end),
+        told: MapSet.new()
+    }
 
   def next_state(state, _result, {:call, _, :restart, []}),
     do: %{
@@ -456,7 +476,8 @@ defmodule HalC2.PullRequestSyncPropTest do
         refusals: %{},
         requested: MapSet.new(),
         missed: MapSet.new(),
-        absent: MapSet.new()
+        absent: MapSet.new(),
+        told: MapSet.new()
     }
 
   # A link that is not an object leaves the thread's other links as they were, and one
@@ -637,6 +658,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp reads(state, {:call, _, :seen, [n, seen]}),
     do: if(active(state, n) != [] and seen_differs?(state, n, seen), do: [n], else: [])
 
+  defp reads(state, {:call, _, :told, [n, seen]}),
+    do: if(active(state, n) != [] and told_news?(state, n, seen), do: [n], else: [])
+
   defp reads(state, {:call, _, :busy, [n]}), do: if(n in state.missed, do: [n], else: [])
 
   defp reads(state, {:call, _, :request_left_out, [n]}),
@@ -652,6 +676,9 @@ defmodule HalC2.PullRequestSyncPropTest do
       shown != nil and shown != seen
     end)
   end
+
+  defp told_news?(state, n, seen),
+    do: seen_differs?(state, n, seen) and {n, seen} not in state.told
 
   # A request reads `n` at once, and every sweep after until the host answers or the
   # refusals end its watch; nothing when only archived threads link it.
@@ -1027,7 +1054,17 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
-  # The time since the last read of every pull request passes 15 minutes.
+  def told(n, seen) do
+    settle()
+
+    asked(fn ->
+      HalC2.PullRequests.Sync.told(Map.put(spelled(n), "state", seen))
+      flush_sync()
+    end)
+  end
+
+  # The time since the last read of every pull request passes 15 minutes, and since every
+  # state told of one.
   def minutes_pass do
     settle()
     now = System.system_time(:millisecond)
@@ -1036,7 +1073,8 @@ defmodule HalC2.PullRequestSyncPropTest do
       :sys.replace_state(HalC2.PullRequests.Sync, fn state ->
         %{
           state
-          | last_synced: Map.new(state.last_synced, fn {key, _at} -> {key, now - @slow - 1} end)
+          | last_synced: Map.new(state.last_synced, fn {key, _at} -> {key, now - @slow - 1} end),
+            told: Map.new(state.told, fn {said, _at} -> {said, now - @slow - 1} end)
         }
       end)
     end)

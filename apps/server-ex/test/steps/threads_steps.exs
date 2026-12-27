@@ -1955,11 +1955,20 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
-  # The thread's next turn runs in a new session, which leaves work of its own running.
+  # The thread's next turn runs in a new session, which leaves work of its own running. An
+  # archived thread is brought back first: in the archive that session stops with its turn
+  # (threads.feature "The turn running in an archived thread finishes and its session then
+  # stops").
   step "work a replacement session reported in the meantime stays listed", context do
+    id = World.thread_id(context, context.thread)
+
+    if World.await_row(id, & &1)["archivedAt"] do
+      {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => id})
+      World.await_row(id, &(&1["archivedAt"] == nil))
+    end
+
     context = World.post_message(context, context.thread, "survey in the background again")
     World.await_runs(context, context.thread, ["completed", "completed"])
-    id = World.thread_id(context, context.thread)
     row = World.await_row(id, &(length(&1["runningBackgroundTasks"] || []) == 2))
     assert [_subagent] = row["pendingBackgroundTasks"]
 

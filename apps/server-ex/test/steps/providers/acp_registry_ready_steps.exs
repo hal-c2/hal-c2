@@ -40,7 +40,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
     ctx = prepare(ctx, id)
     assert {:ok, %{"prepared" => true}} = ctx.reply
     commands = Application.get_env(:hal_c2, :acp_commands, %{})
-    Application.put_env(:hal_c2, :acp_commands, Map.delete(commands, id))
+    World.put_app_env(:acp_commands, Map.delete(commands, id))
     ctx
   end
 
@@ -53,7 +53,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
     agent |> put_in(target ++ ["archive"], url) |> update_in(target, &Map.delete(&1, "sha256"))
   end
 
-  defp lower_limits(limits), do: Application.put_env(:hal_c2, :acp_install_limits, limits)
+  defp lower_limits(limits), do: World.put_app_env(:acp_install_limits, limits)
 
   # --- installing ----------------------------------------------------------------------
 
@@ -405,7 +405,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
   step "the MC read the models and commands of {string} five minutes ago",
        %{args: [id]} = context do
     now = :atomics.new(1, [])
-    Application.put_env(:hal_c2, :acp_check_clock, fn -> :atomics.get(now, 1) end)
+    World.put_app_env(:acp_check_clock, fn -> :atomics.get(now, 1) end)
 
     ctx =
       acme(context, id, %{
@@ -564,9 +564,11 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
     Map.put(ctx, :auth_instance, id)
   end
 
+  # Put back when the scenario ends, whether the fixture is up yet or not: set before
+  # `Acp.ready/1` read what to restore, a plain `Application.put_env/3` outlived it.
   defp check_limits(limits) do
     current = Application.get_env(:hal_c2, :acp_check_limits, %{})
-    Application.put_env(:hal_c2, :acp_check_limits, Map.merge(current, limits))
+    World.put_app_env(:acp_check_limits, Map.merge(current, limits))
   end
 
   # The MC's own check of every provider, now rather than when its clock comes round.

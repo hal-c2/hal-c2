@@ -432,7 +432,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySignIn do
     ctx = context |> ops() |> Acp.publish()
     Acp.add_registry_instance("acme", "acme")
     missing = [Path.join(ctx.mc.home, "bin/no-acme")]
-    Application.put_env(:hal_c2, :acp_commands, %{"acme" => missing})
+    World.put_app_env(:acp_commands, %{"acme" => missing})
     ctx
   end
 
@@ -639,7 +639,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySignIn do
   step "the user signs out of {string} and the agent does not finish in 60 seconds",
        %{args: ["acme"]} = context do
     ctx = acme(context, %{"methods" => [@browser], "silent" => ["logout"]})
-    Application.put_env(:hal_c2, :acp_session_timeout_ms, 300)
+    World.put_app_env(:acp_session_timeout_ms, 300)
     {told, ctx} = sign_out(ctx)
     assert [_] = Acp.requests(ctx, "acme", "logout")
     Map.put(ctx, :told, told)

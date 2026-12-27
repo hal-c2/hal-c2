@@ -313,6 +313,11 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
   // How many checks passed, once checksState is passing and the read saw them all.
   checksPassed: Schema.optional(NonNegativeInt),
+  // Where only the checks its branch requires count: how many passed of all there are, null
+  // until every one has finished without failing. Absent where they all count.
+  checksAllPassed: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  // GitHub only: its head, while a workflow of it waits for a maintainer to approve it.
+  checksAwaitingApproval: Schema.optional(Schema.String),
   // The checks that failed, newest run of each, so a wake can name them with
   // their links instead of sending the agent to ask the host. Absent when
   // none failed or the host's cheap read does not name them.
@@ -320,6 +325,8 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
     Schema.Array(Schema.Struct({ name: TrimmedNonEmptyString, url: Schema.NullOr(Schema.String) })),
   ),
   mergeability: Schema.optional(PullRequestMergeability),
+  // GitLab only: its head, while GitLab merges it only once it is rebased.
+  needsRebase: Schema.optional(Schema.String),
   // The newest published review or comment from a trusted author; null when there is none.
   activity: Schema.optional(Schema.NullOr(ThreadPullRequestActivity)),
   // The newest by the account the MC reads the host as, kept apart because it may be the
@@ -425,6 +432,8 @@ export const ThreadPullRequestLink = Schema.Struct({
         Schema.Struct({
           head: Schema.NullOr(Schema.String),
           count: Schema.NullOr(NonNegativeInt),
+          // They were only the required ones, and others had not finished.
+          rest: Schema.optional(Schema.Boolean),
         }),
       ),
       activityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -434,6 +443,9 @@ export const ThreadPullRequestLink = Schema.Struct({
       mergeQueueRemovalAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       // The head the heard conflict was on, while it is heard as conflicting.
       conflictHead: Schema.optional(Schema.String),
+      // The last head heard to wait for approval of its checks, and to need a rebase.
+      approvalHead: Schema.optional(Schema.String),
+      rebaseHead: Schema.optional(Schema.String),
       // The link's last accessRefused the thread heard.
       accessRefused: Schema.optional(IsoDateTime),
     }),

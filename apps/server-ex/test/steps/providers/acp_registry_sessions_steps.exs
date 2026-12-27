@@ -279,7 +279,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
     Map.put(ctx, :agent_pid, pid)
   end
 
-  defp await_prompted(ctx), do: Acp.await_stream(thread(ctx), fn _ -> prompts(ctx) != [] end)
+  defp await_prompted(ctx), do: Acp.await_request(ctx, "acme", "session/prompt")
 
   step "the user stops the turn and {string} does not confirm the cancellation within 10 seconds",
        %{args: [_]} = context do

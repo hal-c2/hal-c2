@@ -547,7 +547,7 @@ defmodule HalC2.PullRequestsTest do
   # Upstream #23695: glab picks the host of a command that names none from the checkout's
   # remotes (a `gitlab` remote before `origin`) or the environment, so a merge request
   # found on `origin` was read from another server.
-  test "a GitLab merge request is read on the host it was found on", %{dir: dir} do
+  test "a GitLab merge request is read and merged on the host it was found on", %{dir: dir} do
     glab = Path.join(dir, "glab")
     File.ln_s!(@fake_gh, glab)
     Application.put_env(:hal_c2, :glab_command, glab)
@@ -569,24 +569,69 @@ defmodule HalC2.PullRequestsTest do
         cd: Path.join(dir, "shop")
       )
 
-    rules!(dir, [
-      %{
-        "cmd" => "glab",
-        "args" => ["api projects/acme%2Fshop/merge_requests/7"],
-        "stdout" => %{
-          "iid" => 7,
-          "state" => "opened",
-          "sha" => "aaa111",
-          "web_url" => "https://gitlab.acme.dev/acme/shop/-/merge_requests/7"
-        }
+    path = "api projects/acme%2Fshop/merge_requests/7"
+
+    read = %{
+      "cmd" => "glab",
+      "args" => [path],
+      "stdout" => %{
+        "iid" => 7,
+        "state" => "opened",
+        "sha" => "aaa111",
+        "web_url" => "https://gitlab.acme.dev/acme/shop/-/merge_requests/7",
+        "user" => %{"can_merge" => true}
       }
-    ])
+    }
 
+    rules!(dir, [%{"cmd" => "glab", "args" => [path <> "/merge", "PUT"], "stdout" => %{}}, read])
     ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
-    assert {:ok, %{"number" => 7}} = PullRequests.detail(ref)
+    assert {:ok, %{"number" => 7} = detail} = PullRequests.detail(ref)
+    assert detail["viewerPermissions"]["actions"] == ["merge"]
 
-    assert [_ | _] = reads = Enum.filter(calls(dir, "api "), &(&1["cmd"] == "glab"))
-    assert Enum.all?(reads, &(&1["gitlabHost"] == "gitlab.acme.dev"))
+    assert detail["mergeCapabilities"] == %{"merge" => true, "squash" => true, "rebase" => false}
+
+    merge = Map.merge(ref, %{"action" => "merge", "mergeMethod" => "squash"})
+    assert {:ok, nil} = PullRequests.run_action(merge)
+    assert [%{"stdin" => sent}] = calls(dir, path <> "/merge")
+    assert JSON.decode!(sent) == %{"sha" => "aaa111", "squash" => true}
+
+    assert [_ | _] = asked = Enum.filter(calls(dir, "api "), &(&1["cmd"] == "glab"))
+    assert Enum.all?(asked, &(&1["gitlabHost"] == "gitlab.acme.dev"))
+
+    # What GitLab cannot do here, or not by that method, is not asked of it.
+    asked = length(calls(dir, "api "))
+
+    assert {:error, %{"_tag" => "PullRequestUnavailableError"}} =
+             PullRequests.run_action(Map.put(ref, "action", "close"))
+
+    assert {:error, %{"detail" => "This host cannot merge with the rebase strategy."}} =
+             PullRequests.run_action(%{merge | "mergeMethod" => "rebase"})
+
+    assert length(calls(dir, "api ")) == asked
+
+    # Who may not merge is not offered it, and neither is a merge request that is over.
+    for change <- [%{"user" => %{"can_merge" => false}}, %{"state" => "merged"}] do
+      rules!(dir, [Map.update!(read, "stdout", &Map.merge(&1, change))])
+      PullRequests.invalidate(%{})
+      assert {:ok, detail} = PullRequests.detail(ref)
+      assert detail["viewerPermissions"]["actions"] == []
+      assert %{"merge" => false, "squash" => false} = detail["mergeCapabilities"]
+    end
+  end
+
+  test "an operation for an account on a host with no checkout is not run", %{dir: dir} do
+    rules!(dir, [])
+    ref = Map.merge(@ref, %{"host" => "git.example.test", "action" => "merge"})
+    ref = Map.delete(ref, "projectId")
+
+    assert {:error, %{"_tag" => "PullRequestOperationError", "detail" => detail}} =
+             PullRequests.run_action(Map.put(ref, "expectedAccountId", "7"))
+
+    assert detail == "The GitHub account could not be verified before starting the operation."
+
+    # One that says no account is only of a host nothing here reads.
+    assert {:error, %{"reason" => "provider-unsupported"}} = PullRequests.run_action(ref)
+    assert calls(dir, "") == []
   end
 
   # Legacy GitHubCli (executeRaw env): a routed operation acts with the token its account

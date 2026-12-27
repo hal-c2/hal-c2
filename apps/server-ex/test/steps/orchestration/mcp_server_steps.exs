@@ -2565,8 +2565,10 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  # OpenCode names a model with its provider's id in front, and the MC refuses one without.
   step "the capabilities left the OpenCode model {string} out of the list",
        %{args: [model]} = context do
+    model = opencode_model(model)
     names = for(n <- 1..40, do: "zen/model-#{n}") ++ [model]
     World.put_os_env("FAKE_ACP_MODELS", JSON.encode!(names))
     context = context |> World.fake_providers() |> acp_agent(%{})
@@ -2677,13 +2679,18 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     assert {:ok, %{"childThreadId" => child}} =
              World.mcp_tool(context, caller, "delegate_task", %{
                "task" => "hello",
-               "target" => %{"providerInstanceId" => "opencode", "model" => model}
+               "target" => %{
+                 "providerInstanceId" => "opencode",
+                 "model" => opencode_model(model)
+               }
              })
 
     put_in(context, [:threads, "subagent"], child)
   end
 
   step "the subagent runs on {string}", %{args: [model]} = context do
+    model = opencode_model(model)
+
     [run] =
       context |> World.await_runs("subagent", ["completed"]) |> HalC2.StreamState.list("run")
 
@@ -2698,6 +2705,8 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
     context
   end
+
+  defp opencode_model(name), do: "zen/#{name}"
 
   # OpenCode, enabled before its command was installed. It logs apart from the healthy Grok.
   step "the cached state of a provider says it was not found", context do

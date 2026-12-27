@@ -253,6 +253,7 @@ held = None          # a prompt held until session/cancel: (id, session)
 asked = {}           # our request id -> (kind, prompt id, session)
 answers = {}         # replies collected for a "read file" turn
 permits = {}         # "permit" turns: prompt id -> the request spec and its answers
+last = []            # what a held "script" turn still sends once it is cancelled
 script = None        # a "script" turn: its prompt id, session, steps left, and the answer it waits on
 known = {}           # what the client answered each named step of the scripts so far
 authenticating = None
@@ -267,7 +268,10 @@ def mode_entry(m):
 def finish(pid, sid, text, reason="end_turn"):
     if text:
         say(sid, text, "msg-%d-%s" % (os.getpid(), pid))
-    send({"id": pid, "result": {"stopReason": reason}})
+    result = {"stopReason": reason}
+    if CONTROL.get("promptUsage"):
+        result["usage"] = CONTROL["promptUsage"]
+    send({"id": pid, "result": result})
 
 def title_json(text):
     keys = re.search(r"Return a JSON object with keys?: ([A-Za-z, ]+)\.", text)
@@ -296,10 +300,11 @@ def filled(value):
 #   {"tell": PIPE}       writes a line to the pipe
 #   {"exit": CODE}       the agent's process ends
 #   {"hold": true}       leaves the turn open until session/cancel, once the answers are in
-#                        the log and the thread shows the command "held"
+#                        the log and the thread shows the command "held"; "last": [...] is
+#                        the session updates it still sends then
 # and the turn ends with a "script" entry in the log: each answer, and when it came.
 def run_script():
-    global held, script
+    global held, last, script
     pid, sid = script["pid"], script["sid"]
     while script["steps"]:
         step = script["steps"].pop(0)
@@ -331,7 +336,7 @@ def run_script():
             log({"event": "script", "answers": known})
             update(sid, {"sessionUpdate": "tool_call", "toolCallId": "held-%s" % pid, "title": "Hold",
                          "kind": "execute", "status": "completed", "rawInput": {"command": "held"}})
-            held, script = (pid, sid), None
+            held, last, script = (pid, sid), step.get("last", []), None
             return
         name = step.get("await") or (name if not step.get("on") else None)
         if name and name not in known:
@@ -864,6 +869,9 @@ for line in sys.stdin:
         prompt(mid, params["sessionId"], wrapped.group(1) if wrapped else text)
     elif method == "session/cancel":
         if held and not os.path.exists(UNCANCELLED_FILE):
+            for u in last:
+                update(held[1], u)
+            last = []
             send({"id": held[0], "result": {"stopReason": "cancelled"}})
             # "late": updates that still come for the cancelled turn.
             updates(held[1], CONTROL.get("late", []))

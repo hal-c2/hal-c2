@@ -2,7 +2,6 @@
 # Says which of ci.yml's jobs a commit needs, as `name=value` lines for $GITHUB_OUTPUT:
 #   mc, unit, props, tui   "true" or "false"
 #   scenarios              a JSON list of the scenario groups to run
-#   named                  every directory those groups name, for `rest` to leave out
 #   proofs                 a JSON list of the Maude proofs to run
 #   desktop, phone         "true" or "false": the main check runs the Ljós shell's workflow
 #                          (desktop.yml, mobile.yml), scenarios included. A pull
@@ -20,9 +19,13 @@
 #             Properties, scenarios and proofs wait for the main check
 #   skip      nothing: the main check has nothing new to look at (main-check-base.sh)
 #
+# `ci-changes.sh files <group>` lists the feature files a scenario group runs instead, for
+# its job.
+#
 # Each path list names what a job cannot depend on, not what it does: a path no one
 # thought of runs everything.
-set -euo pipefail
+# -f: a group's patterns are matched here, never expanded.
+set -eufo pipefail
 
 not_mc='^(docs/|apps/(tui|mobile)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
 not_tui='^(docs/|apps/(server-ex|mobile)/|native/(agent-microvm|hyprland-snap-shot|libghostty-vt|machine-files|mermaid|pid-kill|resource-monitor|syntax)/|assets/|[^/]*\.md$)'
@@ -33,11 +36,40 @@ not_props='^(features/|apps/server-ex/(proof|test/steps|test/hal_c2)/)'
 not_scenarios='^apps/server-ex/((prop|proof)/|test/hal_c2/)'
 scenarios_test=apps/server-ex/test/hal_c2/scenarios_test.exs
 
-# Directories under features/ in the same group run in one job, sized to stay under a
-# quarter of an hour. `rest` runs every directory no other group names, new ones included.
-# threads and source-control together, about 1,360 scenarios, took 31 to over 37 minutes.
-scenario_groups=("mc/orchestration" "providers" "threads" "source-control" "mc/platform parity connections" "settings terminal files" "rest")
-named=$(printf '%s\n' "${scenario_groups[@]}" | grep -vx rest | tr ' ' '\n' | paste -sd'|')
+# Each group is a job, and names directories under features/, or `dir/pattern` for some of a
+# directory's files. A file runs in the first group that names it, and in `rest` when none
+# does, new directories included. Sized to end well inside the Scenarios step's limit
+# (ci.yml): on 2026-12-27 plugins took 18 of the 36 minutes `rest` then needed, and
+# providers would take 29, of which 12 are now with threads, which took 8.
+scenario_groups=("mc/orchestration" "providers/[a-c]*" "threads providers/[d-z]*" "source-control" "mc/platform parity connections" "settings terminal files" "plugins" "rest")
+
+# The group that runs a feature file, given its path under features/.
+group_of() {
+  local group entry
+  for group in "${scenario_groups[@]}"; do
+    for entry in $group; do
+      # shellcheck disable=SC2053 # the entry is a pattern
+      if [[ $1 == $entry/* || $1 == $entry ]]; then
+        echo "$group"
+        return
+      fi
+    done
+  done
+  echo rest
+}
+
+if [ "${1:-}" = files ]; then
+  found=$(git -C "$(dirname "$0")/../.." ls-files 'features/*.feature' | sed 's|^features/||' \
+    | while read -r feature; do
+      if [ "$(group_of "$feature")" = "$2" ]; then echo "$feature"; fi
+    done)
+  if [ -z "$found" ]; then
+    echo "ci-changes: no feature file is in the group '$2'" >&2
+    exit 1
+  fi
+  echo "$found"
+  exit
+fi
 
 # A model check depends on the model and how it is checked, never on the MC's code:
 # `mix proof --only` in mc_check holds the model to the code on every change. So a proof
@@ -69,14 +101,7 @@ scenario_groups_for() {
     return
   fi
   while read -r feature; do
-    dir=${feature#features/}
-    if [[ "$dir" =~ ^($named)/ ]]; then
-      for group in "${scenario_groups[@]}"; do
-        if tr ' ' '\n' <<<"$group" | grep -qx "${BASH_REMATCH[1]}"; then echo "$group"; fi
-      done
-    else
-      echo rest
-    fi
+    group_of "${feature#features/}"
   done <<<"$inputs"
 }
 
@@ -143,7 +168,6 @@ echo "unit=$unit"
 echo "props=$props"
 echo "tui=$tui"
 echo "scenarios=$(json_list "$scenarios")"
-echo "named=$named"
 echo "proofs=$(json_list "$proof_jobs")"
 echo "desktop=$desktop"
 echo "phone=$phone"

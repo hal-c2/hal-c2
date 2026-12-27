@@ -21,6 +21,7 @@ defmodule HalC2.Projection.BackgroundWork do
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, trim: 1]
 
+  alias HalC2.Acp.OwnTools
   alias HalC2.Projection.PullRequests
   alias HalC2.PullRequests.Wakes
 
@@ -108,11 +109,14 @@ defmodule HalC2.Projection.BackgroundWork do
   # `HalC2.Orchestration.Delegation`'s item for a task it started.
   defp delegated?(item), do: String.starts_with?(get(item, "id") || "", "turn-item:subagent:")
 
-  # Providers name an MCP tool with its server in front (`mcp__hal-c2__…`, `hal-c2.…`).
-  defp thread_wait?(%{"type" => "dynamic_tool", "toolName" => name} = item)
-       when is_binary(name) do
-    String.ends_with?(name, "hal_c2_thread_wait") or
-      (String.ends_with?(name, "delegate_task") and match?(%{"mode" => "wait"}, item["input"]))
+  # Each provider names an MCP tool with its server in its own way. An agent's own tool, or
+  # another server's, may have the same name and waits on no thread.
+  defp thread_wait?(%{"type" => "dynamic_tool", "toolName" => name} = item) do
+    case OwnTools.named(%{"title" => name}, &(&1 in ~w(hal_c2_thread_wait delegate_task))) do
+      {"hal-c2.hal_c2_thread_wait", _} -> true
+      {"hal-c2.delegate_task", _} -> match?(%{"mode" => "wait"}, item["input"])
+      nil -> false
+    end
   end
 
   defp thread_wait?(_item), do: false

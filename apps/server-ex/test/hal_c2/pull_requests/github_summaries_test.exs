@@ -159,7 +159,9 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
   # What a summary says of its checks when the head's rollup is `state` over `runs`, each
   # `{status, conclusion}`.
-  defp checks_summary(dir, state, runs) do
+  # `suites` are its commit's check suites, each `{app, status, conclusion}` or `:refused`,
+  # or `:unread`.
+  defp checks_summary(dir, state, runs, suites \\ []) do
     host = "ghes-running-#{System.unique_integer([:positive])}.test"
 
     contexts =
@@ -178,15 +180,53 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
     rollup = %{"state" => state, "contexts" => %{"nodes" => contexts}}
 
+    {suites, errors} =
+      if suites == :unread,
+        do:
+          {nil,
+           [
+             %{
+               "type" => "INTERNAL",
+               "message" => "Something went wrong while executing your query.",
+               "path" => ["s0", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"]
+             }
+           ]},
+        else:
+          {%{
+             "nodes" =>
+               Enum.map(suites, fn
+                 :refused ->
+                   nil
+
+                 {app, status, conclusion} ->
+                   %{"app" => %{"slug" => app}, "status" => status, "conclusion" => conclusion}
+               end)
+           },
+           for {:refused, index} <- Enum.with_index(suites) do
+             %{
+               "type" => "FORBIDDEN",
+               "message" => "Resource not accessible by personal access token",
+               "path" =>
+                 ["s0", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"] ++
+                   ["nodes", index]
+             }
+           end}
+
+    commit = %{
+      "statusCheckRollup" => if(state, do: rollup),
+      "checkSuites" => suites
+    }
+
     node =
-      pr_node(%{"commits" => %{"nodes" => [%{"commit" => %{"statusCheckRollup" => rollup}}]}})
+      pr_node(%{"headRefOid" => "abc123", "commits" => %{"nodes" => [%{"commit" => commit}]}})
 
     serve(dir, [
       %{
         "args" => ["api graphql"],
         "stdin" => ["PullRequestSummaries"],
         "viewer" => "monalisa",
-        "summaries" => %{"acme/app#12" => node}
+        "summaries" => %{"acme/app#12" => node},
+        "errors" => errors
       }
     ])
 
@@ -226,6 +266,61 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
     assert passed.("FAILURE", [ok, {"COMPLETED", "FAILURE"}]) == nil
     # A read stops at a hundred checks, so from there on the count is not known.
     assert passed.("SUCCESS", List.duplicate(ok, 100)) == nil
+  end
+
+  # Upstream #34624: a workflow run still queued has no jobs, so the rollup leaves it out.
+  test "a workflow run that made no check yet keeps the checks pending", %{dir: dir} do
+    ok = [{"COMPLETED", "SUCCESS"}]
+    read = fn state, runs, suites -> checks_summary(dir, state, runs, suites) end
+    queued = [{"github-actions", "QUEUED", nil}]
+
+    assert %{"checksState" => "pending"} = summary = read.("SUCCESS", ok, queued)
+    refute Map.has_key?(summary, "checksPassed")
+    refute Map.has_key?(summary, "checksAwaitingApproval")
+    assert %{"checksState" => "pending"} = read.(nil, [], queued)
+    assert %{"checksState" => "failing"} = read.("FAILURE", [{"COMPLETED", "FAILURE"}], queued)
+
+    # GitHub makes every app a suite, which stays queued when the app has nothing to say.
+    for suites <- [
+          [{"other-app", "QUEUED", nil}],
+          [{"github-actions", "COMPLETED", "SUCCESS"}],
+          []
+        ] do
+      assert %{"checksState" => "passing", "checksPassed" => 1} = read.("SUCCESS", ok, suites)
+    end
+  end
+
+  # Upstream #24599.
+  test "workflows held for a maintainer's approval are named by their head", %{dir: dir} do
+    held = [{"github-actions", "COMPLETED", "ACTION_REQUIRED"}]
+
+    for {state, runs} <- [{nil, []}, {"SUCCESS", [{"COMPLETED", "SUCCESS"}]}] do
+      assert %{"checksState" => "pending", "checksAwaitingApproval" => "abc123"} =
+               checks_summary(dir, state, runs, held)
+    end
+  end
+
+  test "checks whose workflow runs could not be read are not known to pass", %{dir: dir} do
+    summary = checks_summary(dir, "SUCCESS", [{"COMPLETED", "SUCCESS"}], :unread)
+    assert %{"checksState" => nil, "checksSeenHead" => "abc123"} = summary
+    refute Map.has_key?(summary, "checksPassed")
+
+    assert %{"checksState" => "failing"} =
+             checks_summary(dir, "FAILURE", [{"COMPLETED", "FAILURE"}], :unread)
+  end
+
+  test "workflow runs GitHub refuses one by one are not known to have ended", %{dir: dir} do
+    ok = [{"COMPLETED", "SUCCESS"}]
+    ended = {"github-actions", "COMPLETED", "SUCCESS"}
+
+    assert %{"checksState" => nil, "checksSeenHead" => "abc123"} =
+             checks_summary(dir, "SUCCESS", ok, [ended, :refused])
+
+    # One it does show still counts.
+    held = {"github-actions", "COMPLETED", "ACTION_REQUIRED"}
+
+    assert %{"checksState" => "pending", "checksAwaitingApproval" => "abc123"} =
+             checks_summary(dir, "SUCCESS", ok, [:refused, held])
   end
 
   test "a host with no merge queue in its schema is read again without the queue fields",
