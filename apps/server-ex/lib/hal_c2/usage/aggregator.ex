@@ -125,14 +125,18 @@ defmodule HalC2.Usage.Aggregator do
     end
   end
 
-  @doc "What `record`, as `add/4` takes it, costs at the aggregator's rates."
-  def cost(acc, record), do: acc |> price(record) |> elem(0)
+  @doc "What `provider`'s `record`, as `add/4` takes it, costs at the aggregator's rates."
+  def cost(acc, provider, record, count), do: acc |> price(provider, record, count) |> elem(0)
 
-  defp price(acc, {_ts, model, _session, totals, reported, _key, speed, one_hour}),
-    do: Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed, one_hour)
+  defp price(acc, provider, record, count) do
+    {_ts, model, _session, totals, reported, _key, speed, one_hour} = record
+    # Grok reports a turn's usage as one sum, without how many requests it took.
+    requests = if provider != "grok", do: count
+    Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed, one_hour, requests)
+  end
 
-  defp put(acc, {bucket_key, record, count}) do
-    {cost, source, savings} = price(acc, record)
+  defp put(acc, {{_day, _hour, provider, _model} = bucket_key, record, count}) do
+    {cost, source, savings} = price(acc, provider, record, count)
     session = elem(record, 2)
     totals = elem(record, 3)
     unpriced? = source == "unpriced"

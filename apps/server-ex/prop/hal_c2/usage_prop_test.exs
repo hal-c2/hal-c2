@@ -633,7 +633,8 @@ defmodule HalC2.UsagePropTest do
   # `:write` puts request `n` of a provider in one of its three transcripts, with `part`
   # of its usage for Claude, and for Grok in the process that began at `part`; `:copy`
   # puts all of one transcript behind another; `:archive` compresses or moves a rollout;
-  # `:delete` takes a transcript away once a scan has read it.
+  # `:delete` takes a transcript away once a scan has read it; `:upgrade` gives the running
+  # server a new version of its code.
   defp history do
     provider = oneof(["claude", "codex", "grok"])
     file = integer(1, 3)
@@ -647,7 +648,8 @@ defmodule HalC2.UsagePropTest do
           {1, {:archive, file, oneof([:compressed, :moved])}},
           {1, {:delete, provider, file}},
           {2, {:scan}},
-          {1, {:restart}}
+          {1, {:restart}},
+          {1, {:upgrade}}
         ])
       )
     )
@@ -710,6 +712,14 @@ defmodule HalC2.UsagePropTest do
 
   defp spread({:restart}, s) do
     HalC2.Prop.restart_service(HalC2.Usage)
+    s
+  end
+
+  defp spread({:upgrade}, s) do
+    :sys.suspend(HalC2.Usage)
+    :sys.replace_state(HalC2.Usage, &Map.delete(%{&1 | files: :older, rates: :older}, :checked))
+    :ok = :sys.change_code(HalC2.Usage, HalC2.Usage, nil, [])
+    :sys.resume(HalC2.Usage)
     s
   end
 
@@ -912,9 +922,9 @@ defmodule HalC2.UsagePropTest do
         )
 
       acc =
-        Enum.reduce(records, acc, fn {speed, totals, one_hour}, acc ->
+        Enum.reduce(records, acc, fn {speed, totals, one_hour, {provider, count}}, acc ->
           record = {@t0, "gpt-prop", "s", totals, nil, nil, speed, one_hour}
-          {true, acc} = Aggregator.add(acc, "codex", record)
+          {true, acc} = Aggregator.add(acc, provider, record, count)
 
           acc
         end)
@@ -1059,7 +1069,9 @@ defmodule HalC2.UsagePropTest do
   defp priced_records do
     speed = oneof([nil, "standard", "fast", "ultrafast", {:asked, oneof(["t1", "t2"])}])
     tokens = oneof([integer(0, 50), integer(200, 800)])
-    resize(10, list({speed, {tokens, tokens, tokens, tokens, 0}, tokens}))
+    # A Grok turn sums its requests without their number; a plugin's hour says it.
+    from = oneof([{"codex", 1}, {"grok", 1}, {"proxy", integer(0, 3)}])
+    resize(10, list({speed, {tokens, tokens, tokens, tokens, 0}, tokens, from}))
   end
 
   defp asked_tiers do
@@ -1129,7 +1141,7 @@ defmodule HalC2.UsagePropTest do
   defp modelled_cost(
          {standard, fast, ultrafast, hour, _} = entry,
          asked,
-         {speed, totals, one_hour} = record
+         {speed, totals, one_hour, _from} = record
        ) do
     speed = with {:asked, turn} <- speed, do: asked[turn]
     {input, out, read, write} = standard
@@ -1167,10 +1179,13 @@ defmodule HalC2.UsagePropTest do
     uncached * i + cached * r + (creation - one_hour) * w + one_hour * h + output * o
   end
 
-  # The rates of the largest listed size the request's prompt is above.
-  defp context({_, _, _, _, contexts}, {_, {uncached, cached, creation, _, _}, _}) do
+  # The rates of the largest listed size the prompt is above, on average when the record
+  # sums a known number of requests.
+  defp context(_entry, {_, _, _, {"grok", _}}), do: nil
+
+  defp context({_, _, _, _, contexts}, {_, {uncached, cached, creation, _, _}, _, {_, count}}) do
     Enum.find_value(contexts, fn {size, rates} ->
-      if uncached + cached + creation > size * 1000, do: rates
+      if div(uncached + cached + creation, max(count, 1)) > size * 1000, do: rates
     end)
   end
 

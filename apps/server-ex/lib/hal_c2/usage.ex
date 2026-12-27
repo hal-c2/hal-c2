@@ -123,17 +123,25 @@ defmodule HalC2.Usage do
        }}
 
   @impl true
-  def init(nil) do
-    {:ok,
-     %{
-       files: %{},
-       sources: %{},
-       loaded: false,
-       dirty: false,
-       rates: Pricing.empty(),
-       # The models a new price table was fetched for and still had no price for.
-       checked: MapSet.new()
-     }, :hibernate}
+  def init(nil), do: {:ok, fresh(), :hibernate}
+
+  # Records and rates of another version have another shape. The saved scan names its
+  # version, and the price table is parsed again from its snapshot, so either version
+  # starts over from those.
+  @impl true
+  def code_change({:down, _}, _state, _extra), do: {:ok, Map.delete(fresh(), :checked)}
+  def code_change(_old, _state, _extra), do: {:ok, fresh()}
+
+  defp fresh do
+    %{
+      files: %{},
+      sources: %{},
+      loaded: false,
+      dirty: false,
+      rates: Pricing.empty(),
+      # The models a new price table was fetched for and still had no price for.
+      checked: MapSet.new()
+    }
   end
 
   @impl true
@@ -699,7 +707,8 @@ defmodule HalC2.Usage do
           {record, count, account} ->
             case Aggregator.add(aggregator, plugin, record, count) do
               {true, aggregator} ->
-                {aggregator, malformed, add_account(accounts, account, record, count, aggregator)}
+                cost = Aggregator.cost(aggregator, plugin, record, count)
+                {aggregator, malformed, add_account(accounts, account, record, count, cost)}
 
               {false, aggregator} ->
                 {aggregator, malformed, accounts}
@@ -752,12 +761,11 @@ defmodule HalC2.Usage do
      }, aggregator}
   end
 
-  defp add_account(accounts, nil, _record, _count, _aggregator), do: accounts
+  defp add_account(accounts, nil, _record, _count, _cost), do: accounts
 
-  defp add_account(accounts, account, record, count, aggregator) do
+  defp add_account(accounts, account, record, count, cost) do
     {uncached, cached, creation, output, _reasoning} = elem(record, 3)
     tokens = uncached + cached + creation + output
-    cost = Aggregator.cost(aggregator, record)
 
     Map.update(accounts, account, {count, tokens, cost}, fn {r, t, c} ->
       {r + count, t + tokens, c + cost}

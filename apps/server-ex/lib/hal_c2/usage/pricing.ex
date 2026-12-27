@@ -416,18 +416,20 @@ defmodule HalC2.Usage.Pricing do
   `{cost_usd, cost_source, cache_savings_usd}` for one record at `speed` ("fast" or
   "ultrafast"; anything else is the standard tier, as is a tier the model has no rate
   for), `one_hour` of its cache writes being kept for an hour. A prompt above one of the
-  model's context sizes costs that size's rates throughout. A reported cost wins unless
-  the model has a custom price, which applies as entered at every speed and size;
-  reasoning is inside output, so it is not charged again.
+  model's context sizes costs that size's rates throughout. A record that sums `requests`
+  goes by their average prompt; when nobody knows how many (nil), no size applies. A
+  reported cost wins unless the model has a custom price, which applies as entered
+  at every speed and size; reasoning is inside output, so it is not charged again.
   """
-  def price(table, overrides, model, totals, reported, speed, one_hour \\ 0) do
+  def price(table, overrides, model, totals, reported, speed, one_hour \\ 0, requests \\ 1) do
     {uncached, cached, creation, output, _} = totals
     override = Map.get(overrides, String.trim(model))
+    prompt = if requests, do: div(uncached + cached + creation, max(requests, 1)), else: 0
 
     rate =
       override ||
         with %{} = entry <- lookup(table, model),
-             do: rate_at(entry, speed, uncached + cached + creation)
+             do: rate_at(entry, speed, prompt)
 
     savings =
       case rate do

@@ -296,6 +296,50 @@ defmodule HalC2.UsageTest do
     assert output_tokens(summary()) == 150
   end
 
+  # The release before kept no `:checked`, records of seven and rates of four.
+  test "an MC upgraded in place, or taken back, goes on counting", ctx do
+    price = %{"input_cost_per_token" => 0.001, "output_cost_per_token" => 0.01}
+    known = %{"anthropic/claude-fable-5" => price}
+    Env.put_app(:usage_rates_fetch, fn -> {:ok, known} end)
+    path = Path.join(ctx.claude, "a.jsonl")
+    File.write!(path, claude_line(1, 3) <> claude_line(2, 7, model: "claude-new"))
+    start(ctx.home, ctx.settings)
+    before = summary()["buckets"]
+    assert output_tokens(summary()) == 10
+
+    older = fn state ->
+      record = &Tuple.delete_at(&1, 7)
+      entry = &%{&1 | records: Enum.map(&1.records, record), tail: Enum.map(&1.tail, record)}
+
+      table =
+        Map.new(state.rates.table, fn {model, %{standard: rate}} ->
+          {model, %{standard: Tuple.delete_at(rate, 4)}}
+        end)
+
+      %{state | files: Map.new(state.files, fn {path, saved} -> {path, entry.(saved)} end)}
+      |> put_in([:rates, :table], table)
+      |> Map.delete(:checked)
+    end
+
+    :sys.suspend(HalC2.Usage)
+    :sys.replace_state(HalC2.Usage, older)
+    :ok = :sys.change_code(HalC2.Usage, HalC2.Usage, "1", [])
+    :sys.resume(HalC2.Usage)
+    assert summary()["buckets"] == before
+
+    # The older version reads its own saved scan and price table again.
+    :sys.suspend(HalC2.Usage)
+    :ok = :sys.change_code(HalC2.Usage, HalC2.Usage, {:down, "1"}, [])
+
+    assert :sys.get_state(HalC2.Usage) == %{
+             files: %{},
+             sources: %{},
+             loaded: false,
+             dirty: false,
+             rates: Pricing.empty()
+           }
+  end
+
   # Rewrites the saved scan as the release before this one kept it, each record a tuple of
   # seven as `change` gives it.
   defp save_as_v5(change) do
@@ -610,6 +654,51 @@ defmodule HalC2.UsageTest do
 
     assert {most, _, _} = cost.(sizes, {1_000_001, 0, 0, 10, 0}, nil)
     assert_in_delta most, 1_000_001 * 8.0e-6 + 10 * 1.0e-5, 1.0e-9
+  end
+
+  test "a record that sums several requests is not one long prompt" do
+    model = %{
+      "input_cost_per_token" => 2.0e-6,
+      "output_cost_per_token" => 1.0e-5,
+      "input_cost_per_token_above_272k_tokens" => 4.0e-6
+    }
+
+    new = fn ->
+      HalC2.Usage.Aggregator.new(
+        time_zone: "Etc/UTC",
+        since_day: "2026-08-01",
+        until_day: "2026-08-01",
+        rates: Pricing.parse(%{"openai/gpt-6-sol" => model})
+      )
+    end
+
+    # A plugin's hour, whose cost the bucket and the account agree on.
+    hour = fn requests, input ->
+      record = %{
+        "at" => "2026-08-01T10:00:00Z",
+        "account" => "a@x",
+        "model" => "gpt-6-sol",
+        "requests" => requests,
+        "inputTokens" => input
+      }
+
+      {source, acc} =
+        HalC2.Usage.aggregate_plugin({"proxy", %{"records" => [record]}}, new.(), "h")
+
+      assert [%{"costUsd" => cost}] = source["accounts"]
+      assert [%{"costUsd" => ^cost}] = HalC2.Usage.Aggregator.finish(acc)
+      cost
+    end
+
+    assert_in_delta hour.(10, 1_000_000), 1_000_000 * 2.0e-6, 1.0e-9
+    assert_in_delta hour.(2, 1_000_000), 1_000_000 * 4.0e-6, 1.0e-9
+    assert_in_delta hour.(1, 300_000), 300_000 * 4.0e-6, 1.0e-9
+
+    # Grok reports a turn's requests as one sum.
+    turn = {1_785_578_400_000, "gpt-6-sol", "s", {1_000_000, 0, 0, 0, 0}, nil, nil, nil, 0}
+    {true, acc} = HalC2.Usage.Aggregator.add(new.(), "grok", turn)
+    assert [%{"costUsd" => cost}] = HalC2.Usage.Aggregator.finish(acc)
+    assert_in_delta cost, 1_000_000 * 2.0e-6, 1.0e-9
   end
 
   test "resellers that disagree on a context size leave the bare name without a price" do
