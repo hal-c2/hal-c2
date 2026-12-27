@@ -514,6 +514,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       turn
       |> Map.put(:ids, ids)
       |> Map.put(:launch, launch)
+      |> Map.put(:own_compaction, own_compaction(launch, Map.put(turn, :ids, ids)))
       |> Map.put(:spent, TurnUsage.new())
 
     wake = state.wake || %{open: false, buffer: nil}
@@ -6559,8 +6560,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       do:
         Provider.own_compaction(
           launch,
-          launch.instance,
-          if(launch.trusted, do: Map.get(turn, :cwd))
+          Entities.instance(turn.ids),
+          if(launch[:trusted], do: Map.get(turn, :cwd))
         )
   end
 

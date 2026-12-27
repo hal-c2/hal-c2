@@ -1169,6 +1169,51 @@ defmodule HalC2.ClaudeProviderTest do
     assert folders == ["#{inode} ."]
   end
 
+  # PR #4250 review: a relative one was looked for in the state folder.
+  test "a check in the state folder finds the config directory the MC reads", %{tmp_dir: dir} do
+    File.mkdir_p!(HalC2.Paths.state_dir())
+    [inherited, own, home] = for name <- ~w(inherited own home), do: Path.join(dir, name)
+    relative = &Path.relative_to(&1, File.cwd!())
+    log = Path.join(dir, "runs")
+    claude = Path.join(dir, "wrapper")
+
+    script(claude, """
+    printf '%s %s\\n' "$CLAUDE_CONFIG_DIR" "$*" >> #{sh(log)}
+    exec python3 -u #{sh(@fake_claude)} "$@"
+    """)
+
+    HalC2.Test.Env.put_app(:claude_command, [claude])
+    with_env("CLAUDE_CONFIG_DIR", relative.(inherited))
+    variable = %{"environment" => [%{"name" => "CLAUDE_CONFIG_DIR", "value" => relative.(own)}]}
+    setting = Map.put(variable, "config", %{"homePath" => home})
+
+    for {entry, folder} <- [{%{}, inherited}, {variable, own}, {setting, home}] do
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providerInstances", %{
+            "claudeAgent" => Map.put(entry, "driver", "claudeAgent")
+          })
+        )
+
+      File.rm(log)
+      Provider.forget_auth(["claudeAgent"])
+      :ok = Provider.load()
+      HalC2.Environment.providers()
+      HalC2.ProviderUsageLimits.Claude.probe("now", "claudeAgent")
+
+      # What the version check answers depends on no config directory.
+      runs =
+        for run <- log |> File.read!() |> String.split("\n", trim: true),
+            [ran_with, args] = String.split(run, " ", parts: 2),
+            args != "--version",
+            do: {ran_with, args |> String.split() |> hd()}
+
+      assert runs |> Enum.map(&elem(&1, 0)) |> Enum.uniq() == [folder]
+      # The sign-in, the capabilities and the limits.
+      assert Enum.frequencies_by(runs, &elem(&1, 1)) == %{"auth" => 1, "--settings" => 2}
+    end
+  end
+
   # Upstream #18706.
   test "only an administrator's MCP servers on this machine leave the strict flag out",
        %{tmp_dir: dir} do

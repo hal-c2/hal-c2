@@ -898,18 +898,12 @@ defmodule HalC2.Claude.Provider do
   # `path` is the instance's claude (`executable/1`), started as its sessions start it:
   # through Omarchy's dispatcher where there is one, which picks the account.
   defp run_auth_status(id, path) do
-    home =
-      case home_path(id) do
-        nil -> []
-        dir -> [{"CLAUDE_CONFIG_DIR", expand_home(dir)}]
-      end
-
     exe = launcher(id, path)
 
     env =
       HalC2.ProviderCli.env(
         [exe],
-        Enum.to_list(HalC2.Settings.instance_env(id)) ++ home,
+        Enum.to_list(HalC2.Settings.instance_env(id)) ++ check_home(id),
         %{cli: path, id: nil}
       )
 
@@ -948,6 +942,22 @@ defmodule HalC2.Claude.Provider do
   def check_dir do
     dir = HalC2.Paths.state_dir()
     if File.dir?(dir), do: [cd: dir], else: []
+  end
+
+  @doc """
+  What a `claude` run in `check_dir/0` needs to find instance `instance`'s config
+  directory, as variables that go over the instance's own: its `homePath`, or the relative
+  directory its variables name, which Claude would look for in the folder it runs in.
+  """
+  @spec check_home(String.t()) :: [{String.t(), String.t()}]
+  def check_home(instance) do
+    named =
+      trim(HalC2.Settings.instance_env(instance)["CLAUDE_CONFIG_DIR"]) ||
+        trim(System.get_env("CLAUDE_CONFIG_DIR"))
+
+    if home_path(instance) || (named && Path.type(named) != :absolute),
+      do: [{"CLAUDE_CONFIG_DIR", config_dir(instance)}],
+      else: []
   end
 
   @doc """
@@ -1218,12 +1228,6 @@ defmodule HalC2.Claude.Provider do
     Process.flag(:trap_exit, true)
     claude = command(id)
 
-    home =
-      case home_path(id) do
-        nil -> []
-        path -> [{"CLAUDE_CONFIG_DIR", expand_home(path)}]
-      end
-
     opts = [
       handler: self(),
       command:
@@ -1236,7 +1240,7 @@ defmodule HalC2.Claude.Provider do
         spawn_env(
           id,
           Enum.to_list(HalC2.Settings.instance_env(id)) ++
-            home ++
+            check_home(id) ++
             HalC2.Subprocess.Env.probe_vars() ++
             [
               {"ENABLE_CLAUDEAI_MCP_SERVERS", "false"},
