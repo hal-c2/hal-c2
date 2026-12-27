@@ -1936,10 +1936,9 @@ defmodule HalC2.Steps.Providers.Grok do
   step "the command is still listed as background work", context do
     assert %{"sh-1" => "running"} = background_items(World.state(context, context.thread))
 
-    assert Enum.any?(
-             World.row(context, context.thread)["runningBackgroundTasks"] || [],
-             &(&1["taskType"] == "command_execution")
-           )
+    World.await_row(World.thread_id(context, context.thread), fn row ->
+      Enum.any?(row["runningBackgroundTasks"] || [], &(&1["taskType"] == "command_execution"))
+    end)
 
     context
   end
@@ -2253,10 +2252,10 @@ defmodule HalC2.Steps.Providers.Grok do
 
   step "{string} lists the command and the subagent as background work",
        %{args: [thread]} = context do
-    assert ["command_execution", "subagent"] =
-             World.row(context, thread)["runningBackgroundTasks"]
-             |> Enum.map(& &1["taskType"])
-             |> Enum.sort()
+    World.await_row(World.thread_id(context, thread), fn row ->
+      types = Enum.map(row["runningBackgroundTasks"] || [], & &1["taskType"])
+      Enum.sort(types) == ["command_execution", "subagent"]
+    end)
 
     context
   end
@@ -2304,7 +2303,16 @@ defmodule HalC2.Steps.Providers.Grok do
 
   step "the MC can release Grok's session of {string}", %{args: [thread]} = context do
     id = World.thread_id(context, thread)
-    World.await_row(id, &(&1["runningBackgroundTasks"] == []))
+    # What ended wakes the thread for a turn, which keeps the session too. The row can
+    # still be the one from before that turn, so it has to name the turn as ended.
+    runs = context |> FakeAcp.await_runs(2) |> HalC2.StreamState.list("run")
+    woken = Enum.max_by(runs, & &1["ordinal"])["id"]
+
+    World.await_row(id, fn row ->
+      row["latestRunId"] == woken and row["activeRunId"] == nil and
+        row["runningBackgroundTasks"] == []
+    end)
+
     idle_now()
     assert id in HalC2.Orchestration.IdleSessions.check()
     context

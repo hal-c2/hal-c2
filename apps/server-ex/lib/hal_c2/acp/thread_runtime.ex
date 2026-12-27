@@ -47,7 +47,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.SessionSignIn
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 26
+  @state_version 27
+
+  # How many ended tasks of Grok's keep their turn item for a late result.
+  @ended_tasks 128
   @registry HalC2.Acp.Registry
 
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
@@ -330,6 +333,9 @@ defmodule HalC2.Acp.ThreadRuntime do
        # them; and what ended since the turn, `{description, status}`, still to be told.
        grok_work: GrokWork.new(),
        finished: [],
+       # The turn items of the last of them that ended, `{task, item id}`, newest first:
+       # Grok may send a task's result after its end.
+       ended_tasks: [],
        # Grok's prompt completion: the id this turn's prompt carries, the next
        # one's number, and the ids of prompts already completed (newest last),
        # so a repeated notice cannot end a later turn.
@@ -842,6 +848,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     status = if status in [nil, "running"], do: "completed", else: status
     {:noreply, if(is_binary(task), do: grok(state, {:ended, task, status, %{}}), else: state)}
   end
+
+  # A wait asked for before v27 did not say what it was for.
+  def handle_info({:grok_wait, {:waited, task}}, state),
+    do: handle_info({:grok_wait, {:waited, task, state.grok_work.owed[task]}}, state)
 
   def handle_info({:grok_wait, event}, state), do: {:noreply, grok(state, event)}
 
@@ -2125,6 +2135,20 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> Map.put_new(:grok_work, work)
     |> Map.put_new(:finished, [])
     |> Map.put(:v, 26)
+    |> migrate()
+  end
+
+  # Of a task that ended before, nothing more is waited for, as it was then.
+  defp migrate(%{v: 26} = state) do
+    ended =
+      Enum.map(state.grok_work.ended, fn
+        {task, status} -> {task, status, []}
+        entry -> entry
+      end)
+
+    state
+    |> Map.merge(%{v: 27, grok_work: %{state.grok_work | ended: ended}})
+    |> Map.put_new(:ended_tasks, [])
     |> migrate()
   end
 
@@ -5154,6 +5178,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     do: grok_output(state, task, &Map.put(&1, "output", bounded_output(text)))
 
   defp grok_change({:ended, task, status, info}, state) do
+    ended = for item <- [grok_item(state, task)], item, do: {task, item}
+    state = %{state | ended_tasks: Enum.take(ended ++ state.ended_tasks, @ended_tasks)}
+
     end_task(state, task, status, fn item ->
       cond do
         info[:said] -> appended(item, info.said)
@@ -5163,7 +5190,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  defp grok_change({:wait, task, ms}, state), do: grok_wait(state, {:waited, task}, ms)
+  defp grok_change({:wait, task, what, ms}, state),
+    do: grok_wait(state, {:waited, task, what}, ms)
+
   defp grok_change({:quiet, n, ms}, state), do: grok_wait(state, {:quiet, n}, ms)
   defp grok_change(:settle, state), do: complete_turn(state)
 
@@ -5173,15 +5202,23 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok_output(state, task, fun) do
-    item =
-      case state.tasks[task] do
-        id when is_binary(id) -> state.items[id][:id]
-        %{id: id} -> id
-        _ -> nil
-      end
+    # A rewind may have removed the item.
+    fun = fn item -> item && fun.(item) end
 
-    if item, do: commit(state, &[Orchestration.upsert(&1, "turn-item", item, fun)])
+    if item = grok_item(state, task),
+      do: commit(state, &[Orchestration.upsert(&1, "turn-item", item, fun)])
+
     state
+  end
+
+  # The turn item of a task that runs, or of one that ended.
+  defp grok_item(state, task) do
+    case state.tasks[task] do
+      id when is_binary(id) -> state.items[id][:id]
+      %{id: id} -> id
+      {:roster, _, _} -> nil
+      nil -> with {_, item} <- List.keyfind(state.ended_tasks, task, 0), do: item
+    end
   end
 
   defp appended(item, text) do
@@ -5275,7 +5312,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     events =
       case grok?(state) && (state.items[id][:asks] || GrokWork.asks(call)) do
         {:kills, ids} ->
-          for task <- GrokWork.killed(call, ids), do: {:ended, task, "cancelled", %{}}
+          for task <- GrokWork.killed(call, ids), do: {:killed, task, "cancelled", %{}}
 
         {:checks, ids} ->
           GrokWork.checked(call, ids)
