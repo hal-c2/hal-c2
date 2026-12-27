@@ -326,9 +326,10 @@ const EFFECTS: Record<
   },
 };
 
-step(/^"([^"]*)" receives (.+)$/, async (ctx: BalancingWorld, machine: string, effect: string) => {
-  const expected = EFFECTS[effect];
-  if (!expected) throw new Error(`unknown effect: ${effect}`);
+// Only these effects: other features' steps also say what someone "receives".
+const RECEIVES = new RegExp(`^"([^"]*)" receives (${Object.keys(EFFECTS).join("|")})$`);
+step(RECEIVES, async (ctx: BalancingWorld, machine: string, effect: string) => {
+  const expected = EFFECTS[effect]!;
   expect(weights(ctx)).toEqual({ [machineNamed(ctx, machine).id]: expected.weight });
   for (const [laptop, server, on] of expected.starts) {
     Object.assign(env(ctx).loads, { laptop, server });
