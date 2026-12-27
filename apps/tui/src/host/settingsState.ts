@@ -109,10 +109,16 @@ function clusterRows(cluster: TuiClusterState, width: number, palette: string): 
 }
 
 /** Whether new threads are balanced, and which machines are not at Normal. */
-function loadBalancingRows(balancing: TuiLoadBalancingState, width: number): TuiSettingsRow[] {
+function loadBalancingRows(
+  balancing: TuiLoadBalancingState,
+  width: number,
+  key: string | null,
+): TuiSettingsRow[] {
   const { settings } = balancing;
   if (settings === null) return [row("balance load", balancing.error ?? "reading…", width)];
   const summary = loadBalancingSummary(settings, balancing.machines);
+  // A lone letter is typed as it is: "B" would read as Shift+B.
+  const typed = key?.length === 1 ? key.toLowerCase() : key;
   return [
     row("balance load", settings.enabled ? "On" : summary, width),
     ...(settings.enabled && summary !== ""
@@ -120,7 +126,11 @@ function loadBalancingRows(balancing: TuiLoadBalancingState, width: number): Tui
           row(line === 0 ? "preferences" : "", text, width),
         )
       : []),
-    row("press b", "turn it on or off, set preferences", width),
+    row(
+      key === null ? "in the palette" : `press ${typed}`,
+      "turn it on or off, set preferences",
+      width,
+    ),
   ];
 }
 
@@ -146,7 +156,8 @@ export function buildTuiSettingsState(input: {
   readonly keyGroups?: ReadonlyArray<KeyBindingGroup>;
 }): TuiSettingsState {
   const width = input.width;
-  const paletteKey = (input.keyName ?? DEFAULT_KEY_NAMES)("palette.open");
+  const keyName = input.keyName ?? DEFAULT_KEY_NAMES;
+  const paletteKey = keyName("palette.open");
   const palette = paletteKey === null ? "" : ` (${paletteKey})`;
   const controls = composerControls(input.detail);
   const status = input.vcsStatus;
@@ -188,7 +199,11 @@ export function buildTuiSettingsState(input: {
         ? [
             {
               title: "Load balancing",
-              rows: loadBalancingRows(input.loadBalancing, width),
+              rows: loadBalancingRows(
+                input.loadBalancing,
+                width,
+                keyName("settings.loadBalancing", "settings"),
+              ),
             },
           ]
         : []),

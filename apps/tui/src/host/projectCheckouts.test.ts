@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import type { TuiClient } from "../connection.ts";
 import {
   checkoutsOf,
+  machinesOf,
   organizeActions,
   organizeCheckouts,
   organizeProjects,
@@ -188,6 +189,17 @@ test("two folders of one repository on one machine are offered apart only", () =
   const rows = [row("a", "github.com/acme/shop", "shop"), row("b", "github.com/acme/shop", "two")];
   expect(projectScopes(rows).map(({ label }) => label)).toEqual(["shop · laptop", "two · laptop"]);
   expect(scopeNames(rows, ["a", "b"])).toEqual(["shop · laptop", "two · laptop"]);
+});
+
+test("two machines of one name are still two machines", () => {
+  const rows = [
+    { ...row("a", "github.com/acme/shop", "shop", "server"), machineId: "one" },
+    { ...row("b", "github.com/acme/shop", "shop", "server"), machineId: "two" },
+  ];
+  expect(projectScopes(rows)[0]).toMatchObject({ label: "shop", ids: ["a", "b"] });
+  expect(scopeNames(rows, ["a", "b"])).toEqual(["shop"]);
+  expect(machinesOf(rows)).toEqual(["server", "server"]);
+  expect(machinesOf([rows[0]!, { ...rows[0]!, id: "c" }])).toEqual(["server"]);
 });
 
 test("a filter names a project once when it holds every checkout, else by machine", () => {

@@ -7,7 +7,9 @@ export interface CheckoutRow {
   readonly id: string;
   readonly title: string;
   readonly workspaceRoot: string;
+  /** The machine's name, which two machines can share: `machineId` tells them apart. */
   readonly machine?: string | undefined;
+  readonly machineId?: string | undefined;
   readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
   readonly pinnedAt?: string | null | undefined;
   readonly archivedAt?: string | null | undefined;
@@ -65,11 +67,16 @@ export interface ProjectScope {
   readonly checkouts: ReadonlyArray<CheckoutRow>;
 }
 
+/** The machines `checkouts` are on, by name: one per machine, though two may be called the same. */
+export const machinesOf = (checkouts: ReadonlyArray<CheckoutRow>) => [
+  ...new Map(checkouts.map((row) => [row.machineId ?? row.machine, row.machine])).values(),
+];
+
 /** The checkouts of each project that has several, by its first one's place in `projects`. */
 const severalCheckouts = <T extends CheckoutRow>(projects: ReadonlyArray<T>): T[][] =>
   [...Map.groupBy(projects, (row) => row.repositoryIdentity?.canonicalKey || row.id).values()]
     // Folders of one machine are told apart by their titles.
-    .filter((rows) => new Set(rows.map((row) => row.machine)).size > 1);
+    .filter((rows) => machinesOf(rows).length > 1);
 
 /**
  * What the thread list can be filtered to, in the order of `projects`: a project on several

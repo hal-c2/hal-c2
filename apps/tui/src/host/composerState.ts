@@ -59,7 +59,7 @@ import { formatAssistantCitationLink } from "../citation.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { type TuiQueuedMessage, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
-import { organizeProjects, projectScopes, scopeNames } from "./projectCheckouts.ts";
+import { machinesOf, organizeProjects, projectScopes, scopeNames } from "./projectCheckouts.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -2483,7 +2483,7 @@ export function createComposer(options: ComposerOptions): Composer {
         label,
         description: `${pinned.has(ids[0]!) ? "Pinned · " : ""}${
           checkouts.length > 1
-            ? `On ${[...new Set(checkouts.map(({ machine }) => machine))].join(", ")}`
+            ? `On ${machinesOf(checkouts).join(", ")}`
             : checkouts[0]!.workspaceRoot
         }`,
         value: ids.join(SCOPE_IDS),
