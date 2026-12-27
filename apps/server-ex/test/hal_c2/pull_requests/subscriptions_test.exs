@@ -333,6 +333,97 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
     end
   end
 
+  describe "a watch that brings only comments" do
+    # `link` as it is once its thread was told of what a snapshot with `extra` brings.
+    defp hearing(link, extra) do
+      {_, [link], news} =
+        Wakes.hear([Map.update!(link, "snapshot", &Map.merge(&1, extra))], false, true)
+
+      {link, for({_, changes} <- news, change <- changes, do: change)}
+    end
+
+    defp comment(second),
+      do: %{
+        "activity" => %{
+          "at" => "2030-01-01T00:00:#{second}Z",
+          "author" => "maint",
+          "kind" => "comment"
+        }
+      }
+
+    # A link whose thread was told of `count` comments, one at a time.
+    defp commented(count) do
+      for second <- 10..(9 + count),
+          reduce: link(:all, %{"checksState" => nil}) |> Map.put("notifyPassing", true) do
+        link ->
+          {link, [{:activity, _}]} = hearing(link, comment(second))
+          link
+      end
+    end
+
+    test "ends at the tenth such wake in a row, which says so, and tells nothing after" do
+      {link, changes} = hearing(commented(9), comment(30))
+      assert [{:activity, _}, :only_comments] = changes
+      assert Wakes.subscribed(link) == []
+      refute Wakes.passing?(link)
+      assert {_, []} = hearing(link, Map.put(comment(31), "checksState", "failing"))
+
+      wake = Wakes.wake("t1", [{link, changes}])
+      assert wake["text"] =~ "stopped watching it: its last 10 messages in a row brought nothing"
+      assert wake["text"] =~ "acme/shop#7 stays linked, but no longer watched"
+      refute wake["text"] =~ "linked and watched"
+      assert wake["notification"]["summary"] =~ "stopped watching, only comments"
+      assert wake["notification"]["outcome"] == "updated"
+    end
+
+    test "goes on when a wake in between told anything else" do
+      {link, [_, _]} = hearing(commented(9), Map.put(comment(30), "checksState", "failing"))
+
+      link =
+        for second <- 31..39, reduce: link do
+          link ->
+            {link, [{:activity, _}]} = hearing(link, comment(second))
+            link
+        end
+
+      assert {_, [_, :only_comments]} = hearing(link, comment(40))
+    end
+
+    test "goes on when the agent subscribes again" do
+      link = Wakes.resubscribe(commented(9), nil)
+      assert {link, [{:activity, _}]} = hearing(link, comment(30))
+      assert Wakes.subscribed(link) == Wakes.events()
+    end
+
+    test "is not counted while the thread is busy or away" do
+      link = Map.update!(commented(9), "snapshot", &Map.merge(&1, comment(30)))
+      assert {[^link], [^link], []} = Wakes.hear([link], false, false)
+      assert {[^link], [^link], []} = Wakes.hear([link], true, true)
+    end
+  end
+
+  test "a merge or a close ends the watch: what is said after it is heard without telling" do
+    for {state, news} <- [{"merged", :merged}, {"closed", :closed}] do
+      open = link(:all, %{"checksState" => "passing"})
+      # A comment beside the end is told with it.
+      assert {over, [^news, {:activity, _}]} = hearing(open, Map.put(comment(10), "state", state))
+      assert {over, []} = hearing(over, comment(11))
+
+      text = Wakes.wake("t1", [{over, [news]}])["text"]
+      assert text =~ "acme/shop#7 stays linked, but no longer watched"
+      refute text =~ "linked and watched"
+
+      # Open again, it is watched again, and what was said meanwhile stays heard.
+      assert {again, []} = hearing(over, %{"state" => "open"})
+      assert {_, [{:activity, _}]} = hearing(again, comment(12))
+    end
+  end
+
+  test "a thread that does not hear of merges still hears the comments it asked for" do
+    {link, []} = hearing(link(["comments"], %{}), %{"state" => "merged"})
+    assert {_, [{:activity, _}]} = hearing(link, comment(11))
+  end
+
   test "notify names known kinds in their order, and refuses others" do
     assert Wakes.notify(["merged", "reviews", "merged"]) == {:ok, ["reviews", "merged"]}
     assert Wakes.notify(nil) == {:ok, nil}
