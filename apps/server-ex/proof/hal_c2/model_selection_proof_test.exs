@@ -31,6 +31,8 @@ defmodule HalC2.ModelSelectionProofTest do
     abstracts: %{
       "HalC2.Orchestration.NewThread.defaults/1" => @creating,
       "HalC2.Orchestration.NewThread.defaults/2" => @creating,
+      "HalC2.Orchestration.NewThread.with_fallback/3" => @creating,
+      "HalC2.Orchestration.NewThread.row_default/1" => @creating,
       "HalC2.Orchestration.NewThread.complete/1" => @creating
     },
     environment: %{

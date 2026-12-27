@@ -2083,16 +2083,16 @@ defmodule HalC2.Steps.Common do
   end
 
   step "the user starts a new thread", context do
-    # As in a project: the environment's defaults, over the client's full access.
+    # As in a project: the environment's defaults, over the client's full access. Nobody
+    # picked a model here, so the MC fills in the one a new thread gets.
     project = if context[:projects] not in [nil, %{}], do: World.project(context).id
     settings = HalC2.Settings.for_project(project)
+    fields = %{"runtimeMode" => settings["defaultRuntimeMode"] || "full-access"}
 
     fields =
-      %{
-        "modelSelection" => settings["defaultModelSelection"],
-        "runtimeMode" => settings["defaultRuntimeMode"] || "full-access"
-      }
-      |> Map.reject(fn {_key, value} -> value == nil end)
+      if settings["defaultModelSelection"],
+        do: Map.put(fields, "modelSelection", nil),
+        else: fields
 
     context
     |> World.create_thread("New thread", nil, fields)

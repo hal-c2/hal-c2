@@ -59,6 +59,10 @@ defmodule HalC2.Shell do
   and are not stored: the store holds rows as their streams wrote them. Until the list
   is first read, a project with no configured default has no `newThreadModelSelection`
   (or the one its row kept from the last run): null means no provider can run.
+  A row whose default is out of usage and gave way to the fallback model says so
+  (`newThreadFallback`: the default and when it has usage again). Readings that change
+  that come as provider notices; a used-up window that resets with no reading is what
+  the one timer here is for (`arm_reset/1`).
 
   They also carry whether the project's agents run in the sandbox here
   (`agentSandbox`, `HalC2.AgentSandbox.state/3`), with whether this machine can make
@@ -788,6 +792,9 @@ defmodule HalC2.Shell do
 
   def handle_info({:hal_c2_providers_changed, _mc}, state), do: {:noreply, read_providers(state)}
 
+  def handle_info({:timeout, ref, :usage_reset}, %{reset_timer: {ref, _due}} = state),
+    do: {:noreply, redecorate(%{state | reset_timer: nil})}
+
   # A list that could not be read leaves the one kept. Notices that came while it was
   # read are answered by one more read.
   def handle_info({:new_thread_providers, ref, providers}, %{providers_read: ref} = state) do
@@ -853,6 +860,11 @@ defmodule HalC2.Shell do
         do: {:ok, defaults["modelSelection"]},
         else: kept_selection(id)
 
+    row =
+      if defaults["fallback"],
+        do: Map.put(row, "newThreadFallback", defaults["fallback"]),
+        else: Map.delete(row, "newThreadFallback")
+
     case selection do
       {:ok, selection} -> {"project", Map.put(row, "newThreadModelSelection", selection)}
       :error -> {"project", Map.delete(row, "newThreadModelSelection")}
@@ -864,16 +876,13 @@ defmodule HalC2.Shell do
   # Kept only while its provider is still on for the project: settings can have turned
   # it off since, while this MC was down or before the provider list was read.
   defp kept_selection(id) do
-    case :ets.lookup(@table, {node(), id}) do
-      [{_, {"project", %{"newThreadModelSelection" => %{"instanceId" => instance} = selection}}}]
-      when is_binary(instance) ->
-        if HalC2.Settings.provider_on?(id, instance), do: {:ok, selection}, else: :error
-
-      [{_, {"project", %{"newThreadModelSelection" => nil}}}] ->
-        {:ok, nil}
-
-      _ ->
-        :error
+    with [{_, {"project", row}}] <- :ets.lookup(@table, {node(), id}),
+         {:ok, %{"instanceId" => instance}} = kept when is_binary(instance) <-
+           HalC2.Orchestration.NewThread.row_default(row) do
+      if HalC2.Settings.provider_on?(id, instance), do: kept, else: :error
+    else
+      {:ok, nil} -> {:ok, nil}
+      _ -> :error
     end
   end
 
@@ -883,7 +892,33 @@ defmodule HalC2.Shell do
           do:
             {id, with_defaults(id, kind_row, state.providers, Map.get(state, :sandbox_machines))}
 
-    put_own(state, rows)
+    state |> put_own(rows) |> arm_reset()
+  end
+
+  # One timer, for the first used-up window to reset, and none while no fallback is set.
+  # A day at most: a timer does not count the time the machine slept.
+  defp arm_reset(state) do
+    fallback = HalC2.Settings.settings()["fallbackModelSelection"]
+    due = if is_map(fallback), do: HalC2.ProviderUsageLimits.Spent.next_reset()
+
+    case Map.get(state, :reset_timer) do
+      {_ref, ^due} ->
+        state
+
+      held ->
+        with {ref, _due} <- held, do: :erlang.cancel_timer(ref)
+        Map.put(state, :reset_timer, due && {start_reset(due), due})
+    end
+  end
+
+  defp start_reset(due) do
+    ms = DateTime.diff(due, DateTime.utc_now(), :millisecond)
+
+    :erlang.start_timer(
+      ms |> max(0) |> min(:timer.hours(24)) |> Kernel.+(1),
+      self(),
+      :usage_reset
+    )
   end
 
   # One read at a time: provider notices come in bursts, and each read probes CLIs.

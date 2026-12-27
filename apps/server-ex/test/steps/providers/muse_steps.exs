@@ -1186,6 +1186,64 @@ defmodule HalC2.Steps.Providers.Muse do
     context |> install(%{}, turns: turns) |> Map.put(:quota_reset_ms, reset) |> FakeAcp.thread()
   end
 
+  step "Muse Code reports its usage in a thread", context do
+    now = System.os_time(:second)
+
+    quota = %{
+      "observedAtMs" => now * 1000,
+      "tier" => "Muse Pro",
+      "window" => %{
+        "usedPercent" => 41,
+        "windowDurationMins" => 300,
+        "resetsAtMs" => (now + 3600) * 1000
+      },
+      "weekly" => %{"usedPercent" => 12.5, "resetsAtMs" => (now + 86_400) * 1000}
+    }
+
+    turns = [%{"match" => "Hello", "steps" => [%{"quota" => quota}, %{"text" => "Hi."}]}]
+    Mc.ensure(HalC2.ProviderUsageLimits)
+
+    context
+    |> World.fake_providers()
+    |> install(%{}, turns: turns)
+    |> FakeAcp.thread()
+    |> turn("Hello")
+    |> Map.put(:quota_at, now)
+  end
+
+  step "Limits shows its session and weekly limits, with its tier as the plan", context do
+    # The turn's last word comes after the report, which this has then heard.
+    _ = :sys.get_state(HalC2.ProviderUsageLimits)
+    {providers, context} = World.provider_list(context)
+    muse = FakeAcp.find(providers, "muse")
+
+    at =
+      &(DateTime.from_unix!((context.quota_at + &1) * 1000, :millisecond)
+        |> DateTime.to_iso8601())
+
+    assert muse["usageLimits"]["windows"] == [
+             %{
+               "id" => "session",
+               "kind" => "session",
+               "label" => "Session",
+               "usedPercent" => 41,
+               "windowDurationMins" => 300,
+               "resetsAt" => at.(3600)
+             },
+             %{
+               "id" => "weekly",
+               "kind" => "weekly",
+               "label" => "Weekly",
+               "usedPercent" => 12.5,
+               "windowDurationMins" => 10_080,
+               "resetsAt" => at.(86_400)
+             }
+           ]
+
+    assert muse["auth"]["label"] == "Muse Pro"
+    context
+  end
+
   step "a turn is refused because the subscription quota is used up", context do
     turn(context, "use the quota", "failed")
   end

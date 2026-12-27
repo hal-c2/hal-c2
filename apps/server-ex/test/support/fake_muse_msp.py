@@ -33,7 +33,7 @@
 # the session allows all; a decline skips the tool; "requirements": n on a shell step
 # asks n times, each approval answered by approval/updated naming the next one), {"question": {"header",
 # "question", "options"}} (waits for the answer, then says it), {"usage": {...}}
-# (session/tokenUsage), {"contextAfter": {"usedTokens", "windowTokens"}} (session/contextUsage
+# (session/tokenUsage), {"quota": {...}} (the account's usage/changed), {"contextAfter": {"usedTokens", "windowTokens"}} (session/contextUsage
 # once the turn has completed; with "late": true, as the next turn/start arrives), {"childShell": command} (a workflow child asks, offering
 # no way to approve unless "approvable", for "requirements" approvals), {"search": query} (a
 # web_search tool call; with "open": true it is never reported finished), {"todos": [{"text",
@@ -438,6 +438,8 @@ def run_turn(sid, turn, text, steps):
             after.append(step["contextAfter"])
         elif "usage" in step:
             notify("session/tokenUsage", {"sessionId": sid, "turnId": turn, "usage": step["usage"]})
+        elif "quota" in step:
+            notify("usage/changed", step["quota"])
         elif "ownTurn" in step:
             own.append(step["ownTurn"])
         elif "retry" in step:

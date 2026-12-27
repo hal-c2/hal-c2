@@ -189,6 +189,44 @@ defmodule HalC2.CodexLateResetTest do
     assert report.(used(41, 300, in_hours(7))) == [{"primary", 41}]
   end
 
+  # Upstream #26234: new threads take the fallback model at once, so the end of a run tells the
+  # usage service, once, what it says of the provider.
+  test "a turn stopped at its usage limit has its provider's usage checked, once",
+       %{work: work} do
+    Process.register(self(), HalC2.ProviderUsageLimits)
+    {pid, runtime} = running_turn(work)
+    reset = in_hours(2)
+    windows(pid, runtime, reset)
+    stop_on_limit(pid, runtime)
+    await_state(pid, &match?(%{turn: nil}, &1))
+
+    assert_receive {:"$gen_cast", {:limit_reached, "codex", "gpt-5.4", at, _}}, 5_000
+    assert unix(at) == reset
+    refute_received {:"$gen_cast", {:limit_reached, _, _, _, _}}
+  end
+
+  test "a turn that completes says so only when one had stopped at the limit before",
+       %{work: work} do
+    Process.register(self(), HalC2.ProviderUsageLimits)
+    :ets.new(HalC2.ProviderUsageLimits, [:named_table])
+
+    window = %{"id" => "stopped", "usedPercent" => 100, "resetsAt" => "2099-01-01T00:00:00Z"}
+    :ets.insert(HalC2.ProviderUsageLimits, {{:stopped, "codex", "gpt-5.5"}, window})
+    {pid, runtime} = running_turn(work)
+    complete(pid, runtime)
+    refute_received {:"$gen_cast", {:turn_completed, _, _}}
+  end
+
+  test "a turn that completes on the model that stopped ends the stop", %{work: work} do
+    Process.register(self(), HalC2.ProviderUsageLimits)
+    :ets.new(HalC2.ProviderUsageLimits, [:named_table])
+    window = %{"id" => "stopped", "usedPercent" => 100, "resetsAt" => "2099-01-01T00:00:00Z"}
+    :ets.insert(HalC2.ProviderUsageLimits, {{:stopped, "codex", "gpt-5.4"}, window})
+    {pid, runtime} = running_turn(work)
+    complete(pid, runtime)
+    assert_receive {:"$gen_cast", {:turn_completed, "codex", "gpt-5.4"}}, 5_000
+  end
+
   # hal-c2#3188: a delegated task is reported from the moment its child's run ends. One
   # whose limit named no reset yet told its caller it failed, and the child resumed all the
   # same.
@@ -755,6 +793,15 @@ defmodule HalC2.CodexLateResetTest do
     notify(pid, runtime, "turn/completed", %{
       "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed"}
     })
+  end
+
+  defp complete(pid, runtime) do
+    notify(pid, runtime, "turn/completed", %{
+      "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "completed"}
+    })
+
+    await_state(pid, &match?(%{turn: nil}, &1))
+    GenServer.call(pid, :settle)
   end
 
   defp reset_known do
