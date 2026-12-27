@@ -1,6 +1,6 @@
 defmodule HalC2.WorkspaceSkillsPropTest do
   @moduledoc """
-  What Codex and Pi offer in a project's folder (`refresh_workspace/2`), read by starting
+  What Codex, Pi and Grok offer in a project's folder (`refresh_workspace/2`), read by starting
   them there in the project's agent sandbox, on a machine whose sandbox comes and goes.
 
   The model is the skill each last said it offers. A read replaces it, once, in the
@@ -17,7 +17,8 @@ defmodule HalC2.WorkspaceSkillsPropTest do
   @support Path.expand("../../test/support", __DIR__)
   @agents %{
     codex: {HalC2.Codex.Provider, "codex", "fake_codex.py"},
-    pi: {HalC2.Pi, "pi", "fake_pi_rpc.py"}
+    pi: {HalC2.Pi, "pi", "fake_pi_rpc.py"},
+    grok: {HalC2.Acp.GrokSkills, "grok", "fake_acp_scripted.py"}
   }
 
   setup_all do
@@ -32,10 +33,12 @@ defmodule HalC2.WorkspaceSkillsPropTest do
         fn ->
           ctx = start_case()
 
+          none = Map.new(@agents, fn {agent, _} -> {agent, nil} end)
+
           {_kept, wrong} =
             reads
             |> Enum.with_index()
-            |> Enum.reduce({%{codex: nil, pi: nil}, []}, fn read, {kept, wrong} ->
+            |> Enum.reduce({none, []}, fn read, {kept, wrong} ->
               {kept, faults} = read(ctx, read, kept)
               {kept, wrong ++ faults}
             end)
@@ -55,15 +58,17 @@ defmodule HalC2.WorkspaceSkillsPropTest do
     end
   end
 
-  # Each case holds the order the property is about, for both, among any others.
+  # Each case holds the order the property is about, for each agent, among any others.
   defp reads do
     let {before, rest} <- {list(a_read()), list(a_read())} do
-      both = for sandbox <- [:there, :gone, :there], agent <- [:codex, :pi], do: {agent, sandbox}
-      before ++ both ++ rest
+      each =
+        for sandbox <- [:there, :gone, :there], agent <- Map.keys(@agents), do: {agent, sandbox}
+
+      before ++ each ++ rest
     end
   end
 
-  defp a_read, do: {oneof([:codex, :pi]), oneof([:there, :gone])}
+  defp a_read, do: {oneof(Map.keys(@agents)), oneof([:there, :gone])}
 
   # One read, of a skill no other read offers: what is then kept, and what is wrong.
   defp read(ctx, {{agent, sandbox}, n}, kept) do
@@ -102,7 +107,9 @@ defmodule HalC2.WorkspaceSkillsPropTest do
   defp offer(home, skill) do
     path = "/skills/#{skill}"
     pi = %{"name" => "skill:" <> skill, "source" => "skill", "path" => path}
-    File.write!(Path.join(home, "config.json"), JSON.encode!(%{"commands" => [pi]}))
+    grok = %{"name" => skill, "source" => %{"path" => path}}
+    config = %{"commands" => [pi], "skills" => [grok]}
+    File.write!(Path.join(home, "config.json"), JSON.encode!(config))
     codex = %{"name" => skill, "path" => path, "enabled" => true, "description" => skill}
     HalC2.Prop.put_system_env("FAKE_CODEX_SKILLS", JSON.encode!([codex]))
   end
@@ -111,11 +118,11 @@ defmodule HalC2.WorkspaceSkillsPropTest do
   defp held(agent, app) do
     snapshots =
       case agent do
-        :pi ->
-          HalC2.Pi.workspaces("pi")
-
         :codex ->
           Map.values(:persistent_term.get({HalC2.Codex.Provider, "codex", :workspaces}, %{}))
+
+        _ ->
+          HalC2.Acp.workspaces(elem(@agents[agent], 1))
       end
 
     case snapshots do

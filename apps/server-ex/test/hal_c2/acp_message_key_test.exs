@@ -12,7 +12,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 26
+    assert upgraded.v == 27
     # An agent launched before workspace trust was launched trusted.
     assert upgraded.trusted
     assert ThreadRuntime.message_key(upgraded.turn, :assistant, "m1") == "assistant:run-1:m1"
@@ -36,7 +36,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 26
+    assert upgraded.v == 27
     assert %{upgraded | agent_cancelled: true}.agent_cancelled
   end
 
@@ -51,7 +51,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v22 state gains the review budget's counts" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 22, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 26
+    assert upgraded.v == 27
     assert upgraded.review_spent == %{}
   end
 
@@ -59,7 +59,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v23 state gains an unknown launch folder" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 23, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 26
+    assert upgraded.v == 27
     assert upgraded.cwd == nil
   end
 
@@ -68,7 +68,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v24 state gains no last turn" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 24, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 26
+    assert upgraded.v == 27
     assert upgraded.last_ids == nil
   end
 
@@ -77,7 +77,7 @@ defmodule HalC2.Acp.MessageKeyTest do
     before = %{v: 25, turn: %{ids: %{run: "run-1"}}, tasks: %{"task-1" => "item-1"}}
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 26
+    assert upgraded.v == 27
     assert upgraded.finished == []
 
     assert {work, [{:ended, "task-1", "completed", %{}}]} =
@@ -92,6 +92,30 @@ defmodule HalC2.Acp.MessageKeyTest do
     assert {_work, []} = GrokWork.handle(upgraded.grok_work, :answered)
   end
 
+  # A v26 runtime kept no word of what Grok may still say of a task that ended, and its
+  # waits did not say what they were for.
+  test "a v26 state's ended tasks and waits go on as they were" do
+    {work, _} = GrokWork.handle(GrokWork.new(), :turn)
+    {work, _} = GrokWork.handle(work, {:told_ended, "task-1", "completed", %{}})
+    {work, _} = GrokWork.handle(work, {:told_ended, "task-2", "completed", %{}})
+    {work, []} = GrokWork.handle(work, :answered)
+    work = %{work | ended: [{"task-2", "completed"}, {"task-1", "completed"}]}
+
+    before = %{v: 26, turn: nil, tasks: %{}, grok_work: work, finished: []}
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
+
+    assert upgraded.v == 27
+    assert upgraded.ended_tasks == []
+    assert [_, _] = waits = GrokWork.waits(upgraded.grok_work)
+    assert {_work, []} = GrokWork.handle(upgraded.grok_work, {:ended, "task-1", "failed", %{}})
+
+    assert {:noreply, upgraded} = waited(upgraded, "task-3")
+    assert GrokWork.waits(upgraded.grok_work) == waits
+
+    assert {:noreply, upgraded} = waited(upgraded, "task-1")
+    assert [{:wait, "task-2", :result, _}] = GrokWork.waits(upgraded.grok_work)
+  end
+
   # The v25 states of an MC from before the agent's open MCP connections were kept have no
   # list of them. They are read as they are, and what this MC writes the older one can read.
   test "a v25 state without the agent's open connections keeps those it opens from here" do
@@ -100,7 +124,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     assert {:noreply, state} = request(state, "mcp/connect", %{"serverId" => "hal-c2"})
     assert_receive {:"$gen_cast", {:respond, "mcp/connect", {:ok, %{"connectionId" => id}}}}
-    assert state.v == 26
+    assert state.v == 27
     assert state.mcp_connections == [id]
 
     assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => id})
@@ -112,6 +136,9 @@ defmodule HalC2.Acp.MessageKeyTest do
     assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => "before"})
     assert state.mcp_connections == []
   end
+
+  defp waited(state, task),
+    do: ThreadRuntime.handle_info({:grok_wait, {:waited, task}}, state)
 
   defp bridge do
     start_supervised!(
