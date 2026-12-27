@@ -543,7 +543,6 @@ Feature: ACP registry agents
     And a model id that is neither advertised nor added is still refused
 
   # Upstream #19699: an agent refusing the chosen model surfaced as a generic session failure.
-  @backlog
   Scenario: An agent that refuses the chosen model says which model and how to go on
     Given the user added "acme-free/large" as a custom model
     When the user sends a message with "acme-free/large" and "acme" refuses that model
@@ -568,7 +567,6 @@ Feature: ACP registry agents
 
   # Upstream #26951: Copilot names its modes by address ("…/session-modes#plan"), and the plan
   # toggle matched only the literal names "plan" and "architect", so Copilot stayed in agent mode.
-  @backlog
   Scenario Outline: An agent whose modes are named by address follows the plan toggle
     Given Copilot CLI runs over ACP offering the modes "<agent mode>" and "<plan mode>" as its <offered as>
     When the user switches the thread to plan mode
@@ -584,7 +582,6 @@ Feature: ACP registry agents
 
   # Upstream #26968: Copilot refuses MCP servers that are not HTTP, so it never got HAL-C2's tools;
   # an agent that says it takes MCP over HTTP now gets HAL-C2's endpoint that way.
-  @backlog
   Scenario: Copilot gets HAL-C2's tools over HTTP
     Given Copilot CLI runs over ACP and says it takes MCP servers over HTTP
     When a Copilot thread starts, resumes, forks or restarts its session
@@ -2819,7 +2816,6 @@ Feature: ACP registry agents
 
   # Upstream #34782: a transient error when writing a session config option permanently marked the
   # option unsupported instead of retrying; only an explicit invalid-params refusal does.
-  @backlog
   Scenario: ACP retries a session config option after a transient write failure
     Given writing a session config option to an ACP agent fails with a transient error
     When the next turn starts in that session
@@ -2845,7 +2841,6 @@ Feature: ACP registry agents
   # Upstream #35199: starting a new Copilot ACP session could silently fall back to Copilot's
   # stored default model or effort when Copilot emitted its own config_option_update before
   # the model and effort options were written.
-  @backlog
   Scenario: A new Copilot thread runs the model and effort shown in the composer
     Given Copilot CLI runs over ACP and its stored CLI default differs from the composer's shown model and effort
     When the user starts a new Copilot thread and sends a message without re-picking the model or effort
@@ -2854,7 +2849,6 @@ Feature: ACP registry agents
 
   # Upstream #35458: live session options reported by one ACP registry model overwrote every
   # other model's descriptors on that agent, and provider refreshes dropped per-model history.
-  @backlog
   Scenario: Each model on an ACP registry agent keeps its own session options
     Given an ACP registry agent offers different reasoning options for Opus and GPT-5.4
     When the user runs a session on Opus, then a session on GPT-5.4, and refreshes the provider
@@ -3059,7 +3053,6 @@ Feature: ACP registry agents
 
   # Upstream #36950: ACP registry models only showed reasoning levels for the session's active
   # model, leaving other models without an effort control until a session had run on them.
-  @backlog
   Scenario: ACP registry models show the reasoning levels advertised for each model before running on it
     Given an ACP registry provider advertises different reasoning levels across its available models
     When the user switches between models in a draft or thread before running a turn on the newly selected model

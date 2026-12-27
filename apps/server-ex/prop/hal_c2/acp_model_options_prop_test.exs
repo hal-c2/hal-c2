@@ -1,0 +1,283 @@
+defmodule HalC2.AcpModelOptionsPropTest do
+  @moduledoc """
+  A registry agent whose models each have reasoning levels of their own, over turns that
+  pick a model and perhaps a level, which the agent takes, fails to set for now, or refuses
+  as invalid. Whatever the order, with status checks between them:
+
+  - a turn whose level could not be set for now fails, its prompt is never sent, and the
+    next turn that picks the level writes it again;
+  - a turn whose level is refused goes on, and the session is not asked for that level on
+    that model again;
+  - a level is written only when the session is not known to be on it;
+  - a turn that goes out runs on its model, at the level last set there;
+  - the levels offered with a model are its own, at the one it was last on.
+  """
+
+  use ExUnit.Case, async: false
+  use PropCheck
+  use PropCheck.StateM
+
+  alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Test.AcpFixtures
+
+  @moduletag timeout: :infinity
+  @tid "model-options-thread"
+  @registry "acpRegistry_model_options"
+  @fake Path.expand("../../test/support/fake_acme_agent.py", __DIR__)
+  # As in `HalC2.AcpEndingPropTest`: a turn's end waits for git on a busy disk.
+  @wait_ms 120_000
+  @levels %{"gpt" => ["low", "medium"], "opus" => ["medium", "high", "max"]}
+  @start Map.new(@levels, fn {model, levels} -> {model, List.last(levels)} end)
+
+  property "each model keeps its own reasoning levels, and a level is written until it is set or refused",
+    numtests: HalC2.Prop.numtests(12),
+    max_size: 10 do
+    forall cmds <- commands(__MODULE__) do
+      trap_exit do
+        HalC2.Prop.explain(
+          fn ->
+            start_case()
+
+            try do
+              {history, state, result} = run_commands(__MODULE__, cmds)
+
+              (result == :ok)
+              |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+              |> aggregate(command_names(cmds))
+            after
+              end_case()
+            end
+          end,
+          fn -> %{cmds: cmds} end
+        )
+      end
+    end
+  end
+
+  # --- model: the level each model of the session is at, what it refused, and the models
+  # whose levels were ever reported (`seen`; the agent starts on "gpt")
+
+  def initial_state, do: %{turns: 0, at: @start, refused: [], seen: ["gpt"]}
+
+  def command(state) do
+    frequency([
+      {6, {:call, __MODULE__, :turn, [state.turns, pick(), oneof([:ok, :ok, :fails, :refuses])]}},
+      {1, {:call, __MODULE__, :check, []}}
+    ])
+  end
+
+  defp pick do
+    let model <- oneof(Map.keys(@levels)) do
+      {model, oneof([nil | @levels[model]])}
+    end
+  end
+
+  def precondition(state, {:call, _, :turn, [n, _, _]}), do: n == state.turns
+  def precondition(_state, _call), do: true
+
+  # The level written for a turn, if any.
+  defp written(state, {model, level} = pick) do
+    if level != nil and level != state.at[model] and pick not in state.refused, do: level
+  end
+
+  def next_state(state, _result, {:call, _, :turn, [_, {model, level} = pick, answer]}) do
+    state = %{state | turns: state.turns + 1, seen: Enum.uniq([model | state.seen])}
+
+    case written(state, pick) && answer do
+      :ok -> put_in(state.at[model], level)
+      :refuses -> %{state | refused: [pick | state.refused]}
+      _ -> state
+    end
+  end
+
+  def next_state(state, _result, _call), do: state
+
+  def postcondition(state, {:call, _, :turn, [_, {model, _} = pick, answer]} = call, result) do
+    written = written(state, pick)
+    after_it = next_state(state, nil, call)
+
+    ended =
+      if written && answer == :fails,
+        do: {"failed", ""},
+        else: {"completed", "model: #{model} at #{after_it.at[model]}"}
+
+    result == {ended, List.wrap(written), offered(after_it)}
+  end
+
+  def postcondition(state, {:call, _, :check, _}, result), do: result == offered(state)
+
+  defp offered(state),
+    do: for(model <- Enum.sort(state.seen), do: {model, @levels[model], state.at[model]})
+
+  # --- commands
+
+  # How the turn ended with what the agent said, the levels written for it, and those
+  # offered after.
+  def turn(n, {model, level}, answer) do
+    before = length(writes())
+
+    case answer do
+      :ok -> File.rm(error_file())
+      :fails -> File.write!(error_file(), "-32603")
+      :refuses -> File.write!(error_file(), "-32602")
+    end
+
+    options = if level, do: [%{"id" => "effort", "value" => level}], else: []
+    selection = %{"instanceId" => @registry, "model" => model, "options" => options}
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => @tid,
+        "messageId" => "m#{n}",
+        "text" => "which model",
+        "modelSelection" => selection
+      })
+
+    ended = ended(n)
+    Process.put(:seen, Enum.uniq([model | Process.get(:seen)]))
+    {ended, Enum.drop(writes(), before), offered_now()}
+  end
+
+  def check do
+    HalC2.Acp.reload(@registry)
+    offered_now()
+  end
+
+  defp offered_now do
+    for model <- Enum.sort(Process.get(:seen)) do
+      option =
+        Enum.find(HalC2.Acp.session_options(@registry, model), %{}, &(&1["id"] == "effort"))
+
+      {model, Enum.map(option["options"] || [], & &1["id"]), option["currentValue"]}
+    end
+  end
+
+  defp writes do
+    requests = AcpFixtures.requests(ctx(), "acme", "session/set_config_option")
+    for %{"params" => %{"configId" => "effort", "value" => level}} <- requests, do: level
+  end
+
+  # How the turn ended, and what the agent said in it.
+  defp ended(n) do
+    await(fn state ->
+      run = Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == "m#{n}"))
+
+      if run["status"] in ~w(completed failed interrupted) do
+        said =
+          for item <- StreamState.list(state, "turn-item"),
+              item["type"] == "assistant_message" and item["runId"] == run["id"],
+              do: item["text"]
+
+        {run["status"], Enum.join(said, "\n")}
+      end
+    end)
+  end
+
+  defp ctx, do: %{acp: %{dir: Process.get(:fake_dir)}}
+  defp error_file, do: Path.join(Process.get(:fake_dir), "acme.option-error")
+
+  defp await(find) do
+    find.(HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))) ||
+      receive do
+        {:hal_c2_stream, @tid, _} -> await(find)
+      after
+        @wait_ms -> raise "the turn got no further"
+      end
+  end
+
+  defp start_case do
+    home = HalC2.Prop.scratch_home("acp-model-options")
+    Process.put(:fake_dir, home)
+    Process.put(:seen, ["gpt"])
+    work = Path.join(home, "work")
+    File.mkdir_p!(work)
+
+    {_, 0} =
+      System.cmd("git", ~w(init -q -b main), cd: work, env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
+
+    control = %{
+      "models" => for(model <- ["gpt", "opus"], do: [model, model]),
+      "modelOptions" => Map.new(@levels, fn {model, levels} -> {model, [effort(levels)]} end)
+    }
+
+    File.write!(Path.join(home, "control.json"), JSON.encode!(%{"acme" => control}))
+
+    Application.put_env(:hal_c2, :acp_commands, %{
+      @registry => ["python3", "-u", @fake, "--control", home, "--name", "acme"]
+    })
+
+    HalC2.Prop.start_services([
+      HalC2.Settings,
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      HalC2.Shell,
+      HalC2.Orchestration.TurnWatch,
+      {Registry, keys: :unique, name: HalC2.Acp.Registry},
+      {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one}
+    ])
+
+    put_registry_agent()
+    HalC2.Acp.drop(@registry)
+    HalC2.Acp.reload(@registry)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "threadId" => @tid,
+        "projectId" => "project-1",
+        "title" => "Options",
+        "modelSelection" => %{"instanceId" => @registry, "model" => "gpt"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "worktreePath" => work
+      })
+
+    :ok = HalC2.Streams.subscribe(@tid, self(), nil)
+  end
+
+  defp effort(levels) do
+    %{
+      "id" => "effort",
+      "name" => "Effort",
+      "category" => "thought_level",
+      "type" => "select",
+      "currentValue" => List.last(levels),
+      "options" => for(level <- levels, do: %{"value" => level, "name" => level})
+    }
+  end
+
+  # The catalog is in memory, so nothing reaches the network.
+  defp put_registry_agent do
+    binary = %{HalC2.Acp.Catalog.platform() => %{"archive" => "", "cmd" => "./acme"}}
+
+    agent = %{
+      "id" => "acme",
+      "name" => "acme",
+      "version" => "1.0.0",
+      "distribution" => %{"binary" => binary}
+    }
+
+    HalC2.PersistentTerm.put(
+      {HalC2.Acp.Catalog, :index},
+      {System.system_time(:millisecond), [agent]}
+    )
+
+    {_, version} = HalC2.Settings.get()
+
+    instance = %{
+      "driver" => "acpRegistry",
+      "enabled" => true,
+      "config" => %{"agentId" => "acme"}
+    }
+
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{@registry => instance}}, version)
+  end
+
+  defp end_case do
+    HalC2.Prop.stop_services()
+    HalC2.Acp.drop(@registry)
+    Application.delete_env(:hal_c2, :acp_commands)
+    :persistent_term.erase({HalC2.Acp.Catalog, :index})
+  end
+end

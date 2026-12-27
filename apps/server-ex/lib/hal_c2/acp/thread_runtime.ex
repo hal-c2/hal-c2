@@ -44,6 +44,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
+  alias HalC2.Acp.ModelOptions
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.{OwnTools, Progress, PromptErrors, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
@@ -2309,7 +2310,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          {:ok, state} <- set_session_options(state, turn),
          state = set_parameters(state, turn),
          :ok <- applied(state),
-         do: {:ok, state, turn}
+         do: {:ok, Map.delete(state, :shown), turn}
   end
 
   # A resume (`Handoff.bare_resume?/1`) is a prompt with nothing in it, which OpenCode 1
@@ -3055,6 +3056,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp new_session(state, turn) do
     servers = mcp_servers(state, turn)
+    # Read ahead of the session, whose own defaults the composer shows once it is open.
+    shown = shown_options(state, turn)
 
     case native_call(
            state.conn,
@@ -3064,7 +3067,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          ) do
       {:ok, %{"sessionId" => id} = result} ->
         result = reported_early(state.conn, id, result)
-        {:ok, id, opened(state, result, turn, true, servers)}
+        {:ok, id, state |> opened(result, turn, true, servers) |> hold_shown(shown)}
 
       {:ok, other} ->
         # `session/new` is OpenCode's own `session.create`.
@@ -3076,6 +3079,23 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:error, reason, state}
     end
   end
+
+  # Copilot opens a session on the model and effort stored in its CLI, and can say it is
+  # on the one asked for while it runs the other (upstream #35199). So a new session is
+  # told the model whatever it reports, and the effort the composer showed for the turn
+  # where the user picked none (`set_session_options/2`), until a turn has gone out on both.
+  defp shown_options(state, turn) do
+    if HalC2.Acp.copilot?(state.agent) do
+      for %{"role" => "reasoning", "id" => id, "currentValue" => value} <-
+            HalC2.Acp.session_options(state.agent, turn.model),
+          is_binary(value),
+          into: %{},
+          do: {id, value}
+    end
+  end
+
+  defp hold_shown(state, nil), do: state
+  defp hold_shown(state, shown), do: state |> unsure_model() |> Map.put(:shown, shown)
 
   # HAL-C2's own MCP server, in the form this agent takes servers
   # (`HalC2.Mcp.AcpServers`): by address over HTTP, as a local stdio
@@ -3224,6 +3244,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     state =
       state
       |> Map.put(:opened_config, state.config)
+      |> Map.put(:refused_options, [])
       |> Map.put(:variants, %{})
       |> landed()
 
@@ -3350,7 +3371,14 @@ defmodule HalC2.Acp.ThreadRuntime do
     options =
       HalC2.Acp.session_config(%{"configOptions" => result["configOptions"], "modes" => modes})
 
-    HalC2.Acp.put_config(state.agent, options, state.agent_id)
+    # The model those options go with: the one they name, else the session's.
+    model =
+      Enum.find_value(options, &(&1["id"] == "model" && &1["currentValue"])) ||
+        get_in(result, ["models", "currentModelId"]) || state.model
+
+    # A session that opens without a word on its options leaves what others said.
+    if Enum.any?(["configOptions", "modes", "models"], &result[&1]),
+      do: HalC2.Acp.put_config(state.agent, options, state.agent_id, model)
 
     # What each option offers (`configId` -> its choices' values).
     state =
@@ -3360,6 +3388,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         Map.new(options, &{&1["id"], Enum.map(flat_choices(&1), fn c -> c["value"] end)})
       )
       |> Map.put(:session_options, options)
+      |> Map.put(:options_model, model)
 
     %{
       state
@@ -3520,20 +3549,23 @@ defmodule HalC2.Acp.ThreadRuntime do
   # the model's, as `HalC2.Acp.taken/2` offers it.
   defp set_session_options(%{agent: agent} = state, turn) when agent != nil do
     options = Map.get(turn, :options) || %{}
+    shown = Map.get(state, :shown, %{})
 
-    if options == %{} or HalC2.Acp.driver(agent) != "acpRegistry" do
+    if (options == %{} and shown == %{}) or HalC2.Acp.driver(agent) != "acpRegistry" do
       {:ok, state}
     else
       model = Enum.find(state.options || [], &(&1["slug"] == state.model))
       own = get_in(model || %{}, ["capabilities", "optionDescriptors"]) || []
-      offered = agent |> HalC2.Acp.session_options() |> HalC2.Acp.taken(model)
+      offered = state |> session_offers() |> HalC2.Acp.taken(model)
+      shown = Map.filter(shown, fn {id, v} -> HalC2.Acp.check_option(offered, id, v) == :ok end)
 
-      options
+      shown
+      |> Map.merge(options)
       |> Enum.sort()
       |> Enum.reduce_while({:ok, state}, fn {id, value}, {:ok, state} ->
         case HalC2.Acp.check_option(offered, id, value) do
           :ok ->
-            {:cont, {:ok, set_config(state, id, value)}}
+            {:cont, {:ok, set_picked(state, id, value)}}
 
           # The model's own option (its `_meta.parameters`) is not the session's to set.
           :skip ->
@@ -3555,6 +3587,60 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp set_session_options(state, _turn), do: {:ok, state}
 
+  # What the session offers with the model it is on; one that said nothing, what the
+  # instance's last session did.
+  defp session_offers(state) do
+    case Map.get(state, :session_options) do
+      [_ | _] = options -> HalC2.Acp.session_options(options)
+      _ -> HalC2.Acp.session_options(state.agent, state.model)
+    end
+  end
+
+  # A picked value the agent refuses as invalid is not offered to it again in the session:
+  # the thread says so and the turn goes on. Any other failure refuses the turn, so the
+  # next one writes it again (upstream #34782). A mode decides what the agent may do, so
+  # no turn runs in another than the one picked.
+  defp set_picked(state, id, value) do
+    option = Enum.find(Map.get(state, :session_options) || [], %{}, &(&1["id"] == id))
+    refused = Map.get(state, :refused_options, [])
+    pick = {state.model, id, value}
+
+    cond do
+      option["category"] in ["mode", "collaboration_mode"] or not is_map_key(state.config, id) ->
+        set_config(state, id, value)
+
+      pick in refused ->
+        state
+
+      true ->
+        case write_option(state, id, value) do
+          {:ok, state} ->
+            state
+
+          {:error, %{"code" => -32602} = reason} ->
+            text =
+              "#{HalC2.Acp.label(state.agent)} would not set #{option["name"] || id} to " <>
+                "#{value} (#{format(reason)}), so it was left as it was."
+
+            state
+            |> Map.put(:refused_options, [pick | refused])
+            |> notice("option-refused:#{state.turn.ids.run}:#{id}", text)
+
+          {:error, reason} ->
+            unapplied(state, "#{id} #{value}", reason)
+        end
+    end
+  end
+
+  defp notice(state, native, text) do
+    text = HalC2.ProviderSecrets.hide(text, state.agent)
+
+    state
+    |> flush()
+    |> ensure_item(native, :notice, %{"title" => text, "message" => text})
+    |> finish_item(native, "completed", & &1)
+  end
+
   # An agent's error as the MC's log keeps it, its secrets redacted.
   # Those set on its instance go first, whole, as a pattern can stop inside one.
   defp redacted(instance, reason) do
@@ -3567,7 +3653,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     do:
       Enum.find_value(
         flat_choices(option),
-        &(&1["value"] in ["plan", "architect"] && &1["value"])
+        &(HalC2.Acp.plan_mode?(&1["value"]) && &1["value"])
       )
 
   # An option's choices, those of its groups included.
@@ -3580,7 +3666,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp mode_changed(%{legacy_modes: %{} = modes} = state, %{"currentModeId" => id})
        when is_binary(id) and is_map_key(state.config, "mode") do
     if Enum.any?(List.wrap(modes["availableModes"]), &(is_map(&1) and &1["id"] == id)) do
-      HalC2.Acp.put_option(state.agent, "mode", id, state.agent_id)
+      HalC2.Acp.put_option(state.agent, "mode", id, state.agent_id, state.model)
 
       %{
         state
@@ -3600,7 +3686,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp set_config(%{legacy_modes: %{} = modes} = state, "mode", value)
        when is_binary(value) and is_map_key(state.config, "mode") do
     if state.config["mode"] == value do
-      HalC2.Acp.put_option(state.agent, "mode", value, state.agent_id)
+      HalC2.Acp.put_option(state.agent, "mode", value, state.agent_id, state.model)
       state
     else
       case native_call(state.conn, "session/set_mode", %{
@@ -3608,7 +3694,7 @@ defmodule HalC2.Acp.ThreadRuntime do
              "modeId" => value
            }) do
         {:ok, _} ->
-          HalC2.Acp.put_option(state.agent, "mode", value, state.agent_id)
+          HalC2.Acp.put_option(state.agent, "mode", value, state.agent_id, state.model)
 
           %{
             state
@@ -3625,9 +3711,18 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp set_config(state, id, value)
        when (is_binary(value) or is_boolean(value)) and is_map_key(state.config, id) do
+    case write_option(state, id, value) do
+      {:ok, state} -> state
+      {:error, reason} -> unapplied(state, "#{id} #{value}", reason)
+    end
+  end
+
+  defp set_config(state, _id, _value), do: state
+
+  defp write_option(state, id, value) do
     if state.config[id] == value do
-      HalC2.Acp.put_option(state.agent, id, value, state.agent_id)
-      state
+      HalC2.Acp.put_option(state.agent, id, value, state.agent_id, state.model)
+      {:ok, state}
     else
       case native_call(
              state.conn,
@@ -3637,17 +3732,15 @@ defmodule HalC2.Acp.ThreadRuntime do
            ) do
         {:ok, result} ->
           state = remember_config(state, result || %{})
-          HalC2.Acp.put_option(state.agent, id, value, state.agent_id)
-          %{state | config: Map.put(state.config, id, value)}
+          HalC2.Acp.put_option(state.agent, id, value, state.agent_id, state.model)
+          {:ok, %{state | config: Map.put(state.config, id, value)}}
 
         {:error, reason} ->
           Logger.warning("could not set #{id} to #{value}: #{redacted(state.agent, reason)}")
-          unapplied(state, "#{id} #{value}", reason)
+          {:error, reason}
       end
     end
   end
-
-  defp set_config(state, _id, _value), do: state
 
   # A model OpenCode no longer offers fails the turn, as OpenCode's own prompt does, so
   # the user can pick another; other agents keep their session's model.
@@ -3838,23 +3931,50 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp switch_model(state, model) do
     case select_model(state, state.model_method, model) do
       {:ok, result} ->
-        remember_config(on_model(state, model), result || %{})
+        switched(state, model, result || %{})
 
       # A resumed session may not say which method its agent switches models with.
       {:error, first} when state.model_method == "session/set_config_option" ->
         case select_model(state, "session/set_model", model) do
           {:ok, _} ->
-            %{on_model(state, model) | model_method: "session/set_model"}
+            %{switched(state, model, %{}) | model_method: "session/set_model"}
 
           {:error, reason} ->
             Logger.warning("could not select #{model}: #{redacted(state.agent, reason)}")
-            reason = if ended?({:error, reason}), do: reason, else: first
+            # An agent without the first method says why by the second.
+            second? = ended?({:error, reason}) or match?(%{"code" => -32601}, first)
+            reason = if second?, do: reason, else: first
             unapplied(unsure_model(state), "the model #{model}", reason)
         end
 
       {:error, reason} ->
         Logger.warning("could not select #{model}: #{redacted(state.agent, reason)}")
         unapplied(unsure_model(state), "the model #{model}", reason)
+    end
+  end
+
+  # The session on its new model. A registry agent that does not say what it offers there
+  # is taken to offer what it did before on that model, at values nobody knows.
+  defp switched(state, model, %{"configOptions" => [_ | _]} = result),
+    do: remember_config(on_model(state, model), result)
+
+  defp switched(state, model, _result) do
+    from = Map.get(state, :options_model)
+
+    if from == model or HalC2.Acp.driver(state.agent) != "acpRegistry" do
+      on_model(state, model)
+    else
+      before = Map.get(state, :session_options) || []
+      options = HalC2.Acp.moved_options(state.agent, before, from, model)
+
+      config =
+        Map.new(options, fn %{"id" => id} = option ->
+          {id, unless(ModelOptions.own?(option), do: state.config[id])}
+        end)
+
+      state
+      |> on_model(model)
+      |> Map.merge(%{config: config, session_options: options, options_model: model})
     end
   end
 
@@ -3884,6 +4004,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       {nil, []} ->
         :ok
+
+      # The agent knows no such model, or not for this account (upstream #19699).
+      {nil, [{"the model " <> _ = what, %{"code" => -32602} = reason} | _]} ->
+        {:refused,
+         "#{HalC2.Acp.label(state.agent)} would not use #{what} (#{format(reason)}), so the " <>
+           "turn was not sent. Pick another model and try again.", state}
 
       {nil, [{what, reason} | _]} ->
         {:refused,
