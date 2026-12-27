@@ -2633,9 +2633,8 @@ defmodule HalC2.PiSteerPropTest do
   # The last run launched is reported again, its members at work or ended, itself still
   # going: one that ended may start again. Without that Pi nothing can report it.
   def report_members(first, second) do
-    pi = pi_starts()
-
     with {conn, runtime} <- serving(),
+         pi = pi_starts(),
          [{n, ^pi, _} | launched] <- Enum.reverse(Process.get(:members, [])) do
       run = {n, pi, [first, second]}
       Kernel.send(runtime, {:json_rpc, conn, members_report([run])})
