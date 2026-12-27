@@ -173,7 +173,9 @@ defmodule HalC2.Claude.Session do
             Protocol.control_request(
               "init",
               "initialize",
-              Map.merge(%{"supportedDialogKinds" => @dialog_kinds}, hooks(opts[:stop_hook]))
+              %{"supportedDialogKinds" => @dialog_kinds}
+              |> Map.merge(hooks(opts[:stop_hook]))
+              |> Map.merge(title(opts[:title]))
             )
 
           servers =
@@ -211,6 +213,10 @@ defmodule HalC2.Claude.Session do
     do: %{"hooks" => %{"Stop" => [%{"hookCallbackIds" => [@stop_hook], "timeout" => 30}]}}
 
   defp hooks(_), do: %{}
+
+  # What Claude lists the session as. Given one, it asks the model for none (upstream #28910).
+  defp title(title) when is_binary(title), do: %{"title" => title}
+  defp title(_), do: %{}
 
   @impl true
   def handle_call({:control, subtype, params}, _from, %{held: [_ | _]} = state)

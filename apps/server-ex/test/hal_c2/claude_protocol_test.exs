@@ -19,4 +19,10 @@ defmodule HalC2.ClaudeProtocolTest do
     refute "--strict-mcp-config" in trusted
     refute "--settings" in trusted
   end
+
+  test "an untrusted workspace beside managed MCP servers leaves the strict flag out" do
+    args = Protocol.cli_args(trusted: false, strict_mcp: [])
+    assert ["--setting-sources", "user"] in Enum.chunk_every(args, 2, 1)
+    refute "--strict-mcp-config" in args
+  end
 end

@@ -2657,6 +2657,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       effort: turn.launch.effort,
       settings: turn.launch.settings,
       trusted: trusted,
+      strict_mcp: strict_mcp(turn),
+      title: title(state.thread_id),
       permission_mode: permission_mode(turn),
       resume: fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, Map.get(turn, :head)),
@@ -2716,6 +2718,17 @@ defmodule HalC2.Claude.ThreadRuntime do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # A review in its own sandbox sees none of this machine's managed settings.
+  defp strict_mcp(%{sandbox: true}), do: ["--strict-mcp-config"]
+  defp strict_mcp(turn), do: Provider.strict_mcp(Map.get(turn, :contain))
+
+  # The thread's title, which its session is listed under. Claude names the session of a
+  # thread that has none yet.
+  defp title(thread) do
+    title = StreamState.get(HalC2.Streams.state(thread), "thread")[thread]["title"]
+    if String.trim(title || "") not in ["", "New thread"], do: title
   end
 
   # The `claude` about to be started must be a file the spawner could exec: since
@@ -3882,6 +3895,31 @@ defmodule HalC2.Claude.ThreadRuntime do
        )
        when turn != nil and level != "info" and is_binary(text) and text != "",
        do: notice(state, message, "notice", text)
+
+  # A mod holds the turn on its terminal pane, which only Claude Code's own terminal can
+  # show and nobody here can answer (upstream #24320). The turn fails saying so and its
+  # process stops: the held call is never answered for the user, and the next message
+  # resumes the conversation in a new one. A pane that only shows something asks no focus.
+  defp claude_message(
+         %{"type" => "system", "subtype" => "ui_panes", "focus_requested_id" => id} = message,
+         %{turn: turn, session: session, interrupted: false} = state
+       )
+       when turn != nil and session != nil and is_binary(id) do
+    pane = Enum.find(List.wrap(message["panes"]), %{}, &match?(%{"id" => ^id}, &1))
+
+    state =
+      end_turn(state, "failed", %{
+        "class" => "provider_error",
+        "code" => "claude_mod_ui_unsupported",
+        "message" =>
+          "The Claude Code mod \"#{pane["plugin"] || id}\" is waiting for input in its terminal " <>
+            "pane, which HAL-C2 cannot show. Disable the mod for sessions run from HAL-C2, or " <>
+            "run the task in the Claude Code terminal."
+      })
+
+    GenServer.stop(session)
+    %{state | session: nil, permission_mode: nil}
+  end
 
   # Claude is retrying a failed API request: one work-log entry for the turn, which
   # every later attempt of that request updates.

@@ -4,6 +4,7 @@ defmodule HalC2.ClaudeProviderTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Claude.Provider
+  import HalC2.Test.Shell, only: [sh: 1]
 
   @moduletag :tmp_dir
   @fake_claude Path.expand("../support/fake_claude.py", __DIR__)
@@ -1135,6 +1136,38 @@ defmodule HalC2.ClaudeProviderTest do
              Enum.filter(models, &(&1["slug"] == "opus"))
 
     refute Map.has_key?(row, "resolvedModel")
+  end
+
+  # Upstream #19320: the MC may have started in the home folder, where some wrappers refuse.
+  test "Claude is checked in the MC's state folder, once there is one", %{tmp_dir: dir} do
+    state = HalC2.Paths.state_dir()
+    File.rm_rf!(state)
+    assert Provider.check_dir() == []
+    File.mkdir_p!(state)
+    assert Provider.check_dir() == [cd: state]
+
+    runs = Path.join(dir, "runs")
+    claude = Path.join(dir, "wrapper")
+    script(claude, "ls -di . >> #{sh(runs)}\nexec python3 -u #{sh(@fake_claude)} \"$@\"\n")
+    Application.put_env(:hal_c2, :claude_command, [claude])
+    :ok = Provider.load()
+    %File.Stat{inode: inode} = File.stat!(state)
+    folders = runs |> File.read!() |> String.split("\n", trim: true) |> Enum.uniq()
+    assert folders == ["#{inode} ."]
+  end
+
+  # Upstream #18706.
+  test "only an administrator's MCP servers on this machine leave the strict flag out",
+       %{tmp_dir: dir} do
+    HalC2.Test.Env.put_app(:claude_managed_settings_path, Path.join(dir, "managed-settings.json"))
+    strict = ["--strict-mcp-config"]
+    assert Provider.strict_mcp() == strict
+
+    File.write!(Path.join(dir, "managed-mcp.json"), ~s({"mcpServers":{}}))
+    assert Provider.strict_mcp() == []
+    assert Provider.strict_mcp(%{tier: "os"}) == []
+    # A microVM has none of this machine's files.
+    assert Provider.strict_mcp(%{tier: "microvm"}) == strict
   end
 
   defp script(path, body) do

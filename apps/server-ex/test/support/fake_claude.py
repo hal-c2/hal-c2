@@ -32,7 +32,9 @@
 # Claude then takes it into the turn and answers "folded: TEXT", the turn going on.
 # Each turn's message text is appended to
 # $FAKE_CLAUDE_LOG when it is set. "start a server: COMMAND" and "listen on port N
-# yourself" are fake_servers.py's.
+# yourself" are fake_servers.py's. "mod pane run: CMD" is a mod that holds the Bash call
+# behind its terminal pane, which nobody answers; "mod pane shown" is one whose pane asks
+# for no input, and the turn goes on.
 import json, os, re, subprocess, sys, threading, time, uuid
 
 # With FAKE_CLAUDE_TRACE set, the argv and every message read are appended to it as JSON lines.
@@ -138,6 +140,7 @@ if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
 # numbers its own from agent-1 and m1c.
 process_ids = f"{os.getpid()}-" if os.environ.get("FAKE_CLAUDE_PROCESS_IDS") else ""
 turn = 0
+session_title = None  # what the host named the session (initialize)
 session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
 asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its permission answer
@@ -358,6 +361,11 @@ if sys.argv[1:] == ["auth", "status"]:
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
 trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_PROMPT_CACHE_TTL", "MCP_CONNECTION_NONBLOCKING")}})
+# FAKE_CLAUDE_MANAGED_MCP: the administrator's managed-mcp.json (fake_managed_mcp.py).
+if os.environ.get("FAKE_CLAUDE_MANAGED_MCP"):
+    sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+    import fake_managed_mcp  # only here: a sandboxed test has this file alone
+    fake_managed_mcp.start(os.environ["FAKE_CLAUDE_MANAGED_MCP"])
 # FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
 # stderr before it says anything, as Claude Code does (Upstream #34621).
 if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
@@ -569,6 +577,7 @@ for line in sys.stdin:
                 running = model
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
+            session_title = msg["request"].get("title")
             stop_hook = next((i for m in msg["request"].get("hooks", {}).get("Stop", []) for i in m["hookCallbackIds"]), None)
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
         reply = {"account": {"email": ACCOUNT_EMAIL, "subscriptionType": os.environ.get("FAKE_CLAUDE_SUBSCRIPTION", "max"), "tokenSource": os.environ.get("FAKE_CLAUDE_TOKEN_SOURCE", "claude.ai")},
@@ -712,6 +721,11 @@ for line in sys.stdin:
     if os.environ.get("FAKE_CLAUDE_LOG"):
         with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
             f.write(json.dumps({"text": text}) + "\n")
+    # FAKE_CLAUDE_NAMES names a file a new session's name is appended to, as a JSON line, at
+    # its first message: the host's title or, without one, what Claude asks the model for.
+    if os.environ.get("FAKE_CLAUDE_NAMES") and turn == 1:
+        with open(os.environ["FAKE_CLAUDE_NAMES"], "a") as f:
+            f.write(json.dumps({"session": session, "title": session_title or "Named by Claude", "asked": session_title is None}) + "\n")
     # FAKE_CLAUDE_INPUT_LOG names a file each user message's text is appended to, as JSON.
     if os.environ.get("FAKE_CLAUDE_INPUT_LOG"):
         with open(os.environ["FAKE_CLAUDE_INPUT_LOG"], "a") as f:
@@ -792,6 +806,20 @@ for line in sys.stdin:
             {"question": "Should I post the draft above?", "header": "Draft", "multiSelect": False,
              "options": [{"label": "Post it", "description": ""}, {"label": "Revise it", "description": ""}]}]}}})
         continue
+    # A mod's terminal pane (Upstream #24320): the call it gates waits on input only Claude
+    # Code's own terminal takes, so nothing more comes.
+    if text.startswith("mod pane"):
+        gated = text.removeprefix("mod pane run: ") if text.startswith("mod pane run: ") else None
+        if gated:
+            lifecycle("started")
+            send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}p", "role": "assistant", "content": [
+                {"type": "tool_use", "id": f"gated-{turn}", "name": "Bash", "input": {"command": gated}}]}})
+        send({"type": "system", "subtype": "ui_panes", "session_id": session, "uuid": str(uuid.uuid4()),
+              "panes": [{"id": "pane-1", "title": "Blast Radius", "plugin": "blast-radius", "rows": 10}],
+              "shown_id": "pane-1", "focus_requested_id": "pane-1" if gated else None})
+        if gated:
+            send({"type": "system", "subtype": "ui_invalidate", "event": "ui.render", "session_id": session, "uuid": str(uuid.uuid4())})
+            continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
     # With FAKE_CLAUDE_HOLD_COMPACT it starts compacting and stays at it: the test plays

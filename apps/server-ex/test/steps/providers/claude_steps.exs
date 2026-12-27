@@ -547,6 +547,20 @@ defmodule HalC2.Steps.Providers.Claude do
   # The older models Claude Code lists next to `@listed`.
   @listed_older [
     %{
+      "value" => "claude-haiku-5-5",
+      "resolvedModel" => "claude-haiku-5-5",
+      "displayName" => "Haiku 5.5",
+      "supportsEffort" => true,
+      "supportedEffortLevels" => ~w(low medium high xhigh max)
+    },
+    %{
+      "value" => "claude-sonnet-5",
+      "resolvedModel" => "claude-sonnet-5",
+      "displayName" => "Sonnet 5",
+      "supportsEffort" => true,
+      "supportedEffortLevels" => ~w(low medium high xhigh max)
+    },
+    %{
       "value" => "claude-opus-4-6",
       "resolvedModel" => "claude-opus-4-6",
       "displayName" => "Opus 4.6",

@@ -936,7 +936,37 @@ defmodule HalC2.Claude.Provider do
   defp run_check(exe, args, env) do
     env = HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
     timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
-    HalC2.Command.run(exe, args, env: env, timeout: timeout)
+    HalC2.Command.run(exe, args, [env: env, timeout: timeout] ++ check_dir())
+  end
+
+  @doc """
+  Where the MC runs a `claude` that belongs to no project, as a `:cd` option: the MC's
+  state folder. The MC may have started in the home folder, where some wrappers refuse
+  to run (upstream #19320).
+  """
+  @spec check_dir() :: [cd: String.t()]
+  def check_dir do
+    dir = HalC2.Paths.state_dir()
+    if File.dir?(dir), do: [cd: dir], else: []
+  end
+
+  @doc """
+  The arguments that keep every MCP server but the MC's own out of a `claude` contained by
+  `contain` (nil for none). Next to an administrator's `managed-mcp.json` Claude Code
+  refuses them, and loads only the servers that file names (upstream #18706). A microVM
+  shows none of this machine's.
+  """
+  @spec strict_mcp(HalC2.AgentSandbox.spec() | nil) :: [String.t()]
+  def strict_mcp(contain \\ nil) do
+    here? = contain == nil or contain.tier == "os"
+    if here? and managed_mcp?(), do: [], else: ["--strict-mcp-config"]
+  end
+
+  defp managed_mcp? do
+    case HalC2.Claude.Skills.managed_settings_path() do
+      nil -> false
+      path -> path |> Path.dirname() |> Path.join("managed-mcp.json") |> File.regular?()
+    end
   end
 
   # The program instance `id` starts to run the claude at `path`: its dispatcher, though
@@ -1196,7 +1226,7 @@ defmodule HalC2.Claude.Provider do
       handler: self(),
       command:
         scrubbed_command(
-          claude ++ ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
+          claude ++ ["--settings", ~s({"disableAllHooks":true})] ++ strict_mcp(),
           id
         ),
       persist_session: false,
@@ -1216,7 +1246,7 @@ defmodule HalC2.Claude.Provider do
 
     started = HalC2.ProviderCli.starting(id, claude)
 
-    case Session.start_link([cli: started] ++ opts) do
+    case Session.start_link([cli: started] ++ check_dir() ++ opts) do
       {:ok, session} ->
         result =
           receive do
