@@ -640,4 +640,75 @@ defmodule HalC2.Steps.Providers.AcpDisplay do
 
     context
   end
+
+  # --- output an agent replaces ----------------------------------------------------------------
+
+  step "a tool in the root session streamed partial output", context do
+    index = %{"title" => "Index", "kind" => "other", "status" => "in_progress"}
+
+    script = [
+      call("index", index),
+      change("index", %{"content" => printed("a partial line")})
+    ]
+
+    ctx = context |> acme() |> hold(script)
+    assert [%{"output" => "a partial line"}] = of_type(ctx, "dynamic_tool")
+    interrupt(ctx)
+    Map.put(ctx, :script, script)
+  end
+
+  step "the agent replaces its content with the final result", context do
+    final = change("index", %{"status" => "completed", "content" => printed("the result")})
+    run(context, context.script ++ [final])
+  end
+
+  step "only the final result appears as output", context do
+    assert %{"status" => "completed", "output" => "the result"} =
+             context |> of_type("dynamic_tool") |> List.last()
+
+    context
+  end
+
+  step "an ACP tool streams text followed by a patch", context do
+    patch = %{"type" => "diff", "path" => "notes.txt", "oldText" => "old\n", "newText" => "new\n"}
+    index = %{"title" => "Rewrite", "kind" => "other", "status" => "in_progress"}
+
+    context
+    |> acme()
+    |> run([
+      call("rewrite", index),
+      change("rewrite", %{"content" => printed("Rewriting notes")}),
+      change("rewrite", %{
+        "status" => "completed",
+        "content" => printed("Rewriting notes") ++ [patch]
+      })
+    ])
+  end
+
+  step "the output includes the text followed by the patch", context do
+    assert [%{"output" => output}] = of_type(context, "dynamic_tool")
+    assert output == "Rewriting notes\nnotes.txt\n--- before\nold\n\n+++ after\nnew\n"
+    context
+  end
+
+  step "an ACP v1 agent sends a null name while updating a named tool call", context do
+    named = %{"title" => "Look it up", "name" => "lookup", "kind" => "other"}
+    nameless = %{"name" => nil, "title" => nil, "status" => "completed"}
+
+    context
+    |> acme()
+    |> run([
+      call("kept", Map.put(named, "status", "completed")),
+      call("nulled", Map.put(named, "status", "in_progress")),
+      change("nulled", nameless)
+    ])
+  end
+
+  step "the call keeps its original name", context do
+    assert [kept, nulled] = of_type(context, "dynamic_tool")
+    assert is_binary(kept["toolName"])
+    fields = ~w(toolName title status)
+    assert Map.take(nulled, fields) == Map.take(kept, fields)
+    context
+  end
 end

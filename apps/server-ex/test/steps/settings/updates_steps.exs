@@ -19,6 +19,7 @@ defmodule HalC2.Steps.Settings.Updates do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.Steps.Providers.ModelsManifest
   alias HalC2.Steps.Settings.HotCodeUpgrade
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -535,9 +536,11 @@ defmodule HalC2.Steps.Settings.Updates do
     context
   end
 
+  # A newer model catalog is out too, which the checks would bring.
   step "the user turned off provider update checks", context do
     context =
       context
+      |> ModelsManifest.publish_newer()
       |> install("Codex", "a global npm install")
       |> World.update_settings(%{"enableProviderUpdateChecks" => false})
 

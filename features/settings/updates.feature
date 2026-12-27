@@ -1325,7 +1325,7 @@ Feature: Updating the server, the desktop app and providers
       When the MC would check provider versions
       Then no version check is made
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Provider update checks also gate the model catalog
       Given the user turned off provider update checks
       When the user refreshes provider status

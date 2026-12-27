@@ -1446,7 +1446,6 @@ Feature: ACP registry agents
     When "acme" asks the client for 20 lines of a workspace file starting at line 100
     Then it receives lines 100 to 119
 
-  @backlog
   Scenario: A file an agent writes through the client is created with its folders
     Given the thread lets "acme" edit files
     When "acme" writes a workspace file in a folder that does not exist yet
@@ -1468,7 +1467,6 @@ Feature: ACP registry agents
       | gives full access           | run a command                            | allowed                |
       | asks before acting          | edit a file                              | put to the user        |
 
-  @backlog
   Scenario: A link that points outside the workspace does not let an agent write there
     Given the thread lets "acme" edit only the workspace
     And the workspace holds a link to a folder outside it
@@ -1919,7 +1917,6 @@ Feature: ACP registry agents
     Then the instance fails with "Failed to create ACP Registry adapter."
 
   # AcpAdapterV2.ts: how an approval is answered when the agent's own choices do not fit it.
-  @backlog
   Scenario Outline: The user's answer to an approval is given to the agent as one of its own choices
     Given "acme" asks for an approval and offers the choices allow once, allow always and reject once
     When the user <answers>
@@ -1993,7 +1990,6 @@ Feature: ACP registry agents
       | enabled    | Checking ACP Registry agent readiness...     |
       | turned off | ACP Registry is disabled in HAL-C2 settings. |
 
-  @backlog
   Scenario: A registry agent whose install cannot be looked up says why
     Given looking up how "acme" is installed fails with the reason "registry unreadable"
     When the MC checks "acme"
@@ -2004,7 +2000,6 @@ Feature: ACP registry agents
     Then it is refused with "ACP Registry instances do not provide application text generation."
 
   # AcpClientFs.ts
-  @backlog
   Scenario Outline: A file the client cannot read or write for an agent is answered with the path
     Given the thread lets "acme" read and edit files
     When "acme" asks the client to <operation> "/w/locked.txt" and the file system refuses
@@ -2042,7 +2037,6 @@ Feature: ACP registry agents
     Then the write is carried out without asking again
     But a write to "/w/docs/readme.md" is refused until the user approves it
 
-  @backlog
   Scenario: A file request through a link that leads nowhere is refused
     Given the thread lets "acme" edit only the workspace
     And the workspace holds a link whose target no longer exists
@@ -2896,14 +2890,14 @@ Feature: ACP registry agents
     Then the call still shows as complete
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A full ACP tool result replaces streamed content
     Given a tool in the root session streamed partial output
     When the agent replaces its content with the final result
     Then only the final result appears as output
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A streamed ACP diff preserves preceding text
     When an ACP tool streams text followed by a patch
     Then the output includes the text followed by the patch
@@ -2946,7 +2940,7 @@ Feature: ACP registry agents
     Then the next session uses that model for the same conversation
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An ACP v1 null name preserves the tool's identity
     When an ACP v1 agent sends a null name while updating a named tool call
     Then the call keeps its original name

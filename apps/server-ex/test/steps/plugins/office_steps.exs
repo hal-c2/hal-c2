@@ -266,10 +266,15 @@ defmodule HalC2.Steps.Plugins.Office do
     |> ask(context.thread)
   end
 
+  # A scenario whose agent waits on a real approval leaves `context.approve`.
   step "the user approves it", context do
-    title = context.thread
+    if is_function(context[:approve], 1),
+      do: context.approve.(context),
+      else: resolve_request(context)
+  end
 
-    World.put_entity(context, title, "runtime-request", context.request, %{
+  defp resolve_request(context) do
+    World.put_entity(context, context.thread, "runtime-request", context.request, %{
       "s" => %{"status" => "resolved", "resolvedAt" => now()}
     })
   end
