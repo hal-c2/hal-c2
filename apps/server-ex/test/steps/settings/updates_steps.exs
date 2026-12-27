@@ -1130,7 +1130,7 @@ defmodule HalC2.Steps.Settings.Updates do
 
     for key <-
           channels ++ for(driver <- Map.values(@drivers), do: {HalC2.ProviderUpdates, driver}),
-        do: :persistent_term.put(key, {@latest, System.monotonic_time(:millisecond)})
+        do: HalC2.PersistentTerm.put(key, {@latest, System.monotonic_time(:millisecond)})
 
     context
   end
@@ -1149,7 +1149,7 @@ defmodule HalC2.Steps.Settings.Updates do
           File.chmod!(brew, 0o755)
           World.put_os_env("PATH", Path.dirname(brew) <> ":" <> System.get_env("PATH"))
           key = {HalC2.ProviderUpdates, {:homebrew, brew, "--formula", "codex"}}
-          :persistent_term.put(key, {@latest, System.monotonic_time(:millisecond)})
+          HalC2.PersistentTerm.put(key, {@latest, System.monotonic_time(:millisecond)})
           ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
 
           {:codex_command,
