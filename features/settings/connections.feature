@@ -1483,7 +1483,7 @@ Feature: Connections settings
       Then it sees that provider without its config
       And a 1Password provider's config reaches the client
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: An environment too old for secret providers asks to be updated
       Given "laptop" does not report that it keeps secret providers
       When the user opens the Secrets settings for "laptop"
