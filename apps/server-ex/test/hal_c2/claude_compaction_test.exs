@@ -111,6 +111,35 @@ defmodule HalC2.ClaudeCompactionTest do
     assert [%{"status" => "running"}] = World.runs(context, title)
   end
 
+  # Regression (the compaction property): a turn stopped after a usage limit refused it
+  # ends failed, and lost the steer Claude had not taken in without a word.
+  test "a stop after a usage limit still says which steer Claude may not have received",
+       %{context: context} do
+    title = "Limited, then stopped"
+    context = World.launch_on(context, title, "claudeAgent", "compact, then wait")
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "compaction"))
+    end)
+
+    claude_says(context, title, rejected(System.system_time(:second) + 3600))
+    [%{"id" => run}] = World.runs(context, title)
+    thread = World.thread_id(context, title)
+    steer = %{text: "Check the build first", attachments: [], priority: :next}
+    assert :ok = HalC2.Claude.ThreadRuntime.steer(thread, run, steer)
+    assert :ok = HalC2.Claude.ThreadRuntime.interrupt(thread, run)
+
+    state = World.await_runs(context, title, ["failed"])
+
+    assert [%{"title" => "Claude may not have received your steer", "message" => message}] =
+             Enum.filter(
+               StreamState.list(state, "turn-item"),
+               &(&1["type"] == "system_notice" and &1["title"] =~ "may not have received")
+             )
+
+    assert message =~ ~s("Check the build first")
+  end
+
   # Upstream #19583: Claude ends the user's "/compact" as a success whatever came of the
   # compaction, so only the failure it reported before says that a limit stopped it.
   describe "a \"/compact\" whose compaction failed" do

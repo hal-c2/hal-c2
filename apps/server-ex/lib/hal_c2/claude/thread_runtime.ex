@@ -6187,7 +6187,12 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp end_turn(state, status, failure, opts \\ []) do
     state = flush(state)
-    state = if status == "interrupted", do: announce_unheard_steers(state), else: state
+
+    # A stop that a usage limit landed on ends the turn "failed", and drops them as well.
+    state =
+      if status == "interrupted" or state.interrupted,
+        do: announce_unheard_steers(state),
+        else: state
 
     # Items and prompts still open when the turn ends are closed with it; background
     # work goes on after a completed turn, or one Claude never started (`:keep_background`).
