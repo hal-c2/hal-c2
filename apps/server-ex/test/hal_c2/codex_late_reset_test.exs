@@ -32,6 +32,8 @@ defmodule HalC2.CodexLateResetTest do
 
       receive do
         {:answer, answer} -> answer
+      after
+        30_000 -> nil
       end
     end
   end
