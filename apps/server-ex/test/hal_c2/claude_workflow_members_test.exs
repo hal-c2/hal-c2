@@ -105,7 +105,7 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
     for {named, n} <- Enum.with_index([outside, link, Path.join(folder, "../../../../../..")]) do
       flow = "flow-#{n}"
       launch(context, named, flow)
-      progress(context, [agent(0, "researcher")], flow)
+      progress(context, [agent(0, "researcher")], nil, flow)
       send_and_wait(context, :look_at_members)
       %{"childThreadId" => child} = member(context, "researcher", flow)
       assert [{"user_message", _, _}] = shown(child)
@@ -191,6 +191,137 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
     assert [_, {_, "Before", _}, {_, "After", _}] = shown(child)
   end
 
+  test "the workflow records its phases and members, with their counts, times and what they ran on",
+       %{context: context, folder: folder} do
+    launch(context, folder)
+
+    progress(
+      context,
+      [
+        %{"type" => "workflow_phase", "index" => 1, "title" => "Write"},
+        %{"type" => "workflow_phase", "index" => 0, "title" => "Read"},
+        agent(1, "writer", %{"state" => "queued", "phaseIndex" => 1, "queuedAt" => 1_000}),
+        agent(0, "researcher", %{
+          "model" => "claude-haiku-4-5",
+          "phaseIndex" => 0,
+          "phaseTitle" => "Read",
+          "queuedAt" => 1_000,
+          "startedAt" => 121_000,
+          "tokens" => 1_200,
+          "toolCalls" => 3,
+          # Neither a count nor a time.
+          "durationMs" => -1,
+          "lastProgressAt" => 130_000
+        })
+      ],
+      %{"total_tokens" => 1_200, "tool_uses" => 3, "duration_ms" => "long"}
+    )
+
+    write(folder, 0, [
+      reply("m1", %{"effort" => "high"}, %{"speed" => "fast"}),
+      # The same reply goes on, and names neither again.
+      reply("m1", %{}, %{}),
+      reply("m2", %{"effort" => "low", "isApiErrorMessage" => true}, %{})
+    ])
+
+    send_and_wait(context, :look_at_members)
+
+    assert %{"name" => "review-all", "totalTokens" => 1_200, "toolCalls" => 3} =
+             record = workflow(context)["workflow"]
+
+    refute Map.has_key?(record, "durationMs")
+    assert record["runHandles"] == %{"runId" => "wf-1", "transcriptDir" => folder}
+    assert Enum.map(record["phases"], & &1["title"]) == ["Read", "Write"]
+    researcher = member(context, "researcher")
+    writer = member(context, "writer")
+
+    assert record["agents"] == [
+             %{
+               "index" => 0,
+               "label" => "researcher",
+               "agentId" => "a0",
+               "childThreadId" => researcher["childThreadId"],
+               "state" => "running",
+               "phaseIndex" => 0,
+               "phaseTitle" => "Read",
+               "model" => researcher["model"],
+               "effort" => "high",
+               "speed" => "fast",
+               "attempt" => 1,
+               "totalTokens" => 1_200,
+               "toolCalls" => 3,
+               "queuedAt" => 1_000,
+               "startedAt" => 121_000
+             },
+             %{
+               "index" => 1,
+               "label" => "writer",
+               "agentId" => "a1",
+               "childThreadId" => writer["childThreadId"],
+               "state" => "queued",
+               "phaseIndex" => 1,
+               "attempt" => 1,
+               "queuedAt" => 1_000
+             }
+           ]
+
+    assert researcher["startedAt"] == "1970-01-01T00:02:01.000Z"
+    assert writer["startedAt"] == nil
+    progress(context, [agent(1, "writer", %{"startedAt" => 125_000})])
+    assert %{"startedAt" => "1970-01-01T00:02:05.000Z"} = member(context, "writer")
+  end
+
+  test "a member ended when it last got further, or after the time it took, and a retry has not",
+       %{context: context, folder: folder} do
+    launch(context, folder)
+    ran = %{"startedAt" => 120_000, "tokens" => 9}
+    done = Map.merge(ran, %{"state" => "done", "lastProgressAt" => 180_000})
+    took = Map.merge(ran, %{"state" => "error", "durationMs" => 50_000})
+    progress(context, [agent(0, "researcher", done), agent(1, "writer", took)])
+
+    assert %{"state" => "completed", "completedAt" => 180_000} = recorded(context, 0)
+    assert %{"state" => "failed", "completedAt" => 170_000} = recorded(context, 1)
+    send_and_wait(context, {:settle_member, @flow, 0, 1})
+    assert member(context, "researcher")["completedAt"] == "1970-01-01T00:03:00.000Z"
+
+    progress(context, [agent(0, "researcher", %{"attempt" => 2, "startedAt" => 200_000})])
+    again = recorded(context, 0)
+    assert %{"state" => "running", "attempt" => 2, "startedAt" => 200_000} = again
+    refute Map.has_key?(again, "completedAt") or Map.has_key?(again, "totalTokens")
+    assert member(context, "researcher")["completedAt"] == nil
+  end
+
+  test "a retry shows nothing twice, nor what its first try ran at",
+       %{context: context, folder: folder} do
+    launch(context, folder)
+    progress(context, [agent(0, "researcher")])
+    text = [%{"type" => "text", "text" => "Looking"}]
+
+    # Not read yet as the agent is tried again.
+    write(folder, 0, [
+      put_in(reply("r1", %{"effort" => "low"}, %{"speed" => "fast"})["message"]["content"], text)
+    ])
+
+    progress(context, [agent(0, "researcher", %{"attempt" => 2})])
+    send_and_wait(context, :look_at_members)
+
+    assert %{"attempt" => 2, "state" => "running"} = record = recorded(context, 0)
+    refute Map.has_key?(record, "effort") or Map.has_key?(record, "speed")
+    shown = shown(member(context, "researcher")["childThreadId"])
+    assert Enum.count(shown, &match?({"assistant_message", "Looking", _}, &1)) == 1
+  end
+
+  test "the record of a workflow ended without its runtime has no agent left running",
+       %{context: context, folder: folder} do
+    launch(context, folder)
+    progress(context, [agent(0, "researcher"), agent(1, "writer", %{"state" => "queued"})])
+    id = World.thread_id(context, @thread)
+    HalC2.Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => id})
+
+    states = for index <- [0, 1], do: recorded(context, index)["state"]
+    assert Enum.all?(states, &(&1 in ~w(cancelled interrupted)))
+  end
+
   # --- Claude's messages --------------------------------------------------------------------
 
   defp launch(context, folder, flow \\ @flow) do
@@ -226,8 +357,9 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
         do: claude_says(context, message)
   end
 
-  defp progress(context, agents, flow \\ @flow) do
-    report = Map.put(task("task_progress", flow), "workflow_progress", agents)
+  defp progress(context, agents, usage \\ nil, flow \\ @flow) do
+    said = %{"workflow_progress" => agents, "usage" => usage}
+    report = Map.merge(task("task_progress", flow), said)
     claude_says(context, report)
     _ = :sys.get_state(runtime(context))
   end
@@ -262,6 +394,11 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
 
   defp line(type, uuid, content),
     do: %{"type" => type, "uuid" => uuid, "message" => %{"role" => type, "content" => content}}
+
+  defp reply(id, fields, usage) do
+    message = %{"id" => id, "role" => "assistant", "content" => [], "usage" => usage}
+    Map.merge(%{"type" => "assistant", "uuid" => id, "message" => message}, fields)
+  end
 
   defp bash(id, command),
     do: %{"type" => "tool_use", "id" => id, "name" => "Bash", "input" => %{"command" => command}}
@@ -308,6 +445,9 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
     |> StreamState.list("subagent")
     |> Enum.find(&(&1["nativeTaskId"] in [flow, "task-#{flow}"]))
   end
+
+  defp recorded(context, index),
+    do: Enum.find(workflow(context)["workflow"]["agents"], &(&1["index"] == index))
 
   defp member(context, title, flow \\ @flow) do
     %{"childThreadId" => child} = workflow(context, flow)

@@ -11,6 +11,10 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
   anew adds only what the thread did not show. A member's end shows once it is settled,
   after what its transcript said last, and a call left open is then interrupted, never
   running. A member that runs again is the same one, its thread going on.
+
+  The workflow's own subagent records the same of each: it reads as ended from the moment
+  Claude says so, at the time Claude gave, and as started only once it ran. It names the
+  effort and speed of the latest reply read, and none of an earlier try's.
   """
 
   use ExUnit.Case, async: false
@@ -56,7 +60,9 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
     Process.put(:dir, dir)
 
     HalC2.Prop.start_services([{Store, path: Store.home_path()}, Streams])
-    {:ok, _} = Streams.commit(@thread, :thread, [{"thread", @thread, %{"s" => %{}}}])
+    selection = %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6"}
+    thread = %{"s" => %{"modelSelection" => selection}}
+    {:ok, _} = Streams.commit(@thread, :thread, [{"thread", @thread, thread}])
 
     ids = %{
       thread: @thread,
@@ -67,7 +73,8 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
     }
 
     sub = NativeSubagent.start(ids, "flow-1", %{"prompt" => "Review", "title" => "review"})
-    flow = ids |> WorkflowMembers.new(sub) |> WorkflowMembers.transcripts(dir, projects)
+    launch = %{"transcriptDir" => dir}
+    flow = ids |> WorkflowMembers.new(sub) |> WorkflowMembers.launched(launch, projects)
     Process.put(:flow, flow)
   end
 
@@ -78,7 +85,8 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
   # after them; read: how many of them were read; anew: how the file was written anew
   # since, if it was; shown: what its thread shows, as {entry, status}, in order; said:
   # what it said last; status: the subagent's; ended: how it ended, until it runs again;
-  # done: whether its thread shows that.
+  # done: whether its thread shows that; ran: the number of the latest reply read, whose
+  # line says what it ran on; ended_at: when it ended, as Claude said.
   def initial_state, do: %{over: false, n: 0, members: %{}}
 
   @member %{
@@ -91,7 +99,9 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
     said: nil,
     status: "running",
     ended: nil,
-    done: false
+    done: false,
+    ran: nil,
+    ended_at: nil
   }
 
   def command(%{members: members} = state) do
@@ -224,14 +234,27 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
     do: update_in(state.members, &Map.new(&1, fn {i, m} -> {i, looked(m)} end))
 
   def next_state(state, _res, {:call, _, :ends, [i, status]}),
-    do: update_in(state.members[i], &%{&1 | ended: &1.ended || status})
+    do:
+      update_in(
+        state.members[i],
+        &if(&1.ended, do: &1, else: %{&1 | ended: status, ended_at: at(&1.attempt)})
+      )
 
   def next_state(state, _res, {:call, _, :late, _}), do: state
 
   def next_state(state, _res, {:call, _, :again, [i]}) do
     update_in(state.members[i], fn m ->
       m = if m.done, do: %{m | said: nil}, else: m |> looked() |> cut()
-      %{m | attempt: m.attempt + 1, status: "running", ended: nil, done: false}
+
+      %{
+        m
+        | attempt: m.attempt + 1,
+          status: "running",
+          ended: nil,
+          done: false,
+          ran: nil,
+          ended_at: nil
+      }
     end)
   end
 
@@ -250,7 +273,8 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
   def next_state(state, _res, {:call, _, :settle, _}), do: state
 
   def next_state(state, _res, {:call, _, :workflow_ends, [status]}) do
-    members = Map.new(state.members, fn {i, m} -> {i, %{m | ended: m.ended || status}} end)
+    ended = &if(&1.ended, do: &1, else: %{&1 | ended: status, ended_at: :then})
+    members = Map.new(state.members, fn {i, m} -> {i, ended.(m)} end)
     %{state | over: true, members: members}
   end
 
@@ -264,14 +288,17 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
     %{m | read: length(m.file), anew: false}
   end
 
-  defp shows({_, kind}, m) when kind in [:prompt, :meta, :signed, :noise], do: m
+  defp shows({_, kind}, m) when kind in [:prompt, :meta, :noise], do: m
+  defp shows({n, :signed}, m), do: %{m | ran: n}
 
-  defp shows({_, {:says, size}} = entry, m) do
-    if size > FileTail.longest(), do: m, else: %{shown(m, entry, "completed") | said: entry}
+  defp shows({n, {:says, size}} = entry, m) do
+    if size > FileTail.longest(),
+      do: m,
+      else: %{shown(m, entry, "completed") | said: entry, ran: n}
   end
 
-  defp shows({_, :thinks} = entry, m), do: shown(m, entry, "completed")
-  defp shows({_, :call} = entry, m), do: shown(m, entry, "running")
+  defp shows({n, :thinks} = entry, m), do: %{shown(m, entry, "completed") | ran: n}
+  defp shows({n, :call} = entry, m), do: %{shown(m, entry, "running") | ran: n}
 
   defp shows({_, {:result, n}}, m) do
     call = {n, :call}
@@ -300,11 +327,19 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
       for {i, m} <- after_it.members, into: %{} do
         shown = for {{n, kind}, status} <- m.shown, do: {name(n, kind), status}
         result = if m.done and m.said, do: text(m.said)
-        {i, %{status: m.status, result: result, shown: shown}}
+        started = if m.attempt == 1, do: 1, else: 2
+
+        record =
+          [m.ended || "running", m.attempt, started, m.ended_at, m.ran && "e#{m.ran}", speed(m)]
+
+        {i, %{status: m.status, result: result, shown: shown, record: record}}
       end
 
     seen == expected and answers?(fun, state, after_it, answer)
   end
+
+  # Every third reply names no speed.
+  defp speed(%{ran: n}), do: if(n && rem(n, 3) != 0, do: "s#{n}")
 
   # Whose settling is asked for: those that ended just now.
   defp answers?(fun, state, after_it, answer)
@@ -321,7 +356,16 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
 
   defp line({n, kind} = entry) do
     message = fn role, content ->
-      %{"type" => role, "uuid" => "u#{n}", "message" => %{"role" => role, "content" => content}}
+      message = %{"role" => role, "content" => content}
+
+      if role == "assistant" do
+        message =
+          Map.merge(message, %{"id" => "m#{n}", "usage" => %{"speed" => speed(%{ran: n})}})
+
+        %{"type" => role, "uuid" => "u#{n}", "effort" => "e#{n}", "message" => message}
+      else
+        %{"type" => role, "uuid" => "u#{n}", "message" => message}
+      end
     end
 
     line =
@@ -369,8 +413,14 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
   # --- the real thing -------------------------------------------------------------------
 
   def begins(i), do: hear(%{"index" => i, "state" => "start", "startedAt" => 1})
-  def ends(i, "completed"), do: hear(%{"index" => i, "state" => "done"})
-  def ends(i, "failed"), do: hear(%{"index" => i, "state" => "error"})
+  def ends(i, "completed"), do: hear(ending(i, "done"))
+  def ends(i, "failed"), do: hear(ending(i, "error"))
+
+  defp ending(i, state),
+    do: %{"index" => i, "state" => state, "lastProgressAt" => at(attempt(i))}
+
+  # When try `attempt` got as far as it did.
+  defp at(attempt), do: 1_000_000 + attempt
 
   # A report from before it ran, of this try or the one before.
   def late(i, back),
@@ -421,7 +471,8 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
         entry
       )
 
-    {flow, ended} = WorkflowMembers.heard(flow(), [entry], writer())
+    report = %{"workflow_progress" => [entry]}
+    {flow, ended} = WorkflowMembers.heard(flow(), report, writer())
     put(flow, ended)
   end
 
@@ -439,6 +490,8 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
   defp seen do
     flow = flow()
     subagents = StreamState.get(Streams.state(flow.ids.thread), "subagent")
+    own = StreamState.fetch(Streams.state(@thread), "subagent", flow.sub.id)
+    record = Map.new(get_in(own, ["workflow", "agents"]) || [], &{&1["index"], &1})
 
     for {i, %{sub: sub}} <- flow.members, into: %{} do
       items =
@@ -453,7 +506,15 @@ defmodule HalC2.ClaudeWorkflowMembersPropTest do
         end
 
       %{"status" => status, "result" => result} = subagents[sub.id]
-      {i, %{status: status, result: first(result), shown: shown}}
+      agent = record[i]
+      # One the workflow's end took with it ended then, whenever that was.
+      ended_at = if at = agent["completedAt"], do: if(at < 2_000_000, do: at, else: :then)
+
+      record =
+        [agent["state"], agent["attempt"], agent["startedAt"], ended_at] ++
+          [agent["effort"], agent["speed"]]
+
+      {i, %{status: status, result: first(result), shown: shown, record: record}}
     end
   end
 
