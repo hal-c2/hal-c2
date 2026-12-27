@@ -15,6 +15,7 @@ defmodule HalC2.Acp.OpencodeRepliesTest do
   @script Path.expand("../support/fake_acp_scripted.py", __DIR__)
   @model %{"instanceId" => "opencode", "model" => "fake/one"}
   @tid "opencode-replies-thread"
+  @parent "opencode-replies-parent"
 
   describe "Activity" do
     test "tells of the thread's own session only when OpenCode set it to work itself" do
@@ -210,6 +211,40 @@ defmodule HalC2.Acp.OpencodeRepliesTest do
       assert ended(1) == "completed"
       File.write!(Path.join(fake, "child"), "")
       await(fn -> match?([%{"status" => "completed"}], subagents()) end)
+    end
+
+    test "the caller of a delegated thread hears the reply", %{fake: fake} do
+      delegated()
+
+      configure(fake, [
+        launch("Started."),
+        child_ends("CHILD_OK"),
+        wakes("CHILD_OK"),
+        said("The subagent says OK."),
+        replied("The subagent says OK.")
+      ])
+
+      prompt("m1", "go")
+      assert %{"status" => "completed", "result" => result} = await(&settled/0)
+      assert result =~ "The subagent says OK."
+    end
+
+    # Nothing else tells the caller while the agent's process lives.
+    test "the caller of a delegated thread hears of an end whose reply was missed",
+         %{fake: fake} do
+      for {steps, name} <- [
+            {[%{"hangUp" => true}, child_ends("CHILD_OK")], "the end was missed too"},
+            {[child_ends("CHILD_OK"), %{"hangUp" => true}], "the end was heard"}
+          ] do
+        delegated()
+        configure(fake, [launch("Started."), %{"waitFile" => name}, steps])
+        before = length(runs())
+        prompt(name, "go")
+        assert ended(before + 1) == "completed"
+        assert settled() == nil
+        File.write!(Path.join(fake, name), "")
+        assert %{"status" => "completed"} = await(&settled/0)
+      end
     end
 
     # The MC asks which sessions work once the events are followed again.
@@ -448,6 +483,45 @@ defmodule HalC2.Acp.OpencodeRepliesTest do
     |> Enum.filter(&(&1["type"] == "assistant_message"))
     |> Enum.sort_by(& &1["ordinal"])
     |> Enum.map(& &1["text"])
+  end
+
+  # Makes the thread one that a running task of another delegated to.
+  defp delegated do
+    at = DateTime.to_iso8601(DateTime.utc_now())
+    open = %{"threadId" => @parent, "status" => "running", "startedAt" => at}
+
+    task =
+      Map.merge(open, %{
+        "id" => "task",
+        "origin" => "app_owned",
+        "runId" => "parent-run",
+        "childThreadId" => @tid,
+        "title" => "Task",
+        "completionWake" => "always",
+        "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+      })
+
+    commit(@parent, [
+      {"thread", @parent, %{"id" => @parent, "projectId" => "project-1"}},
+      {"run", "parent-run", Map.merge(open, %{"id" => "parent-run", "ordinal" => 1})},
+      {"subagent", "task", task},
+      {"node", "task", Map.put(open, "id", "task")}
+    ])
+
+    lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => @parent}
+    commit(@tid, [{"thread", @tid, %{"lineage" => lineage}}])
+    :ok = HalC2.Streams.subscribe(@parent, self(), nil)
+  end
+
+  defp commit(id, entities) do
+    changes = for {kind, eid, s} <- entities, do: {kind, eid, %{"s" => s}}
+    {:ok, _} = HalC2.Streams.commit(id, :thread, changes)
+  end
+
+  # The task the thread was delegated, once it has ended.
+  defp settled do
+    task = StreamState.get(HalC2.Streams.state(@parent), "subagent")["task"]
+    if task["status"] != "running", do: task
   end
 
   # What the MC answered the agent's request `id`.

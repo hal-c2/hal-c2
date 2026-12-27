@@ -5806,7 +5806,8 @@ defmodule HalC2.Acp.ThreadRuntime do
         tell(ended, ended_name(state, running, task), status)
 
       # OpenCode 1 goes on by itself with what the subagent said (`reply_begun/2`): the
-      # run that shows it ends what the thread was delegated.
+      # run that shows it ends what the thread was delegated. Should the MC miss that, the
+      # next list of the sessions that work does (`child_ask/2`).
       ended.server != nil and status != "interrupted" ->
         name = ended_name(state, running, task)
         %{ended | finished: ended.finished ++ ["#{name} (#{status})"]}
@@ -7091,9 +7092,21 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     state = Enum.reduce(over, state, &end_task(&2, &1, "completed"))
 
-    if state.session_id not in sessions and OpenCode.Replies.running?(replies(state)),
-      do: reply_ended(state, {:completed, nil}),
-      else: state
+    replying? = OpenCode.Replies.running?(replies(state))
+
+    cond do
+      replying? and state.session_id not in sessions ->
+        reply_ended(state, {:completed, nil})
+
+      # What OpenCode says of a subagent that ended may have begun unseen as well. No run
+      # is sure to show it, so the caller of a delegated thread hears now.
+      not replying? and state.turn == nil and state.finished != [] ->
+        Orchestration.Delegation.work_ended(state.thread_id)
+        state
+
+      true ->
+        state
+    end
   end
 
   defp background_session?(state, session),
