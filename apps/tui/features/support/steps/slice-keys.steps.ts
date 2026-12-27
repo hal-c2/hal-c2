@@ -8,12 +8,13 @@ import { step } from "../../steps.ts";
 import {
   chordLabel,
   describeAction,
+  KEYBINDING_GROUPS,
   KEYMAP_LAYERS,
   LEADER_ACTIONS,
   type KeyBindingGroup,
 } from "../../../src/keymap.ts";
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
-import { readUserConfig, saveKeymapRebind } from "../../../src/host/userConfig.ts";
+import { readUserConfig, resetKeymapFile, saveKeymapRebind } from "../../../src/host/userConfig.ts";
 import { objectRows } from "../design.ts";
 import { actionNamed } from "../keyNames.ts";
 import { configDir, writeFile, type PluginWorld } from "../pluginWorld.ts";
@@ -72,6 +73,7 @@ async function startWithKeymap(
       features: {
         ...ctx.hostOptions?.features,
         saveKeymap: (action, chord) => saveKeymapRebind(configDir(ctx), action, chord),
+        resetKeymap: () => resetKeymapFile(configDir(ctx)),
       },
     };
   };
@@ -482,4 +484,111 @@ step("the keybinding reference is open in settings", async (ctx: World) => {
   await settle(ctx);
   expect(mode(ctx)).toBe("settings");
   expect(JSON.stringify(ctx.host!.state.get("settings"))).not.toContain("^T");
+});
+
+// --- Resetting every key (plugins/keymaps.feature) --------------------------------
+
+/** What each key runs at the prompt, and in the thread list, once the user pressed it. */
+async function runsOf(ctx: World, keys: ReadonlyArray<string>, inList = false) {
+  const runs: Record<string, string | undefined> = {};
+  // Back at the prompt with nothing open, whatever the key before opened.
+  const toPrompt = async () => {
+    for (let i = 0; i < 3 && mode(ctx) !== "compose"; i += 1) {
+      // The drawer passes Esc on to its shell, so close it instead.
+      if (mode(ctx) === "terminal") {
+        ctx.host!.dispatch("terminal.toggle");
+        await settle(ctx);
+      } else await pressKey(ctx, "Esc");
+    }
+    expect(mode(ctx)).toBe("compose");
+  };
+  for (const key of keys) {
+    await toPrompt();
+    if (inList) {
+      ctx.host!.dispatch("sidebar.list.focus");
+      await settle(ctx);
+      expect(mode(ctx)).toBe("list");
+    }
+    await pressed(ctx, key);
+    runs[key] = ctx.dispatched![0]?.action;
+  }
+  await toPrompt();
+  return runs;
+}
+
+const PROMPT_KEYS = ["Ctrl+K", "Ctrl+N", "Ctrl+T", "Ctrl+E", "Ctrl+O"];
+const LIST_KEYS = ["j", "x"];
+const DEFAULT_RUNS = {
+  "Ctrl+K": "palette.open",
+  "Ctrl+N": "thread.new",
+  "Ctrl+T": undefined,
+  "Ctrl+E": "terminal.toggle",
+  "Ctrl+O": KEYMAP_LAYERS.compose["ctrl+o" as never] as string | undefined,
+};
+
+step("the user has several keybinding overrides", async (ctx: KeysWorld) => {
+  // Every kind there is: a key added, one taken away, one given another action, a
+  // command moved from the client, and the thread list's own section.
+  ctx.keymapFile = {
+    "ctrl+t": "thread.new",
+    "ctrl+k": null,
+    "ctrl+n": "palette.open",
+    rebound: { "terminal.toggle": "ctrl+o" },
+    list: { j: null, x: "next" },
+  };
+  await startWithKeymap(ctx);
+  expect(await runsOf(ctx, PROMPT_KEYS)).toEqual({
+    "Ctrl+K": undefined,
+    "Ctrl+N": "palette.open",
+    "Ctrl+T": "thread.new",
+    "Ctrl+E": undefined,
+    "Ctrl+O": "terminal.toggle",
+  });
+  expect(await runsOf(ctx, LIST_KEYS, true)).toEqual({ j: undefined, x: "thread.next" });
+});
+
+step("the user resets keybindings to the defaults", async (ctx: KeysWorld) => {
+  // From settings: r lists the keys, and the last line of that list resets them.
+  ctx.host!.dispatch("settings.open");
+  await settle(ctx);
+  await pressKey(ctx, "r");
+  await settle(ctx);
+  expect(select(ctx).options.at(-1)!.label).toBe("Reset every key…");
+  while (select(ctx).index < select(ctx).options.length - 1) await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  // It asks first, and keeping them is what Enter does unless the user moves.
+  expect(select(ctx).options.map((option) => option.label)).toEqual([
+    "Keep my keys",
+    "Reset to the defaults",
+  ]);
+  await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step("only the built-in bindings apply", async (ctx: KeysWorld) => {
+  expect(status(ctx)).toEqual({
+    kind: "success",
+    text: "Every key is the default again. Yours are kept in keymap.json.bak.",
+  });
+  const builtIn = async () => {
+    expect(await runsOf(ctx, PROMPT_KEYS)).toEqual(DEFAULT_RUNS);
+    expect(await runsOf(ctx, LIST_KEYS, true)).toEqual({ j: "thread.next", x: undefined });
+    // What the reference lists is the built-in keymap, key for key.
+    const { groups } = ctx.host!.state.get("keybindings") as { groups: KeyBindingGroup[] };
+    expect(groups.map(({ bindings }) => bindings.map(({ keys }) => keys))).toEqual(
+      KEYBINDING_GROUPS.map(({ bindings }) => bindings.map(({ keys }) => keys)),
+    );
+  };
+  await builtIn();
+  // And after a restart, which reads the file again.
+  await ctx.app!.destroy();
+  ctx.host!.destroy();
+  delete ctx.app;
+  delete ctx.host;
+  delete ctx.qml?.keymap;
+  delete ctx.prepare;
+  await startWithKeymap(ctx, undefined, { restart: true });
+  await builtIn();
 });

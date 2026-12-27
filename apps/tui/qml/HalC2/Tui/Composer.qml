@@ -316,7 +316,9 @@ Item {
                 keyBindings: [
                     { name: "return", shift: true, action: "newline" },
                     { name: "kpenter", shift: true, action: "newline" },
-                    { name: "linefeed", action: "newline" }
+                    { name: "linefeed", action: "newline" },
+                    { name: "z", ctrl: true, action: "undo" },
+                    { name: "_", ctrl: true, action: "undo" }
                 ]
                 color: Theme.colors.text
                 focusedColor: Theme.colors.text

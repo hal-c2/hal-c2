@@ -20,6 +20,17 @@ export function saveKeymapRebind(configDir: string, action: string, chord: strin
   NodeFS.writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
 }
 
+/**
+ * Set `<configDir>/keymap.json` aside as `keymap.json.bak`, so the next start has only
+ * the built-in keys. Answers the copy's name; null when there was no file.
+ */
+export function resetKeymapFile(configDir: string): string | null {
+  const path = NodePath.join(configDir, KEYMAP_FILE);
+  if (!NodeFS.existsSync(path)) return null;
+  NodeFS.renameSync(path, `${path}.bak`);
+  return `${KEYMAP_FILE}.bak`;
+}
+
 export const KEYMAP_FILE = "keymap.json";
 export const PLUGINS_DIR = "plugins";
 
