@@ -510,8 +510,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const activate = (projectId: string): boolean => {
     if (!projects().some((project) => project.id === projectId)) return false;
     pendingProjectId = null;
-    const scope = store.getState().projectScopeId;
-    if (scope !== null && scope !== projectId) store.setProjectScope(projectId);
+    store.followProject(projectId);
     close();
     options.openDraft(projectId);
     store.setStatus("Project added. What should we build?", "success");

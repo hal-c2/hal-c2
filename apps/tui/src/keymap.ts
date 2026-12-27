@@ -277,6 +277,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         actions: ["select.favorite", "select.hide"],
       },
       {
+        keys: "Space",
+        description: "Project filter: add or remove the highlighted project",
+        chords: ["space"],
+        actions: ["select.toggle"],
+      },
+      {
         keys: "^P",
         description: "Back to the prompt from any pane · Spaces: the open page's prompt",
         chords: ["ctrl+p"],
@@ -505,6 +511,7 @@ export const KEYMAP_LAYERS = {
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",
+    space: "select.toggle",
   },
   contextMenu: {
     "up, k": "contextMenu.previous",

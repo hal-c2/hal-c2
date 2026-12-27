@@ -11,6 +11,7 @@ import {
 } from "../projectCheckouts.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import { previewAddressProblem } from "./previewAddress.ts";
+import { soleProjectScope } from "../../store.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 const URL_IN_OUTPUT = /https?:\/\/[^\s"'<>)\]]+/g;
@@ -38,7 +39,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         ? selection.id
         : selection?.kind === "thread"
           ? (current.shell?.threads.find((thread) => thread.id === selection.id)?.projectId ?? null)
-          : current.projectScopeId;
+          : soleProjectScope(current);
     return (
       projects.find((candidate) => candidate.id === id) ??
       (id === null && projects.length === 1 ? projects[0]! : null)

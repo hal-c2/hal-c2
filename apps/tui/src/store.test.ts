@@ -6,6 +6,7 @@ import type {
   TuiClient,
   TuiThreadPage,
 } from "./connection.ts";
+import { memoryProjectFilter } from "./host/projectFilterSetting.ts";
 import { createStore, outcomeLines } from "./store.ts";
 
 /** A fake TuiClient that captures the shell/thread callbacks so the test can drive them. */
@@ -125,9 +126,41 @@ describe("createStore", () => {
     const store = createStore(f.client);
     store.start();
     f.pushShell(oneProjectTwoThreads);
-    store.toggleProject("p1");
-    expect(store.getState().projectScopeId).toBe("p1");
+    store.setProjectScope(["p1"]);
+    expect(store.getState().projectScopeIds).toEqual(["p1"]);
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
+  });
+
+  it("Given a filter of several projects, when one is deleted, then the others still filter", () => {
+    const f = fakeClient();
+    const store = createStore(f.client, { projectFilter: memoryProjectFilter(["p1", "p2"]) });
+    store.start();
+    const p1 = { id: "p1", title: "P1" };
+    const p2 = { id: "p2", title: "P2" };
+    // A saved filter waits for a project whose machine reports later.
+    f.pushShell(shell([p1], []));
+    expect(store.getState().projectScopeIds).toEqual(["p1"]);
+    f.pushShell(shell([p1, p2], []));
+    expect(store.getState().projectScopeIds).toEqual(["p1", "p2"]);
+    f.pushShell(shell([p2], []));
+    expect(store.getState().projectScopeIds).toEqual(["p2"]);
+    f.pushShell(shell([], []));
+    expect(store.getState().projectScopeIds).toEqual([]);
+  });
+
+  it("Given a filter, when the user follows a thread into another project, then it is shown", () => {
+    const projectFilter = memoryProjectFilter();
+    const store = createStore(fakeClient().client, { projectFilter });
+    const followed = (scope: string[], projectId: string) => {
+      store.setProjectScope(scope);
+      store.followProject(projectId);
+      expect(projectFilter.load()).toEqual(store.getState().projectScopeIds);
+      return store.getState().projectScopeIds;
+    };
+    expect(followed([], "p3")).toEqual([]);
+    expect(followed(["p1"], "p3")).toEqual(["p3"]);
+    expect(followed(["p1", "p2"], "p2")).toEqual(["p1", "p2"]);
+    expect(followed(["p1", "p2"], "p3")).toEqual(["p1", "p2", "p3"]);
   });
 
   it("Given a flat list, when moving the selection down, then it selects the next thread", () => {
@@ -135,7 +168,7 @@ describe("createStore", () => {
     const store = createStore(f.client);
     store.start();
     f.pushShell(oneProjectTwoThreads);
-    store.toggleProject("p1");
+    store.setProjectScope(["p1"]);
     store.moveSelection(1);
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t2" });
     expect(f.threadSubs).toContain("t2");
@@ -146,7 +179,7 @@ describe("createStore", () => {
     const store = createStore(f.client);
     store.start();
     f.pushShell(oneProjectTwoThreads);
-    store.toggleProject("p1");
+    store.setProjectScope(["p1"]);
     store.selectThreadByIndex(2);
     // threads sorted by updatedAt desc → [t1, t2]; index 2 is t2.
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t2" });
@@ -157,7 +190,7 @@ describe("createStore", () => {
     const store = createStore(f.client);
     store.start();
     f.pushShell(oneProjectTwoThreads);
-    store.toggleProject("p1");
+    store.setProjectScope(["p1"]);
     store.selectThreadByIndex(1);
     store.moveThreadSelection(1);
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t2" });
@@ -202,7 +235,7 @@ describe("createStore", () => {
         ],
       ),
     );
-    store.toggleProject("p1");
+    store.setProjectScope(["p1"]);
     store.select({ kind: "thread", id: "t1" });
     store.setFilter("theme");
     expect(store.getState().filter).toBe("theme");

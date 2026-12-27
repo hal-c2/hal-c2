@@ -60,7 +60,7 @@ const build = (
     shown?: number;
     selected?: string | null;
     filter?: string;
-    project?: string | null;
+    projects?: ReadonlyArray<string>;
     showPlugins?: boolean;
     working?: boolean;
   } = {},
@@ -71,7 +71,7 @@ const build = (
     input.shown ?? SIDEBAR_SETTLED_INITIAL_COUNT,
     input.selected ?? null,
     input.filter ?? "",
-    input.project ?? null,
+    input.projects,
     NOW,
     input.showPlugins ?? false,
     undefined,
@@ -156,7 +156,7 @@ describe("Sidebar V2 row model", () => {
       thread("beta-login", "p2", { title: "Login throttle" }),
     ]);
 
-    expect(build(snapshot, { project: "p1" }).map((row) => row.id)).toEqual([
+    expect(build(snapshot, { projects: ["p1"] }).map((row) => row.id)).toEqual([
       "alpha-login",
       "alpha-theme",
     ]);

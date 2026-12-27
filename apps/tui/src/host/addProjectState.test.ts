@@ -18,9 +18,9 @@ async function localFolder(
   const store = {
     getState: () => ({
       shell: { projects: [{ id: "p-notes", title: "notes", workspaceRoot: "/work/notes" }] },
-      projectScopeId: null,
+      projectScopeIds: [],
     }),
-    setProjectScope: () => {},
+    followProject: () => {},
     setStatus: (text: string) => statuses.push(text),
   } as unknown as Store;
   const controller = createAddProjectController({
@@ -117,7 +117,7 @@ async function browsing(
       }),
     } as unknown as AddProjectControllerOptions["client"],
     store: {
-      getState: () => ({ shell: { projects: [] }, projectScopeId: null }),
+      getState: () => ({ shell: { projects: [] }, projectScopeIds: [] }),
       setStatus: () => {},
     } as unknown as Store,
     currentProjectCwd: () => null,

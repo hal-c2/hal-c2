@@ -387,6 +387,8 @@ export interface TuiSelectState {
     readonly description: string;
     /** Listed but not choosable. */
     readonly disabled?: boolean;
+    /** Whether it is part of the choice, in a picker that takes several. */
+    readonly checked?: boolean;
   }>;
   readonly index: number;
   /** The picker has a search field; `query` is what was typed into it. */
@@ -528,6 +530,8 @@ interface SelectOption {
   readonly description: string;
   readonly value: string;
   readonly disabled?: boolean;
+  /** Whether it is part of the choice, in a picker that takes several. */
+  readonly checked?: boolean;
   /** The whole text, shown wrapped under the list while this option is highlighted. */
   readonly detail?: string;
   /** The label is a hyperlink (OSC 8) to this address: the terminal opens it on Ctrl-click. */
@@ -1763,10 +1767,14 @@ export function createComposer(options: ComposerOptions): Composer {
     return fitHint(
       [
         { text: "↑/↓ or click", rank: 0 },
-        { text: `Enter ${shown.request?.verbs?.enter ?? "apply"}`, rank: 2 },
+        {
+          text: `Enter ${shown.request?.verbs?.enter ?? (shown.kind === "project-scope" ? "only this" : "apply")}`,
+          rank: 2,
+        },
         ...(shown.kind === "model"
           ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
           : []),
+        ...(shown.kind === "project-scope" ? key("select.toggle", "add/remove", 3) : []),
         { text: `Esc ${shown.request?.verbs?.escape ?? "cancel"}`, rank: 1 },
       ],
       room,
@@ -1826,6 +1834,9 @@ export function createComposer(options: ComposerOptions): Composer {
         active,
         name: styled(
           chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
+          ...(option.checked === undefined
+            ? []
+            : [chunk(option.checked ? "✓ " : "  ", { fg: palette.accent })]),
           chunk(clip(option.label, labelRoom), {
             fg: active && !option.disabled ? palette.text : palette.dim,
             ...(option.href ? { link: option.href, underline: true } : {}),
@@ -1867,10 +1878,11 @@ export function createComposer(options: ComposerOptions): Composer {
           title: picker.title,
           hint: pickerHint(picker),
           status: picker.status,
-          options: picker.options.map(({ label, description, disabled }) => ({
+          options: picker.options.map(({ label, description, disabled, checked }) => ({
             label,
             description,
             ...(disabled ? { disabled } : {}),
+            ...(checked === undefined ? {} : { checked }),
           })),
           index: picker.index,
           searchable: isSearchable(picker),
@@ -2445,20 +2457,7 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The thread list's project row: every project, or all of them. */
   const openProjectScopePicker = () => {
     if (toggles("project-scope")) return;
-    const current = store.getState();
-    const { pickable, pinned } = organizeProjects(projects());
-    const options: SelectOption[] = [
-      {
-        label: "All projects",
-        description: "Show threads from every project.",
-        value: ALL_PROJECTS,
-      },
-      ...pickable.map((project) => ({
-        label: projectLabel(project),
-        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
-        value: project.id as string,
-      })),
-    ];
+    const options = projectScopeOptions();
     openPicker({
       kind: "project-scope",
       title: "project",
@@ -2466,11 +2465,43 @@ export function createComposer(options: ComposerOptions): Composer {
       options,
       index: Math.max(
         0,
-        current.projectScopeId === null
-          ? 0
-          : options.findIndex((option) => option.value === current.projectScopeId),
+        options.findIndex((option) => option.checked),
       ),
     });
+  };
+  const projectScopeOptions = (): SelectOption[] => {
+    const scope = store.getState().projectScopeIds;
+    const { pickable, pinned } = organizeProjects(projects());
+    return [
+      {
+        label: "All projects",
+        description: "Show threads from every project.",
+        value: ALL_PROJECTS,
+        checked: scope.length === 0,
+      },
+      ...pickable.map((project) => ({
+        label: projectLabel(project),
+        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
+        value: project.id as string,
+        checked: scope.includes(project.id),
+      })),
+    ];
+  };
+  /** Adds the highlighted project to the filter, or takes it out; the picker stays open. */
+  const toggleProjectScope = (): boolean => {
+    const value = picker?.kind === "project-scope" && picker.options[picker.index]?.value;
+    if (!picker || !value) return false;
+    const scope = store.getState().projectScopeIds;
+    setProjectScope(
+      value === ALL_PROJECTS
+        ? []
+        : scope.includes(value)
+          ? scope.filter((id) => id !== value)
+          : [...scope, value],
+    );
+    picker = { ...picker, options: projectScopeOptions() };
+    publish();
+    return true;
   };
 
   /** Where a page's ask runs: this MC's projects. */
@@ -2512,14 +2543,13 @@ export function createComposer(options: ComposerOptions): Composer {
       },
     });
 
-  const setProjectScope = (value: string) => {
-    const projectScopeId = value === ALL_PROJECTS ? null : value;
-    store.setProjectScope(projectScopeId);
-    const title =
-      store.getState().shell?.projects.find((project) => project.id === projectScopeId)?.title ??
-      projectScopeId;
+  const setProjectScope = (projectIds: ReadonlyArray<string>) => {
+    store.setProjectScope(projectIds);
+    const titles = projectIds.map(
+      (id) => projects().find((project) => project.id === id)?.title ?? id,
+    );
     store.setStatus(
-      projectScopeId === null ? "Showing all projects." : `Project → ${title}`,
+      titles.length === 0 ? "Showing all projects." : `Project → ${titles.join(", ")}`,
       "success",
     );
   };
@@ -3025,7 +3055,7 @@ export function createComposer(options: ComposerOptions): Composer {
         ? idFromKey(key)
         : selection?.kind === "project"
           ? selection.id
-          : (thread?.projectId ?? current.projectScopeId);
+          : (thread?.projectId ?? current.projectScopeIds[0] ?? null);
     // An archived project still takes a thread the user starts in it, never by default.
     const { pickable, archived } = organizeProjects(projects());
     const list = [...pickable, ...archived.filter(({ id }) => id === selectedProjectId)];
@@ -3217,9 +3247,7 @@ export function createComposer(options: ComposerOptions): Composer {
               return;
             }
             closeNewThread();
-            // The user follows the thread: a list scoped to another project would hide it.
-            const scope = store.getState().projectScopeId;
-            if (scope !== null && scope !== placed.id) store.setProjectScope(placed.id);
+            store.followProject(placed.id);
             store.openMade(threadId);
             store.setStatus(
               elsewhere && placed.machine
@@ -4227,7 +4255,7 @@ export function createComposer(options: ComposerOptions): Composer {
         setWorkspaceMode(value as NewThreadWorkspaceMode);
         return;
       case "project-scope":
-        setProjectScope(value);
+        setProjectScope(value === ALL_PROJECTS ? [] : [value]);
         return;
       case "choice":
         current.request?.onChoose(value);
@@ -4561,6 +4589,9 @@ export function createComposer(options: ComposerOptions): Composer {
       case "select.close":
         closePicker();
         return true;
+      // Declined in any other picker, so a search field still takes the space.
+      case "select.toggle":
+        return toggleProjectScope();
       // Declined off a model row, so the chord reaches the focused field.
       case "select.favorite":
         return changeModelPreference("favorite");

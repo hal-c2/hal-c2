@@ -29,7 +29,13 @@ import {
 import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
 import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
-import { createStore, shellSummary, type StatusKind, type StoreState } from "../store.ts";
+import {
+  createStore,
+  shellSummary,
+  soleProjectScope,
+  type StatusKind,
+  type StoreState,
+} from "../store.ts";
 import { setNerdFont } from "../icons.ts";
 import {
   COLOUR_THEME_CHOICES,
@@ -55,6 +61,7 @@ import {
   memoryEffortDisplay,
   type EffortDisplayStore,
 } from "./effortDisplaySetting.ts";
+import type { ProjectFilterStore } from "./projectFilterSetting.ts";
 import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
@@ -203,6 +210,8 @@ export interface HostOptions {
   readonly effortDisplay?: EffortDisplayStore;
   /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
   readonly workingSection?: WorkingSectionStore;
+  /** Where this device keeps the projects the thread list is filtered to (default: this run only). */
+  readonly projectFilter?: ProjectFilterStore;
   /** This device's colour theme; kept only for the run when absent. */
   readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
@@ -350,7 +359,10 @@ const SHOWN_WITH_THE_THREADS = new Set([
 export function createHost(options: HostOptions): Host {
   const { client, log } = options;
   const now = options.now ?? (() => new Date().toISOString());
-  const store = createStore(client, { now });
+  const store = createStore(client, {
+    now,
+    ...(options.projectFilter ? { projectFilter: options.projectFilter } : {}),
+  });
   const workingSections = options.workingSection ?? memoryWorkingSection();
   store.setWorkingShelf(workingSections.load());
   const colourThemes = options.colourTheme ?? memoryColourTheme();
@@ -507,7 +519,7 @@ export function createHost(options: HostOptions): Host {
       next.settledShown,
       next.selection?.kind === "thread" ? next.selection.id : null,
       next.filter,
-      next.projectScopeId,
+      next.projectScopeIds,
       now(),
       next.showSettledPluginThreads,
       pluginParts.listed,
@@ -696,7 +708,7 @@ export function createHost(options: HostOptions): Host {
       rows: rowsNow(next),
       selectedThreadId,
       selection: next.selection,
-      projectScopeId: next.projectScopeId,
+      projectScopeIds: next.projectScopeIds,
       filter: next.filter,
       now: at,
       settlementSupported,
@@ -742,7 +754,7 @@ export function createHost(options: HostOptions): Host {
       prev.showSettledPluginThreads !== next.showSettledPluginThreads ||
       prev.selection !== next.selection ||
       prev.filter !== next.filter ||
-      prev.projectScopeId !== next.projectScopeId
+      prev.projectScopeIds !== next.projectScopeIds
     ) {
       publishSidebar();
     }
@@ -1126,7 +1138,7 @@ export function createHost(options: HostOptions): Host {
           ? selection.id
           : selection?.kind === "thread"
             ? current.shell?.threads.find((thread) => thread.id === selection.id)?.projectId
-            : current.projectScopeId;
+            : soleProjectScope(current);
       return (
         current.shell?.projects.find((project) => project.id === projectId)?.workspaceRoot ?? null
       );
@@ -1232,7 +1244,7 @@ export function createHost(options: HostOptions): Host {
         return { cwd: workspace.cwd, label: workspace.title, machineId };
       }
       const project =
-        projects.find((candidate) => candidate.id === current.projectScopeId) ??
+        projects.find((candidate) => candidate.id === soleProjectScope(current)) ??
         (projects.length === 1 ? projects[0] : undefined);
       return project
         ? { cwd: project.workspaceRoot, label: project.title, machineId: project.machineId }
@@ -1600,7 +1612,7 @@ export function createHost(options: HostOptions): Host {
         return true;
       case "sidebar.scope": {
         const key = payloadField(payload, "projectKey");
-        store.setProjectScope(typeof key === "string" ? idFromKey(key) : null);
+        store.setProjectScope(typeof key === "string" ? [idFromKey(key)] : []);
         return true;
       }
       case "sidebar.section.toggle": {
