@@ -21,6 +21,11 @@ class FakeSocket {
     this.readyState = 1;
     this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
   }
+  /** Part `part` of a message for `id`, as `HalC2.Web.Protocol.part` writes it. */
+  servePart(id: number, part: number, done: boolean, text: string) {
+    const line = `{"t":"part","id":${id},"part":${part},"done":${done}}`;
+    this.onmessage?.({ data: `${line}\n${text}` } as MessageEvent);
+  }
 }
 
 function setup() {
@@ -47,6 +52,7 @@ describe("withProtocol", () => {
     const url = new URL(withProtocol("ws://mc:5733/ws?wsTicket=abc"));
     expect(url.searchParams.get("protocol")).toBe("3");
     expect(url.searchParams.get("wsTicket")).toBe("abc");
+    expect(url.searchParams.get("frameParts")).toBe("1");
   });
 });
 
@@ -62,6 +68,58 @@ describe("ClusterSocket", () => {
     first!.serve({ t: "shell", id: 1, rows: [] });
     first!.serve({ t: "shell", id: 99, rows: [] });
     expect(frames).toEqual([{ t: "shell", id: 1, rows: [] }]);
+    socket.close();
+  });
+
+  it("puts a message sent in parts together, and reads what passes it meanwhile", async () => {
+    const { socket, sockets } = setup();
+    const frames: ShapeFrame[] = [];
+    socket.subscribe({ type: "shell" }, (frame) => frames.push(frame));
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+    const answer = socket.call("env", "server.read", {});
+
+    first!.servePart(1, 0, false, '{"t":"shell","id":1,"rows":["þ');
+    first!.serve({ t: "rpc.result", id: 2, result: "passed it" });
+    expect(await answer).toBe("passed it");
+    expect(frames).toEqual([]);
+    first!.servePart(1, 1, false, 'æ"');
+    first!.servePart(1, 2, true, "]}");
+    expect(frames).toEqual([{ t: "shell", id: 1, rows: ["þæ"] }]);
+    socket.close();
+  });
+
+  it("part 0 starts a message over, and an unsubscribed id's parts are dropped", () => {
+    const { socket, sockets } = setup();
+    const frames: ShapeFrame[] = [];
+    const unsubscribe = socket.subscribe({ type: "shell" }, (frame) => frames.push(frame));
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+
+    first!.servePart(1, 0, false, '{"t":"shell","id":1,"rows":["old');
+    first!.servePart(1, 0, false, '{"t":"shell","id":1,');
+    first!.servePart(1, 1, true, '"rows":[]}');
+    expect(frames).toEqual([{ t: "shell", id: 1, rows: [] }]);
+
+    first!.servePart(1, 0, false, '{"t":"shell","id":1,');
+    unsubscribe();
+    first!.servePart(1, 1, true, '"rows":[]}');
+    expect(frames).toHaveLength(1);
+    socket.close();
+  });
+
+  it("the parts a dropped socket left behind do not reach the next one's messages", () => {
+    vi.useFakeTimers();
+    const { socket, sockets } = setup();
+    const frames: ShapeFrame[] = [];
+    socket.subscribe({ type: "shell" }, (frame) => frames.push(frame));
+    sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
+    sockets[0]!.servePart(1, 0, false, '{"t":"shell","id":1,');
+    sockets[0]!.close();
+    vi.advanceTimersByTime(10);
+    sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
+    sockets[1]!.servePart(1, 1, true, '"rows":[]}');
+    expect(frames).toEqual([]);
     socket.close();
   });
 

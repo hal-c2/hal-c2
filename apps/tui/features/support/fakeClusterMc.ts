@@ -50,6 +50,24 @@ export interface ClusterSub {
   answeredRows?: number;
 }
 
+/** How one `config` went out: the bytes of each frame, and the pings for parts answered. */
+export interface ConfigSent {
+  readonly socket: number;
+  readonly inParts: boolean;
+  readonly frames: number[];
+  answered: number;
+}
+
+export interface FakeClusterOptions {
+  /** Settings of every member's config. */
+  readonly settings?: Entity;
+  /** False plays an MC from before `frameParts`: every message goes out whole. */
+  readonly parts?: boolean;
+}
+
+/** The most bytes of a message one part carries (`HalC2.Web.Parts`). */
+export const PART_BYTES = 16 * 1024;
+
 export interface FakeClusterMc {
   readonly origin: string;
   /** The first member is the MC the client connects to. */
@@ -66,6 +84,8 @@ export interface FakeClusterMc {
   holdShell(): void;
   holdThread(threadId: string): void;
   release(): void;
+  /** Every config sent, whole or in parts: its size, and how many of its parts were heard. */
+  readonly configs: ConfigSent[];
   /** The writes (RPCs other than `cluster.status`) the client sent, by method. */
   readonly writes: string[];
   /**
@@ -82,7 +102,7 @@ export interface FakeClusterMc {
 const UNTIL_TIMEOUT_MS = 10_000;
 
 /** The smallest config a protocol-3 client decodes. */
-const config = (environmentId: string, label: string) => ({
+const config = (environmentId: string, label: string, settings: Entity) => ({
   auth: {
     policy: "loopback-browser",
     bootstrapMethods: ["one-time-token"],
@@ -111,7 +131,7 @@ const config = (environmentId: string, label: string) => ({
     otlpTracesEnabled: false,
   },
   providers: [],
-  settings: {},
+  settings,
 });
 
 const projectId = (member: FakeMember) => `project-${member.environmentId}`;
@@ -150,10 +170,31 @@ function threadRow(
 
 interface SocketData {
   readonly number: number;
+  /** The client asked for large messages in parts (`frameParts=1`). */
+  readonly parts: boolean;
+  /** Sends the next part: the MC does by the pong of the one before. */
+  next?: () => void;
 }
 
-export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClusterMc {
+/** `text` cut between characters into pieces of at most `PART_BYTES`, as the MC cuts it. */
+function pieces(text: string): string[] {
+  const bytes = Buffer.from(text);
+  const cut: string[] = [];
+  for (let from = 0; from < bytes.length;) {
+    let to = Math.min(from + PART_BYTES, bytes.length);
+    while (to < bytes.length && (bytes[to]! & 0xc0) === 0x80) to--;
+    cut.push(bytes.toString("utf8", from, to));
+    from = to;
+  }
+  return cut;
+}
+
+export function startFakeClusterMc(
+  members: ReadonlyArray<FakeMember>,
+  options: FakeClusterOptions = {},
+): FakeClusterMc {
   const home = members[0]!;
+  const configs: ConfigSent[] = [];
   const subs: ClusterSub[] = [];
   const sockets = new Set<ServerWebSocket<SocketData>>();
   let opened = 0;
@@ -171,6 +212,31 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
   const send = (ws: ServerWebSocket<SocketData>, frame: unknown) => ws.send(JSON.stringify(frame));
   // Every MC's rows stand at one revision of one epoch: nothing changes while the client is away.
   const at = (member: FakeMember) => [`epoch-${member.mc}`, 1] as const;
+
+  // A frame larger than a part goes to a client that takes parts as parts, each followed
+  // by a ping; the next goes out by its pong.
+  const sendConfig = (ws: ServerWebSocket<SocketData>, id: number, frame: Entity) => {
+    const text = JSON.stringify(frame);
+    const size = Buffer.byteLength(text);
+    const inParts = options.parts !== false && ws.data.parts && size > PART_BYTES;
+    const sent: ConfigSent = { socket: ws.data.number, inParts, frames: [], answered: 0 };
+    configs.push(sent);
+    const texts = inParts ? pieces(text) : [text];
+    const sendPart = (part: number) => {
+      const done = part === texts.length - 1;
+      const line = inParts ? `{"t":"part","id":${id},"part":${part},"done":${done}}\n` : "";
+      const whole = line + texts[part]!;
+      sent.frames.push(Buffer.byteLength(whole));
+      ws.data.next = () => {
+        sent.answered++;
+        if (!done) sendPart(part + 1);
+        changed();
+      };
+      ws.send(whole);
+      if (inParts) ws.ping(String(part));
+    };
+    sendPart(0);
+  };
 
   const answerShell = (ws: ServerWebSocket<SocketData>, id: number, sub: ClusterSub) => {
     const have = (sub.have ?? {}) as Record<string, unknown>;
@@ -241,7 +307,8 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
     idleTimeout: 0,
     fetch: (request, bun) => {
       const url = new URL(request.url);
-      if (url.pathname === "/ws" && bun.upgrade(request, { data: { number: ++opened } })) {
+      const parts = url.searchParams.get("frameParts") === "1";
+      if (url.pathname === "/ws" && bun.upgrade(request, { data: { number: ++opened, parts } })) {
         return undefined;
       }
       return new Response("not found", { status: 404 });
@@ -256,6 +323,7 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
         sockets.delete(ws);
         changed();
       },
+      pong: (ws) => ws.data.next?.(),
       message: (ws, raw) => {
         const frame = JSON.parse(String(raw)) as Entity & { t: string; id?: number };
         if (frame.t === "ping") {
@@ -289,11 +357,11 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
           const member = members.find((entry) => entry.environmentId === shape.environment);
           if (member === undefined) send(ws, { t: "error", id, reason: "unknown environment" });
           else
-            send(ws, {
+            sendConfig(ws, id, {
               t: "config",
               id,
               mc: member.mc,
-              config: config(member.environmentId, member.label),
+              config: config(member.environmentId, member.label, options.settings ?? {}),
             });
         } else if (shape.type === "shell") {
           const answer = () => answerShell(ws, id, sub);
@@ -324,6 +392,7 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
     holdThread: (threadId) => {
       heldThreads.add(threadId);
     },
+    configs,
     writes,
     holdWrites: () => {
       holdWrites = true;
