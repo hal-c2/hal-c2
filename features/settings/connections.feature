@@ -737,7 +737,9 @@ Feature: Connections settings
       Then it is listed as "Android · Chrome"
       And its row shows its device type, system, browser and address when known
     # Upstream #23340: phone builds of Edge, Firefox and Opera were listed as Chrome or Safari
-    @backlog @mc @priority-low
+    # HAL-C2 has no web client, so no browser pairs with an MC: the phone client is an app, and
+    # a pairing link opened in a phone's browser only offers to open it.
+    @dropped @mc
     Scenario Outline: A client paired from a phone browser is named by that browser
       Given a client with no label paired from <browser> on <system>
       Then it is listed as "<system> · <browser>"
