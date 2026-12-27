@@ -24,6 +24,16 @@ export const ProviderAuthMethod = Schema.Struct({
   // The account this method last signed in, where HAL-C2 keeps it (a ChatGPT
   // account of Codex). Clients hide it until the user asks to see it.
   accountEmail: Schema.optionalKey(TrimmedNonEmptyString),
+  // What signing in by hand takes, of an ACP agent's method: the command line a
+  // terminal method runs, or the variables a credentials method reads and the page
+  // that says how to get them.
+  command: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_048))),
+  envVarNames: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(256))).check(
+      Schema.isMaxLength(16),
+    ),
+  ),
+  link: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
 });
 export type ProviderAuthMethod = typeof ProviderAuthMethod.Type;
 

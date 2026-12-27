@@ -1147,7 +1147,8 @@ defmodule HalC2.TextGeneration do
               )
           end
         catch
-          _kind, reason -> {:error, reason}
+          # As `HalC2.Acp.with_agent/5` gives an error, without the instance's secrets.
+          _kind, reason -> {:error, HalC2.ProviderSecrets.hide(reason, id)}
         end
       end)
 
