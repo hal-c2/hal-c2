@@ -44,12 +44,13 @@ defmodule HalC2.Acp.ModelOptions do
     offered = if is_map(models), do: models["availableModels"], else: nil
 
     advertised =
-      for %{"modelId" => id, "_meta" => %{} = meta} when is_binary(id) <- List.wrap(offered),
+      for %{"modelId" => id, "_meta" => %{} = meta} when is_binary(id) <-
+            offered |> List.wrap() |> Enum.take(@max_models),
           levels = levels(meta),
           into: %{},
           do: {id, levels}
 
-    %{held | advertised: advertised |> Enum.take(@max_models) |> Map.new()}
+    %{held | advertised: advertised}
   end
 
   @doc """

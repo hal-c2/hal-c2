@@ -247,6 +247,7 @@ BUSY_FILE = os.path.join(DIR, NAME + ".busy")
 # While DIR/NAME.option-error is present, setting an option other than the model is answered
 # with the error code it holds.
 OPTION_ERROR_FILE = os.path.join(DIR, NAME + ".option-error")
+MODEL_ERROR_FILE = os.path.join(DIR, NAME + ".model-error")
 # While DIR/NAME.uncancelled is present, session/cancel goes unheard.
 UNCANCELLED_FILE = os.path.join(DIR, NAME + ".uncancelled")
 lost = bool(CONTROL.get("loseSessions")) and os.path.exists(LOST_FILE)
@@ -869,6 +870,10 @@ for line in sys.stdin:
         # "refuseModels": models the session will not switch to, with the error "refuseCode".
         if params.get("configId") == "model" and params["value"] in CONTROL.get("refuseModels", []):
             send({"id": mid, "error": {"code": CONTROL.get("refuseCode", -32000), "message": "model not available"}})
+            continue
+        # DIR/NAME.model-error: the code it refuses every model with while the file is there.
+        if params.get("configId") == "model" and os.path.exists(MODEL_ERROR_FILE):
+            send({"id": mid, "error": {"code": int(open(MODEL_ERROR_FILE).read()), "message": "model not available"}})
             continue
         if params.get("configId") != "model" and os.path.exists(OPTION_ERROR_FILE):
             send({"id": mid, "error": {"code": int(open(OPTION_ERROR_FILE).read()), "message": "option not set"}})

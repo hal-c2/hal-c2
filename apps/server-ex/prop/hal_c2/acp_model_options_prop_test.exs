@@ -4,6 +4,9 @@ defmodule HalC2.AcpModelOptionsPropTest do
   pick a model and perhaps a level, which the agent takes, fails to set for now, or refuses
   as invalid. Whatever the order, with status checks between them:
 
+  - a turn that failed so goes with the next one's prompt;
+  - a turn whose model is refused fails with nothing set, and the next one starts from the
+    model and level the session was on;
   - a turn whose level could not be set for now fails, its prompt is never sent, and the
     next turn that picks the level writes it again;
   - a turn whose level is refused goes on, and the session is not asked for that level on
@@ -55,13 +58,18 @@ defmodule HalC2.AcpModelOptionsPropTest do
   end
 
   # --- model: the level each model of the session is at, what it refused, and the models
-  # whose levels were ever reported (`seen`; the agent starts on "gpt")
+  # whose levels were ever reported (`seen`; the agent starts on "gpt"). `on` is the model it
+  # is on, `sure` whether the last switch was taken: one it is surely on is not asked for again.
+  # `unsent` counts the turns since the last one that was sent.
 
-  def initial_state, do: %{turns: 0, at: @start, refused: [], seen: ["gpt"]}
+  def initial_state,
+    do: %{turns: 0, at: @start, refused: [], seen: ["gpt"], on: "gpt", sure: true, unsent: 0}
 
   def command(state) do
     frequency([
-      {6, {:call, __MODULE__, :turn, [state.turns, pick(), oneof([:ok, :ok, :fails, :refuses])]}},
+      {6,
+       {:call, __MODULE__, :turn,
+        [state.turns, pick(), oneof([:ok, :ok, :fails, :refuses, :no_model])]}},
       {1, {:call, __MODULE__, :check, []}}
     ])
   end
@@ -81,30 +89,48 @@ defmodule HalC2.AcpModelOptionsPropTest do
   end
 
   def next_state(state, _result, {:call, _, :turn, [_, {model, level} = pick, answer]}) do
-    state = %{state | turns: state.turns + 1, seen: Enum.uniq([model | state.seen])}
+    unsent = if fails?(state, pick, answer), do: state.unsent + 1, else: 0
+    after_it = %{state | turns: state.turns + 1, unsent: unsent}
 
-    case written(state, pick) && answer do
-      :ok -> put_in(state.at[model], level)
-      :refuses -> %{state | refused: [pick | state.refused]}
-      _ -> state
+    if no_model?(state, model, answer) do
+      %{after_it | sure: false}
+    else
+      state = %{after_it | seen: Enum.uniq([model | state.seen]), on: model, sure: true}
+
+      case written(state, pick) && answer do
+        :refuses -> %{state | refused: [pick | state.refused]}
+        answer when answer in [:ok, :no_model] -> put_in(state.at[model], level)
+        _ -> state
+      end
     end
   end
 
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :turn, [_, {model, _} = pick, answer]} = call, result) do
-    written = written(state, pick)
+    written = if not no_model?(state, model, answer), do: written(state, pick)
     after_it = next_state(state, nil, call)
 
     ended =
-      if written && answer == :fails,
+      if fails?(state, pick, answer),
         do: {"failed", ""},
-        else: {"completed", "model: #{model} at #{after_it.at[model]}"}
+        else: {"completed", "model: #{model} at #{after_it.at[model]}#{handed(state.unsent)}"}
 
     result == {ended, List.wrap(written), offered(after_it)}
   end
 
   def postcondition(state, {:call, _, :check, _}, result), do: result == offered(state)
+
+  defp fails?(state, {model, _level} = pick, answer),
+    do: no_model?(state, model, answer) or (answer == :fails and written(state, pick) != nil)
+
+  # What the agent says of the turns it never got, which come with the next one's prompt.
+  defp handed(0), do: ""
+  defp handed(unsent), do: " with #{unsent} earlier turns"
+
+  # Whether the session is asked for the turn's model, and refuses it.
+  defp no_model?(state, model, answer),
+    do: answer == :no_model and (model != state.on or not state.sure)
 
   defp offered(state),
     do: for(model <- Enum.sort(state.seen), do: {model, @levels[model], state.at[model]})
@@ -115,9 +141,14 @@ defmodule HalC2.AcpModelOptionsPropTest do
   # offered after.
   def turn(n, {model, level}, answer) do
     before = length(writes())
+    models = length(asked("model"))
+    File.rm(model_error_file())
+
+    File.rm(error_file())
 
     case answer do
-      :ok -> File.rm(error_file())
+      :ok -> :ok
+      :no_model -> File.write!(model_error_file(), "-32602")
       :fails -> File.write!(error_file(), "-32603")
       :refuses -> File.write!(error_file(), "-32602")
     end
@@ -135,7 +166,10 @@ defmodule HalC2.AcpModelOptionsPropTest do
       })
 
     ended = ended(n)
-    Process.put(:seen, Enum.uniq([model | Process.get(:seen)]))
+
+    unless answer == :no_model and length(asked("model")) > models,
+      do: Process.put(:seen, Enum.uniq([model | Process.get(:seen)]))
+
     {ended, Enum.drop(writes(), before), offered_now()}
   end
 
@@ -153,9 +187,12 @@ defmodule HalC2.AcpModelOptionsPropTest do
     end
   end
 
-  defp writes do
+  defp writes, do: asked("effort")
+
+  # The values the session was asked to set the option `id` to.
+  defp asked(id) do
     requests = AcpFixtures.requests(ctx(), "acme", "session/set_config_option")
-    for %{"params" => %{"configId" => "effort", "value" => level}} <- requests, do: level
+    for %{"params" => %{"configId" => ^id, "value" => value}} <- requests, do: value
   end
 
   # How the turn ended, and what the agent said in it.
@@ -175,6 +212,7 @@ defmodule HalC2.AcpModelOptionsPropTest do
   end
 
   defp ctx, do: %{acp: %{dir: Process.get(:fake_dir)}}
+  defp model_error_file, do: Path.join(Process.get(:fake_dir), "acme.model-error")
   defp error_file, do: Path.join(Process.get(:fake_dir), "acme.option-error")
 
   defp await(find) do

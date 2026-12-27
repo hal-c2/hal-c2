@@ -612,6 +612,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # agent confirm it ended; its process stops with the session.
     state =
       cond do
+        state.turn && busy?(state) ->
+          end_turn(never_got(%{state | prompt: nil}), "interrupted", nil)
+
         state.turn && state.prompt && Antigravity.antigravity?(state.agent) ->
           end_turn(
             %{state | prompt: nil},
@@ -1581,19 +1584,24 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # The answer to the turn's prompt. An agent still busy with its last turn did not take
-  # it, and gets it again.
+  # it, and gets it again unless the turn was stopped.
   defp prompt_answered(state, result) do
-    if PromptErrors.busy?(result) and not state.interrupted and
-         :gen_server.reqids_size(state.prompts) == 0,
-       do: {:noreply, busy_retry(state)},
-       else: answer(state, :prompt, result)
+    if PromptErrors.busy?(result) and :gen_server.reqids_size(state.prompts) == 0 do
+      # What the agent was told with the prompt it did not take goes with the next.
+      state = %{state | announced: Map.get(state, :told_before)}
+
+      if state.interrupted,
+        do: answer(never_got(state), :prompt, result),
+        else: {:noreply, busy_retry(state)}
+    else
+      answer(state, :prompt, result)
+    end
   end
 
-  # What the agent was told with the prompt it did not take goes with it again.
   defp busy_retry(state) do
     Logger.info("#{state.agent} is still busy; run #{state.turn.ids.run} waits for it")
     retry_later(state)
-    Map.merge(state, %{busy: true, announced: Map.get(state, :told_before)})
+    Map.put(state, :busy, true)
   end
 
   defp retry_later(state),
@@ -2303,9 +2311,11 @@ defmodule HalC2.Acp.ThreadRuntime do
          {:ok, state} <- ensure_session(state, turn),
          :ok <- goes_on(state, turn),
          {state, turn} = settle_carried(state, turn),
-         state = %{state | turn: turn},
+         state = shown_for(%{state | turn: turn}, turn),
          {:ok, state} <- check_model(state, driver, turn.model),
          {:ok, state} <- select_model(state, turn.model),
+         # The options are the model's: none is set on the one the session is still on.
+         :ok <- applied(state),
          state = set_options(state, turn),
          {:ok, state} <- set_session_options(state, turn),
          state = set_parameters(state, turn),
@@ -3067,7 +3077,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          ) do
       {:ok, %{"sessionId" => id} = result} ->
         result = reported_early(state.conn, id, result)
-        {:ok, id, state |> opened(result, turn, true, servers) |> hold_shown(shown)}
+        {:ok, id, state |> opened(result, turn, true, servers) |> hold_shown(turn.model, shown)}
 
       {:ok, other} ->
         # `session/new` is OpenCode's own `session.create`.
@@ -3094,8 +3104,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  defp hold_shown(state, nil), do: state
-  defp hold_shown(state, shown), do: state |> unsure_model() |> Map.put(:shown, shown)
+  defp hold_shown(state, _model, nil), do: state
+
+  defp hold_shown(state, model, shown),
+    do: state |> unsure_model() |> Map.put(:shown, {model, shown})
+
+  # What was shown with the model of a turn that never went out is not what is shown with
+  # the one picked next.
+  defp shown_for(%{shown: {held, _shown}} = state, %{model: model} = turn) when held != model,
+    do: hold_shown(state, model, shown_options(state, turn))
+
+  defp shown_for(state, _turn), do: state
 
   # HAL-C2's own MCP server, in the form this agent takes servers
   # (`HalC2.Mcp.AcpServers`): by address over HTTP, as a local stdio
@@ -3549,7 +3568,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # the model's, as `HalC2.Acp.taken/2` offers it.
   defp set_session_options(%{agent: agent} = state, turn) when agent != nil do
     options = Map.get(turn, :options) || %{}
-    shown = Map.get(state, :shown, %{})
+    {_model, shown} = Map.get(state, :shown, {nil, %{}})
 
     if (options == %{} and shown == %{}) or HalC2.Acp.driver(agent) != "acpRegistry" do
       {:ok, state}
