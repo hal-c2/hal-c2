@@ -90,4 +90,31 @@ defmodule HalC2.AntigravityClientFilesTest do
     assert File.read!(Path.join(ctx.ws, "a/file.txt")) == "x\n"
     assert File.read!(Path.join(ctx.ws, "b/file.txt")) == "x\n"
   end
+
+  # Upstream #25292: an image read as text came back as garbled characters.
+  test "a file that is not text is refused with what is wrong with it", ctx do
+    for {name, bytes, message} <- [
+          {"logo.png", <<0x89, "PNG", 0>>, "File 'logo.png' is not a UTF-8 text file."},
+          {"data.bin", "abc" <> <<0>>, "File 'data.bin' contains binary data."}
+        ] do
+      File.write!(Path.join(ctx.ws, name), bytes)
+      assert {:error, %{"message" => ^message}} = ClientFiles.read(ctx.ws, %{"path" => name})
+    end
+  end
+
+  test "an edit finds a workspace file by its place in the workspace", ctx do
+    File.mkdir_p!(Path.join(ctx.ws, "src"))
+    File.write!(Path.join(ctx.ws, "src/a.ts"), "one\n")
+    File.ln_s!("src", Path.join(ctx.ws, "alias"))
+    File.write!(Path.join(ctx.outside, "b.ts"), "secret\n")
+    File.ln_s!(ctx.outside, Path.join(ctx.ws, "out"))
+
+    for path <- ["src/a.ts", "alias/a.ts", Path.join(ctx.ws, "src/a.ts")],
+        do: assert(ClientFiles.before_edit(ctx.ws, path) == {:ok, "src/a.ts", "one\n"})
+
+    assert ClientFiles.before_edit(ctx.ws, "new/c.ts") == {:ok, "new/c.ts", nil}
+
+    for path <- ["src", "out/b.ts", "../outside/b.ts", Path.join(ctx.outside, "b.ts")],
+        do: assert(ClientFiles.before_edit(ctx.ws, path) == :error)
+  end
 end

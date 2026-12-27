@@ -1619,7 +1619,7 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   step "the attachment is rejected", context do
     state = FakeAcp.await_run(context, "failed")
-    assert last_error(state) =~ ~r/^Attachment '.+' is too large\.|does not support/
+    assert last_error(state) =~ ~r/^Image '.+' is too large\./
     assert FakeAcp.received(context, "session/prompt") == []
     context
   end
@@ -2538,11 +2538,11 @@ defmodule HalC2.Steps.Providers.Antigravity do
         do: caps
   end
 
-  step "it is told HAL-C2 reads and writes workspace files for it, and that HAL-C2 runs no terminals for it",
+  step "it is told HAL-C2 reads workspace files for it, and that HAL-C2 runs no terminals for it",
        context do
     assert Enum.any?(
              initialize_caps(context),
-             &(&1["fs"] == %{"readTextFile" => true, "writeTextFile" => true} and
+             &(&1["fs"] == %{"readTextFile" => true, "writeTextFile" => false} and
                  &1["terminal"] == false)
            )
 
@@ -3570,23 +3570,14 @@ defmodule HalC2.Steps.Providers.Antigravity do
             "source" => %{"_tag" => "pasted-text"}
           })
 
-        ~s(the spreadsheet "q3.xlsx") ->
-          put.(
-            "att-xlsx",
-            "q3.xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "xlsx",
-            %{}
-          )
-
         ~s("notes.txt" that is not valid UTF-8) ->
           put.("att-utf8", "notes.txt", "text/plain", <<0xFF, 0xFE, "abc">>, %{})
 
         ~s("notes.txt" that holds binary data) ->
           put.("att-bin", "notes.txt", "text/plain", "abc" <> <<0>> <> "def", %{})
 
-        ~s(the 2 MiB text file "big.txt") ->
-          put.("att-big", "big.txt", "text/plain", :binary.copy("a", 2 * @mib_bytes), %{})
+        ~s(the 12 MiB image "big.png") ->
+          put.("att-big", "big.png", "image/png", :binary.copy("a", 12 * @mib_bytes), %{})
 
         ~s("log.txt" that grew past the limit while read) ->
           {put.("att-grow", "log.txt", "text/plain", :binary.copy("a", 900 * 1024), %{}), :grow}

@@ -432,18 +432,13 @@ Feature: Antigravity
     Examples:
       | attachment                    | outcome  |
       | a 900 KiB text file           | accepted |
-      | a 2 MiB text file             | rejected |
       | a 12 MiB image                | rejected |
       | a 15 MiB audio clip           | accepted |
-      | files totalling 60 MiB        | rejected |
-      | an unsupported file format    | rejected |
 
-  # Upstream #13339 turns the rejections of text, total and unsupported files into sends by saved
-  # path (the scenario below). These rows still describe the MC until that lands.
   # Upstream #13339: files that are over a native limit, past the 50 MiB budget, or of a kind
   # Antigravity does not read natively go to the agent by their saved path. Images keep native
   # handling and are still refused over their limit.
-  @backlog @plugin-antigravity
+  @plugin-antigravity
   Scenario Outline: Antigravity receives an attachment it cannot take natively by its saved path
     When the user attaches <attachment> to an Antigravity message
     Then the attachment is <outcome>
@@ -460,7 +455,6 @@ Feature: Antigravity
     Then Antigravity receives the file's contents
 
   # Upstream #25292: an image read as text came back as garbled characters, so the model saw nothing useful.
-  @backlog
   Scenario Outline: Antigravity reading a binary file as text is told it is not text
     Given the project has <file>
     When Antigravity asks for that file as text
@@ -650,12 +644,11 @@ Feature: Antigravity
     Then the message is refused with "<message>"
 
     Examples:
-      | attachment                                    | message                                                                                                                                                              |
-      | the spreadsheet "q3.xlsx"                     | Antigravity does not support 'q3.xlsx' (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet). Attach a BMP, JPEG, PNG, WebP, PDF, audio, or text file. |
-      | "notes.txt" that is not valid UTF-8           | Attachment 'notes.txt' is not a UTF-8 text file.                                                                                                                     |
-      | "notes.txt" that holds binary data            | Attachment 'notes.txt' contains binary data.                                                                                                                         |
-      | "log.txt" that grew past the limit while read | Attachment 'log.txt' changed while being read and is too large.                                                                                                      |
-      | nothing but blank text                        | A turn requires text or supported attachments.                                                                                                                       |
+      | attachment                                    | message                                                         |
+      | "notes.txt" that is not valid UTF-8           | Attachment 'notes.txt' is not a UTF-8 text file.                |
+      | "notes.txt" that holds binary data            | Attachment 'notes.txt' contains binary data.                    |
+      | "log.txt" that grew past the limit while read | Attachment 'log.txt' changed while being read and is too large. |
+      | nothing but blank text                        | A turn requires text or supported attachments.                  |
 
   Scenario Outline: A file Antigravity cannot be given is explained
     When Antigravity asks for the workspace file "data.bin" and <problem>
@@ -842,11 +835,11 @@ Feature: Antigravity
     And the typed text is not sent without the attachment
 
     Examples:
-      | attachment                                                    | message                                                                                                                                               |
-      | the 2 MiB text file "big.txt"                                 | Attachment 'big.txt' is too large. Antigravity accepts text files up to 1 MiB, images up to 10 MiB, audio up to 20 MiB, and 50 MiB total attachments. |
-      | "notes.txt" whose upload is no longer stored                  | Could not read attachment 'notes.txt'.                                                                                                                |
-      | the pasted text "pasted.txt" whose upload is no longer stored | Could not read attachment 'pasted.txt'.                                                                                                               |
-      | "notes.txt" whose stored id is not valid                      | Invalid attachment 'notes.txt'.                                                                                                                       |
+      | attachment                                                    | message                                                                                                             |
+      | the 12 MiB image "big.png"                                    | Image 'big.png' is too large. Antigravity accepts images up to 10 MiB and 50 MiB of native attachments per message. |
+      | "notes.txt" whose upload is no longer stored                  | Could not read attachment 'notes.txt'.                                                                              |
+      | the pasted text "pasted.txt" whose upload is no longer stored | Could not read attachment 'pasted.txt'.                                                                             |
+      | "notes.txt" whose stored id is not valid                      | Invalid attachment 'notes.txt'.                                                                                     |
 
   Scenario Outline: A workspace file request Antigravity cannot be served says why
     When Antigravity asks to <request> and <problem>
@@ -863,13 +856,12 @@ Feature: Antigravity
     When Antigravity asks for a file through that link
     Then the request is refused as outside the session workspace
 
-  Scenario: Antigravity edits workspace files through HAL-C2 only in chat sessions
+  Scenario: Antigravity is told HAL-C2 reads workspace files for it only in chat sessions
     When Antigravity is started for a chat thread
-    Then it is told HAL-C2 reads and writes workspace files for it, and that HAL-C2 runs no terminals for it
+    Then it is told HAL-C2 reads workspace files for it, and that HAL-C2 runs no terminals for it
     And an Antigravity started for sign-in, a status check or text generation is told HAL-C2 does neither
-  # Upstream #26876: offering writes made Antigravity drop its own edit tool and rewrite whole
-  # files. Once the MC follows, this replaces the scenario above.
-  @backlog
+
+  # Upstream #26876: offering writes made Antigravity drop its own edit tool and rewrite whole files.
   Scenario: Antigravity edits files with its own diff edits, which still ask in supervised
     Given an Antigravity thread in supervised
     When Antigravity is started for the thread
@@ -877,7 +869,6 @@ Feature: Antigravity
     When Antigravity changes one line of "src/cart.ts"
     Then the change is shown as a one-line diff
     And the approval carries that diff
-
 
   Scenario: Session files of a conversation HAL-C2 did not create are left alone
     Given a temporary Antigravity session ended
@@ -1012,7 +1003,6 @@ Feature: Antigravity
     And a publish that failed shows no page
 
   # Upstream #26876: Antigravity listed only Gemini models and had no thinking control.
-  @backlog
   Scenario: Antigravity lists the account's Claude and GPT models alongside Gemini
     Given the Google account can use "Claude Opus 5.5", "GPT-OSS" and "Gemini 3.8 Flash"
     When the Antigravity models are refreshed
@@ -1048,7 +1038,6 @@ Feature: Antigravity
     And starting a session leaves nothing new in the project's git status
 
   # Upstream #26876: Antigravity 1.3.0 and later call subagents with invoke_subagent, so their subagents show in the subagent bar.
-  @backlog
   Scenario: Subagents from current Antigravity releases show as a subagent batch
     When Antigravity 1.4.5 starts subagents with its "invoke_subagent" tool
     Then their activity is shown as a subagent batch
@@ -1098,8 +1087,8 @@ Feature: Antigravity
     When the user opens the work of one of them
     Then the user is told there is no record of that subagent's work
 
-  # Upstream #28629: video uploads became plain file paths.
-  @backlog
+  # Upstream #28629: video uploads became plain file paths. Antigravity takes one, up to 20 MiB,
+  # from 1.4.5 on and on a Gemini model; any other gets the file's saved path.
   Scenario: An MP4 video attached to an Antigravity turn is sent as a video
     When the user sends a message to Antigravity with an MP4 video attached
     Then Antigravity receives the video itself, not its file path
@@ -1141,7 +1130,7 @@ Feature: Antigravity
       | refused it as outside the workspace  | failed                                           |
 
   # Upstream #26928: two Antigravity models listed under one name are labelled apart in the picker.
-  @backlog @priority-low
+  @priority-low
   Scenario: Antigravity models that share a name are told apart in the picker
     Given Antigravity lists "gemini-3.8-flash" and "gemini-3.8-flash-demo" both as "Gemini 3.8 Flash"
     When the user opens the model picker

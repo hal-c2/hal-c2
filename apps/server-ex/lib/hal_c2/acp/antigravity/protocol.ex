@@ -380,6 +380,10 @@ defmodule HalC2.Acp.Antigravity.Protocol do
       else: @truncated <> String.slice(text, -limit..-1//1)
   end
 
+  @doc "Whether a text of a tool update is only the tail `bound/2` kept of it."
+  @spec cut?(String.t()) :: boolean
+  def cut?(text), do: String.starts_with?(text, @truncated)
+
   # --- text helpers ---------------------------------------------------------------------
 
   defp cut(text, limit) do
