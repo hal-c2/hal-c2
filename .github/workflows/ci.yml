@@ -469,8 +469,10 @@ jobs:
   # The matrix jobs' names leave the matrix out: GitHub appends its values to a running
   # job's name, and shows a skipped job's `${{ matrix.* }}` unexpanded.
   # GPL-3.0 (PropCheck), so in their own environment: apps/server-ex/prop/README.md.
-  # They run the real code on sampled cases and take half an hour, split by file so one
-  # failed property re-runs a part of that. New files join a partition on their own.
+  # They run the real code on sampled cases and take over an hour, nearly all of it one
+  # file at a time, split by file so one failed property re-runs a part of that. New files
+  # join a partition on their own. Six partitions take about 12 minutes each: of three,
+  # most ran into the job's limit (#2579), so add one before they near it again.
   # ExUnit deals the files to partitions round-robin by name, blind to their cost, so the
   # planner's, about eight minutes alone, runs in a shard of its own: the partition that
   # drew it with the next heaviest files ran into the job's limit (#1487's merge group).
@@ -486,7 +488,7 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        shard: [1, 2, 3, planner]
+        shard: [1, 2, 3, 4, 5, 6, planner]
     env:
       MIX_ENV: prop
       MIX_OS_CONCURRENCY_LOCK: "0" # the header
@@ -545,7 +547,7 @@ jobs:
           if [ "$SHARD" = planner ]; then
             mix prop prop/hal_c2/planner_prop_test.exs 2>&1 | tee "$log" && exit 0
           else
-            MIX_TEST_PARTITION="$SHARD" mix prop --partitions 3 --exclude module:HalC2.PlannerPropTest 2>&1 | tee "$log" && exit 0
+            MIX_TEST_PARTITION="$SHARD" mix prop --partitions 6 --exclude module:HalC2.PlannerPropTest 2>&1 | tee "$log" && exit 0
           fi
           plain() { sed 's/\x1b\[[0-9;]*m//g' "$1"; }
           failed=$(plain "$log" | sed -nE 's/^ +[0-9]+\) (property .*)$/\1/p')
