@@ -14,6 +14,8 @@ defmodule HalC2.Acp do
 
   require Logger
 
+  import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
+
   alias HalC2.JsonRpc.Connection
 
   @agents %{
@@ -1325,15 +1327,26 @@ defmodule HalC2.Acp do
         Process.demonitor(ref, [:flush])
         result
 
-      {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", %{"mode" => "url"} = params}} ->
-        Task.start(fn ->
-          Connection.respond(conn, rpc_id, {:ok, HalC2.Acp.UrlAuth.request(id, params)})
-        end)
+      {:json_rpc, ^conn, {:request, rpc_id, method, params}} when is_request(method) ->
+        cond do
+          not HalC2.Acp.Elicitation.valid?(params) ->
+            Connection.respond(conn, rpc_id, HalC2.Acp.Elicitation.invalid())
+            serve(conn, id, task, until)
 
-        serve(conn, id, task, :infinity)
+          params["mode"] == "url" ->
+            Task.start(fn ->
+              Connection.respond(conn, rpc_id, {:ok, HalC2.Acp.UrlAuth.request(id, params)})
+            end)
 
-      {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", params}} ->
-        Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
+            serve(conn, id, task, :infinity)
+
+          true ->
+            Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
+            serve(conn, id, task, until)
+        end
+
+      {:json_rpc, ^conn, {:notification, method, params}} when is_end(method) ->
+        HalC2.Acp.UrlAuth.complete(id, params)
         serve(conn, id, task, until)
 
       {:json_rpc, ^conn, {:request, rpc_id, method, _params}} ->
@@ -1344,12 +1357,12 @@ defmodule HalC2.Acp do
         # A server still starting settles its model list with a config update
         # before the session answers; the read that asked takes the settled
         # options over the first, partial ones.
-        case get_in(params || %{}, ["update", "sessionUpdate"]) do
-          "config_option_update" ->
-            Process.put({__MODULE__, :settled, id}, params["update"]["configOptions"])
+        case params do
+          %{"update" => %{"sessionUpdate" => "config_option_update"} = update} ->
+            Process.put({__MODULE__, :settled, id}, update["configOptions"])
 
-          "available_commands_update" ->
-            Process.put({__MODULE__, :announced, id}, params["update"]["availableCommands"])
+          %{"update" => %{"sessionUpdate" => "available_commands_update"} = update} ->
+            Process.put({__MODULE__, :announced, id}, update["availableCommands"])
 
           _ ->
             :ok
@@ -2821,7 +2834,7 @@ defmodule HalC2.Acp do
 
       conn_opts =
         if last_words,
-          do: conn_opts ++ [program: program(id), stderr_tail: true],
+          do: conn_opts ++ [program: program(id), stderr_tail: true, strict: strict?(id)],
           else: conn_opts
 
       with {:ok, conn} <- Connection.start_link(conn_opts) do
@@ -2854,6 +2867,12 @@ defmodule HalC2.Acp do
   runtime does (`HalC2.JsonRpc.Connection`'s `:program`): a registry agent is "ACP".
   """
   def program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
+
+  @doc """
+  Whether a line that is not JSON ends a connection to instance `id`'s agent
+  (`HalC2.JsonRpc.Connection`'s `:strict`): a registry agent's.
+  """
+  def strict?(id), do: driver(id) == @registry
 
   # An agent that dies as it starts stops its connection before the call reaches it.
   defp initialize(conn, id, false, timeout),

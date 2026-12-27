@@ -24,16 +24,19 @@ defmodule HalC2.AcpContainedFilesPropTest do
     end
   end
 
+  @asks_input ["elicitation/create", "session/elicitation", "_session/elicitation"]
+
   property "a sandboxed review's agent never has a sign-in page shown",
     numtests: HalC2.Prop.numtests(100) do
-    forall {agent, turn, params} <- {agent(), oneof([nil, sandbox()]), elicitation()} do
-      message = {:json_rpc, self(), {:request, 1, "elicitation/create", params}}
+    forall {agent, turn, name, params} <-
+             {agent(), oneof([nil, sandbox()]), oneof(@asks_input), elicitation()} do
+      message = {:json_rpc, self(), {:request, 1, name, params}}
       state = %{agent: agent, turn: turn, review: true}
       {:noreply, ^state} = ThreadRuntime.handle_info(message, state)
 
       # The answer is there when the message is handled: no task went on to ask.
       receive do
-        {:"$gen_cast", {:respond, 1, {:error, %{"code" => -32602}}}} -> true
+        {:"$gen_cast", {:respond, 1, {:error, %{"code" => -32601}}}} -> true
       after
         0 -> false
       end
