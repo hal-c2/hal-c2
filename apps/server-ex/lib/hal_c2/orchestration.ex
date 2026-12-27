@@ -1118,6 +1118,10 @@ defmodule HalC2.Orchestration do
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
+        # A run it ended reports its task; with none, nothing else would end that.
+        HalC2.Streams.Tasks.start(fn ->
+          HalC2.Orchestration.Delegation.child_gone(thread_id)
+        end)
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at

@@ -51,6 +51,9 @@ defmodule HalC2.Claude.Session do
   # whether to compact a long, old conversation before continuing it.
   @dialog_kinds ["resume_return"]
 
+  # The id Claude calls the MC's Stop hook by.
+  @stop_hook "hal-c2-stop"
+
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, hibernate_after: 15_000)
 
@@ -75,6 +78,15 @@ defmodule HalC2.Claude.Session do
   @spec answer_dialog(GenServer.server(), String.t(), {:completed, term} | :cancelled) :: :ok
   def answer_dialog(session, request_id, result),
     do: GenServer.cast(session, {:answer_dialog, request_id, result})
+
+  @doc """
+  Answers Claude's Stop hook (`{:stop_hook, id}`, sent to a handler that asked for it with
+  `stop_hook: true`): `:stop` ends the turn there, before Claude's own goal check can
+  prompt it again, and `:go_on` leaves it to Claude.
+  """
+  @spec answer_stop_hook(GenServer.server(), String.t(), :stop | :go_on) :: :ok
+  def answer_stop_hook(session, request_id, answer),
+    do: GenServer.cast(session, {:answer_stop_hook, request_id, answer})
 
   @spec control(GenServer.server(), String.t(), map, timeout) ::
           {:ok, map} | :held | {:error, term}
@@ -158,9 +170,11 @@ defmodule HalC2.Claude.Session do
           HalC2.ProviderLog.options(Keyword.get(opts, :log), opts)
 
           init =
-            Protocol.control_request("init", "initialize", %{
-              "supportedDialogKinds" => @dialog_kinds
-            })
+            Protocol.control_request(
+              "init",
+              "initialize",
+              Map.merge(%{"supportedDialogKinds" => @dialog_kinds}, hooks(opts[:stop_hook]))
+            )
 
           servers =
             if opts[:mcp] || opts[:mcp_connectors] not in [nil, []],
@@ -190,6 +204,13 @@ defmodule HalC2.Claude.Session do
         end
     end
   end
+
+  # The hooks Claude asks the MC about, as the Agent SDK's `SDKControlInitializeRequest`
+  # and `SDKHookCallbackMatcher` (sdk.d.ts) name them; `timeout` is in seconds.
+  defp hooks(true),
+    do: %{"hooks" => %{"Stop" => [%{"hookCallbackIds" => [@stop_hook], "timeout" => 30}]}}
+
+  defp hooks(_), do: %{}
 
   @impl true
   def handle_call({:control, subtype, params}, _from, %{held: [_ | _]} = state)
@@ -240,6 +261,12 @@ defmodule HalC2.Claude.Session do
 
   def handle_cast({:answer_dialog, id, result}, state) do
     write!(state, Protocol.dialog_reply(id, result))
+    {:noreply, checkpoint(state)}
+  end
+
+  def handle_cast({:answer_stop_hook, id, answer}, state) do
+    reply = if answer == :stop, do: %{"continue" => false}, else: %{}
+    write!(state, Protocol.control_success(id, reply))
     {:noreply, checkpoint(state)}
   end
 
@@ -478,8 +505,12 @@ defmodule HalC2.Claude.Session do
         notify(state, {:elicitation, id, request})
         state
 
+      {:control_request, id, %{"subtype" => "hook_callback", "callback_id" => @stop_hook}} ->
+        notify(state, {:stop_hook, id})
+        state
+
       {:control_request, id, request} ->
-        # Hooks and MCP-over-control are not wired yet; refuse rather than hang the turn.
+        # Other hooks and MCP-over-control are not wired; refuse rather than hang the turn.
         Subprocess.write_line(
           state.sub,
           JSON.encode_to_iodata!(%{

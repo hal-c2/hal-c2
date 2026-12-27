@@ -615,7 +615,13 @@ defmodule HalC2.Orchestration.Delegation do
     # included: no one waits on what the child would do with them (the user's Stop
     # holds its queue instead, this interrupt does not).
     for %{"status" => "queued", "id" => run_id} <- own, do: cancel_queued(child_id, run_id)
-    if stop_delegated?, do: dispose_wakes(child_id, Enum.map(own, & &1["id"]))
+
+    if stop_delegated? do
+      own_ids = Enum.map(own, & &1["id"])
+      drop_goal_hold(child_id, &(&1 in own_ids))
+      dispose_wakes(child_id, own_ids)
+    end
+
     hook(:cancelling, task_id)
 
     child = stream(child_id)
@@ -874,8 +880,9 @@ defmodule HalC2.Orchestration.Delegation do
   or its result waits to be sent or in the queue. Not one the thread already has, one a
   Stop called off, or one in a held queue, which starts nothing.
   """
-  def wake_due?(thread_id) do
-    state = stream(thread_id)
+  def wake_due?(thread_id), do: thread_id |> stream() |> wake_due_in?(thread_id)
+
+  defp wake_due_in?(state, thread_id) do
     thread = StreamState.get(state, "thread")[thread_id] || %{}
     messages = StreamState.get(state, "message")
 
@@ -890,6 +897,39 @@ defmodule HalC2.Orchestration.Delegation do
            &(&1["status"] == "queued" and &1["queueHeld"] != true and
                (messages[&1["userMessageId"]] || %{})["delegatedCompletion"] != nil)
          ))
+  end
+
+  @doc """
+  Whether the goal of the thread whose stream is `state` waits for nothing any more: a run
+  ended early for a delegated task (the provider thread's `goalHeldAfter`, `wake_due?/1`),
+  and no result of one is coming, as the task was cancelled or its wake was called off. No
+  turn would ever go on with the goal, so `flush_pending/1` starts one. The user's Stop is
+  not waited out: it drops the hold (`drop_goal_hold/2`). Nor is a result the thread was
+  given since: its turn went on with the goal, or failed as any turn may.
+  """
+  def goal_waits?(state) do
+    with %{"activeProviderThreadId" => active} = thread when is_binary(active) <-
+           HalC2.Projection.Timeline.thread(state),
+         %{"goalHeldAfter" => after_run, "goal" => %{"status" => "active"}} = provider
+         when is_binary(after_run) <- StreamState.fetch(state, "provider-thread", active),
+         %{"status" => "completed"} = held <- StreamState.fetch(state, "run", after_run),
+         runs = StreamState.list(state, "run"),
+         %{"status" => status} when status != "interrupted" <-
+           HalC2.Projection.Shell.latest_run(runs) do
+      thread["archivedAt"] == nil and thread["deletedAt"] == nil and
+        thread_instance(thread) == provider["providerInstanceId"] and
+        not working?(runs) and not wake_due_in?(state, thread["id"]) and
+        not Enum.any?(runs, &given_result?(state, &1, held))
+    else
+      _ -> false
+    end
+  end
+
+  # Whether `run`, begun since `held` ended, was started by a delegated result.
+  defp given_result?(state, run, held) do
+    run["ordinal"] > held["ordinal"] and run["status"] != "cancelled" and
+      (StreamState.fetch(state, "message", run["userMessageId"]) || %{})["delegatedCompletion"] !=
+        nil
   end
 
   @doc """
@@ -1466,7 +1506,8 @@ defmodule HalC2.Orchestration.Delegation do
         runs: runs
       )
 
-    pending ++ Enum.filter(background, &owed_work?/1)
+    goal = if goal_waits?(child), do: ["goal"], else: []
+    goal ++ pending ++ Enum.filter(background, &owed_work?/1)
   end
 
   @doc """
@@ -1723,6 +1764,7 @@ defmodule HalC2.Orchestration.Delegation do
           uniq: true,
           do: id
 
+    drop_goal_hold(thread_id)
     dispose_wakes(thread_id, cohorts)
   end
 
@@ -1734,6 +1776,7 @@ defmodule HalC2.Orchestration.Delegation do
   """
   def stop_tasks(thread_id) do
     state = stream(thread_id)
+    drop_goal_hold(thread_id)
     dispose_wakes(thread_id, state |> StreamState.list("run") |> Enum.map(& &1["id"]))
 
     for task <- StreamState.list(state, "subagent"),
@@ -1883,6 +1926,27 @@ defmodule HalC2.Orchestration.Delegation do
        ), :ok}
     end)
   end
+
+  # A stopped thread's goal is not gone on with by the MC (`goal_waits?/1`): called before
+  # its wakes are, or that would start it.
+  defp drop_goal_hold(thread_id, held_after? \\ fn _run_id -> true end) do
+    HalC2.Streams.transact(thread_id, :thread, fn fresh ->
+      {for(
+         %{"goalHeldAfter" => run_id, "id" => id} <- StreamState.list(fresh, "provider-thread"),
+         held_after?.(run_id),
+         do: goal_hold_over(fresh, id)
+       ), :ok}
+    end)
+  end
+
+  defp goal_hold_over(state, provider_thread_id),
+    do:
+      Orchestration.upsert(
+        state,
+        "provider-thread",
+        provider_thread_id,
+        &Map.delete(&1, "goalHeldAfter")
+      )
 
   defp dispose_wakes(_thread_id, []), do: :ok
 
@@ -2417,8 +2481,9 @@ defmodule HalC2.Orchestration.Delegation do
   Whether a thread whose stream is `state` has a task it delegated that has not ended,
   or a result it has not been given: its sidebar row says so (`owedResults`), so what
   looks for callers to tell (`HalC2.Orchestration.OwedResults`, Recovery) opens no other.
+  A goal left waiting (`goal_waits?/1`) is owed its turn the same way.
   """
-  def owes?(state), do: owed_tasks(state) != {[], []}
+  def owes?(state), do: owed_tasks(state) != {[], []} or goal_waits?(state)
 
   @doc """
   The tasks the thread whose stream is `state` delegated that have not ended, and those
@@ -2464,6 +2529,22 @@ defmodule HalC2.Orchestration.Delegation do
           :ok
       end
     end
+
+    :ok
+  end
+
+  @doc """
+  Ends the open task of the deleted child `child_id`: as its last run did
+  (`settle_if_quiet/1`), or lost with no run to say so. Its caller would wait for it, and
+  hold its goal (`wake_due?/1`), for good.
+  """
+  def child_gone(child_id) do
+    settle_if_quiet(child_id)
+
+    with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}} <-
+           StreamState.get(stream(child_id), "thread")[child_id],
+         true <- MapSet.member?(open_tasks(parent_id), child_id),
+         do: end_lost(parent_id)
 
     :ok
   end
@@ -2578,7 +2659,53 @@ defmodule HalC2.Orchestration.Delegation do
       end
     end
 
+    if goal_waits?(state), do: resume_goal(parent_id)
     :ok
+  end
+
+  # One message for each run the goal was held after: the hold ends with it, whatever comes
+  # of its turn. A thread that takes none now is asked again as for a result.
+  defp resume_goal(thread_id) do
+    decided =
+      HalC2.Streams.transact(thread_id, :thread, fn fresh ->
+        if goal_waits?(fresh) do
+          %{"activeProviderThreadId" => active} = HalC2.Projection.Timeline.thread(fresh)
+          run_id = StreamState.fetch(fresh, "provider-thread", active)["goalHeldAfter"]
+
+          command = %{
+            "type" => "message.dispatch",
+            "commandId" => "command:goal-resume:#{run_id}",
+            "threadId" => thread_id,
+            "messageId" => "message:goal-resume:#{run_id}",
+            "text" =>
+              "The delegated task this thread's goal was held for ended without a result. Go on with the goal without it.",
+            "attachments" => [],
+            "createdBy" => "system",
+            "creationSource" => "server",
+            "originRunId" => run_id,
+            "dispatchMode" => %{"type" => "queue_after_active"},
+            "notification" => %{
+              "source" => %{"kind" => "background_task"},
+              "outcome" => "updated",
+              "summary" => "Going on with the goal"
+            }
+          }
+
+          case Orchestration.decide_dispatch(fresh, thread_id, command) do
+            {changes, {:ok, _} = sent} ->
+              {[goal_hold_over(fresh, active) | changes], {sent, command}}
+
+            {_, refused} ->
+              refused_wake(thread_id, refused)
+              {[], nil}
+          end
+        else
+          {[], nil}
+        end
+      end)
+
+    with {{:ok, _} = sent, command} <- decided,
+         do: Orchestration.dispatched(thread_id, command, sent)
   end
 
   # The parent hears the results as one message. It carries which tasks it
@@ -3862,6 +3989,8 @@ defmodule HalC2.Orchestration.Delegation do
           _ -> nil
         end
 
+      options = options && saved_options(options, models, model)
+
       with :ok <- model_advertised(models, instance, target["model"]),
            :ok <- options_valid(models, instance, model, options) do
         options =
@@ -4007,7 +4136,10 @@ defmodule HalC2.Orchestration.Delegation do
     case descriptors do
       [_ | _] ->
         ids = MapSet.new(descriptors, & &1["id"])
-        Enum.filter(options, &MapSet.member?(ids, &1["id"]))
+
+        options
+        |> HalC2.Claude.Provider.saved_options(descriptors)
+        |> Enum.filter(&MapSet.member?(ids, &1["id"]))
 
       _ ->
         options
@@ -4028,13 +4160,20 @@ defmodule HalC2.Orchestration.Delegation do
     Enum.reject(inherited, &MapSet.member?(named, &1["id"])) ++ options
   end
 
+  # Agents still name the effort "ultracode", which is now a switch beside the effort.
+  defp saved_options(options, models, model),
+    do: HalC2.Claude.Provider.saved_options(options, descriptors(models, model))
+
+  defp descriptors(models, model) do
+    models
+    |> Enum.find(&(&1["slug"] == model))
+    |> get_in([Access.key("capabilities", %{}), "optionDescriptors"])
+  end
+
   defp options_valid(_models, _instance, _model, nil), do: :ok
 
   defp options_valid(models, instance, model, options) do
-    descriptors =
-      models
-      |> Enum.find(&(&1["slug"] == model))
-      |> get_in([Access.key("capabilities", %{}), "optionDescriptors"])
+    descriptors = descriptors(models, model)
 
     problems =
       options

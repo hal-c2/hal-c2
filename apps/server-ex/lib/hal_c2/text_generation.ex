@@ -687,6 +687,9 @@ defmodule HalC2.TextGeneration do
            HalC2.Claude.Provider.offers_option?(model, "effort", instance),
          do: effort
 
+    # The level a selection saved before Ultracode was a switch ran at.
+    effort = if effort == "ultracode", do: "xhigh", else: effort
+
     settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
 
     args =

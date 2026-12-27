@@ -423,6 +423,22 @@ fn options_take_the_selection_and_apply_only_what_fits() {
 }
 
 #[test]
+fn an_effort_saved_as_ultracode_reads_as_extra_high_with_ultracode_on() {
+    let model = obj(json!({"capabilities": {"optionDescriptors": [
+        {"id": "effort", "type": "select", "label": "Reasoning",
+         "options": [{"id": "high", "isDefault": true}, {"id": "xhigh"}]},
+        {"id": "ultracode", "type": "boolean", "label": "Ultracode"},
+    ]}}));
+    let saved = json!({"id": "effort", "value": "ultracode"});
+    let shown = descriptors(&model, std::slice::from_ref(&saved), true);
+    assert_eq!(shown[0]["currentValue"], "xhigh");
+    assert_eq!(shown[1]["currentValue"], true);
+    let off = json!({"id": "ultracode", "value": false});
+    let shown = descriptors(&model, &[saved, off], true);
+    assert_eq!(shown[1]["currentValue"], false);
+}
+
+#[test]
 fn runtime_modes_follow_the_instance() {
     assert_eq!(runtime_modes(None).len(), 4);
     let limited = instance(

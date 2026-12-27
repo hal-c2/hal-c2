@@ -717,6 +717,9 @@ defmodule HalC2.Claude.Skills do
   `skills` are `user_invocable/2`'s. Claude's Skill tool refuses an earlier skill
   only the user may invoke, so the first mention of each such skill also names
   its instructions (Upstream #19485).
+
+  Claude sets a goal only from a prompt that opens with `/goal`, so such a message
+  stays one text, with every mention rewritten where it stands (Upstream #34818).
   """
   @spec dispatch(String.t(), %{String.t() => map()}) :: {String.t() | nil, String.t()} | nil
   def dispatch(text, skills) do
@@ -730,10 +733,15 @@ defmodule HalC2.Claude.Skills do
         nil
 
       {at, length, _currency_at, name} ->
+        # The mentions rewritten in place, in the text they stand in; `noted` is the skills
+        # that need no instructions named.
+        {mentions, noted, within} =
+          if text =~ ~r/\A\s*\/goal\s/u,
+            do: {known, [], text},
+            else: {Enum.drop(known, -1), [name], binary_part(text, 0, at)}
+
         {earlier, _} =
-          known
-          |> Enum.drop(-1)
-          |> Enum.map_reduce(MapSet.new([name]), fn {_, _, _, m_name} = mention, noted ->
+          Enum.map_reduce(mentions, MapSet.new(noted), fn {_, _, _, m_name} = mention, noted ->
             skill = skills[m_name]
 
             if skill["userInvocationOnly"] == true and not MapSet.member?(noted, m_name),
@@ -744,19 +752,17 @@ defmodule HalC2.Claude.Skills do
         leading =
           earlier
           |> Enum.reverse()
-          |> Enum.reduce(binary_part(text, 0, at), fn {{m_at, m_length, m_currency, m_name}, path},
-                                                      acc ->
+          |> Enum.reduce(within, fn {{m_at, m_length, m_currency, m_name}, path}, acc ->
             # Right to left, so an earlier mention's offsets still hold after
             # a later one (whose currency sign may be wider than `/`) is rewritten.
             replace_mention(acc, m_at, m_length, m_currency, invoked(m_name, path))
           end)
 
-        command =
-          ("/" <> name <> binary_part(text, at + length, byte_size(text) - at - length))
-          |> String.trim_trailing()
+        command = "/" <> name <> binary_part(text, at + length, byte_size(text) - at - length)
+        {leading, command} = if within == text, do: {"", leading}, else: {leading, command}
 
         leading = String.trim_trailing(leading)
-        {if(leading == "", do: nil, else: leading), command}
+        {if(leading == "", do: nil, else: leading), String.trim(command)}
     end
   end
 

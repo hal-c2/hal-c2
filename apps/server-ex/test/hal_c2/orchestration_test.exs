@@ -555,6 +555,7 @@ defmodule HalC2.OrchestrationTest do
   # hal-c2#3636: the time a Stop has to be answered was kept on the VM's own timer, which
   # outlives the MC's services: it asked for the thread once they were gone, or asked the
   # next test's MC. Traced from before the Stop, so a deadline that passes early is seen.
+  # Only this thread's: what an earlier test's flow left stopping may ask for its own.
   test "the watch on a Stop goes with the MC" do
     watch = start_supervised!(TurnWatch)
     Application.put_env(:hal_c2, :stop_unanswered_ms, 3_000)
@@ -574,13 +575,13 @@ defmodule HalC2.OrchestrationTest do
     :ok = stop_supervised(TurnWatch)
     :ok = stop_supervised(HalC2.Streams)
 
-    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, _}},
+    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, [^thread_id, _]}},
                     "the Stop's time was up before the MC went, so this shows nothing"
 
     # The next MC, in the same VM.
     start_supervised!(HalC2.Streams)
     start_supervised!(TurnWatch)
-    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 3_500
+    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, [^thread_id, _]}}, 3_500
 
     # The first MC was watching the Stop.
     assert_received {:trace, ^watch, :receive,
