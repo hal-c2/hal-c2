@@ -16,6 +16,7 @@ import {
   organizeProjects,
   renameCheckouts,
 } from "../projectCheckouts.ts";
+import { soleProjectScope } from "../../store.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type {
   SectionHost,
@@ -184,7 +185,7 @@ export function projectsSection(
         : selection?.kind === "project"
           ? selection.id
           : null;
-    const id = threadProject ?? state.projectScopeId;
+    const id = threadProject ?? soleProjectScope(state);
     if (id) return project(id);
     return projects().length === 1 ? projects()[0]! : null;
   };

@@ -16,6 +16,7 @@ import {
   selectionEquals,
   SIDEBAR_SETTLED_PAGE,
   type SidebarSection,
+  inScope,
 } from "../sidebar.logic.ts";
 import { clip, clipMiddle, padClip } from "../format.ts";
 import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
@@ -147,7 +148,9 @@ export interface TuiSidebarState extends ShellSidebarState {
   readonly scrollTop: number;
   /** The list viewport's height in lines. */
   readonly listRows: number;
-  /** "All projects" or the scoped project's name. */
+  /** The projects the list is filtered to; none means every project. */
+  readonly scopeProjectKeys: ReadonlyArray<string>;
+  /** "All projects", or the names of the projects the list is filtered to. */
   readonly scopeLabel: string;
   /** The project row: "Project <scope> ▾", clipped to the pane. */
   readonly scopeLine: StyledText;
@@ -160,7 +163,7 @@ export interface TuiSidebarStateInput {
   readonly selectedThreadId: string | null;
   /** The store's selection, when it rests on a shelf header or "Show more". */
   readonly selection?: Selection | null;
-  readonly projectScopeId: string | null;
+  readonly projectScopeIds: ReadonlyArray<string>;
   readonly filter: string;
   readonly now: string;
   /** The server settles threads (`capabilities.threadSettlement`). */
@@ -376,7 +379,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
   });
 
   const drafts: ShellSidebarDraft[] =
-    draft && draft.listed !== false
+    draft && draft.listed !== false && inScope(input.projectScopeIds, draft.projectId)
       ? [{ draftId: draft.draftId, projectKey: projectKey(draft.projectId), label: "New thread" }]
       : [];
   const projectTitle = (id: string) =>
@@ -414,8 +417,9 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     input.followSelection ?? true,
   );
 
-  const scopeLabel =
-    input.projectScopeId === null ? "All projects" : projectTitle(input.projectScopeId);
+  const scope = input.projectScopeIds;
+  const scopeTitles = scope.length === 0 ? ["All projects"] : scope.map(projectTitle);
+  const scopeRoom = Math.max(1, innerWidth - 12);
   const threadCount = new Map<string, number>();
   for (const thread of shell?.threads ?? []) {
     if (thread.archivedAt != null) continue;
@@ -451,7 +455,8 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       projectId: project.projectId,
       workspaceRoot: project.workspaceRoot,
     })),
-    scopeProjectKey: input.projectScopeId === null ? null : projectKey(input.projectScopeId),
+    scopeProjectKey: scope.length === 1 ? projectKey(scope[0]!) : null,
+    scopeProjectKeys: scope.map(projectKey),
     // Pinned threads stay in the active list, sorted with it, as the TUI always has.
     pinned: [],
     working: byBucket.working,
@@ -467,15 +472,27 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     rows,
     filter: input.filter,
     ...window,
-    scopeLabel,
+    scopeLabel: scopeTitles.join(", "),
     scopeLine: styled(
       chunk("Project ", { fg: palette.dim }),
-      chunk(padClip(scopeLabel, Math.max(1, innerWidth - 12)), {
-        fg: scopeLabel === "All projects" ? palette.text : palette.accent,
+      chunk(padClip(fitNames(scopeTitles, scopeRoom), scopeRoom), {
+        fg: scope.length === 0 ? palette.text : palette.accent,
       }),
       chunk(" ▾", { fg: palette.dim }),
     ),
   };
+}
+
+/** As many names as fit, then how many more there are ("docs, infra +2"); the first always shows. */
+export function fitNames(names: ReadonlyArray<string>, width: number): string {
+  for (let shown = names.length; shown > 1; shown -= 1) {
+    const more = names.length - shown;
+    const text = names.slice(0, shown).join(", ") + (more > 0 ? ` +${more}` : "");
+    if (Bun.stringWidth(text) <= width) return text;
+  }
+  if (names.length <= 1) return names[0] ?? "";
+  const more = ` +${names.length - 1}`;
+  return clip(names[0]!, Math.max(1, width - more.length)) + more;
 }
 
 /**

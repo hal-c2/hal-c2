@@ -7,6 +7,7 @@ import {
   addProjectRemoteSourceLabel,
   buildAddProjectRemoteSourceReadiness,
   getAddProjectInitialQuery,
+  getCloneDestinationBrowsePath,
   getCloneDestinationPath,
   getCloneDirectoryName,
   getDefaultCloneUrl,
@@ -27,7 +28,7 @@ import {
 } from "@hal-c2/client-runtime/state/projects";
 
 import type { TuiClient } from "../connection.ts";
-import { clip } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import type { Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
@@ -58,7 +59,10 @@ export interface TuiAddProjectState {
   readonly query: string;
   readonly placeholder: string;
   readonly hint: string;
-  /** The list has the keys (↑/↓, Enter); otherwise the field does. Tab switches. */
+  /**
+   * The list has the keys (↑/↓, Enter); otherwise the field does. Tab switches, except while
+   * browsing folders: there ↓ goes to the list, ↑ from its top back, and Tab completes or enters.
+   */
   readonly listFocused: boolean;
   /** The field's text while the list has the keys: the query, else the placeholder. */
   readonly field: StyledText;
@@ -70,6 +74,7 @@ export interface TuiAddProjectState {
   readonly status: "ready" | "loading" | "empty" | "error";
   /** The body line when there are no rows. */
   readonly message: string;
+  /** `message`, or in full why the last choice was refused: the status row has room for a few words. */
   readonly messageLine: StyledText | null;
   /** The repository being cloned, while choosing where to clone it. */
   readonly context: {
@@ -110,6 +115,8 @@ export interface AddProjectControllerOptions {
   readonly currentProjectCwd: () => string | null;
   /** Folder new paths start in (the add-project base directory setting). */
   readonly baseDirectory: () => string | null;
+  /** The environment's file system takes "Shop" and "shop" for one folder. */
+  readonly foldsCase: () => boolean;
   /** The popover's inner width and the rows its content may take. */
   readonly viewport: () => { readonly width: number; readonly maxRows: number };
   readonly setOpen: (open: boolean) => void;
@@ -133,6 +140,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     readonly result: FilesystemBrowseResult | null;
   } = { directoryPath: "", status: "empty", result: null };
   let generation = 0;
+  let refusal: { readonly text: string; readonly kind: "warning" | "error" } | null = null;
   let pending = false;
   let pendingProjectId: string | null = null;
   const inFlight = new Set<Promise<unknown>>();
@@ -146,6 +154,36 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const browsePath = () => getFilesystemBrowsePath(query, client.hostPlatform, isBrowseStep());
   const filtered = () =>
     filterFilesystemBrowseEntries(browse.result?.entries ?? [], browsePath().filterQuery);
+
+  /** The folder `git clone` would make, while choosing where to clone; else empty. */
+  const cloneName = () =>
+    flow?.step === "destination"
+      ? getCloneDirectoryName(flow.repository?.title ?? flow.remoteUrl)
+      : "";
+  /** The folders offered. The folder a clone will make ends the path without narrowing them. */
+  const listedEntries = () => {
+    const { filterQuery } = browsePath();
+    const name = cloneName();
+    const proposed =
+      name !== "" &&
+      (options.foldsCase()
+        ? filterQuery.toLowerCase() === name.toLowerCase()
+        : filterQuery === name);
+    return proposed
+      ? filterFilesystemBrowseEntries(browse.result?.entries ?? [], "").visibleEntries
+      : filtered().visibleEntries;
+  };
+  /** The typed path with the rest of the folder's name, as far as the listed folders agree on it. */
+  const completedPath = () => {
+    const names = filtered().visibleEntries.map((entry) => entry.name);
+    const [first] = names;
+    if (first === undefined) return query;
+    if (names.length === 1) return appendBrowsePathSegment(query, first);
+    let shared = first.length;
+    for (const name of names) while (!name.startsWith(first.slice(0, shared))) shared -= 1;
+    const { directoryPath, filterQuery } = browsePath();
+    return shared > filterQuery.length ? `${directoryPath}${first.slice(0, shared)}` : query;
+  };
 
   const sourceRows = (): ReadonlyArray<
     Row & { title: string; description: string; disabled: boolean }
@@ -197,7 +235,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
             },
           ]
         : []),
-      ...filtered().visibleEntries.map((entry) => ({
+      ...listedEntries().map((entry) => ({
         kind: "directory" as const,
         name: entry.name,
         title: entry.name,
@@ -304,11 +342,20 @@ export function createAddProjectController(options: AddProjectControllerOptions)
             description: current.repository?.description ?? current.remoteUrl,
           }
         : null;
+    const browsing = isBrowseStep();
     const hint = listFocused
-      ? "↑/↓ navigate · Enter select · Tab edit · Esc back"
-      : "Enter action · Tab browse · Esc back";
-    // Two rows per entry, under the field, the header and (cloning) the repository.
-    const windowSize = Math.max(1, Math.floor((viewport.maxRows - (context ? 3 : 0) - 3) / 2));
+      ? browsing
+        ? "↑/↓ navigate · Enter/Tab open · ↑ at the top edit · Esc back"
+        : "↑/↓ navigate · Enter select · Tab edit · Esc back"
+      : browsing
+        ? "Enter action · Tab complete · ↓ browse · Esc back"
+        : "Enter action · Tab browse · Esc back";
+    // Two rows per entry, under the field, the header, a refusal and (cloning) the repository.
+    const refusalRows = refusal ? wrapCells(refusal.text, viewport.width).length : 0;
+    const windowSize = Math.max(
+      1,
+      Math.floor((viewport.maxRows - (context ? 3 : 0) - 3 - refusalRows) / 2),
+    );
     const start = Math.min(
       Math.max(0, selected - Math.floor(windowSize / 2)),
       Math.max(0, list.length - windowSize),
@@ -362,8 +409,9 @@ export function createAddProjectController(options: AddProjectControllerOptions)
             }),
       status,
       message,
-      messageLine:
-        message === ""
+      messageLine: refusal
+        ? styled(chunk(refusal.text, { fg: palette[refusal.kind] }))
+        : message === ""
           ? null
           : styled(chunk(message, { fg: status === "error" ? palette.error : palette.dim })),
       context: context
@@ -403,10 +451,23 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     );
   };
 
+  /** Says why a choice was refused, until the user types or goes elsewhere. */
+  const refuse = (text: string, reason: string, kind: "warning" | "error") => {
+    refusal = { text: reason, kind };
+    store.setStatus(text, kind);
+    publish();
+  };
   const setQuery = (next: string, nextIndex: number) => {
+    refusal = null;
     query = next;
     index = nextIndex;
     refreshBrowse();
+    publish();
+  };
+  /** Whether the list has the keys, from its first row (the field keeps the typed text chosen). */
+  const focusList = (list: boolean) => {
+    listFocused = list;
+    index = (list && rows().length > 0) || flow?.step === "source" ? 0 : -1;
     publish();
   };
   /** A new step: the source list takes the keys, the others start in the field. */
@@ -449,8 +510,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const activate = (projectId: string): boolean => {
     if (!projects().some((project) => project.id === projectId)) return false;
     pendingProjectId = null;
-    const scope = store.getState().projectScopeId;
-    if (scope !== null && scope !== projectId) store.setProjectScope(projectId);
+    store.followProject(projectId);
     close();
     options.openDraft(projectId);
     store.setStatus("Project added. What should we build?", "success");
@@ -498,7 +558,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         (error: unknown) => {
           const owner = refusedFolderOwner(error);
           if (owner !== null && openExisting(owner)) return;
-          store.setStatus(`add project failed: ${errorText(error)}`, "error");
+          refuse(`add project failed: ${errorText(error)}`, errorText(error), "error");
         },
       ),
     );
@@ -579,7 +639,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     if (current.step === "source") {
       if (row?.kind !== "source") return;
       if (row.disabled) {
-        store.setStatus(row.description, "warning");
+        refuse(row.description, row.description, "warning");
         return;
       }
       if (row.source === "local") {
@@ -596,7 +656,20 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     if (!forceAction && row && row.kind !== "source") {
       // Into the folder, with the list keeping the keys.
       listFocused = true;
-      setQuery(row.kind === "up" ? row.path : appendBrowsePathSegment(query, row.name), 0);
+      const name = cloneName();
+      setQuery(
+        row.kind === "up"
+          ? getCloneDestinationPath(row.path, name)
+          : name === ""
+            ? appendBrowsePathSegment(query, row.name)
+            : getCloneDestinationBrowsePath({
+                browseDirectoryPath: browsePath().directoryPath,
+                selectedDirectoryName: row.name,
+                cloneDirectoryName: name,
+                caseSensitive: !options.foldsCase(),
+              }),
+        0,
+      );
       return;
     }
     if (current.step === "destination") submitDestination(current);
@@ -635,8 +708,19 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         case "project.add.move": {
           // ↑/↓ walk the list while it has the keys, wrapping at either end.
           const delta = field("delta");
-          if (!flow || typeof delta !== "number" || !listFocused) return true;
+          if (!flow || typeof delta !== "number") return true;
           const count = rows().length;
+          if (isBrowseStep()) {
+            if (!listFocused) {
+              if (delta > 0 && count > 0) focusList(true);
+              return true;
+            }
+            if (delta < 0 && index <= 0) {
+              focusList(false);
+              return true;
+            }
+          }
+          if (!listFocused) return true;
           index =
             count === 0
               ? 0
@@ -650,15 +734,14 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         }
         case "project.add.toggleFocus":
           if (!flow || flow.step === "repository") return true;
-          listFocused = !listFocused;
-          index = listFocused && rows().length > 0 ? 0 : -1;
-          publish();
+          if (!isBrowseStep()) focusList(!listFocused);
+          else if (!listFocused) setQuery(completedPath(), -1);
+          else if (rows().length > 0) activateRow();
+          else focusList(false);
           return true;
         case "project.add.focusInput":
           if (!flow) return true;
-          listFocused = false;
-          index = flow.step === "source" ? 0 : -1;
-          publish();
+          focusList(false);
           return true;
         case "project.add.action":
           activateRow(true);

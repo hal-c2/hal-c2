@@ -254,7 +254,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "← · Backspace",
-        description: "Files: up a folder · Spaces: up a level",
+        description:
+          "Files: up a folder · Spaces: up a level · Command palette: back from a list with nothing typed",
         chords: ["left", "backspace"],
       },
       {
@@ -280,6 +281,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Model picker: favourite / hide the highlighted model, or show a hidden one",
         chords: ["ctrl+f", "ctrl+d"],
         actions: ["select.favorite", "select.hide"],
+      },
+      {
+        keys: "Space",
+        description: "Project filter: add or remove the highlighted project",
+        chords: ["space"],
+        actions: ["select.toggle"],
       },
       {
         keys: "^P",
@@ -369,7 +376,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Tab · ^Enter",
-        description: "Add project: browse ⇄ edit · run the action",
+        description: "Add project: browse ⇄ edit, or complete and open folders · run the action",
         chords: ["tab", "ctrl+return"],
       },
       {
@@ -501,7 +508,8 @@ export const KEYMAP_LAYERS = {
     up: "palette.previous",
     down: "palette.next",
     return: "palette.run",
-    escape: "palette.close",
+    escape: "palette.back",
+    backspace: "palette.submenu.leave",
     "ctrl+k": "palette.open",
   },
   select: {
@@ -514,6 +522,8 @@ export const KEYMAP_LAYERS = {
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",
+    // Declined where nothing is picked by it, so a searchable picker's field still takes it.
+    space: "select.toggle",
   },
   contextMenu: {
     "up, k": "contextMenu.previous",

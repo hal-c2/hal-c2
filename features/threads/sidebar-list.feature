@@ -449,7 +449,7 @@ Feature: The thread list
     Then "Fix login" is highlighted in the thread list
     And moving to the next or previous thread starts from "Fix login"
 
-  @backlog @desktop @tui
+  @backlog-desktop @desktop @tui
   Scenario: Settling a thread into a collapsed settled shelf keeps the list working
     Given the user is viewing "Fix login" and "Refactor cart" is active
     And the settled section is collapsed
@@ -572,7 +572,7 @@ Feature: The thread list
 
   # Upstream #25284: the project filter holds several projects. Adding one keeps the filter open;
   # a plain pick still scopes to that one project and "All projects" clears the selection.
-  @backlog @desktop @tui
+  @backlog-desktop @desktop @tui
   Scenario: Scoping the list to several projects at once
     Given the environment also has the project "infra"
     When the user opens the project filter
@@ -586,7 +586,7 @@ Feature: The thread list
     Then threads from "shop", "docs" and "infra" are listed
 
   # Upstream #25284: search, the older settled threads and the draft count follow the whole selection.
-  @backlog @desktop @tui
+  @backlog-desktop @desktop @tui
   Scenario: Search, settled threads and drafts follow a filter of several projects
     Given the user scoped the list to "docs" and "infra"
     When the user searches threads for "cart"
@@ -594,7 +594,7 @@ Feature: The thread list
     And the settled section and the draft count hold only threads from "docs" and "infra"
 
   # Upstream #25284: the selection is saved, and a filter saved before it could hold several carries over.
-  @backlog @desktop @tui @priority-low
+  @backlog-desktop @desktop @tui @priority-low
   Scenario: A filter of several projects is remembered and names its projects
     Given the user scoped the list to "docs" and "infra"
     When the user restarts the app
@@ -1259,7 +1259,7 @@ Feature: The thread list
 
   # Upstream #26392: settling from the list moved focus to the settled shelf and scrolled the
   # list to the bottom, away from the next thread.
-  @backlog @desktop @tui
+  @backlog-desktop @desktop @tui
   Scenario: Settling a thread from the list keeps the list where it was
     Given there are 30 active threads and the user is viewing "Active 1" at the top of the list
     When the user settles "Active 1" from the thread list

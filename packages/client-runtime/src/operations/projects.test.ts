@@ -253,7 +253,10 @@ describe("add project shared logic", () => {
     const readiness = buildAddProjectRemoteSourceReadiness(discovery);
     expect(readiness.url.ready).toBe(true);
     expect(readiness.github.ready).toBe(true);
-    expect(readiness.gitlab).toEqual({ ready: false, hint: "Run glab auth login" });
+    expect(readiness.gitlab).toEqual({
+      ready: false,
+      hint: "GitLab is not authenticated. Open Source Control settings for setup guidance. Run glab auth login",
+    });
     expect(sortAddProjectProviderSources(readiness)[0]).toBe("github");
   });
 

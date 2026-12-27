@@ -418,27 +418,32 @@ Feature: Command palette
 
     # Upstream #24709: the palette's search matched only top-level rows, so "new thread in shop"
     # found nothing.
-    @backlog @desktop @tui
+    @backlog-desktop @desktop @tui
     Scenario Outline: Searching the palette suggests options inside its submenus
       When the user types "<query>" in the palette
       Then "<suggestion>" is suggested first
       And at most three suggestions are shown
 
       Examples:
-        | query              | suggestion              |
-        | new thread in shop | New thread in shop      |
-        | dracula            | Change theme: Dracula   |
-        | dark               | Change appearance: Dark |
+        | query              | suggestion            |
+        | new thread in shop | New thread in shop    |
+        | dracula            | Change theme: Dracula |
+
+      # The terminal client has colour themes and no light or dark appearance to change.
+      @backlog-tui
+      Examples:
+        | query | suggestion              |
+        | dark  | Change appearance: Dark |
 
     # Upstream #24709
-    @backlog @desktop @tui @priority-low
+    @backlog-desktop @desktop @tui @priority-low
     Scenario: A query that only names a submenu suggests none of its options
       When the user types "change theme" in the palette
       Then "Change theme" is listed
       And none of its themes are suggested
 
     # Upstream #24709
-    @backlog @desktop @tui
+    @backlog-desktop @desktop @tui
     Scenario: A submenu search with no match searches everything
       Given the palette shows the "New thread in..." submenu
       When the user types "add project"

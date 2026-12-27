@@ -321,6 +321,31 @@ describe("createHost", () => {
       host.destroy();
     });
 
+    it("moves the draft that is open when a new thread is asked for in another project", async () => {
+      const fake = fakeClient({
+        shellSnapshot: shell(undefined, [
+          { id: "p1", title: "Project one", workspaceRoot: "/workspace/project-one" },
+          projectTwo,
+        ] as never),
+      });
+      const host = createHost({
+        client: fake.client,
+        size: { columns: 140, rows: 40 },
+        log: () => {},
+        now: () => NOW,
+      });
+      fake.connect();
+      host.dispatch("thread.new", { projectKey: "local:p1" });
+      host.dispatch("composer.text.set", { text: "Half a thought" });
+      host.dispatch("palette.open");
+      host.dispatch("palette.query.set", { query: `new thread in ${projectTwo.title}` });
+      host.dispatch("palette.run");
+      await host.idle();
+      expect(host.state.get("newThread")).toMatchObject({ projectName: projectTwo.title });
+      expect(host.state.get("composer")).toMatchObject({ text: "Half a thought" });
+      host.destroy();
+    });
+
     it("puts the highlight back on the current project when the search is cleared", () => {
       const fake = fakeClient({
         shellSnapshot: shell(undefined, [

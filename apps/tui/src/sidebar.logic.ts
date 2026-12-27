@@ -163,6 +163,10 @@ function keepSelectedVisible(
   return [...visible, selected];
 }
 
+/** Whether the list filtered to these projects (none: every project) shows this one's threads. */
+export const inScope = (projectScopeIds: ReadonlyArray<string>, projectId: string): boolean =>
+  projectScopeIds.length === 0 || projectScopeIds.includes(projectId);
+
 /**
  * Flat Sidebar V2 model. Projects filter the list; they no longer own nested
  * thread rows.
@@ -182,7 +186,7 @@ export function buildRows(
   settledShown: number,
   selectedThreadId: string | null,
   filter = "",
-  projectScopeId: string | null = null,
+  projectScopeIds: ReadonlyArray<string> = [],
   now = new Date().toISOString(),
   showSettledPluginThreads = false,
   isListed: (thread: OrchestrationThreadShell) => boolean = () => true,
@@ -197,7 +201,7 @@ export function buildRows(
   const visibleThreads = shell.threads.filter((thread) => {
     if (thread.archivedAt != null) return false;
     if (!isListed(thread)) return false;
-    if (projectScopeId !== null && thread.projectId !== projectScopeId) return false;
+    if (!inScope(projectScopeIds, thread.projectId)) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;
     return (

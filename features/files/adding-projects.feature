@@ -247,7 +247,7 @@ Feature: Adding projects
       Then "delta" is listed
 
     # Upstream #28243: Tab in the folder browser left the path field instead of completing it.
-    @backlog @desktop @tui
+    @desktop @tui @backlog-desktop
     Scenario Outline: Tab completes the folder name being typed
       Given "/home/sam" holds the folders <folders>
       And the user is browsing for a local folder
@@ -264,7 +264,7 @@ Feature: Adding projects
         | "Creations" and "Documents"      | ~/Zz            | ~/Zz                  |
 
     # Upstream #28243: a highlighted folder is entered, not added.
-    @backlog @desktop @tui
+    @desktop @tui @backlog-desktop
     Scenario: Tab enters the highlighted folder
       Given the user is browsing for a local folder at "~/"
       And the folder "Creations" is highlighted
@@ -273,7 +273,7 @@ Feature: Adding projects
       And the folders inside "Creations" are listed
 
     # Upstream #36366: a worktree container cannot be added as a checkout.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: A worktree container cannot be added as a checkout
       Given a folder holds a bare repository and its worktrees but has no checkout of its own
       When the user adds the containing folder as a project
@@ -1054,7 +1054,7 @@ Feature: Adding projects
       And a pasted address that is already a URL or a local path is used as typed
 
     # Legacy: packages/client-runtime/src/operations/projects.ts (getDefaultCloneUrl)
-    @backlog @desktop @mobile @tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario Outline: A repository found on a provider is cloned over the provider's usual transport
       Given the user looked up "acme/shop" on <provider>
       When the user clones it
@@ -1098,7 +1098,7 @@ Feature: Adding projects
         | ssh://git@host:22        |
 
     # Legacy: packages/client-runtime/src/operations/projects.ts (getCloneDestinationBrowsePath)
-    @backlog @desktop @tui
+    @desktop @tui @backlog-desktop
     Scenario: Choosing a folder that already has the repository's name clones into it, not below it
       Given the user is choosing where to clone "acme/shop" and the browsed folder holds "shop"
       When the user chooses the folder "shop"
@@ -1130,7 +1130,7 @@ Feature: Adding projects
       Then the folder reads "Cloning creates it" instead of an error
 
     # Legacy: packages/client-runtime/src/operations/projects.ts (buildAddProjectRemoteSourceReadiness, sortAddProjectProviderSources)
-    @backlog @desktop @tui
+    @desktop @tui @backlog-desktop
     Scenario: Clone sources that are ready are listed first, each unready one with its reason
       Given GitLab is signed in, GitHub is installed but signed out, and Bitbucket is not installed
       And GitLab and Bitbucket are turned on in Settings > Source control
