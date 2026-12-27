@@ -33,6 +33,23 @@ export interface LoadBalancingSettings {
   readonly weights: Readonly<Record<string, number>>;
 }
 
+/**
+ * What load balancing is set to, in one line for where its settings are closed: "Off", or
+ * the machines that are not at Normal. Empty while it is on with every machine at Normal.
+ */
+export function loadBalancingSummary(
+  settings: LoadBalancingSettings,
+  machines: ReadonlyArray<Pick<TuiMachine, "id" | "label">>,
+): string {
+  if (!settings.enabled) return "Off";
+  return machines
+    .flatMap(({ id, label }) => {
+      const preference = loadPreferenceForWeight(settings.weights[id]).label;
+      return preference === "Normal" ? [] : [`${label} ${preference.toLowerCase()}`];
+    })
+    .join(" · ");
+}
+
 type SettingsDocument = Readonly<Record<string, unknown>>;
 
 export function readLoadBalancing(settings: SettingsDocument): LoadBalancingSettings {

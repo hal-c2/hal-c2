@@ -358,6 +358,7 @@ const SHOWN_WITH_THE_THREADS = new Set([
   "settings.open",
   "settings.importSessions",
   "settings.environments",
+  "settings.loadBalancing",
   "files.open",
   "space.open",
   "flows.open",
@@ -1216,7 +1217,18 @@ export function createHost(options: HostOptions): Host {
       ? "Your message is still being sent. Try again once it has gone."
       : null;
   };
+  const loadBalancing = createLoadBalancingController({
+    client,
+    store,
+    pick: (request) => composer!.pick(request),
+    publish: () => {
+      if (settingsOpen) publishSettings();
+      sections!.relayout();
+      palette.sync();
+    },
+  });
   registerSettingsSections(sections, {
+    loadBalancing,
     environments: options.environments
       ? {
           environments: options.environments,
@@ -1266,16 +1278,6 @@ export function createHost(options: HostOptions): Host {
       if (machineOf(shown.projectId) !== searched.machineId) return false;
       sections!.close();
       return dispatch("files.view", { path, line });
-    },
-  });
-  // Load balancing: in settings, on / off and each machine's preference from the palette.
-  const loadBalancing = createLoadBalancingController({
-    client,
-    store,
-    pick: (request) => composer!.pick(request),
-    publish: () => {
-      if (settingsOpen) publishSettings();
-      palette.sync();
     },
   });
   /** The file in the browser or viewer as a page, when the MC counts it Space content. */
@@ -1631,7 +1633,12 @@ export function createHost(options: HostOptions): Host {
         return true;
       case "sidebar.scope": {
         const key = payloadField(payload, "projectKey");
-        store.setProjectScope(typeof key === "string" ? [idFromKey(key)] : []);
+        const keys = payloadField(payload, "projectKeys");
+        store.setProjectScope(
+          (Array.isArray(keys) ? keys : [key])
+            .filter((entry) => typeof entry === "string")
+            .map(idFromKey),
+        );
         return true;
       }
       case "sidebar.section.toggle": {
@@ -1744,6 +1751,8 @@ export function createHost(options: HostOptions): Host {
         return sections!.dispatch(action, payload);
       case "settings.importSessions":
         return dispatch("section.open", { id: "agentImport" });
+      case "settings.loadBalancing":
+        return loadBalancing.state() !== null && dispatch("section.open", { id: "loadBalancing" });
       case "settings.environments":
         return (
           options.environments !== undefined && dispatch("section.open", { id: "environments" })

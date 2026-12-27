@@ -15,7 +15,7 @@ Feature: Managed policy
 
   Rule: The policy is read when the MC starts
 
-    @backlog @mc
+    @mc
     Scenario Outline: A policy the MC cannot enforce stops it from starting
       Given the machine's managed policy <problem>
       When the MC starts
@@ -63,15 +63,15 @@ Feature: Managed policy
 
   Rule: The policy sets defaults and locks for settings
 
-    @backlog @mc
+    @mc
     Scenario: A policy default holds until the user chooses otherwise
-      Given the policy makes "Auto-open the preview" off by default
+      Given the policy makes "Agent browser access" off by default
       When the user has not chosen
-      Then "Auto-open the preview" is off
+      Then "Agent browser access" is off
       When the user turns it on
       Then it is on
 
-    @backlog @mc
+    @mc
     Scenario Outline: A locked setting cannot be changed
       Given the policy locks the approval mode to "Ask"
       When <who> sets it to something else
@@ -84,7 +84,7 @@ Feature: Managed policy
         | the user, in a project's overrides   |
         | an agent through MCP                 |
 
-    @backlog @mc
+    @mc
     Scenario: Removing the policy gives back what the user had chosen
       Given the user chose a setting before the policy locked it
       When the policy is removed and the MC starts again

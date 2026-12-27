@@ -1707,6 +1707,26 @@ defmodule HalC2.McpTest do
     assert File.read!(path) == "{ not json"
   end
 
+  test "a preference the organization's policy locks is refused by who manages it", %{dir: dir} do
+    HalC2.Test.Policy.deploy(
+      dir,
+      HalC2.Test.Policy.document(%{"enableProviderUpdateChecks" => {false, true}})
+    )
+
+    :ok = HalC2.ManagedPolicy.load()
+    start_supervised!(HalC2.Settings)
+    {_caller, tool} = caller("wait for it")
+
+    assert {:error, text} =
+             tool.("hal_c2_environment_preferences_update", %{
+               "enableProviderUpdateChecks" => true,
+               "newWorktreesStartFromOrigin" => false
+             })
+
+    assert text =~ "enableProviderUpdateChecks is managed by Acme and cannot be changed."
+    assert HalC2.Settings.settings() == %{"enableProviderUpdateChecks" => false}
+  end
+
   test "the new tools are advertised, and an idle caller cannot use them to change things" do
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])

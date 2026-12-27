@@ -385,7 +385,7 @@ Feature: Settling threads
     Then the saved delay is 30 days
 
   # Upstream #36303: Escape discards an unfinished auto-settle delay.
-  @backlog @desktop @tui @priority-low
+  @backlog-desktop @desktop @tui @priority-low
   Scenario: Escape discards an unfinished auto-settle delay
     Given the user has partly edited a delay of 14 days
     When the user presses Escape

@@ -13,9 +13,9 @@ import type { Composer } from "./composerState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 
 /**
- * Load balancing as settings list it: null while this machine is alone (one
- * machine has nothing to balance against), else the cluster's machines with
- * what the MC's settings say (`settings` null until read).
+ * Load balancing as settings list it: null while only one machine is switched on (it
+ * has nothing to balance against), else the machines that are switched on, with what
+ * the MC's settings say (`settings` null until read).
  */
 export interface TuiLoadBalancingState {
   readonly machines: ReadonlyArray<TuiMachine>;
@@ -30,12 +30,14 @@ const errorText = (error: unknown): string =>
 // Another client writing between this one's read and write sends the edit round again.
 const WRITE_ATTEMPTS = 3;
 
+export type LoadBalancingController = ReturnType<typeof createLoadBalancingController>;
+
 /**
  * Balancing new threads across the cluster's machines, from the terminal:
- * whether it is on and each machine's preference in settings, changed from
- * the palette. Both live in the home MC's settings document, which is read
- * when the cluster first has a second machine and again when settings or the
- * palette open; the MC does the choosing (`placeNewThread`).
+ * whether it is on and each machine's preference, changed on their settings page
+ * (`sections/loadBalancing.ts`) or from the palette. Both live in the home MC's
+ * settings document, which is read when the cluster first has a second machine and
+ * again when settings or the palette open; the MC does the choosing (`placeNewThread`).
  */
 export function createLoadBalancingController(ctx: {
   readonly client: TuiClient;
@@ -55,7 +57,9 @@ export function createLoadBalancingController(ctx: {
     return promise;
   };
 
-  const machines = () => store.getState().shell?.machines ?? [];
+  // A machine the user switched off takes no part in the cluster until it is back on.
+  const machines = () =>
+    (store.getState().shell?.machines ?? []).filter((machine) => machine.off !== true);
   const available = () => machines().length > 1;
 
   // Bumped by every read and edit: a read sent before an edit may land after it,
@@ -114,8 +118,19 @@ export function createLoadBalancingController(ctx: {
     );
   };
 
-  const choosePreference = (machine: TuiMachine) => {
-    const current = loadPreferenceForWeight(settings?.weights[machine.id]);
+  const setEnabled = (enabled: boolean) =>
+    edit(
+      (document) => withLoadBalancing(document, enabled),
+      enabled
+        ? "Load balancing is on: new threads start on the machine with the most room."
+        : "Load balancing is off: new threads start on the machine you pick.",
+    );
+
+  /** Ask how often a machine gets new threads; they are only balanced while that is on. */
+  const choosePreference = (id: unknown) => {
+    const machine = machines().find((candidate) => candidate.id === id);
+    if (!machine || settings?.enabled !== true) return;
+    const current = loadPreferenceForWeight(settings.weights[machine.id]);
     ctx.pick({
       title: `How often ${machine.label} gets new threads`,
       status: "ready",
@@ -135,13 +150,20 @@ export function createLoadBalancingController(ctx: {
     });
   };
 
+  let listed = "[]";
   return {
+    setEnabled,
+    choosePreference,
     state: (): TuiLoadBalancingState | null =>
       available() ? { machines: machines(), settings, error } : null,
     refresh,
     /** Follow the shell: read the settings once a second machine makes them matter. */
     sync: () => {
       if (generation === 0) void refresh();
+      const now = JSON.stringify(machines().map(({ id, label }) => [id, label]));
+      if (now === listed) return;
+      listed = now;
+      ctx.publish();
     },
     /** Resolves once every settings call in flight has landed (tests wait on it). */
     settled: async () => {
@@ -165,7 +187,7 @@ export function createLoadBalancingController(ctx: {
               action: "loadBalancing.set",
               payload: { enabled: true },
             },
-        ...machines().map((machine) => ({
+        ...(settings.enabled ? machines() : []).map((machine) => ({
           id: `loadBalancing.preference.${machine.id}`,
           title: `Load balancing preference for ${machine.label}…`,
           keywords: "cluster machine prefer normal less often manual only",
@@ -180,21 +202,12 @@ export function createLoadBalancingController(ctx: {
           ? (payload as Record<string, unknown>)[name]
           : undefined;
       switch (action) {
-        case "loadBalancing.set": {
-          const enabled = field("enabled") === true;
-          edit(
-            (document) => withLoadBalancing(document, enabled),
-            enabled
-              ? "Load balancing is on: new threads start on the machine with the most room."
-              : "Load balancing is off: new threads start on the machine you pick.",
-          );
+        case "loadBalancing.set":
+          setEnabled(field("enabled") === true);
           return true;
-        }
-        case "loadBalancing.preference": {
-          const machine = machines().find((candidate) => candidate.id === field("id"));
-          if (machine) choosePreference(machine);
+        case "loadBalancing.preference":
+          choosePreference(field("id"));
           return true;
-        }
         default:
           return false;
       }

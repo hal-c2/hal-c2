@@ -28,6 +28,7 @@ import {
   THEME,
   type Palette,
 } from "../theme.ts";
+import { scopeNames } from "./projectCheckouts.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
 /**
@@ -418,7 +419,8 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
   );
 
   const scope = input.projectScopeIds;
-  const scopeTitles = scope.length === 0 ? ["All projects"] : scope.map(projectTitle);
+  const scopeTitles =
+    scope.length === 0 ? ["All projects"] : scopeNames(shell?.projects ?? [], scope);
   const scopeRoom = Math.max(1, innerWidth - 12);
   const threadCount = new Map<string, number>();
   for (const thread of shell?.threads ?? []) {

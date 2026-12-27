@@ -174,11 +174,12 @@ function machine(name: string, status?: () => ClusterStatus) {
   };
 }
 
-const member = (id: string, label: string, connected: boolean) => ({
+const member = (id: string, label: string, connected: boolean, off = false) => ({
   id,
   label,
   addresses: [],
   connected,
+  ...(off ? { off } : {}),
 });
 
 const cluster = (members: ReadonlyArray<ReturnType<typeof member>>): ClusterStatus => ({
@@ -314,6 +315,18 @@ describe("makeClusterClient", () => {
       { id: "env-desktop", label: "desktop", online: true },
       { id: "env-server", label: "server", online: false },
     ]);
+  });
+
+  it("Given a member the user switched off, then its machine says so until it is back on", async () => {
+    const { laptop, client, last, setStatus } = await clustered();
+    laptop.pushShell(shell([], []));
+    const server = (off: boolean) => member("env-server", "server", false, off);
+    setStatus(cluster([member("env-desktop", "desktop", true), server(true)]));
+    await client.clusterStatus();
+    expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, true]);
+    setStatus(cluster([member("env-desktop", "desktop", true), server(false)]));
+    await client.clusterStatus();
+    expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, undefined]);
   });
 
   it("Given a member whose MC learns to keep project pins, when it comes back, then its machine says so", async () => {

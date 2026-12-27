@@ -744,7 +744,8 @@ defmodule HalC2.Settings do
   `:client` document (a client's, an agent's, any caller's but the plugin host's) keeps
   the MC's `plugins` key (`HalC2.Plugins.Host.seal_records/3`): one that leaves the key
   out keeps the MC's copy, and one that changes it is refused with a
-  `ServerSettingsError`. `HalC2.Plugins` writes as the `:host`.
+  `ServerSettingsError`. `HalC2.Plugins` writes as the `:host`. A document that changes a
+  setting the machine's policy locks is refused with one too, whoever writes it.
   """
   def put(settings, version, writer \\ :client) when writer in [:client, :host],
     do: GenServer.call(__MODULE__, {:put, settings, version, writer})
@@ -794,7 +795,9 @@ defmodule HalC2.Settings do
   end
 
   @doc """
-  Saves `fun.(settings)` as one step, whatever the version. Without a running
+  Saves `fun.(settings)` as one step, whatever the version. `fun` gets the user's own
+  document, without the machine's policy (`HalC2.ManagedPolicy`), and is not refused a
+  locked setting: the policy still wins wherever the settings are read. Without a running
   settings server (a mix task beside a live MC) it edits settings.json
   directly, keeping keys it does not know; the MC's file check picks it up.
   """
@@ -1042,7 +1045,7 @@ defmodule HalC2.Settings do
   @impl true
   def handle_continue(:watchers, state) do
     if state.watchers != %{} do
-      HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), state.settings})
+      tell_settings(state.watchers, state.settings)
       tell_keybindings(state, state.keybindings.config.rules)
     end
 
@@ -1431,6 +1434,18 @@ defmodule HalC2.Settings do
 
   defp users_part(plugins), do: plugins
 
+  defp put_document(settings, writer, from, state) do
+    save = fn disk ->
+      {base, disk} = HalC2.ProviderSecrets.marked(settings, state.settings, disk)
+
+      settings
+      |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
+      |> carry_over(base, disk)
+    end
+
+    handle_call({:update, save}, from, state)
+  end
+
   @impl true
   def handle_call({:put, settings, version, writer}, from, %{version: version} = state) do
     {:reply, reply, state} =
@@ -1441,18 +1456,11 @@ defmodule HalC2.Settings do
           "Plugins change through plugins.enable, plugins.disable and plugins.saveSettings, " <>
             "not the settings document."}, state}
       else
-        handle_call(
-          {:update,
-           fn disk ->
-             {base, disk} = HalC2.ProviderSecrets.marked(settings, state.settings, disk)
-
-             settings
-             |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
-             |> carry_over(base, disk)
-           end},
-          from,
-          state
-        )
+        # Whoever wrote it read the policy's values too: from here it is the user's own.
+        case HalC2.ManagedPolicy.written(settings, state.settings) do
+          {:ok, settings} -> put_document(settings, writer, from, state)
+          {:error, refusal} -> {:reply, {:error, refusal}, state}
+        end
       end
 
     # A client is answered with the error type it knows (`ServerSettingsError`).
@@ -1874,7 +1882,7 @@ defmodule HalC2.Settings do
         else: HalC2.Acp.forget(id)
     end
 
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), settings})
+    tell_settings(state.watchers, settings)
 
     state =
       Map.put(
@@ -1966,8 +1974,17 @@ defmodule HalC2.Settings do
     state
   end
 
-  defp publish(settings, version, held),
-    do: :ets.insert(__MODULE__, [{:settings, {settings, version}}, {:held, held}])
+  # Everything that leaves this process has the machine's policy laid over it. `state.settings`,
+  # the file and what the members share stay the user's own.
+  defp publish(settings, version, held) do
+    managed = HalC2.ManagedPolicy.overlay(settings)
+    :ets.insert(__MODULE__, [{:settings, {managed, version}}, {:held, held}])
+  end
+
+  defp tell_settings(watchers, settings) do
+    managed = HalC2.ManagedPolicy.overlay(settings)
+    HalC2.Watchers.notify(watchers, {:hal_c2_settings, node(), managed})
+  end
 
   # Written to a temporary file and renamed, so a crash never leaves half a file. A
   # settings file that is a symbolic link (into a dotfiles repository) is written where

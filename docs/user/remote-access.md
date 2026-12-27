@@ -207,8 +207,8 @@ files here.
 ### Balance new threads across machines
 
 Load balancing is off by default. Once the cluster has two or more machines, turn it on
-in **Settings › Connections › Load balancing** in the desktop app, or with **Turn on load
-balancing** in the terminal client's command palette.
+in **Settings › Connections › Load balancing** in the desktop app, or in the terminal client
+by pressing `b` in its settings.
 Each machine starts at **Normal**. Choose **Prefer** to favor it when it has CPU and
 memory available, **Less often** to reduce its share, or **Manual only** to exclude
 it from automatic selection. These are preferences, not fixed traffic percentages.

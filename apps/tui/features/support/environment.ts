@@ -17,6 +17,8 @@ export interface EnvMachine {
   id: string;
   label: string;
   online: boolean;
+  /** Switched off for the cluster by the user. */
+  off?: boolean;
   /** Another machine's MC keeps project pins and archives, as the merged shell says. */
   projectOrganization?: boolean;
 }

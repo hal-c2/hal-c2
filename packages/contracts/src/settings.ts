@@ -10,7 +10,6 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
-import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { SecretProviderConfig, SecretProviderId, SecretReference } from "./secretReference.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
@@ -1295,6 +1294,8 @@ export const ServerSettingsOperation = Schema.Literals([
   "prepare-directory",
   // To an MC without the `sourceControlHostTokens` capability.
   "save-source-control-hosts",
+  // A setting the machine's managed policy locks; `managedSetting` and `managedBy` say which.
+  "write-managed-setting",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
 
@@ -1305,6 +1306,9 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
     operation: ServerSettingsOperation,
     providerInstanceId: Schema.optional(Schema.String),
     environmentVariable: Schema.optional(Schema.String),
+    /** With `write-managed-setting`: the locked setting, and the organization that locks it. */
+    managedSetting: Schema.optional(Schema.String),
+    managedBy: Schema.optional(Schema.String),
     // Validation failures (e.g. a create colliding with an existing
     // instance) originate without an upstream defect.
     cause: Schema.optional(Schema.Defect()),
@@ -1313,6 +1317,9 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   override get message(): string {
     if (this.operation === "save-source-control-hosts") {
       return "This environment's version of HAL-C2 cannot keep a source control token safe, so it was not sent. Update HAL-C2 on that machine, then save it again.";
+    }
+    if (this.operation === "write-managed-setting") {
+      return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }
     const provider =
       this.providerInstanceId === undefined ? "" : ` for provider ${this.providerInstanceId}`;
@@ -1468,15 +1475,28 @@ export const ServerSettingsPatch = Schema.Struct({
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
 /**
- * The MC's `hal-c2.readSettings` reply: its settings document as stored, and the
- * version a `hal-c2.writeSettings` must name. `shared` lists the settings that follow
- * the person to every cluster member (document keys, and `"keybindings"`); an MC from
- * before shared settings leaves it out.
+ * The policy an organization put on the MC's machine. The MC refuses a write that changes
+ * one of `lockedSettings` (settings document keys), for a project too.
+ */
+export const ManagedPolicy = Schema.Struct({
+  organization: TrimmedNonEmptyString,
+  supportUrl: Schema.optionalKey(TrimmedNonEmptyString),
+  lockedSettings: Schema.Array(Schema.String),
+});
+export type ManagedPolicy = typeof ManagedPolicy.Type;
+
+/**
+ * The MC's `hal-c2.readSettings` reply: its settings document, with the machine's managed
+ * policy over the user's own choices, and the version a `hal-c2.writeSettings` must name.
+ * `shared` lists the settings that follow the person to every cluster member (document
+ * keys, and `"keybindings"`); an MC from before shared settings leaves it out.
+ * `managedPolicy` is there only on a machine that has a policy.
  */
 export const McSettingsDocument = Schema.Struct({
   settings: Schema.Record(Schema.String, Schema.Unknown),
   version: Schema.Int,
   shared: Schema.optionalKey(Schema.Array(Schema.String)),
+  managedPolicy: Schema.optionalKey(ManagedPolicy),
 });
 export type McSettingsDocument = typeof McSettingsDocument.Type;
 
