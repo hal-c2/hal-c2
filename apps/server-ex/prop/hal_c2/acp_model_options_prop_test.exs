@@ -13,7 +13,11 @@ defmodule HalC2.AcpModelOptionsPropTest do
     that model again;
   - a level is written only when the session is not known to be on it;
   - a turn that goes out runs on its model, at the level last set there;
-  - the levels offered with a model are its own, at the one it was last on.
+  - the levels offered with a model are its own, at the one it was last on;
+  - an error the agent went idle on before the turn's prompt went out does not fail it.
+
+  Copilot also says each model runs at a level it does not, until it is told one there. So
+  it is told its model first, and the level picked after every switch, whatever it says.
   """
 
   use ExUnit.Case, async: false
@@ -31,15 +35,27 @@ defmodule HalC2.AcpModelOptionsPropTest do
   @wait_ms 120_000
   @levels %{"gpt" => ["low", "medium"], "opus" => ["medium", "high", "max"]}
   @start Map.new(@levels, fn {model, levels} -> {model, List.last(levels)} end)
+  # What Copilot says instead.
+  @claims Map.new(@levels, fn {model, levels} -> {model, hd(levels)} end)
 
   property "each model keeps its own reasoning levels, and a level is written until it is set or refused",
     numtests: HalC2.Prop.numtests(12),
     max_size: 10 do
-    forall cmds <- commands(__MODULE__) do
+    runs(initial_state())
+  end
+
+  property "Copilot runs at the level picked, whatever it says it runs at",
+    numtests: HalC2.Prop.numtests(12),
+    max_size: 10 do
+    runs(%{initial_state() | copilot: true, said: @claims, sure: false})
+  end
+
+  defp runs(initial) do
+    forall cmds <- commands(__MODULE__, initial) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            start_case()
+            start_case(initial.copilot)
 
             try do
               {history, state, result} = run_commands(__MODULE__, cmds)
@@ -60,23 +76,37 @@ defmodule HalC2.AcpModelOptionsPropTest do
   # --- model: the level each model of the session is at, what it refused, and the models
   # whose levels were ever reported (`seen`; the agent starts on "gpt"). `on` is the model it
   # is on, `sure` whether the last switch was taken: one it is surely on is not asked for again.
-  # `unsent` counts the turns since the last one that was sent.
+  # `unsent` counts the turns since the last one that was sent. `said` is the level the agent
+  # says each model is at, and `told` whether it was told one since its last switch.
 
-  def initial_state,
-    do: %{turns: 0, at: @start, refused: [], seen: ["gpt"], on: "gpt", sure: true, unsent: 0}
+  def initial_state do
+    %{
+      turns: 0,
+      at: @start,
+      said: @start,
+      told: false,
+      copilot: false,
+      refused: [],
+      seen: ["gpt"],
+      on: "gpt",
+      sure: true,
+      unsent: 0
+    }
+  end
 
   def command(state) do
     frequency([
       {6,
        {:call, __MODULE__, :turn,
-        [state.turns, pick(), oneof([:ok, :ok, :fails, :refuses, :no_model])]}},
+        [state.turns, pick(state.copilot), oneof([:ok, :ok, :fails, :refuses, :no_model])]}},
       {1, {:call, __MODULE__, :check, []}}
     ])
   end
 
-  defp pick do
+  # Copilot is always given a level: with none picked it is told the one shown.
+  defp pick(copilot) do
     let model <- oneof(Map.keys(@levels)) do
-      {model, oneof([nil | @levels[model]])}
+      {model, oneof(if(copilot, do: [], else: [nil]) ++ @levels[model])}
     end
   end
 
@@ -85,7 +115,11 @@ defmodule HalC2.AcpModelOptionsPropTest do
 
   # The level written for a turn, if any.
   defp written(state, {model, level} = pick) do
-    if level != nil and level != state.at[model] and pick not in state.refused, do: level
+    known = not state.copilot or (state.told and not asked_model?(state, model))
+
+    if level != nil and pick not in state.refused and
+         not (known and level == state.said[model]),
+       do: level
   end
 
   def next_state(state, _result, {:call, _, :turn, [_, {model, level} = pick, answer]}) do
@@ -95,17 +129,24 @@ defmodule HalC2.AcpModelOptionsPropTest do
     if no_model?(state, model, answer) do
       %{after_it | sure: false}
     else
-      state = %{after_it | seen: Enum.uniq([model | state.seen]), on: model, sure: true}
+      told = state.told and not asked_model?(state, model)
+      seen = Enum.uniq([model | state.seen])
+      state = %{after_it | seen: seen, on: model, sure: true, told: told}
 
       case written(state, pick) && answer do
         :refuses -> %{state | refused: [pick | state.refused]}
-        answer when answer in [:ok, :no_model] -> put_in(state.at[model], level)
+        answer when answer in [:ok, :no_model] -> set(state, model, level)
         _ -> state
       end
     end
   end
 
   def next_state(state, _result, _call), do: state
+
+  defp set(state, model, level) do
+    at = Map.put(state.at, model, level)
+    %{state | at: at, said: Map.put(state.said, model, level), told: true}
+  end
 
   def postcondition(state, {:call, _, :turn, [_, {model, _} = pick, answer]} = call, result) do
     written = if not no_model?(state, model, answer), do: written(state, pick)
@@ -130,10 +171,12 @@ defmodule HalC2.AcpModelOptionsPropTest do
 
   # Whether the session is asked for the turn's model, and refuses it.
   defp no_model?(state, model, answer),
-    do: answer == :no_model and (model != state.on or not state.sure)
+    do: answer == :no_model and asked_model?(state, model)
+
+  defp asked_model?(state, model), do: model != state.on or not state.sure
 
   defp offered(state),
-    do: for(model <- Enum.sort(state.seen), do: {model, @levels[model], state.at[model]})
+    do: for(model <- Enum.sort(state.seen), do: {model, @levels[model], state.said[model]})
 
   # --- commands
 
@@ -224,7 +267,7 @@ defmodule HalC2.AcpModelOptionsPropTest do
       end
   end
 
-  defp start_case do
+  defp start_case(copilot) do
     home = HalC2.Prop.scratch_home("acp-model-options")
     Process.put(:fake_dir, home)
     Process.put(:seen, ["gpt"])
@@ -234,7 +277,11 @@ defmodule HalC2.AcpModelOptionsPropTest do
     {_, 0} =
       System.cmd("git", ~w(init -q -b main), cd: work, env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
 
+    idle = %{"sessionUpdate" => "state_update", "state" => "idle", "stopReason" => "error"}
+
     control = %{
+      "beforeSet" => [idle],
+      "claimsEffort" => if(copilot, do: @claims, else: %{}),
       "models" => for(model <- ["gpt", "opus"], do: [model, model]),
       "modelOptions" => Map.new(@levels, fn {model, levels} -> {model, [effort(levels)]} end)
     }
@@ -255,7 +302,7 @@ defmodule HalC2.AcpModelOptionsPropTest do
       {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one}
     ])
 
-    put_registry_agent()
+    put_registry_agent(if(copilot, do: "github-copilot-cli", else: "acme"))
     HalC2.Acp.drop(@registry)
     HalC2.Acp.reload(@registry)
 
@@ -286,11 +333,11 @@ defmodule HalC2.AcpModelOptionsPropTest do
   end
 
   # The catalog is in memory, so nothing reaches the network.
-  defp put_registry_agent do
+  defp put_registry_agent(id) do
     binary = %{HalC2.Acp.Catalog.platform() => %{"archive" => "", "cmd" => "./acme"}}
 
     agent = %{
-      "id" => "acme",
+      "id" => id,
       "name" => "acme",
       "version" => "1.0.0",
       "distribution" => %{"binary" => binary}
@@ -306,7 +353,7 @@ defmodule HalC2.AcpModelOptionsPropTest do
     instance = %{
       "driver" => "acpRegistry",
       "enabled" => true,
-      "config" => %{"agentId" => "acme"}
+      "config" => %{"agentId" => id}
     }
 
     {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{@registry => instance}}, version)

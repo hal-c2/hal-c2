@@ -239,6 +239,43 @@ defmodule HalC2.Acp.ModelOptionsTest do
       assert "completed" = say(ctx, "One", "opus", %{}, "copilot")
       assert length(sets(ctx, "copilot")) == 2
     end
+
+    test "Copilot is told the effort of a model it says it already runs at", %{ctx: ctx} do
+      ctx = Acp.run_as(ctx, "copilot", "copilot")
+      # It runs Opus at max and GPT at medium.
+      claims = %{"claims" => "opus", "claimsEffort" => %{"opus" => "high", "gpt" => "low"}}
+      Acp.control(ctx, "copilot", Map.merge(by_model(), claims))
+      Acp.add_registry_instance("copilot", "github-copilot-cli")
+      Acp.check("copilot")
+
+      ctx = Acp.launch(ctx, "One", "copilot", "which model", opts("opus", %{"effort" => "high"}))
+      assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["One"], 1)
+      assert said(ctx, "One") == "model: opus at high"
+
+      # The next turn, on another model of the same session.
+      assert "completed" = say(ctx, "One", "gpt", %{"effort" => "low"}, "copilot")
+      assert said(ctx, "One") =~ "gpt at low"
+      assert efforts(ctx, "copilot") == ["high", "low"]
+
+      # Told once, it is not told again.
+      assert "completed" = say(ctx, "One", "gpt", %{"effort" => "low"}, "copilot")
+      assert efforts(ctx, "copilot") == ["high", "low"]
+    end
+
+    test "Copilot that answers a switch with another effort than the one picked is told it",
+         %{ctx: ctx} do
+      ctx = Acp.run_as(ctx, "copilot", "copilot")
+      claims = %{"claims" => "opus", "claimsEffort" => %{"opus" => "max", "gpt" => "medium"}}
+      Acp.control(ctx, "copilot", Map.merge(by_model(), claims))
+      Acp.add_registry_instance("copilot", "github-copilot-cli")
+      Acp.check("copilot")
+
+      ctx = Acp.launch(ctx, "One", "copilot", "which model", opts("opus", %{"effort" => "high"}))
+      assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["One"], 1)
+      assert "completed" = say(ctx, "One", "gpt", %{"effort" => "low"}, "copilot")
+      assert said(ctx, "One") =~ ~r/opus at high.*gpt at low/s
+      assert efforts(ctx, "copilot") == ["high", "low"]
+    end
   end
 
   describe "an effort shown for a model the agent refused" do

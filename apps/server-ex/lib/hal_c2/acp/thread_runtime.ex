@@ -1631,6 +1631,26 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp went_idle(state, _error), do: {:noreply, state}
 
+  # An idle error that came before the prompt goes out is of an earlier turn. One still on
+  # its way then reads the same as this prompt's own, so it does fail the turn.
+  defp drop_idle_errors(conn, session) do
+    receive do
+      {:json_rpc, ^conn,
+       {:notification, "session/update",
+        %{
+          "sessionId" => ^session,
+          "update" => %{
+            "sessionUpdate" => "state_update",
+            "state" => "idle",
+            "stopReason" => "error"
+          }
+        }}} ->
+        drop_idle_errors(conn, session)
+    after
+      0 -> :ok
+    end
+  end
+
   # A Grok completion notice settles the turn's prompt when it names that
   # prompt (or names none while exactly one prompt waits) on this session,
   # and the prompt did not already complete. A subagent session's notice, a
@@ -3107,7 +3127,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp hold_shown(state, _model, nil), do: state
 
   defp hold_shown(state, model, shown),
-    do: state |> unsure_model() |> Map.put(:shown, {model, shown})
+    do: state |> unsure_model() |> untold() |> Map.put(:shown, {model, shown})
 
   # What was shown with the model of a turn that never went out is not what is shown with
   # the one picked next.
@@ -3739,7 +3759,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp set_config(state, _id, _value), do: state
 
   defp write_option(state, id, value) do
-    if state.config[id] == value do
+    if state.config[id] == value and not doubted?(state, id) do
       HalC2.Acp.put_option(state.agent, id, value, state.agent_id, state.model)
       {:ok, state}
     else
@@ -3752,7 +3772,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:ok, result} ->
           state = remember_config(state, result || %{})
           HalC2.Acp.put_option(state.agent, id, value, state.agent_id, state.model)
-          {:ok, %{state | config: Map.put(state.config, id, value)}}
+          {:ok, told(%{state | config: Map.put(state.config, id, value)}, id)}
 
         {:error, reason} ->
           Logger.warning("could not set #{id} to #{value}: #{redacted(state.agent, reason)}")
@@ -3760,6 +3780,25 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
     end
   end
+
+  # Copilot can say a model runs at the effort picked while it runs another, so what it
+  # says of a model's own options counts only once the session was told them on that model:
+  # `:told` has the ids of those. Other agents are taken at their word.
+  defp doubted?(%{told: told} = state, id) do
+    id not in told and
+      Enum.any?(
+        Map.get(state, :session_options) || [],
+        &(&1["id"] == id and ModelOptions.own?(&1))
+      )
+  end
+
+  defp doubted?(_state, _id), do: false
+
+  defp told(%{told: told} = state, id), do: %{state | told: Enum.uniq([id | told])}
+  defp told(state, _id), do: state
+
+  defp untold(state),
+    do: if(HalC2.Acp.copilot?(state.agent), do: Map.put(state, :told, []), else: state)
 
   # A model OpenCode no longer offers fails the turn, as OpenCode's own prompt does, so
   # the user can pick another; other agents keep their session's model.
@@ -3975,9 +4014,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The session on its new model. A registry agent that does not say what it offers there
   # is taken to offer what it did before on that model, at values nobody knows.
   defp switched(state, model, %{"configOptions" => [_ | _]} = result),
-    do: remember_config(on_model(state, model), result)
+    do: state |> on_model(model) |> untold() |> remember_config(result)
 
   defp switched(state, model, _result) do
+    state = untold(state)
     from = Map.get(state, :options_model)
 
     if from == model or HalC2.Acp.driver(state.agent) != "acpRegistry" do
@@ -7731,6 +7771,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           end
 
         state = recorded_from(state)
+        drop_idle_errors(state.conn, state.session_id)
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
         state = state |> Map.delete(:busy) |> Map.put(:told_before, state.announced)
         state = Map.put(state, :copilot_started, false)

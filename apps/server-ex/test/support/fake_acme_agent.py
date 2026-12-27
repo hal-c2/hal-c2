@@ -196,6 +196,15 @@ model_options = {m: [dict(o) for o in own] for m, own in CONTROL.get("modelOptio
 # (github/copilot-cli#5363).
 claimed = CONTROL.get("claims")
 
+# "claimsEffort": {model: level} the "effort" a session says a model runs at until it is
+# told one there, whatever it runs at.
+claimed_efforts = dict(CONTROL.get("claimsEffort", {}))
+
+def own_options(m):
+    claim = claimed_efforts.get(m)
+    return [dict(o, currentValue=claim) if claim and o.get("id") == "effort" else o
+            for o in model_options.get(m, [])]
+
 def config_options():
     options = []
     if models and not CONTROL.get("legacyModels"):
@@ -204,7 +213,7 @@ def config_options():
     if modes:
         options.append({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
                         "currentValue": mode, "options": [{"value": v, "name": v} for v in modes]})
-    return options + extra_options + model_options.get(claimed or model, [])
+    return options + extra_options + own_options(claimed or model)
 
 # "modelMeta": {model: {...}}, the `_meta` its models list (`models`) names with each.
 def listed_models():
@@ -864,6 +873,8 @@ for line in sys.stdin:
         legacy_mode = params["modeId"]
         send({"id": mid, "result": {}})
     elif method == "session/set_config_option":
+        # "beforeSet": session updates that come ahead of the answer.
+        updates(params["sessionId"], CONTROL.get("beforeSet", []))
         if CONTROL.get("legacyModels") and params.get("configId") == "model":
             send({"id": mid, "error": {"code": -32601, "message": "Use session/set_model"}})
             continue
@@ -892,6 +903,8 @@ for line in sys.stdin:
         for option in extra_options + model_options.get(model, []):
             if option.get("id") == params.get("configId"):
                 option["currentValue"] = params["value"]
+        if params.get("configId") == "effort":
+            claimed_efforts.pop(model, None)
         send({"id": mid, "result": {"configOptions": config_options()}})
     elif method == "session/set_model" and (REASONING or CONTROL.get("legacyModels")) and \
             params["modelId"] in CONTROL.get("refuseModels", []):

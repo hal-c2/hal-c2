@@ -79,6 +79,20 @@ defmodule HalC2.Acp.PromptErrorsTest do
                for(%{"failure" => %{} = failure} <- items, do: failure)
     end
 
+    test "that goes idle on an error before the next prompt went out does not fail it",
+         %{ctx: ctx} do
+      idle = %{"sessionUpdate" => "state_update", "state" => "idle", "stopReason" => "error"}
+      Acp.control(ctx, "acme", %{"beforeSet" => [idle]})
+      ctx = Acp.launch(ctx, "Acme", "acme", "Hello", model: "acme/fast")
+      thread = ctx.threads["Acme"]
+      assert [%{"status" => "completed"}] = Acp.await_runs(thread, 1)
+
+      # The error of the turn before comes as the session is switched for this one.
+      selection = %{"instanceId" => "acme", "model" => "acme/smart"}
+      Acp.follow_up(ctx, "Acme", "Next", %{"modelSelection" => selection})
+      assert [_, %{"status" => "completed"}] = Acp.await_runs(thread, 2)
+    end
+
     test "that refuses a prompt as busy after Stop never had it", %{ctx: ctx} do
       {ctx, thread, runtime} = busy(ctx)
       %{conn: conn, turn: %{ids: %{run: run}}} = :sys.get_state(runtime)
