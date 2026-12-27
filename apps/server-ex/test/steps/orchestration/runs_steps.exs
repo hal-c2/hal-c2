@@ -1125,6 +1125,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
     watch = suspend_watch()
     test = self()
     spawn(fn -> send(test, {:sent, HalC2.Orchestration.dispatch(start(id))}) end)
+    answer_start(watch)
     await_claim(watch)
 
     spawn(fn -> send(test, {:deleted, delete(id)}) end)
@@ -1150,6 +1151,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
     watch = suspend_watch()
     test = self()
     spawn(fn -> send(test, {:sent, HalC2.Orchestration.dispatch(start(id))}) end)
+    answer_start(watch)
     runtime = await_claim(watch)
     assert {:ok, _} = HalC2.Orchestration.dispatch(start(id))
     state = World.await_runs(context, thread, ["starting", "queued"])
@@ -1157,7 +1159,10 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
     :erlang.trace(runtime, true, [:receive])
     failure = HalC2.Orchestration.TurnWriter.start_failure(nil, :closed)
+    :erlang.trace(watch, true, [:receive])
     HalC2.Orchestration.TurnWriter.abandon(id, first["id"], "failed", failure)
+    answer_start(watch)
+    :erlang.trace(watch, false, [:receive])
     # The second run waits behind the first's start in the same session.
     assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:start_turn, _}}}, 5_000
     Map.merge(context, %{thread: thread, runtime: runtime, watch: watch})
@@ -1786,6 +1791,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
     watch = suspend_watch()
     test = self()
     spawn(fn -> send(test, {:sent, HalC2.Orchestration.dispatch(start(id))}) end)
+    answer_start(watch)
     runtime = await_claim(watch)
     Map.merge(context, %{thread: "t1", watch: watch, runtime: runtime})
   end
@@ -2378,6 +2384,17 @@ defmodule HalC2.Steps.Orchestration.Runs do
     :ok = :sys.suspend(watch)
     :erlang.trace(watch, true, [:receive])
     watch
+  end
+
+  # Answers a start (`TurnWatch.starting/2`) for the suspended TurnWatch, so only the
+  # claim is held. The watch hears the start once it resumes; its own answer then finds
+  # the call over and is dropped.
+  defp answer_start(watch) do
+    assert_receive {:trace, ^watch, :receive,
+                    {:"$gen_call", from, {:posted, _, {:starting, _, _, _}}}},
+                   5_000
+
+    GenServer.reply(from, :ok)
   end
 
   # The runtime claiming a run from the suspended TurnWatch, once the turn started.
