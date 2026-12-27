@@ -99,6 +99,15 @@ or endpoint configurations do not report subscription limits.
 API-key accounts may not report subscription limits. This also applies to Claude connections
 using a proxy through `ANTHROPIC_AUTH_TOKEN`.
 
+### Keep starting threads when the default runs out
+
+Choose a fallback model and new threads start on it while your default model's provider is out of
+usage; they go back to the default once its usage resets. A project's own model, or one you pick
+for the thread, is never replaced. In the terminal client, run **Fallback model** from the command
+palette to choose the model and its effort, or **None** to turn it off. The composer says when a new
+thread is on the fallback: **Use …** starts that thread on the default anyway, and dismissing the
+notice hides it until the default's usage resets.
+
 ## Pooled accounts from a hub
 
 A plugin can report subscription limits for accounts this machine does not run

@@ -146,6 +146,12 @@ user dismisses it for that version (`update.notice.dismiss`;
 MC what is on screen (`clientActivity.ts`, `server.reportClientActivity` for
 the open thread and its checkout), renewed every 30 seconds.
 
+`composer.fallback` (null when there is none) says that a new thread starts on
+its project's fallback model, as the project row's `newThreadFallback` tells it.
+`composer.fallback.useDefault` picks the default for that thread, and
+`composer.fallback.dismiss` hides the notice until that default's usage window
+resets (`HostOptions.dismissedFallbacks` keeps the dismissals).
+
 The `connections` section (`sections/connections.ts`) lists who may reach this
 machine: its pairing links and paired clients,
 followed through `client.subscribeAuthAccess` and revoked with

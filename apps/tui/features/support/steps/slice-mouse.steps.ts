@@ -105,6 +105,8 @@ const PALETTE: Record<string, string> = {
   "composer.reference.remove": "composer.reference.remove",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
+  "composer.fallback.useDefault": "composer.fallback.useDefault",
+  "composer.fallback.dismiss": "composer.fallback.dismiss",
   "citation.comment": "citation.comment",
   "project.add": "project.add",
   "sidebar.scopePicker.toggle": "sidebar.scopePicker.toggle",

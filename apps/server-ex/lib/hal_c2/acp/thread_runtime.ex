@@ -48,7 +48,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.{OwnTools, Progress, PromptErrors, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 28
+  @state_version 29
 
   # How many ended tasks of Grok's keep their turn item for a late result.
   @ended_tasks 128
@@ -363,6 +363,10 @@ defmodule HalC2.Acp.ThreadRuntime do
        # message when the turn began: `{:ok, id | nil}`, or `:unknown`.
        server: nil,
        leaf: :unknown,
+       # The replies OpenCode 1 makes unasked, and the background subagents that ended
+       # before the call that launched them did: session -> {status, answer}.
+       replies: %OpenCode.Replies{},
+       early_ends: %{},
        # The OpenCode session and the thread title it was last given: `{session, title}`.
        titled: nil,
        # An Antigravity process's runtime temp directory, removed with it.
@@ -453,6 +457,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         interrupted: false,
         subagents: subagents,
         orphans: %{},
+        early_ends: %{},
         finished: [],
         grok_work: state.grok_work |> GrokWork.handle(:turn) |> elem(0)
     }
@@ -471,7 +476,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         # A run that ended while the session opened never reaches the agent, nor does
         # the thread it was to hand a new session.
         case started(ready) do
-          :ok -> {:reply, :ok, prompt(ready, sent)}
+          :ok -> {:reply, :ok, begin_turn(ready, sent)}
           :ended -> {:reply, :ok, %{unsent_fresh(ready, sent) | turn: nil}}
         end
 
@@ -835,8 +840,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         # Its exit code is shown, not a failure by itself, as `finish_tool/3` reads it.
         {:noreply, end_task(state, update["toolCallId"], update["status"], ended_command(update))}
 
+      OpenCode.Replies.repeat?(state.replies, update) ->
+        {:noreply, state}
+
       state.turn == nil ->
-        {:noreply, if(compacted?(update), do: forgotten(state), else: state)}
+        state = if(compacted?(update), do: forgotten(state), else: state)
+        {:noreply, keep_reply(state, {:update, update})}
 
       error = PromptErrors.idle(update) ->
         went_idle(state, error)
@@ -844,11 +853,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       state.kimi ->
         {:noreply, update(Kimi.update(update), state)}
 
-      update["sessionUpdate"] in @output ->
-        {:noreply, updated(update, state |> heard(update) |> record_early())}
-
       true ->
-        {:noreply, updated(update, heard(state, update))}
+        replies = OpenCode.Replies.seen(state.replies, {:update, update})
+        {:noreply, turn_update(update, %{state | replies: replies})}
     end
   end
 
@@ -2271,6 +2278,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A runtime from before has logged no dropped update.
   defp migrate(%{v: 27} = state),
     do: state |> Map.put_new(:warned, []) |> Map.put(:v, 28) |> migrate()
+
+  # One from before showed none of the replies OpenCode 1 makes unasked.
+  defp migrate(%{v: 28} = state) do
+    state
+    |> Map.merge(%{v: 29, replies: %OpenCode.Replies{}, early_ends: %{}})
+    |> migrate()
+  end
 
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
@@ -3962,20 +3976,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        when server != nil and turn != nil and asked in [:ok, :tried] do
     case OpenCode.turn_message(server, state.session_id, leaf, opts) do
       message when is_binary(message) ->
-        ids = turn.ids
-
-        commit(state, fn stream ->
-          [
-            Orchestration.upsert(
-              stream,
-              "provider-turn",
-              ids.provider_turn,
-              &Map.put(&1, "nativeTurnRef", Entities.provider_ref(message, ids.driver))
-            )
-          ]
-        end)
-
-        %{state | leaf: :unknown}
+        began_with(state, message)
 
       nil ->
         %{state | leaf: {:tried, leaf}}
@@ -3983,6 +3984,21 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp record_turn(state, _opts), do: state
+
+  defp began_with(%{turn: %{ids: ids}} = state, message) do
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(
+          stream,
+          "provider-turn",
+          ids.provider_turn,
+          &Map.put(&1, "nativeTurnRef", Entities.provider_ref(message, ids.driver))
+        )
+      ]
+    end)
+
+    %{state | leaf: :unknown}
+  end
 
   # A turn whose answer never comes (one the user has to force stop, or one a crash
   # ends) is never asked for at its end, so it is recorded as soon as OpenCode works on
@@ -3994,6 +4010,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp record_early(state), do: state
 
   # --- updates -------------------------------------------------------------------
+
+  defp turn_update(%{"sessionUpdate" => kind} = update, state) when kind in @output,
+    do: updated(update, state |> heard(update) |> record_early())
+
+  defp turn_update(update, state), do: updated(update, heard(state, update))
 
   # An update as `update/2` reads it, what the terminals it shows printed in their place.
   defp updated(update, state) do
@@ -4812,6 +4833,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     # OpenCode 2's session ids, in its subagent's answer, background start or failure.
     ~r/<subagent sessionID="(ses_[A-Za-z0-9]+)"/,
     ~r/\(sessionID:\s*(ses_[A-Za-z0-9]+)\)/,
+    # OpenCode 1's.
+    ~r/\A\s*<task id="(ses_[A-Za-z0-9]+)"/,
     ~r/(?:^|\n)\s*Agent ID:\s*(#{@uuid})\b/i,
     ~r/(?:^|\n)\s*subagent_id:\s*(#{@uuid})\b/i,
     ~r/===\s*Task\s+(#{@uuid})\s*===/i
@@ -5411,7 +5434,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     cond do
       call["status"] in ["completed", "failed"] and
           ((call["status"] == "completed" and joined) or spawn_ack?(output)) ->
-        %{state | subagents: Map.put(state.subagents, id, Map.put(entry, :background, true))}
+        entry = Map.merge(entry, %{background: true, since: System.monotonic_time()})
+        ended_early(%{state | subagents: Map.put(state.subagents, id, entry)}, entry.session)
 
       # A task the user's stop cut off was stopped, though OpenCode 1 reports it failed
       # with the stop as its error.
@@ -5431,6 +5455,17 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       true ->
         state
+    end
+  end
+
+  # Told by the server's events, the end of the subagent can come before its launch does.
+  defp ended_early(state, session) do
+    case Map.pop(state.early_ends, session) do
+      {nil, _} ->
+        state
+
+      {{status, answer}, left} ->
+        end_task(%{state | early_ends: left}, session, status, & &1, answer)
     end
   end
 
@@ -5864,6 +5899,13 @@ defmodule HalC2.Acp.ThreadRuntime do
       grok?(ended) ->
         tell(ended, ended_name(state, running, task), status)
 
+      # OpenCode 1 goes on by itself with what the subagent said (`reply_begun/2`): the
+      # run that shows it ends what the thread was delegated. Should the MC miss that, the
+      # next list of the sessions that work does (`child_ask/2`).
+      ended.server != nil and status != "interrupted" ->
+        name = ended_name(state, running, task)
+        %{ended | finished: ended.finished ++ ["#{name} (#{status})"]}
+
       true ->
         Orchestration.Delegation.work_ended(state.thread_id)
         ended
@@ -5896,26 +5938,33 @@ defmodule HalC2.Acp.ThreadRuntime do
     if Enum.any?(state.subagents, fn {_, e} -> background?(e) and not e.done end) do
       state
     else
-      thread = state.thread_id
+      wake(state)
+    end
+  end
 
-      Orchestration.Wake.deliver(
-        thread,
-        %{
-          "text" =>
-            "Background work you started has finished: #{Enum.join(state.finished, ", ")}.",
-          "notification" => %{
-            "source" => %{"kind" => "background_task"},
-            "outcome" => "updated",
-            "summary" => "Background work finished"
-          }
-        },
+  # A run of the thread's for what has ended since its last turn. `opts` are the wake's own.
+  defp wake(state, opts \\ []) do
+    thread = state.thread_id
+    finished = if state.finished == [], do: ["a subagent"], else: state.finished
+
+    Orchestration.Wake.deliver(
+      thread,
+      %{
+        "text" => "Background work you started has finished: #{Enum.join(finished, ", ")}.",
+        "notification" => %{
+          "source" => %{"kind" => "background_task"},
+          "outcome" => "updated",
+          "summary" => "Background work finished"
+        }
+      },
+      [
         instance: state.last_ids && Entities.instance(state.last_ids),
         origin_run_id: state.last_ids && state.last_ids.run,
         on_dropped: fn -> Orchestration.Delegation.work_ended(thread) end
-      )
+      ] ++ opts
+    )
 
-      %{state | finished: []}
-    end
+    %{state | finished: []}
   end
 
   defp end_subagent(state, id, status, result, opts \\ []) do
@@ -6057,6 +6106,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp reported_session(%{"metadata" => %{"sessionID" => session}}) when is_binary(session),
     do: session
 
+  # OpenCode 1 does as soon as the subagent runs.
+  defp reported_session(%{"metadata" => %{"sessionId" => session}}) when is_binary(session),
+    do: session
+
   defp reported_session(_raw), do: nil
 
   # OpenCode asks for its child sessions' own reports (`opencode_child/2`); Copilot
@@ -6089,7 +6142,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp spawn_ack?(output) do
     # OpenCode 2: "The subagent is working in the background (sessionID: ses_…)".
+    # OpenCode 1: `<task id="ses_…" state="running">`.
     output =~ ~r/subagent started in background/i or
+      output =~ ~r/\A\s*<task id="[^"]*" state="running">/ or
       output =~ ~r/subagent is working in the background \(sessionID:/i or
       (output =~ ~r/subagent_id:\s*#{@uuid}/i and output =~ ~r/get_command_or_subagent_output/i)
   end
@@ -6684,11 +6739,15 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # --- permissions ---------------------------------------------------------------
 
-  # Full-access threads allow without asking; others ask the user.
+  # Full-access threads allow without asking; others ask the user. What a reply OpenCode
+  # makes unasked asks waits for the run that shows it.
   defp permission(conn, id, params, %{turn: nil} = state) do
-    Connection.respond(conn, id, {:ok, %{"outcome" => %{"outcome" => "cancelled"}}})
-    _ = params
-    state
+    if OpenCode.Replies.running?(replies(state)) do
+      keep_reply(state, {:permission, id, params})
+    else
+      Connection.respond(conn, id, {:ok, %{"outcome" => %{"outcome" => "cancelled"}}})
+      state
+    end
   end
 
   defp permission(conn, id, params, state) do
@@ -7100,6 +7159,59 @@ defmodule HalC2.Acp.ThreadRuntime do
       else: state
   end
 
+  defp child_ask({:woken, message}, state), do: reply_begun(state, message)
+
+  defp child_ask({:busy, session}, state),
+    do: %{state | early_ends: Map.delete(state.early_ends, session)}
+
+  defp child_ask({:idle, session, outcome, said}, %{session_id: session} = state),
+    do: reply_ended(state, {outcome, said})
+
+  defp child_ask({:idle, session, outcome, said}, state) do
+    status = subagent_status(outcome)
+
+    if background_session?(state, session),
+      do: end_task(state, session, status, & &1, said && said.text),
+      else: put_in(state.early_ends[session], {status, said && said.text})
+  end
+
+  # What ended while the server's events were not followed. A subagent launched after the
+  # server was asked is not among the sessions, though it works.
+  defp child_ask({:working, sessions, asked_at}, state) do
+    over =
+      for {_, %{done: false, session: session} = e} <- state.subagents,
+          background?(e) and e[:since] < asked_at and session != nil and session not in sessions,
+          uniq: true,
+          do: session
+
+    state = Enum.reduce(over, state, &end_task(&2, &1, "completed"))
+
+    replying? = OpenCode.Replies.running?(replies(state))
+
+    cond do
+      replying? and state.session_id not in sessions ->
+        reply_ended(state, {:completed, nil})
+
+      # What OpenCode says of a subagent that ended may have begun unseen as well. No run
+      # is sure to show it, so the caller of a delegated thread hears now.
+      not replying? and state.turn == nil and state.finished != [] ->
+        Orchestration.Delegation.work_ended(state.thread_id)
+        state
+
+      true ->
+        state
+    end
+  end
+
+  defp background_session?(state, session),
+    do:
+      Enum.any?(state.subagents, fn {_, e} ->
+        background?(e) and not e.done and e.session == session
+      end)
+
+  defp subagent_status({:failed, _error}), do: "failed"
+  defp subagent_status(outcome), do: Atom.to_string(outcome)
+
   defp child_notice(%{turn: nil, last_ids: nil} = state, _native, _event), do: state
 
   defp child_notice(state, native, event) do
@@ -7173,6 +7285,92 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> finish_item(native, "completed", & &1)
       |> forgotten()
     end
+  end
+
+  # --- the replies OpenCode 1 makes unasked ----------------------------------------
+
+  # Those of the session the agent has open: another agent, or another session, has
+  # nothing left of them, and the runs that were to show them ask it instead.
+  defp replies(state), do: OpenCode.Replies.of(state.replies, {state.conn, state.session_id})
+
+  defp keep_reply(%{server: nil} = state, _kept), do: state
+
+  defp keep_reply(state, kept),
+    do: %{state | replies: OpenCode.Replies.keep(replies(state), kept)}
+
+  # While a turn runs, its prompt is in the session too and the reply is part of it.
+  defp reply_begun(%{turn: nil} = state, message) do
+    id = Entities.new_id("message")
+    replies = OpenCode.Replies.woken(replies(state), message, id)
+    wake(%{state | replies: replies}, message_id: id)
+  end
+
+  defp reply_begun(state, _message), do: state
+
+  defp reply_ended(state, ending) do
+    showing? = state.turn != nil
+
+    case OpenCode.Replies.ended(replies(state), ending) do
+      {:show, rest, replies} when showing? ->
+        state = Enum.reduce(rest, %{state | replies: replies}, &turn_update/2)
+        {:noreply, state} = answer(state, :prompt, prompt_answer(elem(ending, 0)))
+        state
+
+      # `:kept`, or a turn that was ended before its reply was.
+      over ->
+        %{state | replies: elem(over, tuple_size(over) - 1)}
+    end
+  end
+
+  # How ACP would have answered a prompt that ended so.
+  defp prompt_answer(:completed), do: {:ok, %{"stopReason" => "end_turn"}}
+  defp prompt_answer(:interrupted), do: {:ok, %{"stopReason" => "cancelled"}}
+
+  defp prompt_answer({:failed, error}) do
+    data = if is_map(error["data"]), do: error["data"], else: %{}
+
+    {:error,
+     %{
+       "message" => data["message"] || error["name"] || "OpenCode failed.",
+       "data" => %{"errorName" => error["name"], "statusCode" => data["statusCode"]}
+     }}
+  end
+
+  # A turn that shows a reply of OpenCode's own sends it no prompt. One that starts while
+  # a reply runs has its prompt read by it.
+  defp begin_turn(%{server: nil} = state, turn), do: prompt(state, turn)
+
+  defp begin_turn(state, turn) do
+    case OpenCode.Replies.begin(replies(state), turn.ids[:message]) do
+      {:show, reply, replies} ->
+        turn = Map.delete(turn, :resend)
+
+        state =
+          %{state | replies: replies, turn: turn, prompt: true}
+          |> began_with(reply.message)
+          |> Silence.watch()
+          |> show_kept(reply.kept)
+
+        if reply.ending, do: reply_ended(state, reply.ending), else: state
+
+      {:joined, replies} ->
+        complete_turn(%{state | replies: replies})
+
+      {:join, kept, replies} ->
+        %{state | replies: replies} |> prompt(turn) |> show_kept(kept)
+
+      {:none, replies} ->
+        prompt(%{state | replies: replies}, turn)
+    end
+  end
+
+  defp show_kept(%{turn: nil} = state, _kept), do: state
+
+  defp show_kept(state, kept) do
+    Enum.reduce(kept, state, fn
+      {:update, update}, state -> turn_update(update, state)
+      {:permission, id, params}, state -> permission(state.conn, id, params, state)
+    end)
   end
 
   # The turn's background tasks go on without it.

@@ -545,7 +545,7 @@ Feature: Claude
 
   # Upstream #28367: each title, commit message, pull request text and branch name left a full,
   # resumable Claude session in the user's Claude projects folder.
-  @backlog @priority-low
+  @priority-low
   Scenario Outline: A Claude text generation leaves no resumable session behind
     Given Claude is picked for text generation
     When Claude writes <text>
@@ -559,7 +559,7 @@ Feature: Claude
       | a branch name                   |
 
   # Upstream #28367: Claude Code 2.0.60 to 2.0.62 refuse to run without saving the session.
-  @backlog @priority-low
+  @priority-low
   Scenario: An older Claude that must save its session still writes the title
     Given Claude is picked for text generation
     And the installed Claude refuses to run without saving its session
@@ -568,7 +568,7 @@ Feature: Claude
 
   # Upstream #28910: each new Claude session made a naming request of its own although the thread
   # already had a title.
-  @backlog @priority-low
+  @priority-low
   Scenario: A new Claude session is named after its thread
     Given a thread titled "Fix the login form"
     When the thread's first Claude turn starts
@@ -614,7 +614,7 @@ Feature: Claude
   # Upstream #27034: Ultracode became its own on/off option beside Fast at any effort, as in
   # Claude Desktop, instead of an effort that always ran extra high.
   # Upstream #30781: Sonnet 5.5 and Haiku 5.5 offer it too; Sonnet 5 does not.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: Ultracode is its own option on <model>
     When the user opens the options for <model>
     Then <offered>
@@ -854,7 +854,7 @@ Feature: Claude
     Then "t1" is unread on every device
 
   # Upstream #25122
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A "/compact" the user types is an ordinary turn
     When the user sends "/compact" to the idle Claude thread "t1"
     Then "t1" shows as Working until the compaction ends
@@ -1085,7 +1085,7 @@ Feature: Claude
 
   # Upstream #12069: a proxy in front of Anthropic refused the limits request without Claude
   # Code's client name, so Limits had no Claude windows.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's limits load through a proxy that only forwards Claude Code
     Given Claude is signed in with a subscription through a proxy that forwards only Claude Code's requests
     When the user opens the limits view
@@ -1120,7 +1120,7 @@ Feature: Claude
     And a model in the catalog keeps the catalog's window
 
   # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude hides the automatic compaction threshold when disabled
     Given Claude has automatic compaction turned off
     When the user checks context usage
@@ -1143,7 +1143,7 @@ Feature: Claude
 
   # Upstream #29220: a compaction size set in Claude's own settings, not in HAL-C2, was not read,
   # so a 500,000-token setting looked like the model's whole window.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: The Claude context meter uses a compaction size set in Claude's <settings>
     Given HAL-C2 sets no compaction size for Claude
     And Claude's <settings> set it to compact at 500,000 tokens on a model with a larger window
@@ -1382,7 +1382,7 @@ Feature: Claude
     And it lists the titles and addresses of the pages found
 
   # Upstream #24254: a failed advisor consult settled as completed.
-  @backlog @priority-low
+  @priority-low
   Scenario: A failed Claude advisor call shows as failed
     Given Claude is set up with an advisor model
     When Claude consults the advisor and the advisor answers that it is overloaded
@@ -1483,7 +1483,7 @@ Feature: Claude
 
   # Upstream #24320: a Claude Code mod held Bash calls behind a terminal pane the app cannot show,
   # so the turn stayed Running with no way to answer it.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Claude turn waiting on a mod's terminal pane fails and says how to go on
     Given a Claude Code mod that asks for its terminal pane before a Bash call
     When the agent runs "rm -r build"
@@ -2222,7 +2222,7 @@ Feature: Claude
     And the thread does not stay busy afterwards
 
   # Upstream #19583: a /compact stopped by the usage limit fails on the limit
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A /compact stopped by the usage limit ends on the limit
     Given the user sent "/compact" to a Claude thread with a queued message after it
     When Claude stops the compaction because the usage limit was reached
@@ -2238,7 +2238,7 @@ Feature: Claude
 
   # Upstream #17097: Claude's own "<synthetic>" notice frames are not a model, so they no
   # longer overwrite a subagent's model.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Claude subagent keeps its model after a usage limit notice
     Given a Claude subagent is running on "haiku"
     When Claude reports a usage limit while the subagent runs
@@ -2332,7 +2332,7 @@ Feature: Claude
       | thinking turned off                             |
       | a model that has no effort, such as Haiku 4.5   |
 
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's probe and generated text work next to an administrator's managed MCP settings
     Given an administrator installed Claude Code's managed MCP settings on the machine
     When the MC checks Claude's status or asks Claude for a thread title
@@ -2340,7 +2340,7 @@ Feature: Claude
     And the check still starts none of the user's own MCP servers
 
   # Upstream #19320: some claude wrappers refuse to run outside a project, and the MC may start in $HOME.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's status check runs in the MC's own folder, not the home folder
     Given the claude command refuses to run in the user's home folder
     And the MC was started from the home folder
@@ -2373,7 +2373,7 @@ Feature: Claude
 
   # T3 Code's #18887 took back showing the last block as text: under summarized thinking
   # Claude's progress updates cannot be told apart from its reasoning.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's reasoning before a tool call stays a thought
     Given Claude writes a block of reasoning and then a second block before calling a tool
     Then both blocks show as collapsed thoughts with the tool calls
@@ -2616,7 +2616,7 @@ Feature: Claude
     Then that message fails and the running background work is untouched
 
   # Upstream #16486: a background subagent keeps working after its parent's turn ended.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A background Claude subagent's work shows while its parent is idle
     Given a Claude turn started a background subagent and ended
     When the subagent runs tools and writes its answer
@@ -2651,7 +2651,7 @@ Feature: Claude
     And single line breaks inside the preview stay on separate lines
 
   # Upstream #14445: Haiku 4.5 showed Thinking Off though Claude's default is On.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Claude Haiku 4.5 shows thinking on until the user turns it off
     Given the user has not chosen whether Claude Haiku 4.5 thinks
     Then the composer and settings show thinking On for Claude Haiku 4.5
