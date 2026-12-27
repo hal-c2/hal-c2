@@ -4619,7 +4619,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         do:
           Map.put(state, :usage_failure, %{
             ids: state.turn.ids,
-            reported: delegated?(state.thread_id)
+            reported: Orchestration.Delegation.open_child?(state.thread_id)
           }),
         else: state
 
@@ -4701,21 +4701,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     stopped? = state.stopped and not is_map_key(state.turn, :retry_failure)
 
     not stopped? and not is_map_key(state, :unrecorded) and not stop_requested?(state) and
-      delegated?(state.thread_id)
-  end
-
-  # Whether the thread is a delegated child whose task is still open.
-  defp delegated?(thread_id) do
-    thread = HalC2.StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
-
-    case thread["lineage"] do
-      %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
-      when is_binary(caller) ->
-        Orchestration.Delegation.working_task?(caller, thread_id)
-
-      _ ->
-        false
-    end
+      Orchestration.Delegation.open_child?(state.thread_id)
   end
 
   # The turn is over but its run goes on until Codex answers, names the reset in a report,

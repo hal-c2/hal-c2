@@ -95,6 +95,8 @@ export const UsageLimitSourceAccount = Schema.Struct({
   driver: ProviderDriverKind,
   /** The signed-in address, when the source names one; clients blur it like provider auth. */
   email: Schema.optional(TrimmedNonEmptyString),
+  /** The account's workspace, when the source names one; as `ServerProviderAuth.workspaceId`. */
+  workspaceId: Schema.optional(TrimmedNonEmptyString),
   /** Plan as the matching provider would label it (`ChatGPT Pro 20x Subscription`). */
   plan: Schema.optional(TrimmedNonEmptyString),
   usageLimits: ServerProviderUsageLimits,
@@ -112,6 +114,10 @@ export const UsageLimitSourceSnapshot = Schema.Struct({
   kind: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   checkedAt: IsoDateTime,
+  /** Origin the source is served from, when it is read over HTTP. */
+  origin: Schema.optional(TrimmedNonEmptyString),
+  /** Its origin and base path: the same remote hub has the same one on every environment. */
+  endpoint: Schema.optional(TrimmedNonEmptyString),
   accounts: ForwardCompatibleArray(UsageLimitSourceAccount),
   error: Schema.optional(TrimmedNonEmptyString),
 });

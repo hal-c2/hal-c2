@@ -1639,6 +1639,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
     note_usage(Entities.instance(ids), state.turn[:model], status, failure)
+    ask_hub_reset(state, status, failure)
 
     # Either way, a session whose secrets changed during the turn stops now, as an
     # archived thread's does (`HalC2.Orchestration.release_marked/1`).
@@ -1686,6 +1687,36 @@ defmodule HalC2.Orchestration.TurnWriter do
     do: HalC2.ProviderUsageLimits.turn_completed(instance, model)
 
   defp note_usage(_instance, _model, _status, _failure), do: :ok
+
+  # A limit whose reset the provider did not name may be a hub's, which knows when the
+  # first of its accounts is back (`HalC2.UsageLimitSources.limit_reset/3`). The run has
+  # ended by now, so a delegated child's caller has been told, as in `learned_reset/4`.
+  # A limit on using the plan in other apps has no reset, whatever its windows say.
+  defp ask_hub_reset(state, "failed", %{"class" => "usage_limit", "resetAt" => nil} = failure) do
+    if HalC2.Codex.SharingLimit.code(failure) == nil, do: learn_hub_reset(state)
+  end
+
+  defp ask_hub_reset(_state, _status, _failure), do: :ok
+
+  defp learn_hub_reset(state) do
+    {ids, model, thread} = {state.turn.ids, state.turn[:model], Map.take(state, [:thread_id])}
+    reported? = HalC2.Orchestration.Delegation.open_child?(state.thread_id)
+
+    HalC2.Streams.Tasks.start(fn ->
+      reset =
+        HalC2.UsageLimitSources.limit_reset(Entities.driver(ids), Entities.instance(ids), model)
+
+      if reset,
+        do:
+          commit(thread, fn stream ->
+            # The provider may have named it since.
+            case StreamState.get(stream, "turn-item")[failure_item_id(ids)] do
+              %{"failure" => %{"resetAt" => at}} when at != nil -> []
+              _ -> learned_reset(stream, ids, %{"resetAt" => reset}, reported?)
+            end
+          end)
+    end)
+  end
 
   # Flows' turn triggers `armed` as a run's end committed hear it end, off this process.
   # `:stopped` while `HalC2.Streams.Tasks` is down: nothing heard it.
@@ -2323,13 +2354,14 @@ defmodule HalC2.Orchestration.TurnWriter do
     do: item_id(ids, "terminal-failure:#{Map.get(ids, :provider_turn, ids.run)}")
 
   @doc """
-  The changes that give run `ids.run`'s failure the reset its provider named only after
-  the run ended: `fields` (`resetAt`, and the `message` that says it) merge onto the
-  failure on the run's error item, the run's and its provider session's error text follow
-  while they still read the old message (the thread's `usageLimitResetAt` is read only
-  while they agree), and the thread's limit recovery is armed as `finish/3` would have
-  (`stopped_limit/4`), or, when the run's end was `reported?` as a delegated task's
-  failure, left to the user as a stopped run's is. None when the item is gone.
+  The changes that give run `ids.run`'s failure the reset its provider, or the hub it
+  runs through, named only after the run ended: `fields` (`resetAt`, and the `message`
+  that says it) merge onto the failure on the run's error item, the run's and its
+  provider session's error text follow while they still read the old message (the
+  thread's `usageLimitResetAt` is read only while they agree), and the thread's limit
+  recovery is armed as `finish/3` would have (`stopped_limit/4`), or, when the run's end
+  was `reported?` as a delegated task's failure, left to the user as a stopped run's is.
+  None when the item is gone.
   """
   def learned_reset(stream, ids, fields, reported?) do
     item_id = failure_item_id(ids)

@@ -12,6 +12,30 @@ defmodule HalC2.CodexLateResetTest do
   alias HalC2.Orchestration.{Delegation, Entities, LimitRecovery, Recovery, TurnWatch}
   alias HalC2.Test.Mc.World
 
+  # The plugin host with one usage limit source plugin, which has the test answer.
+  defmodule HubPlugins do
+    @moduledoc false
+    use GenServer
+
+    def start_link(test), do: GenServer.start_link(__MODULE__, test, name: HalC2.Plugins)
+    def init(test), do: {:ok, test}
+
+    def handle_call({:running, "usageLimitSource"}, _from, test),
+      do: {:reply, [{"hub", __MODULE__, %{test: test}, nil}], test}
+
+    def handle_call(_call, _from, test), do: {:reply, [], test}
+    def handle_cast(_cast, test), do: {:noreply, test}
+    def handle_info(_info, test), do: {:noreply, test}
+
+    def limit_reset(request, %{test: test}) do
+      send(test, {:asked, self(), request})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end
+  end
+
   @moduletag :tmp_dir
   @moduletag capture_log: true
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -225,6 +249,93 @@ defmodule HalC2.CodexLateResetTest do
     {pid, runtime} = running_turn(work)
     complete(pid, runtime)
     assert_receive {:"$gen_cast", {:turn_completed, "codex", "gpt-5.4"}}, 5_000
+  end
+
+  # Upstream #36238: a hub names no reset with its limit, yet knows when its accounts are back.
+  describe "a limit of a turn sent to a plugin's hub" do
+    setup do
+      start_supervised!(HalC2.Settings)
+
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providerInstances", %{
+            "codex" => %{
+              "driver" => "codex",
+              "environment" => [%{"name" => "OPENAI_BASE_URL", "value" => "http://hub.test/v1/"}]
+            }
+          })
+        )
+
+      start_supervised!({HubPlugins, self()})
+      :ok
+    end
+
+    test "has the reset the plugin knows", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      stop_on_limit(pid, runtime)
+
+      assert_receive {:asked, asker, request}, 5_000
+
+      assert request == %{
+               "driver" => "codex",
+               "endpoint" => "http://hub.test",
+               "model" => "gpt-5.4"
+             }
+
+      reset = in_hours(1)
+      send(asker, {:answer, {:ok, reset |> DateTime.from_unix!() |> DateTime.to_iso8601()}})
+
+      assert %{"lastErrorClass" => "usage_limit", "usageLimitResetAt" => at} =
+               await(&reset_known/0)
+
+      assert unix(at) == reset
+    end
+
+    test "keeps the one its provider named meanwhile", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      stop_on_limit(pid, runtime)
+      assert_receive {:asked, asker, _}, 5_000
+      reset = in_hours(2)
+      windows(pid, runtime, reset)
+      assert unix(thread_error()["usageLimitResetAt"]) == reset
+
+      hubs = in_hours(1) |> DateTime.from_unix!() |> DateTime.to_iso8601()
+      gone = Process.monitor(asker)
+      send(asker, {:answer, {:ok, hubs}})
+      assert_receive {:DOWN, ^gone, _, _, :normal}, 5_000
+      assert unix(thread_error()["usageLimitResetAt"]) == reset
+    end
+
+    test "is not asked about when the plan is shared too much, which no window lifts",
+         %{work: work} do
+      {pid, runtime} = running_turn(work)
+
+      notify(pid, runtime, "error", %{
+        "turnId" => runtime.turn.native_turn_id,
+        "willRetry" => false,
+        "error" => %{
+          "message" => "Codex could not continue.",
+          "codexErrorInfo" => "other",
+          "additionalDetails" => "subscription_sharing_usage_limit_exceeded"
+        }
+      })
+
+      notify(pid, runtime, "turn/completed", %{
+        "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed"}
+      })
+
+      await_state(pid, &match?(%{turn: nil}, &1))
+      GenServer.call(pid, :settle)
+
+      # What follows the turn's end has all been started by now: it is waited out.
+      for task <- Task.Supervisor.children(HalC2.Streams.Tasks) do
+        gone = Process.monitor(task)
+        assert_receive {:DOWN, ^gone, _, _, _}, 5_000
+      end
+
+      assert %{"class" => "usage_limit", "resetAt" => nil} = thread_error()
+      refute_received {:asked, _, _}
+    end
   end
 
   # hal-c2#3188: a delegated task is reported from the moment its child's run ends. One

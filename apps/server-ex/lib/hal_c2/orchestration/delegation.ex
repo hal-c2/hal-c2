@@ -3010,6 +3010,18 @@ defmodule HalC2.Orchestration.Delegation do
     )
   end
 
+  @doc "Whether `thread_id` is a delegated child whose task is still open."
+  def open_child?(thread_id) do
+    case StreamState.get(stream(thread_id), "thread")[thread_id] do
+      %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller}}
+      when is_binary(caller) ->
+        working_task?(caller, thread_id)
+
+      _ ->
+        false
+    end
+  end
+
   @doc """
   Whether nobody is expected back at the subagent thread `child_id`: every task it was
   given completed and its caller has the results, and the user never took the thread up,
