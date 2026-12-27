@@ -169,6 +169,90 @@ defmodule HalC2.ProviderAuthTest do
              HalC2.ProviderAuth.cancel(%{"instanceId" => "opencode", "flowId" => flow})
   end
 
+  test "instances of one agent sign in and out one at a time" do
+    {settings, version} = HalC2.Settings.get()
+    work = settings["providerInstances"]["opencode"]
+    {:ok, _} = HalC2.Settings.put(put_in(settings["providerInstances"]["work"], work), version)
+
+    commands = Application.get_env(:hal_c2, :acp_commands)
+    Application.put_env(:hal_c2, :acp_commands, Map.put(commands, "work", commands["opencode"]))
+    on_exit(fn -> HalC2.Acp.forget("work") end)
+
+    shared =
+      "Another provider instance is changing this shared sign-in. Finish or cancel it first."
+
+    {:ok, %{"flowId" => flow}} =
+      HalC2.ProviderAuth.start(%{"instanceId" => "opencode", "methodId" => "browser"})
+
+    await_phase("waiting")
+    work = %{"instanceId" => "work", "methodId" => "browser"}
+    assert {:error, %{"detail" => ^shared}} = HalC2.ProviderAuth.start(work)
+    assert {:error, %{"detail" => ^shared}} = HalC2.ProviderAuth.logout(work)
+
+    # Cursor keeps a login of its own.
+    cursor = %{"instanceId" => "cursor", "methodId" => "browser"}
+    assert {:ok, %{"flowId" => other}} = HalC2.ProviderAuth.start(cursor)
+
+    {:ok, _} = HalC2.ProviderAuth.cancel(%{"instanceId" => "cursor", "flowId" => other})
+    {:ok, _} = HalC2.ProviderAuth.cancel(%{"instanceId" => "opencode", "flowId" => flow})
+    assert {:ok, %{"phase" => "starting"}} = HalC2.ProviderAuth.start(work)
+  end
+
+  defmodule Stub do
+    @moduledoc false
+    # Stands in for `HalC2.Acp.Auth`: an agent that gave no methods, whose sign-in says
+    # which one it was asked for and goes on as `:provider_auth_stub`, the test, says.
+    import ExUnit.Assertions
+
+    def methods(_instance), do: {:error, "no methods"}
+    def login_key(instance), do: {"stub", instance}
+
+    def login(_instance, method, server, flow) do
+      send(Application.get_env(:hal_c2, :provider_auth_stub), {:login, self(), method})
+      terminal = %{"type" => "terminal", "id" => "t", "output" => "", "outputOffset" => 0}
+      send(server, {:auth_interaction, flow, terminal, self()})
+      assert_receive :closed, Wait.ms()
+      send(server, {:auth_verifying, flow})
+      assert_receive :done, Wait.ms()
+      :ok
+    end
+  end
+
+  test "a terminal that closed says so to its own client alone; without a list the agent picks" do
+    for {key, value} <- [provider_auth_module: Stub, provider_auth_stub: self()] do
+      Application.put_env(:hal_c2, key, value)
+      on_exit(fn -> Application.delete_env(:hal_c2, key) end)
+    end
+
+    {:ok, _} = HalC2.ProviderAuth.subscribe("cursor", self())
+    {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "cursor"}, "mine")
+    assert_receive {:login, worker, nil}, Wait.ms()
+
+    typed = fn owner ->
+      input = %{
+        "instanceId" => "cursor",
+        "flowId" => flow,
+        "interactionId" => "t",
+        "response" => %{"type" => "terminal", "data" => "x"}
+      }
+
+      with {:error, %{"detail" => detail}} <- HalC2.ProviderAuth.respond(input, owner), do: detail
+    end
+
+    closed = "The provider sign-in terminal is no longer available."
+    not_active = "This sign-in is no longer active in this client."
+
+    await_phase("waiting")
+    assert {:ok, _} = typed.("mine")
+
+    for {step, phase} <- [closed: "verifying", done: "succeeded"] do
+      send(worker, step)
+      await_phase(phase)
+      assert typed.("mine") == closed
+      assert typed.("theirs") == not_active
+    end
+  end
+
   # Review of #1284: Cursor's own words skipped the redaction, the sign-in-secret
   # suppression and the length limit every other agent's reason gets.
   describe "Cursor's sign-in failure" do

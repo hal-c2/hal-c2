@@ -141,9 +141,14 @@ defmodule HalC2.ProviderUsageLimits.Claude do
 
   `skip_behaviors` leaves out what Claude Code reads from every local transcript, which
   takes longer than the check may when there are gigabytes of them (upstream #16358).
+
+  The limits come with the bucket name, or with `:unanswered` when Claude never said who
+  is signed in: that check says nothing about the account.
   """
   def probe(checked_at, instance \\ "claudeAgent") do
     Process.flag(:trap_exit, true)
+    # Taken first: a setup that changes under the check leaves it outdated.
+    setup = HalC2.Claude.Provider.setup(instance)
 
     opts = [
       handler: self(),
@@ -179,20 +184,21 @@ defmodule HalC2.ProviderUsageLimits.Claude do
           {:claude, ^session, {:initialized, {:ok, init}}} ->
             env = HalC2.Claude.Provider.effective_env(instance)
             account = account(init["account"], env)
+            Limits.remember_check(instance, setup, checked_at)
             Limits.remember_account(instance, account, key(account, env))
 
             Limits.remember_commands(instance, commands(init["commands"]))
             put_reset_credits(result, instance, init["account"])
         after
-          1_000 -> result
+          1_000 -> {elem(result, 0), :unanswered}
         end
       catch
-        :exit, _ -> {Limits.unavailable(checked_at, "probeFailed"), nil}
+        :exit, _ -> {Limits.unavailable(checked_at, "probeFailed"), :unanswered}
       after
         stop(session)
       end
     else
-      _ -> {Limits.unavailable(checked_at, "probeFailed"), nil}
+      _ -> {Limits.unavailable(checked_at, "probeFailed"), :unanswered}
     end
   end
 

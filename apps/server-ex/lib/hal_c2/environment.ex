@@ -639,21 +639,12 @@ defmodule HalC2.Environment do
   # can hold a key the instance gave it.
   defp without_secrets(%{"instanceId" => id} = entry, settings) do
     if entry["status"] in ["error", "warning"] or entry["availability"] == "unavailable" do
-      instance = (settings["providerInstances"] || %{})[id] || %{}
-
-      secret =
-        for %{"name" => name} = variable <- List.wrap(instance["environment"]),
-            variable["sensitive"] == true or variable["secret"] != nil,
-            do: name
-
-      values =
-        for {name, value} <- HalC2.ProviderSecrets.environment(id, instance),
-            name in secret,
-            do: value
-
       for {key, text} when is_binary(text) <- Map.take(entry, ~w(message unavailableReason)),
-          reduce: entry,
-          do: (entry -> Map.put(entry, key, HalC2.Redact.values(text, values)))
+          reduce: entry do
+        entry ->
+          hidden = text |> HalC2.ProviderSecrets.hide(id, settings) |> HalC2.Redact.text()
+          Map.put(entry, key, hidden)
+      end
     else
       entry
     end

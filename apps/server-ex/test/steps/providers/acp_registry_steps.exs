@@ -744,8 +744,10 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {_, ctx} = await_phase(context, "succeeded")
     assert Acp.requests(ctx, "acme", "authenticate") == []
     assert %{"env" => %{"ACME_API_KEY" => "sk-acme"}} = List.last(Acp.launches(ctx, "acme"))
-    {entry, ctx} = await_acme(ctx, &(&1["auth"]["status"] == "authenticated"))
-    refute entry["message"]
+    # The check is over once it no longer says that it runs.
+    checked? = &(&1["auth"]["status"] == "authenticated" and &1["message"] == nil)
+    {entry, ctx} = await_acme(ctx, checked?)
+    assert [_ | _] = entry["models"]
     ctx
   end
 
@@ -965,10 +967,11 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   # --- sign-out ------------------------------------------------------------------------
 
   step "{string} supports signing out and the user is signed in", %{args: [id]} = context do
-    ctx = acme(context, %{"auth" => "file", "methods" => [@browser]})
-    File.write!(Path.join(Acp.dir(ctx), "acme.auth"), "signed in")
-    entry = Acp.check(id)
-    assert %{"status" => "authenticated", "canLogout" => true} = entry["auth"]
+    ctx = signed_out_acme(context, [@browser]) |> start_sign_in("acme-login")
+    {state, ctx} = await_phase(ctx, "waiting")
+    ctx = respond(ctx, state["interaction"], %{"type" => "browser", "action" => "accept"})
+    {_, ctx} = await_phase(ctx, "succeeded")
+    assert %{"status" => "authenticated", "canLogout" => true} = Acp.check(id)["auth"]
     watch_providers(ctx)
   end
 
@@ -4517,13 +4520,21 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
-  # The MC keeps no record of a sign-in: whether "acme" is signed in is asked of the
-  # agent. Only the secret store holds the value, where the instance's settings put it
-  # (the fake agents' own files are theirs, not the MC's).
+  # The MC's record of the sign-in is among the files read here (`HalC2.Acp.SignIn`).
+  # Only the secret store holds the value, where the instance's settings put it (the
+  # fake agents' own files are theirs, not the MC's).
   step "what the MC keeps on disk about the sign-in does not contain the variable's value",
        context do
     assert Acp.check("acme")["auth"]["status"] == "authenticated"
     secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
+    records = Path.join([HalC2.Paths.data_dir(), "provider-auth", "acp-sign-in-*"])
+    assert [record] = Path.wildcard(records)
+
+    # Nor a plain digest of it, which a short value could be guessed back from.
+    for algorithm <- [:md5, :sha, :sha256, :sha512],
+        digest = :crypto.hash(algorithm, @secret_key),
+        encoded <- [Base.encode16(digest, case: :lower), Base.encode64(digest, padding: false)],
+        do: refute(File.read!(record) =~ encoded)
 
     holding =
       for path <- Path.wildcard(Path.join(context.mc.home, "**"), match_dot: true),

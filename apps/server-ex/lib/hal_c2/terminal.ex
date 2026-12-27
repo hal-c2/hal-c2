@@ -876,6 +876,12 @@ defmodule HalC2.Terminal do
     end
   end
 
+  @doc """
+  Whether this MC can open a terminal: a container can leave out the device they come
+  from, and Windows has none.
+  """
+  def available?, do: File.exists?(Application.get_env(:hal_c2, :pty_device, "/dev/ptmx"))
+
   defp start_shell(state, event, command \\ nil) do
     state = stop_shell(state)
 

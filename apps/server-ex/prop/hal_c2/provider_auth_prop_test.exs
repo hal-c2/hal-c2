@@ -9,7 +9,8 @@ defmodule HalC2.ProviderAuthPropTest do
   shown the state whole if the flow is theirs or no one's, and otherwise without its
   id, address, interaction or expiry, and as "in progress in another client" while
   it runs. Meanwhile it, and every instance sharing its login, is changing
-  (`changing?/1`).
+  (`changing?/1`), and neither a sign-in nor a sign-out of another of those starts: the
+  one that runs goes on as it was. Once it ends, or its process dies, the other's can.
   """
 
   use ExUnit.Case, async: false
@@ -25,6 +26,7 @@ defmodule HalC2.ProviderAuthPropTest do
   @in_progress "Provider setup is already in progress."
   @not_active "This sign-in is no longer active in this client."
   @elsewhere "Sign-in is in progress in another client."
+  @shared "Another provider instance is changing this shared sign-in. Finish or cancel it first."
 
   defmodule Stub do
     @moduledoc false
@@ -35,7 +37,12 @@ defmodule HalC2.ProviderAuthPropTest do
     def login(_instance, _method, server, flow_id) do
       interaction = %{"type" => "browser", "id" => "i", "url" => "https://x.test/#{flow_id}"}
       send(server, {:auth_interaction, flow_id, interaction, self()})
-      receive do: ({:auth_response, %{"action" => "accept"}} -> :ok)
+
+      receive do
+        {:auth_response, %{"action" => "accept"}} -> :ok
+      after
+        60_000 -> exit({:shutdown, {:failed, "never answered"}})
+      end
     end
 
     def logout(_instance, _session), do: :persistent_term.get({__MODULE__, :logout})
@@ -72,8 +79,9 @@ defmodule HalC2.ProviderAuthPropTest do
     end
   end
 
-  # `owner` is whose the state is (`"_owner"`); `flow` whether one runs.
-  def initial_state, do: %{flow: false, owner: nil, phase: "idle"}
+  # `owner` is whose the state is (`"_owner"`); `flow` whether one runs, and `other`
+  # whether one does for the instance sharing the login.
+  def initial_state, do: %{flow: false, owner: nil, phase: "idle", other: false}
 
   def command(_state) do
     frequency([
@@ -81,7 +89,11 @@ defmodule HalC2.ProviderAuthPropTest do
       {3, {:call, __MODULE__, :respond, [elements(@owners), elements([:current, :stale])]}},
       {2, {:call, __MODULE__, :cancel, [elements(@owners), elements([:current, :stale])]}},
       {1, {:call, __MODULE__, :expire, []}},
-      {1, {:call, __MODULE__, :logout, [elements(@owners), boolean()]}}
+      {1, {:call, __MODULE__, :logout, [elements(@owners), boolean()]}},
+      {3, {:call, __MODULE__, :start_other, []}},
+      {1, {:call, __MODULE__, :cancel_other, []}},
+      {1, {:call, __MODULE__, :logout_other, [boolean()]}},
+      {1, {:call, __MODULE__, :die, [elements([@instance, @sharing])]}}
     ])
   end
 
@@ -98,17 +110,22 @@ defmodule HalC2.ProviderAuthPropTest do
 
   # The instance's sign-in, and that of one sharing its login, is changing (no turn
   # starts on either) exactly while a flow runs: a sign-out is over once its call returns.
-  defp changing?(next),
-    do:
-      ProviderAuth.changing?(@instance) == next.flow and
-        ProviderAuth.changing?(@sharing) == next.flow
+  defp changing?(next) do
+    running = next.flow or next.other
+
+    ProviderAuth.changing?(@instance) == running and
+      ProviderAuth.changing?(@sharing) == running
+  end
 
   # What the call answers and the model after it.
   defp expect(%{flow: true} = state, {:call, _, :start, [o]}),
     do: if(owns?(state, o), do: {{:ok, "waiting"}, state}, else: {{:error, @in_progress}, state})
 
-  defp expect(_state, {:call, _, :start, [o]}),
-    do: {{:ok, "starting"}, %{flow: true, owner: o, phase: "waiting"}}
+  defp expect(%{other: true} = state, {:call, _, op, [_o | _]}) when op in [:start, :logout],
+    do: {{:error, @shared}, state}
+
+  defp expect(state, {:call, _, :start, [o]}),
+    do: {{:ok, "starting"}, %{state | flow: true, owner: o, phase: "waiting"}}
 
   defp expect(state, {:call, _, op, [o, which]}) when op in [:respond, :cancel] do
     if state.flow and which == :current and owns?(state, o) do
@@ -126,11 +143,28 @@ defmodule HalC2.ProviderAuthPropTest do
 
   defp expect(state, {:call, _, :expire, []}), do: {:ok, state}
 
-  defp expect(_state, {:call, _, :logout, [_o, true]}),
-    do: {{:ok, "idle"}, %{flow: false, owner: nil, phase: "idle"}}
+  defp expect(state, {:call, _, :logout, [_o, true]}),
+    do: {{:ok, "idle"}, %{state | flow: false, owner: nil, phase: "idle"}}
 
-  defp expect(_state, {:call, _, :logout, [_o, false]}),
-    do: {{:error, "agent said no"}, %{flow: false, owner: nil, phase: "failed"}}
+  defp expect(state, {:call, _, :logout, [_o, false]}),
+    do: {{:error, "agent said no"}, %{state | flow: false, owner: nil, phase: "failed"}}
+
+  defp expect(%{flow: true} = state, {:call, _, op, _}) when op in [:start_other, :logout_other],
+    do: {{:error, @shared}, state}
+
+  defp expect(%{other: true} = state, {:call, _, :start_other, []}), do: {:running, state}
+  defp expect(state, {:call, _, :start_other, []}), do: {:started, %{state | other: true}}
+
+  defp expect(%{other: true} = state, {:call, _, :cancel_other, []}),
+    do: {{:ok, "cancelled"}, %{state | other: false}}
+
+  defp expect(state, {:call, _, :cancel_other, []}), do: {{:error, @not_active}, state}
+
+  defp expect(state, {:call, _, :logout_other, [ok]}),
+    do: {if(ok, do: {:ok, "idle"}, else: {:error, "agent said no"}), %{state | other: false}}
+
+  defp expect(state, {:call, _, :die, [@sharing]}), do: {:ok, %{state | other: false}}
+  defp expect(state, {:call, _, :die, [_]}), do: {:ok, %{initial_state() | other: state.other}}
 
   defp owns?(state, o), do: o == nil or state.owner == o
 
@@ -202,21 +236,64 @@ defmodule HalC2.ProviderAuthPropTest do
   end
 
   def logout(owner, ok) do
-    :persistent_term.put({Stub, :logout}, if(ok, do: :ok, else: {:error, "agent said no"}))
-    reply = ProviderAuth.logout(%{"instanceId" => @instance}, owner)
-    {short(reply), auth()}
+    {short(sign_out(@instance, owner, ok)), auth()}
+  end
+
+  defp sign_out(instance, owner, ok) do
+    result = if ok, do: :ok, else: {:error, "agent said no"}
+    HalC2.PersistentTerm.put({Stub, :logout}, result)
+    ProviderAuth.logout(%{"instanceId" => instance}, owner)
+  end
+
+  # The MC itself acts on the instance sharing the login, which no one watches.
+  def start_other do
+    running = flow_id(:current, @sharing)
+
+    reply =
+      case ProviderAuth.start(%{"instanceId" => @sharing, "methodId" => "m"}, nil) do
+        {:ok, %{"flowId" => ^running}} -> :running
+        {:ok, %{"phase" => "starting"}} -> :started
+        other -> short(other)
+      end
+
+    {reply, auth()}
+  end
+
+  def cancel_other do
+    flow = %{"instanceId" => @sharing, "flowId" => flow_id(:current, @sharing)}
+    {short(ProviderAuth.cancel(flow, nil)), auth()}
+  end
+
+  def logout_other(ok), do: {short(sign_out(@sharing, nil, ok)), auth()}
+
+  # The instance's process dies, and its sign-in with it.
+  def die(instance) do
+    with pid when pid != nil <- server(instance) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        5_000 -> raise "the sign-in process did not stop"
+      end
+    end
+
+    if instance == @instance, do: watch()
+    {:ok, auth()}
   end
 
   defp short({:ok, %{"phase" => phase}}), do: {:ok, phase}
   defp short({:error, %{"detail" => detail}}), do: {:error, detail}
 
-  defp flow_id(:stale), do: "stale-flow"
+  defp flow_id(which, instance \\ @instance)
+  defp flow_id(:stale, _instance), do: "stale-flow"
 
-  defp flow_id(:current) do
-    case :sys.get_state(server()).flow do
-      %{id: id} -> id
-      nil -> "no-flow"
-    end
+  defp flow_id(:current, instance) do
+    with pid when pid != nil <- server(instance),
+         %{flow: %{id: id}} <- :sys.get_state(pid),
+         do: id,
+         else: (_ -> "no-flow")
   end
 
   # What the server holds, which must also be what it last told its subscriber.
@@ -246,9 +323,11 @@ defmodule HalC2.ProviderAuthPropTest do
     end
   end
 
-  defp server do
-    [{pid, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, @instance)
-    pid
+  defp server(instance \\ @instance) do
+    case Registry.lookup(HalC2.ProviderAuth.Registry, instance) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
   end
 
   defp start_case do
@@ -262,7 +341,12 @@ defmodule HalC2.ProviderAuthPropTest do
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one}
     ])
 
-    # The stub's methods may be in before this subscribes, or arrive after.
+    watch()
+  end
+
+  # The stub's methods may be in before this subscribes, or arrive after.
+  defp watch do
+    drain(nil)
     {:ok, auth} = ProviderAuth.subscribe(@instance, self())
     unless is_list(auth["methods"]), do: await(&is_list(&1["methods"]))
     drain(nil)

@@ -243,13 +243,7 @@ defmodule HalC2.Claude.Skills do
   # an injected token names the account in the environment, or none ("unbound").
   defp synced_bucket(instance) do
     env = Map.merge(System.get_env(), HalC2.Settings.instance_env(instance))
-
-    account =
-      case read_settings(Provider.account_file(instance), @max_account_bytes) do
-        %{"oauthAccount" => %{} = account} -> account
-        _ -> nil
-      end
-
+    account = account(instance)
     org = env["CLAUDE_CODE_ORGANIZATION_UUID"] || account["organizationUuid"]
 
     id =
@@ -258,6 +252,15 @@ defmodule HalC2.Claude.Skills do
         else: uuid(env["CLAUDE_CODE_ACCOUNT_UUID"]) || "unbound"
 
     if uuid(org) && (id == "unbound" || uuid(id)), do: String.downcase("#{org}_#{id}")
+  end
+
+  @doc "The claude.ai login instance `instance`'s account file stores (`oauthAccount`), or nil."
+  @spec account(String.t()) :: map | nil
+  def account(instance) do
+    case read_settings(Provider.account_file(instance), @max_account_bytes) do
+      %{"oauthAccount" => %{} = account} -> account
+      _ -> nil
+    end
   end
 
   defp uuid(value), do: if(is_binary(value) and value =~ @uuid, do: value)
@@ -275,8 +278,9 @@ defmodule HalC2.Claude.Skills do
     end
   end
 
-  # A JSON object of Claude's own, else an empty one.
-  defp read_settings(path, max \\ @max_file_bytes) do
+  @doc "The JSON object in a file of Claude's own, else an empty one."
+  @spec read_settings(String.t(), pos_integer) :: map
+  def read_settings(path, max \\ @max_file_bytes) do
     with {:ok, text} <- Paths.read_regular(path, max),
          {:ok, settings} when is_map(settings) <- decode_lenient(text) do
       settings
