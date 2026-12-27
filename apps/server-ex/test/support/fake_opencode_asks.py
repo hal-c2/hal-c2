@@ -24,15 +24,17 @@ from urllib.parse import parse_qs, unquote, urlsplit
 class Asks:
     """`folder(session)` names the folder a session runs in, `replied(ask, reply, message)`
     hears each answer over HTTP, once an ask, and `fails(endpoint)` (event, session, list,
-    reply, status or messages) may name an HTTP status to fail a request with."""
+    reply, status or messages) may name an HTTP status to fail a request with. A program
+    that keeps its sessions' messages itself says `messages=False`, and answers for them."""
 
-    def __init__(self, folder, replied=lambda *_: None, fails=lambda _: None):
+    def __init__(self, folder, replied=lambda *_: None, fails=lambda _: None, messages=True):
         self.folder, self.replied, self.fails = folder, replied, fails
         self.lock = threading.RLock()
         self.waiting = {}  # id -> ask
         self.streams = {}  # queue -> folder
         self.ids = itertools.count(1)
         self.statuses = {}  # session -> status, of one that works
+        self.serves_messages = messages
         self.messages = {}  # session -> {id: {info, parts}}
         self.followed = threading.Event()  # the events are read, and what worked before them
         self.answering = lambda: None  # called before the working sessions are answered
@@ -103,7 +105,7 @@ class Asks:
         endpoint = routes.get((method, parts[0], len(parts)))
         if method == "GET" and parts == ["session", "status"]:
             endpoint = "status"
-        elif endpoint == "messages" and parts[2] != "message":
+        elif endpoint == "messages" and not (parts[2] == "message" and self.serves_messages):
             endpoint = None
         if endpoint is None:
             return False

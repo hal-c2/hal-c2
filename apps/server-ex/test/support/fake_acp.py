@@ -219,7 +219,7 @@ class Api(BaseHTTPRequestHandler):
 if PORT:
     sys.dont_write_bytecode = True
     import fake_opencode_asks
-    asks = fake_opencode_asks.Asks(lambda sid: os.getcwd())
+    asks = fake_opencode_asks.Asks(lambda sid: os.getcwd(), messages=False)
     api = ThreadingHTTPServer(("127.0.0.1", PORT), Api)
     threading.Thread(target=api.serve_forever, daemon=True).start()
 
