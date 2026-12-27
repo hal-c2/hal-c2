@@ -226,6 +226,21 @@ describe("serverSettings helpers", () => {
     ).toBeNull();
   });
 
+  it("replaces and clears the fallback model beside the default", () => {
+    const current = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      defaultModelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4"),
+      fallbackModelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4", [
+        { id: "reasoningEffort", value: "high" },
+      ]),
+    });
+    const selection = createModelSelection(ProviderInstanceId.make("claudeAgent"), "sonnet");
+    const updated = applyServerSettingsPatch(current, { fallbackModelSelection: selection });
+    expect(updated.fallbackModelSelection).toEqual(selection);
+    const cleared = applyServerSettingsPatch(updated, { fallbackModelSelection: null });
+    expect(cleared.fallbackModelSelection).toBeNull();
+    expect(cleared.defaultModelSelection).toEqual(current.defaultModelSelection);
+  });
+
   it("replaces text generation selection when provider/model are provided", () => {
     const current = {
       ...DEFAULT_SERVER_SETTINGS,

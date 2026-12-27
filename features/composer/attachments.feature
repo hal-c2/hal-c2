@@ -155,7 +155,7 @@ Feature: Attaching images and files to a message
       | a 101st image                        | You can attach up to 100 images.        |
 
   # Upstream #16480: the phone sent an image-only message without the prompt the web app sent for it.
-  @shared @mobile @mc @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @mobile @mc @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A message of only images asks the agent to respond to them
     Given the draft carries "bug.png" and <text>
     When the user sends it, in a thread or as a new task

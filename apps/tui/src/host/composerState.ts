@@ -654,6 +654,8 @@ export interface Composer {
     text: string,
     records: ReadonlyArray<KnownComposerContextRecord>,
   ) => void;
+  /** The MC refuses to resume a stopped turn this provider took, and asks for a message. */
+  readonly cannotResume: (instanceId: string) => boolean;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -4654,6 +4656,11 @@ export function createComposer(options: ComposerOptions): Composer {
         };
         return { ...draft, editing: { ...editing, returned } };
       }),
+    // An MC that does not say (`resumesStoppedTurns` absent) is asked, and answers itself.
+    cannotResume: (instanceId) =>
+      providers.some(
+        (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
+      ),
     rewind: {
       forgetsHistory: (instanceId) =>
         providers.some(

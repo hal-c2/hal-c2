@@ -18,11 +18,13 @@ export const CLUSTER_SOCKET_PROTOCOL = 3;
 
 /**
  * The socket URL naming the protocol this client speaks: an MC refuses an upgrade
- * that names none, or another, with the side to update.
+ * that names none, or another, with the side to update. It also says that this client
+ * takes a large message in parts, so one crossing a slow link holds nothing else up.
  */
 export function withProtocol(socketUrl: string): string {
   const url = new URL(socketUrl);
   url.searchParams.set("protocol", String(CLUSTER_SOCKET_PROTOCOL));
+  url.searchParams.set("frameParts", "1");
   return url.toString();
 }
 
@@ -233,6 +235,8 @@ export class ClusterSocket {
     number,
     { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void }
   >();
+  // The texts so far of each message arriving in parts, by the id it is for.
+  private readonly parts = new Map<number, string[]>();
   private nextId = 1;
   private attempt = 0;
   private mc: string | null = null;
@@ -329,6 +333,7 @@ export class ClusterSocket {
     this.sendSub(id);
     return {
       unsubscribe: () => {
+        this.parts.delete(id);
         if (this.subscriptions.delete(id)) this.send({ t: "unsub", id });
       },
       more: (items) => {
@@ -360,9 +365,39 @@ export class ClusterSocket {
     const create = this.options.createSocket ?? ((url: string) => new WebSocket(url) as SocketLike);
     const socket = create(withProtocol(this.options.url));
     this.socket = socket;
-    socket.onmessage = (event) => this.onMessage(String(event.data));
+    this.parts.clear();
+    socket.onmessage = (event) => {
+      const message = this.whole(String(event.data));
+      if (message !== null) this.onMessage(message);
+    };
     socket.onclose = () => this.onClose(socket);
     socket.onerror = () => socket.close();
+  }
+
+  /**
+   * The message `data` is, or completes; null while more of its parts are to come. A part
+   * is a line of JSON, then a piece of the message's text (`HalC2.Web.Protocol`); no
+   * other message holds a newline.
+   */
+  private whole(data: string): string | null {
+    const line = data.indexOf("\n");
+    if (line === -1) return data;
+    const { id, part, done } = JSON.parse(data.slice(0, line)) as {
+      readonly id: number;
+      readonly part: number;
+      readonly done: boolean;
+    };
+    // Still on its way when this client stopped asking for it.
+    if (!this.subscriptions.has(id) && !this.calls.has(id)) return null;
+    const texts = part === 0 ? [] : this.parts.get(id);
+    if (texts === undefined) return null;
+    texts.push(data.slice(line + 1));
+    if (!done) {
+      this.parts.set(id, texts);
+      return null;
+    }
+    this.parts.delete(id);
+    return texts.join("");
   }
 
   private onMessage(data: string): void {

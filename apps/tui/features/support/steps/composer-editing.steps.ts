@@ -1,9 +1,17 @@
-// composer/editors-and-keys.feature: list lines in the prompt (a plain TextArea).
-// "One undo undoes one action" stays @backlog-tui: see the PR for why.
+// composer/editors-and-keys.feature: list lines and undo in the prompt (a plain TextArea).
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
-import { findObject, pressKey, settle, typeText, type World } from "../world.ts";
+import {
+  findObject,
+  pasteText,
+  pressKey,
+  settle,
+  snapshot,
+  typeText,
+  type World,
+} from "../world.ts";
+import { composer, openOnThread } from "./composer.steps.ts";
 
 const promptText = (ctx: World) =>
   findObject(ctx, "composerInput").get("plainText") ?? findObject(ctx, "composerInput").get("text");
@@ -37,3 +45,27 @@ step(
     ]);
   },
 );
+
+step("the user typed, pasted, then typed more", async (ctx: World) => {
+  await openOnThread(ctx as never);
+  await typeText(ctx, "fix ");
+  await pasteText(ctx, "the tax line");
+  await typeText(ctx, " today");
+  await settle(ctx);
+  expect(promptText(ctx)).toBe("fix the tax line today");
+});
+
+step("the user undoes once", async (ctx: World) => {
+  await pressKey(ctx, "Ctrl+Z");
+  await settle(ctx);
+});
+
+step("only the last action is undone", async (ctx: World) => {
+  // The typing after the paste goes, all of it; the paste and what came before stay. The
+  // screen, the field and what would be sent say the same.
+  expect(promptText(ctx)).toBe("fix the tax line");
+  expect(composer(ctx as never).text).toBe("fix the tax line");
+  const frame = await snapshot(ctx);
+  expect(frame).toContain("fix the tax line");
+  expect(frame).not.toContain("today");
+});

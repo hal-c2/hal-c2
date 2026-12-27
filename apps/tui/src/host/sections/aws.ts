@@ -1,7 +1,7 @@
 import type { AwsConnection, AwsConnectionInput, AwsStatus } from "@hal-c2/contracts";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { errorText } from "./shared.ts";
+import { errorText, isWebLink } from "./shared.ts";
 
 const TYPES: Record<AwsConnection["type"], string> = {
   keys: "access keys",
@@ -136,7 +136,14 @@ export function awsSection(host: SectionHost): SettingsSection {
       items.push(
         { kind: "note", text: `Signing in to ${sign.profile}. Confirm this code:`, tone: "accent" },
         { kind: "note", text: sign.code, tone: "success", indent: 2 },
-        { kind: "note", text: `at ${sign.url ?? "the address the MC printed"}`, indent: 2 },
+        sign.url !== null && !isWebLink(sign.url)
+          ? {
+              kind: "note",
+              text: "Its address is not a web address (HTTP or HTTPS), so it is not shown.",
+              tone: "warning",
+              indent: 2,
+            }
+          : { kind: "note", text: `at ${sign.url ?? "the address the MC printed"}`, indent: 2 },
         {
           kind: "row",
           id: "sign-in:copy",

@@ -81,6 +81,8 @@ defmodule HalC2.Application do
       # Reads the secret references settings hold, in the background, so a locked
       # vault never holds up the start.
       HalC2.SecretResolver,
+      # Removes the private files of secrets that are due, an earlier MC's first.
+      HalC2.SecretFiles,
       # Before any agent starts: the sandboxed agents' only way out, listening again
       # for those an earlier MC left running.
       HalC2.AgentSandbox.Proxy,
@@ -239,7 +241,7 @@ defmodule HalC2.Application do
       HalC2.Codex.Installation,
       Supervisor.child_spec({Task, &HalC2.Codex.Provider.boot/0}, id: :codex_models),
       Supervisor.child_spec({Task, &HalC2.Claude.Provider.load/0}, id: :claude_models),
-      Supervisor.child_spec({Task, &HalC2.ModelManifest.refresh/0}, id: :model_manifest),
+      Supervisor.child_spec({Task, &HalC2.ModelManifest.keep/0}, id: :model_manifest),
       {Registry, keys: :unique, name: HalC2.Acp.Registry},
       {Registry, keys: :unique, name: HalC2.Pi.Registry},
       {Registry, keys: :unique, name: HalC2.Muse.Registry},

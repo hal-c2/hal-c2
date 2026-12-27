@@ -14,7 +14,8 @@ Item {
     id: keys
     readonly property var layers: Shell.state.keybindings.layers
     readonly property string mode: Shell.state.mode
-    // Keys moved since the start that the engine still binds as keymap.json had them.
+    // Keys moved or reset since the start that the engine still binds as keymap.json had
+    // them, each as "mode chord action".
     readonly property var retired: Shell.state.keybindings.retired
     height: 0
 
@@ -27,13 +28,14 @@ Item {
         return parts.join("+")
     }
 
-    function run(action, event) {
+    // `bound` is the action as the layer names it, where that is not the host's name.
+    function run(action, event, bound) {
         // A held Esc repeats: the press closes the picker or page, and a repeat
         // landing on the prompt must not go on to clear the draft or stop the turn.
         if (event.isAutoRepeat && event.key === "escape") return
         // A held step key steps once: holding it must not spin the effort round.
         if (event.isAutoRepeat && (action === "composer.increaseEffort" || action === "composer.decreaseEffort")) return
-        if (keys.retired.indexOf(keys.chord(event) + " " + action) !== -1 || Shell.dispatch(action) !== true) event.accepted = false
+        if (keys.retired.indexOf(keys.mode + " " + keys.chord(event) + " " + (bound ?? action)) !== -1 || Shell.dispatch(action) !== true) event.accepted = false
     }
 
     Keymap { priority: 1; enabled: keys.mode === "compose"; bindings: keys.layers.compose; onActivated: (action, event) => keys.run(action, event) }
@@ -73,7 +75,7 @@ Item {
         enabled: keys.mode === "list"
         bindings: keys.layers.list
         readonly property var hostActions: ({ next: "thread.next", previous: "thread.previous", leave: "sidebar.list.blur" })
-        onActivated: (action, event) => keys.run(hostActions[action] ?? action, event)
+        onActivated: (action, event) => keys.run(hostActions[action] ?? action, event, action)
     }
     Keymap { objectName: "globalKeymap"; enabled: keys.mode !== "terminal"; bindings: keys.layers.global; onActivated: (action, event) => keys.run(action, event) }
 }

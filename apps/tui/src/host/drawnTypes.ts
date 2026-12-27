@@ -10,6 +10,7 @@ import {
   type Renderable,
   type SelectOption,
   type StyledText,
+  type TextareaRenderable,
   type TextTableContent,
 } from "@opentui/core";
 import { createQmlEngine, type Item, type QmlEngine, type QmlTypeFactory } from "opentui-qml";
@@ -20,6 +21,7 @@ import {
   printableContent,
   printableSource,
 } from "../controlCharacters.ts";
+import { undoByAction } from "./editorUndo.ts";
 import { keyedRepeater } from "./keyedRepeater.ts";
 
 type Guard = (renderable: Renderable) => void;
@@ -140,12 +142,12 @@ const GUARDS: Readonly<Record<string, ReadonlyArray<Guard>>> = {
   Rectangle: [cleanSet("title", cleanTitle), cleanSet("bottomTitle", cleanTitle)],
   TextInput: field,
   TextField: field,
-  TextArea: field,
+  TextArea: [...field, (renderable) => undoByAction(renderable as TextareaRenderable)],
 };
 
 /**
- * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw,
- * and the app's `KeyedRepeater`.
+ * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw
+ * (and an editor that undoes by action), and the app's `KeyedRepeater`.
  */
 export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   // opentui-qml does not export its text types; an engine knows them by name.

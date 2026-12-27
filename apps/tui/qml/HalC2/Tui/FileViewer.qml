@@ -74,6 +74,10 @@ Rectangle {
         backgroundColor: Theme.colors.bg
         focusedBackgroundColor: Theme.colors.bg
         cursorColor: Theme.colors.accent
+        keyBindings: [
+            { name: "z", ctrl: true, action: "undo" },
+            { name: "_", ctrl: true, action: "undo" }
+        ]
         onTextEdited: {
             Shell.dispatch("files.editor.set", { text: text })
             saveTimer.restart()

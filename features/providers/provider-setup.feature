@@ -129,7 +129,7 @@ Feature: Provider setup, updates and sign-in
       | an npm global prefix             | npm against that same prefix              |
 
   # Upstream #14295: pnpm global updates install the advertised version rather than "latest".
-  @backlog @priority-low
+  @priority-low
   Scenario: A pnpm global update installs the version it advertised
     Given Codex's executable lives in a pnpm global install
     And Codex "0.2.0" is advertised as the latest version
@@ -139,14 +139,14 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #20796: on pnpm 10.4 or newer a pnpm global update allows the provider package's
   # install script, which pnpm otherwise skips silently.
-  @backlog @priority-low
+  @priority-low
   Scenario: A pnpm global update lets the provider finish installing
     Given OpenCode was installed as a pnpm global package with pnpm 10.4 or newer
     When the user updates OpenCode
     Then OpenCode's install script runs as part of the update
     And OpenCode is usable afterwards
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A package inside a project folder is not a global install
     Given Codex's executable is a package inside a project's node_modules
     When the user opens Codex's update details
@@ -158,7 +158,7 @@ Feature: Provider setup, updates and sign-in
     When the user opens Codex's update details
     Then the update command runs npm and not Homebrew
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Homebrew keg outside the Homebrew that would run the upgrade is not updated by it
     Given Codex's executable sits in a Homebrew keg under a different prefix than the brew on the path
     When the user opens Codex's update details
@@ -179,7 +179,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27466: a claude on the path that is a mise command wrapper ran Claude's own updater,
   # which declined to update a package-managed install and still reported success.
-  @backlog @priority-low
+  @priority-low
   Scenario: A provider behind a mise command wrapper is not updated by its own updater
     Given Claude's executable on the path is a mise command wrapper for a pinned version
     When the user opens Claude's update details
@@ -226,7 +226,7 @@ Feature: Provider setup, updates and sign-in
     When the user opens Codex's update details
     Then the update command quotes that path so it can be pasted into a shell
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The installer's own answer decides whether a newer Homebrew version exists
     Given Codex was installed with Homebrew
     And npm already has a release that Homebrew has not published yet
@@ -252,14 +252,14 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #21451: refreshing a provider reused cached Homebrew metadata; an explicit refresh now
   # rereads it, background checks keep the cache.
-  @backlog @priority-low
+  @priority-low
   Scenario: Refreshing a provider rereads what its installer knows
     Given Codex was installed with Homebrew and upgraded outside HAL-C2
     When the user refreshes Codex's status
     Then the installed and latest versions are read anew from Homebrew
     And background checks keep using the cached answer
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Homebrew install whose latest version cannot be read shows no update
     Given Codex was installed with Homebrew
     And Homebrew does not answer within ten seconds
@@ -268,7 +268,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #19580: a pnpm install was offered the registry's newest version even when pnpm
   # would not install it; the offer now follows pnpm's own answer.
-  @backlog @priority-low
+  @priority-low
   Scenario: A pnpm install is compared against the version pnpm will install
     Given Codex was installed globally with pnpm
     And the registry's newest Codex is one pnpm will not install yet
@@ -276,7 +276,7 @@ Feature: Provider setup, updates and sign-in
     Then only a version pnpm will install is offered
 
   # Upstream #20386: a Homebrew cask without a version is not offered an update.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Homebrew cask with no version of its own shows no update
     Given Pi was installed from a Homebrew cask whose version is "latest"
     When the MC checks provider versions
@@ -327,7 +327,7 @@ Feature: Provider setup, updates and sign-in
     When the user updates Codex
     Then the update finds npm on Codex's PATH and installs the latest Codex
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A provider that cannot be updated yet is not checked against the registry
     Given Codex is <state>
     When the MC checks provider versions
@@ -748,7 +748,7 @@ Feature: Provider setup, updates and sign-in
     And updates target the installation the shim actually runs
 
   # Upstream #36392: provider sign-in opens only HTTP and HTTPS addresses.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Provider sign-in opens only HTTP and HTTPS addresses
     Given an environment supplies a sign-in address with a script scheme
     When the user tries to open it

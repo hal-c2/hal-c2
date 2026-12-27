@@ -49,7 +49,7 @@ Feature: Keybindings
   context. "mod" is Command on macOS and Ctrl everywhere else.
 
   # Upstream #26433: thread navigation shortcuts work from the terminal and macOS composer.
-  @backlog @tui @priority-high
+  @tui @priority-high
   Scenario: Thread shortcuts work from the terminal
     Given the terminal has focus and the binding permits terminal use
     When the user invokes a previous, next or numbered thread shortcut

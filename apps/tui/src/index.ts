@@ -22,7 +22,12 @@ import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionS
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
 import { movePromptCursorToEnd } from "./host/promptCursor.ts";
-import { PLUGINS_DIR, readUserConfig, saveKeymapRebind } from "./host/userConfig.ts";
+import {
+  PLUGINS_DIR,
+  readUserConfig,
+  resetKeymapFile,
+  saveKeymapRebind,
+} from "./host/userConfig.ts";
 import { resolveShellConfigDir } from "./shellConfigDir.ts";
 import {
   connectRemoteMc,
@@ -245,6 +250,7 @@ async function main(): Promise<void> {
       },
       features: {
         saveKeymap: (action, chord) => saveKeymapRebind(configDir, action, chord),
+        resetKeymap: () => resetKeymapFile(configDir),
       },
       inlineImages,
       imageProtocol: inlineImageProtocol(process.env),

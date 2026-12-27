@@ -195,12 +195,13 @@ Item {
     }
 
     // The shell holds what was typed too: should the question end without
-    // the answer, it goes back to the thread's draft.
+    // the answer, it goes back to the thread's draft. A secret is only here,
+    // so it never lands in the chat.
     function type(item, text) {
         typed = Object.assign({}, typed, {
             [item.id]: text
         });
-        if (question !== null)
+        if (question !== null && item.secret !== true)
             Shell.dispatch("composer.question.type", {
                 requestId: question.requestId,
                 questionId: item.id,
@@ -216,7 +217,7 @@ Item {
     function answerOf(item) {
         const text = (typed[item.id] ?? "").trim();
         const picked = picks[item.id];
-        if (text.length > 0) return text;
+        if (text.length > 0) return item.secret === true ? typed[item.id] : text;
         if (Array.isArray(picked) ? picked.length > 0 : picked !== undefined) return picked;
         return null;
     }
@@ -614,6 +615,7 @@ Item {
                         objectName: "questionTitle"
                         Layout.fillWidth: true
                         text: requests.current?.question ?? ""
+                        textFormat: Text.PlainText
                         color: requests.foreground
                         font.family: requests.uiFont
                         font.pixelSize: Theme.type.body.size
@@ -738,6 +740,7 @@ Item {
                                     placeholderText: qsTr("Or type your own answer")
                                     enabled: requests.answerable
                                     Accessible.name: qsTr("Or type your own answer")
+                                    echoMode: questionItem.modelData.secret === true ? TextInput.Password : TextInput.Normal
                                     text: requests.typed[questionItem.modelData.id] ?? ""
                                     onTextEdited: requests.type(questionItem.modelData, text)
                                     // Enter does what the answer button does.
@@ -753,6 +756,7 @@ Item {
 
                                 ShellButton {
                                     objectName: "questionAttach-" + questionItem.modelData.id
+                                    visible: questionItem.modelData.secret !== true
                                     implicitHeight: 28
                                     subtle: true
                                     iconName: "paperclip"
