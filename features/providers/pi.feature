@@ -607,7 +607,10 @@ Feature: Pi
       | an OpenRouter model              | 8,000   | 8,000   |
       | a model from another provider    | 128,000 | 128,000 |
 
-  @backlog
+  # Dropped: upstream #17214 replaced it. Work a Pi extension starts after a turn settled gets a
+  # turn of its own that shows it ("Work a Pi extension starts after a turn settled runs as its
+  # own turn"), so no tool runs unseen, and stopping the session would throw that work away.
+  @dropped
   Scenario: Pi working when no turn is running is stopped
     Given a Pi thread with no turn running
     When Pi starts agent work that HAL-C2 did not ask for
@@ -1076,6 +1079,8 @@ Feature: Pi
     When the user opens a Pi thread with history
     Then the thread fails to start saying "A Pi extension cancelled the session switch"
 
+  # Upstream #23052: only the turn still running cannot be forked; a finished one can be while the
+  # next runs ("A finished Pi turn can be forked while the next turn runs").
   @backlog
   Scenario Outline: Pi refuses a revert or fork it cannot carry out
     Given <situation>
@@ -1087,7 +1092,7 @@ Feature: Pi
       | a Pi turn is running                                  | reverts an earlier turn | Cannot roll back while a Pi turn is active             |
       | the turn to return to was never recorded in Pi's file | reverts to that turn    | Pi rollback target has no captured session-tree entry  |
       | a Pi extension cancels the rewind                     | reverts an earlier turn | A Pi extension cancelled the session fork              |
-      | a Pi turn is running                                  | forks the thread        | Cannot fork while a Pi turn is active                  |
+      | the turn to fork from is still running                | forks from that turn    | Cannot fork from a Pi turn that is still running       |
       | the Pi thread has no session file yet                 | forks the thread        | Pi fork source has no session file                     |
       | the turn to fork from is unknown                      | forks from that turn    | Pi fork target turn is missing                         |
       | the turn to fork from was never recorded in Pi's file | forks from that turn    | Pi fork boundary has no captured session-tree entry    |
