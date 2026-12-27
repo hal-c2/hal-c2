@@ -275,6 +275,17 @@ defmodule HalC2.Acp.Catalog do
   end
 
   @doc """
+  Whether this MC has what the instance `config` of a registry agent runs: an installed
+  version of the agent, be it an older one, or a command of the user's own. An error
+  when the registry cannot tell which agent that is.
+  """
+  def prepared(%{} = config) do
+    with {:ok, id} <- chosen(config),
+         {:ok, agent} <- agent(id, false),
+         do: {:ok, config["commandPath"] not in [nil, ""] or command_dir(id, agent) != nil}
+  end
+
+  @doc """
   Why an instance's registry agent (`config`, with the variables `env` set on the
   instance) cannot run on this MC yet, or `:ok`.
   """

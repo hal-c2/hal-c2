@@ -161,6 +161,7 @@ defmodule HalC2.Test.AcpFixtures do
         elem(key, 0) in [
           HalC2.Acp,
           HalC2.Acp.Catalog,
+          HalC2.Acp.SignIn,
           HalC2.Codex.Provider,
           HalC2.Claude.Provider,
           HalC2.ProviderUpdates

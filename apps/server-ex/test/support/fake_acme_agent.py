@@ -45,10 +45,11 @@ def signed_in():
         return os.environ.get(auth[4:], "") != ""
     return os.path.exists(AUTH_FILE)
 
-# The terminal sign-in: `<agent> login` asks for a code and reports resizes.
+# The terminal sign-in: `<agent> login` asks for a code and reports resizes, after
+# control's "loginOutput".
 if "login" in ARGS:
     signal.signal(signal.SIGWINCH, lambda *_: (sys.stdout.write("size %dx%d\n" % os.get_terminal_size()), sys.stdout.flush()))
-    sys.stdout.write("Paste code: ")
+    sys.stdout.buffer.write((CONTROL.get("loginOutput", "") + "Paste code: ").encode())
     sys.stdout.flush()
     while True:
         try:
@@ -543,8 +544,18 @@ for line in sys.stdin:
     log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
          "params": params, "result": msg.get("result"), "error": msg.get("error")})
 
+    # "tells": {method: pipe}, a line written to the pipe as the request comes; the pipe is
+    # held open, so who reads it also learns when this agent ends.
+    if method in CONTROL.get("tells", {}):
+        told = open(CONTROL["tells"][method], "w")
+        told.write(method + "\n")
+        told.flush()
+
     # Requests left unanswered, or answered with an error.
     if method in CONTROL.get("silent", []):
+        continue
+    if method == "session/prompt" and CONTROL.get("promptError"):
+        send({"id": mid, "error": {"code": -32603, "message": CONTROL["promptError"]}})
         continue
     if method in CONTROL.get("fail", []):
         send({"id": mid, "error": {"code": -32603, "message": "acme could not do " + method}})
@@ -649,6 +660,11 @@ for line in sys.stdin:
         failure = CONTROL.get("authenticateError")
         if failure:
             send({"id": mid, "error": {"code": -32000, "message": failure}})
+        elif CONTROL.get("signsInAlone"):
+            # Without asking the user anything; "forgets" says it did and is still signed out.
+            if CONTROL["signsInAlone"] != "forgets":
+                open(AUTH_FILE, "w").write("signed in")
+            send({"id": mid, "result": {}})
         else:
             authenticating = mid
             send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
