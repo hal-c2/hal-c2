@@ -151,14 +151,13 @@ defmodule HalC2.ClaudeProviderTest do
     :ok = Provider.load()
 
     # The CLI's levels, then what the manifest runs otherwise.
-    assert option_ids(model("opus"), "effort") ==
-             ~w(low medium high xhigh max ultracode ultrathink)
+    assert option_ids(model("opus"), "effort") == ~w(low medium high xhigh max ultrathink)
 
     # `opus` resolves to Opus 5.5, which runs a fixed 1M window: no context window choice.
-    assert descriptor_ids(model("opus")) == ~w(effort fastMode)
+    assert descriptor_ids(model("opus")) == ~w(effort fastMode ultracode)
 
     # An id that names its context window offers no other.
-    assert descriptor_ids(model("claude-fable-5-1[1m]")) == ~w(effort)
+    assert descriptor_ids(model("claude-fable-5-1[1m]")) == ~w(effort ultracode)
 
     # The manifest has no effort for Haiku 4.5, nor does the CLI; thinking stays.
     assert descriptor_ids(model("claude-haiku-4-5-20251001")) == ~w(thinking)
@@ -194,8 +193,8 @@ defmodule HalC2.ClaudeProviderTest do
                end)
 
       # The CLI's levels and no fast mode, with what the manifest runs otherwise.
-      assert descriptor_ids(sonnet) == ~w(effort)
-      assert option_ids(sonnet, "effort") == ~w(low medium high xhigh max ultracode ultrathink)
+      assert descriptor_ids(sonnet) == ~w(effort ultracode)
+      assert option_ids(sonnet, "effort") == ~w(low medium high xhigh max ultrathink)
     end
 
     System.delete_env("ANTHROPIC_BASE_URL")
@@ -232,6 +231,17 @@ defmodule HalC2.ClaudeProviderTest do
     # A Claude 5 alias keeps its name, with the 1M suffix its fixed window runs under.
     assert %{model: "opus[1m]", effort: "xhigh", settings: %{"ultracode" => true}} =
              Provider.launch("opus", %{"effort" => "ultracode"})
+
+    # Ultracode is a switch beside the effort, and off is said too (upstream #27034).
+    for on <- [true, false] do
+      assert %{effort: "high", settings: %{"ultracode" => ^on}} =
+               Provider.launch("opus", %{"effort" => "high", "ultracode" => on})
+    end
+
+    assert %{effort: "xhigh", settings: %{"ultracode" => false}} =
+             Provider.launch("opus", %{"effort" => "ultracode", "ultracode" => false})
+
+    refute Map.has_key?(Provider.launch("opus", %{"effort" => "high"}).settings, "ultracode")
 
     assert %{model: "opus[1m]", context_window: 1_000_000} =
              Provider.launch("opus", %{"contextWindow" => "200k"})

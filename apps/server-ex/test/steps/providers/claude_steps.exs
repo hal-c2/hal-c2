@@ -612,11 +612,13 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the user sends it a message", context do
-    context
-    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
-      "modelSelection" => context.saved_selection
-    })
-    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "report your usage", %{
+        "modelSelection" => context.saved_selection
+      })
+
+    World.await_runs(context, @thread, ["completed"])
+    if context[:fakes], do: Map.put(context, :argv, last_argv(context)), else: context
   end
 
   step "Claude is started as {string} and the context meter is out of 1,000,000 tokens",
@@ -668,9 +670,10 @@ defmodule HalC2.Steps.Providers.Claude do
     assert ~w(low medium high max ultrathink) ==
              choices(listed_model(context, "claude-sonnet-4-6"), "effort")
 
-    assert ~w(low medium high xhigh max ultracode ultrathink) ==
+    assert ~w(low medium high xhigh max ultrathink) ==
              choices(listed_model(context, "opus"), "effort")
 
+    assert descriptor(listed_model(context, "opus"), "ultracode")
     assert descriptor(listed_model(context, "opus"), "fastMode")
     # The CLI's `opus` alias resolves to Opus 5.5, whose 1M window is fixed.
     refute descriptor(listed_model(context, "opus"), "contextWindow")
@@ -830,10 +833,10 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  step ~r/^Claude is started with the effort "(?<effort>[^"]+)" and the setting "(?<key>[^"]+)" on$/,
-       %{args: [effort, key]} = context do
+  step ~r/^Claude is started with the effort "(?<effort>[^"]+)" and the setting "(?<key>[^"]+)" (?<value>on|off)$/,
+       %{args: [effort, key, value]} = context do
     assert ["--effort", effort] in pairs(context.argv)
-    assert settings(context)[key] == true
+    assert settings(context)[key] == (value == "on")
     context
   end
 
@@ -2859,7 +2862,7 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the user sends the next message", context do
-    title = if context[:provider] == "pi", do: context.thread, else: @thread
+    title = if context[:provider] in ["pi", "muse"], do: context.thread, else: @thread
     context = World.post_message(context, title, "hello")
 
     World.await_value(context, title, fn state ->
@@ -5233,9 +5236,11 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # Shared with migration.feature, whose thread was migrated (`context.migrated`).
   step "the user sends another message", context do
-    if context[:migrated],
-      do: HalC2.Steps.Orchestration.Migration.send_another(context),
-      else: send_another(context)
+    cond do
+      context[:migrated] -> HalC2.Steps.Orchestration.Migration.send_another(context)
+      context[:provider] == "muse" -> HalC2.Test.FakeAcp.send_message(context, "hello again")
+      true -> send_another(context)
+    end
   end
 
   defp send_another(context) do

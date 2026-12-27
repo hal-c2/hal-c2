@@ -423,11 +423,19 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     Recovery.run()
     Recovery.continue()
 
-    if working and continue do
-      await_prompt()
-      says([activity("running")])
-    else
-      look()
+    cond do
+      working and continue ->
+        await_prompt()
+        says([activity("running")])
+
+      # The child goes on about its monitor. A restart before that run started would queue
+      # it again, its project continuing threads or not.
+      Enum.any?(StreamState.list(stream(@child), "run"), &(&1["completedAt"] == nil)) ->
+        await_prompt()
+        look()
+
+      true ->
+        look()
     end
   end
 

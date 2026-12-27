@@ -4,15 +4,15 @@ defmodule HalC2.Acp.MessageKeyTest do
   # message mid-sentence.
   use ExUnit.Case, async: true
 
-  alias HalC2.Acp.ThreadRuntime
+  alias HalC2.Acp.{GrokWork, ThreadRuntime}
 
   test "a turn in progress across the upgrade to v19 keeps its message's key" do
     turn = %{ids: %{run: "run-1"}}
-    before = %{v: 18, turn: turn}
+    before = %{v: 18, turn: turn, tasks: %{}}
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 25
+    assert upgraded.v == 26
     # An agent launched before workspace trust was launched trusted.
     assert upgraded.trusted
     assert ThreadRuntime.message_key(upgraded.turn, :assistant, "m1") == "assistant:run-1:m1"
@@ -31,55 +31,76 @@ defmodule HalC2.Acp.MessageKeyTest do
   # Review of hal-c2/hal-c2#1284: v19 states, live or in a durable snapshot, lacked
   # the key a run's end reads, and raised on it.
   test "a v19 state gains what a run's end reads" do
-    before = %{v: 19, turn: nil, subagents: %{}}
+    before = %{v: 19, turn: nil, tasks: %{}, subagents: %{}}
     refute Map.has_key?(before, :agent_cancelled)
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 25
+    assert upgraded.v == 26
     assert %{upgraded | agent_cancelled: true}.agent_cancelled
   end
 
   test "a v19 state that has the key keeps it" do
-    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 19, agent_cancelled: true}, nil)
+    before = %{v: 19, turn: nil, tasks: %{}, agent_cancelled: true}
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
     assert upgraded.agent_cancelled
   end
 
   # Review of hal-c2/hal-c2#2920: v23 counts a session's context toward a review's
   # budget, and a v22 checkpoint lacked the map its next usage update reads.
   test "a v22 state gains the review budget's counts" do
-    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 22, turn: nil}, nil)
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 22, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 25
+    assert upgraded.v == 26
     assert upgraded.review_spent == %{}
   end
 
   # A v23 runtime kept no launch folder; its live session survives the upgrade.
   test "a v23 state gains an unknown launch folder" do
-    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 23, turn: nil}, nil)
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 23, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 25
+    assert upgraded.v == 26
     assert upgraded.cwd == nil
   end
 
   # A v24 runtime did not keep its last turn's ids: a question asked between turns before
   # the next one is not shown.
   test "a v24 state gains no last turn" do
-    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 24, turn: nil}, nil)
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 24, turn: nil, tasks: %{}}, nil)
 
-    assert upgraded.v == 25
+    assert upgraded.v == 26
     assert upgraded.last_ids == nil
+  end
+
+  # A v25 runtime knew a Grok session's background work by its tasks alone.
+  test "a v25 state's running tasks and turn are known to Grok's work" do
+    before = %{v: 25, turn: %{ids: %{run: "run-1"}}, tasks: %{"task-1" => "item-1"}}
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
+
+    assert upgraded.v == 26
+    assert upgraded.finished == []
+
+    assert {work, [{:ended, "task-1", "completed", %{}}]} =
+             GrokWork.handle(upgraded.grok_work, {:ended, "task-1", "completed", %{}})
+
+    # Work that runs holds no turn, so the answer's end settles it.
+    assert {_work, [:settle]} = GrokWork.handle(work, :answered)
+  end
+
+  test "a v25 state between turns has no turn for Grok's work to end" do
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 25, turn: nil, tasks: %{}}, nil)
+    assert {_work, []} = GrokWork.handle(upgraded.grok_work, :answered)
   end
 
   # The v25 states of an MC from before the agent's open MCP connections were kept have no
   # list of them. They are read as they are, and what this MC writes the older one can read.
   test "a v25 state without the agent's open connections keeps those it opens from here" do
-    {:ok, state} =
-      ThreadRuntime.code_change(nil, %{v: 25, turn: nil, mcp_bridge: bridge()}, nil)
+    before = %{v: 25, turn: nil, tasks: %{}, mcp_bridge: bridge()}
+    {:ok, state} = ThreadRuntime.code_change(nil, before, nil)
 
     assert {:noreply, state} = request(state, "mcp/connect", %{"serverId" => "hal-c2"})
     assert_receive {:"$gen_cast", {:respond, "mcp/connect", {:ok, %{"connectionId" => id}}}}
-    assert state.v == 25
+    assert state.v == 26
     assert state.mcp_connections == [id]
 
     assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => id})

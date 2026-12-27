@@ -732,10 +732,31 @@ fn selections_of(descriptors: &[Json]) -> Vec<Json> {
         .collect()
 }
 
+/// An effort saved as "ultracode", from before Ultracode was a switch of its own, reads
+/// as extra high with Ultracode on.
+fn saved_ultracode(offered: &[Json], selections: &[Json]) -> Vec<Json> {
+    let mut selections = selections.to_vec();
+    let switch = offered
+        .iter()
+        .any(|d| d["id"] == "ultracode" && d["type"] == "boolean");
+    let saved = selections
+        .iter()
+        .position(|s| s["id"] == "effort" && s["value"] == "ultracode");
+    if let (true, Some(at)) = (switch, saved) {
+        selections[at] = json!({"id": "effort", "value": "xhigh"});
+        if !selections.iter().any(|s| s["id"] == "ultracode") {
+            selections.push(json!({"id": "ultracode", "value": true}));
+        }
+    }
+    selections
+}
+
 /// The selected model's option descriptors with their current values.
 pub fn descriptors(model: &Obj, selections: &[Json], plan_mode_enabled: bool) -> Vec<Json> {
     let mut result = Vec::new();
-    for value in array(object(model, "capabilities"), "optionDescriptors") {
+    let offered = array(object(model, "capabilities"), "optionDescriptors");
+    let selections = saved_ultracode(&offered, selections);
+    for value in offered {
         let mut descriptor = as_object(&value).clone();
         let id = text(&descriptor, "id").to_owned();
         let select = text(&descriptor, "type") == "select";

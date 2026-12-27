@@ -18,17 +18,18 @@ defmodule HalC2.Acp.ThreadRuntime do
   and shells and monitors it starts as tasks (`BackgroundTaskStarted` and `Monitor`
   tool results, or a running tool `x.ai/task_backgrounded` names). They stay running,
   so the thread lists them as background work and the idle reaper keeps the process
-  that runs them, until Grok reports them ended (`x.ai/task_completed`, a
-  `kill_command_or_subagent` result, or its "Background subagent ... completed"
-  notice). Stopping the thread, an interrupted or failed turn, or a rewind ends them
-  and the agent process with them, since only that stops them; its exit or release
-  ends them too. The other ACP agents finish their tools and subagents inside the turn.
+  that runs them, until any of Grok's reports says they ended (`HalC2.Acp.GrokWork`).
+  One that ends between turns wakes the thread. Stopping the thread, an interrupted or
+  failed turn, or a rewind ends them and the agent process with them, since only that
+  stops them; its exit or release ends them too. The other ACP agents finish their tools
+  and subagents inside the turn.
   """
 
   use GenServer, restart: :temporary
 
   require Logger
 
+  import HalC2.Acp.ClientPolicy, only: [contained?: 1]
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
@@ -38,12 +39,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
+  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
   alias HalC2.Acp.Form
+  alias HalC2.Acp.GrokWork
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.SessionSignIn
+  alias HalC2.Projection.BackgroundWork
 
-  @state_version 25
+  @state_version 26
   @registry HalC2.Acp.Registry
 
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
@@ -117,6 +121,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     "session/request_permission",
     "elicitation/create"
   ]
+
+  # The ones a registry agent is offered (`HalC2.Acp.ClientAccess`).
+  @client_access ClientAccess.methods()
 
   @terminal_requests [
     "terminal/output",
@@ -316,8 +323,13 @@ defmodule HalC2.Acp.ThreadRuntime do
        # session id, done: bool, background: bool}.
        subagents: %{},
        # Grok's background tasks, and Antigravity's commands left running: task id ->
-       # the tool call's id while its turn runs, then its turn item (`%{id, node}`).
+       # the tool call's id while its turn runs, then its turn item (`%{id, node}`); or
+       # `{:roster, provider thread, what it runs}` for one no call of the thread's started.
        tasks: %{},
+       # What Grok says of its background commands and monitors, and what holds the turn for
+       # them; and what ended since the turn, `{description, status}`, still to be told.
+       grok_work: GrokWork.new(),
+       finished: [],
        # Grok's prompt completion: the id this turn's prompt carries, the next
        # one's number, and the ids of prompts already completed (newest last),
        # so a repeated notice cannot end a later turn.
@@ -376,6 +388,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       # for every agent, marking it unanswered once its time is up
       # (`HalC2.Orchestration.rewatch_stops/1`, hal-c2#3374).
       if restored.interrupted and restored.turn != nil, do: arm_cancel_timeout(restored)
+      for wait <- GrokWork.waits(restored.grok_work), do: grok_change(wait, restored)
 
       state =
         Durable.restored(
@@ -391,7 +404,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         )
 
       answer_cut_off(state.conn, snapshot.channel)
-      {:reply, :ok, state |> Silence.watch() |> answer_children() |> resend_stop()}
+
+      {:reply, :ok,
+       state |> Silence.watch() |> ClientAccess.gone() |> answer_children() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -422,7 +437,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         items: %{},
         interrupted: false,
         subagents: subagents,
-        orphans: %{}
+        orphans: %{},
+        finished: [],
+        grok_work: state.grok_work |> GrokWork.handle(:turn) |> elem(0)
     }
 
     state = Map.put(state, :unapplied, [])
@@ -498,7 +515,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         else: %{"sessionId" => state.session_id}
 
     Connection.notify(state.conn, "session/cancel", params)
-    state = record_early(%{cancel_requests(state) | interrupted: true})
+
+    state =
+      ClientAccess.end_commands(record_early(%{cancel_requests(state) | interrupted: true}))
 
     # Every agent gets a bounded wait to answer its prompt after the cancel;
     # one that never answers must not hold the thread until its process exits
@@ -516,11 +535,19 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # Between turns, stopping the thread stops its background work.
+  # Between turns, stopping the thread stops its background work; so it does while the
+  # turn has its answer and waits for that work alone, with nothing to cancel.
   def handle_call(:interrupt, _from, state) do
-    if work?(state),
-      do: {:reply, :ok, stop_work(state, "interrupted")},
-      else: {:reply, {:error, "no running turn"}, state}
+    cond do
+      GrokWork.held?(state.grok_work) ->
+        {:reply, :ok, state |> end_turn("interrupted", nil) |> stop_work("interrupted")}
+
+      work?(state) ->
+        {:reply, :ok, stop_work(state, "interrupted")}
+
+      true ->
+        {:reply, {:error, "no running turn"}, state}
+    end
   end
 
   def handle_call({:steer, run_id, message}, _from, %{prompt: p} = state)
@@ -543,12 +570,16 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # A turn that only waits for its background work ends for the message, which then
+  # starts the next.
   def handle_call({:steer, _run_id, _message}, _from, state),
-    do: {:reply, {:error, "this agent cannot be steered now"}, state}
+    do: {:reply, {:error, "this agent cannot be steered now"}, let_go(state)}
 
   # The instance's sessions stop (sign-out, a new sign-in method): a running turn
   # ends, and the thread's next message starts the agent again.
   def handle_call(:close, _from, state) do
+    state = let_go(state)
+
     # An Antigravity turn cut off while its prompt is still out never had the
     # agent confirm it ended; its process stops with the session.
     state =
@@ -688,8 +719,13 @@ defmodule HalC2.Acp.ThreadRuntime do
         decision = response["decision"] || "decline"
 
         Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
-        state = %{state | requests: requests} |> remember_allowed(tool, decision)
-        state = resolve_request(state, request_id, decision)
+
+        state =
+          %{state | requests: requests}
+          |> remember_allowed(tool, decision)
+          |> ClientAccess.answered(request_id, decision)
+          |> resolve_request(request_id, decision)
+
         {:reply, :ok, refuse_edit(state, rpc_id, decision)}
 
       {{rpc_id, options}, requests} ->
@@ -756,8 +792,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       foreign_session?(params["sessionId"], state) ->
         {:noreply, state}
 
-      subagent_ended?(update) ->
-        {:noreply, subagent_ended(state, update)}
+      update["sessionUpdate"] == "user_message_chunk" ->
+        {:noreply, reminded(state, update)}
 
       commands = available_commands(update) ->
         {:noreply, offer(state, commands)}
@@ -767,8 +803,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       antigravity_command_end?(update, state) ->
         # Its exit code is shown, not a failure by itself, as `finish_tool/3` reads it.
-        status = task_end_status(update["status"], nil)
-        {:noreply, end_task(state, update["toolCallId"], status, ended_command(update))}
+        {:noreply, end_task(state, update["toolCallId"], update["status"], ended_command(update))}
 
       state.turn == nil ->
         {:noreply, state}
@@ -777,10 +812,10 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, update(Kimi.update(update), state)}
 
       update["sessionUpdate"] in @output ->
-        {:noreply, update(update, record_early(state))}
+        {:noreply, updated(update, state |> heard(update) |> record_early())}
 
       true ->
-        {:noreply, update(update, state)}
+        {:noreply, updated(update, heard(state, update))}
     end
   end
 
@@ -790,9 +825,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     update = xai_params(params)["update"] || %{}
     tool = update["tool_call_id"]
 
-    if is_binary(update["task_id"]) and is_map_key(state.items, tool),
-      do: {:noreply, %{state | tasks: Map.put(state.tasks, update["task_id"], tool)}},
-      else: {:noreply, state}
+    if is_binary(update["task_id"]) and is_map_key(state.items, tool) and
+         startable?(state, tool, update["task_id"]),
+       do: {:noreply, start_task(state, tool, {update["task_id"], %{}}, %{})},
+       else: {:noreply, state}
   end
 
   def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
@@ -800,9 +836,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     update = xai_params(params)["update"] || %{}
     snapshot = update["task_snapshot"] || %{}
     task = snapshot["task_id"] || update["task_id"]
-    status = task_end_status(snapshot["status"] || update["status"], task_exit(snapshot, update))
-    {:noreply, if(is_binary(task), do: end_task(state, task, status), else: state)}
+    exit_code = GrokWork.exit_code(snapshot) || GrokWork.exit_code(update)
+    status = GrokWork.status(snapshot["status"] || update["status"], exit_code)
+    status = if status in [nil, "running"], do: "completed", else: status
+    {:noreply, if(is_binary(task), do: grok(state, {:ended, task, status, %{}}), else: state)}
   end
+
+  def handle_info({:grok_wait, event}, state), do: {:noreply, grok(state, event)}
 
   def handle_info({:json_rpc, _conn, {:notification, @copilot_event, params}}, state),
     do: copilot_event(state, params || %{})
@@ -1027,6 +1067,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   def handle_info(
+        {:json_rpc, conn, {:request, id, method, params}},
+        %{client: %{}} = state
+      )
+      when method in @client_access,
+      do: {:noreply, ClientAccess.request(state, conn, id, method, params || %{})}
+
+  def handle_info({:client_terminals, pid, event}, %{client: %{}} = state),
+    do: {:noreply, ClientAccess.event(state, pid, event)}
+
+  def handle_info({:EXIT, pid, _reason}, %{client: %{terminals: pid}} = state),
+    do: {:noreply, ClientAccess.gone(state)}
+
+  def handle_info(
         {:json_rpc, conn, {:request, id, "fs/write_text_file", params}},
         %{turn: turn} = state
       )
@@ -1040,7 +1093,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
-  # No client terminal is ever created, so every terminal an agent names is unknown.
+  # An agent offered no terminals has none, so every terminal it names is unknown.
   def handle_info(
         {:json_rpc, conn, {:request, id, method, %{"terminalId" => terminal}}},
         state
@@ -1059,8 +1112,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
-  # This client writes no files and runs no terminal; say so rather than hang. A
-  # request outside ACP's client methods is answered as JSON-RPC's unknown method.
+  # A client method this agent is not offered; say so rather than hang. A request
+  # outside ACP's client methods is answered as JSON-RPC's unknown method.
   def handle_info({:json_rpc, conn, {:request, id, method, _params}}, state) do
     message =
       if method in @client_methods,
@@ -1094,12 +1147,14 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
     reason = HalC2.ProviderSecrets.hide(reason, state.agent)
     log_ending(state, reason)
+    stopping? = HalC2.Orchestration.Recovery.stopping?()
+    state = if stopping?, do: state, else: let_go(state)
 
     # The MC ending the agent on the way down leaves the run and its work for the next
     # boot's recovery (`HalC2.Orchestration.Recovery.stopping?/0`).
     state =
       cond do
-        HalC2.Orchestration.Recovery.stopping?() ->
+        stopping? ->
           state
 
         state.turn ->
@@ -1132,6 +1187,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       failure = "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
       Process.unlink(conn)
       Connection.stop(conn)
+      state = let_go(state)
       state = if state.turn, do: end_turn(state, "failed", failure), else: state
 
       {:noreply,
@@ -1604,17 +1660,22 @@ defmodule HalC2.Acp.ThreadRuntime do
     state = state |> prompt_usage(result) |> turn_usage(result, status)
     state = compacted(state, status)
 
-    # Cancelling an Antigravity turn does not reach a command it left in the background.
-    keeps_work? =
-      status == "completed" or
-        (status == "interrupted" and antigravity_turn?(state) and not ended?(result))
+    # Grok may still owe the turn word of its background work.
+    if status == "completed" and grok?(state) do
+      {:noreply, grok(state, :answered)}
+    else
+      # Cancelling an Antigravity turn does not reach a command it left in the background.
+      keeps_work? =
+        status == "completed" or
+          (status == "interrupted" and antigravity_turn?(state) and not ended?(result))
 
-    state = if keeps_work?, do: keep_work(state), else: state
-    state = end_turn(state, status, failure)
-    # Any other turn that did not complete takes its background work, and earlier
-    # turns', down.
-    state = if keeps_work?, do: state, else: stop_work(state, status)
-    {:noreply, if(ended?(result), do: dropped(state), else: state)}
+      state = if keeps_work?, do: keep_work(state), else: state
+      state = end_turn(state, status, failure)
+      # Any other turn that did not complete takes its background work, and earlier
+      # turns', down.
+      state = if keeps_work?, do: state, else: stop_work(state, status)
+      {:noreply, if(ended?(result), do: dropped(state), else: state)}
+    end
   end
 
   # The tokens a turn used, from ACP's prompt answer, beside the context fill its
@@ -1906,6 +1967,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   @impl true
   def terminate(reason, %{turn: turn} = state) when turn != nil do
     Registry.unregister(@registry, state.thread_id)
+    state = ClientAccess.stop(state)
     Durable.leaving(state, &flush(&1, :timer))
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
@@ -1925,6 +1987,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def terminate(_reason, state) do
     Registry.unregister(@registry, state.thread_id)
+    state = ClientAccess.stop(state)
     Durable.leaving(state, &flush(&1, :timer))
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
@@ -2046,6 +2109,23 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp migrate(%{v: 24} = state),
     do: state |> Map.put_new(:last_ids, nil) |> Map.put(:v, 25) |> migrate()
+
+  # What ran before is known to `tasks` alone: the module hears of it as running.
+  defp migrate(%{v: 25} = state) do
+    work =
+      if state.turn, do: elem(GrokWork.handle(GrokWork.new(), :turn), 0), else: GrokWork.new()
+
+    work =
+      Enum.reduce(Map.keys(state.tasks), work, fn task, work ->
+        work |> GrokWork.handle({:started, task, %{}}) |> elem(0)
+      end)
+
+    state
+    |> Map.put_new(:grok_work, work)
+    |> Map.put_new(:finished, [])
+    |> Map.put(:v, 26)
+    |> migrate()
+  end
 
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
@@ -2271,12 +2351,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     # The old session's MCP-over-ACP connections end with it; the next one
     # starts a fresh bridge with the credential this launch prepares.
-    state = close_mcp_bridge(state)
+    state = state |> ClientAccess.stop() |> close_mcp_bridge()
     release_temp(state)
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
     trusted = turn_trusted(context, false)
 
     review? = Map.get(context, :review_sandbox) == true
+    kept = if state.agent == instance, do: state[:client]
+    client = ClientAccess.new(instance, context, state.thread_id, kept)
     HalC2.Acp.Discovery.interrupt(instance)
 
     with {:ok, command, env} <-
@@ -2328,13 +2410,13 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # (`HalC2.Acp.UrlAuth`), a form as questions in the thread
                   # (`HalC2.Acp.Form`).
                   "elicitation" => %{"url" => %{}, "form" => %{}},
-                  # An agent in a sandbox reads files itself. Every agent edits them
-                  # itself, and none gets a terminal.
+                  # An agent in a sandbox reads files itself. A registry agent writes
+                  # files and runs commands through HAL-C2; every other does both itself.
                   "fs" => %{
                     "readTextFile" => not contained?(context),
-                    "writeTextFile" => false
+                    "writeTextFile" => client != nil
                   },
-                  "terminal" => false
+                  "terminal" => client != nil
                 }
                 |> Map.merge(own_capabilities(instance))
                 # A sandboxed review's agent asks the user for nothing.
@@ -2367,6 +2449,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
        |> Map.put(:review, review?)
+       |> Map.put(:client, client)
        |> Map.put(:auth_methods, init["authMethods"])
        # What release this is, nil for a runtime an upgrade carried (`prompt_capabilities/1`).
        |> Map.put(:release, get_in(init, ["agentInfo", "version"]))
@@ -2882,7 +2965,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     named? =
       Enum.any?(result["configOptions"] || [], &(&1["id"] == "model")) or is_map(result["models"])
 
-    if named? or new?, do: record_model_switch(state, turn, named?)
+    if named? or new?, do: record_models(state, turn, named?, result)
     # A session without older modes drops those of the session before it.
     state =
       remember_model(
@@ -2924,16 +3007,44 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp landed(state), do: state
 
-  defp record_model_switch(state, turn, switches?) do
+  defp record_models(state, turn, switches?, result) do
+    windows = if grok?(state), do: session_windows(result), else: %{}
+
     commit(state, fn stream ->
       [
         Orchestration.upsert(stream, "provider-thread", turn.ids.provider_thread, fn
-          nil -> nil
-          thread -> Map.put(thread, "canSwitchModel", switches?)
+          nil ->
+            nil
+
+          thread when windows == %{} ->
+            Map.put(thread, "canSwitchModel", switches?)
+
+          thread ->
+            Map.merge(thread, %{"canSwitchModel" => switches?, "modelWindows" => windows})
         end)
       ]
     end)
   end
+
+  # What stands for the model a Grok session opened on (`grok_model/3`).
+  @grok_default_model "grok-build"
+
+  # The context window of each model a Grok session offers, by model: the default one,
+  # which `totalContextTokens` is (`contextWindows` lists larger ones to pick).
+  defp session_windows(%{"models" => %{"availableModels" => [_ | _] = models} = offered}) do
+    windows =
+      for %{"modelId" => id, "_meta" => %{"totalContextTokens" => tokens}} <- models,
+          is_integer(tokens) and tokens > 0,
+          into: %{},
+          do: {id, tokens}
+
+    case windows[offered["currentModelId"]] do
+      nil -> windows
+      window -> Map.put_new(windows, @grok_default_model, window)
+    end
+  end
+
+  defp session_windows(_result), do: %{}
 
   defp remember_model(state, result) do
     state =
@@ -3398,7 +3509,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   # differs from the level the session is on. No level picked is the level the model
   # started at when the session opened: Grok keeps a level set by an earlier turn, so
   # one taken off the thread is set back, and Grok's own level is otherwise left alone.
-  @grok_default_model "grok-build"
   @grok_effort ~r/^[a-z0-9][a-z0-9._-]{0,31}$/i
 
   defp grok_model(state, model, options) do
@@ -3652,6 +3762,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp record_early(state), do: state
 
   # --- updates -------------------------------------------------------------------
+
+  # An update as `update/2` reads it, what the terminals it shows printed in their place.
+  defp updated(update, state) do
+    {state, update} = ClientDisplay.read(state, update)
+    update |> update(state) |> ClientDisplay.linked(update)
+  end
 
   defp update(%{"sessionUpdate" => "agent_message_chunk"} = u, state),
     do: chunk(state, u, :assistant)
@@ -3921,7 +4037,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> flush()
       |> ensure_item(id, kind, fields)
       |> place_edit(call)
-      |> note_kill(id, call)
+      |> note_asks(id, call)
       |> note_read(id, call)
 
     cond do
@@ -3931,11 +4047,11 @@ defmodule HalC2.Acp.ThreadRuntime do
       batch?(state, id) ->
         batch_update(state, id, call)
 
-      task = started_task(call) ->
-        start_task(state, id, task, call)
+      started = starts(state, id, call) ->
+        start_task(state, id, started, call)
 
       call["status"] in ["completed", "failed", "cancelled"] ->
-        state |> killed(id, call) |> finish_tool(id, call)
+        state |> asked_of(id, call) |> finish_tool(id, call)
 
       true ->
         state
@@ -4091,7 +4207,7 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = state |> place_edit(call) |> note_kill(id, call) |> note_read(id, call)
+    state = state |> place_edit(call) |> note_asks(id, call) |> note_read(id, call)
 
     cond do
       Reads.served?(state, id) ->
@@ -4100,15 +4216,19 @@ defmodule HalC2.Acp.ThreadRuntime do
       batch?(state, id) ->
         batch_update(state, id, call)
 
-      task = started_task(call) ->
-        start_task(state, id, task, call)
-
-      # A background task's tool call ends with its task, not its acknowledgement.
-      id in Map.values(state.tasks) ->
+      # A background task's tool call ends with its task, not its acknowledgement or a
+      # later update of the call (upstream #19938).
+      id in Map.values(state.tasks) and starts(state, id, call) == nil ->
         running_command(state, id, call)
 
+      state.items[id][:settled] == true ->
+        running_command(state, id, call)
+
+      started = starts(state, id, call) ->
+        start_task(state, id, started, call)
+
       call["status"] in ["completed", "failed", "cancelled"] ->
-        state |> killed(id, call) |> finish_tool(id, call)
+        state |> asked_of(id, call) |> finish_tool(id, call)
 
       true ->
         state
@@ -4134,7 +4254,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          fields =
            %{
              "input" => command_text(call["rawInput"] || %{}, nil),
-             "output" => bounded_output(content_text(call["content"]))
+             "output" => bounded_output(ClientDisplay.text(call["content"]))
            }
            |> Map.reject(fn {key, value} -> value in [nil, ""] or item[key] == value end),
          true <- fields != %{} do
@@ -4281,11 +4401,49 @@ defmodule HalC2.Acp.ThreadRuntime do
   # is read as the other agents' are, with a name and a status.
   defp grok_call(call, %{turn: %{ids: %{driver: driver}}}) do
     if HalC2.Acp.driver(driver) == "grok",
-      do: call |> grok_title() |> grok_status(),
+      do: call |> grok_mcp() |> grok_mcp_result() |> grok_title() |> grok_status(),
       else: call
   end
 
   defp grok_call(call, _state), do: call
+
+  # Grok calls an MCP tool through its own `use_tool`, which names it
+  # `<server>__<tool>` and wraps its arguments. The call is read as the tool's own,
+  # named as Codex names one.
+  defp grok_mcp(%{"rawInput" => %{"tool_name" => name, "tool_input" => input}} = call)
+       when is_binary(name) do
+    with "use_tool" <- get_in(call, ["_meta", "x.ai/tool", "name"]),
+         [server, tool] when server != "" and tool != "" <- String.split(name, "__", parts: 2) do
+      Map.merge(call, %{"title" => "#{server}.#{tool}", "rawInput" => input || %{}})
+    else
+      _ -> call
+    end
+  end
+
+  defp grok_mcp(call), do: call
+
+  # The end of the call has only its result, which is given as MCP's own `CallToolResult`.
+  defp grok_mcp_result(%{"rawOutput" => %{"type" => "MCP", "output" => output}} = call) do
+    {text, failed} =
+      case output do
+        %{"Error" => text} -> {text, %{"isError" => true}}
+        %{"OkayOutput" => text} -> {text, %{}}
+        _ -> {nil, %{}}
+      end
+
+    if is_binary(text) do
+      result = Map.put(failed, "content", [%{"type" => "text", "text" => text}])
+      status = if failed == %{}, do: call["status"], else: "failed"
+
+      call
+      |> Map.delete("content")
+      |> Map.merge(%{"rawOutput" => {:mcp, result}, "status" => status})
+    else
+      call
+    end
+  end
+
+  defp grok_mcp_result(call), do: call
 
   # What the call is about names it, in this order: its description (a monitor's
   # reads "Monitor: ..."), what kind of call it is, and its command cut to 80
@@ -4293,11 +4451,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp grok_title(%{"title" => title} = call) when title in [nil, ""] or is_binary(title) do
     if String.downcase(String.trim(title || "")) in ["", "tool", "tool call", "terminal"] do
       input = if is_map(call["rawInput"]), do: call["rawInput"], else: %{}
+      # Only a command's result is known to be a map: others are any JSON, or an MCP result.
+      output = if is_map(call["rawOutput"]), do: call["rawOutput"], else: %{}
       description = non_empty(input["description"], nil)
       variant = input["variant"] |> to_string() |> String.downcase()
-
-      command =
-        non_empty(input["command"], nil) || non_empty(get_in(call, ["rawOutput", "command"]), nil)
+      command = non_empty(input["command"], nil) || non_empty(output["command"], nil)
 
       name =
         cond do
@@ -4363,7 +4521,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         if is_integer(output[key]), do: output[key]
       end)
 
-    text = String.trim(content_text(call["content"]) || raw_output(output) || "")
+    text = String.trim(ClientDisplay.text(call["content"]) || raw_output(output) || "")
 
     cond do
       code == nil ->
@@ -4381,7 +4539,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok_status(%{"status" => "completed", "kind" => "execute"} = call) do
-    text = content_text(call["content"]) || ""
+    text = ClientDisplay.text(call["content"]) || ""
 
     if text =~ ~r/Exit Code:\s*-?(?!0\b)\d+/i,
       do: Map.put(call, "status", "failed"),
@@ -4596,7 +4754,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
 
     # The child thread keeps the last `CommandTail.kept/0` bytes, as the parent's does.
-    output = bounded_output(content_text(call["content"]) || raw_output(call["rawOutput"]))
+    output = bounded_output(ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"]))
 
     fields =
       fields
@@ -4691,7 +4849,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A background subagent outlives its call, and ends with its record's end.
     if call["status"] in ["completed", "failed"] and not entry.done and
          not (background?(entry) and call["status"] == "completed") do
-      output = content_text(call["content"]) || raw_output(call["rawOutput"])
+      output = ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
       status = if call["status"] == "failed", do: "failed", else: "completed"
       sub = NativeSubagent.finish(entry.sub, status, output)
       %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub, done: true})}
@@ -4702,7 +4860,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp subagent_call(state, id, call) do
     state = flush(state)
-    output = content_text(call["content"]) || raw_output(call["rawOutput"])
+    output = ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
     input = call["rawInput"] || %{}
 
     prompt = if is_binary(input["prompt"]), do: input["prompt"]
@@ -4944,66 +5102,198 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # --- Grok's background work -------------------------------------------------------
 
-  # The task a tool result started in the background: a shell, or a monitor.
-  defp started_task(%{"rawOutput" => %{"type" => type} = output})
-       when type in ["BackgroundTaskStarted", "Monitor"] do
-    case output["task_id"] || output["taskId"] do
-      task when is_binary(task) and task != "" -> task
+  # Takes an event of Grok's background work (`GrokWork.handle/2`). A task that is a
+  # subagent's session only ends here.
+  defp grok(state, {kind, task, status, info}) when is_map_key(state.subagents, task),
+    do: grok_subagent(state, kind, task, status, info)
+
+  defp grok(state, {kind, task, status, info} = event) do
+    if Enum.any?(state.subagents, fn {_, e} -> e.session == task end),
+      do: grok_subagent(state, kind, task, status, info),
+      else: grok_event(state, event)
+  end
+
+  defp grok(state, event), do: grok_event(state, event)
+
+  defp grok_event(state, event) do
+    {work, changes} = GrokWork.handle(state.grok_work, event)
+    Enum.reduce(changes, %{state | grok_work: work}, &grok_change/2)
+  end
+
+  defp grok_subagent(state, _kind, _task, status, _info) when status in [nil, "running"],
+    do: state
+
+  defp grok_subagent(state, _kind, task, status, info),
+    do: end_task(state, task, status, & &1, subagent_result(info[:output]))
+
+  # `start_task/4` listed it.
+  defp grok_change({:listed, _task, _info}, state), do: state
+
+  # No call of the thread's started it, so the provider thread lists it.
+  defp grok_change({:found, task, info}, state) do
+    thread = state.turn.ids.provider_thread
+
+    entry = %{
+      "taskId" => task,
+      "taskType" => if(info.monitor, do: "monitor", else: "command"),
+      "description" => info.command
+    }
+
+    roster(state, thread, &(&1 ++ [entry]))
+    %{state | tasks: Map.put(state.tasks, task, {:roster, thread, info.command})}
+  end
+
+  defp grok_change({:printed, task, text}, state),
+    do: grok_output(state, task, &appended(&1, text))
+
+  defp grok_change({:output, task, text}, state),
+    do: grok_output(state, task, &Map.put(&1, "output", bounded_output(text)))
+
+  defp grok_change({:ended, task, status, info}, state) do
+    end_task(state, task, status, fn item ->
+      cond do
+        info[:said] -> appended(item, info.said)
+        present?(info[:output]) -> Map.put(item, "output", bounded_output(info.output))
+        true -> item
+      end
+    end)
+  end
+
+  defp grok_change({:wait, task, ms}, state), do: grok_wait(state, {:waited, task}, ms)
+  defp grok_change({:quiet, n, ms}, state), do: grok_wait(state, {:quiet, n}, ms)
+  defp grok_change(:settle, state), do: complete_turn(state)
+
+  defp grok_wait(state, event, ms) do
+    Process.send_after(self(), {:grok_wait, event}, ms)
+    state
+  end
+
+  defp grok_output(state, task, fun) do
+    item =
+      case state.tasks[task] do
+        id when is_binary(id) -> state.items[id][:id]
+        %{id: id} -> id
+        _ -> nil
+      end
+
+    if item, do: commit(state, &[Orchestration.upsert(&1, "turn-item", item, fun)])
+    state
+  end
+
+  defp appended(item, text) do
+    before = item["output"] || ""
+    gap = if before == "" or String.ends_with?(before, "\n"), do: "", else: "\n"
+    Map.put(item, "output", bounded_output(before <> gap <> text))
+  end
+
+  defp roster(state, thread, fun) do
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(stream, "provider-thread", thread, fn
+          nil -> nil
+          entity -> Map.update(entity, "pendingBackgroundTasks", fun.([]), &fun.(&1 || []))
+        end)
+      ]
+    end)
+  end
+
+  # What Grok says or does in its turn: its report on work that ended, if it waits for one.
+  defp heard(state, update) do
+    said? = update["sessionUpdate"] == "agent_message_chunk"
+    if grok?(state), do: grok(state, if(said?, do: :said, else: :heard)), else: state
+  end
+
+  # A turn held only for word of its background work has its answer: what ends the agent
+  # or the wait ends it completed.
+  defp let_go(state),
+    do: if(GrokWork.held?(state.grok_work), do: complete_turn(state), else: state)
+
+  # The task the call's result started, unless another call is already its own.
+  defp starts(state, id, call) do
+    with true <- grok?(state),
+         {task, _info} = started <- GrokWork.started(call),
+         true <- startable?(state, id, task) do
+      started
+    else
       _ -> nil
     end
   end
 
-  defp started_task(_call), do: nil
+  defp startable?(state, id, task),
+    do: state.tasks[task] in [nil, id] or match?({:roster, _, _}, state.tasks[task])
 
-  # The task's tool call stays running with what it said so far; a persistent
-  # monitor, which never ends, says so on its input (`HalC2.Projection.BackgroundWork`).
-  defp start_task(state, id, task, call) do
+  # The task's tool call stays running with what it said so far. A monitor's names it so,
+  # and says on its input when it runs for the life of the session.
+  defp start_task(state, id, {task, info}, call) do
+    state =
+      if match?({:roster, _, _}, state.tasks[task]),
+        do: end_tool_task(state, task, nil, & &1),
+        else: state
+
     state = %{state | tasks: Map.put(state.tasks, task, id)}
-    %{id: item_id} = state.items[id]
-    output = bounded_output(content_text(call["content"]))
-    persistent = call["rawOutput"]["persistent"] == true
+    output = bounded_output(ClientDisplay.text(call["content"]))
 
     commit(state, fn stream ->
       [
-        Orchestration.upsert(stream, "turn-item", item_id, fn item ->
-          item
-          |> then(&if(output, do: Map.put(&1, "output", output), else: &1))
-          |> then(
-            &if(persistent and is_map(&1["input"]),
-              do: put_in(&1, ["input", "persistent"], true),
-              else: &1
-            )
-          )
+        Orchestration.upsert(stream, "turn-item", state.items[id].id, fn item ->
+          item = if output, do: Map.put(item, "output", output), else: item
+
+          if info[:monitor] && item["type"] == "dynamic_tool" do
+            input = if is_map(item["input"]), do: item["input"], else: %{}
+            input = if info.persistent, do: Map.put(input, "persistent", true), else: input
+            Map.merge(item, %{"toolName" => monitor_name(item["toolName"]), "input" => input})
+          else
+            item
+          end
         end)
       ]
     end)
 
-    state
+    grok(state, {:started, task, info})
   end
 
-  # `kill_command_or_subagent` is the only end Grok reports for what it killed. Its
-  # targets are on the tool call, which its updates need not repeat, so they are kept
-  # on the item until it completes.
-  defp note_kill(state, id, call) do
-    title = String.downcase(call["title"] || "")
-    input = call["rawInput"] || %{}
+  # The tasks a call checks on or kills are on the call, which its updates need not
+  # repeat, so they are kept on its item until it completes.
+  defp note_asks(state, id, call) do
+    item = state.items[id]
 
-    with true <- String.contains?(title, "kill_command_or_subagent") or input["variant"] == "kill",
-         ids = List.wrap(input["task_ids"]) ++ [input["task_id"], input["taskId"]],
-         [_ | _] = ids <- Enum.filter(ids, &is_binary/1),
-         %{} = item <- state.items[id] do
-      %{state | items: Map.put(state.items, id, Map.put(item, :kills, ids))}
-    else
-      _ -> state
+    case grok?(state) && GrokWork.asks(call) do
+      {_kind, [_ | _]} = asks ->
+        %{state | items: Map.put(state.items, id, Map.put(item, :asks, asks))}
+
+      _ ->
+        state
     end
   end
 
-  defp killed(state, id, %{"status" => "completed"}) do
-    ids = get_in(state.items, [id, :kills]) || []
-    Enum.reduce(ids, state, &end_task(&2, &1, "cancelled"))
+  # What the end of such a call says of them.
+  defp asked_of(state, id, %{"status" => "completed"} = call) do
+    events =
+      case grok?(state) && (state.items[id][:asks] || GrokWork.asks(call)) do
+        {:kills, ids} ->
+          for task <- GrokWork.killed(call, ids), do: {:ended, task, "cancelled", %{}}
+
+        {:checks, ids} ->
+          GrokWork.checked(call, ids)
+
+        _ ->
+          []
+      end
+
+    Enum.reduce(events, state, &grok(&2, &1))
   end
 
-  defp killed(state, _id, _call), do: state
+  defp asked_of(state, _id, _call), do: state
+
+  # A reminder Grok feeds itself in the root session: of its monitors, and of a
+  # background subagent that ended.
+  defp reminded(state, %{"content" => %{"text" => text}} = update) when is_binary(text) do
+    events = if grok?(state), do: GrokWork.told(text), else: []
+    state = Enum.reduce(events, state, &grok(&2, &1))
+    if subagent_ended?(update), do: subagent_ended(state, update), else: state
+  end
+
+  defp reminded(state, _update), do: state
 
   # Grok's reminder in the root session that a background subagent ended.
   defp subagent_ended?(%{"sessionUpdate" => "user_message_chunk", "content" => %{"text" => text}})
@@ -5047,29 +5337,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     if stripped == rest, do: rest, else: notice_sentence(stripped)
   end
 
-  # How a background task Grok reports ended is shown: its reported status
-  # when it gives one, else its exit code.
-  defp task_end_status(status, _exit) when status in ["completed", "success"], do: "completed"
-  defp task_end_status(status, _exit) when status in ["failed", "error"], do: "failed"
-  defp task_end_status(status, _exit) when status in ["killed", "cancelled"], do: "cancelled"
-  defp task_end_status(_status, 0), do: "completed"
-  defp task_end_status(_status, exit) when is_integer(exit), do: "failed"
-  defp task_end_status(_status, _exit), do: "completed"
-
-  defp task_exit(snapshot, update) do
-    Enum.find_value([snapshot, update], fn source ->
-      Enum.find_value(["exit_code", "exitCode", "exit"], fn key ->
-        if is_integer(source[key]), do: source[key]
-      end)
-    end)
-  end
-
   # Ends the background task or subagent Grok knows as `task`: a subagent by its
   # tool call or its session id.
-  # Nothing wakes an ACP agent when its background work ends, so between turns that
-  # may be the last thing a delegated task of this thread waited on: checked as a run's
-  # end is, retried while a thread it reads is busy (`Delegation.report/5`).
-  defp end_task(state, task, status, fun \\ & &1) do
+  # Between turns Grok is told with a turn of its own (`tell/3`). Nothing wakes another
+  # agent, so that may be the last thing a delegated task of this thread waited on:
+  # checked as a run's end is, retried while a thread it reads is busy
+  # (`Delegation.report/5`). `result` is what a report says the subagent answered.
+  defp end_task(state, task, status, fun \\ & &1, result \\ nil) do
     # A steer joins the run of the subagent it names, and one report ends them all. Each
     # call ends with what the subagent said in its own run (an earlier call whose report
     # was lost said its answer before the later one resumed the child, upstream
@@ -5089,17 +5363,72 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         running != [] ->
           Enum.reduce(running, state, fn {id, e}, state ->
-            end_subagent(state, id, status, NativeSubagent.said(e.sub) || said)
+            end_subagent(state, id, status, NativeSubagent.said(e.sub) || said || result)
           end)
 
         true ->
           state
       end
 
-    if ended != state and ended.turn == nil,
-      do: Orchestration.Delegation.work_ended(state.thread_id)
+    cond do
+      ended == state or ended.turn != nil ->
+        ended
 
-    ended
+      grok?(ended) ->
+        tell(ended, ended_name(state, running, task), status)
+
+      true ->
+        Orchestration.Delegation.work_ended(state.thread_id)
+        ended
+    end
+  end
+
+  defp ended_name(state, running, task) do
+    item =
+      case {running, state.tasks[task]} do
+        {[{_, e} | _], _} -> e.sub.item
+        {[], %{id: id}} -> id
+        {[], {:roster, _thread, command}} -> {:named, command}
+      end
+
+    with id when is_binary(id) <- item,
+         entity when entity != nil <-
+           HalC2.StreamState.fetch(HalC2.Streams.state(state.thread_id), "turn-item", id) do
+      BackgroundWork.describe(entity)
+    else
+      {:named, command} -> command
+      nil -> nil
+    end || "a task"
+  end
+
+  # What ended after its turn wakes the thread, all of it at once when the last
+  # subagent has ended; a command or a monitor may run for good, so none waits for one.
+  defp tell(state, name, status) do
+    state = %{state | finished: state.finished ++ ["#{name} (#{status})"]}
+
+    if Enum.any?(state.subagents, fn {_, e} -> background?(e) and not e.done end) do
+      state
+    else
+      thread = state.thread_id
+
+      Orchestration.Wake.deliver(
+        thread,
+        %{
+          "text" =>
+            "Background work you started has finished: #{Enum.join(state.finished, ", ")}.",
+          "notification" => %{
+            "source" => %{"kind" => "background_task"},
+            "outcome" => "updated",
+            "summary" => "Background work finished"
+          }
+        },
+        instance: state.last_ids && Entities.instance(state.last_ids),
+        origin_run_id: state.last_ids && state.last_ids.run,
+        on_dropped: fn -> Orchestration.Delegation.work_ended(thread) end
+      )
+
+      %{state | finished: []}
+    end
   end
 
   defp end_subagent(state, id, status, result, opts \\ []) do
@@ -5116,7 +5445,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     case ref do
       id when is_binary(id) and is_map_key(state.items, id) ->
-        finish_item(state, id, status, fun)
+        state = finish_item(state, id, status, fun)
+        put_in(state.items[id][:settled], true)
+
+      {:roster, thread, _command} ->
+        roster(state, thread, &Enum.reject(&1, fn listed -> listed["taskId"] == task end))
+        state
 
       %{id: item_id, node: node_id} ->
         end_item(state, item_id, node_id, status, fun)
@@ -5158,7 +5492,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # over what the command showed; an end with neither keeps what it showed.
   defp ended_command(call) do
     native = HalC2.Acp.Antigravity.Protocol.native_fields(call)
-    output = native[:output] || content_text(call["content"]) || raw_output(call["rawOutput"])
+
+    output =
+      native[:output] || ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
+
     exit_code = native[:exit_code] || reported_exit(call["rawOutput"])
 
     fn entity ->
@@ -5212,6 +5549,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp end_tool_tasks(state, status) do
     {forms, requests} = Map.split_with(state.requests, &match?({_, {:form, _, _, _}}, &1))
     state = %{cancel_requests(%{state | requests: forms}) | requests: requests}
+    state = %{state | grok_work: state.grok_work |> GrokWork.handle(:stopped) |> elem(0)}
     cut_off = &Orchestration.Recovery.cut_off/1
     Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status, cut_off))
   end
@@ -5283,6 +5621,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       ~r/\A\s*<task id="[^"]*"[^>]*>\n<task_result>\n?(.*?)\n?<\/task_result>\n<\/task>\s*\z/s,
       "\\1"
     )
+    # Grok's: what the run cost, then the answer in tags of its own.
+    |> String.replace(~r/<subagent_meta>.*?<\/subagent_meta>|<\/?subagent_result>/s, "")
     |> String.replace(~r/(?:^|\n)\s*(?:Agent ID|subagent_id):\s*#{@uuid}[^\n]*(?:\n|$)/i, "\n")
     |> String.trim()
     |> then(&if(&1 == "", do: nil, else: &1))
@@ -5394,10 +5734,16 @@ defmodule HalC2.Acp.ThreadRuntime do
          %{"input" => native.command, "output" => ""}
          |> then(&if(native[:cwd], do: Map.put(&1, "cwd", native.cwd), else: &1))}
 
+      GrokWork.monitor?(call) and grok?(state) ->
+        {:tool, %{"toolName" => monitor_name(call["title"]), "input" => call["rawInput"] || %{}}}
+
       true ->
         tool_kind(call)
     end
   end
+
+  # A monitor keeps a name that says what it watches (`grok_title/1`).
+  defp monitor_name(name), do: if(BackgroundWork.monitor_name?(name), do: name, else: "Monitor")
 
   defp antigravity_turn?(%{agent: agent}) when not is_nil(agent),
     do: Antigravity.antigravity?(agent)
@@ -5408,7 +5754,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # batch shows its own output, or else its detail, or else its title.
   defp subagent_shape(call) do
     prompt =
-      subagent_output(call) || content_text(call["content"]) || call["title"] ||
+      subagent_output(call) || ClientDisplay.text(call["content"]) || call["title"] ||
         "Antigravity subagent batch"
 
     {:subagent,
@@ -5444,7 +5790,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # only its failure ends it sooner, with its output as its result.
   defp batch_update(state, id, call) do
     if call["status"] == "failed" do
-      output = subagent_output(call) || content_text(call["content"])
+      output = subagent_output(call) || ClientDisplay.text(call["content"])
 
       state =
         finish_item(state, id, "failed", fn entity ->
@@ -5455,7 +5801,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       %{state | items: Map.update!(state.items, id, &Map.put(&1, :batch_done, true))}
     else
-      case subagent_output(call) || content_text(call["content"]) do
+      case subagent_output(call) || ClientDisplay.text(call["content"]) do
         nil ->
           state
 
@@ -5605,7 +5951,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # The stop's error ("Tool execution aborted") is no output: what ran so far stays.
     output =
       unless stopped?(state, call),
-        do: content_text(call["content"]) || raw_output(call["rawOutput"])
+        do:
+          (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(call["content"]) ||
+            raw_output(call["rawOutput"])
 
     # Antigravity's native command fields and local image previews, under
     # whichever names the call used.
@@ -5702,33 +6050,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  # Tool content: text blocks, and diffs as a small before/after.
-  defp content_text([_ | _] = content) do
-    content
-    |> Enum.map(fn
-      %{"type" => "content", "content" => %{"type" => "text", "text" => text}} ->
-        text
-
-      %{"type" => "diff", "path" => path, "newText" => new} = diff ->
-        "#{path}\n--- before\n#{diff["oldText"] || ""}\n+++ after\n#{new}"
-
-      _ ->
-        nil
-    end)
-    |> Enum.reject(&is_nil/1)
-    |> case do
-      [] -> nil
-      parts -> Enum.join(parts, "\n")
-    end
-  end
-
-  defp content_text(_), do: nil
-
   defp stopped?(state, call), do: state.interrupted and call["status"] == "failed"
 
   defp reported_exit(%{"metadata" => %{"exit" => code}}) when is_integer(code), do: code
   defp reported_exit(%{"exitCode" => code}) when is_integer(code), do: code
   defp reported_exit(_), do: nil
+
+  defp raw_output({:mcp, result}), do: result
 
   defp raw_output(%{"output" => output}) when is_binary(output) or is_list(output),
     do: raw_output(output)
@@ -5766,14 +6094,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Larger files are not text an agent should take whole.
   @max_read_bytes 10 * 1024 * 1024
 
-  # Whether the turn's agent runs in a sandbox. HAL-C2 is outside it and reads as the
-  # user: a path checked here can be swapped for a link before it is opened, and would
-  # then lead anywhere the user can read. The sandbox shows the agent its own files.
-  defp contained?(turn) do
-    Map.get(turn, :contain) != nil or Map.get(turn, :sandbox, false) or
-      Map.get(turn, :review_sandbox, false)
-  end
-
   defp unsupported(method),
     do: {:error, %{"code" => -32601, "message" => "#{method} is not supported"}}
 
@@ -5802,16 +6122,20 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp read_absolute(cwd, path, params) do
     roots = [cwd, HalC2.Attachments.dir()]
 
-    with {:ok, real} <- HalC2.Paths.real(path),
-         true <- Enum.any?(roots, &inside?(real, &1)),
+    with {:ok, real} <- ClientPolicy.resolve(path, cwd),
+         {:inside, true} <- {:inside, Enum.any?(roots, &inside?(real, &1))},
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_read_bytes <-
            File.stat(real),
          {:ok, text} <- File.read(real),
          true <- String.valid?(text) do
       {:ok, %{"content" => lines(text, params["line"], params["limit"])}}
     else
+      {:inside, false} ->
+        refusal = ClientPolicy.refusal(:deny, "fs/read_text_file", path)
+        {:error, %{refusal | "code" => -32002}}
+
       _ ->
-        {:error, %{"code" => -32002, "message" => "#{path} cannot be read from this workspace"}}
+        {:error, %{"code" => -32002, "message" => "Could not read text file '#{path}'."}}
     end
   end
 
@@ -5892,10 +6216,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp permission_ask(conn, id, params, state, options, call) do
     state = state |> announce_edit(id, call) |> place_edit(call)
+    announced = announced_ask(state, call)
 
     {kind, prompt} =
-      announced_ask(state, call) ||
-        {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
+      announced || {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
+
+    prompt = if prompt in [nil, ""], do: "Session #{params["sessionId"]}", else: prompt
 
     # An Antigravity approval offers only the choices Antigravity gives.
     choices =
@@ -5907,20 +6233,31 @@ defmodule HalC2.Acp.ThreadRuntime do
       {conn, id, options},
       call,
       {kind, prompt},
-      &open_request(&1, "#{id}", kind, prompt, choices, asked_diff(state, call))
+      &open_request(&1, "#{id}", kind, prompt, choices, asked_diff(state, call)),
+      ClientPolicy.covers(announced || call)
     )
   end
 
   # Goes ahead with a tool the thread's mode or the user's earlier answer allows, and asks
-  # about any other with `open`.
-  defp approval(state, {conn, id, options}, call, {kind, prompt} = tool, open) do
-    if allowed?(state, kind, call, prompt) do
+  # about any other with `open`. `covers` is what approving it lets the agent do through the
+  # client (`HalC2.Acp.ClientAccess`).
+  defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
+    if goes_ahead?(state, call, tool, covers) do
       Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
       state
     else
       {state, request_id} = state |> flush() |> open.()
       request = {:permission, id, options, tool}
-      %{state | requests: Map.put(state.requests, request_id, request)}
+      state = %{state | requests: Map.put(state.requests, request_id, request)}
+      ClientAccess.asked(state, request_id, covers)
+    end
+  end
+
+  defp goes_ahead?(state, call, {kind, prompt}, covers) do
+    case ClientAccess.approved(state, covers) do
+      :yes -> true
+      :no -> state.turn.runtime_mode == "full-access"
+      :unknown -> allowed?(state, kind, call, prompt)
     end
   end
 
@@ -5964,13 +6301,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The approval an ACP permission asks for. OpenCode 1 names its permission in the
   # title, OpenCode 2 in `name`: work outside the project (`external_directory`) is a
   # read, and the rest it files under no ACP kind (web fetches, subagents, skills) is
-  # approved as a command, as T3 Code's OpenCode adapter did.
+  # approved as a command, as T3 Code's OpenCode adapter did. So is what a registry agent
+  # does not name, and its web fetches are reads.
   defp request_kind(driver, call) do
     case {call["kind"], driver} do
       {"execute", _} -> "command"
       {k, _} when k in ["edit", "delete", "move"] -> "file-change"
       {k, _} when k in ["read", "search"] -> "file-read"
       {_, "opencode"} -> if external?(call), do: "file-read", else: "command"
+      {"fetch", "acpRegistry"} -> "file-read"
+      {_, "acpRegistry"} -> "command"
       _ -> "permission"
     end
   end
@@ -6310,10 +6650,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     %{state | tasks: tasks, items: items}
   end
 
+  defp complete_turn(state), do: state |> keep_work() |> end_turn("completed", nil)
+
   # A turn whose background work goes on has had `keep_work/1` first.
   defp end_turn(state, status, failure) do
     state =
       state
+      |> ClientAccess.end_turn()
       |> flush()
       |> close_batches(status)
       |> close_open_items(status)
@@ -6326,6 +6669,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       state
       | turn: nil,
         last_ids: state.turn.ids,
+        grok_work: state.grok_work |> GrokWork.handle(:over) |> elem(0),
         items: %{},
         prompts: :gen_server.reqids_new(),
         answer: nil,
@@ -6536,8 +6880,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp released(state) do
     Registry.update_value(@registry, state.thread_id, fn _ -> nil end)
     release_temp(state)
-    # The session's MCP-over-ACP connections end with it, not at the next launch.
-    state = close_mcp_bridge(state)
+    # The session's MCP-over-ACP connections and terminals end with it, not at the next
+    # launch.
+    state = state |> ClientAccess.stop() |> close_mcp_bridge()
     %{state | temp_dir: nil}
   end
 

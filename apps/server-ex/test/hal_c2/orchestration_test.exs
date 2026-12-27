@@ -555,6 +555,7 @@ defmodule HalC2.OrchestrationTest do
   # hal-c2#3636: the time a Stop has to be answered was kept on the VM's own timer, which
   # outlives the MC's services: it asked for the thread once they were gone, or asked the
   # next test's MC. Traced from before the Stop, so a deadline that passes early is seen.
+  # Only this thread's: what an earlier test's flow left stopping may ask for its own.
   test "the watch on a Stop goes with the MC" do
     watch = start_supervised!(TurnWatch)
     Application.put_env(:hal_c2, :stop_unanswered_ms, 3_000)
@@ -574,13 +575,13 @@ defmodule HalC2.OrchestrationTest do
     :ok = stop_supervised(TurnWatch)
     :ok = stop_supervised(HalC2.Streams)
 
-    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, _}},
+    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, [^thread_id, _]}},
                     "the Stop's time was up before the MC went, so this shows nothing"
 
     # The next MC, in the same VM.
     start_supervised!(HalC2.Streams)
     start_supervised!(TurnWatch)
-    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 3_500
+    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, [^thread_id, _]}}, 3_500
 
     # The first MC was watching the Stop.
     assert_received {:trace, ^watch, :receive,
@@ -4001,10 +4002,9 @@ defmodule HalC2.OrchestrationTest do
   end
 
   # What a session with no runtime left (one killed without its terminate/2) leaves
-  # running ends as it is released (hal-c2#3504), less the work that is not its to end:
-  # a monitor that runs for the life of a session, and a task the thread delegated,
-  # which runs on in its own thread.
-  test "releasing a dead session ends its tools, not its persistent monitors or delegated tasks" do
+  # running ends as it is released (hal-c2#3504), a monitor for the life of the session
+  # with it, less a task the thread delegated, which runs on in its own thread.
+  test "releasing a dead session ends its tools and monitors, not its delegated tasks" do
     {thread_id, run_id} = recorded_run("completed")
     :ok = HalC2.Shell.subscribe(self())
     running = &Map.merge(%{"id" => &1, "runId" => run_id, "status" => "running"}, &2)
@@ -4031,7 +4031,7 @@ defmodule HalC2.OrchestrationTest do
           for(item <- items, do: {"turn-item", item["id"], %{"s" => item}})
       )
 
-    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 3))
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 4))
     assert :ok = Orchestration.release_session(thread_id)
     await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"]) == 1))
 
@@ -4043,7 +4043,7 @@ defmodule HalC2.OrchestrationTest do
     assert statuses == %{
              "bg-command" => "interrupted",
              "bg-tool" => "interrupted",
-             "bg-monitor" => "running",
+             "bg-monitor" => "interrupted",
              "bg-delegated" => "running"
            }
   end
@@ -4415,6 +4415,10 @@ defmodule HalC2.OrchestrationTest do
 
       await_shell_row(thread_id, &(&1["runningBackgroundTasks"] == []))
       assert ["completed", "completed"] = Enum.map(background_items(thread_id), & &1["status"])
+
+      # The end of the work wakes the thread with a turn telling Grok; the session idles after it.
+      _ = await_statuses(thread_id, ["completed", "completed"])
+      await_shell_row(thread_id, &(&1["activeRunId"] == nil))
       assert HalC2.Orchestration.IdleSessions.check() == [thread_id]
     end
 

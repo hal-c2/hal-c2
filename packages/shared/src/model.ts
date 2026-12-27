@@ -187,12 +187,36 @@ function withDescriptorCurrentValue(
   };
 }
 
+/**
+ * An effort saved as "ultracode", from before Ultracode was a switch of its own, reads
+ * as extra high with Ultracode on.
+ */
+function withSavedUltracode(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
+  selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
+): ReadonlyArray<ProviderOptionSelection> | null | undefined {
+  if (
+    getRawSelectionValueById(selections, "effort") !== "ultracode" ||
+    !descriptors?.some(({ id, type }) => id === "ultracode" && type === "boolean")
+  ) {
+    return selections;
+  }
+  const rest = (selections ?? []).filter(({ id }) => id !== "effort");
+  const on = getRawSelectionValueById(selections, "ultracode") ?? true;
+  return [
+    { id: "effort", value: "xhigh" },
+    ...rest.filter(({ id }) => id !== "ultracode"),
+    { id: "ultracode", value: on },
+  ];
+}
+
 export function getProviderOptionDescriptors(input: {
   caps: ModelCapabilities;
   selections?: ReadonlyArray<ProviderOptionSelection> | null | undefined;
 }): ReadonlyArray<ProviderOptionDescriptor> {
-  const { caps, selections } = input;
+  const { caps } = input;
   const baseDescriptors = (caps.optionDescriptors ?? []).map(cloneDescriptor);
+  const selections = withSavedUltracode(baseDescriptors, input.selections);
 
   return baseDescriptors.map((descriptor) =>
     withDescriptorCurrentValue(
@@ -263,7 +287,7 @@ export function buildExplicitProviderOptionSelectionsFromDescriptors(
   if (!selections || selections.length === 0) {
     return undefined;
   }
-  const explicitIds = new Set(selections.map((selection) => selection.id));
+  const explicitIds = new Set(withSavedUltracode(descriptors, selections)?.map(({ id }) => id));
   const normalized = buildProviderOptionSelectionsFromDescriptors(descriptors)?.filter(
     (selection) => explicitIds.has(selection.id),
   );

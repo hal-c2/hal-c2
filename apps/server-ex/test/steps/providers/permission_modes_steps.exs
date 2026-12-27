@@ -50,10 +50,15 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     context
   end
 
+  # Said before the scenario has a thread, it is the mode of the one to come.
   step ~r/^the thread (?:is in|is) (?<mode>full access|supervised)$/, %{args: [mode]} = context do
-    id = World.thread_id(context, World.current_thread(context))
-    assert World.await_row(id, & &1)["runtimeMode"] == @modes[mode]
-    context
+    if context[:current_thread] == nil and context[:thread] == nil do
+      Map.put(context, :mode, @modes[mode])
+    else
+      id = World.thread_id(context, World.current_thread(context))
+      assert World.await_row(id, & &1)["runtimeMode"] == @modes[mode]
+      context
+    end
   end
 
   # --- each mode on each provider ---------------------------------------------------------------
@@ -778,6 +783,11 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     cond do
       Map.has_key?(context, :claude_starts) ->
         HalC2.Steps.Timeline.ApprovalsAndQuestions.asked_again_by_new_claude_session(context)
+
+      # An ACP agent's edit through the client (`acp_client_policy_steps.exs`).
+      check = context[:asked_again] ->
+        check.()
+        context
 
       context[:provider] == "pi" ->
         request = HalC2.Test.FakeAcp.await_request(context)

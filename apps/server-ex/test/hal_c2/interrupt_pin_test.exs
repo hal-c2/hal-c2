@@ -33,8 +33,8 @@ defmodule HalC2.InterruptPinTest do
                unquote(runtime).handle_call({:interrupt, "run:earlier"}, self(), state)
     end
 
-    # Pi and Muse stop nothing between turns, pinned or not; Claude, ACP and Codex
-    # would end the work below (and Claude its session, ACP its agent).
+    # Pi stops nothing between turns, pinned or not; the others would end the work below
+    # (and Claude its session, ACP its agent, Muse its host).
     test "#{inspect(runtime)} leaves what a later run left when the interrupt names an earlier one" do
       thread_id = "thread-#{System.unique_integer([:positive])}"
 
@@ -49,6 +49,21 @@ defmodule HalC2.InterruptPinTest do
           )
         )
 
+      # A Muse subagent that goes on after its turn.
+      {children, [_started | _]} =
+        HalC2.Muse.Children.hear(
+          HalC2.Muse.Children.new(),
+          %{
+            "itemId" => "item-1",
+            "kind" => "subagent",
+            "status" => "inProgress",
+            "revision" => 1
+          },
+          %{run: "run:later", turn: "turn-1"}
+        )
+
+      assert HalC2.Muse.Children.live?(children)
+
       state = %{
         thread_id: thread_id,
         turn: nil,
@@ -59,7 +74,8 @@ defmodule HalC2.InterruptPinTest do
         work: %{"tool-1" => %{sub: nil, item: %{id: "item-1"}, background: true}},
         background: %{"native-1" => %{item: %{id: "item-1", node: "node-1"}, process: nil}},
         subagents: %{"call-1" => %{background: true, done: false}},
-        tasks: %{}
+        tasks: %{},
+        children: children
       }
 
       assert {:reply, {:error, "no running turn"}, ^state} =

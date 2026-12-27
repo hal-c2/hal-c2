@@ -2233,16 +2233,6 @@ defmodule HalC2.Steps.Providers.Grok do
     context
   end
 
-  step "Grok's monitor is not listed as background work", context do
-    id = World.thread_id(context, context.thread)
-    World.await_row(id, &(&1["runningBackgroundTasks"] == []))
-
-    assert %{"mon-1" => "running"} =
-             background_items(World.state(context, context.thread))
-
-    context
-  end
-
   # A later turn whose kill of the background shell does not go through.
   @kill_failed [
     %{

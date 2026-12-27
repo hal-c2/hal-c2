@@ -103,6 +103,9 @@ defmodule HalC2.Projection.Shell do
     |> Map.merge(
       if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
     )
+    |> Map.merge(
+      if HalC2.Orchestration.Delegation.goal_waits?(state), do: %{"goalWaits" => true}, else: %{}
+    )
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(omitted)

@@ -35,17 +35,9 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
   def write(cwd, %{"path" => requested, "content" => content})
       when is_binary(requested) and is_binary(content) do
     with {:ok, path} <- resolve(cwd, requested, [cwd]) do
-      dir = Path.dirname(path)
-
-      # The folders are re-read once made, so a link swapped in after the check
-      # is refused rather than written through (`HalC2.Paths.canonical/1` of a
-      # path with no links in it is the path itself).
-      with :ok <- make_dirs(dir),
-           ^dir <- HalC2.Paths.canonical(dir),
-           :ok <- write_file(path, content) do
-        {:ok, %{}}
-      else
-        _ -> refuse("Could not write '#{requested}'.")
+      case put(path, content) do
+        :ok -> {:ok, %{}}
+        :error -> refuse("Could not write '#{requested}'.")
       end
     end
   end
@@ -76,6 +68,26 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
     end
     |> case do
       {:ok, _path, _text} = found -> found
+      _ -> :error
+    end
+  end
+
+  @doc """
+  Writes the file at `path`, a resolved path the caller found the agent may write, and
+  makes the folders it is in.
+  """
+  @spec put(String.t(), String.t()) :: :ok | :error
+  def put(path, content) do
+    dir = Path.dirname(path)
+
+    # The folders are re-read once made, so a link swapped in after the check
+    # is refused rather than written through (`HalC2.Paths.canonical/1` of a
+    # path with no links in it is the path itself).
+    with :ok <- make_dirs(dir),
+         ^dir <- HalC2.Paths.canonical(dir),
+         :ok <- write_file(path, content) do
+      :ok
+    else
       _ -> :error
     end
   end

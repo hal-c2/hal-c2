@@ -720,6 +720,8 @@ defmodule HalC2.ProviderUsageLimitsTest do
       File.write!(settings, ~s({"env": {"ANTHROPIC_API_KEY": "sk-ant-settings"}}))
       System.put_env("ANTHROPIC_API_KEY", "sk-ant-first")
       :ok = Limits.refresh(["claudeAgent"])
+      # What the check found is still in the service's mailbox when a refresh answers.
+      :sys.get_state(Limits)
       assert Limits.account_checked_at("claudeAgent")
 
       System.put_env("ANTHROPIC_API_KEY", "sk-ant-second")

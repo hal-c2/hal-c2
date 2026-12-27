@@ -784,6 +784,8 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
       checkpointId: Schema.optional(CheckpointId),
     }),
   ),
+  /** Claude: the run its goal is held after, until a task the thread delegated ends. */
+  goalHeldAfter: Schema.optional(RunId),
   // Optional Type so adapters can omit empty rosters; historical JSON decodes to [].
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1755,6 +1757,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   /** True while a task the thread delegated has not ended or its result has not reached it; omitted otherwise. */
   owedResults: Schema.optional(Schema.Boolean),
+  /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
+  goalWaits: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   /** Start of the activity-owning run; request time while it is preparing. */
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),

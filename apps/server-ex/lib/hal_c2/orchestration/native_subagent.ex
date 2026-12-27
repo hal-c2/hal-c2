@@ -14,6 +14,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
   alias HalC2.Orchestration.{Entities, TurnWriter}
 
   @terminal ~w(completed failed interrupted cancelled)
+  # Work open in a child thread; pending is a workflow's agent still to start.
+  @open ~w(pending running)
   # What the subagent says and thinks is no tool call of its, for plugins that hear turns.
   @unheard ~w(assistant_message reasoning)
 
@@ -652,7 +654,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
     do:
       HalC2.Streams.read(child, fn state ->
         for item <- StreamState.list(state, "turn-item"),
-            item["status"] == "running",
+            item["status"] in @open,
             into: MapSet.new(),
             do: item["id"]
       end)
@@ -683,7 +685,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
     HalC2.Streams.transact(sub.child, :thread, fn state ->
       ended =
         for item <- StreamState.list(state, "turn-item"),
-            item["status"] == "running" and (only == nil or item["id"] in only) do
+            item["status"] in @open and (only == nil or item["id"] in only) do
           item
           |> Map.merge(%{"status" => status, "completedAt" => at, "updatedAt" => at})
           |> then(

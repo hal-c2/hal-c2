@@ -64,7 +64,8 @@
 # on the prompt's session, naming the child in the call's `_meta`; `patterns`, what is asked
 # about, `asks`, how many asks of the kind the subagent makes at once, and `missed`, asked
 # just after the event streams ended, say how OpenCode 1 asks), {"waitCancel": true[, "after": [sessionUpdate]]}
-# (the updates are sent once the cancel came, before the prompt ends), {"exit": code},
+# (the updates are sent once the cancel came, before the prompt ends; with "orPrompt": true
+# the next prompt ends the wait too, unanswered, as one Grok said was complete), {"exit": code},
 # {"error": {code, message}} (ends the prompt with it), {"stop": reason[, "usage": the
 # tokens the prompt's reply reports][, "then": [raw messages sent right behind the reply]]},
 # {"send": message} (a raw message, such as OpenCode's `opencode/session/child_update`),
@@ -390,8 +391,12 @@ def run_turn(mid, sid, text):
             if waiting:
                 asks.settle(waiting, "once")
         elif "waitCancel" in step:
+            ends = ("session/cancel", "session/prompt")[:2 if step.get("orPrompt") else 1]
             if not cancelled:
-                wait_for(lambda m: m.get("method") == "session/cancel")
+                msg = wait_for(lambda m: m.get("method") in ends)
+                if msg["method"] == "session/prompt":
+                    backlog.insert(0, msg)
+                    return
             for u in step.get("after") or []:
                 update(sid, u)
             send({"id": mid, "result": {"stopReason": "cancelled"}})
