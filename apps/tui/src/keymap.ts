@@ -513,6 +513,7 @@ export const KEYMAP_LAYERS = {
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",
+    // Declined where nothing is picked by it, so a searchable picker's field still takes it.
     space: "select.toggle",
   },
   contextMenu: {
