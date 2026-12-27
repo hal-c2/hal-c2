@@ -1,0 +1,277 @@
+import type { TuiConnectionPhase } from "../../connection.ts";
+import type { Environments, EnvironmentRoute, KnownEnvironment } from "../../environments.ts";
+import { machineGlyph } from "../../icons.ts";
+import {
+  EnvironmentError,
+  type EnvironmentProblem,
+  type McTarget,
+  type PairingInput,
+} from "../../mcDiscovery.ts";
+import type {
+  SectionHost,
+  SectionItem,
+  SectionTone,
+  SettingsSection,
+} from "../settingsSections.ts";
+import { errorText, tickets } from "./shared.ts";
+
+// Settings → Environments: the MCs this terminal client can connect to. Enter
+// switches to one, and the rows under the list pair with another. Opening the
+// page asks each environment once whether it answers; nothing asks again while
+// it is open. A switch signs in to the new environment before the old one is
+// left, so a failed one changes nothing.
+
+const ROUTES: Readonly<Record<EnvironmentRoute, string>> = {
+  thisMachine: "This machine",
+  link: "Remote link",
+  ssh: "SSH",
+};
+
+const PROBLEMS: Readonly<Partial<Record<EnvironmentProblem, string>>> = {
+  unreachable: "offline",
+  untrusted: "not trusted",
+  incompatible: "another version",
+  revoked: "access revoked",
+  unpaired: "not paired",
+};
+
+const PHASES: Readonly<Record<TuiConnectionPhase, string>> = {
+  connecting: "connecting",
+  connected: "connected",
+  reconnecting: "reconnecting",
+};
+
+/** What the one question asked of an environment came to. */
+type Check = "checking" | "reachable" | { readonly error: unknown };
+
+const checkText = (check: Check): { readonly text: string; readonly tone: SectionTone } => {
+  if (check === "checking") return { text: "checking…", tone: "dim" };
+  if (check === "reachable") return { text: "reachable", tone: "text" };
+  const problem = check.error instanceof EnvironmentError ? check.error.problem : null;
+  return {
+    text: (problem && PROBLEMS[problem]) ?? "cannot connect",
+    tone: problem === "unreachable" ? "dim" : "warning",
+  };
+};
+
+export function environmentsSection(
+  host: SectionHost,
+  options: {
+    readonly environments: Environments;
+    readonly phase: () => TuiConnectionPhase;
+    /** Why this environment cannot be left now, or null: leaving would lose something. */
+    readonly blocked: () => string | null;
+  },
+): SettingsSection {
+  const { environments } = options;
+  const requests = tickets<"page" | "list" | "switch">();
+  let known: ReadonlyArray<KnownEnvironment> = [];
+  /** By key, and by the environment's id once it is known. */
+  const checks = new Map<string, Check>();
+  /** What came of the last switch or pairing, under the row it was about (null: under the list). */
+  let failure: { readonly key: string | null; readonly text: string } | null = null;
+  /** The switch or pairing under way, as the user reads it. */
+  let going: string | null = null;
+
+  const list = async (): Promise<void> => {
+    const holds = requests.next("list");
+    const listed = await environments.list();
+    if (!holds()) return;
+    known = listed;
+    host.refresh();
+  };
+
+  const check = async ({ key }: KnownEnvironment, holds: () => boolean) => {
+    checks.set(key, "checking");
+    let outcome: Check;
+    let target: McTarget | null = null;
+    try {
+      target = await environments.reach(key);
+      outcome = "reachable";
+    } catch (error) {
+      outcome = { error };
+    }
+    if (!holds()) return;
+    checks.set(key, outcome);
+    // It may be listed under its id, or as part of another entry, from now on.
+    if (target) checks.set(target.environmentId, outcome);
+    await list();
+  };
+
+  /**
+   * Signs in with `reach`, then connects there. The newest request wins, and
+   * closing the page drops it (a pairing already accepted stays saved).
+   */
+  const go = (
+    say: { readonly going: string; readonly failed: string },
+    key: string | null,
+    reach: () => Promise<McTarget>,
+  ) => {
+    const blocked = options.blocked();
+    if (blocked !== null) {
+      host.status(blocked, "error");
+      return;
+    }
+    const holds = requests.next("switch");
+    failure = null;
+    going = say.going;
+    host.status(`${going}…`, "busy");
+    host.refresh();
+    void host.track(
+      reach().then(
+        (target) => {
+          if (!holds()) return undefined;
+          going = null;
+          // The user may have started something meanwhile. What was paired is listed all the same.
+          const reason = options.blocked();
+          if (reason === null) {
+            environments.open(target);
+            return undefined;
+          }
+          checks.set(target.environmentId, "reachable");
+          host.status(reason, "error");
+          return list();
+        },
+        (error: unknown) => {
+          if (!holds()) return undefined;
+          going = null;
+          failure = { key, text: errorText(error) };
+          if (key !== null) checks.set(key, { error });
+          const here = known.find((environment) => environment.current)?.label;
+          host.status(`${say.failed}${here ? `; still on ${here}` : ""}.`, "error");
+          return list();
+        },
+      ),
+    );
+  };
+
+  const activate = ({ key, label, current }: KnownEnvironment) => {
+    if (current) host.status(`Already on ${label}.`);
+    else
+      go({ going: `Connecting to ${label}`, failed: `Could not connect to ${label}` }, key, () =>
+        environments.reach(key),
+      );
+  };
+
+  const pair = (input: PairingInput) =>
+    go({ going: "Pairing", failed: "Could not pair" }, null, () => environments.pair(input));
+
+  const remove = ({ key, label }: KnownEnvironment) =>
+    host.confirm(
+      `Remove ${label}? This terminal client forgets it. Coming back needs a new pairing link.`,
+      () => {
+        environments.remove(key);
+        checks.delete(key);
+        failure = null;
+        void host.track(list());
+      },
+    );
+
+  const rowsFor = (environment: KnownEnvironment): SectionItem[] => {
+    const { key, label } = environment;
+    const { text, tone } = environment.current
+      ? { text: PHASES[options.phase()], tone: "success" as const }
+      : checkText(checks.get(key) ?? "checking");
+    return [
+      {
+        kind: "row",
+        id: `environment-${key}`,
+        label: `${machineGlyph(environment.machine)} ${label}`,
+        value: `${text} · ${ROUTES[environment.route]} · ${environment.origin}`,
+        tone,
+        run: () => activate(environment),
+      },
+      ...(failure?.key === key
+        ? [{ kind: "note", text: failure.text, tone: "error", indent: 2 } as const]
+        : []),
+      ...(environment.removable
+        ? [
+            {
+              kind: "row",
+              id: `environment-remove-${key}`,
+              label: `  Remove ${label}`,
+              tone: "warning",
+              run: () => remove(environment),
+            } as const,
+          ]
+        : []),
+    ];
+  };
+
+  const adding: ReadonlyArray<SectionItem> = [
+    { kind: "heading", text: "Add an environment" },
+    {
+      kind: "row",
+      id: "environment-pair-link",
+      label: "Pair with a pairing link",
+      run: () =>
+        host.ask(
+          { label: "Pairing link", placeholder: "paste the link the environment shows" },
+          (pairingUrl) => {
+            if (pairingUrl !== "") pair({ pairingUrl });
+          },
+        ),
+    },
+    {
+      kind: "row",
+      id: "environment-pair-host",
+      label: "Pair with a host and code",
+      run: () =>
+        host.ask({ label: "Host", placeholder: "192.168.1.20:3780" }, (address) => {
+          if (address === "") return;
+          host.ask({ label: "Pairing code" }, (pairingCode) => {
+            if (pairingCode !== "") pair({ host: address, pairingCode });
+          });
+        }),
+    },
+  ];
+
+  return {
+    id: "environments",
+    commands: () => [
+      {
+        id: "section.environments",
+        title: "Environments",
+        keywords:
+          "switch environment machine server connect pair pairing link host code remote ssh",
+        action: "section.open",
+        payload: { id: "environments" },
+      },
+    ],
+    open: () => {
+      requests.voidAll();
+      failure = null;
+      going = null;
+      checks.clear();
+      const holds = requests.held("page");
+      void host.track(
+        list().then(() =>
+          Promise.all(
+            known
+              .filter((environment) => !environment.current)
+              .map((environment) => check(environment, holds)),
+          ),
+        ),
+      );
+    },
+    close: () => {
+      if (going !== null) host.status("Stopped connecting.");
+      going = null;
+      requests.voidAll();
+    },
+    page: () => ({
+      title: "environments",
+      items: [
+        { kind: "heading", text: "Environments" },
+        // Nothing to choose until the list is read, so the page opens on its first environment.
+        ...(known.length === 0
+          ? []
+          : [...known.flatMap(rowsFor), { kind: "blank" } as const, ...adding]),
+        ...(failure !== null && failure.key === null
+          ? [{ kind: "note", text: failure.text, tone: "error" } as const]
+          : []),
+        ...(going === null ? [] : [{ kind: "note", text: `${going}…`, tone: "accent" } as const]),
+      ],
+    }),
+  };
+}
