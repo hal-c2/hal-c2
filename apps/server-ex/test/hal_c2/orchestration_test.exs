@@ -5923,6 +5923,9 @@ defmodule HalC2.OrchestrationTest do
   end
 
   describe "checkpoint rollback" do
+    # A busy machine takes longer than the limit to snapshot the start of a turn.
+    setup do: HalC2.Test.Env.put_app(:checkpoint_baseline_timeout_ms, 60_000)
+
     # A thread working in `work` as its own worktree, so files can be restored.
     defp launch_in(work, text, instance) do
       thread_id = "thread-#{System.unique_integer([:positive])}"

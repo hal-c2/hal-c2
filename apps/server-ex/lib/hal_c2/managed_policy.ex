@@ -57,11 +57,17 @@ defmodule HalC2.ManagedPolicy do
 
   if Application.compile_env(:hal_c2, :managed_policy_seam, false) do
     # No path set is no file: a test never reads this machine's.
-    defp file, do: Application.get_env(:hal_c2, :managed_policy_path)
+    defp policy_file do
+      case Application.get_env(:hal_c2, :managed_policy_path) do
+        nil -> {:ok, nil}
+        path -> read_file(path)
+      end
+    end
+
     defp owner, do: Application.get_env(:hal_c2, :managed_policy_owner, 0)
     defp native, do: Application.get_env(:hal_c2, :managed_policy_native, :none)
   else
-    defp file, do: path(:os.type())
+    defp policy_file, do: read_file(path(:os.type()))
     defp owner, do: 0
     defp native, do: HalC2.ManagedPolicy.Native.read(:os.type())
   end
@@ -79,7 +85,7 @@ defmodule HalC2.ManagedPolicy do
   """
   @spec load() :: :ok | {:error, String.t()}
   def load do
-    with {:ok, file} <- read_file(file()),
+    with {:ok, file} <- policy_file(),
          {:ok, native} <- read_native(native()),
          {:ok, found} <- only_one(file, native),
          {:ok, policy} <- parse(found) do
@@ -236,8 +242,6 @@ defmodule HalC2.ManagedPolicy do
   defp map(_other), do: %{}
 
   # --- where it is read from --------------------------------------------------------------
-
-  defp read_file(nil), do: {:ok, nil}
 
   defp read_file(path) do
     stat = File.stat(path)
