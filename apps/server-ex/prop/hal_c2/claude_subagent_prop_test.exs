@@ -30,7 +30,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
   Stop (its own call's result, marked or not, or the turn's end) cuts the commands it
   still has open short: they end interrupted, whatever the subagent ends as (Upstream
   #29801). The commands a subagent leaves open when it finishes before any Stop are
-  not promised here (the backlog's "workflow member's tool call left open").
+  not promised here; a workflow's agent's are, in `claude_workflow_members_prop_test.exs`.
 
   A steer first asks Claude to move each subagent the turn waits on to the background, and
   no other. One it moved runs on, its launch call answered, until its task's notification

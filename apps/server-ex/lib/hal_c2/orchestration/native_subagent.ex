@@ -562,6 +562,13 @@ defmodule HalC2.Orchestration.NativeSubagent do
     :ok
   end
 
+  @doc "Whether the subagent's item `native` (`item/5`) ended in its thread."
+  def ended?(sub, native) do
+    id = "turn-item:#{sub.driver}:#{native}"
+    item = HalC2.Streams.read(sub.child, &StreamState.fetch(&1, "turn-item", id))
+    match?(%{"status" => status} when status in @terminal, item)
+  end
+
   @doc "What the subagent said so far, or nil."
   def said(sub), do: nilify(Map.get(sub, :said) || sub.text)
 
@@ -569,7 +576,9 @@ defmodule HalC2.Orchestration.NativeSubagent do
   Settles the subagent as `status` with its `result` (the answer it streamed when the
   provider reports none). With `summary: true` the result only sums up its work (a
   background task's end), so it is the answer only when the subagent said nothing. With
-  `cut_off: true` it went with the process that ran it (`Recovery.cut_off/1`).
+  `cut_off: true` it went with the process that ran it (`Recovery.cut_off/1`). Subagents of
+  its own still at work end with it, but for the handles in `running:`, which are to
+  be finished themselves.
   """
   def finish(sub, status, result, opts \\ []) do
     status = if status in @terminal, do: status, else: "completed"
@@ -602,7 +611,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
 
     # The calls it left running end with it, heard as they end, before its parent's
     # turn can: a call cut short is still a use.
-    for item <- settle_child(sub, status, at),
+    for item <- settle_child(sub, status, at, nil, Enum.map(opts[:running] || [], & &1.item)),
         item["type"] not in @unheard,
         do: observe(sub, item)
 
@@ -715,13 +724,15 @@ defmodule HalC2.Orchestration.NativeSubagent do
   end
 
   # Work still open in the child thread (a tool call, the progress) ends with it: of
-  # `only`, the ids of the work to end, what still runs. Returns the items it ended, as
-  # they are now.
-  defp settle_child(sub, status, at, only \\ nil) do
+  # `only`, the ids of the work to end, what still runs, and none of `keep`. A subagent the
+  # child had (a workflow's agent) ends whole, its own thread too. Returns the items it
+  # ended, those of such threads after the child's own, as they are now.
+  defp settle_child(sub, status, at, only \\ nil, keep \\ []) do
     HalC2.Streams.transact(sub.child, :thread, fn state ->
       ended =
         for item <- StreamState.list(state, "turn-item"),
-            item["status"] in @open and (only == nil or item["id"] in only) do
+            item["status"] in @open and (only == nil or item["id"] in only),
+            item["id"] not in keep do
           item
           |> Map.merge(%{"status" => status, "completedAt" => at, "updatedAt" => at})
           |> then(
@@ -729,11 +740,28 @@ defmodule HalC2.Orchestration.NativeSubagent do
           )
         end
 
+      end_now = &Map.merge(&1, %{"status" => status, "completedAt" => at})
+
+      subagents =
+        for %{"subagentId" => id} <- ended,
+            kind <- ["subagent", "node"],
+            StreamState.fetch(state, kind, id),
+            do: Orchestration.upsert(state, kind, id, end_now)
+
       {ended
        |> Enum.map(fn item ->
          Orchestration.upsert(state, "turn-item", item["id"], fn _ -> item end)
        end)
+       |> Enum.concat(subagents)
        |> Enum.filter(&is_tuple/1), ended}
+    end)
+    |> then(fn ended ->
+      nested =
+        for %{"type" => "subagent", "childThreadId" => child} when is_binary(child) <- ended,
+            item <- settle_child(%{child: child}, status, at),
+            do: item
+
+      ended ++ nested
     end)
   end
 

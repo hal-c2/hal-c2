@@ -35,7 +35,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
-  alias HalC2.Claude.{SubagentTranscript, TaskOutput}
+  alias HalC2.Claude.{SubagentTranscript, TaskOutput, WorkflowMembers}
   alias HalC2.Claude.TurnUsage
   alias HalC2.Orchestration
 
@@ -104,6 +104,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   }
   # The messages a subagent sends under its tool call (`parent_tool_use_id`).
   @sidechain ~w(assistant user stream_event)
+  # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS`.
+  @transcript_flush_ms 500
   @task_status %{"completed" => "completed", "failed" => "failed", "stopped" => "cancelled"}
 
   # Why Claude ended a turn, in the user's words, by the `terminal_reason` its
@@ -506,7 +508,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       state =
         restored |> Map.delete(:outputs) |> Durable.restored(:session, session, snapshot)
 
-      {:reply, :ok, resend_stop(state)}
+      {:reply, :ok, state |> refollow_members() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1138,6 +1140,23 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_info({:subagent_transcript, report}, state) do
     read_transcript(report)
     {:noreply, state}
+  end
+
+  def handle_info(:look_at_members, state) do
+    looked = &WorkflowMembers.look(&1, member_writer())
+    workflows = Map.new(workflows(state), fn {tool, flow} -> {tool, looked.(flow)} end)
+    {:noreply, state |> Map.delete(:looking) |> put_workflows(workflows)}
+  end
+
+  def handle_info({:settle_member, tool, index, attempt}, state) do
+    case workflows(state) do
+      %{^tool => flow} = workflows ->
+        flow = WorkflowMembers.settle(flow, index, attempt, member_writer())
+        {:noreply, put_workflows(state, %{workflows | tool => flow})}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:release_notices, task_id}, state) do
@@ -3911,11 +3930,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(
-         %{"type" => "user", "message" => %{"content" => content}},
+         %{"type" => "user", "message" => %{"content" => content}} = message,
          %{turn: nil} = state
        )
        when is_list(content) do
-    Enum.reduce(content, state, fn
+    Enum.reduce(content, workflow_launched(state, content, message), fn
       %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state
       when is_map_key(state.work, tool_id) ->
         tool_result(state, tool_id, result)
@@ -4030,6 +4049,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp claude_message(%{"type" => "user", "message" => %{"content" => content}} = message, state)
        when is_list(content) do
+    state = workflow_launched(state, content, message)
+
     state =
       Enum.reduce(content, moved_to_background(state, content, message["tool_use_result"]), fn
         %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state ->
@@ -4754,7 +4775,115 @@ defmodule HalC2.Claude.ThreadRuntime do
       _ ->
         state
     end
+    |> workflow_progress(task)
   end
+
+  # Which agents a workflow runs, and how far each got.
+  defp workflow_progress(state, %{"workflow_progress" => [_ | _] = said} = task) do
+    tool = state.tasks[task["task_id"]]
+
+    case state.work[tool] do
+      %{sub: %{} = sub} ->
+        workflows = workflows(state)
+        flow = workflows[tool] || WorkflowMembers.new(work_ids(state), sub)
+        {flow, ended} = WorkflowMembers.heard(flow, said, member_writer())
+        settle_soon(tool, ended)
+        put_workflows(state, Map.put(workflows, tool, flow))
+
+      _ ->
+        state
+    end
+  end
+
+  defp workflow_progress(state, _task), do: state
+
+  # The launch's own result is all that names the folder of its agents' transcripts. A
+  # sandbox keeps its files to itself.
+  defp workflow_launched(state, content, %{
+         "tool_use_result" => %{"taskType" => "local_workflow", "transcriptDir" => dir}
+       })
+       when is_binary(dir) do
+    with false <- sandboxed?(state),
+         %{"tool_use_id" => tool} <- Enum.find(content, &(&1["type"] == "tool_result")),
+         %{sub: %{} = sub} <- state.work[tool] do
+      ids = work_ids(state)
+      projects = Path.join(Provider.config_dir(Entities.instance(ids), state[:cwd]), "projects")
+      flow = workflows(state)[tool] || WorkflowMembers.new(ids, sub)
+      flow = WorkflowMembers.transcripts(flow, dir, projects)
+      put_workflows(state, Map.put(workflows(state), tool, flow))
+    else
+      _ -> state
+    end
+  end
+
+  defp workflow_launched(state, _content, _message), do: state
+
+  # The workflows Claude runs, by tool call, and those that ended with a member whose
+  # thread does not show its end yet.
+  defp workflows(state), do: Map.get(state, :workflows, %{})
+
+  # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_POLL_MS`.
+  @members_poll_ms 1_000
+
+  # Looks at the members' transcripts for as long as one is at work.
+  defp put_workflows(state, workflows) do
+    open? = &(WorkflowMembers.open(&1) != [])
+    kept = Map.filter(workflows, fn {tool, f} -> is_map_key(state.work, tool) or open?.(f) end)
+    state = Map.put(state, :workflows, kept)
+
+    if state[:looking] != true and Enum.any?(Map.values(kept), open?) do
+      wait = Application.get_env(:hal_c2, :claude_members_poll_ms, @members_poll_ms)
+      Process.send_after(self(), :look_at_members, wait)
+      Map.put(state, :looking, true)
+    else
+      state
+    end
+  end
+
+  # What members said last may reach their transcripts just after Claude says they ended.
+  defp settle_soon(tool, members) do
+    wait = Application.get_env(:hal_c2, :claude_transcript_flush_ms, @transcript_flush_ms)
+
+    for {index, attempt} <- members,
+        do: Process.send_after(self(), {:settle_member, tool, index, attempt}, wait)
+  end
+
+  # The timers went with the old MC.
+  defp refollow_members(state) do
+    for {tool, flow} <- workflows(state),
+        {index, %{ended: ended, attempt: attempt}} when ended != nil <- WorkflowMembers.open(flow),
+        do: settle_soon(tool, [{index, attempt}])
+
+    state |> Map.delete(:looking) |> put_workflows(workflows(state))
+  end
+
+  # The workflow `tool` ended: its members end with it, a look later (at once when its
+  # process is gone, `finish_members/2`). Gives the handles of those still to end.
+  defp end_members(state, tool, status) do
+    case workflows(state) do
+      %{^tool => flow} = workflows ->
+        {flow, ending} = WorkflowMembers.ended(flow, status)
+        settle_soon(tool, ending)
+        running = for {_, member} <- WorkflowMembers.open(flow), do: member.sub
+        {running, Map.put(state, :workflows, %{workflows | tool => flow})}
+
+      _ ->
+        {[], state}
+    end
+  end
+
+  @doc false
+  # What `WorkflowMembers` writes a member's thread with; its property takes it too.
+  def member_writer, do: %{block: &member_block/3, cut: &cut_short/1}
+
+  defp member_block(%{"type" => "tool_result"} = result, _key, sub),
+    do: subagent_result(result, sub)
+
+  # A transcript read again names calls whose ends the thread already shows.
+  defp member_block(%{"type" => "tool_use", "id" => id} = block, key, sub),
+    do: if(NativeSubagent.ended?(sub, id), do: sub, else: subagent_block(sub, block, key))
+
+  defp member_block(block, key, sub), do: subagent_block(sub, block, key)
 
   # A web search's pages, from the structured `tool_use_result` Claude sends with
   # the result (falling back to the `Links:` list in its text), go on the search
@@ -6743,9 +6872,6 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp report_subagent(_state, _tool, _work, _status), do: :ok
 
-  # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS`.
-  @transcript_flush_ms 500
-
   defp read_transcript(%{sub: sub, instance: instance} = report) do
     case SubagentTranscript.read(report.dir, report.session, report.task) do
       {:ok, %{model: model}} when report.what == :model and model != nil ->
@@ -6775,8 +6901,17 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp end_work(state, status) when is_binary(status) do
     state
     |> end_each(fn _ -> true end, status, cut_off: true)
+    |> finish_members(status)
     |> put_wakeup(nil)
     |> Map.put(:wake_origins, [])
+  end
+
+  # The members of workflows whose process is gone: nothing more will come of them.
+  defp finish_members(state, status) do
+    for {_, flow} <- workflows(state),
+        do: WorkflowMembers.finish_all(flow, status, member_writer())
+
+    Map.delete(state, :workflows)
   end
 
   # Ends the work `which` picks with `status`. Held notices go first, so a command Claude
@@ -6793,10 +6928,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Ends one piece of work: its subagent with the task's `result`, or its command item.
   defp end_work(state, tool, status, result, opts \\ []) do
     state = unfollow_output(state, tool)
+    {members, state} = end_members(state, tool, status)
 
     case state.work[tool] do
       %{sub: %{} = sub} ->
         sub = if stopped?(state, status), do: cut_short(sub), else: sub
+        opts = Keyword.put(opts, :running, members)
         NativeSubagent.finish(sub, status, without_tools_note(result), opts)
         report_subagent(state, tool, state.work[tool], status)
 
@@ -6816,11 +6953,13 @@ defmodule HalC2.Claude.ThreadRuntime do
         :ok
     end
 
-    %{
+    state = %{
       state
       | work: Map.delete(state.work, tool),
         tasks: Map.new(state.tasks, fn {task, t} -> {task, if(t != tool, do: t)} end)
     }
+
+    if is_map_key(state, :workflows), do: put_workflows(state, state.workflows), else: state
   end
 
   # Claude Code opens a subagent's result with a note to the model that called it, on

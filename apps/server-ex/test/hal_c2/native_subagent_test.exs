@@ -193,6 +193,44 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
     assert items["turn-item:codex:done-1"]["status"] == "completed"
   end
 
+  # A Claude workflow's agents are subagents of the subagent that runs it.
+  test "a subagent's own subagents end with it, but for those its runtime ends itself" do
+    {:ok, _} = HalC2.Streams.commit("p", :thread, [{"thread", "p", %{"s" => %{"id" => "p"}}}])
+    ids = %{thread: "p", run: "r1", root_node: "node:root:r1", driver: "claudeAgent"}
+    flow = NativeSubagent.start(Map.put(ids, :provider_thread, nil), "flow", %{"title" => "f"})
+    inner = %{ids | thread: flow.child, run: nil, root_node: flow.root}
+
+    [left, kept] =
+      for name <- ["left", "kept"] do
+        sub =
+          NativeSubagent.start(Map.put(inner, :provider_thread, nil), name, %{"title" => name})
+
+        NativeSubagent.item(sub, "call-#{name}", "command_execution", "running", %{
+          "input" => "ls"
+        })
+      end
+
+    NativeSubagent.finish(flow, "cancelled", nil, running: [kept])
+
+    status = fn sub ->
+      command =
+        sub.child
+        |> HalC2.Streams.state()
+        |> StreamState.list("turn-item")
+        |> Enum.find(&(&1["type"] == "command_execution"))
+
+      item = StreamState.fetch(HalC2.Streams.state(flow.child), "turn-item", sub.item)
+      entity = StreamState.fetch(HalC2.Streams.state(flow.child), "subagent", sub.id)
+      {entity["status"], item["status"], command["status"]}
+    end
+
+    assert status.(left) == {"cancelled", "cancelled", "cancelled"}
+    assert status.(kept) == {"running", "running", "running"}
+
+    NativeSubagent.finish(kept, "completed", "Done")
+    assert {"completed", "completed", _} = status.(kept)
+  end
+
   # Review of #1398: a runtime that went leaves a try at its run's end to end the work it
   # kept running, of its run and its instance's earlier runs (`TurnWriter.abandon/5`'s
   # `lost:`). Before that try, the next run's runtime resumed a subagent an earlier
