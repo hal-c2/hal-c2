@@ -1125,7 +1125,8 @@ impl View {
         let index_of =
             |saved: &[Json], id: &str| saved.iter().position(|t| string_of(&t["id"]) == id);
         let mut id = string_of(theme.get("id").unwrap_or(&Json::Null)).to_owned();
-        if index_of(&saved, &id).is_none() {
+        // No id is a new theme's, not that of a stored entry without one.
+        if id.is_empty() || index_of(&saved, &id).is_none() {
             // A new theme: an id from its name no other theme or the
             // standard look has.
             let base = id_from_name(&label);
@@ -1197,7 +1198,7 @@ impl View {
         self.confirm_removal(
             engine,
             &format!("Remove “{}”?", definition.label),
-            "This device will no longer offer it.",
+            "You can bring it back anytime by importing its JSON file.",
             ids,
         );
     }
@@ -1424,7 +1425,17 @@ impl View {
         for theme in themes {
             let id = string_of(&theme["id"]);
             match saved.iter().position(|t| string_of(&t["id"]) == id) {
-                Some(at) => saved[at] = theme.clone(),
+                Some(at) => {
+                    // A file without its family leaves the theme in the one
+                    // it was installed with.
+                    let mut updated = theme.clone();
+                    if updated.get("collection").is_none()
+                        && let Some(collection) = saved[at].get("collection")
+                    {
+                        updated["collection"] = collection.clone();
+                    }
+                    saved[at] = updated;
+                }
                 None => saved.push(theme.clone()),
             }
         }
@@ -1512,7 +1523,7 @@ impl View {
     fn import_text(&self, engine: &Engine, text: &str) -> bool {
         self.clear_import(engine);
         // Pasted text gets the file's limit too.
-        if let Some(too_big) = oversized(text.len() as u64) {
+        if let Some(too_big) = oversized("text", text.len() as u64) {
             self.fail_import(engine, &too_big);
             return false;
         }
@@ -1555,7 +1566,7 @@ impl View {
         let read = |path: &str| -> Result<Vec<u8>, String> {
             // The size first: a large file is never read at all.
             if let Ok(meta) = std::fs::metadata(path)
-                && let Some(too_big) = oversized(meta.len())
+                && let Some(too_big) = oversized("file", meta.len())
             {
                 return Err(too_big);
             }

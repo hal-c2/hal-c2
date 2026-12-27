@@ -539,8 +539,9 @@ pub fn families(roles: &[String]) -> Json {
 }
 
 /// The colours `QColor::fromString` names (the SVG ones and
-/// `transparent`, drawn as its colour part), sorted for a binary search.
-const NAMED: [(&str, &str); 148] = [
+/// `transparent`, drawn as its colour part) and CSS's `rebeccapurple`,
+/// sorted for a binary search.
+const NAMED: [(&str, &str); 149] = [
     ("aliceblue", "f0f8ff"),
     ("antiquewhite", "faebd7"),
     ("aqua", "00ffff"),
@@ -660,6 +661,7 @@ const NAMED: [(&str, &str); 148] = [
     ("plum", "dda0dd"),
     ("powderblue", "b0e0e6"),
     ("purple", "800080"),
+    ("rebeccapurple", "663399"),
     ("red", "ff0000"),
     ("rosybrown", "bc8f8f"),
     ("royalblue", "4169e1"),

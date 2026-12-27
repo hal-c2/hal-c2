@@ -847,7 +847,10 @@ fn removing_a_theme_asks_first_and_forgets_its_choices() {
     themes(&hub, |t, e| t.request_remove(e, "one"));
     let asked = hub.published("confirmation");
     assert_eq!(asked["title"], "Remove “one”?");
-    assert_eq!(asked["description"], "This device will no longer offer it.");
+    assert_eq!(
+        asked["description"],
+        "You can bring it back anytime by importing its JSON file."
+    );
     assert_eq!(asked["confirmLabel"], "Remove");
     assert_eq!(asked["destructive"], true);
     hub.dispatch(
@@ -1062,7 +1065,7 @@ fn a_file_that_is_not_a_theme_says_why() {
     assert!(!themes(&hub, |t, _| t.import_error()).is_empty());
     let huge = " ".repeat(300 * 1024);
     assert!(!themes(&hub, |t, e| t.import_text(e, &huge)));
-    assert!(themes(&hub, |t, _| t.import_error()).starts_with("That file is"));
+    assert!(themes(&hub, |t, _| t.import_error()).starts_with("That text is"));
     themes(&hub, |t, e| t.clear_import(e));
     assert_eq!(themes(&hub, |t, _| t.import_error()), "");
 }

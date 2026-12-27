@@ -35,6 +35,9 @@ Rectangle {
     // Whether its left edge drags. A layout showing the panel over the thread
     // gives it a width of its own, which is not the one to remember.
     property bool resizable: true
+    // Over the thread it is a dialog.
+    Accessible.role: resizable ? Accessible.Pane : Accessible.Dialog
+    Accessible.name: qsTr("Workspace panel")
     readonly property color foreground: Theme.palette.color("ink", "#f2f3f5")
     readonly property color muted: Theme.palette.color("inkTertiary", "#8b919e")
     // The tab strip's controls, and the width of the closed panel's toggle.
@@ -134,6 +137,7 @@ Rectangle {
 
             ListView {
                 id: tabs
+                objectName: "panelTabs"
 
                 // The room before the scroll buttons take any, so whether the
                 // strip overflows does not depend on the buttons being shown.
@@ -173,6 +177,9 @@ Rectangle {
                 boundsBehavior: Flickable.StopAtBounds
                 // Scrolled by its buttons and the wheel: a drag moves a tab.
                 interactive: false
+                // Builds every tab: the view cannot bring one into view that
+                // it has not built, and a panel only has a handful.
+                cacheBuffer: 100000
                 model: panel.docked
 
                 ShellTabEdges {
@@ -231,6 +238,11 @@ Rectangle {
                         radius: Theme.radiusMd
                         border.width: tab.visualFocus || tab.active ? 1 : 0
                         border.color: tab.visualFocus ? Theme.palette.color("focus", "#3b82f6") : Theme.palette.color("border", "#262a31")
+                    }
+
+                    TapHandler {
+                        acceptedButtons: Qt.MiddleButton
+                        onTapped: Shell.dispatch("rightPanel.close", { id: tab.modelData.id })
                     }
 
                     PanelTabDrag {
