@@ -518,7 +518,8 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
             %{"_tag" => "AcpRegistryOperationError", "reason" => "session_delete_failed"}} =
              context.reply
 
-    refute "session/delete" in calls(context.acp_state)
+    # A check of the agent deletes the session it opened itself, but never this one.
+    refute context.acp_session["sessionId"] in state(context.acp_state)["deleted"]
     context
   end
 
