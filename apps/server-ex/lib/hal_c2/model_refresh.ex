@@ -208,6 +208,16 @@ defmodule HalC2.ModelRefresh do
     end
   end
 
+  @doc """
+  Reads every enabled provider again now, as a full tick does, apart from the ticks. A
+  failure it holds back is shown by the next full tick, should it fail again.
+  """
+  @spec read_all() :: :ok
+  def read_all do
+    run(:full, [])
+    :ok
+  end
+
   # What this tick read again and found: the ACP agents asked, the instances whose
   # failure it held back, and whether a check still fails. `held` are those the last
   # tick held back, the ones a `:recheck` reads. Claude's version check runs once per

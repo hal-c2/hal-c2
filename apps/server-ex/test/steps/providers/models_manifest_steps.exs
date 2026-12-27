@@ -1,10 +1,13 @@
 defmodule HalC2.Steps.Providers.ModelsManifest.Served do
   @moduledoc false
-  # Serves the file a scenario publishes its model manifest in.
+  # Serves the file a scenario publishes its model manifest in, and notes each request
+  # in `<file>.requests`.
   @behaviour Plug
   def init(path), do: path
 
   def call(conn, path) do
+    File.write!(path <> ".requests", conn.request_path <> "\n", [:append])
+
     case File.read(path) do
       {:ok, body} -> Plug.Conn.send_resp(conn, 200, body)
       _ -> Plug.Conn.send_resp(conn, 404, "")
@@ -20,6 +23,7 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.ModelManifest
   alias HalC2.StreamState
@@ -227,6 +231,263 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
     assert Enum.map(models, & &1["slug"]) -- Enum.map(catalog["models"], & &1["slug"]) == []
     # The cached copy's default did not replace the release's.
     assert Enum.all?(models, &(&1["isDefault"] == (&1["slug"] == catalog["defaults"]["chat"])))
+    context
+  end
+
+  # --- opening the model picker ----------------------------------------------------------
+
+  @fetched_at 1_800_000_000_000
+
+  # The MC fetched the manifest at `@fetched_at` and `ago` passed since, in which
+  # another one was published. Clients show what the MC pushed to them.
+  defp fetched(context, ago) do
+    World.put_app_env(:model_manifest_now_ms, @fetched_at)
+
+    context =
+      context
+      |> World.fake_providers()
+      |> publish(JSON.encode!(ModelManifest.bundled()))
+      |> refresh()
+
+    assert fetches(context) == 1
+    World.put_app_env(:model_manifest_now_ms, @fetched_at + ago)
+    context
+  end
+
+  defp fetches(context) do
+    case File.read(context.manifest_file <> ".requests") do
+      {:ok, text} -> length(String.split(text, "\n", trim: true))
+      {:error, :enoent} -> 0
+    end
+  end
+
+  # A picker opens over the providers the client has and asks the MC whether there are
+  # newer models. Changed ones come as every change of the providers does.
+  @doc "What a client does as its user opens the model picker."
+  def open_picker(context) do
+    {_, context} =
+      if context[:config_sub],
+        do: {context.providers, context},
+        else: FakeAcp.open_config(context)
+
+    refute listed(FakeAcp.find(context.providers, "claudeAgent"), @nova)
+
+    context =
+      Map.merge(context, %{fetched_before: fetches(context), asked: provider_requests(context)})
+
+    {result, context} =
+      World.call!(context, "server.refreshProviders", %{"modelCatalogOnly" => true})
+
+    assert result == %{"providers" => []}
+    context
+  end
+
+  # Whether the picker says anything of `slug`: offered, or what brings it.
+  defp listed(provider, slug) do
+    Enum.find(provider["models"] ++ (provider["updateRequiredModels"] || []), fn model ->
+      model["slug"] == slug
+    end)
+  end
+
+  defp provider_requests(context),
+    do: Map.new(~w(claude codex acp), &{&1, length(World.provider_log(context, &1))})
+
+  step "the MC fetched its model manifest more than five minutes ago", context do
+    fetched(context, :timer.minutes(5) + 1)
+  end
+
+  step "the MC fetched its model manifest two minutes ago", context do
+    context |> fetched(:timer.minutes(2)) |> publish(JSON.encode!(newer())) |> newer_clis()
+  end
+
+  step "a new model has been published since", context do
+    publish(context, JSON.encode!(newer()))
+  end
+
+  step "provider update checks are off", context do
+    context
+    |> World.fake_providers()
+    |> publish(JSON.encode!(newer()))
+    |> World.update_settings(%{"enableProviderUpdateChecks" => false})
+  end
+
+  # The installed CLIs were replaced behind the MC's back: a probe would say so.
+  defp newer_clis(context) do
+    {providers, context} = World.provider_list(context)
+    versions = Map.new(providers, &{&1["instanceId"], &1["version"]})
+    assert %{"claudeAgent" => "2.1.0", "codex" => "0.160.0"} = versions
+    for cli <- ~w(claude codex), do: cli_version(context, cli, "9.9.9")
+    Map.put(context, :versions, versions)
+  end
+
+  defp cli_version(context, cli, version),
+    do: File.write!(Path.join(context.fakes.dir, cli <> ".version"), version)
+
+  step "the MC fetches the manifest again", context do
+    assert fetches(context) == context.fetched_before + 1
+    context
+  end
+
+  step "the MC does not fetch the manifest", context do
+    assert fetches(context) == context.fetched_before
+    assert ModelManifest.current() == ModelManifest.bundled()
+    context
+  end
+
+  # The check is over once it answered, and reads providers before it does.
+  step "no provider is probed", context do
+    assert provider_requests(context) == context.asked
+    {providers, context} = World.provider_list(context)
+    assert Map.new(providers, &{&1["instanceId"], &1["version"]}) == context.versions
+    context
+  end
+
+  # On the subscription the client has had all along.
+  step "the open picker lists the new model without being reopened", context do
+    {providers, context} =
+      FakeAcp.await_providers(context, fn providers ->
+        listed(FakeAcp.find(providers, "claudeAgent"), @nova) != nil
+      end)
+
+    assert %{"name" => "Claude Nova 9", "isDefault" => true} =
+             Enum.find(FakeAcp.find(providers, "claudeAgent")["models"], &(&1["slug"] == @nova))
+
+    context
+  end
+
+  # Claude 2.1.0 from npm. npm on the MC's PATH (a fake) has had 2.2.0 since the MC last
+  # asked, for which the new model needs it. `order` holds what npm and Claude were asked.
+  step "the MC remembers that Claude's newest version is the one installed", context do
+    context = World.fake_providers(context, claude_layout: :npm)
+    order = Path.join(context.mc.home, "asked.log")
+    npm = Path.join([context.mc.home, "path-bin", "npm"])
+    File.mkdir_p!(Path.dirname(npm))
+
+    File.write!(npm, """
+    #!/bin/sh
+    echo "npm $*" >> #{sh(order)}
+    case "$*" in
+      outdated*claude-code) echo '{"@anthropic-ai/claude-code":{"latest":"2.2.0"}}' ;;
+      *) echo "npm error code E404" >&2 ;;
+    esac
+    exit 1
+    """)
+
+    File.chmod!(npm, 0o755)
+    World.put_env("PATH", Path.dirname(npm) <> ":" <> System.get_env("PATH"))
+    claude = File.read!(context.fakes.claude)
+    asked = "#!/bin/sh\necho \"claude $1\" >> #{sh(order)}\n"
+    File.write!(context.fakes.claude, String.replace_prefix(claude, "#!/bin/sh\n", asked))
+
+    HalC2.PersistentTerm.put(
+      {HalC2.ProviderUpdates, "claudeAgent"},
+      {"2.1.0", System.monotonic_time(:millisecond)}
+    )
+
+    World.put_app_env(:provider_update_checks, true)
+    {providers, context} = FakeAcp.open_config(context)
+
+    assert %{"status" => "current", "currentVersion" => "2.1.0", "latestVersion" => "2.1.0"} =
+             FakeAcp.find(providers, "claudeAgent")["versionAdvisory"]
+
+    Map.put(context, :order, order)
+  end
+
+  step "opening the model picker finds a changed manifest", context do
+    manifest =
+      update_in(newer(), ["providers", "claudeAgent", "models"], fn [nova | rest] ->
+        [Map.put(nova, "adapter", %{"claudeCode" => %{"minVersion" => "2.2.0"}}) | rest]
+      end)
+
+    context = publish(context, JSON.encode!(manifest))
+    File.write!(context.order, "")
+    context = open_picker(context)
+    assert ModelManifest.current() == manifest
+    context
+  end
+
+  step "the MC checks Claude's newest version again before probing it", context do
+    asked = context.order |> File.read!() |> String.split("\n", trim: true)
+    newest = Enum.find_index(asked, &(&1 =~ ~r/^npm outdated .*claude-code$/))
+    probed = Enum.find_index(asked, &(&1 =~ ~r/^claude /))
+    assert newest != nil and probed != nil and newest < probed, inspect(asked)
+    context
+  end
+
+  # In the first list that names the model, not in one that follows.
+  step "the new model and the Claude update are offered together", context do
+    {providers, context} =
+      FakeAcp.await_providers(context, fn providers ->
+        listed(FakeAcp.find(providers, "claudeAgent"), @nova) != nil
+      end)
+
+    claude = FakeAcp.find(providers, "claudeAgent")
+
+    # Beside the catalog's own models that 2.1.0 is too old for.
+    assert %{"slug" => @nova, "name" => "Claude Nova 9", "minVersion" => "2.2.0"} in claude[
+             "updateRequiredModels"
+           ]
+
+    assert %{
+             "status" => "behind_latest",
+             "currentVersion" => "2.1.0",
+             "latestVersion" => "2.2.0",
+             "canUpdate" => true
+           } = claude["versionAdvisory"]
+
+    context
+  end
+
+  # --- models a newer CLI brings ----------------------------------------------------------
+
+  @codex_nova "gpt-nova"
+
+  step "the manifest lists a current Codex model that needs Codex {string} or newer",
+       %{args: [version]} = context do
+    model = %{
+      "slug" => @codex_nova,
+      "name" => "GPT Nova",
+      "status" => "current",
+      "adapter" => %{"codex" => %{"minVersion" => version}}
+    }
+
+    manifest =
+      newer()
+      |> put_in(["providers", "codex"], %{"profiles" => %{}, "models" => [model]})
+      |> put_in(["currentModels", "codex"], [@codex_nova])
+
+    context |> World.fake_providers() |> publish(JSON.encode!(manifest)) |> refresh()
+  end
+
+  step "the installed Codex is older and does not offer it", context do
+    cli_version(context, "codex", "0.139.9")
+    System.put_env("FAKE_CODEX_MODELS", JSON.encode!([%{"model" => "gpt-5.4"}]))
+    World.reset_provider_caches()
+    :ok = HalC2.Codex.Provider.load()
+    assert Acp.provider("codex")["version"] == "0.139.9"
+    context
+  end
+
+  step "the model is not offered", context do
+    assert [%{"slug" => "gpt-5.4"}] = context.models
+    context
+  end
+
+  # Clients say it from what the MC tells of the model, and open the settings of the
+  # instance it came with. A Codex new enough has nothing to be told.
+  step ~r/^the picker says to update Codex to v(?<version>[\d.]+) or newer to use it, with a way to the provider's settings$/,
+       %{args: [version]} = context do
+    codex = Acp.provider("codex")
+    assert codex["instanceId"] == "codex"
+
+    assert codex["updateRequiredModels"] == [
+             %{"slug" => @codex_nova, "name" => "GPT Nova", "minVersion" => version}
+           ]
+
+    cli_version(context, "codex", version)
+    HalC2.ProviderUpdates.reread_versions(["codex"])
+    assert %{"version" => ^version} = codex = Acp.provider("codex")
+    refute Map.has_key?(codex, "updateRequiredModels")
     context
   end
 

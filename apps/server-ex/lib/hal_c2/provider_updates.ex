@@ -154,6 +154,43 @@ defmodule HalC2.ProviderUpdates do
 
   defp latest_for(driver, _path, update, _instance), do: latest(driver, update)
 
+  @doc """
+  Reads the newest release of every enabled provider again now, whatever is remembered:
+  a new model often comes with the release that runs it, and the two are to be offered
+  together. A source that does not answer leaves what was known.
+  """
+  @spec reread_latest() :: :ok
+  def reread_latest do
+    if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
+         Application.get_env(:hal_c2, :provider_update_checks, true) do
+      installs =
+        for driver <- Map.keys(@packages),
+            instance <- [driver | HalC2.Settings.instances_of(driver)],
+            HalC2.Settings.instance_enabled?(instance, driver) or
+              HalC2.Settings.provider_on_in_a_project?(instance),
+            path = executable(driver, instance),
+            do: {driver, path, instance}
+
+      installs
+      # Instances of one executable share its release, but for Claude's channel, which
+      # each instance's own settings choose.
+      |> Enum.uniq_by(fn {driver, path, instance} ->
+        {driver, path, driver == "claudeAgent" && claude_channel(instance)}
+      end)
+      |> Task.async_stream(
+        fn {driver, path, instance} ->
+          read_mise(driver, path, instance)
+          reread_latest(driver, path, update_command(driver, path), instance)
+        end,
+        timeout: 30_000,
+        on_timeout: :kill_task
+      )
+      |> Stream.run()
+    end
+
+    :ok
+  end
+
   # The release `latest_for/4` names, read now rather than from the hour's cache; nil
   # when its source does not answer.
   defp reread_latest(driver, path, ["mise", "upgrade", _] = update, _instance),
@@ -161,6 +198,10 @@ defmodule HalC2.ProviderUpdates do
 
   defp reread_latest("claudeAgent", _path, [_executable, "update"], instance),
     do: read_channel({:claude_channel, claude_channel(instance)})
+
+  defp reread_latest("claudeAgent", path, nil, _instance) when is_binary(path) do
+    if chocolatey?(path), do: read_choco(), else: read_latest("claudeAgent", nil)
+  end
 
   defp reread_latest("grok", path, update, _instance) when is_binary(path) do
     real = real_path(path)

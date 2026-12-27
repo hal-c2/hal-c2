@@ -62,11 +62,24 @@ defmodule HalC2.Codex.Provider do
           |> :persistent_term.get(%{})
           |> Map.values()
       }
+      |> with_update_required()
       |> with_health(id, checked?)
     else
       _ -> not_installed_or_checked(id, enabled, checked?)
     end
     |> with_continuation(id)
+  end
+
+  # Codex lists only the models its own build knows. The manifest names those a newer
+  # one brings (upstream `codexUpdateRequiredModels`).
+  defp with_update_required(entry) do
+    listed = Enum.map(entry["models"], &family(&1["slug"]))
+
+    case HalC2.ModelManifest.update_required("codex", "codex", entry["version"])
+         |> Enum.reject(&(family(&1["slug"]) in listed)) do
+      [] -> entry
+      models -> Map.put(entry, "updateRequiredModels", models)
+    end
   end
 
   # What the last check (`load/0`) found, in the entry's own terms: a Codex nobody

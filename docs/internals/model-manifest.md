@@ -2,9 +2,13 @@
 
 The MC owns the [manifest](../../apps/server-ex/priv/model-manifest.json) and
 [`HalC2.ModelManifest`](../../apps/server-ex/lib/hal_c2/model_manifest.ex) reads it. Every release
-bundles the file, which allows offline startup, and the MC fetches the copy on `main` at boot and
-when the user refreshes providers, so model metadata can change between releases. A failed fetch
-or invalid data preserves the last usable manifest.
+bundles the file, which allows offline startup, and the MC fetches the copy on `main` at boot,
+when the user refreshes providers, and when a client opens its model picker (at most every five
+minutes), so model metadata can change between releases. A failed fetch or invalid data preserves
+the last usable manifest.
+
+A changed manifest is put in use only after each provider's newest release was read again: a new
+model often needs a provider update, and a client must be able to offer both at once.
 
 A newer bundle outranks the cached remote manifest by `updatedAt`, so a release can
 correct model data before the next successful fetch. Bump `updatedAt` whenever the

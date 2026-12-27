@@ -164,7 +164,19 @@ defmodule HalC2.Claude.Provider do
             snapshots -> Map.put(entry, "workspaceSnapshots", snapshots)
           end
         end)
+        |> with_update_required()
         |> with_health(id, path, checked?)
+    end
+  end
+
+  # The models a newer Claude Code brings, but for those this one lists itself.
+  defp with_update_required(entry) do
+    listed = Enum.map(entry["models"], & &1["slug"])
+
+    case HalC2.ModelManifest.update_required("claudeAgent", "claudeCode", entry["version"])
+         |> Enum.reject(&(&1["slug"] in listed)) do
+      [] -> entry
+      models -> Map.put(entry, "updateRequiredModels", models)
     end
   end
 
