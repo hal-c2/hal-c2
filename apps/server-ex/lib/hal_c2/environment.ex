@@ -335,11 +335,15 @@ defmodule HalC2.Environment do
                }}
           end
         else
+          # Its installer may have a newer release than the hour's answer says.
+          HalC2.ProviderUpdates.reread_installers([id])
           probe([id], input["refreshModels"] == true)
           :ok
         end
 
       _ ->
+        # A client asks for the models too when its user refreshes.
+        if input["refreshModels"] == true, do: HalC2.ProviderUpdates.reread_installers(:all)
         # Newer models, defaults and compatibility policies, when there are any.
         HalC2.ModelManifest.refresh(&HalC2.ProviderUpdates.reread_latest/0)
         HalC2.ProviderUsageLimits.refresh()

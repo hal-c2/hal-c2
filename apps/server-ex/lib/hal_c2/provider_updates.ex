@@ -3,17 +3,25 @@ defmodule HalC2.ProviderUpdates do
   Whether a provider CLI is behind its latest release (`versionAdvisory` on its
   `ServerProvider` entry), and updating it (`server.updateProvider`).
 
-  The latest version is what npm on the MC's PATH says, which follows the machine's
-  registry setup (the public registry's without npm); for a global npm install it is
-  the release `npm outdated` says npm would install, so a `min-release-age` is
-  honoured, and an npm that cannot say leaves it unknown — or, for a Claude or Codex from
-  its own installer, the newest its release channel offers — read in the
-  background at most hourly unless the user turned off
-  `enableProviderUpdateChecks`; providers are re-announced when it arrives.
-  The update runs whatever installed
-  the CLI, told apart by where its executable really lives: mise (only for a tool mise
-  holds at `latest`), Homebrew, a global npm prefix, or Claude Code's own `claude update` and OpenCode's own `opencode upgrade`. Anything else is reported without
-  an update command.
+  The latest version is what the install could get, as its own source says:
+
+  - Homebrew's, what `brew info` names for its formula or cask;
+  - mise's and pnpm's, what they say they would install;
+  - a Claude or Codex from its own installer, the newest its release channel offers;
+  - anything else, what npm on the MC's PATH says, which follows the machine's registry
+    setup (the public registry's without npm); for a global npm install it is the release
+    `npm outdated` says npm would install, so a `min-release-age` is honoured.
+
+  A source that cannot say leaves it unknown, never another source's answer. Each is read
+  in the background at most hourly, and only for a provider that is on, installed and says
+  its version, unless the user turned off `enableProviderUpdateChecks`; providers are
+  re-announced when it arrives. An update reads it again, and a refresh by hand asks the
+  package manager again.
+
+  The update runs whatever installed the CLI, told apart by where its executable really
+  lives: mise (only for a tool mise holds at `latest`), the Homebrew that holds it, a
+  global npm prefix, another global package manager, or the CLI's own updater. Anything
+  else is reported without an update command.
 
   Updates through one installer run one at a time; a provider waiting its turn,
   running or finished shows it in its `updateState`. An update checks that the
@@ -56,13 +64,22 @@ defmodule HalC2.ProviderUpdates do
   # before it is killed: a silent 300 MB download outlives five.
   @update_minutes 30
   @cut_off "Update stopped before it finished."
-  # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
+  # What the user is shown is what `run/3` runs. A mise upgrade goes under the name mise
   # configures the tool by once it has been asked, else under the provider's short name
-  # (always as `mise`). Listing providers never waits on mise.
-  defp shown_command(path, ["mise", "upgrade", short]),
+  # (always as `mise`). A pnpm install names the release it was checked against, which
+  # pnpm's own `latest` may not be, and lets the package finish installing. Listing
+  # providers never waits on either.
+  defp shown_command(_driver, path, _instance, ["mise", "upgrade", short], _latest),
     do: ["mise", "upgrade", known_mise(path)[:name] || short]
 
-  defp shown_command(_path, command), do: command
+  defp shown_command(driver, _path, instance, ["pnpm", "add", "-g", package], latest) do
+    name = @packages[driver]
+    release = if plain_release?(latest), do: name <> "@" <> latest, else: package
+    allowed = if pnpm_allows?(driver, instance), do: ["--allow-build=" <> name], else: []
+    ["pnpm", "add", "-g"] ++ allowed ++ [release]
+  end
+
+  defp shown_command(_driver, _path, _instance, command, _latest), do: command
 
   # What mise calls each provider's tool when it is not configured by a backend name.
   @mise_tools %{
@@ -84,13 +101,17 @@ defmodule HalC2.ProviderUpdates do
     instance = instance || driver
 
     checks? = HalC2.Settings.settings()["enableProviderUpdateChecks"] != false
-    if checks?, do: ask_mise(driver, path, instance)
-    update = update_command(driver, path)
-    latest = if checks?, do: latest_for(driver, path, update, instance)
+    if checks? and on?(driver, instance), do: ask_mise(driver, path, instance)
+    update = update_command(driver, path, instance)
+
+    # One that is off, or cannot say what it is, is behind nothing: no release is looked up.
+    latest =
+      if checks? and current not in [nil, "unknown"] and on?(driver, instance),
+        do: latest_for(driver, path, update, instance)
 
     # A command the user runs by hand (WinGet) is shown, but never run for them.
     shown =
-      (update && shown_command(path, update)) ||
+      (update && shown_command(driver, path, instance, update, latest)) ||
         manual_command(driver, path) || macports_command(path)
 
     # What the user was shown; an update checks the installation still matches it.
@@ -124,51 +145,168 @@ defmodule HalC2.ProviderUpdates do
       else: "'" <> String.replace(word, "'", "'\\''") <> "'"
   end
 
-  # Claude's own installer promotes releases on its own channel (`latest` or
-  # `stable`) behind npm's, so a native install is compared with the channel it
-  # follows, not with npm. A Homebrew-cask Grok is compared with the version
-  # that cask would install, read from its own brew. Everything else follows
-  # the npm registry (for Grok, `@xai-official/grok`, what `grok update` installs).
-  defp latest_for(driver, path, ["mise", "upgrade", _] = update, _instance),
-    do: mise_latest(driver, path, update)
-
-  defp latest_for("claudeAgent", _path, [_executable, "update"], instance),
-    do: channel_latest({:claude_channel, claude_channel(instance)})
-
-  defp latest_for("grok", path, _update, _instance) when is_binary(path), do: grok_latest(path)
-
-  # A Chocolatey Claude is compared with what Chocolatey offers, never with npm.
-  defp latest_for("claudeAgent", path, nil, _instance) when is_binary(path) do
-    if chocolatey?(path), do: choco_latest(), else: latest("claudeAgent", nil)
+  # Whether an instance is on, for this MC or for some project on it.
+  defp on?(driver, instance) do
+    HalC2.Settings.instance_enabled?(instance, driver) or
+      HalC2.Settings.provider_on_in_a_project?(instance)
   end
 
-  # The MC's managed Codex follows the release the MC pins, and updates itself to it. One
-  # from Codex's own installer follows that installer's channel, which can be behind npm.
-  defp latest_for("codex", path, update, _instance) when is_binary(path) do
+  # The newest release the install could get, as last read (`known/1`), or read now
+  # rather than from the hour's cache (`read/1`): nil when its source does not answer.
+  defp latest_for(driver, path, update, instance),
+    do: known(source(driver, path, update, instance))
+
+  defp reread_latest(driver, path, update, instance),
+    do: read(source(driver, path, update, instance))
+
+  # Where an install's newest release is read. Claude's own installer promotes releases on
+  # its own channel (`latest` or `stable`) behind npm's, and so does Codex's; the MC's
+  # managed Codex follows the release the MC pins; Homebrew and Chocolatey publish later
+  # than npm; and pnpm may hold a new release back. Everything else follows the npm
+  # registry (for Grok, `@xai-official/grok`, what `grok update` installs).
+  defp source(driver, nil, update, _instance), do: {:npm, driver, update}
+
+  defp source(driver, path, ["mise", "upgrade", _] = update, _instance),
+    do: {:mise, path, {:npm, driver, update}}
+
+  defp source("claudeAgent", _path, [_executable, "update"], instance),
+    do: {:channel, {:claude_channel, claude_channel(instance)}}
+
+  defp source(driver, _path, ["pnpm" | _], instance), do: pnpm_release(driver, instance)
+
+  defp source(driver, path, update, instance) do
     cond do
-      HalC2.Codex.Installation.managed?(path) -> HalC2.Codex.Installation.release()[:version]
-      standalone_codex?(path) -> channel_latest({:codex_channel, "latest"})
-      true -> latest("codex", update)
+      driver == "claudeAgent" and update == nil and chocolatey?(path) ->
+        :choco
+
+      driver == "codex" and HalC2.Codex.Installation.managed?(path) ->
+        {:pinned, HalC2.Codex.Installation.release()[:version]}
+
+      driver == "codex" and standalone_codex?(path) ->
+        {:channel, {:codex_channel, "latest"}}
+
+      update == nil or match?([_, "upgrade" | _], update) ->
+        case homebrew(driver, path, instance) do
+          nil -> {:npm, driver, update}
+          keg -> homebrew_release(keg, driver, instance)
+        end
+
+      true ->
+        {:npm, driver, update}
     end
   end
 
-  defp latest_for(driver, _path, update, _instance), do: latest(driver, update)
+  defp known({:npm, driver, update}), do: latest(driver, update)
+  defp known({:channel, channel}), do: channel_latest(channel)
+  defp known(:choco), do: choco_latest()
+  defp known({:pinned, version}), do: version
+  defp known({:asked, key, ask}), do: remembered(key, ask)
+
+  # What mise offers, once it has been asked; until then what the driver's registry does.
+  defp known({:mise, path, registry}) do
+    case known_mise(path) do
+      %{latest: latest} -> latest
+      _ -> known(registry)
+    end
+  end
+
+  defp read({:npm, driver, update}), do: read_latest(driver, update)
+  defp read({:channel, channel}), do: read_channel(channel)
+  defp read(:choco), do: read_choco()
+  defp read({:asked, key, ask}), do: remember(key, ask)
+  # mise is read as a whole, before this (`read_mise/3`).
+  defp read(source), do: known(source)
+
+  # What `ask` last answered, kept by `key`; one that is missing or older than an hour is
+  # asked for in the background, and nil until it has answered.
+  defp remembered(key, ask) do
+    case :persistent_term.get({__MODULE__, key}, nil) do
+      {answer, read_at} ->
+        if System.monotonic_time(:millisecond) - read_at > @ttl, do: refresh_answer(key, ask)
+        answer
+
+      nil ->
+        refresh_answer(key, ask)
+        nil
+    end
+  end
+
+  defp refresh_answer(key, ask) do
+    reading = {__MODULE__, key, :reading}
+
+    if Application.get_env(:hal_c2, :provider_update_checks, true) &&
+         :persistent_term.get(reading, false) == false do
+      HalC2.PersistentTerm.put(reading, true)
+
+      Task.start(fn ->
+        try do
+          remember(key, ask)
+        after
+          HalC2.PersistentTerm.put(reading, false)
+          # Found or not, the read ended, and open clients hear so.
+          HalC2.Settings.notify_providers()
+        end
+      end)
+    end
+  end
+
+  # Asks now and keeps the answer; one that could not be had keeps what an earlier read
+  # found, and when this one tried.
+  defp remember(key, ask) do
+    now = System.monotonic_time(:millisecond)
+
+    case ask.() do
+      {:ok, answer} ->
+        HalC2.PersistentTerm.put({__MODULE__, key}, {answer, now})
+        answer
+
+      :error ->
+        [_source | asked] = Tuple.to_list(key)
+        Logger.warning("Provider version lookup failed: #{Enum.join(asked, " ")}")
+        {last, _} = :persistent_term.get({__MODULE__, key}, {nil, now})
+        HalC2.PersistentTerm.put({__MODULE__, key}, {last, now})
+        nil
+    end
+  end
 
   @doc """
-  Reads the newest release of every enabled provider again now, whatever is remembered:
-  a new model often comes with the release that runs it, and the two are to be offered
-  together. A source that does not answer leaves what was known.
+  Reads the newest release of every provider that is on and has said its version again
+  now, whatever is remembered: a new model often comes with the release that runs it, and
+  the two are to be offered together. A source that does not answer leaves what was known.
   """
   @spec reread_latest() :: :ok
   def reread_latest do
+    reread(:all, &reread_latest/4)
+  end
+
+  @doc """
+  Asks the package managers that installed `ids` again, for a refresh by hand: their user
+  may just have updated Homebrew. A registry or a release channel is still read at most
+  hourly.
+  """
+  @spec reread_installers(:all | [String.t()]) :: :ok
+  def reread_installers(ids) do
+    reread(ids, fn driver, path, update, instance ->
+      case source(driver, path, update, instance) do
+        {:asked, key, ask} -> remember(key, ask)
+        :choco -> read_choco()
+        _ -> :ok
+      end
+    end)
+  end
+
+  # Runs `read` for each install of the instances `ids` that is on and has said its
+  # version, mise asked first about one it owns.
+  defp reread(ids, read) do
     if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
          Application.get_env(:hal_c2, :provider_update_checks, true) do
       installs =
         for driver <- Map.keys(@packages),
             instance <- [driver | HalC2.Settings.instances_of(driver)],
-            HalC2.Settings.instance_enabled?(instance, driver) or
-              HalC2.Settings.provider_on_in_a_project?(instance),
+            ids == :all or instance in ids,
+            on?(driver, instance),
             path = executable(driver, instance),
+            version_known?(driver, instance, path),
             do: {driver, path, instance}
 
       installs
@@ -180,7 +318,7 @@ defmodule HalC2.ProviderUpdates do
       |> Task.async_stream(
         fn {driver, path, instance} ->
           read_mise(driver, path, instance)
-          reread_latest(driver, path, update_command(driver, path), instance)
+          read.(driver, path, update_command(driver, path, instance), instance)
         end,
         timeout: 30_000,
         on_timeout: :kill_task
@@ -190,38 +328,6 @@ defmodule HalC2.ProviderUpdates do
 
     :ok
   end
-
-  # The release `latest_for/4` names, read now rather than from the hour's cache; nil
-  # when its source does not answer.
-  defp reread_latest(driver, path, ["mise", "upgrade", _] = update, _instance),
-    do: mise_latest(driver, path, update)
-
-  defp reread_latest("claudeAgent", _path, [_executable, "update"], instance),
-    do: read_channel({:claude_channel, claude_channel(instance)})
-
-  defp reread_latest("claudeAgent", path, nil, _instance) when is_binary(path) do
-    if chocolatey?(path), do: read_choco(), else: read_latest("claudeAgent", nil)
-  end
-
-  defp reread_latest("grok", path, update, _instance) when is_binary(path) do
-    real = real_path(path)
-
-    case String.contains?(real, "/Caskroom/") && cask(real) do
-      {brew, name} -> read_cask(brew, name)
-      false -> read_latest("grok", update)
-      nil -> nil
-    end
-  end
-
-  defp reread_latest("codex", path, update, _instance) when is_binary(path) do
-    cond do
-      HalC2.Codex.Installation.managed?(path) -> HalC2.Codex.Installation.release()[:version]
-      standalone_codex?(path) -> read_channel({:codex_channel, "latest"})
-      true -> read_latest("codex", update)
-    end
-  end
-
-  defp reread_latest(driver, _path, update, _instance), do: read_latest(driver, update)
 
   # Codex's own installer (its `install.sh`) keeps its releases in the Codex home, under
   # `packages/standalone`, and links `codex` to the current one.
@@ -614,7 +720,7 @@ defmodule HalC2.ProviderUpdates do
   # it cannot be updated.
   defp accept(driver, instance, target) do
     with {:path, path} when is_binary(path) <- {:path, executable(driver, instance)},
-         {:command, [_ | _] = command} <- {:command, update_command(driver, path)},
+         {:command, [_ | _] = command} <- {:command, update_command(driver, path, instance)},
          {:target, true} <- {:target, target == nil or targeted(command, target) != nil},
          {:idle, true} <- {:idle, claim(instance)} do
       {:ok, command}
@@ -754,7 +860,7 @@ defmodule HalC2.ProviderUpdates do
          Application.get_env(:hal_c2, :provider_update_checks, true),
        do: read_mise(driver, path, instance)
 
-    command = path && update_command(driver, path)
+    command = path && update_command(driver, path, instance)
     # Read once: the release checked below is the one the installer would fetch.
     latest = command && target == nil && fresh_latest(driver, path, command, instance)
 
@@ -773,8 +879,11 @@ defmodule HalC2.ProviderUpdates do
       true ->
         argv = if target, do: targeted(command, target), else: command
         env = update_env(driver, instance, command)
+        # Asked of the pnpm on this machine, so with version checks off too.
+        if match?(["pnpm" | _], command), do: read(pnpm_version(driver, instance))
+        release = latest || latest_for(driver, path, command, instance)
 
-        case command(shown_command(path, argv), env) do
+        case command(shown_command(driver, path, instance, argv, release), env) do
           {0, output, _line} ->
             verify(driver, instance, started, output, target)
 
@@ -915,14 +1024,6 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # What mise offers, once it has been asked; until then what `driver`'s registry does.
-  defp mise_latest(driver, path, update) do
-    case known_mise(path) do
-      %{latest: latest} -> latest
-      _ -> latest(driver, update)
-    end
-  end
-
   defp refresh_mise(driver, path, instance) do
     key = {__MODULE__, :mise_tool, path, :reading}
 
@@ -1035,13 +1136,21 @@ defmodule HalC2.ProviderUpdates do
 
   # A bare program name is found on the PATH the update runs with, not the MC's own.
   defp resolve([program | args] = argv, env) do
-    with {_, path} <- List.keyfind(env, "PATH", 0),
-         false <- String.contains?(program, "/"),
-         found when is_list(found) <-
-           :os.find_executable(String.to_charlist(program), String.to_charlist(path)) do
-      [to_string(found) | args]
-    else
+    case not String.contains?(program, "/") && on_path(program, env) do
+      found when is_binary(found) -> [found | args]
       _ -> argv
+    end
+  end
+
+  # The program `name` is with `env`, whose PATH stands in for the MC's, or nil.
+  defp on_path(name, env) do
+    with {_, path} <- List.keyfind(env, "PATH", 0),
+         found when is_list(found) <-
+           :os.find_executable(String.to_charlist(name), String.to_charlist(path)) do
+      to_string(found)
+    else
+      nil -> System.find_executable(name)
+      false -> nil
     end
   end
 
@@ -1112,8 +1221,7 @@ defmodule HalC2.ProviderUpdates do
 
   defp accounts_on(driver, path) do
     for id <- [driver | HalC2.Settings.instances_of(driver)],
-        HalC2.Settings.instance_enabled?(id, driver) or
-          HalC2.Settings.provider_on_in_a_project?(id),
+        on?(driver, id),
         path != nil and executable(driver, id) == path,
         do: id
   end
@@ -1192,23 +1300,23 @@ defmodule HalC2.ProviderUpdates do
   defp update_env(_driver, instance, _command),
     do: Enum.to_list(HalC2.Settings.instance_env(instance))
 
-  # The updater for an executable, as argv, or nil.
-  defp update_command(_driver, nil), do: nil
+  # The updater for an instance's executable, as argv, or nil.
+  defp update_command(_driver, nil, _instance), do: nil
 
   # mise is asked about first: its launcher can sit where a native installer puts one.
   # A tool mise holds at a chosen version is the user's to move, and so is a script that
   # runs one through `mise x`. A shim or command wrapper is mise itself, so what it runs
   # is only known once mise has said; an install path mise owns says so by itself.
-  defp update_command(driver, path) do
+  defp update_command(driver, path, instance) do
     short = @mise_tools[driver]
     known = known_mise(path)
 
     cond do
-      short == nil -> installer_command(driver, path)
+      short == nil -> installer_command(driver, path, instance)
       mise_script?(path) -> nil
       mise_shim?(path) -> if known[:tracks], do: ["mise", "upgrade", short]
       mise_install?(path) -> if known[:tracks] != false, do: ["mise", "upgrade", short]
-      true -> installer_command(driver, path)
+      true -> installer_command(driver, path, instance)
     end
   end
 
@@ -1241,33 +1349,17 @@ defmodule HalC2.ProviderUpdates do
   end
 
   # Grok updates through `grok update`, which finds the installer that owns
-  # the binary — except a Homebrew cask, which brew upgrades so no second
-  # install appears beside it. A cask counts as brew's only under the prefix
-  # whose own `bin/brew` sits beside its Caskroom; any other cask path is
-  # left to the user. A binary that cannot be resolved is never handed to
-  # an updater.
-  defp installer_command("grok", path) do
-    real = real_path(path)
-
+  # the binary — except Homebrew's, which brew upgrades so no second install appears
+  # beside it. A binary that cannot be resolved is never handed to an updater.
+  defp installer_command("grok", path, instance) do
     cond do
-      not File.exists?(real) or by_hand?(path) ->
-        nil
-
-      String.contains?(real, "/Caskroom/") ->
-        case cask(real) do
-          {brew, name} when is_binary(brew) -> [brew, "upgrade", "--cask", name]
-          _ -> nil
-        end
-
-      String.contains?(real, "/Cellar/") ->
-        ["brew", "upgrade", real |> String.split("/Cellar/") |> Enum.at(1) |> first_segment()]
-
-      true ->
-        [path, "update"]
+      not File.exists?(real_path(path)) or by_hand?(path) -> nil
+      keg = homebrew("grok", path, instance) -> brew_upgrade("grok", keg)
+      true -> [path, "update"]
     end
   end
 
-  defp installer_command(driver, path) do
+  defp installer_command(driver, path, instance) do
     real = real_path(path)
     package = @packages[driver]
     keg = keg(real)
@@ -1303,16 +1395,8 @@ defmodule HalC2.ProviderUpdates do
           String.contains?(real, "/lib/node_modules/") ->
         npm_install(real, package)
 
-      String.contains?(real, "/Caskroom/") ->
-        [
-          "brew",
-          "upgrade",
-          "--cask",
-          real |> String.split("/Caskroom/") |> Enum.at(1) |> first_segment()
-        ]
-
-      String.contains?(real, "/Cellar/") ->
-        ["brew", "upgrade", real |> String.split("/Cellar/") |> Enum.at(1) |> first_segment()]
+      homebrew = homebrew(driver, path, instance) ->
+        brew_upgrade(driver, homebrew)
 
       String.contains?(real, "/lib/node_modules/") and package != nil ->
         npm_install(real, package)
@@ -1381,25 +1465,169 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
+  # The npm whose global folder holds the package, or nil when none does. A project may be
+  # kept in a folder called `lib` and look the same, but for its manifest beside the
+  # packages, and a package another one carries is not npm's to update by itself.
   defp npm_install(real, package) do
-    prefix = real |> String.split("/lib/node_modules/") |> hd()
-    npm = Path.join([prefix, "bin", "npm"])
-
-    [
-      if(File.exists?(npm), do: npm, else: "npm"),
-      "install",
-      "-g",
-      "--prefix",
-      prefix,
-      package <> "@latest"
-    ]
+    with [_, prefix] <- Regex.run(~r{\A(.*)/lib/node_modules/#{Regex.escape(package)}/}, real),
+         false <- String.contains?(prefix <> "/", "/node_modules/"),
+         false <- File.exists?(Path.join(prefix, "lib/package.json")) do
+      npm = Path.join([prefix, "bin", "npm"])
+      npm = if File.exists?(npm), do: npm, else: "npm"
+      [npm, "install", "-g", "--prefix", prefix, package <> "@latest"]
+    else
+      _ -> nil
+    end
   end
 
   # The formula or cask a Homebrew keg path belongs to, or nil.
   defp keg(real) do
-    case Regex.run(~r{/(?:Cellar|Caskroom)/([^/]+)/}, real) do
-      [_, name] -> name
-      _ -> nil
+    case homebrew_path(real) do
+      {_prefix, _kind, name} -> name
+      nil -> nil
+    end
+  end
+
+  defp homebrew_path(real) do
+    case Regex.run(~r{\A(.*?)/(Cellar|Caskroom)/([^/]+)/}, real) do
+      [_, prefix, "Cellar", name] -> {prefix, "--formula", name}
+      [_, prefix, "Caskroom", name] -> {prefix, "--cask", name}
+      nil -> nil
+    end
+  end
+
+  # What Homebrew installed the CLI as: `{brew, "--formula" | "--cask", name}`, with the
+  # `brew` that holds it, or nil for that when it is not the one an update would run: the
+  # first on the PATH of `instance`, whose prefix is the folder over its own (as brew
+  # itself has it). nil when Homebrew did not install it, a version manager's shim
+  # included, which resolves into the manager's own keg.
+  defp homebrew(driver, path, instance) do
+    case homebrew_path(real_path(path)) do
+      nil ->
+        nil
+
+      {_prefix, _kind, name} when name in @version_managers ->
+        nil
+
+      # A Grok cask is upgraded by the brew beside it, wherever the PATH leads.
+      {prefix, "--cask", name} when driver == "grok" ->
+        brew = Path.join(prefix, "bin/brew")
+        {if(File.exists?(brew), do: brew), "--cask", name}
+
+      {prefix, kind, name} ->
+        brew = on_path("brew", update_env(driver, instance, ["brew"]))
+        own = brew && brew |> Path.dirname() |> HalC2.Paths.canonical()
+        holds? = own != nil and Path.dirname(own) == HalC2.Paths.canonical(prefix <> "/")
+        {if(holds?, do: brew), kind, name}
+    end
+  end
+
+  defp brew_upgrade(_driver, {nil, _kind, _name}), do: nil
+  defp brew_upgrade("grok", {brew, "--cask", name}), do: [brew, "upgrade", "--cask", name]
+  defp brew_upgrade(_driver, {_brew, "--cask", name}), do: ["brew", "upgrade", "--cask", name]
+  defp brew_upgrade(_driver, {_brew, "--formula", name}), do: ["brew", "upgrade", name]
+
+  # The release Homebrew would install, where the `brew` that holds the CLI is known.
+  defp homebrew_release({nil, _kind, _name}, _driver, _instance), do: {:pinned, nil}
+
+  defp homebrew_release({brew, kind, name}, driver, instance) do
+    env = update_env(driver, instance, ["brew"])
+
+    {:asked, {:homebrew, brew, kind, name},
+     fn ->
+       with {:ok, out} <- ask(brew, ["info", "--json=v2", kind, name], env, [0]),
+            {:ok, json} <- JSON.decode(out),
+            do: homebrew_version(json),
+            else: (_ -> :error)
+     end}
+  end
+
+  defp homebrew_version(%{"formulae" => [%{"versions" => %{"stable" => version}} | _]})
+       when is_binary(version),
+       do: {:ok, version}
+
+  # A cask that always downloads the newest build calls its version `latest`, which is none
+  # to compare with; one with several parts starts with the program's own.
+  defp homebrew_version(%{"casks" => [%{"version" => "latest"} | _]}), do: {:ok, nil}
+
+  defp homebrew_version(%{"casks" => [%{"version" => version} | _]}) when is_binary(version),
+    do: {:ok, version |> String.split(",") |> hd()}
+
+  defp homebrew_version(_json), do: :error
+
+  # The release pnpm would install: `pnpm outdated` keeps to its `minimumReleaseAge`, and
+  # says nothing of a package it has no newer release for, which is then the installed one.
+  defp pnpm_release(driver, instance) do
+    package = @packages[driver]
+    env = update_env(driver, instance, ["pnpm"])
+
+    case on_path("pnpm", env) do
+      nil -> {:pinned, nil}
+      pnpm -> {:asked, {:pnpm, pnpm, package}, fn -> pnpm_latest(pnpm, package, env) end}
+    end
+  end
+
+  defp pnpm_latest(pnpm, package, env) do
+    with {:ok, out} <- ask(pnpm, ["outdated", "-g", "--format", "json", package], env, [0, 1]),
+         {:ok, newer} when newer != %{} <- JSON.decode(if(out == "", do: "{}", else: out)) do
+      case newer do
+        %{^package => %{"latest" => version}} when is_binary(version) -> {:ok, version}
+        _ -> :error
+      end
+    else
+      {:ok, _none} -> pnpm_installed(pnpm, package, env)
+      _ -> :error
+    end
+  end
+
+  defp pnpm_installed(pnpm, package, env) do
+    with {:ok, out} <- ask(pnpm, ["ls", "-g", "--json", "--depth", "0", package], env, [0]),
+         {:ok, [_ | _] = folders} <- JSON.decode(out),
+         version when is_binary(version) <-
+           Enum.find_value(folders, &get_in(&1, ["dependencies", package, "version"])) do
+      {:ok, version}
+    else
+      _ -> :error
+    end
+  end
+
+  # From 10.4 pnpm runs a package's install script when the command names the package, and
+  # from 10 not otherwise.
+  defp pnpm_allows?(driver, instance) do
+    version = known(pnpm_version(driver, instance))
+    is_binary(version) and not newer?("10.4.0", version)
+  end
+
+  defp pnpm_version(driver, instance) do
+    env = update_env(driver, instance, ["pnpm"])
+
+    case on_path("pnpm", env) do
+      nil ->
+        {:pinned, nil}
+
+      pnpm ->
+        {:asked, {:pnpm_version, pnpm},
+         fn ->
+           with {:ok, version} <- ask(pnpm, ["--version"], env, [0]),
+                true <- plain_release?(version),
+                do: {:ok, version},
+                else: (_ -> :error)
+         end}
+    end
+  end
+
+  # What an installer printed when it exited with one of `codes`, within ten seconds
+  # (`:installer_lookup_timeout`); list args, no shell. The program is one found on the
+  # PATH of the update, or the proven `<prefix>/bin/brew`.
+  defp ask(program, args, env, codes) do
+    timeout = Application.get_env(:hal_c2, :installer_lookup_timeout, 10_000)
+
+    case HalC2.Command.run(program, args, env: env, timeout: timeout) do
+      {:ok, %{code: code, stdout: out}} ->
+        if code in codes, do: {:ok, String.trim(out)}, else: :error
+
+      {:error, _} ->
+        :error
     end
   end
 
@@ -1414,13 +1642,14 @@ defmodule HalC2.ProviderUpdates do
   # The npm install of `command` pinned to `version`, or nil when the installer
   # cannot pin one (Homebrew and self-updaters only reach the latest).
   defp targeted([_npm, "install", "-g", "--prefix", _prefix, package] = command, version) do
-    if Regex.match?(~r/^\d+\.\d+\.\d+$/, version),
+    if plain_release?(version),
       do: List.replace_at(command, 5, String.replace_suffix(package, "@latest", "@" <> version))
   end
 
   defp targeted(_command, _version), do: nil
 
-  defp first_segment(rest), do: rest |> String.split("/") |> hd()
+  defp plain_release?(version),
+    do: is_binary(version) and Regex.match?(~r/\A\d+\.\d+\.\d+\z/, version)
 
   defp real_path(path) do
     case :file.read_link_all(path) do
@@ -1500,82 +1729,16 @@ defmodule HalC2.ProviderUpdates do
     :ok
   end
 
-  # The `brew` and cask name owning an executable under a Caskroom, or nil
-  # when that prefix has no brew of its own to prove it.
-  defp cask(real) do
-    [prefix, rest] = String.split(real, "/Caskroom/", parts: 2)
-    brew = Path.join(prefix, "bin/brew")
-    if File.exists?(brew), do: {brew, first_segment(rest)}
-  end
-
-  defp grok_latest(path) do
-    real = real_path(path)
-
-    if String.contains?(real, "/Caskroom/") do
-      case cask(real) do
-        {brew, name} -> cask_latest(brew, name)
-        _ -> nil
+  # Whether the provider said which version it is when it was last asked.
+  defp version_known?(driver, instance, path) do
+    version =
+      case driver do
+        "codex" -> :persistent_term.get({HalC2.Codex.Provider, :version}, %{})[path]
+        "claudeAgent" -> :persistent_term.get({HalC2.Claude.Provider, :version}, %{})[path]
+        _ -> :persistent_term.get({HalC2.Acp, instance, :version}, nil)
       end
-    else
-      latest("grok", nil)
-    end
-  end
 
-  defp cask_latest(brew, name) do
-    key = {__MODULE__, {:cask, name}}
-
-    case :persistent_term.get(key, nil) do
-      {version, read_at} ->
-        if System.monotonic_time(:millisecond) - read_at > @ttl,
-          do: refresh_cask(brew, name)
-
-        version
-
-      nil ->
-        refresh_cask(brew, name)
-        nil
-    end
-  end
-
-  # `brew` is the proven `<prefix>/bin/brew` from `cask/1`; list args, no shell.
-  # sobelow_skip ["CI.System"]
-  defp refresh_cask(brew, name) do
-    key = {__MODULE__, {:cask, name}, :reading}
-
-    if Application.get_env(:hal_c2, :provider_update_checks, true) &&
-         :persistent_term.get(key, false) == false do
-      HalC2.PersistentTerm.put(key, true)
-
-      Task.start(fn ->
-        try do
-          if read_cask(brew, name), do: HalC2.Settings.notify_providers()
-        after
-          HalC2.PersistentTerm.put(key, false)
-        end
-      end)
-    end
-  end
-
-  # Asks the cask's brew now and keeps what it said; answers it, or nil.
-  # sobelow_skip ["CI.System"]
-  defp read_cask(brew, name) do
-    with {out, 0} <-
-           System.cmd(brew, ["info", "--cask", "--json=v2", name],
-             stderr_to_stdout: true,
-             env: HalC2.Subprocess.Env.overlay()
-           ),
-         {:ok, %{"casks" => [%{"version" => version} | _]}} <- JSON.decode(out) do
-      HalC2.PersistentTerm.put(
-        {__MODULE__, {:cask, name}},
-        {version, System.monotonic_time(:millisecond)}
-      )
-
-      version
-    else
-      _ -> nil
-    end
-  rescue
-    _ -> nil
+    is_binary(version) and version != "unknown"
   end
 
   # The latest release as last read, starting a read when it is missing or stale. A

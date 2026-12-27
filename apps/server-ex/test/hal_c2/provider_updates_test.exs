@@ -34,8 +34,61 @@ defmodule HalC2.ProviderUpdatesTest do
     link
   end
 
+  # A fake `name` in `<dir>/bin`, first on the PATH, that logs its arguments to
+  # `<name>.log` and runs `script`.
+  defp installer(dir, name, script \\ "exit 1") do
+    path = Path.join([dir, "bin", name])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, ~s(#!/bin/sh\necho "$*" >> "#{dir}/#{name}.log"\n#{script}\n))
+    File.chmod!(path, 0o755)
+    HalC2.Test.Env.put_system("PATH", Path.dirname(path) <> ":" <> System.get_env("PATH"))
+    path
+  end
+
+  defp asked(dir, name) do
+    case File.read(Path.join(dir, name <> ".log")) do
+      {:ok, log} -> String.split(log, "\n", trim: true)
+      {:error, :enoent} -> []
+    end
+  end
+
+  # What the source `key` said, `ago` milliseconds ago.
+  defp known(key, answer, ago \\ 0) do
+    key = {HalC2.ProviderUpdates, key}
+    :persistent_term.put(key, {answer, System.monotonic_time(:millisecond) - ago})
+    on_exit(fn -> :persistent_term.erase(key) end)
+  end
+
+  # Version checks run (tests turn them off), with settings of the test's own.
+  defp checks_on(dir) do
+    HalC2.Test.Env.put_app(:home, dir)
+    HalC2.Test.Env.put_app(:provider_update_checks, true)
+    start_supervised!(HalC2.Settings)
+    :ok = HalC2.Settings.watch(self())
+  end
+
+  # The advisory once what it had to ask for in the background has been answered.
+  defp checked(driver, path, current) do
+    HalC2.ProviderUpdates.advisory(driver, path, current)
+    assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
+    HalC2.ProviderUpdates.advisory(driver, path, current)
+  end
+
+  # The advisory once it shows `command`: each answer that arrives is announced.
+  defp shown(driver, path, current, command) do
+    case HalC2.ProviderUpdates.advisory(driver, path, current) do
+      %{"updateCommand" => ^command} = advisory ->
+        advisory
+
+      _ ->
+        assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
+        shown(driver, path, current, command)
+    end
+  end
+
   test "a Homebrew install updates with brew", %{tmp_dir: dir} do
     path = install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
+    known({:homebrew, installer(dir, "brew"), "--formula", "codex"}, "9.9.9")
 
     assert %{
              "status" => "behind_latest",
@@ -43,6 +96,170 @@ defmodule HalC2.ProviderUpdatesTest do
              "canUpdate" => true,
              "updateCommand" => "brew upgrade codex"
            } = HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+  end
+
+  test "a Homebrew install is compared with what its brew says it would install, never npm",
+       %{tmp_dir: dir} do
+    checks_on(dir)
+
+    brew =
+      installer(dir, "brew", """
+      case "$3 $4" in
+        "--formula codex") echo '{"formulae":[{"versions":{"stable":"0.1.0"}}]}' ;;
+        "--cask pi") echo '{"casks":[{"version":"latest"}]}' ;;
+        "--cask claude-code") echo '{"casks":[{"version":"2.2.0,abc"}]}' ;;
+        *) exit 1 ;;
+      esac
+      """)
+
+    for {name, kind} <- [
+          {"codex", "--formula"},
+          {"pi", "--cask"},
+          {"claude-code", "--cask"},
+          {"opencode", "--formula"}
+        ],
+        key = {HalC2.ProviderUpdates, {:homebrew, brew, kind, name}},
+        do:
+          on_exit(fn ->
+            :persistent_term.erase(key)
+            :persistent_term.erase(Tuple.insert_at(key, 2, :reading))
+          end)
+
+    codex = install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
+    claude = install(dir, "Caskroom/claude-code/2.1.0/claude", "bin/claude")
+    pi = install(dir, "Caskroom/pi/latest/pi", "bin/pi")
+    opencode = install(dir, "Cellar/opencode/1.0.0/bin/opencode", "bin/opencode")
+
+    assert %{"status" => "current", "latestVersion" => "0.1.0"} =
+             checked("codex", codex, "0.1.0")
+
+    assert %{"status" => "behind_latest", "latestVersion" => "2.2.0"} =
+             checked("claudeAgent", claude, "2.1.0")
+
+    # A cask with no version of its own, and a formula brew does not answer for.
+    for {driver, path} <- [{"pi", pi}, {"opencode", opencode}] do
+      assert %{"status" => "unknown", "latestVersion" => nil, "canUpdate" => true} =
+               checked(driver, path, "1.0.0")
+    end
+
+    # Each was asked for once.
+    assert asked(dir, "brew") == [
+             "info --json=v2 --formula codex",
+             "info --json=v2 --cask claude-code",
+             "info --json=v2 --cask pi",
+             "info --json=v2 --formula opencode"
+           ]
+  end
+
+  test "a refresh by hand asks brew again within the hour, and with checks off nothing does",
+       %{tmp_dir: dir} do
+    checks_on(dir)
+    installer(dir, "npm", "echo '\"9.9.9\"'")
+    brew = installer(dir, "brew", ~s(echo '{"formulae":[{"versions":{"stable":"0.3.0"}}]}'))
+    key = {:homebrew, brew, "--formula", "codex"}
+    path = install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
+    other = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "npm/codex")
+    for path <- [path, other], do: File.chmod!(path, 0o755)
+    HalC2.Test.Env.put_app(:codex_command, [path])
+    versions = {HalC2.Codex.Provider, :version}
+    :persistent_term.put(versions, %{path => "0.1.0", other => "0.1.0"})
+    on_exit(fn -> :persistent_term.erase(versions) end)
+
+    latest = fn path ->
+      HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["latestVersion"]
+    end
+
+    switch = fn on ->
+      {:ok, _} = HalC2.Settings.update(&Map.put(&1, "enableProviderUpdateChecks", on))
+    end
+
+    known(key, "0.2.0")
+    assert latest.(path) == "0.2.0"
+
+    switch.(false)
+    :ok = HalC2.ProviderUpdates.reread_installers(["codex"])
+    assert latest.(path) == nil
+    assert asked(dir, "brew") == []
+
+    switch.(true)
+    :ok = HalC2.ProviderUpdates.reread_installers(["claudeAgent"])
+    assert latest.(path) == "0.2.0"
+    :ok = HalC2.ProviderUpdates.reread_installers(["codex"])
+    assert latest.(path) == "0.3.0"
+    assert asked(dir, "brew") == ["info --json=v2 --formula codex"]
+
+    # A registry is still read hourly.
+    known("codex", "0.2.0")
+    HalC2.Test.Env.put_app(:codex_command, [other])
+    :ok = HalC2.ProviderUpdates.reread_installers(:all)
+    assert latest.(other) == "0.2.0"
+    assert asked(dir, "npm") == []
+  end
+
+  test "a brew that does not answer is stopped at the bound, and what it said before stays",
+       %{tmp_dir: dir} do
+    checks_on(dir)
+    HalC2.Test.Env.put_app(:installer_lookup_timeout, 500)
+    brew = installer(dir, "brew", ~s(echo $$ > "#{dir}/brew.pid"; exec sleep 600))
+    path = install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
+    known({:homebrew, brew, "--formula", "codex"}, "0.2.0", :timer.seconds(3601))
+
+    assert %{"status" => "behind_latest", "latestVersion" => "0.2.0"} =
+             checked("codex", path, "0.1.0")
+
+    pid = dir |> Path.join("brew.pid") |> File.read!() |> String.trim()
+    assert {_, code} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+    assert code != 0, "brew #{pid} is still running"
+    # And it is not asked again within the hour.
+    assert asked(dir, "brew") == ["info --json=v2 --formula codex"]
+  end
+
+  test "a keg of another Homebrew than the brew on the PATH is offered nothing",
+       %{tmp_dir: dir} do
+    installer(dir, "brew")
+    path = install(dir, "other/Cellar/codex/0.1.0/bin/codex", "other/bin/codex")
+
+    assert %{
+             "canUpdate" => false,
+             "updateCommand" => nil,
+             "status" => "unknown",
+             "latestVersion" => nil
+           } = HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+
+    # The same prefix by another name is the same Homebrew.
+    File.ln_s!(dir, Path.join(dir, "alias"))
+    aliased = Path.join(dir, "alias/Cellar/codex/0.1.0/bin/codex")
+    install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
+    assert HalC2.ProviderUpdates.advisory("codex", aliased, "0.1.0")["canUpdate"]
+  end
+
+  test "a provider that is off or does not say its version is not looked up", %{tmp_dir: dir} do
+    checks_on(dir)
+    installer(dir, "npm", "echo '\"9.9.9\"'")
+    :persistent_term.erase({HalC2.ProviderUpdates, "codex"})
+    path = install(dir, "own/codex/run", "own/bin/codex")
+    reading = {HalC2.ProviderUpdates, "codex", :reading}
+
+    for unknown <- [nil, "unknown"] do
+      assert %{"status" => "unknown"} = HalC2.ProviderUpdates.advisory("codex", path, unknown)
+      refute :persistent_term.get(reading, false)
+    end
+
+    switch = fn enabled ->
+      {:ok, _} =
+        HalC2.Settings.update(&Map.put(&1, "providers", %{"codex" => %{"enabled" => enabled}}))
+    end
+
+    switch.(false)
+
+    assert %{"status" => "unknown", "latestVersion" => nil} =
+             HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+
+    refute :persistent_term.get(reading, false)
+    assert asked(dir, "npm") == []
+
+    switch.(true)
+    assert checked("codex", path, "0.1.0")["latestVersion"] == "9.9.9"
   end
 
   test "a Codex from its own installer follows the channel, one beside it npm",
@@ -313,6 +530,7 @@ defmodule HalC2.ProviderUpdatesTest do
              "npm install -g --prefix #{prefix} @openai/codex@latest"
 
     # A formula that carries its own node_modules is still brew's.
+    installer(dir, "brew")
     own = install(dir, "Cellar/codex/0.1.0/libexec/lib/node_modules/@openai/codex/x", "own/codex")
 
     assert HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")["updateCommand"] ==
@@ -345,8 +563,78 @@ defmodule HalC2.ProviderUpdatesTest do
         "pnpm/codex"
       )
 
-    assert HalC2.ProviderUpdates.advisory("codex", pnpm, "0.1.0")["updateCommand"] ==
-             "pnpm add -g @openai/codex@latest"
+    program = installer(dir, "pnpm")
+    command = fn -> HalC2.ProviderUpdates.advisory("codex", pnpm, "0.1.0")["updateCommand"] end
+
+    # Nothing is known of this pnpm yet.
+    assert command.() == "pnpm add -g @openai/codex@latest"
+
+    known({:pnpm, program, "@openai/codex"}, "0.2.0")
+    known({:pnpm_version, program}, "10.3.9")
+    assert command.() == "pnpm add -g @openai/codex@0.2.0"
+
+    known({:pnpm_version, program}, "10.4.0")
+    assert command.() == "pnpm add -g --allow-build=@openai/codex @openai/codex@0.2.0"
+  end
+
+  test "a pnpm install is compared with what pnpm would install, or has when that is all",
+       %{tmp_dir: dir} do
+    checks_on(dir)
+
+    pnpm =
+      installer(dir, "pnpm", """
+      case "$*" in
+        --version) echo 10.4.1 ;;
+        *@openai/codex) [ "$1" = outdated ] && echo '{"@openai/codex":{"latest":"0.2.0"}}'; exit 1 ;;
+        "outdated -g --format json opencode-ai") echo '{}' ;;
+        "ls -g --json --depth 0 opencode-ai")
+          echo '[{"dependencies":{}},{"dependencies":{"opencode-ai":{"version":"1.0.0"}}}]' ;;
+        *) exit 1 ;;
+      esac
+      """)
+
+    on_exit(fn ->
+      for key <- [
+            {:pnpm_version, pnpm}
+            | for(p <- ["@openai/codex", "opencode-ai"], do: {:pnpm, pnpm, p})
+          ] do
+        :persistent_term.erase({HalC2.ProviderUpdates, key})
+        :persistent_term.erase({HalC2.ProviderUpdates, key, :reading})
+      end
+    end)
+
+    for {driver, package, current, latest} <- [
+          {"codex", "@openai/codex", "0.1.0", "0.2.0"},
+          {"opencode", "opencode-ai", "1.0.0", "1.0.0"}
+        ] do
+      real = "share/pnpm/global/5/node_modules/#{package}/bin/cli"
+      path = install(dir, real, "pnpm/#{driver}")
+      command = "pnpm add -g --allow-build=#{package} #{package}@#{latest}"
+      # What it would install and which pnpm it is are asked for apart.
+      assert %{"latestVersion" => ^latest} = shown(driver, path, current, command)
+    end
+  end
+
+  test "a package in a project, or in another package, is no global install",
+       %{tmp_dir: dir} do
+    # A project in a folder called `lib` looks like npm's global folder but for its manifest.
+    project = install(dir, "app/lib/node_modules/@openai/codex/bin/codex.js", "app/codex")
+    File.write!(Path.join(dir, "app/lib/package.json"), "{}")
+    plain = install(dir, "shop/node_modules/@openai/codex/bin/codex.js", "shop/codex")
+
+    carried =
+      install(
+        dir,
+        "lib/node_modules/tool/node_modules/x/lib/node_modules/@openai/codex/bin/codex.js",
+        "bin/codex"
+      )
+
+    other = install(dir, "lib/node_modules/tool/bin/codex.js", "bin/other")
+
+    for path <- [project, plain, carried, other] do
+      assert %{"canUpdate" => false, "updateCommand" => nil} =
+               HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+    end
   end
 
   test "Volta's command scripts update through Volta only where Volta holds the package",
@@ -472,7 +760,7 @@ defmodule HalC2.ProviderUpdatesTest do
 
     HalC2.Test.LogTap.attach()
     :persistent_term.erase({HalC2.ProviderUpdates, "codex"})
-    codex = install(dir, "Cellar/codex/0.1.0/bin/codex", "bin/codex")
+    codex = install(dir, "opt/codex/run", "bin/codex")
 
     assert HalC2.ProviderUpdates.advisory("codex", codex, "0.1.0")["status"] == "unknown"
 
@@ -513,10 +801,7 @@ defmodule HalC2.ProviderUpdatesTest do
       {"9.9.9", System.monotonic_time(:millisecond)}
     )
 
-    on_exit(fn ->
-      :persistent_term.erase({HalC2.ProviderUpdates, "grok"})
-      :persistent_term.erase({HalC2.ProviderUpdates, {:cask, "grok-build"}})
-    end)
+    on_exit(fn -> :persistent_term.erase({HalC2.ProviderUpdates, "grok"}) end)
   end
 
   test "Grok updates through its own updater, npm installs included", %{tmp_dir: dir} do

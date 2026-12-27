@@ -208,7 +208,7 @@ Feature: Models
     And the bundled or last cached manifest is used
 
   # Upstream #19581: with update checks off, a Homebrew install still asked Homebrew's registry.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Homebrew-installed provider is not looked up with provider update checks off
     Given the user turned off provider update checks
     And a provider is installed through Homebrew

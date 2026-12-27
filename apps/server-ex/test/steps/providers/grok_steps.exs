@@ -772,8 +772,7 @@ defmodule HalC2.Steps.Providers.Grok do
       for key <- [
             {HalC2.ProviderUpdates, "grok"},
             {HalC2.ProviderUpdates, "grok", :state},
-            {HalC2.ProviderUpdates, "grok", :offered},
-            {HalC2.ProviderUpdates, {:cask, "grok-build"}}
+            {HalC2.ProviderUpdates, "grok", :offered}
           ],
           do: :persistent_term.erase(key)
     end)
@@ -891,6 +890,8 @@ defmodule HalC2.Steps.Providers.Grok do
 
     if Keyword.get(opts, :brew, true) do
       brew = Path.join(prefix, "bin/brew")
+      key = {HalC2.ProviderUpdates, {:homebrew, brew, "--cask", "grok-build"}}
+      ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
       File.mkdir_p!(Path.dirname(brew))
 
       File.write!(brew, """
