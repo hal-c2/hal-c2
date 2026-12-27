@@ -113,6 +113,9 @@ defmodule HalC2.Acp do
     end
   end
 
+  @doc "The version instance `id` last reported; nil until it has."
+  def version(id), do: :persistent_term.get({__MODULE__, id, :version}, nil)
+
   @doc """
   Whether `instance` runs GitHub Copilot CLI from the registry. Cancelling its prompt
   also kills the background agents it started (upstream #26715).

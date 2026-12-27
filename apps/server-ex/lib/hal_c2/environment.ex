@@ -625,9 +625,20 @@ defmodule HalC2.Environment do
         |> with_secrets(settings)
         |> with_problem(settings)
         |> without_secrets(settings)
+        |> with_resume()
         |> with_route())
     )
   end
+
+  # Whether Resume continues a stopped turn of this provider without a new message
+  # (`HalC2.Orchestration.Entities.resumes?/2`).
+  defp with_resume(%{"driver" => driver} = entry),
+    do:
+      Map.put(
+        entry,
+        "resumesStoppedTurns",
+        HalC2.Orchestration.Entities.resumes?(driver, entry["version"])
+      )
 
   # A configured instance its driver leaves out, as one not installed here is, is still
   # listed when what is wrong is its configuration: the user has to see it to fix it.

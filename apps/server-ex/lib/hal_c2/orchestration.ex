@@ -398,10 +398,11 @@ defmodule HalC2.Orchestration do
     do: {:error, "Message id '#{id}' uses the reserved imported-session namespace."}
 
   # Resume on a stopped run (`manualContinuationOfRunId`, Upstream #36526) continues it
-  # without a new message from the user. A request its provider never accepted (no
-  # provider turn began for it, nor for the runs resuming it) is sent again, shown as
-  # the thread resuming. The MC's providers have no native continuation of a turn they
-  # did take, so that is refused, saying to send a message, and nothing is added.
+  # without a new message from the user, shown as the thread resuming. A request its
+  # provider never accepted (no provider turn began for it, nor for the runs resuming it)
+  # is sent again. A turn it did take is the provider's to go on with, and is sent
+  # nothing (`Handoff.bare_resume?/1`); where the provider cannot, that is refused as the
+  # message is decided (`resume_refusal/3`), and nothing is added.
   def dispatch(%{"type" => "message.dispatch", "manualContinuationOfRunId" => run_id} = command)
       when is_binary(run_id) do
     state = HalC2.Streams.state(command["threadId"])
@@ -423,20 +424,11 @@ defmodule HalC2.Orchestration do
         # (`Handoff.fresh_session/6`); one that did not has it still to start.
         fresh = if run["freshSession"] != true, do: Map.take(message, ["freshSession"]), else: %{}
 
-        command
-        |> Map.delete("context")
-        |> Map.merge(origin_fields)
-        |> Map.merge(inherited)
-        |> Map.merge(fresh)
-        |> Map.put("notification", %{
-          "source" => %{"kind" => "system"},
-          "outcome" => "updated",
-          "summary" => "Resumed thread"
-        })
-        |> Map.put("resumedRunId", run_id)
-        |> Map.put("contextChecked", true)
-        |> Map.delete("manualContinuationOfRunId")
-        |> dispatch()
+        resume(
+          command,
+          run_id,
+          origin_fields |> Map.merge(inherited) |> Map.merge(fresh)
+        )
 
       :unknown ->
         {:error, "Run #{run_id} is not in this thread."}
@@ -445,7 +437,18 @@ defmodule HalC2.Orchestration do
         {:error, "Run #{run_id} has not stopped."}
 
       :accepted ->
-        {:error, "This provider cannot resume without a new message. Send a message to continue."}
+        run = StreamState.get(state, "run")[run_id]
+        origin = HalC2.Flows.run_origin(state, run, command["threadId"])
+
+        resume(
+          command,
+          run_id,
+          Map.merge(HalC2.Flows.origin_fields(origin), %{
+            "text" => "",
+            "attachments" => [],
+            "dispatchMode" => %{"type" => "start_immediately"}
+          })
+        )
     end
   end
 
@@ -5869,6 +5872,21 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # The Resume `command` as the message that continues stopped run `run_id`, with `fields`.
+  defp resume(command, run_id, fields) do
+    command
+    |> Map.drop(["context", "manualContinuationOfRunId"])
+    |> Map.merge(fields)
+    |> Map.put("notification", %{
+      "source" => %{"kind" => "system"},
+      "outcome" => "updated",
+      "summary" => "Resumed thread"
+    })
+    |> Map.put("resumedRunId", run_id)
+    |> Map.put("contextChecked", true)
+    |> dispatch()
+  end
+
   # A message's `with_context/2` fields and, for one the MC sends for the agent, what it
   # reports (`notification`, see `message_item/6`) and which delegated task it delivers
   # (`HalC2.Orchestration.Delegation`). One sent as a fresh session (`freshSession`), or a
@@ -8229,7 +8247,58 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  defp continuation_refusal(state, %{"resumedRunId" => run_id} = command)
+       when is_binary(run_id),
+       do: if(goes_on?(command), do: resume_refusal(state, run_id, command))
+
   defp continuation_refusal(_state, _command), do: nil
+
+  # A Resume of a turn the provider took, which says nothing: a request that was never
+  # sent has text, a file or context of its own.
+  defp goes_on?(command) do
+    is_binary(command["resumedRunId"]) and String.trim(command["text"] || "") == "" and
+      (command["attachments"] || []) == [] and command["context"] in [nil, :null]
+  end
+
+  # Why the provider cannot go on with stopped run `run_id`, or nil. It must be the newest
+  # run the thread began still, however far that got, on the provider the thread is on, so of two Resumes sent at
+  # once only the first starts a turn, and the provider must have a conversation saved. A
+  # review's sandbox keeps Claude's out of reach (`HalC2.Claude.ThreadRuntime`).
+  defp resume_refusal(state, run_id, %{"threadId" => thread_id} = command) do
+    thread = StreamState.get(state, "thread")[thread_id]
+    run = StreamState.get(state, "run")[run_id]
+    instance = run["providerInstanceId"] || "codex"
+
+    newest =
+      state
+      |> StreamState.list("run")
+      |> Enum.reject(&(&1["status"] in ~w(queued cancelled rolled_back)))
+      |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+
+    saved =
+      get_in(StreamState.get(state, "provider-thread"), [
+        Entities.provider_thread_id(instance, thread_id),
+        "nativeThreadRef",
+        "nativeId"
+      ])
+
+    cond do
+      not Entities.resumes?(driver_for(instance), HalC2.Acp.version(instance)) or
+        message_instance(thread, command) != instance or
+          get_in(thread, ["plugin", "sandboxed"]) == true ->
+        "This provider cannot resume without a new message. Send a message to continue."
+
+      newest["id"] != run_id or run["status"] != "interrupted" or
+          Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")) ->
+        "This thread can no longer be resumed from that run."
+
+      saved == nil ->
+        "#{HalC2.ThreadMove.provider_name(instance)} has no saved session to resume. Send a message to continue."
+
+      true ->
+        nil
+    end
+  end
 
   # A send that lands after a run ended but before its queue advanced (`start_next/1`
   # runs apart from the run's end) waits behind the messages already queued, which
@@ -9409,6 +9478,8 @@ defmodule HalC2.Orchestration do
         HalC2.Settings.for_project(thread["projectId"])["responseStreamingMode"] || "paragraph",
       interaction_mode: thread["interactionMode"] || "default",
       attachments: attachments,
+      # A Resume of a turn the provider took (`Handoff.bare_resume?/1`).
+      resume: goes_on?(command),
       # A turn the provider started by itself, whose output its runtime already has
       # (a Claude wake, `HalC2.Claude.ThreadRuntime`): the message is not sent to it.
       wake: wake?,
