@@ -74,6 +74,57 @@ defmodule HalC2.Devices.HostTokensTest do
     end
   end
 
+  describe "a token read from a secret provider has no file" do
+    setup do
+      reference = %{"secret" => %{"provider" => "vault", "reference" => "op://vault/item/token"}}
+      vault = %{"kind" => "one_password", "label" => "Work", "config" => %{"account" => "work"}}
+
+      {:ok, _} =
+        write(%{
+          "secretProviders" => %{"vault" => vault},
+          "easDeviceHosts" => %{"eas" => %{"label" => "Cloud", "accessToken" => reference}},
+          "simlockDeviceHosts" => %{
+            "pool" => %{
+              "label" => "Lab pool",
+              "gatewayUrl" => "https://pool.example",
+              "agentToken" => reference
+            },
+            "typed" => %{
+              "label" => "Other pool",
+              "gatewayUrl" => "https://other.example",
+              "agentToken" => %{"value" => @token}
+            }
+          }
+        })
+
+      %{reference: reference}
+    end
+
+    test "and the MC starts with it, deleting only what no host names", %{reference: reference} do
+      [kept] = token_files()
+      stray = Path.join(Path.dirname(kept), "device-token-stray.bin")
+      File.write!(stray, "stray")
+
+      :ok = stop_supervised(Settings)
+      start_supervised!(Settings)
+
+      assert token_files() == [kept]
+      settings = Settings.settings()
+      assert settings["easDeviceHosts"]["eas"]["accessToken"] == reference
+      assert settings["simlockDeviceHosts"]["pool"]["agentToken"] == reference
+      assert HostTokens.token("simlockDeviceHosts", "typed", settings) == {:ok, @token}
+    end
+
+    test "and its host can be removed" do
+      files = token_files()
+      {:ok, _} = write(%{"easDeviceHosts" => %{"eas" => nil}})
+      {:ok, _} = write(%{"simlockDeviceHosts" => %{"pool" => nil}})
+      assert HostTokens.hosts("easDeviceHosts", Settings.settings()) == %{}
+      assert Map.keys(HostTokens.hosts("simlockDeviceHosts", Settings.settings())) == ["typed"]
+      assert token_files() == files
+    end
+  end
+
   test "a host's id is not one another device host has" do
     {:ok, _} = pool(%{})
     eas = %{"easDeviceHosts" => %{"pool" => %{"label" => "Cloud iPhone"}}}
@@ -86,6 +137,9 @@ defmodule HalC2.Devices.HostTokensTest do
     saved = %{"easDeviceHosts" => %{"e" => %{"accessToken" => %{"value" => @token}}}}
     for term <- [typed, saved], do: refute(inspect(Redact.term(term)) =~ @token)
   end
+
+  defp token_files,
+    do: Path.wildcard(Path.join([HalC2.Paths.data_dir(), "secrets", "device-token-*"]))
 
   defp pool(fields) do
     held = read()["simlockDeviceHosts"]["pool"]

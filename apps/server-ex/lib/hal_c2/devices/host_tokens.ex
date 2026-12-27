@@ -343,8 +343,9 @@ defmodule HalC2.Devices.HostTokens do
   @doc "The files of the tokens `settings` name."
   def paths(settings) do
     for {kind, %{token: field}} <- @kinds,
-        {id, %{^field => saved} = host} <- map(settings[kind]),
+        {id, %{^field => %{"valueRedacted" => true} = saved} = host} <- map(settings[kind]),
         path = path(kind, id, host, saved),
+        path != nil,
         do: path
   end
 

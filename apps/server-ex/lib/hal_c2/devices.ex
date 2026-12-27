@@ -1750,14 +1750,23 @@ defmodule HalC2.Devices do
     end
   end
 
+  # Exile monitors the hub's process for this server, so a hub that ends normally says so
+  # here too, under a ref no job has: that is no failure.
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
-    if Map.has_key?(state.watchers, pid) do
-      {:noreply, %{state | watchers: Map.delete(state.watchers, pid)}}
-    else
-      Logger.warning("device job failed: #{inspect(reason)}")
+    job? = Enum.any?(state.jobs, fn {_, {job, _}} -> job == ref end)
 
-      {:noreply,
-       finish_job(state, ref, host_unavailable(@local, "Device support failed unexpectedly."))}
+    cond do
+      Map.has_key?(state.watchers, pid) ->
+        {:noreply, %{state | watchers: Map.delete(state.watchers, pid)}}
+
+      job? or reason != :normal ->
+        Logger.warning("device job failed: #{inspect(reason)}")
+
+        {:noreply,
+         finish_job(state, ref, host_unavailable(@local, "Device support failed unexpectedly."))}
+
+      true ->
+        {:noreply, state}
     end
   end
 

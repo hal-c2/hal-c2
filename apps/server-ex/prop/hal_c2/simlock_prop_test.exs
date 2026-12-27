@@ -11,6 +11,10 @@ defmodule HalC2.SimlockPropTest do
   saved for the other, and the machine's own only by a pool with none at the machine's
   gateway. A pool whose token cannot be read leases nothing.
 
+  An EAS host is saved with each shape of token too, and removed. The settings, started
+  again or not, have it as it was saved, and there is a file for each token that was typed
+  in and is still a host's (`HalC2.Settings.TokenFiles`), and no other.
+
   The gateways are `HalC2.Test.FakeSimlock`, which take every token there is, so a token
   that strays shows as sent.
   """
@@ -20,7 +24,7 @@ defmodule HalC2.SimlockPropTest do
   use PropCheck.StateM
 
   alias HalC2.{Devices, Rpc, Settings}
-  alias HalC2.Devices.Simlock
+  alias HalC2.Devices.{HostTokens, Simlock}
   alias HalC2.Test.FakeSimlock
 
   @moduletag timeout: :infinity
@@ -112,20 +116,24 @@ defmodule HalC2.SimlockPropTest do
 
   # pool: nil or its gateway, token (one of `@tokens`, :unreadable or nil) and limit.
   # open: the thread of each leased device. sent: the tokens each gateway may have seen.
-  def initial_state, do: %{pool: nil, open: [], sent: %{a: [], b: []}}
+  # eas: the EAS host's token as the pool's is, or :no_host.
+  def initial_state, do: %{pool: nil, open: [], sent: %{a: [], b: []}, eas: :no_host}
 
   def command(_state) do
     thread = oneof(@threads)
+    token = oneof([:unreadable, nil | @tokens])
 
     frequency([
-      {4, {:call, __MODULE__, :save, [oneof([:a, :b]), oneof([:unreadable, nil | @tokens])]}},
+      {4, {:call, __MODULE__, :save, [oneof([:a, :b]), token]}},
+      {2, {:call, __MODULE__, :save_eas, [token]}},
+      {1, {:call, __MODULE__, :remove_eas, []}},
       {4, {:call, __MODULE__, :move, [oneof([:a, :b])]}},
       {2, {:call, __MODULE__, :limit, [oneof([1, 2])]}},
       {8, {:call, __MODULE__, :open, [thread]}},
       {3, {:call, __MODULE__, :close, [thread]}},
       {1, {:call, __MODULE__, :remove, []}},
       {1, {:call, __MODULE__, :restart, []}},
-      {1, {:call, __MODULE__, :restart_settings, []}},
+      {2, {:call, __MODULE__, :restart_settings, []}},
       {1, {:call, __MODULE__, :crash, []}}
     ])
   end
@@ -165,6 +173,8 @@ defmodule HalC2.SimlockPropTest do
     do: %{state | open: []}
 
   def next_state(state, _result, {:call, _, :restart_settings, []}), do: state
+  def next_state(state, _result, {:call, _, :save_eas, [token]}), do: %{state | eas: token}
+  def next_state(state, _result, {:call, _, :remove_eas, []}), do: %{state | eas: :no_host}
 
   defp at(%{pool: %{gateway: gateway}} = state, gateway), do: state
   defp at(state, _gateway), do: %{state | open: []}
@@ -193,6 +203,8 @@ defmodule HalC2.SimlockPropTest do
     seen.open == open and
       seen.leased == Map.merge(%{a: 0, b: 0}, if(gateway, do: %{gateway => count}, else: %{})) and
       Enum.all?([:a, :b], &(seen.sent[&1] -- after_it.sent[&1] == [])) and
+      seen.eas == after_it.eas and
+      seen.files == Enum.count([after_it.eas, after_it.pool[:token]], &(&1 in @tokens)) and
       replied?(state, call, reply)
   end
 
@@ -203,16 +215,20 @@ defmodule HalC2.SimlockPropTest do
 
   # --- commands ---------------------------------------------------------------
 
-  def save(gateway, token) do
-    token =
-      case token do
-        nil -> nil
-        :unreadable -> @unreadable
-        token -> %{"value" => token}
-      end
+  def save(gateway, token),
+    do: pool(%{"label" => "Pool", "gatewayUrl" => url(gateway), "agentToken" => sent(token)})
 
-    pool(%{"label" => "Pool", "gatewayUrl" => url(gateway), "agentToken" => token})
+  def save_eas(token), do: eas(%{"label" => "Cloud", "accessToken" => sent(token)})
+  def remove_eas, do: eas(nil)
+
+  defp eas(fields) do
+    {:ok, _} = write(%{"easDeviceHosts" => %{"eas" => fields}})
+    {:ok, seen()}
   end
+
+  defp sent(nil), do: nil
+  defp sent(:unreadable), do: @unreadable
+  defp sent(token), do: %{"value" => token}
 
   # As a client saves it: what it read, with the URL changed.
   def move(gateway) do
@@ -288,6 +304,20 @@ defmodule HalC2.SimlockPropTest do
     List.last(FakeSimlock.requests(gateway)).token
   end
 
+  # The EAS host's token as the model has it.
+  defp eas_token do
+    settings = Settings.settings()
+
+    with true <- is_map_key(HostTokens.hosts("easDeviceHosts", settings), "eas"),
+         {:ok, token} <- HostTokens.token("easDeviceHosts", "eas", settings) do
+      token
+    else
+      false -> :no_host
+      :none -> nil
+      {:error, _message} -> :unreadable
+    end
+  end
+
   # The server's word on which leases it holds; the gateway says when it has the rest back.
   defp seen do
     held = for {{_, id}, lease} <- :sys.get_state(Simlock).leases, do: {lease.gateway, id}
@@ -306,6 +336,9 @@ defmodule HalC2.SimlockPropTest do
     end
 
     %{
+      eas: eas_token(),
+      files:
+        length(Path.wildcard(Path.join([HalC2.Paths.data_dir(), "secrets", "device-token-*"]))),
       open: Enum.sort(for s <- sessions, do: s["threadId"]),
       leased: Map.new(gateways(), fn {name, g} -> {name, length(FakeSimlock.leases(g))} end),
       sent:
