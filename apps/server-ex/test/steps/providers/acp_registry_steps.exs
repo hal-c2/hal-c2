@@ -918,11 +918,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {entry, ctx} = await_acme(ctx, &(get_in(&1, ["auth", "action"]) == nil))
     refute entry["auth"]["action"]
     # The agent heard the answer.
-    Acp.await_stream(thread(ctx), fn _ ->
-      Enum.any?(
-        Acp.log(ctx, "acme"),
-        &(&1["id"] == "url-login-1" and &1["result"] == %{"action" => "accept"})
-      )
+    Acp.await_log(ctx, "acme", fn log ->
+      Enum.any?(log, &(&1["id"] == "url-login-1" and &1["result"] == %{"action" => "accept"}))
     end)
 
     ctx
@@ -1060,7 +1057,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "running"))
     end)
 
-    Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
     ctx
   end
 
@@ -4390,14 +4387,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   defp logged_event(ctx, event) do
-    Acp.await_stream(thread(ctx), fn _ ->
-      Enum.find(Acp.log(ctx, "acme"), &(&1["event"] == event))
-    end)
+    Acp.await_log(ctx, "acme", fn log -> Enum.find(log, &(&1["event"] == event)) end)
   end
 
   step "the MC is waiting on {string} for an answer", %{args: [_]} = context do
     ctx = context |> acme() |> run_on_acme("close output")
-    Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
     ctx
   end
 
@@ -4769,7 +4764,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx = Map.merge(ctx, %{thread: "Copilot", send_message: &send_auto/2})
     running?(thread(ctx))
 
-    Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "copilot", "session/prompt") != [] end)
+    Acp.await_request(ctx, "copilot", "session/prompt")
 
     ctx
   end
@@ -6413,7 +6408,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
        %{args: [_]} = context do
     ctx = context |> acme() |> run_on_acme("wait")
     id = thread(ctx)
-    Acp.await_stream(id, fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
 
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, id)
     text = "ask elicitation/create #{JSON.encode!(@sign_in_page)}"

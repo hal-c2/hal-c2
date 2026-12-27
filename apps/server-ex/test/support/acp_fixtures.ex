@@ -235,6 +235,62 @@ defmodule HalC2.Test.AcpFixtures do
   def requests(ctx, name, method),
     do: Enum.filter(log(ctx, name), &(&1["event"] == "request" and &1["method"] == method))
 
+  @doc "Waits until the fake agent `name` was asked `method`; returns those requests."
+  def await_request(ctx, name, method) do
+    await_log(ctx, name, fn _ ->
+      case requests(ctx, name, method) do
+        [] -> nil
+        requests -> requests
+      end
+    end)
+  end
+
+  @doc """
+  Waits until `fun.(log)` is truthy on what the fake agent `name` logged; returns its
+  value. What only the agent knows is waited for here, not with `await_stream/3`: the
+  thread may say its last word before the agent writes the line.
+  """
+  def await_log(ctx, name, fun) do
+    path = Path.join(dir(ctx), name <> ".log")
+    File.touch!(path)
+
+    # `tail` only says that the file grew; the log is read whole each time.
+    port =
+      Port.open({:spawn_executable, System.find_executable("tail")}, [
+        :binary,
+        args: ["-n", "+1", "-f", path]
+      ])
+
+    try do
+      await_growth(port, fn -> fun.(log(ctx, name)) end)
+    after
+      Port.close(port)
+      flush_port(port)
+    end
+  end
+
+  defp await_growth(port, read) do
+    case read.() do
+      result when result not in [nil, false] ->
+        result
+
+      _ ->
+        receive do
+          {^port, {:data, _}} -> await_growth(port, read)
+        after
+          HalC2.Test.Wait.ms() -> flunk("the agent never logged what the test waits for")
+        end
+    end
+  end
+
+  defp flush_port(port) do
+    receive do
+      {^port, _} -> flush_port(port)
+    after
+      0 -> :ok
+    end
+  end
+
   @doc "Changes the settings document with `fun` (as a client write would land)."
   def put_settings(fun) do
     {settings, version} = HalC2.Settings.get()
