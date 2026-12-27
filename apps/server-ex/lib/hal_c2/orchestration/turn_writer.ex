@@ -2348,6 +2348,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp stopped_by(nil, _reason), do: "Stopped by the provider"
   defp stopped_by(%{"forcedAt" => at}, _reason) when is_binary(at), do: "Force stopped by user"
 
+  # The agent never confirmed the stop, so the MC stopped its process.
+  defp stopped_by(request, :unacknowledged),
+    do:
+      stopped_by(request, nil) <>
+        "; the agent did not acknowledge cancellation before the interrupt timeout"
+
   defp stopped_by(%{"stoppedBy" => "agent", "message" => reason}, _reason)
        when is_binary(reason) and reason != "Interrupt requested",
        do: "Stopped by an agent: #{reason}"

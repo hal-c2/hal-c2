@@ -20,6 +20,7 @@ defmodule HalC2.ProviderEnding do
   alias HalC2.Subprocess.Priority
 
   @retry "Retry the turn; if it keeps failing, check the provider and server logs."
+  @logs "Check the MC's logs for details."
 
   @doc """
   What the user is told of a turn whose session with `name` ended for `reason`. A code
@@ -79,6 +80,37 @@ defmodule HalC2.ProviderEnding do
   end
 
   def exited(_name, _reason), do: nil
+
+  @doc """
+  The failure of a turn whose agent, with `name`, ended while the MC opened its session
+  (`error` marked `"opening"`): how, and where the rest is, in the MC's logs (upstream
+  #28419). nil for anything else, which the caller words. What it printed is not in it.
+  """
+  @spec opening(String.t(), term) :: String.t() | nil
+  def opening(name, %{"opening" => true, "ended" => true} = error) do
+    cond do
+      error["oom"] || error["tooLarge"] ->
+        exited(name, error)
+
+      how = opening_how(error["exitCode"]) ->
+        "#{name} ended while opening its session, #{how}. #{@logs}"
+
+      true ->
+        "#{name} ended while opening its session. #{@logs}"
+    end
+  end
+
+  def opening(_name, _reason), do: nil
+
+  defp opening_how(status) when not is_integer(status), do: nil
+
+  defp opening_how(status) do
+    case signal(status) do
+      nil -> "with exit code #{status}"
+      "SIG" <> _ = name -> ~s(by the signal "#{name}")
+      unnamed -> "by #{unnamed}"
+    end
+  end
 
   @doc """
   `reason`, an error of starting a provider's program or of a call to it, as the words
@@ -172,7 +204,7 @@ defmodule HalC2.ProviderEnding do
 
   # The exit, up to what the program said after it: these sentences' or the connection's
   # ("ACP process exited with code 1\n...").
-  @exit ~r/\A[^\n:]*?\b(?:exited with code \d+|was terminated by (?:SIG[A-Z]+|signal \d+)|ended without an exit status)(?=[:.\n]|\z)/
+  @exit ~r/\A[^\n:]*?\b(?:exited with code \d+|was terminated by (?:SIG[A-Z]+|signal \d+)|ended without an exit status|ended while opening its session(?:, (?:with exit code \d+|by the signal "SIG[A-Z]+"|by signal \d+))?)(?=[:.\n]|\z)/
 
   @doc """
   `failure` without what a program that exited printed, for a caller that decides by its
@@ -259,8 +291,14 @@ defmodule HalC2.ProviderEnding do
   # it could be told.
   defp exit_text(nil), do: "ended without an exit status"
 
-  defp exit_text(status) when status > 128 and status < 160,
-    do: "was terminated by #{Map.get(@signals, status - 128, "signal #{status - 128}")}"
+  defp exit_text(status) do
+    if signal = signal(status),
+      do: "was terminated by #{signal}",
+      else: "exited with code #{status}"
+  end
 
-  defp exit_text(status), do: "exited with code #{status}"
+  defp signal(status) when status > 128 and status < 160,
+    do: Map.get(@signals, status - 128, "signal #{status - 128}")
+
+  defp signal(_status), do: nil
 end

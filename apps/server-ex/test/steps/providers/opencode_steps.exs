@@ -2310,11 +2310,12 @@ defmodule HalC2.Steps.Providers.Opencode do
   end
 
   step "the turn is shown as interrupted", context do
-    World.await_runs(context, @thread, ["interrupted"])
+    title = if context[:provider] == "acme", do: context.thread, else: @thread
+    World.await_runs(context, title, ["interrupted"])
 
     refute Enum.any?(
              StreamState.list(
-               HalC2.Streams.state(World.thread_id(context, @thread)),
+               HalC2.Streams.state(World.thread_id(context, title)),
                "turn-item"
              ),
              &(&1["type"] == "error")

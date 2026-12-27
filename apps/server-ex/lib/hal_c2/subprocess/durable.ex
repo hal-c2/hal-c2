@@ -1129,17 +1129,27 @@ defmodule HalC2.Subprocess.Durable do
   with it. `{:ok, status}` when it reported one.
   """
   def stop(dir, timeout \\ 2_000) do
-    if meta = meta(dir) do
-      if running?(dir) do
-        signal("-TERM", meta["group"])
-        await_gone(dir, div(timeout, 10))
-        if running?(dir), do: signal("-KILL", meta["group"])
-      end
+    meta = meta(dir)
+
+    if meta && running?(dir) do
+      signal("-TERM", meta["group"])
+      await_gone(dir, div(timeout, 10))
+      if running?(dir), do: signal("-KILL", meta["group"])
     end
 
     scope = stop_recorded_scope(dir, :graceful)
     status = read_status(dir)
-    if scope == :ok, do: remove(dir), else: forget(dir)
+
+    if scope == :ok do
+      # What left the program's group was asked by neither signal above, nor by a scope.
+      if meta && !meta["scope"],
+        do: Orphans.ask_moved(meta["group"], meta["mark"], meta["started"])
+
+      remove(dir)
+    else
+      forget(dir)
+    end
+
     if status, do: {:ok, status}, else: {:error, :killed}
   end
 
@@ -1213,8 +1223,10 @@ defmodule HalC2.Subprocess.Durable do
   # helper in a session of its own. `dir` is one of `root/0`'s, never a caller's path.
   # sobelow_skip ["Traversal.FileModule"]
   defp stop_recorded_scope(dir, mode) do
-    with %{"scope" => scope} when is_binary(scope) <- meta(dir),
+    with %{"scope" => scope} = meta when is_binary(scope) <- meta(dir),
          {:error, reason} <- Scopes.stop(scope, mode) do
+      Orphans.log_left(meta["mark"], meta["started"])
+
       case File.write(Path.join(dir, "unstopped"), "") do
         :ok -> Orphans.scopes_unreaped({:not_stopped, scope, reason})
         {:error, unwritten} -> Orphans.scope_unmarked({:not_stopped, scope, reason, unwritten})

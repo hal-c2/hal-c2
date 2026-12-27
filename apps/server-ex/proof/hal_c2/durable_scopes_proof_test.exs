@@ -79,6 +79,8 @@ defmodule HalC2.DurableScopesProofTest do
         "runs systemctl and systemd-run off the caller's links and mailbox",
 
       # Orphans fallback & helper functions
+      "HalC2.Subprocess.Orphans.ask_moved/3" =>
+        "the SIGTERM ahead of the mark sweep's kill, where no scope holds the program",
       "HalC2.Subprocess.Orphans.dir/0" => @fallback,
       "HalC2.Subprocess.Orphans.gone?/1" => @fallback,
       "HalC2.Subprocess.Orphans.holds_own?/3" => @fallback,
@@ -87,6 +89,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.kill_args/2" => @fallback,
       "HalC2.Subprocess.Orphans.left_behind/3" =>
         "looks for what a cancelled clone's git left running; signals and reaps nothing",
+      "HalC2.Subprocess.Orphans.log_left/2" =>
+        "names in the log what a failed stop left running; signals and reaps nothing",
       "HalC2.Subprocess.Orphans.member/3" => @fallback,
       "HalC2.Subprocess.Orphans.new_mark/0" => @fallback,
       "HalC2.Subprocess.Orphans.older?/2" => @fallback,

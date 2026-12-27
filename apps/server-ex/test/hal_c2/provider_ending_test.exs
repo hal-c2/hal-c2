@@ -243,6 +243,31 @@ defmodule HalC2.ProviderEndingTest do
     end
   end
 
+  # Upstream #28419.
+  test "an agent that ended while its session opened says how, and where to look" do
+    logs = "Check the MC's logs for details."
+
+    for {error, how} <- [
+          {%{"exitCode" => 3}, "Acme ended while opening its session, with exit code 3. #{logs}"},
+          {%{"exitCode" => 137},
+           ~s(Acme ended while opening its session, by the signal "SIGKILL". #{logs})},
+          {%{"exitCode" => 159}, "Acme ended while opening its session, by signal 31. #{logs}"},
+          {%{}, "Acme ended while opening its session. #{logs}"},
+          {%{"oom" => true, "exitCode" => 137}, UserFacingErrors.turn_failure(:oom_killed)}
+        ] do
+      error = Map.merge(%{"ended" => true, "message" => "ACP process exited"}, error)
+      assert ProviderEnding.opening("Acme", Map.put(error, "opening", true)) == how
+      # Ended at any other time, it has the words of that.
+      assert ProviderEnding.opening("Acme", error) == nil
+      assert ProviderEnding.own_words(how <> "\nrate limit") =~ how |> String.split(". ") |> hd()
+
+      unless error["oom"],
+        do: refute(ProviderEnding.own_words(how <> "\nrate limit") =~ "rate limit")
+    end
+
+    assert ProviderEnding.opening("Acme", :closed) == nil
+  end
+
   test "an exit's own words leave out what the program said" do
     for {failure, words} <- [
           {"Codex exited with code 1: 429 rate limit", "Codex exited with code 1"},
