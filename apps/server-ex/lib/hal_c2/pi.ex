@@ -359,10 +359,7 @@ defmodule HalC2.Pi do
   end
 
   @doc "Instance `id`'s workspace snapshots (`refresh_workspace/2`), each with its `cwd`."
-  def workspaces(id) do
-    for {cwd, snapshot} <- :persistent_term.get({HalC2.Acp, id, :workspaces}, %{}),
-        do: Map.put(snapshot, "cwd", cwd)
-  end
+  defdelegate workspaces(id), to: HalC2.Acp
 
   defp workspace_commands(instance, cwd) do
     with {:contain, {:ok, contain}} <-

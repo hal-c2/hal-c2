@@ -108,6 +108,42 @@ defmodule HalC2.MuseModelSwitchTest do
     assert [_before, _after] = String.split(sent(fake), "never sent")
   end
 
+  # Muse answered the turn's start with a refusal, so it has not read the message either.
+  test "a message Muse refused goes along with the next one, once", %{fake: fake} do
+    assert {"completed", _} = turn("m1", "fake/one", "remember the walrus")
+
+    config(fake, %{"refuseStart" => %{"message" => "The session is busy."}})
+    assert {"failed", ""} = turn("m2", "fake/one", "refused one")
+    assert run("m2")["unsent"] == true
+    asked = length(starts(fake))
+
+    config(fake, %{})
+    assert {"completed", _} = turn("m3", "fake/one", "what was it")
+    assert [told] = Enum.drop(starts(fake), asked)
+    assert [_before, after_it] = String.split(told, "refused one")
+    assert after_it =~ "what was it"
+
+    assert {"completed", _} = turn("m4", "fake/one", "and now")
+    assert [_, last] = Enum.drop(starts(fake), asked)
+    refute last =~ "refused one"
+  end
+
+  # An internal error says nothing of whether Muse took the turn: told again, it could
+  # do the work twice.
+  test "a message Muse may have read is not told again", %{fake: fake} do
+    assert {"completed", _} = turn("m1", "fake/one", "remember the walrus")
+
+    config(fake, %{"refuseStart" => %{"message" => "Internal error", "code" => -32603}})
+    assert {"failed", ""} = turn("m2", "fake/one", "refused one")
+    refute run("m2")["unsent"]
+    asked = length(starts(fake))
+
+    config(fake, %{})
+    assert {"completed", _} = turn("m3", "fake/one", "what was it")
+    assert [told] = Enum.drop(starts(fake), asked)
+    refute told =~ "refused one"
+  end
+
   # HalC2.AcpModelSwitchPropTest found it in ACP: "Stop session" took the runtime that
   # still owed the new session the thread, and the next turn resumed that session.
   test "a lost session is handed the thread after a failed switch and a stopped session",
@@ -168,13 +204,15 @@ defmodule HalC2.MuseModelSwitchTest do
     |> Enum.find(&(&1["userMessageId"] == message))
   end
 
-  # What Muse was asked to start turns with.
-  defp sent(fake) do
+  # What Muse was asked to start turns with, those it refused too.
+  defp sent(fake), do: Enum.join(starts(fake), "\n")
+
+  defp starts(fake) do
     Path.join(fake, "log.jsonl")
     |> File.read!()
     |> HalC2.Test.Jsonl.decode()
     |> Enum.filter(&(get_in(&1, ["recv", "method"]) == "turn/start"))
-    |> Enum.map_join("\n", &JSON.encode!(get_in(&1, ["recv", "params", "input"])))
+    |> Enum.map(&JSON.encode!(get_in(&1, ["recv", "params", "input"])))
   end
 
   defp turn(id, model, text) do

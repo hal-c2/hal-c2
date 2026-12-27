@@ -383,6 +383,20 @@ defmodule HalC2.Steps.Providers.Muse do
   defp items(context, type),
     do: context |> state() |> StreamState.list("turn-item") |> Enum.filter(&(&1["type"] == type))
 
+  # Muse ran the scenario's one turn in `root`, and was given no other name for it.
+  defp assert_turn_ran_in(context, root) do
+    assert [%{"cwd" => ^root}] =
+             Enum.filter(
+               FakeAcp.starts(context),
+               &("serve" in &1["argv"] and "--disable-write" not in &1["argv"])
+             )
+
+    assert [%{"workspaceRoot" => ^root}] = received(context, "session/start")
+    assert [%{"workspaceRoots" => [^root]}] = received(context, "turn/start")
+    assert replies(context) == ["Reply to hello Muse after []"]
+    context
+  end
+
   # --- enabling and status ---
 
   step "Muse Code is installed but not enabled", context do
@@ -461,6 +475,41 @@ defmodule HalC2.Steps.Providers.Muse do
     context
   end
 
+  step "the Muse launcher exits nonzero reporting that its installed binary is missing",
+       context do
+    install(context, %{
+      "versionExit" => 1,
+      "versionError" => "error: the installed binary is missing: /opt/muse/bin/muse-core"
+    })
+  end
+
+  step "the MC checks Muse's status", context do
+    FakeAcp.probe("muse")
+    {_, context} = FakeAcp.open_config(context)
+    context
+  end
+
+  step "the status says Muse Code has not finished installing and tells the user to run {string} on the host and refresh",
+       %{args: [command]} = context do
+    assert %{"status" => "error", "message" => message} = muse(context)
+    assert message =~ "Muse Code has not finished installing."
+    assert message =~ "Run `#{command}` on this machine"
+    assert message =~ "refresh its status"
+    context
+  end
+
+  step "Muse Code offers the model {string}", %{args: [id]} = context do
+    # Muse labels it with its id.
+    model = %{"modelId" => id, "providerId" => "meta", "displayLabel" => id, "isDefault" => true}
+    context |> install(%{"models" => [model]}) |> Map.merge(%{picker_instance: "muse", model: id})
+  end
+
+  step "the model is listed as {string}", %{args: [name]} = context do
+    assert [%{"slug" => slug, "name" => ^name}] = muse(context)["models"]
+    assert slug == context.model
+    context
+  end
+
   step "Muse Code is listed with the models from Muse's catalog", context do
     {providers, context} =
       FakeAcp.await_providers(context, fn providers ->
@@ -491,6 +540,54 @@ defmodule HalC2.Steps.Providers.Muse do
 
   step "the turn runs on the user's own Muse Code installation", context do
     assert_runs_on(context, FakeAcp.fake(context).bin)
+  end
+
+  step "the project {string} is opened through a symbolic link to its folder",
+       %{args: [title]} = context do
+    project = World.project(context, title)
+    link = Path.join(Mc.tmp_dir(context.mc, "links"), "shop")
+    File.ln_s!(project.root, link)
+
+    {:ok, %{"workspaceRoot" => ^link}} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "workspaceRoot" => link
+      })
+
+    HalC2.Streams.flush_shell(project.id)
+    install(context)
+  end
+
+  step "Muse Code runs the turn in the folder the link points to", context do
+    assert_turn_ran_in(context, World.project(context).root)
+  end
+
+  # This disk tells case apart, so the folder is there under one name only, as macOS
+  # lists it, once the project was added under the other.
+  step "the project was added as {string} while the folder on disk is {string}",
+       %{args: [added, on_disk]} = context do
+    root = HalC2.Test.Mc.Host.path(context, added)
+    File.mkdir_p!(root)
+    World.git!(root, ~w(init -q -b main))
+    context = World.create_project(context, "eevee", %{"workspaceRoot" => root})
+    File.rename!(root, HalC2.Test.Mc.Host.path(context, on_disk))
+    install(context)
+  end
+
+  step "the user sends a message to Muse Code in that project", context do
+    selection = %{"instanceId" => "muse", "model" => "fake/one"}
+
+    context
+    |> World.create_thread("Work", "eevee", %{
+      "modelSelection" => selection,
+      "runtimeMode" => "full-access"
+    })
+    |> Map.merge(%{
+      thread: "Work",
+      assert_ran_in: &assert_turn_ran_in(&1, HalC2.Test.Mc.Host.path(&1, &2))
+    })
+    |> turn("hello Muse")
   end
 
   step "that Muse Code binary runs the turn", context do
@@ -1734,6 +1831,77 @@ defmodule HalC2.Steps.Providers.Muse do
     refute text =~ "third"
     assert text =~ "where are we"
     context
+  end
+
+  # --- the web, and what Muse keeps to itself ---
+
+  step "Muse Code searches the web and finds three pages", context do
+    pages =
+      for n <- 1..3 do
+        %{
+          "title" => "Page #{n}",
+          "url" => "https://example.com/#{n}",
+          "snippet" => "What page #{n} says."
+        }
+      end
+
+    context
+    |> tool_turn("web_search", %{"query" => "elixir"}, JSON.encode!(%{"results" => pages}))
+    |> Map.put(:pages, pages)
+  end
+
+  step "the search shows three results, each with its title, link and snippet", context do
+    assert [%{"status" => "completed", "patterns" => ["elixir"], "results" => results}] =
+             items(context, "web_search")
+
+    assert length(results) == 3
+    assert results == context.pages
+    context
+  end
+
+  step "Muse Code fetches {string}", %{args: [url]} = context do
+    tool_turn(context, "web_fetch", %{"url" => url}, "# Docs\n\nHow to start.")
+  end
+
+  step "the fetch shows one result linking {string}", %{args: [url]} = context do
+    assert [%{"status" => "completed", "results" => results}] = items(context, "web_search")
+    assert results == [%{"url" => url, "snippet" => "# Docs\n\nHow to start."}]
+    context
+  end
+
+  step "Muse Code runs a turn that reminds itself of its skills", context do
+    reminder = %{
+      "as" => "reminder",
+      "kind" => "reminderChild",
+      "fallbackText" => "Reminder child session"
+    }
+
+    item_turn(context, [reminder, %{"as" => "reminder", "status" => "completed"}])
+  end
+
+  step "the timeline shows no row for that reminder", context do
+    state = state(context)
+    kinds = for item <- StreamState.list(state, "turn-item"), do: item["type"]
+    assert Enum.sort(kinds -- ["checkpoint"]) == ["assistant_message", "user_message"]
+    assert StreamState.list(state, "subagent") == []
+    assert replies(context) == ["Done."]
+    context
+  end
+
+  # A turn in which Muse runs `tool`, which answers `output`.
+  defp tool_turn(context, tool, args, output) do
+    call = %{"as" => "call", "kind" => "toolCall", "tool" => tool, "args" => JSON.encode!(args)}
+    done = %{"as" => "call", "status" => "completed", "visibleOutput" => output}
+    item_turn(context, [call, done])
+  end
+
+  defp item_turn(context, items) do
+    steps = Enum.map(items, &%{"item" => &1}) ++ [%{"text" => "Done."}]
+
+    context
+    |> install(%{}, turns: [%{"match" => "go on", "steps" => steps}])
+    |> FakeAcp.thread()
+    |> turn("go on")
   end
 
   # --- HAL-C2's tools ---

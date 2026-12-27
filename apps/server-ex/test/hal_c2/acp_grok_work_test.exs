@@ -60,7 +60,7 @@ defmodule HalC2.Acp.GrokWorkTest do
     test "a result Grok owes holds the answered turn until it is read and Grok is quiet" do
       ended = {:told_ended, "a", "completed", %{}}
       {[_, _, [_, wait], []], work} = run([:turn, {:started, "a", @command}, ended, :answered])
-      assert wait == {:wait, "a", 60_000}
+      assert wait == {:wait, "a", :result, 60_000}
       assert GrokWork.held?(work)
 
       {[_ended, quiet, stale, settled], work} =
@@ -77,9 +77,17 @@ defmodule HalC2.Acp.GrokWorkTest do
       later = {:ended, "b", "completed", %{}}
 
       {changes, _work} =
-        run([:turn, ended, :answered, later, {:waited, "a"}, {:waited, "a"}, {:waited, "b"}])
+        run([
+          :turn,
+          ended,
+          :answered,
+          later,
+          {:waited, "a", :result},
+          {:waited, "a", :result},
+          {:waited, "b", :report}
+        ])
 
-      assert Enum.drop(changes, 3) == [[{:wait, "b", 25_000}], [], [], [:settle]]
+      assert Enum.drop(changes, 3) == [[{:wait, "b", :report, 25_000}], [], [], [:settle]]
     end
 
     test "what Grok says is its report on every task it owes one, and no task's result" do
@@ -96,17 +104,69 @@ defmodule HalC2.Acp.GrokWorkTest do
 
       {changes, work} = run([:said, {:checked, "a", "completed", %{}}], work)
       assert changes == [[], []]
-      assert GrokWork.waits(work) == [{:wait, "c", 60_000}]
+      assert GrokWork.waits(work) == [{:wait, "c", :result, 60_000}]
 
       assert {[[{:quiet, 1, 3_000}]], _work} = run([{:checked, "c", "completed", %{}}], work)
+    end
+
+    test "a reminder has the turn wait for a result, also after a notice of the same end" do
+      ended = {:ended, "a", "failed", %{}}
+      told = {:told_ended, "a", "completed", %{}}
+      {changes, work} = run([:turn, {:started, "a", @command}, ended, told, :answered])
+      assert Enum.drop(changes, 3) == [[{:wait, "a", :result, 60_000}], []]
+      assert GrokWork.held?(work)
+
+      # Said again, or once the wait for it is over, it is not waited for again.
+      {changes, work} = run([told, {:waited, "a", :result}, :turn, told, :answered], work)
+      assert changes == [[], [:settle], [], [], [:settle]]
+      refute GrokWork.held?(work)
+    end
+
+    test "the wait for a report does not end the wait for the result that replaced it" do
+      {_changes, work} =
+        run([
+          :turn,
+          {:told_ended, "b", "completed", %{}},
+          :answered,
+          {:ended, "a", "completed", %{}},
+          {:told_ended, "a", "completed", %{}},
+          {:waited, "b", :result}
+        ])
+
+      assert {[[], [:settle]], _work} =
+               run([{:waited, "a", :report}, {:waited, "a", :result}], work)
+    end
+
+    test "a result Grok fetched, or a kill, leaves a later reminder nothing to wait for" do
+      for word <- [{:checked, "a", "completed", %{}}, {:killed, "a", "cancelled", %{}}],
+          first <- [[], [{:ended, "a", "completed", %{}}], [{:told_ended, "a", "failed", %{}}]] do
+        told = {:told_ended, "a", "cancelled", %{}}
+        events = [:turn, {:started, "a", @command}] ++ first ++ [word, told, :answered]
+        {changes, _work} = run(events)
+        assert Enum.take(changes, -2) == [[], [:settle]]
+      end
+    end
+
+    test "a result fetched after the end is the task's output, once" do
+      result = {:checked, "a", "completed", %{output: "all of it"}}
+
+      for ended <- [{:ended, "a", "failed", %{}}, {:told_ended, "a", "failed", %{}}] do
+        {changes, _work} = run([:turn, {:started, "a", @command}, ended, result, result])
+        assert Enum.take(changes, -2) == [[{:output, "a", "all of it"}], []]
+      end
+
+      {changes, _work} = run([:turn, {:started, "a", @command}, result, result])
+      assert [[{:ended, "a", "completed", %{output: "all of it"}}], []] = Enum.take(changes, -2)
     end
 
     test "a Stop ends what runs, and later word of it changes nothing" do
       {_changes, work} = run([:turn, {:started, "a", @command}, :over, :stopped])
       refute GrokWork.held?(work)
 
-      late = [{:told_ended, "a", "completed", %{}}, :said, :answered, {:quiet, 1}, {:waited, "a"}]
-      assert {[[], [], [], [], []], _work} = run(late, work)
+      told = {:told_ended, "a", "completed", %{}}
+      late = [told, :said, :answered, {:quiet, 1}, {:waited, "a", :result}]
+      assert {[[], [], [], [], []], work} = run(late, work)
+      assert {[[], [], [:settle]], _work} = run([:turn, told, :answered], work)
     end
 
     test "a turn that replaces the Grok before it still ends with its answer" do
@@ -117,7 +177,7 @@ defmodule HalC2.Acp.GrokWorkTest do
     test "the waits still due are known to a runtime that takes the turn over" do
       ended = {:told_ended, "a", "completed", %{}}
       {_changes, work} = run([:turn, ended, :answered])
-      assert GrokWork.waits(work) == [{:wait, "a", 60_000}]
+      assert GrokWork.waits(work) == [{:wait, "a", :result, 60_000}]
       {_changes, work} = run([{:checked, "a", "completed", %{}}], work)
       assert GrokWork.waits(work) == [{:quiet, 1, 3_000}]
     end
@@ -168,6 +228,29 @@ defmodule HalC2.Acp.GrokWorkTest do
 
     assert a =~ "Status: failed"
     assert b =~ "boom"
+  end
+
+  test "checked/2 takes a header a task printed for its output" do
+    other = "=== Task b ===\nStatus: completed\nExit Code: 0"
+    text = "=== Task a ===\nStatus: running\n=== Output ===\n#{other}\n"
+    checked = fn text, asked -> GrokWork.checked(call(%{"content" => said(text)}), asked) end
+
+    # Of a task that was not asked for, or of the task itself.
+    assert [{:checked, "a", "running", %{output: output}}] = checked.(text, ["a"])
+    assert output =~ other
+    assert [{:checked, "a", "running", _}] = checked.(text <> "=== Task a ===\n", ["a"])
+
+    # Of another one asked for: two of its headers say nothing of it.
+    own = "=== Task b ===\nStatus: running\n"
+    assert [{:checked, "a", "running", _}] = checked.(text <> own, ["a", "b"])
+
+    # In an answer that names no task.
+    unnamed = "Status: running\n=== Output ===\n#{other}\n"
+    assert [{:checked, "a", "running", _}] = checked.(unnamed, ["a"])
+
+    # A header is a line of its own.
+    inline = "=== Task a ===\nStatus: running\n=== Output ===\nsee === Task b === exit code: 0\n"
+    assert [{:checked, "a", "running", _}] = checked.(inline, ["a", "b"])
   end
 
   test "checked/2 lets an answer that names no task speak only for a single one" do

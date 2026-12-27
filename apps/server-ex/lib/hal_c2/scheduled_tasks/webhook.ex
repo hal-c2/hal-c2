@@ -285,8 +285,8 @@ defmodule HalC2.ScheduledTasks.Webhook do
   joiner (U+2060), and a `…-context:` or `…-citation:` link scheme is broken after its
   dash. Every reader of a `$skill`, `@file` or `[label](hal-c2-context://…)` mention
   wants a name or a scheme right after its sign (`HalC2.Claude.Skills.dispatch/2`,
-  `HalC2.Acp.cursor_skill_mentions/4`, `HalC2.Pi.expand_skills/2`,
-  `HalC2.ComposerContext`, and the providers' own), and here none is: a value carrying
+  `HalC2.Acp.cursor_skill_mentions/4`, `HalC2.Acp.GrokSkills.command/4`,
+  `HalC2.Pi.expand_skills/2`, `HalC2.ComposerContext`, and the providers' own), and here none is: a value carrying
   joiners of its own gets one more. The joiner is invisible and the text reads the same.
   Bytes that are not UTF-8 become U+FFFD, as a prompt is text.
   """

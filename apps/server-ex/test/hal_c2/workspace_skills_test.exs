@@ -1,5 +1,5 @@
 defmodule HalC2.WorkspaceSkillsTest do
-  # What Codex and Pi offer in a project's folder is read by starting them there, where
+  # What Codex, Pi and Grok offer in a project's folder is read by starting them there, where
   # they load its configuration (hal-c2#3993).
   use ExUnit.Case, async: false
 
@@ -9,7 +9,8 @@ defmodule HalC2.WorkspaceSkillsTest do
   @support Path.expand("../support", __DIR__)
   @agents [
     codex: {HalC2.Codex.Provider, "codex", "fake_codex.py"},
-    pi: {HalC2.Pi, "pi", "fake_pi_rpc.py"}
+    pi: {HalC2.Pi, "pi", "fake_pi_rpc.py"},
+    grok: {HalC2.Acp.GrokSkills, "grok", "fake_acp_scripted.py"}
   ]
 
   setup %{tmp_dir: dir} do
@@ -19,7 +20,8 @@ defmodule HalC2.WorkspaceSkillsTest do
     Env.put_app(:home, dir)
     Env.put_system("FAKE_DIR", dir)
     Env.put_system("CODEX_HOME", Path.join(dir, "codex-home"))
-    File.write!(Path.join(dir, "config.json"), JSON.encode!(%{"commands" => [tidy()]}))
+    config = %{"commands" => [tidy()], "skills" => [grok_tidy()]}
+    File.write!(Path.join(dir, "config.json"), JSON.encode!(config))
     log = Path.join(dir, "starts")
 
     start_supervised!(HalC2.Settings)
@@ -56,12 +58,13 @@ defmodule HalC2.WorkspaceSkillsTest do
   end
 
   # The folders kept as read.
-  defp read(HalC2.Pi, id), do: HalC2.Pi.workspaces(id)
-
-  defp read(provider, id),
+  defp read(HalC2.Codex.Provider = provider, id),
     do: Map.values(:persistent_term.get({provider, id, :workspaces}, %{}))
 
+  defp read(_agent, id), do: HalC2.Acp.workspaces(id)
+
   defp tidy, do: %{"name" => "skill:tidy", "source" => "skill", "path" => "/skills/tidy"}
+  defp grok_tidy, do: %{"name" => "tidy", "source" => %{"path" => "/skills/tidy"}}
 
   # The composer of a new draft shows them before a thread records its worktree.
   defp worktree(ctx) do
@@ -89,7 +92,8 @@ defmodule HalC2.WorkspaceSkillsTest do
 
       assert ctx.agent.refresh_workspace(ctx.id, worktree) == :ok
       assert [%{contained: true, command: command}] = FakeBwrap.starts(ctx.log, worktree)
-      assert command =~ if(ctx.id == "pi", do: "--no-approve", else: ~s(trust_level="untrusted"))
+      untrusted = %{"pi" => "--no-approve", "codex" => ~s(trust_level="untrusted")}
+      assert command =~ Map.get(untrusted, ctx.id, "inspect --json")
     end
 
     @tag agent: module, id: id
@@ -111,7 +115,10 @@ defmodule HalC2.WorkspaceSkillsTest do
       assert FakeBwrap.starts(ctx.log, ctx.app) == []
       assert read(ctx.agent, ctx.id) == []
     end
+  end
 
+  # Grok's list takes no word on trust.
+  for {name, {module, id, _}} <- Keyword.delete(@agents, :grok) do
     @tag agent: module, id: id
     test "#{name} is told whether the project is trusted", ctx do
       for {trusted, told} <- [{true, false}, {false, true}] do
