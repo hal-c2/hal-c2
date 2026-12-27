@@ -23,6 +23,9 @@ config :logger, level: :warning
 # name a fake.
 config :hal_c2, editor_systemctl: false
 
+# Nor do they ask this machine's file manager to show a file.
+config :hal_c2, editor_gdbus: false
+
 # Text generation never reaches a real model; tests that need it set a fake.
 config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",

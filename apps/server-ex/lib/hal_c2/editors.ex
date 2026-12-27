@@ -385,7 +385,9 @@ defmodule HalC2.Editors do
              %{"_tag" => "ExternalLauncherUnsupportedEditorError", "editor" => "file-manager"}}
 
           command ->
-            launch(command, show(command, target, reveal), input)
+            if command == "xdg-open" and selected_on_linux?(target, reveal),
+              do: {:ok, nil},
+              else: launch(command, show(command, target, reveal), input)
         end
     end
   end
@@ -938,10 +940,10 @@ defmodule HalC2.Editors do
   # path an agent or a cloned repository controls (a planted shortcut, script or app).
   # On macOS and Windows a folder opens only when it is a plain one: not a link, and with
   # no extension, since `open` launches a `.app` bundle and Explorer runs a shell folder
-  # named `x.{CLSID}`. xdg-open has no way to select a file, so on Linux a file shows its
-  # folder. Explorer's `/select,` goes in an argument of its own so a path with a space
-  # is quoted on its own (written to Microsoft's documented form; unverified on a real
-  # Windows host, like #397).
+  # named `x.{CLSID}`. xdg-open has no way to select a file, so on Linux it shows the
+  # file's folder when `selected_on_linux?/2` could not. Explorer's `/select,` goes in an
+  # argument of its own so a path with a space is quoted on its own (written to Microsoft's
+  # documented form; unverified on a real Windows host, like #397).
   defp show("xdg-open", target, _reveal) do
     path = expand(target)
     [if(File.dir?(path), do: path, else: Path.dirname(path))]
@@ -958,6 +960,38 @@ defmodule HalC2.Editors do
     path = expand(target)
     windows = String.replace(path, "/", "\\")
     if reveal or not plain_folder?(path), do: ["/select,", windows], else: [windows]
+  end
+
+  # Whether the desktop's file manager showed the target selected in its folder, asked over
+  # D-Bus as freedesktop.org's file manager interface has it. False for a folder that is
+  # only to be opened, and when there is no `gdbus`, no file manager answers to the
+  # interface, or it does not answer in time. `config :hal_c2, editor_gdbus:` names the
+  # command in tests, false for none.
+  defp selected_on_linux?(target, reveal) do
+    path = expand(target)
+
+    with true <- reveal or not File.dir?(path),
+         name when is_binary(name) <- Application.get_env(:hal_c2, :editor_gdbus, "gdbus"),
+         gdbus when gdbus != nil <- System.find_executable(name) do
+      # Everything GVariant's text form gives a meaning to is percent-encoded.
+      uri = "file://" <> URI.encode(path, &(URI.char_unreserved?(&1) or &1 == ?/))
+
+      call =
+        ~w(call --session --dest org.freedesktop.FileManager1
+           --object-path /org/freedesktop/FileManager1
+           --method org.freedesktop.FileManager1.ShowItems) ++ [~s(["#{uri}"]), ""]
+
+      lookup(
+        fn ->
+          # Raises when gdbus fails.
+          Exile.stream!([gdbus | call], stderr: :disable) |> Stream.run()
+          true
+        end,
+        false
+      )
+    else
+      _ -> false
+    end
   end
 
   # `config :hal_c2, host_root:` puts a stand-in host's folders (a drive that exists only
