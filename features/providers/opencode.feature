@@ -620,7 +620,7 @@ Feature: OpenCode
     Then OpenCode Go shows its windows read through the Console API key
 
   # Upstream #19636: a probe timeout cached an empty command list for good.
-  @backlog @priority-low
+  @mc @priority-low
   Scenario: OpenCode's workspace commands are read again after a probe times out
     Given OpenCode's workspace command list did not arrive within ten seconds
     When the MC checks OpenCode again
@@ -957,7 +957,7 @@ Feature: OpenCode
       | situation                                             | completeness |
       | the event stream reconnected during the turn          | partial      |
 
-  @backlog @priority-low
+  @mc @priority-low
   Scenario: A step's tokens are counted once
     When OpenCode reports the tokens of one step several times
     Then the turn's token usage counts that step once
@@ -1611,7 +1611,7 @@ Feature: OpenCode
     Then the prompt and its reply appear in the HAL-C2 thread
 
   # Upstream #31074: opening the $ picker in a cold OpenCode directory cached an empty skill list.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: OpenCode waits for a cold directory scan before caching its skills
     Given the OpenCode server has not yet served project "shop"
     When the user opens the "$" skill picker in "shop"
@@ -1718,7 +1718,7 @@ Feature: OpenCode
     Then both calls leave the running list and the resumed call shows its own result
 
   # Upstream #36430: OpenCode 1.x reports context usage without a selected variant.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: OpenCode 1.x reports context usage without a selected variant
     Given the model catalog lists a context limit and the thread uses the default variant
     When an OpenCode 1.x turn reports its usage

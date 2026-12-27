@@ -3683,6 +3683,99 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # OpenCode loads a folder when a session is opened there, its scan for skills included.
+  step ~r|^the OpenCode server has not yet served project "(?<name>[^"]+)"$|,
+       %{args: [name]} = context do
+    context =
+      context |> cold(%{"waitForFileOn" => %{"session/new" => "scanned"}}) |> skills_of(name)
+
+    assert asked_for_commands(context) == 0
+    context
+  end
+
+  step ~r|^the user opens the "\$" skill picker in "(?<name>[^"]+)"$|,
+       %{args: [name]} = context do
+    {_, context} = context |> skills_of(name) |> FakeAcp.open_config()
+    id = System.unique_integer([:positive])
+    params = %{"instanceId" => "opencode", "cwd" => context.skills_cwd}
+
+    client =
+      Mc.rpc(World.client(context), context.mc.environment, id, "server.refreshProviders", params)
+
+    context |> World.put_client(client) |> Map.put(:skills_read, id)
+  end
+
+  step "HAL-C2 waits for OpenCode's directory scan to finish instead of caching an empty skill list",
+       context do
+    await_fake(context, fn _log -> asked_for_commands(context) == 1 end)
+    client = Mc.refute_frame(World.client(context), Mc.reply?(context.skills_read))
+    assert FakeAcp.entry("opencode")["workspaceSnapshots"] == []
+
+    File.write!(Path.join(FakeAcp.fake(context).dir, "scanned"), "")
+    {reply, client} = Mc.await(client, Mc.reply?(context.skills_read))
+    assert reply["t"] == "rpc.result"
+    assert offered(context) == ["deploy"]
+    World.put_client(context, client)
+  end
+
+  step "OpenCode's workspace command list did not arrive within ten seconds", context do
+    context = context |> cold(%{}) |> skills_of("shop")
+    {{:ok, _}, context} = read_commands(context)
+    assert offered(context) == ["deploy"]
+
+    # The read's bound, shortened, and an OpenCode that never sends its list.
+    World.put_app_env(:opencode_workspace_timeout_ms, 300)
+    FakeAcp.configure(context, &Map.put(&1, "hangMethods", ["session/new"]))
+    {{:error, _, _}, context} = read_commands(context)
+    Application.delete_env(:hal_c2, :opencode_workspace_timeout_ms)
+    FakeAcp.configure(context, &Map.put(&1, "hangMethods", []))
+    Map.put(context, :asked_before, asked_for_commands(context))
+  end
+
+  step "the MC checks OpenCode again", context do
+    assert %{"models" => [_ | _]} = FakeAcp.probe("opencode")
+    context
+  end
+
+  step "the commands it read before are still offered", context do
+    assert offered(context) == ["deploy"]
+    context
+  end
+
+  step "the command list is asked for again", context do
+    FakeAcp.configure(context, &Map.put(&1, "availableCommands", [%{"name" => "ship"}]))
+    {{:ok, _}, context} = read_commands(context)
+    assert asked_for_commands(context) == context.asked_before + 1
+    assert offered(context) == ["ship"]
+    context
+  end
+
+  defp cold(context, config) do
+    deploy = %{"name" => "deploy", "description" => "Deploy the project"}
+    probed(context, Map.put(config, "availableCommands", [deploy]))
+  end
+
+  defp skills_of(context, project),
+    do: Map.put(context, :skills_cwd, World.project(context, project).root)
+
+  defp read_commands(context) do
+    params = %{"instanceId" => "opencode", "cwd" => context.skills_cwd}
+    World.call(context, "server.refreshProviders", params)
+  end
+
+  # How often a session was opened in the project's folder, which is how it is read.
+  defp asked_for_commands(%{skills_cwd: cwd} = context) do
+    Enum.count(FakeAcp.log(context), fn line ->
+      match?(%{"recv" => %{"method" => "session/new", "params" => %{"cwd" => ^cwd}}}, line)
+    end)
+  end
+
+  # What the folder's lists hold.
+  defp offered(%{skills_cwd: cwd}) do
+    [%{"cwd" => ^cwd} = lists] = FakeAcp.entry("opencode")["workspaceSnapshots"]
+    Enum.map(lists["slashCommands"] ++ lists["skills"], & &1["name"])
+  end
+
   # --- attachments -----------------------------------------------------------------------------
 
   @png "PNGDATA-not-a-real-png"
