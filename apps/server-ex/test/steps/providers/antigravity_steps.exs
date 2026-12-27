@@ -2199,6 +2199,9 @@ defmodule HalC2.Steps.Providers.Antigravity do
       context[:self_settle] ->
         HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "completes")
 
+      context[:counted_provider] ->
+        HalC2.Steps.Providers.TurnUsage.end_turn(context)
+
       # A Codex turn held by its scenario (`:codex_held` names its thread): Codex
       # reports it completed.
       context[:codex_held] ->

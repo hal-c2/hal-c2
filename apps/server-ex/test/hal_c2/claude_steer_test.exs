@@ -50,11 +50,11 @@ defmodule HalC2.ClaudeSteerTest do
 
   # Another agent's or the MC's steer waits for Claude's next tool boundary and cuts
   # nothing short; the user's goes in at once and the part it cuts is swallowed.
-  for {priority, sent, steered} <- [{:next, "next", false}, {:now, "now", true}] do
+  for {priority, sent, steered} <- [{:next, "next", 0}, {:now, "now", 1}] do
     test "a #{priority} steer is sent as #{sent}" do
       state = %{
         session: self(),
-        steered: false,
+        steered: 0,
         work: %{},
         turn: %{ids: %{run: "run-1"}, launch: %{prompt_effort: nil}}
       }
@@ -66,6 +66,16 @@ defmodule HalC2.ClaudeSteerTest do
 
       assert_received {:"$gen_cast", {:user_message, _content, opts}}
       assert opts[:priority] == unquote(sent)
+    end
+  end
+
+  # An MC from before v16 only kept whether a part was to be cut.
+  test "a steer an older MC sent still has its one part swallowed" do
+    {:ok, state} = ThreadRuntime.init("t-steered")
+
+    for {before, now} <- [{true, 1}, {false, 0}, {2, 2}] do
+      {:ok, state} = ThreadRuntime.code_change(nil, %{state | v: 15, steered: before}, nil)
+      assert state.steered == now
     end
   end
 
@@ -125,7 +135,7 @@ defmodule HalC2.ClaudeSteerTest do
   defp steer(session, work, priority) do
     state = %{
       session: session,
-      steered: false,
+      steered: 0,
       work: work,
       turn: %{ids: %{run: "run-1"}, launch: %{prompt_effort: nil}}
     }

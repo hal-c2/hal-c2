@@ -1755,7 +1755,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
-  /** True while a task the thread delegated has not ended or its result has not reached it; omitted otherwise. */
+  /**
+   * True while a task the thread delegated has not ended, its result has not reached the thread,
+   * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
+   */
   owedResults: Schema.optional(Schema.Boolean),
   /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
   goalWaits: Schema.optional(Schema.Boolean),

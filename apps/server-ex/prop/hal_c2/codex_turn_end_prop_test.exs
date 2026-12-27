@@ -56,10 +56,11 @@ defmodule HalC2.CodexTurnEndPropTest do
   past a store refusing the thread's writes or a run ended outside the runtime.
 
   Codex may also write the turn a plan and send it anew as it goes, but no last update as
-  the turn ends. A completed turn completes the plan and the step it was on; any other
-  end leaves the plan open and that step not done, once the store takes that end. Steps
-  never started stay pending, and the plans of earlier turns stay as they ended (upstream
-  #22617). Plans are not followed past a run ended outside the runtime.
+  the turn ends. A plan whose steps are all completed is complete. A completed turn
+  completes the plan and the step it was on; any other end leaves the plan open and that
+  step not done, once the store takes that end. Steps never started stay pending, and the
+  plans of earlier turns stay as they ended (upstream #22617). Plans are not followed past
+  a run ended outside the runtime.
 
   Its app-server may send a message past the longest the MC takes, which ends it as its
   death does (upstream #19733).
@@ -92,6 +93,13 @@ defmodule HalC2.CodexTurnEndPropTest do
   on the goal ended: stopped, it may still compact before it ends. Codex may refuse to
   take the context back: it stays due, and goes back before the next turn starts.
 
+  Codex also reports the conversation's running total of tokens, naming the running turn or,
+  late, the one before. Each turn records what the total rose by in the reports that name
+  it (`HalC2.Codex.TurnUsage`): complete once the turn completed with all of it measured,
+  partial while it runs, when it did not complete, or when a total fell or was missing in
+  it, and unavailable with no count at all. A lower total that names the turn before,
+  once the running one is counted, is an old one and changes nothing.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -107,7 +115,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   @tid "codex-thread"
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
-  @wait_ms 10_000
+  @wait_ms HalC2.Test.Wait.ms()
   @hook_reason "Save a checkpoint first"
 
   # What the thread shows for how a subagent's own turn ended.
@@ -196,6 +204,15 @@ defmodule HalC2.CodexTurnEndPropTest do
     end
   end
 
+  # The same model, playing only Codex's token totals across turns and the ways one ends.
+  property "a turn records the tokens Codex's total rose by in it, and no other turn's",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 16 do
+    forall cmds <- commands(__MODULE__, counting()) do
+      run(cmds)
+    end
+  end
+
   defp run(cmds) do
     trap_exit do
       HalC2.Prop.explain(
@@ -234,6 +251,7 @@ defmodule HalC2.CodexTurnEndPropTest do
     Process.put(:refuse_inject, refuse_inject)
 
     # The codex command is a file of its own, so `upgrade/0` can replace it in place.
+    # Turn ids are unique across app-servers, as the ones of Codex are.
     codex = Path.join(home, "codex")
     # Every request the MC sends the app-server, one JSON line each (`injects/0`).
     log = Path.join(home, "codex.log")
@@ -241,7 +259,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     File.write!(codex, """
     #!/bin/sh
-    FAKE_CODEX_LOG=#{log} FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} FAKE_CODEX_REJECT_INJECT_FILE=#{refuse_inject} exec python3 -u #{@fake_codex} "$@"
+    FAKE_CODEX_PROCESS_TURN_IDS=1 FAKE_CODEX_LOG=#{log} FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} FAKE_CODEX_REJECT_INJECT_FILE=#{refuse_inject} exec python3 -u #{@fake_codex} "$@"
     """)
 
     File.chmod!(codex, 0o755)
@@ -352,7 +370,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   # the turns started (`:start`) and the context put back (`:inject`), in the order the
   # app-server got them (nil: not compared). refusing: the app-server refuses the next
   # context put back. A phase of :late is a turn Codex started for a goal no run waits
-  # on, between runs.
+  # on, between runs. usage: the last total Codex reported, `{input, output}`, and what each
+  # turn used of it, in order (nil: not compared).
   def initial_state,
     do: %{
       phase: :running,
@@ -375,11 +394,18 @@ defmodule HalC2.CodexTurnEndPropTest do
       compacted: false,
       injects: 0,
       log: nil,
-      refusing: false
+      refusing: false,
+      usage: nil
     }
 
   # The state a compaction case starts from: the order of turns and context is compared.
   defp compacting, do: Map.put(%{initial_state() | log: [:start]}, :focus, :compact)
+
+  # The state a token case starts from: a conversation that has used nothing.
+  defp counting,
+    do: Map.merge(initial_state(), %{focus: :usage, usage: %{total: {0, 0}, turns: [unused()]}})
+
+  defp unused, do: %{used: nil, whole: true}
 
   # Every call has the same arguments, so each request after an ambiguity is of its
   # group until the calls run out.
@@ -489,6 +515,27 @@ defmodule HalC2.CodexTurnEndPropTest do
 
       _ ->
         {:call, __MODULE__, :observe, []}
+    end
+  end
+
+  def command(%{focus: :usage} = state) do
+    next = {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}
+    who = if state.earlier == [], do: :current, else: frequency([{3, :current}, {2, :earlier}])
+    tokens = {:call, __MODULE__, :tokens, [who, total(state.usage.total)]}
+
+    case state.phase do
+      :running ->
+        frequency([
+          {6, tokens},
+          {2, {:call, __MODULE__, :end_turn, [:completed]}},
+          {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream])]}}
+        ])
+
+      :reported ->
+        frequency([{1, tokens}, {2, next}])
+
+      :ended ->
+        next
     end
   end
 
@@ -620,6 +667,17 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   defp abandons(_state), do: []
 
+  # The total Codex reports next: more, the same again, less (a conversation that was
+  # rewound), or none.
+  defp total({input, output}) do
+    frequency([
+      {5, {integer(input, input + 5000), integer(output, output + 500)}},
+      {1, {input, output}},
+      {1, {integer(0, input), integer(0, output)}},
+      {1, :none}
+    ])
+  end
+
   # What the store refuses: the thread's writes, or every stream's, its subagents'
   # threads too.
   defp scope, do: oneof([:thread, :all])
@@ -674,7 +732,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   def precondition(state, {:call, _, :next_turn, [n]}),
     do:
       (state.phase == :reported or
-         (Map.get(state, :focus) == :compact and state.phase == :ended and state.pt == nil)) and
+         (Map.get(state, :focus) in [:compact, :usage] and state.phase == :ended and
+            state.pt == nil)) and
         n == length(state.earlier) + 1
 
   def precondition(state, {:call, _, :end_held_stream, []}),
@@ -685,6 +744,11 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :mcp_request, [_a]}),
     do: state.phase in [:running, :reported]
+
+  def precondition(state, {:call, _, :tokens, [who, _total]}),
+    do:
+      state.phase in [:running, :reported] and state.usage != nil and
+        (who == :current or state.earlier != [])
 
   def precondition(_state, _call), do: true
 
@@ -726,7 +790,8 @@ defmodule HalC2.CodexTurnEndPropTest do
     do: %{state | searches: state.searches ++ [if(finished, do: "completed", else: "running")]}
 
   def next_state(state, _result, {:call, _, :plan, [steps]}) do
-    plan = {"active", Enum.map(steps, &if(&1 == "inProgress", do: "running", else: &1))}
+    done = if Enum.all?(steps, &(&1 == "completed")), do: "completed", else: "active"
+    plan = {done, Enum.map(steps, &if(&1 == "inProgress", do: "running", else: &1))}
     earlier = if state.planned, do: Enum.drop(state.plans, -1), else: state.plans
     %{state | plans: earlier ++ [plan], planned: true}
   end
@@ -895,8 +960,29 @@ defmodule HalC2.CodexTurnEndPropTest do
         upgraded: false,
         planned: false,
         hook: nil,
-        log: logged(state, :start)
+        log: logged(state, :start),
+        usage: state.usage && Map.update!(state.usage, :turns, &(&1 ++ [unused()]))
     }
+  end
+
+  def next_state(state, _result, {:call, _, :tokens, [who, total]}) do
+    i = if who == :current, do: -1, else: -2
+    named = &Map.update!(state.usage, :turns, fn turns -> List.update_at(turns, i, &1) end)
+    old? = who == :earlier and state.phase == :running and List.last(state.usage.turns).used
+
+    usage =
+      case {state.usage.total, total} do
+        {_, :none} ->
+          named.(&%{&1 | whole: false})
+
+        {{input, output}, {i, o}} when i >= input and o >= output ->
+          %{named.(&%{&1 | used: plus(&1.used, {i - input, o - output})}) | total: total}
+
+        _ ->
+          if old?, do: state.usage, else: %{named.(&%{&1 | whole: false}) | total: total}
+      end
+
+    %{state | usage: usage}
   end
 
   def next_state(state, _result, {:call, _, :upgrade, []}), do: %{state | upgraded: true}
@@ -924,6 +1010,20 @@ defmodule HalC2.CodexTurnEndPropTest do
   end
 
   def next_state(state, _result, _call), do: state
+
+  defp plus(nil, rise), do: rise
+  defp plus({input, output}, {i, o}), do: {input + i, output + o}
+
+  # Each turn's recorded usage: its status and tokens.
+  defp recorded(state) do
+    for {turn, run} <- Enum.zip(state.usage.turns, state.earlier ++ [state.run]) do
+      case turn do
+        %{used: used} when used in [nil, {0, 0}] -> {"unavailable", {nil, nil}}
+        %{whole: true, used: used} when run == "completed" -> {"complete", used}
+        %{used: used} -> {"partial", used}
+      end
+    end
+  end
 
   # The turn running now, or last: 1 for the first.
   defp turn(state), do: length(state.earlier) + 1
@@ -993,8 +1093,8 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   # The running turn's plan as its run ends `status`; earlier turns' already ended.
   defp planned(%{planned: true, plans: [_ | _] = plans}, status) do
-    List.update_at(plans, -1, fn {_, steps} ->
-      {done, now} = if status == "completed", do: {status, status}, else: {"active", "pending"}
+    List.update_at(plans, -1, fn {before, steps} ->
+      {done, now} = if status == "completed", do: {status, status}, else: {before, "pending"}
       {done, Enum.map(steps, &if(&1 == "running", do: now, else: &1))}
     end)
   end
@@ -1042,6 +1142,7 @@ defmodule HalC2.CodexTurnEndPropTest do
       (expected.pt == nil or seen.pt == expected.pt) and
       (name != :recover or seen.on_time) and
       (name != :next_turn or seen.restarted == (state.upgraded or state.phase == :ended)) and
+      (expected.usage == nil or seen.usages == recorded(expected)) and
       stopped_by?(state, call, seen) and died?(state, call, seen)
   end
 
@@ -1161,6 +1262,27 @@ defmodule HalC2.CodexTurnEndPropTest do
     params = %{"threadId" => Process.get(:native_thread), "turnId" => Process.get(:native_turn)}
     notify("item/started", Map.put(params, "item", item))
     if finished, do: notify("item/completed", Map.put(params, "item", item))
+    settle_runtime()
+    observed()
+  end
+
+  # Codex reports the conversation's running total, naming the turn running (or last), or
+  # the one before.
+  def tokens(who, total) do
+    turn = Process.get(if who == :current, do: :native_turn, else: :earlier_native_turn)
+
+    usage =
+      case total do
+        {input, output} -> %{"total" => %{"inputTokens" => input, "outputTokens" => output}}
+        :none -> %{}
+      end
+
+    notify("thread/tokenUsage/updated", %{
+      "threadId" => Process.get(:native_thread),
+      "turnId" => turn,
+      "tokenUsage" => Map.put(usage, "last", %{"totalTokens" => 7, "inputTokens" => 7})
+    })
+
     settle_runtime()
     observed()
   end
@@ -1522,6 +1644,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_turn(n) do
     {_, %{conn: conn}} = runtime()
     Process.put(:earlier, Process.get(:earlier) ++ [Process.get(:run)])
+    Process.put(:earlier_native_turn, Process.get(:native_turn))
     selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
     {:ok, _} =
@@ -1721,6 +1844,11 @@ defmodule HalC2.CodexTurnEndPropTest do
         |> Enum.sort_by(& &1["ordinal"])
         |> Enum.map(& &1["status"]),
       injects: injects(),
+      usages:
+        for turn <- state |> StreamState.list("provider-turn") |> Enum.sort_by(& &1["ordinal"]) do
+          usage = turn["turnTokenUsage"]
+          {usage["usageStatus"], {usage["inputTokens"], usage["outputTokens"]}}
+        end,
       log:
         for(
           method <- requests(),
