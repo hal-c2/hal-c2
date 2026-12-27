@@ -288,7 +288,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
     assert rules ==
              context.fetch_rules ++
-               ["+refs/heads/featur*e/tax:refs/remotes/origin/featur*e/tax"]
+               ["+refs/heads/featur*e/tax:r*efs/remotes/origin/feature/tax"]
 
     context
   end

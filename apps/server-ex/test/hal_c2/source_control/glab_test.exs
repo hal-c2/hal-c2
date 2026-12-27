@@ -235,6 +235,41 @@ defmodule HalC2.SourceControl.GlabTest do
     assert %{"number" => 9} = HalC2.Vcs.branch_pull_request(work, "tax")
   end
 
+  # CodeRabbit on #4256: a pull request's checkout names its branch `hal-c2/pr-5/...` when
+  # the head's name is another's, and the host was asked for that.
+  test "a branch named otherwise here is asked for by its name on the host",
+       %{tmp_dir: dir} do
+    work = Path.join(dir, "work")
+    git!(dir, ["init", "-q", "-b", "main", work])
+    git!(work, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m a))
+    git!(work, ~w(remote add origin git@gitlab.com:acme/shop.git))
+    git!(work, ~w(update-ref refs/remotes/origin/main HEAD))
+    git!(work, ~w(update-ref refs/remotes/origin/feature HEAD))
+    git!(work, ~w(branch -q --track hal-c2/pr-5/feature origin/feature))
+
+    glab(dir, [
+      %{
+        "args" => ["merge_requests?source_branch=feature&"],
+        "stdout" => [
+          %{
+            "iid" => 5,
+            "title" => "Tax",
+            "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/5",
+            "source_branch" => "feature",
+            "target_branch" => "main",
+            "source_project_id" => 1,
+            "target_project_id" => 1,
+            "state" => "opened"
+          }
+        ]
+      },
+      %{"args" => ["merge_requests?"], "stdout" => []}
+    ])
+
+    assert %{"number" => 5, "headRef" => "feature"} =
+             HalC2.Vcs.branch_pull_request(work, "hal-c2/pr-5/feature")
+  end
+
   defp git!(dir, args) do
     {out, 0} =
       System.cmd("git", args,

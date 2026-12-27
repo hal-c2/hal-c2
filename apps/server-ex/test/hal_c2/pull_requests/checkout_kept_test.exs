@@ -291,6 +291,40 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     end
   end
 
+  # Git keeps branches as files: `fix` and `fix/tax` cannot both be here.
+  for mode <- ["local", "worktree"],
+      {mine, head_ref} <- [{"fix", "fix/tax"}, {"fix/tax", "fix"}] do
+    test "a pull request's #{head_ref} is opened beside a branch #{mine} here (#{mode})",
+         %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+      git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+      git!(seed, ["push", "-q", origin, "feature:refs/heads/#{unquote(head_ref)}"])
+      pr = %{gh_pr(head) | "headRefName" => unquote(head_ref)}
+      rules!(dir, [%{"args" => ["pr view 5"], "stdout" => pr}])
+      git!(work, ["branch", "-q", "--no-track", unquote(mine), "origin/main"])
+      name = "hal-c2/pr-5/#{unquote(head_ref)}"
+
+      for _again <- 1..2 do
+        assert {:ok, %{"branch" => ^name, "isOnPullRequestHead" => true} = prepared} =
+                 prepare(work, "5", unquote(mode))
+
+        assert rev!(prepared["worktreePath"] || work, "HEAD") == head
+      end
+
+      assert rev!(work, "refs/heads/#{unquote(mine)}") == rev!(work, "origin/main")
+    end
+  end
+
+  test "Azure DevOps opens a pull request beside a branch on its branch's path",
+       %{dir: dir, work: work, head: head} do
+    azure!(dir, work, az_pr(head))
+    git!(work, ~w(branch -q --no-track feature/mine origin/main))
+
+    assert {:ok, %{"branch" => "hal-c2/pr-42/feature", "isOnPullRequestHead" => true}} =
+             prepare(work, "42", "local")
+
+    assert rev!(work, "HEAD") == head
+  end
+
   # --- a remote's fetch rules -------------------------------------------------------------
 
   # Upstream #27853: git sets no upstream that the remote's fetch rules leave out.
@@ -306,7 +340,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
              prepare(work, "5", "worktree")
 
     assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature\n"
-    followed = "#{main}\n#{release}\n+refs/heads/feat*ure:refs/remotes/origin/feat*ure\n"
+    followed = "#{main}\n#{release}\n+refs/heads/feat*ure:r*efs/remotes/origin/feature\n"
     assert git!(work, ~w(config --get-all remote.origin.fetch)) == followed
 
     assert {:ok, %{"worktreePath" => ^path}} = prepare(work, "5", "worktree")
@@ -318,6 +352,29 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     git!(work, ~w(fetch --prune origin))
     remote = git!(work, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"])
     assert remote == "refs/remotes/origin/HEAD\nrefs/remotes/origin/main\n"
+  end
+
+  test "the rule added for a branch fetches no other branch spelled around it",
+       %{dir: dir, origin: origin, work: work, head: head} do
+    git!(origin, ~w(branch fix-1 feature))
+
+    rules!(dir, [
+      %{"args" => ["pr view 5"], "stdout" => %{gh_pr(head) | "headRefName" => "fix-1"}}
+    ])
+
+    git!(work, ~w(config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main))
+    git!(work, ~w(update-ref -d refs/remotes/origin/feature))
+    assert {:ok, %{"branch" => "fix-1"}} = prepare(work, "5", "worktree")
+
+    # Both begin and end as the rule does.
+    for other <- ~w(fix-2-1 fix/a-1), do: git!(origin, ["branch", other, "main"])
+    git!(origin, ~w(branch -f fix-1 main))
+    git!(work, ~w(fetch -q origin))
+
+    assert git!(work, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"]) ==
+             "refs/remotes/origin/HEAD\nrefs/remotes/origin/fix-1\nrefs/remotes/origin/main\n"
+
+    assert rev!(work, "refs/remotes/origin/fix-1") == rev!(work, "origin/main")
   end
 
   test "a branch the remote's fetch rules keep out is checked out without a rule for it",

@@ -687,7 +687,7 @@ defmodule HalC2.PullRequests.Checkout do
 
   # `gh pr checkout` does not know a remote with a port.
   defp checkout(cwd, %{kind: "github"} = host, pr) do
-    if ported?(host) or contained?(cwd) or anothers?(cwd, host, pr, pr["headRefName"]) do
+    if ported?(host) or contained?(cwd) or taken?(cwd, host, pr, pr["headRefName"]) do
       checkout_own(cwd, host, pr)
     else
       with :ok <- not_diverged(cwd, host, pr, pr["headRefName"]),
@@ -698,7 +698,7 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp checkout(cwd, %{kind: "gitlab"} = host, pr) do
-    if contained?(cwd) or anothers?(cwd, host, pr, pr["headRefName"]) do
+    if contained?(cwd) or taken?(cwd, host, pr, pr["headRefName"]) do
       checkout_own(cwd, host, pr)
     else
       with {:ok, _, _} <-
@@ -830,10 +830,14 @@ defmodule HalC2.PullRequests.Checkout do
 
   # --- worktree ------------------------------------------------------------------------
 
-  # `name` for the pull request's branch, or a `fork_branch/3` when the branch here of that
-  # name is another's.
+  # `name` for the pull request's branch, or a `fork_branch/3` when it cannot have that one.
   defp own_branch(cwd, host, pr, name),
-    do: if(anothers?(cwd, host, pr, name), do: fork_branch(cwd, host, pr), else: name)
+    do: if(taken?(cwd, host, pr, name), do: fork_branch(cwd, host, pr), else: name)
+
+  # Whether the pull request cannot be put on a branch `name`: the one here is another's, or
+  # git cannot make it beside a branch on its path (`fix` and `fix/tax`, either way round).
+  defp taken?(cwd, host, pr, name),
+    do: anothers?(cwd, host, pr, name) or Git.branch_path_taken?(cwd, name)
 
   # `hal-c2/pr-<n>/<branch>`, or the first of the next names no branch here is in the way of:
   # git cannot put one under a branch named `hal-c2` or `hal-c2/pr-<n>` (upstream #35768),
@@ -844,7 +848,7 @@ defmodule HalC2.PullRequests.Checkout do
 
     ["hal-c2/pr-#{number}/#{fragment}", "hal-c2-pr-#{number}/#{fragment}", flat]
     |> Stream.concat(Stream.map(Stream.iterate(2, &(&1 + 1)), &"#{flat}-#{&1}"))
-    |> Enum.find(&(not Git.branch_path_taken?(cwd, &1) and not anothers?(cwd, host, pr, &1)))
+    |> Enum.find(&(not taken?(cwd, host, pr, &1)))
   end
 
   # Whether the checkout has a `branch` that is not the pull request's to take, however
@@ -1023,16 +1027,13 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   # Makes `head` of `remote` the branch's upstream. Git takes none that the remote's fetch
-  # rules leave out: such a head is added to them, by itself (upstream #27853). As a pattern:
-  # once the branch is deleted on the host, a rule naming it outright fails every
-  # `git fetch` of the remote.
+  # rules leave out: such a head is added to them, by itself (upstream #27853).
   defp follow(cwd, remote, head, branch) do
     upstream = ["branch", "--set-upstream-to=#{remote}/#{head}", "--", branch]
 
     with {:error, _} = failure <- Git.ok(cwd, upstream) do
       key = "remote.#{remote}.fetch"
-      pattern = pattern(head)
-      rule = "+refs/heads/#{pattern}:refs/remotes/#{remote}/#{pattern}"
+      rule = rule(remote, head)
 
       with {:ok, rules} <- Git.ok(cwd, ["config", "--get-all", key]),
            false <- rules |> String.split("\n", trim: true) |> Enum.any?(&names?(&1, head)),
@@ -1044,11 +1045,14 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  # `*` in the middle of the name, where next to no other branch matches too, and the host
-  # still lists only the branches that begin like it.
-  defp pattern(head) do
+  # The fetch rule for `head` alone. As a pattern: once the branch is deleted on the host, a
+  # rule naming it outright fails every `git fetch` of the remote. `*` is in the middle of the
+  # name so that the host lists only the branches that begin like it. It stands for nothing in
+  # `head` itself; what it stands for in another branch (`fix-2-1` for `fix-1`) lands inside
+  # the `refs/` of the tracking ref, which is then no ref and which git passes over.
+  defp rule(remote, head) do
     {from, to} = String.split_at(head, div(String.length(head) + 1, 2))
-    from <> "*" <> to
+    "+refs/heads/#{from}*#{to}:r*efs/remotes/#{remote}/#{head}"
   end
 
   # Whether a fetch rule is about the branch: it fetches it, or keeps it out (`^`), which no

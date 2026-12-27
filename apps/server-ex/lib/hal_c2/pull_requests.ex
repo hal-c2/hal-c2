@@ -49,6 +49,8 @@ defmodule HalC2.PullRequests do
   alias HalC2.SourceControl.HostTokens
 
   @default_limit 99
+  # As long as the contract lets a list's cursor be.
+  @cursor_length 4_096
 
   # How long a view's read answers the ones after it, in milliseconds. A commit's diff
   # only changes by GitHub cutting it differently.
@@ -717,24 +719,39 @@ defmodule HalC2.PullRequests do
               GitHub.row_match?(item, input["filters"], viewer, false),
               do: {item, at}
 
+        # The rows the host answered for, on this page or one before: a remembered copy,
+        # which may be older, adds nothing to them.
+        answered =
+          MapSet.new(
+            Enum.map(page.items, & &1["number"]) ++ if(cursor, do: cursor.answered, else: [])
+          )
+
+        remembered = remembered_matches(project, opts)
+        missed = missed_by_search(remembered, answered, opts, page)
+
         # The page is `limit` rows with the ones the search missed among them; the rows
         # past it, of either kind, are the next page's.
         {rows, left} =
-          (read ++ missed_by_search(project, opts, page))
+          (read ++ missed)
           |> Enum.sort_by(fn {item, _} -> instant_key(item["updatedAt"]) end, :desc)
           |> Enum.split(opts.limit)
+
+        next =
+          cond do
+            left != [] -> next_cursor(cursor, Enum.map(rows, &elem(&1, 0)), length(rows))
+            page.sorted and page.truncated -> next_cursor(cursor, page.items, length(items))
+            true -> nil
+          end
+
+        answered =
+          MapSet.difference(answered, MapSet.new(left, fn {item, _} -> item["number"] end))
 
         %{
           key: key(project),
           entries: for({item, at} <- rows, do: entry(project, item, viewer, at)),
           errors: [],
           truncated: page.truncated or left != [],
-          next:
-            cond do
-              left != [] -> next_cursor(cursor, Enum.map(rows, &elem(&1, 0)), length(rows))
-              page.sorted and page.truncated -> next_cursor(cursor, page.items, length(items))
-              true -> nil
-            end
+          next: next && with_answered(next, remembered, answered)
         }
 
       {:error, {:held, until, detail}} ->
@@ -746,28 +763,52 @@ defmodule HalC2.PullRequests do
   end
 
   # GitHub's search matches whole words only. The rows of the listing without the words,
-  # as last read, that hold them as typed and that `page` does not: those that belong on
-  # this page by their update time, so a continuation repeats none, each with when it was
-  # read. A row cannot be judged by its checks, so a search narrowed by them is left as
-  # GitHub answered it.
-  defp missed_by_search(project, opts, page) do
+  # as last read, that hold them as typed, each with when it was read. A row cannot be
+  # judged by its checks, so a search narrowed by them is left as GitHub answered it.
+  defp remembered_matches(project, opts) do
     words = String.downcase(String.trim(opts.query || ""))
     key = reads_key(project, nil, {:list, %{opts | query: nil, cursor: nil}})
 
     with true <- words != "" and opts.filters["checks"] == nil,
          {:ok, listing, at} <- key && Reads.last_good(key, now(), @last_good) do
-      read = MapSet.new(page.items, & &1["number"])
-      last = if page.truncated and page.items != [], do: oldest(page.items)
-
       for item <- listing.items,
-          item["number"] not in read,
           GitHub.row_match?(item, opts.filters, opts.viewer, false),
           holds?(item, words),
-          on_page?(item, opts.cursor, last),
           do: {item, at}
     else
       _ -> []
     end
+  end
+
+  # Those of `remembered` the host has not `answered` for that belong on this page by
+  # their update time, so a continuation repeats none.
+  defp missed_by_search(remembered, answered, opts, page) do
+    last = if page.truncated and page.items != [], do: oldest(page.items)
+
+    Enum.filter(remembered, fn {item, _at} ->
+      item["number"] not in answered and on_page?(item, opts.cursor, last)
+    end)
+  end
+
+  # Cursor `next` naming the rows already `answered` whose remembered copy, last updated
+  # before the host's, would come up again on a page after it. A cursor past the
+  # contract's length is refused, so the copies furthest down the list go unnamed first.
+  defp with_answered(next, remembered, answered) do
+    [boundary | _] = String.split(next, "|")
+
+    remembered
+    |> Enum.filter(fn {item, _at} ->
+      item["number"] in answered and no_newer?(item["updatedAt"], boundary)
+    end)
+    |> Enum.sort_by(fn {item, _at} -> instant_key(item["updatedAt"]) end, :desc)
+    |> Enum.reduce_while({next, "|"}, fn {item, _at}, {cursor, separator} ->
+      longer = "#{cursor}#{separator}#{item["number"]}"
+
+      if byte_size(longer) <= @cursor_length,
+        do: {:cont, {longer, ","}},
+        else: {:halt, {cursor, separator}}
+    end)
+    |> elem(0)
   end
 
   defp holds?(item, words),
@@ -999,21 +1040,25 @@ defmodule HalC2.PullRequests do
   end
 
   # A continuation is `<instant>|<rows delivered>|<numbers already sent at it>`: the
-  # next slice reads that instant and everything older.
-  @cursor ~r/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))\|(\d{1,9})\|(\d{1,9}(?:,\d{1,9})*)?$/
+  # next slice reads that instant and everything older. A search's may end in
+  # `|<numbers answered for>` (`with_answered/3`).
+  @cursor ~r/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))\|(\d{1,9})\|(\d{1,9}(?:,\d{1,9})*)?(?:\|(\d{1,9}(?:,\d{1,9})*))?$/
 
   defp decode_cursors(nil), do: {:ok, nil}
 
   defp decode_cursors(cursors) do
     Enum.reduce_while(cursors, {:ok, %{}}, fn {key, raw}, {:ok, acc} ->
       case Regex.run(@cursor, raw) do
-        [_, boundary, delivered | seen] ->
-          seen = seen |> List.first("") |> String.split(",", trim: true)
+        [_, boundary, delivered | numbers] ->
+          [seen, answered] =
+            for at <- 0..1,
+                do: numbers |> Enum.at(at, "") |> String.split(",", trim: true)
 
           cursor = %{
             boundary: boundary,
             delivered: String.to_integer(delivered),
-            seen: Enum.map(seen, &String.to_integer/1)
+            seen: Enum.map(seen, &String.to_integer/1),
+            answered: Enum.map(answered, &String.to_integer/1)
           }
 
           {:cont, {:ok, Map.put(acc, key, cursor)}}

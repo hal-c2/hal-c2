@@ -801,7 +801,8 @@ defmodule HalC2.Vcs do
 
     task =
       Task.async(fn ->
-        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
+        # Asked for by the branch's name on the host, which need not be the local one.
+        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, head.head, opts)
       end)
 
     answer =

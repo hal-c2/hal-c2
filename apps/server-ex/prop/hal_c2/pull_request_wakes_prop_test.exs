@@ -87,6 +87,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     child done with its task hands such a watch to its caller as it was before it ended,
     and one its agent ended as ended;
     `chatter` lands many comments, a check after each, so that runs that long happen;
+  - a check that settles the thread instead of waking it leaves every link's count, and
+    what a watch that ended was subscribed to, as they were; `land` merges every link
+    and then checks, so that a thread with such a watch settles;
   - after every command, the thread's row waits on exactly the open pull requests whose
     checks run, or that its agent pushed to since the last read of them, while its latest
     run ended well and it would be woken for them (upstream #33214);
@@ -264,6 +267,7 @@ defmodule HalC2.PullRequestWakesPropTest do
               {3, relink_call(state, linked)},
               {16, sync_call(state, linked)},
               {if(open_beside?(state), do: 6, else: 2), chatter_call(state, linked)},
+              {if(ended?(state) and length(linked) > 1, do: 12, else: 1), land_call(state)},
               {3, {:call, __MODULE__, :notify, [oneof(linked), notify(), boolean()]}}
             ]
         end
@@ -321,6 +325,25 @@ defmodule HalC2.PullRequestWakesPropTest do
 
       {:call, __MODULE__, :chatter, [n, comments(state, snapshot, count)]}
     end
+  end
+
+  # Every pull request merges, nothing else on it new, before the next check.
+  defp land_call(state) do
+    unread = @edits |> Map.new(&{&1, 0}) |> Map.merge(@none) |> Map.merge(@quiet)
+
+    landed =
+      for {n, link} <- state.links do
+        {n,
+         Map.merge(link.snapshot || unread, %{
+           state: "merged",
+           no_checks: nil,
+           stamped: state.upgraded,
+           refused: nil,
+           read: :after_push
+         })}
+      end
+
+    {:call, __MODULE__, :land, [landed]}
   end
 
   # `snapshot` with one more comment each time, numbered from the clock on.
@@ -510,6 +533,13 @@ defmodule HalC2.PullRequestWakesPropTest do
       end) != false
   end
 
+  def precondition(state, {:call, module, :land, [landed]}),
+    do:
+      Enum.map(landed, &elem(&1, 0)) == linked(state) and
+        Enum.all?(landed, fn {n, snapshot} ->
+          precondition(state, {:call, module, :sync, [n, snapshot]})
+        end)
+
   def precondition(state, {:call, module, :relink_late, args}),
     do: precondition(state, {:call, module, :sync, args})
 
@@ -614,6 +644,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     end)
   end
 
+  def next_state(state, _result, {:call, _, :land, [landed]}),
+    do: state |> landed(landed) |> next_state(nil, {:call, __MODULE__, :check, []})
+
   def next_state(state, _result, {:call, _, :refuse, [n, at]}) do
     links =
       Enum.map(state.links, fn
@@ -678,15 +711,20 @@ defmodule HalC2.PullRequestWakesPropTest do
     end
   end
 
-  # A link once heard, its wakes with only comments counted. One that settles its thread
-  # instead of waking it keeps what it is subscribed to: no watch ends untold.
+  defp landed(state, landed) do
+    Enum.reduce(landed, state, fn {n, snapshot}, state ->
+      next_state(state, nil, {:call, __MODULE__, :sync, [n, snapshot]})
+    end)
+  end
+
+  # A link once heard, its wakes with only comments counted. One whose thread settles
+  # instead of being woken had no wake to count: no watch ends untold.
   defp heard(state, link) do
     told = if state.busy or away?(state), do: [], else: link_news(state, link)
     link = hear(state, link)
 
     cond do
-      told == [] -> link
-      :only_comments in told and settles?(state) -> %{link | comments: 0}
+      told == [] or settles?(state) -> link
       :only_comments in told -> ended(link)
       only_comments?(told) -> %{link | comments: link.comments + 1}
       true -> %{link | comments: 0}
@@ -1122,7 +1160,9 @@ defmodule HalC2.PullRequestWakesPropTest do
   end
 
   # Each check of a chatter promises what one on its own does.
-  def postcondition(state, {:call, module, :chatter, [n, snapshots]}, {checks, _, _, _, _, _}) do
+  def postcondition(state, {:call, module, :chatter, [n, snapshots]}, observed) do
+    checks = elem(observed, 0)
+
     snapshots
     |> Enum.zip(checks)
     |> Enum.reduce_while(state, fn {snapshot, check}, state ->
@@ -1135,15 +1175,27 @@ defmodule HalC2.PullRequestWakesPropTest do
     end) != false
   end
 
+  def postcondition(state, {:call, module, :land, [landed]}, check),
+    do: postcondition(landed(state, landed), {:call, module, :check, []}, check)
+
   # The row's waits are checked after every command, whatever else it promises, as are
-  # whether the user decided its settledness and the watches its caller was given.
-  def postcondition(state, call, {result, wakes, overridden?, shown, waits, given}) do
+  # whether the user decided its settledness, the watches its caller was given and what
+  # each link keeps of the wakes that brought only comments.
+  def postcondition(state, call, {result, wakes, overridden?, shown, waits, given, marks}) do
     next = next_state(state, nil, call)
     expected = waits(next)
 
     (expected == :unknown or waits == expected) and overridden? == next.overridden and
-      Enum.all?(given, &given?(state, &1)) and promised?(state, call, {result, wakes, shown})
+      Enum.all?(given, &given?(state, &1)) and marked?(next, marks) and
+      promised?(state, call, {result, wakes, shown})
   end
+
+  # A delegated thread may have handed its links over, which the model does not follow
+  # (`notify/2`).
+  defp marked?(%{delegated: true}, _marks), do: true
+
+  defp marked?(state, marks),
+    do: marks == for({n, link} <- state.links, do: {n, link.comments, link.ended})
 
   # A link handed over is subscribed as it was, or as it was before its watch ended for
   # bringing only comments.
@@ -1291,8 +1343,8 @@ defmodule HalC2.PullRequestWakesPropTest do
     links = HalC2.Projection.PullRequests.of(thread)
     old = Enum.find(links, &(&1["number"] == n))
     if old, do: after_ms(old["linkedAt"])
-    {_, _, _, _, _, _} = unlink(n)
-    {_, _, _, _, _, _} = link(n)
+    {_, _, _, _, _, _, _} = unlink(n)
+    {_, _, _, _, _, _, _} = link(n)
 
     # A thread that handed its links over (`notify/2`) had none to read for.
     if old,
@@ -1366,11 +1418,17 @@ defmodule HalC2.PullRequestWakesPropTest do
   def chatter(n, snapshots) do
     checks =
       for snapshot <- snapshots do
-        {_, [], _, _, _, _} = sync(n, snapshot)
+        {_, [], _, _, _, _, _} = sync(n, snapshot)
         check()
       end
 
     checks |> List.last() |> put_elem(0, checks)
+  end
+
+  # Each of `landed` synced, then one check: what it answered.
+  def land(landed) do
+    for {n, snapshot} <- landed, do: {_, [], _, _, _, _, _} = sync(n, snapshot)
+    check()
   end
 
   # What `HalC2.PullRequests.Sync` writes when it ends the watch of a pull request the
@@ -1554,7 +1612,8 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   # The command's result, the wakes it sent, whether the user decided the thread's
   # settledness by hand, which keeps it from settling on its own, the numbers of the
-  # links it shows, and of those its row waits on, and the links its caller was given.
+  # links it shows, and of those its row waits on, the links its caller was given, and
+  # what each of its own keeps of the wakes that brought only comments.
   defp observe(fun) do
     before = wakes()
     held = callers()
@@ -1570,7 +1629,17 @@ defmodule HalC2.PullRequestWakesPropTest do
             HalC2.Projection.Shell.thread_shell(stream())["pendingBackgroundTasks"],
           do: String.to_integer(n)
 
-    {result, wakes() -- before, thread["settledOverride"] != nil, shown, waits, callers() -- held}
+    marks =
+      for %{"number" => n} = link <- HalC2.Projection.PullRequests.of(thread), n in shown do
+        heard = link["heard"] || %{}
+        ended = heard["onlyComments"]
+
+        {n, heard["commentWakes"] || 0,
+         ended && {ended["notify"], ended["notifyPassing"] == true}}
+      end
+
+    {result, wakes() -- before, thread["settledOverride"] != nil, shown, waits, callers() -- held,
+     marks}
   end
 
   # The caller's links, and what each is subscribed to.

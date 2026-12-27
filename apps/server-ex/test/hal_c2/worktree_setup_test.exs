@@ -1219,6 +1219,24 @@ defmodule HalC2.WorktreeSetupTest do
       assert {id, {:ok, _}} = fetch_first("origin/pr/7")
       assert %{"worktreePath" => _} = await_phase(id, "done")
     end
+
+    # The rule a pull request's checkout adds for its head
+    # (`HalC2.PullRequests.Checkout`), in a clone of one other branch.
+    test "asks the remote for a branch only a pull request's rule fetches",
+         %{repo: repo, git: git, remote: remote, asked: asked} do
+      {_, 0} = git.(~w(branch feature/tax main), remote)
+
+      {_, 0} =
+        git.(~w(config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main), repo)
+
+      rule = "+refs/heads/featur*e/tax:r*efs/remotes/origin/feature/tax"
+      {_, 0} = git.(["config", "--add", "remote.origin.fetch", rule], repo)
+      {_, 0} = git.(~w(fetch -q origin), repo)
+      {_, 0} = git.(~w(branch -q -D feature/tax), remote)
+
+      assert {_, {:error, _}} = fetch_first("origin/feature/tax")
+      assert asked.() != []
+    end
   end
 
   # Only a saved base (a scheduled task's or a flow's) gives way; an asked-for one

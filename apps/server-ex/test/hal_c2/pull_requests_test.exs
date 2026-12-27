@@ -614,6 +614,34 @@ defmodule HalC2.PullRequestsTest do
       assert List.flatten(pages) == [28, 101] ++ Enum.to_list(27..2//-1) ++ [102, 1]
     end
 
+    # CodeRabbit on #4256: a page found again by its older remembered copy.
+    test "a row the search found is not listed again where it was last remembered",
+         %{dir: dir} do
+      day = fn n -> "2026-03-#{String.pad_leading("#{n}", 2, "0")}T00:00:00Z" end
+      toast = fn n, at -> pr(n, day.(at), %{"title" => "toa #{n}"}) end
+      missed = pr(50, day.(3), %{"title" => "Completed toast"})
+      partial_rules!(dir, [toast.(7, 5), missed, toast.(8, 2)], [])
+      assert {[7, 50, 8], _} = numbers(%{"limit" => 3})
+
+      # Both were updated since: one leads the search, one is on its second page.
+      found = [toast.(7, 28)] ++ for(n <- 20..17//-1, do: toast.(n, n)) ++ [toast.(8, 16)]
+      partial_rules!(dir, [], found)
+
+      pages =
+        Stream.unfold(%{}, fn
+          nil ->
+            nil
+
+          input ->
+            {page, listing} = numbers(Map.merge(%{"query" => "toa", "limit" => 3}, input))
+            next = listing["nextCursors"]
+            {page, if(next != %{}, do: %{"cursors" => next})}
+        end)
+        |> Enum.take(6)
+
+      assert List.flatten(pages) == [7, 20, 19, 18, 17, 8, 50]
+    end
+
     test "carries what a full page left out on to the next, though GitHub has no more",
          %{dir: dir} do
       # All of one instant but the last: a boundary the pages share.

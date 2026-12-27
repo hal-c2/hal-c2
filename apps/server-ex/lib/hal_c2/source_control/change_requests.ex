@@ -18,7 +18,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
   @bitbucket_states ~w(OPEN MERGED DECLINED SUPERSEDED)
 
   @doc """
-  The newest change request whose source is `branch`, in any state, on the host of
+  The newest change request whose source is `branch`, as the host names it, in any
+  state, on the host of
   `remote` (`HalC2.PullRequests.parse_remote/1`, with the remote's `:url`), as a
   `VcsStatusChangeRequest`; nil when there is none or the host is not one of these.
   On Forgejo, `:unknown` when the repository's list cannot say: it failed, is held
@@ -26,8 +27,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
   while the host limits requests.
 
   `head:` is the branch's head (`HalC2.PullRequests.Head.context/2`): one of another
-  repository than the remote's, a fork's the branch was pushed to, has the GitLab or
-  Bitbucket change request that comes from there. Forgejo options: `fresh: true` asks past the list held for the repository, and
+  repository than the remote's, a fork's the branch was pushed to, has the change
+  request that comes from there, and any other the one from the remote's own. Forgejo options: `fresh: true` asks past the list held for the repository, and
   `fresh: :hand` past a failure's wait too (a hand refresh) unless the server said to
   slow down; `deadline:`, a
   `System.monotonic_time(:millisecond)`, stops its list read with what it has.
@@ -56,16 +57,16 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  def for_branch(cwd, %{kind: "azure-devops"}, branch, _opts) do
+  def for_branch(cwd, %{kind: "azure-devops"} = remote, branch, opts) do
     args =
       ["repos", "pr", "list", "--detect", "true", "--source-branch", azure_query(branch)] ++
         ~w(--status all --top 20 --only-show-errors --output json)
 
-    # `--source-branch` matches a fork's branch of the same name too, newest first, so
-    # the branch's own is the newest that did not come from a fork (upstream #29817).
+    # `--source-branch` matches every fork's branch of the same name too, newest first, so
+    # the branch's own is the newest from its repository (upstream #29817).
     with {:ok, out, _} <- Cli.run("az", args, cd: cwd, timeout: @timeout),
          {:ok, prs} when is_list(prs) <- JSON.decode(out),
-         %{"pullRequestId" => number} = pr <- Enum.find(prs, &(&1["forkSource"] == nil)) do
+         %{"pullRequestId" => number} = pr <- Enum.find(prs, &azure_own?(&1, remote, opts)) do
       change_request(
         number,
         pr["title"],
@@ -91,7 +92,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
       {{:ok, remote}, _read?} ->
         cwd
         |> HalC2.PullRequests.Branches.repository_pull_requests(remote, opts)
-        |> in_forgejo_list(branch)
+        |> in_forgejo_list(branch, opts[:head])
 
       _ ->
         :unknown
@@ -220,14 +221,19 @@ defmodule HalC2.SourceControl.ChangeRequests do
   Branch `branch`'s change request in a Forgejo list as
   `HalC2.PullRequests.Branches.repository_pull_requests/3` answers it: the one the list
   names, nil when the list was read whole and names none, and `:unknown` for a miss on
-  a list cut short or a failure, held or new.
+  a list cut short or a failure, held or new. The list holds every fork's too: `head`
+  is `for_branch/4`'s, and only a pull request from its repository is the branch's.
   """
-  def in_forgejo_list({{:ok, %{pulls: pulls, complete: complete?}}, _read?}, branch) do
-    Enum.find_value(pulls, &(Forgejo.head_branch(&1) == branch && forgejo_change_request(&1))) ||
-      if(complete?, do: nil, else: :unknown)
+  def in_forgejo_list(answer, branch, head \\ nil)
+
+  def in_forgejo_list({{:ok, %{pulls: pulls, complete: complete?}}, _read?}, branch, head) do
+    Enum.find_value(
+      pulls,
+      &(Forgejo.head_branch(&1) == branch && forgejo_own?(&1, head) && forgejo_change_request(&1))
+    ) || if(complete?, do: nil, else: :unknown)
   end
 
-  def in_forgejo_list(_answer, _branch), do: :unknown
+  def in_forgejo_list(_answer, _branch, _head), do: :unknown
 
   @doc """
   The repository's Forgejo pull requests in every state, the most recently updated
@@ -328,6 +334,16 @@ defmodule HalC2.SourceControl.ChangeRequests do
       String.downcase(get_in(pr, ["head", "repo", "full_name"]) || "") ==
         String.downcase(repository)
 
+  defp forgejo_own?(pr, %{cross?: true, repository: repository}) when is_binary(repository),
+    do: head_repository?(pr, repository)
+
+  # Compared with the pull request's own base: the remote may still name the repository
+  # as it was called before a rename.
+  defp forgejo_own?(pr, _head) do
+    base = get_in(pr, ["base", "repo", "full_name"])
+    get_in(pr, ["head", "repo", "full_name"]) == nil or base == nil or head_repository?(pr, base)
+  end
+
   defp forgejo_change_request(pr) do
     state =
       cond do
@@ -375,6 +391,38 @@ defmodule HalC2.SourceControl.ChangeRequests do
     case opts[:head] do
       %{cross?: true, repository: repository} when is_binary(repository) -> repository
       _ -> remote.repository
+    end
+  end
+
+  # Whether an Azure pull request comes from the repository the branch is in: the listed
+  # one, whose own have no `forkSource`, or the fork its `forkSource` names.
+  defp azure_own?(pr, remote, opts) do
+    {project, name} = own = azure_repository(remote, source_repository(remote, opts))
+
+    case pr["forkSource"] do
+      nil ->
+        own == azure_repository(remote, remote.repository)
+
+      %{"repository" => %{"name" => fork} = source} when is_binary(fork) ->
+        String.downcase(fork) == name and
+          String.downcase(get_in(source, ["project", "name"]) || project) == project
+
+      _ ->
+        false
+    end
+  end
+
+  # The project and name in an Azure path, whose HTTPS and SSH spellings differ
+  # (`acme/shop/_git/web`, `v3/acme/shop/web`). One named as its project may leave the
+  # project out: `acme/_git/web`, or `_git/web` on a host of the organization's own.
+  defp azure_repository(remote, path) do
+    organization = if remote[:host] == "dev.azure.com", do: 1, else: 0
+
+    case path |> URI.decode() |> String.downcase() |> String.split("/") |> Enum.reverse() do
+      [name, "_git" | rest] when length(rest) <= organization -> {name, name}
+      [name, "_git", project | _] -> {project, name}
+      [name, project | _] -> {project, name}
+      [name] -> {name, name}
     end
   end
 

@@ -86,6 +86,7 @@ defmodule HalC2.PullRequests.Wakes do
   @comment_wakes 10
   # What a link keeps of its subscription.
   @subscription ~w(notify notifyPassing)
+  @comment_marks ~w(commentWakes onlyComments)
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -512,10 +513,14 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  # `heard` subscribed to what `link` was: no watch ends without telling the thread.
+  # `heard` watched as `link` was: a wake that is not sent neither ends a watch nor
+  # counts, and a watch that ended before keeps what it was subscribed to.
   defp still_subscribed(link, heard) do
-    heard
-    |> forget_comments()
+    marks = Map.take(link["heard"] || %{}, @comment_marks)
+
+    for {mark, kept} <- marks, reduce: forget_comments(heard) do
+      heard -> put_in(heard, ["heard", mark], kept)
+    end
     |> Map.drop(@subscription)
     |> Map.merge(Map.take(link, @subscription))
   end
@@ -651,7 +656,7 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   defp forget_comments(%{"heard" => heard} = link) when is_map(heard),
-    do: %{link | "heard" => Map.drop(heard, ~w(commentWakes onlyComments))}
+    do: %{link | "heard" => Map.drop(heard, @comment_marks)}
 
   defp forget_comments(link), do: link
 
