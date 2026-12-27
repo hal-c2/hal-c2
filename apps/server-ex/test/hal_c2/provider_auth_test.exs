@@ -84,6 +84,24 @@ defmodule HalC2.ProviderAuthTest do
     refute HalC2.ProviderAuth.changing?("opencode")
   end
 
+  # The sign-in dialog closed and opened again at once: the process no one watched any more
+  # stopped with the new request unread, and the request failed.
+  test "a request that reaches a sign-in process as it stops is answered by a new one" do
+    [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "opencode")
+    :ok = :sys.suspend(server)
+    :erlang.trace(server, true, [:receive])
+    :ok = HalC2.ProviderAuth.unsubscribe("opencode", self())
+
+    test = self()
+    again = Task.async(fn -> HalC2.ProviderAuth.subscribe("opencode", test) end)
+    assert_receive {:trace, ^server, :receive, {:"$gen_call", _, {:subscribe, _, _}}}, Wait.ms()
+    :ok = :sys.resume(server)
+
+    assert {:ok, %{"phase" => "idle"}} = Task.await(again, Wait.ms())
+    assert [{new, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "opencode")
+    assert new != server
+  end
+
   # The provider list says whether the agent is signed in, probing it when needed.
   defp auth_status do
     :ok = HalC2.Settings.watch(self())

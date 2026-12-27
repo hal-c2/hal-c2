@@ -336,6 +336,9 @@ defmodule HalC2.ProviderAuthPropTest do
          %{flow: %{id: id}} <- :sys.get_state(pid),
          do: id,
          else: (_ -> "no-flow")
+  catch
+    # The other instance's process stops once no one needs it, maybe only now.
+    :exit, _ -> "no-flow"
   end
 
   # What the server holds, which must also be what it last told its subscriber.

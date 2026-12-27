@@ -226,14 +226,8 @@ defmodule HalC2.ProviderAuth do
   not sign in here yet: a Codex instance a ChatGPT account moves to becomes one.
   """
   def hold(instance, commit) when is_function(commit, 0) do
-    server =
-      case DynamicSupervisor.start_child(@supervisor, {__MODULE__, instance}) do
-        {:ok, pid} -> pid
-        {:error, {:already_started, pid}} -> pid
-      end
-
     # `commit` bounds itself (a move's call to the other MC does).
-    GenServer.call(server, {:hold, commit}, :infinity)
+    ask_running(instance, {:hold, commit}, :infinity)
   end
 
   @doc "Whether a sign-in is running for an instance."
@@ -266,18 +260,28 @@ defmodule HalC2.ProviderAuth do
   end
 
   defp call(instance, message) do
-    cond do
-      not HalC2.Acp.agent?(instance) and not codex?(instance) ->
-        error(instance, "start", "This provider does not sign in here.")
+    if HalC2.Acp.agent?(instance) or codex?(instance),
+      do: ask_running(instance, message, 60_000),
+      else: error(instance, "start", "This provider does not sign in here.")
+  end
 
-      true ->
-        server =
-          case DynamicSupervisor.start_child(@supervisor, {__MODULE__, instance}) do
-            {:ok, pid} -> pid
-            {:error, {:already_started, pid}} -> pid
-          end
+  # Asks the instance's process, started if it has none. One no one needs any more stops
+  # (`maybe_stop/1`), and may do so with this request still unread: a new one is asked then.
+  defp ask_running(instance, message, timeout) do
+    server =
+      case DynamicSupervisor.start_child(@supervisor, {__MODULE__, instance}) do
+        {:ok, pid} -> pid
+        {:error, {:already_started, pid}} -> pid
+      end
 
-        GenServer.call(server, message, 60_000)
+    try do
+      GenServer.call(server, message, timeout)
+    catch
+      :exit, {reason, _} when reason in [:normal, :noproc] -> :stopped
+    end
+    |> case do
+      :stopped -> ask_running(instance, message, timeout)
+      reply -> reply
     end
   end
 
