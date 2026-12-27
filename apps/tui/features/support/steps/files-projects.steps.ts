@@ -20,7 +20,14 @@ import { runPaletteCommand } from "./controls.steps.ts";
 import { ensureConnected, type AgentSandboxWorld } from "./settings-agent-sandbox.steps.ts";
 import { projectsMc, scriptsOf, writeProjectFile, type ScriptedProject } from "../projectsWorld.ts";
 import { chooseRow, fillField, pageText, sectionState, selectRow } from "../settingsWorld.ts";
-import { chooseCommand, palette, selectThread, sidebar } from "../threadUi.ts";
+import {
+  chooseCommand,
+  listedRow,
+  palette,
+  rowLineYs,
+  selectThread,
+  sidebar,
+} from "../threadUi.ts";
 import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 
 interface FilesWorld extends World {
@@ -291,6 +298,51 @@ step("the thread's terminal is running a command", async (ctx: FilesWorld) => {
     },
   } as never);
   await settle(ctx);
+});
+
+// The MC tells a prompt's helpers from a command (`terminals/process.ex`) and says so in the
+// terminal's metadata. The terminal's own part: such a terminal marks nothing as working, and
+// the next project action runs in it rather than beside it.
+step(
+  "{string} has one terminal waiting at an idle prompt",
+  async (ctx: FilesWorld, title: string) => {
+    ctx.actionThread = title;
+    projectsMc(ctx);
+    scriptsOf(ctx, "shop").push(script("Dev", "bun dev"));
+    await inThread(ctx);
+    ctx.fake!.emitTerminalMetadata({
+      type: "snapshot",
+      terminals: [
+        {
+          threadId: threadNamed(ctx, title).id,
+          terminalId: "term-1",
+          cwd: projectNamed(ctx, "shop").workspaceRoot,
+          worktreePath: null,
+          status: "running",
+          pid: 41,
+          exitCode: null,
+          exitSignal: null,
+          hasRunningSubprocess: false,
+          label: "zsh",
+          updatedAt: "2026-07-15T12:00:00.000Z",
+        },
+      ],
+    } as never);
+    await settle(ctx);
+  },
+);
+
+step("{string} is not shown as busy", async (ctx: FilesWorld, title: string) => {
+  const { thread } = listedRow(ctx, title)!;
+  expect(thread.statusLabel ?? "").not.toMatch(/working|running|busy/i);
+  const lines = (await snapshot(ctx)).split("\n");
+  const drawn = rowLineYs(ctx, title).map((y) => lines[y]);
+  expect(drawn.length).toBeGreaterThan(0);
+  expect(drawn.join("\n")).not.toMatch(/working|running|busy/i);
+  await runAction(ctx, "Dev");
+  expect(writesTo(ctx, title, "term-1")).toEqual(["bun dev\r"]);
+  const { tabs } = ctx.host!.state.get("terminal") as { tabs: Array<{ id: string }> };
+  expect(tabs.map((tab) => tab.id)).toEqual(["term-1"]);
 });
 
 step("{string} runs in a new terminal", async (ctx: FilesWorld, command: string) => {

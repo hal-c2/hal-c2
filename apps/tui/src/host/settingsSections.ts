@@ -7,7 +7,7 @@ import type { StatusKind, Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
-import type { Machine, MachineList } from "./sections/shared.ts";
+import { isWebLink, type Machine, type MachineList } from "./sections/shared.ts";
 import {
   chunk,
   inlineMarkdown,
@@ -209,8 +209,6 @@ const LABEL_COLUMN = 20;
 
 const toneColor = (tone: SectionTone | undefined) =>
   tone === undefined || tone === "text" ? THEME.text : THEME[tone];
-
-const isWebLink = (url: string) => /^https?:\/\//i.test(url.trim());
 
 /** A chunk with the link taken off, and the look of a link with it. */
 const withoutLink = (part: StyledText["chunks"][number], fg: RGBA) => {

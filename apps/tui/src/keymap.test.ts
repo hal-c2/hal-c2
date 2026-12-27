@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import {
   boundChords,
+  builtInLayers,
   chordHint,
   describeAction,
   effectiveChord,
@@ -10,7 +11,9 @@ import {
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
   keyNameOf,
+  hasOverrides,
   rebindLayers,
+  retiredKeys,
 } from "./keymap.ts";
 
 describe("keymap reference", () => {
@@ -52,6 +55,57 @@ describe("keymap layers", () => {
     for (const row of KEYMAP_PARITY) {
       expect(row.chords.every((chord) => bound.has(chord))).toBe(true);
     }
+  });
+});
+
+describe("resetting every key", () => {
+  // What the engine was started with, which it keeps.
+  const held = {
+    "ctrl+t": "thread.new",
+    "ctrl+k": null,
+    list: { j: null, x: "next" },
+  };
+
+  it("spells a chord the engine's overrides took twice, and leaves the rest", () => {
+    const layers = builtInLayers(held);
+    expect(layers.compose!["ctrl+k, ctrl+k"]).toBe("palette.open");
+    expect(layers.compose!["ctrl+k"]).toBeUndefined();
+    expect(layers.compose!["ctrl+n"]).toBe("thread.new");
+    // The thread list answers to its own section only.
+    expect(Object.values(layers.list!)).toEqual(Object.values(KEYMAP_LAYERS.list));
+    expect(layers.panel).toEqual(KEYMAP_LAYERS.panel);
+  });
+
+  it("is the built-in keymap itself where nothing was overridden", () => {
+    expect(builtInLayers({})).toEqual(KEYMAP_LAYERS);
+    expect(retiredKeys({}, KEYMAP_LAYERS, {})).toEqual([]);
+  });
+
+  it("lets through each key only an override still bound, in the modes it was live in", () => {
+    expect(retiredKeys(held, builtInLayers(held), held)).toEqual([]);
+    const retired = retiredKeys(held, builtInLayers(held), {});
+    expect(retired).toContain("compose ctrl+t thread.new");
+    expect(retired).toContain("list x next");
+    expect(retired).not.toContain("compose x next");
+    expect(retired.some((key) => key.includes("palette.open"))).toBe(false);
+  });
+
+  it("knows a file with keys of the user's from one without", () => {
+    expect(hasOverrides({})).toBe(false);
+    expect(hasOverrides({ list: {} })).toBe(false);
+    expect(hasOverrides({ "ctrl+k": null })).toBe(true);
+    expect(hasOverrides({ list: { x: "next" } })).toBe(true);
+  });
+});
+
+describe("threads from the terminal", () => {
+  it("switches threads with the chords the prompt has", () => {
+    const { compose, terminal } = KEYMAP_LAYERS as Record<string, Record<string, string>>;
+    const threads = Object.entries(compose!).filter(([, action]) =>
+      /^thread\.(next|previous|jump\.\d)$/.test(action),
+    );
+    expect(threads).toHaveLength(11);
+    expect(terminal).toMatchObject(Object.fromEntries(threads));
   });
 });
 

@@ -111,7 +111,10 @@ const RealWebSocket = globalThis.WebSocket;
 
 /** Counts what the shell prints on a socket of its own, which never acknowledges. */
 async function listenToShell(ctx: WindowWorld, mint: () => Promise<string>) {
-  const socket = new RealWebSocket(withProtocol(await mint()));
+  // Reads each message whole, so it does not take them in parts as the client does.
+  const url = new URL(withProtocol(await mint()));
+  url.searchParams.delete("frameParts");
+  const socket = new RealWebSocket(url);
   onCleanup(ctx, () => socket.close());
   await new Promise<void>((resolve) => {
     socket.onmessage = (message) => {

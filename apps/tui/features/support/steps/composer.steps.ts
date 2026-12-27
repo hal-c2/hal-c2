@@ -11,6 +11,12 @@ import {
   type ServerProvider,
 } from "@hal-c2/contracts";
 
+import {
+  collectComposerContextReferences,
+  formatComposerContextReference,
+  replaceComposerContextReferences,
+} from "@hal-c2/shared/composerContextReferences";
+
 import { step } from "../../steps.ts";
 import type { TuiComposerState, TuiNewThreadState } from "../../../src/host/composerState.ts";
 import { projectKey } from "../../../src/host/sidebarState.ts";
@@ -1067,6 +1073,94 @@ step("the draft carries {string}", async (ctx: ComposerWorld, name: string) => {
   await typeIntoPrompt(ctx, (ctx.typedText = "What is wrong here?"));
   await attach(ctx, name);
   expect(attachmentNames(ctx)).toEqual([name]);
+});
+
+// --- A message of only images ------------------------------------------------
+
+/** What an agent is given for a message with attachments and no words (`HalC2.ComposerContext`). */
+const FILES_ONLY =
+  "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+/** The prompt the MC gives the agent for a message, by the rule of its `for_provider/3`. */
+function promptFor(text: string, attachments: ReadonlyArray<unknown>): string {
+  const references = collectComposerContextReferences(text);
+  const words = replaceComposerContextReferences(text, () => "").trim();
+  const wordless = words === "" && references.every((reference) => reference.kind === "image");
+  return attachments.length > 0 && wordless ? FILES_ONLY : text;
+}
+
+interface ImagesWorld extends ComposerWorld {
+  /** The words drafted beside the image, and each message sent with them. */
+  words?: string;
+  sentMessages?: Array<{ text: string; attachments: ReadonlyArray<{ name: string }> }>;
+}
+
+async function draftImage(ctx: ImagesWorld, name: string): Promise<void> {
+  if (ctx.words) await typeIntoPrompt(ctx, ctx.words);
+  await attach(ctx, name);
+  expect(attachmentNames(ctx)).toEqual([name]);
+  expect(composer(ctx).text).toBe(ctx.words!);
+}
+
+step(
+  /^the draft carries "([^"]*)" and (no text|only a reference to it|a reference to "[^"]*"|"[^"]*")$/,
+  async (ctx: ImagesWorld, name: string, text: string) => {
+    ctx.fake!.workspaceFiles.set(name, PNG);
+    const quoted = /"([^"]*)"$/.exec(text)?.[1];
+    if (text === "no text") ctx.words = "";
+    else if (text === "only a reference to it")
+      ctx.words = formatComposerContextReference({
+        kind: "image",
+        contextId: "bug" as never,
+        label: name,
+      });
+    else ctx.words = text.startsWith("a reference") ? `@${quoted}` : quoted!;
+    await draftImage(ctx, name);
+  },
+);
+
+step("the user sends it, in a thread or as a new task", async (ctx: ImagesWorld) => {
+  const name = attachmentNames(ctx)[0]!;
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(callsTo(ctx, "sendReply")).toHaveLength(1);
+  const [, text, attachments] = callsTo(ctx, "sendReply")[0]!.args as [never, string, never];
+
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  await draftImage(ctx, name);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(callsTo(ctx, "createThread")).toHaveLength(1);
+  const task = callsTo(ctx, "createThread")[0]!.args[0] as {
+    firstMessage: string;
+    attachments: never;
+  };
+  ctx.sentMessages = [
+    { text, attachments },
+    { text: task.firstMessage, attachments: task.attachments },
+  ];
+});
+
+step(
+  /^the agent receives (the prompt saying the user attached files without more text|the message unchanged)$/,
+  (ctx: ImagesWorld, prompt: string) => {
+    for (const sent of ctx.sentMessages!) {
+      // The message keeps the user's own words: the MC writes the prompt, for the agent only.
+      expect(sent.text).toBe(ctx.words!);
+      expect(promptFor(sent.text, sent.attachments)).toBe(
+        prompt === "the message unchanged" ? ctx.words! : FILES_ONLY,
+      );
+    }
+  },
+);
+
+step("{string} stays attached to the message", (ctx: ImagesWorld, name: string) => {
+  const dataUrl = `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`;
+  expect(ctx.sentMessages).toHaveLength(2);
+  for (const sent of ctx.sentMessages!) {
+    expect(sent.attachments).toEqual([expect.objectContaining({ type: "image", name, dataUrl })]);
+  }
 });
 
 /** Remove the named attachment from the draft (the palette's "remove last attachment"). */
