@@ -1685,12 +1685,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   # `~` the user typed.
   step ~r/^OpenCode's binary path is set to "(?<path>~[^"]*)", a wrapper in a home folder with spaces in its name$/,
        %{args: [path]} = context do
-    home = HalC2.Test.Mc.Host.path(context, "/home/sam smith")
-    File.mkdir_p!(home)
-    previous = System.get_env("HOME")
-    System.put_env("HOME", home)
-    ExUnit.Callbacks.on_exit(fn -> System.put_env("HOME", previous) end)
-
+    home = HalC2.Test.Mc.Host.home(context, "/home/sam smith")
     "~" <> rest = path
 
     context =

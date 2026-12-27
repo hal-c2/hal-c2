@@ -1456,13 +1456,13 @@ const WsPullRequestsRequestReviewersRpc = Rpc.make(WS_METHODS.pullRequestsReques
   error: PullRequestRpcError,
 });
 
-/** Read when the label menu opens, for the same reason the reviewer candidates are. */
 const WsPullRequestsReferenceCandidatesRpc = Rpc.make(WS_METHODS.pullRequestsReferenceCandidates, {
   payload: PullRequestReferenceCandidatesInput,
   success: PullRequestReferenceCandidateList,
   error: PullRequestRpcError,
 });
 
+/** Read when the label menu opens, for the same reason the reviewer candidates are. */
 const WsPullRequestsLabelCandidatesRpc = Rpc.make(WS_METHODS.pullRequestsLabelCandidates, {
   payload: PullRequestRef,
   success: PullRequestLabelCandidateList,
