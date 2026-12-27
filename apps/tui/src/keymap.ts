@@ -249,7 +249,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "← · Backspace",
-        description: "Files: up a folder · Spaces: up a level",
+        description:
+          "Files: up a folder · Spaces: up a level · Command palette: back from a list with nothing typed",
         chords: ["left", "backspace"],
       },
       {
@@ -498,7 +499,8 @@ export const KEYMAP_LAYERS = {
     up: "palette.previous",
     down: "palette.next",
     return: "palette.run",
-    escape: "palette.close",
+    escape: "palette.back",
+    backspace: "palette.submenu.leave",
     "ctrl+k": "palette.open",
   },
   select: {

@@ -68,27 +68,45 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
     kit.status(`${was.name} is no longer offered: back to the terminal's colours.`, "info");
   };
 
+  /** What the user can pick; none under NO_COLOR, which the environment asked for. */
+  const themes = () =>
+    currentColourTheme() === "none"
+      ? []
+      : [
+          ...COLOUR_THEME_CHOICES.map((choice) => ({
+            label: choice.label,
+            description:
+              choice.id === "terminal"
+                ? "Borrow the terminal's own colours."
+                : "The client's own colours, whatever the terminal's palette.",
+            value: choice.id as string,
+          })),
+          ...published.map((theme) => ({
+            label: theme.name,
+            description: "A theme this environment publishes.",
+            value: environmentThemeKey(theme.id),
+          })),
+        ];
+
+  const chooseTheme = (id: string) => {
+    const theme = published.find((entry) => environmentThemeKey(entry.id) === id);
+    if (theme) {
+      saved.save({ ...saved.load(), pick: id });
+      applyPublished(theme);
+      kit.status(`Theme → ${theme.name}`, "success");
+      return;
+    }
+    kit.dispatch("theme.set", { id });
+    const label = COLOUR_THEME_CHOICES.find((choice) => choice.id === id)?.label ?? id;
+    kit.status(`Theme → ${label}`, "success");
+  };
+
   const pickTheme = () => {
-    // NO_COLOR is not a theme to leave: the environment asked for it.
-    if (currentColourTheme() === "none") {
+    const options = themes();
+    if (options.length === 0) {
       kit.status("NO_COLOR is set: the client draws without colour.", "info");
       return;
     }
-    const options = [
-      ...COLOUR_THEME_CHOICES.map((choice) => ({
-        label: choice.label,
-        description:
-          choice.id === "terminal"
-            ? "Borrow the terminal's own colours."
-            : "The client's own colours, whatever the terminal's palette.",
-        value: choice.id as string,
-      })),
-      ...published.map((theme) => ({
-        label: theme.name,
-        description: "A theme this environment publishes.",
-        value: environmentThemeKey(theme.id),
-      })),
-    ];
     kit.menu({
       title: "colour theme",
       options,
@@ -96,18 +114,7 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
         0,
         options.findIndex((option) => option.value === currentColourTheme()),
       ),
-      onChoose: (id) => {
-        const theme = published.find((entry) => environmentThemeKey(entry.id) === id);
-        if (theme) {
-          saved.save({ ...saved.load(), pick: id });
-          applyPublished(theme);
-          kit.status(`Theme → ${theme.name}`, "success");
-          return;
-        }
-        kit.dispatch("theme.set", { id });
-        const label = COLOUR_THEME_CHOICES.find((choice) => choice.id === id)?.label ?? id;
-        kit.status(`Theme → ${label}`, "success");
-      },
+      onChoose: chooseTheme,
     });
   };
 
@@ -149,6 +156,12 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
         title: "Change theme",
         keywords: "colour appearance colors palette dark",
         action: "theme.pick",
+        options: () =>
+          themes().map(({ label, value }) => ({
+            title: label,
+            action: "theme.choose",
+            payload: { id: value },
+          })),
       },
       usesNerdFont()
         ? {
@@ -166,7 +179,11 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
             payload: { on: true },
           },
     ],
-    dispatch: (action) => {
+    dispatch: (action, payload) => {
+      if (action === "theme.choose") {
+        chooseTheme((payload as { id: string }).id);
+        return true;
+      }
       if (action !== "theme.pick") return false;
       pickTheme();
       return true;

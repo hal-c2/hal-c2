@@ -10,7 +10,11 @@ import { projectScriptRuntimeEnv } from "@hal-c2/shared/projectScripts";
 import { createComputed, createPropertyMap, createRoot, type PropertyMap } from "opentui-qml";
 
 import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
-import type { TuiProjectShell, TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import {
+  projectLabel,
+  type TuiProjectShell,
+  type TuiThreadExtras,
+} from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
@@ -329,6 +333,8 @@ const DECLINABLE_ACTIONS = new Set([
   "timeline.code.panLeft",
   "timeline.code.panRight",
   "timeline.code.pan",
+  "select.toggle",
+  "palette.submenu.leave",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>
@@ -1360,6 +1366,13 @@ export function createHost(options: HostOptions): Host {
       const detail = store.getState().detail;
       return {
         ...context,
+        projects: organizeProjects(store.getState().shell?.projects ?? []).pickable.map(
+          (project) => ({
+            title: projectLabel(project),
+            action: "thread.new",
+            payload: { projectKey: projectKey(project.id) },
+          }),
+        ),
         hasProposedPlan:
           context.threadId !== null &&
           detail?.id === context.threadId &&

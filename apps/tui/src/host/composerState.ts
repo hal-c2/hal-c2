@@ -3033,11 +3033,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const checkout = field(payload, "checkout") as DraftCheckout | undefined;
     // One that is already sent goes on being made behind the fresh one.
     if (newDraft && !newDraft.sending) {
-      if (!checkout) return;
       const key = field(payload, "projectKey");
       const projectId = typeof key === "string" ? idFromKey(key) : null;
       if (projectId !== null) setDraftProject(projectId);
-      if (newDraft.projectId === projectId) newDraft = { ...newDraft, ...onCheckout(checkout) };
+      if (checkout && newDraft.projectId === projectId)
+        newDraft = { ...newDraft, ...onCheckout(checkout) };
       publish();
       return;
     }
