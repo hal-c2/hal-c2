@@ -18,6 +18,7 @@
 #   modes              session/new's modes
 #   sessionModels      session/new's `models` (currentModelId, availableModels), as Grok reports them
 #   rejectUnknownModels  session/set_config_option refuses a model configOptions lacks
+#   rejectUnknownModes   session/set_mode refuses a mode `modes` does not offer
 #   modelOptions       {model: [configOption]} options that belong to a model (OpenCode's
 #                      variants): setting the model swaps them in, at their currentValue,
 #                      and drops those only other models have
@@ -63,7 +64,8 @@
 # on the prompt's session, naming the child in the call's `_meta`; `patterns`, what is asked
 # about, `asks`, how many asks of the kind the subagent makes at once, and `missed`, asked
 # just after the event streams ended, say how OpenCode 1 asks), {"waitCancel": true[, "after": [sessionUpdate]]}
-# (the updates are sent once the cancel came, before the prompt ends), {"exit": code},
+# (the updates are sent once the cancel came, before the prompt ends; with "orPrompt": true
+# the next prompt ends the wait too, unanswered, as one Grok said was complete), {"exit": code},
 # {"error": {code, message}} (ends the prompt with it), {"stop": reason[, "usage": the
 # tokens the prompt's reply reports][, "then": [raw messages sent right behind the reply]]},
 # {"send": message} (a raw message, such as OpenCode's `opencode/session/child_update`),
@@ -389,8 +391,12 @@ def run_turn(mid, sid, text):
             if waiting:
                 asks.settle(waiting, "once")
         elif "waitCancel" in step:
+            ends = ("session/cancel", "session/prompt")[:2 if step.get("orPrompt") else 1]
             if not cancelled:
-                wait_for(lambda m: m.get("method") == "session/cancel")
+                msg = wait_for(lambda m: m.get("method") in ends)
+                if msg["method"] == "session/prompt":
+                    backlog.insert(0, msg)
+                    return
             for u in step.get("after") or []:
                 update(sid, u)
             send({"id": mid, "result": {"stopReason": "cancelled"}})
@@ -636,6 +642,10 @@ while True:
                   and params.get("value") not in [c["value"] for c in o["options"]]
                   for o in current_options(cfg))):
         send({"id": mid, "error": {"code": -32602, "message": "Invalid value: %s" % params.get("value")}})
+    elif (method == "session/set_mode" and cfg.get("rejectUnknownModes")
+          and params.get("modeId") not in [m["id"] for m in (cfg.get("modes") or {}).get(
+              "availableModes", [])]):
+        send({"id": mid, "error": {"code": -32602, "message": "Invalid mode: %s" % params.get("modeId")}})
     elif method in ("session/set_config_option", "session/set_mode", "session/set_model"):
         # An option set is its current value from then on, as an agent reports it; a
         # model brings its own options at their own values.

@@ -26,8 +26,8 @@ defmodule HalC2.RestartNotePropTest do
     turn before it confirms late;
   - commands a subagent left running are named as the subagent, by the id that resumes it,
     and never by their own command line, which the thread did not start;
-  - a session-long monitor or a delegated task, which runs on in its own thread, is
-    never named, and a restart leaves the task running;
+  - a delegated task, which runs on in its own thread, is never named, and a restart
+    leaves it running;
   - a wake (`HalC2.Orchestration.Wake`) whose run had not reached its provider when the
     MC stopped is cancelled, and does not hide the turn before it: that turn's ended
     work is still named and woken for;
@@ -97,7 +97,7 @@ defmodule HalC2.RestartNotePropTest do
 
   # runs: the ordinal of the thread's last run; last: that of its last turn; open: the
   # last turn's work still running, as the agent would hear it named (nil for a
-  # session-long monitor); released: the session was stopped since; note: the work the
+  # delegated task); released: the session was stopped since; note: the work the
   # next turn hears the restart or release ended; wake: a wake run still starting; sent: a run of
   # the user's message still starting; held: the runs of such messages a restart held.
   def initial_state,
@@ -231,8 +231,7 @@ defmodule HalC2.RestartNotePropTest do
     running == [] and woken == (work != [] and not state.released) and
       Enum.all?(wakes, &(&1 == "cancelled")) and
       sent == Map.new(held, &{&1, {"queued", true, false}}) and
-      noted?(noted(state), note) and
-      not String.contains?(note || "", "Keep the session")
+      noted?(noted(state), note)
   end
 
   def postcondition(state, {:call, _, :release, [stopping?]}, {reply, note, running}) do
@@ -245,13 +244,13 @@ defmodule HalC2.RestartNotePropTest do
 
   def postcondition(_state, _call, _result), do: true
 
-  # How the agent hears each kind named; a session-long monitor is not waited on, and a
-  # delegated task is the caller's, not background work.
+  # How the agent hears each kind named; a delegated task is the caller's, not background
+  # work.
   defp named(:command), do: "the command `npm run build`"
   defp named(:subagent), do: ~s(the subagent "Survey the repo")
   defp named(:owned), do: ~s(the subagent "Map the code" (id `agent-map`\))
   defp named(:monitor), do: ~s(the monitor "Watch the dev log")
-  defp named(:persistent), do: nil
+  defp named(:persistent), do: ~s(the monitor "Keep the session")
   defp named(:delegated), do: nil
 
   # What the prompt says of the ended work: its note when one is due, else nothing. A
@@ -534,7 +533,7 @@ defmodule HalC2.RestartNotePropTest do
         :monitor ->
           %{
             "type" => "dynamic_tool",
-            "toolName" => "Monitor",
+            "toolName" => "Monitor: Watch the dev log",
             "input" => %{"description" => "Watch the dev log"}
           }
 
@@ -596,7 +595,6 @@ defmodule HalC2.RestartNotePropTest do
   defp running(state) do
     for item <- StreamState.list(state, "turn-item"),
         item["status"] == "running",
-        not match?(%{"persistent" => true}, item["input"]),
         not String.starts_with?(item["nodeId"] || "", "task:"),
         do: item["id"]
   end

@@ -744,8 +744,10 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {_, ctx} = await_phase(context, "succeeded")
     assert Acp.requests(ctx, "acme", "authenticate") == []
     assert %{"env" => %{"ACME_API_KEY" => "sk-acme"}} = List.last(Acp.launches(ctx, "acme"))
-    {entry, ctx} = await_acme(ctx, &(&1["auth"]["status"] == "authenticated"))
-    refute entry["message"]
+    # The check is over once it no longer says that it runs.
+    checked? = &(&1["auth"]["status"] == "authenticated" and &1["message"] == nil)
+    {entry, ctx} = await_acme(ctx, checked?)
+    assert [_ | _] = entry["models"]
     ctx
   end
 
@@ -965,10 +967,11 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   # --- sign-out ------------------------------------------------------------------------
 
   step "{string} supports signing out and the user is signed in", %{args: [id]} = context do
-    ctx = acme(context, %{"auth" => "file", "methods" => [@browser]})
-    File.write!(Path.join(Acp.dir(ctx), "acme.auth"), "signed in")
-    entry = Acp.check(id)
-    assert %{"status" => "authenticated", "canLogout" => true} = entry["auth"]
+    ctx = signed_out_acme(context, [@browser]) |> start_sign_in("acme-login")
+    {state, ctx} = await_phase(ctx, "waiting")
+    ctx = respond(ctx, state["interaction"], %{"type" => "browser", "action" => "accept"})
+    {_, ctx} = await_phase(ctx, "succeeded")
+    assert %{"status" => "authenticated", "canLogout" => true} = Acp.check(id)["auth"]
     watch_providers(ctx)
   end
 
@@ -1028,6 +1031,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the request is approved without asking the user", context do
+    if context[:provider] == "muse",
+      do: HalC2.Steps.Providers.MuseChildren.approved_for_user(context, "agent-1"),
+      else: approved_for_user(context)
+  end
+
+  defp approved_for_user(context) do
     [run] = Acp.await_runs(thread(context), 1)
     assert run["status"] == "completed"
     assert Acp.assistant_text(thread(context)) =~ "allowed"
@@ -1785,7 +1794,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "{string} asks the client to read a file or run a terminal", %{args: [_]} = context do
-    ctx = context |> acme() |> run_on_acme("read file")
+    # A file outside the workspace, and a command nobody approved.
+    ctx = context |> acme() |> run_on_acme("read file", mode: "approval-required")
     Acp.await_runs(thread(ctx), 1)
     ctx
   end
@@ -2303,7 +2313,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   step "the request is refused rather than left waiting", context do
     text = Acp.assistant_text(thread(context))
     assert text =~ "fs: -32002"
-    assert text =~ "terminal: -32601"
+    assert text =~ "terminal: -32603"
     context
   end
 
@@ -4517,13 +4527,21 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
-  # The MC keeps no record of a sign-in: whether "acme" is signed in is asked of the
-  # agent. Only the secret store holds the value, where the instance's settings put it
-  # (the fake agents' own files are theirs, not the MC's).
+  # The MC's record of the sign-in is among the files read here (`HalC2.Acp.SignIn`).
+  # Only the secret store holds the value, where the instance's settings put it (the
+  # fake agents' own files are theirs, not the MC's).
   step "what the MC keeps on disk about the sign-in does not contain the variable's value",
        context do
     assert Acp.check("acme")["auth"]["status"] == "authenticated"
     secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
+    records = Path.join([HalC2.Paths.data_dir(), "provider-auth", "acp-sign-in-*"])
+    assert [record] = Path.wildcard(records)
+
+    # Nor a plain digest of it, which a short value could be guessed back from.
+    for algorithm <- [:md5, :sha, :sha256, :sha512],
+        digest = :crypto.hash(algorithm, @secret_key),
+        encoded <- [Base.encode16(digest, case: :lower), Base.encode64(digest, padding: false)],
+        do: refute(File.read!(record) =~ encoded)
 
     holding =
       for path <- Path.wildcard(Path.join(context.mc.home, "**"), match_dot: true),
@@ -6139,6 +6157,11 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     Map.update(ctx, :permits, [JSON.decode!(report)], &(&1 ++ [JSON.decode!(report)]))
   end
 
+  defp assert_terminal_refused(report) do
+    assert %{"code" => -32603, "message" => message} = report["then_answer"]
+    assert message =~ "requires approval for terminal/create"
+  end
+
   step "an ACP agent has not been granted execute permission in the current turn", context do
     context |> acme() |> Map.put(:mode, "approval-required")
   end
@@ -6172,12 +6195,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       # The approval itself went through...
       assert %{"outcome" => %{"outcome" => "selected"}} = report["answer"]
       # ...and granted no terminal.
-      assert %{"code" => -32601, "message" => "terminal/create is not supported"} =
-               report["then_answer"]
+      assert_terminal_refused(report)
     end
 
+    # The agent is offered terminals, so it is the approval that gave it none.
     [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
-    assert init["clientCapabilities"]["terminal"] == false
+    assert init["clientCapabilities"]["terminal"] == true
     context
   end
 
@@ -6215,13 +6238,27 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  # The approval is a command's in name only: the call has no kind.
+  step "the user approved a tool {string} did not describe", %{args: [_]} = context do
+    spec = %{
+      "toolCall" => %{"title" => "Do something"},
+      "options" => [%{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"}],
+      "then" => "terminal/create"
+    }
+
+    ctx = context |> acme() |> Map.put(:mode, "approval-required") |> permit(spec, "accept")
+    assert [%{"answer" => %{"outcome" => %{"optionId" => "allow"}}}] = ctx.permits
+    ctx
+  end
+
   step "{string} asks the client to run a command in a terminal", %{args: [_]} = context do
     assert [%{"then_answer" => _}] = context.permits
     context
   end
 
   step "the command is not covered by that approval", context do
-    assert [%{"then_answer" => %{"code" => -32601}}] = context.permits
+    [report] = context.permits
+    assert_terminal_refused(report)
     context
   end
 

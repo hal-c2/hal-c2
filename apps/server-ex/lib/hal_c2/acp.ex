@@ -329,26 +329,37 @@ defmodule HalC2.Acp do
   The variables set on an instance in settings, such as an API key, as `{name, value}`
   pairs; sensitive ones come from the secret store (`HalC2.ProviderSecrets`). Any
   active ephemeral plugin route (`HalC2.Plugins.ProviderRoutes`) overlays its `env`
-  on top without modifying `settings.json`.
+  on top without modifying `settings.json`. Grok takes `GROK_HOME` as it is written, so
+  one starting with `~` is given as the folder in the user's home.
   """
   def instance_env(id, settings \\ HalC2.Settings.settings()) when is_binary(id) do
+    instance = instance(id, settings)
+
     base =
-      case instance(id, settings) do
+      case instance do
         {_driver, entry} -> HalC2.ProviderSecrets.environment(id, entry)
         nil -> []
       end
 
-    case HalC2.Plugins.ProviderRoutes.get(id) do
-      %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
-        base
-        |> Map.new()
-        |> Map.merge(env)
-        |> Enum.to_list()
+    env =
+      case HalC2.Plugins.ProviderRoutes.get(id) do
+        %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
+          base
+          |> Map.new()
+          |> Map.merge(env)
+          |> Enum.to_list()
 
-      _ ->
-        base
-    end
+        _ ->
+          base
+      end
+
+    if match?({"grok", _entry}, instance), do: Enum.map(env, &grok_home/1), else: env
   end
+
+  defp grok_home({"GROK_HOME", dir}),
+    do: {"GROK_HOME", HalC2.Paths.expand_home(dir, HalC2.Paths.user_home())}
+
+  defp grok_home(pair), do: pair
 
   @doc false
   # Pure availability check (no probe side effect) used when listing local route targets.
@@ -524,7 +535,7 @@ defmodule HalC2.Acp do
         )
       )
       |> Map.merge(capability_fields(capabilities(id)))
-      |> Map.merge(access(id, base["setup"]))
+      |> Map.merge(access(id, driver, base["setup"]))
       |> then(
         &if(notice = :persistent_term.get({__MODULE__, id, :notice}, nil),
           do: Map.put(&1, "message", notice),
@@ -577,13 +588,32 @@ defmodule HalC2.Acp do
     end
   end
 
-  @doc "Why an instance cannot start a browser sign-in, or nil."
+  @doc """
+  Whether this MC has the agent of registry instance `id` (`HalC2.Acp.Catalog.prepared/1`);
+  that of any other driver is the user's to install.
+  """
+  def prepared(id) do
+    case instance(id) do
+      {@registry, entry} ->
+        if Application.get_env(:hal_c2, :acp_commands, %{})[id],
+          do: {:ok, true},
+          else: HalC2.Acp.Catalog.prepared(entry["config"] || %{})
+
+      _ ->
+        {:ok, true}
+    end
+  end
+
+  @doc "Why an instance cannot start a sign-in, or nil."
   def sign_in_refusal(id) do
     case instance(id) do
       {"cursor", _entry} ->
         if api_key?(id),
           do:
             "Remove CURSOR_API_KEY from this provider's environment before using browser sign-in."
+
+      {@registry, entry} ->
+        unless enabled?(id, @registry, entry), do: "Enable this provider before signing in."
 
       _ ->
         nil
@@ -863,7 +893,9 @@ defmodule HalC2.Acp do
   end
 
   # Whether the agent can be signed in here (`HalC2.ProviderAuth`), and whether it must be.
-  defp access(id, setup) do
+  # A registry agent that answers may still be signed out, so only a sign-in the user
+  # finished here says it is signed in, which holds before the agent is started again.
+  defp access(id, driver, setup) do
     methods = :persistent_term.get({__MODULE__, id, :auth_methods}, 0)
     signed_out = :persistent_term.get({__MODULE__, id, :unauthenticated}, false)
 
@@ -875,7 +907,8 @@ defmodule HalC2.Acp do
           "status" =>
             cond do
               signed_out -> "unauthenticated"
-              capabilities(id) == nil -> "unknown"
+              driver == @registry and not HalC2.Acp.SignIn.confirmed?(id) -> "unknown"
+              driver != @registry and capabilities(id) == nil -> "unknown"
               true -> "authenticated"
             end,
           "canLogout" => is_map(get_in(capabilities(id) || %{}, ["auth", "logout"]))
@@ -1061,8 +1094,13 @@ defmodule HalC2.Acp do
       result = read_agent(id, dir)
       # Worked out before the lock, which only `:persistent_term` work may run under.
       error = error_message(id, result)
-      if error, do: Logger.warning("reading #{label(id)} (#{id}) failed: #{error}")
-      locked(id, fn -> publish(id, generation, result, error, kept) end)
+      if error, do: log_read_failure(id, error)
+      published = locked(id, fn -> publish(id, generation, result, error, kept) end)
+
+      if result == {:error, :unauthenticated} and published != :superseded,
+        do: HalC2.Acp.SignIn.forget(id)
+
+      published
     catch
       # The agent never answered at all: say so, instead of leaving the
       # instance unchecked until something forgets it. Only a timeout before
@@ -1076,7 +1114,7 @@ defmodule HalC2.Acp do
           end
 
         error = error_message(id, {:error, reason})
-        Logger.warning("reading #{label(id)} (#{id}) failed: #{error}")
+        log_read_failure(id, error)
         locked(id, fn -> publish(id, generation, {:error, reason}, error, kept) end)
 
       _, _ ->
@@ -1103,6 +1141,12 @@ defmodule HalC2.Acp do
     end
   end
 
+  # The words can be the agent's own, which can hold a key the instance gave it.
+  defp log_read_failure(id, error) do
+    said = HalC2.ProviderSecrets.hide(error, id)
+    Logger.warning("reading #{label(id)} (#{id}) failed: #{said}")
+  end
+
   defp error_message(_id, {:error, :antigravity_health_timeout}),
     do: "Antigravity did not respond to its local health check within 90 seconds."
 
@@ -1111,10 +1155,11 @@ defmodule HalC2.Acp do
 
   defp error_message(_id, {:error, {:antigravity_health_failed, %{"message" => ended} = reason}}),
     do:
-      HalC2.Acp.Stderr.last_words(
-        "Antigravity could not complete its local health check. #{ended}.",
-        reason
-      )
+      HalC2.Acp.Antigravity.StartFailure.explain(reason) ||
+        HalC2.Acp.Stderr.last_words(
+          "Antigravity could not complete its local health check. #{ended}.",
+          reason
+        )
 
   defp error_message(_id, {:error, :cursor_catalog_failed}),
     do: "Cursor SDK catalog request failed. Check server logs for details."
@@ -1892,7 +1937,7 @@ defmodule HalC2.Acp do
       id,
       dir,
       fn _conn, init ->
-        stage(id, :version, get_in(init, ["agentInfo", "version"]) || "unknown")
+        stage(id, :version, HalC2.Acp.Antigravity.started(id, init) || "unknown")
         stage(id, :capabilities, init["agentCapabilities"] || %{})
         stage(id, :auth_methods, length(init["authMethods"] || []))
         stage(id, :meta, init["_meta"] || %{})
@@ -2719,7 +2764,8 @@ defmodule HalC2.Acp do
   `trusted: false` leaves the project's own configuration out where the agent can: Cursor,
   Muse and OpenCode; the others have no switch for it. An agent that dies before it
   answers `initialize` gives way to another installed copy (`failover/3`), but not in a
-  sandbox.
+  sandbox. An error, the agent's or what `fun` returned, comes without the instance's
+  secrets (`HalC2.ProviderSecrets.hide/3`).
   """
   def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
     last_words = Keyword.get(opts, :last_words, false)
@@ -2736,10 +2782,13 @@ defmodule HalC2.Acp do
       {command, env} = launch.(command, env)
 
       case run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
+        {:opened, {:error, reason}} ->
+          {:error, HalC2.ProviderSecrets.hide(reason, id)}
+
         {:opened, result} ->
           result
 
-        {:error, reason} = error ->
+        {:error, reason} ->
           again = Keyword.get(opts, :again, 0)
 
           case failover(id, started, reason, again) do
@@ -2750,7 +2799,7 @@ defmodule HalC2.Acp do
               with_agent(id, cwd, fun, runtime_mode, Keyword.put(opts, :again, again + 1))
 
             :none ->
-              error
+              {:error, HalC2.ProviderSecrets.hide(reason, id)}
           end
       end
     end
@@ -2765,6 +2814,8 @@ defmodule HalC2.Acp do
         env: env,
         cli: started,
         contain: opts[:contain],
+        # Antigravity asks for a sign-in there, which it would wait for forever.
+        stderr_prefix: HalC2.Acp.Antigravity.Session.stderr_prefix(id),
         dialect: :v2
       ]
 
@@ -2780,7 +2831,7 @@ defmodule HalC2.Acp do
               Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
             end)
 
-          with {:ok, init} <- initialize(conn, last_words, timeout) do
+          with {:ok, init} <- initialize(conn, id, last_words, timeout) do
             HalC2.ProviderCli.worked(started)
 
             if driver(id) == "opencode",
@@ -2805,11 +2856,11 @@ defmodule HalC2.Acp do
   def program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
 
   # An agent that dies as it starts stops its connection before the call reaches it.
-  defp initialize(conn, false, timeout),
-    do: call_open(conn, "initialize", initialize_params(), timeout)
+  defp initialize(conn, id, false, timeout),
+    do: call_open(conn, "initialize", initialize_params(id), timeout)
 
-  defp initialize(conn, true, timeout) do
-    Connection.call(conn, "initialize", initialize_params(), timeout)
+  defp initialize(conn, id, true, timeout) do
+    Connection.call(conn, "initialize", initialize_params(id), timeout)
   catch
     :exit, reason -> Connection.gone(conn, reason)
   end
@@ -2818,20 +2869,28 @@ defmodule HalC2.Acp do
   defp trapping(true, fun), do: Connection.trapping(fun)
 
   @doc """
-  `initialize` for management and sign-in connections: the client can show a URL
-  (`elicitation/create`) and run a login command in a terminal.
+  `initialize` for management and sign-in connections to instance `id`'s agent: the client
+  can show a URL (`elicitation/create`) and run a login command in a terminal, on an MC
+  that can open one.
   """
-  def initialize_params do
+  def initialize_params(id) do
     %{
       "protocolVersion" => 1,
       "clientCapabilities" => %{
         "fs" => %{"readTextFile" => false, "writeTextFile" => false},
         "terminal" => false,
-        "auth" => %{"terminal" => true},
+        "auth" => %{"terminal" => HalC2.Terminal.available?()},
         "elicitation" => %{"url" => %{}}
       },
-      "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
+      "clientInfo" => client_info(id)
     }
+  end
+
+  @doc "The `clientInfo` HAL-C2 names itself with to instance `id`'s agent."
+  def client_info(id) do
+    if driver(id) == "antigravity",
+      do: HalC2.Acp.Antigravity.client_info(id),
+      else: %{"name" => "hal-c2", "version" => "0.1.0"}
   end
 
   @doc "The agent capabilities an instance reported when it was last probed, or `nil`."
@@ -2988,7 +3047,7 @@ defmodule HalC2.Acp do
 
   @doc """
   Forgets an instance that was removed: `forget/1`, and its workspace snapshots,
-  session option values and saved models too.
+  session option values, saved models and remembered sign-in too.
   """
   def drop(id) do
     locked(id, fn ->
@@ -3001,6 +3060,8 @@ defmodule HalC2.Acp do
     end)
 
     HalC2.Acp.SavedModels.delete(id)
+    HalC2.Acp.SignIn.forget(id)
+    HalC2.Acp.SignIn.forget_methods(id)
   end
 
   @typedoc "A refresh of a workspace snapshot, as `workspace_read/1` started it."

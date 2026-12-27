@@ -42,6 +42,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState}
+  alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
 
   @active_runs ~w(preparing queued starting running waiting)
@@ -539,10 +540,9 @@ defmodule HalC2.Orchestration.Recovery do
   # What the run left running in the background, as the continuation names it: a
   # command by its command line, other work as `%{"kind", "label"}`. What a subagent
   # left running (its item's `parentItemId`) is the subagent's, which the thread waits
-  # on: that is named instead, once, with the id to resume it by. Monitors that run
-  # for the life of the session (`persistent`) are not waited on, so not named, and a
-  # task the thread delegated runs on in its own thread. A provider subagent's is of the
-  # run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
+  # on: that is named instead, once, with the id to resume it by. A task the thread
+  # delegated runs on in its own thread, so it is not named. A provider subagent's is of
+  # the run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
   # cold run.
   defp ended_work(state, run) do
     items = ended_items(state, run)
@@ -593,7 +593,6 @@ defmodule HalC2.Orchestration.Recovery do
         type in @background and item["status"] in @active and
           Map.get(driven, {"turn-item", item["id"]}, item["runId"]) == run_id,
         item["nodeId"] not in delegated,
-        not match?(%{"persistent" => true}, item["input"]),
         do: item
   end
 
@@ -648,8 +647,7 @@ defmodule HalC2.Orchestration.Recovery do
       case item do
         %{"type" => "subagent"} -> "subagent"
         %{"type" => "command_execution"} -> "command"
-        %{"toolName" => "Monitor"} -> "monitor"
-        _ -> "tool"
+        _ -> if BackgroundWork.monitor?(item), do: "monitor", else: "tool"
       end
 
     described = if is_map(item["input"]), do: item["input"]["description"]

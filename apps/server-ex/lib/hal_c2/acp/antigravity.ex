@@ -4,7 +4,8 @@ defmodule HalC2.Acp.Antigravity do
 
   The MC installs Google's published runtime itself (`HalC2.Acp.Antigravity.Installation`)
   under `<home>/tools/antigravity-acp/<platform>-<arch>`, unless an instance names its
-  own executable (`binaryPath`, with its `localharness_external` helper beside it).
+  own executable (`binaryPath`, with its `localharness_external` helper beside it, or the
+  `agy` CLI, whose own ACP server needs no helper).
   Every instance runs with a private Google profile under
   `<home>/providers/antigravity/<sha256(instance id)>`: the agent keeps its Google
   login there, and only the instance's configured sign-in method reaches it, never
@@ -22,7 +23,9 @@ defmodule HalC2.Acp.Antigravity do
   and `:antigravity_cancel_timeout_ms`.
   """
 
+  alias HalC2.Acp.Antigravity.ReleaseInfo
   alias HalC2.Acp.Antigravity.SessionFiles
+  alias HalC2.Acp.Antigravity.StartFailure
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderCli
 
@@ -140,14 +143,20 @@ defmodule HalC2.Acp.Antigravity do
   # --- resolving the executable ---------------------------------------------------
 
   @doc """
-  The executable an instance runs: its `binaryPath` (with the helper beside it), else
-  the first of the managed runtime and each `agy_acp_server.par` on PATH that is whole
-  and did not die as it started (`failover/2`). `{:ok, %{executable, harness, version,
-  source}}` or `{:error, detail}`.
+  The executable an instance runs: its `binaryPath` (the `agy` CLI, or a runtime with the
+  helper beside it), else the first of the managed runtime and each `agy_acp_server.par`
+  on PATH that is whole and did not die as it started (`failover/2`). `{:ok, %{executable,
+  harness, version, source}}`, the CLI's `harness` nil, or `{:error, detail}`.
 
-  None is checked by running it: each start of the runtime unpacks a gigabyte.
+  None is checked by running it: each start of the runtime unpacks a gigabyte. The version
+  is the install record's, else the one it reported when it last ran, else nil.
   """
   def resolve(binary_path) do
+    with {:ok, %{version: nil} = found} <- locate(binary_path),
+         do: {:ok, %{found | version: ReleaseInfo.version(found.executable)}}
+  end
+
+  defp locate(binary_path) do
     case trim(binary_path) do
       nil ->
         installed = installed()
@@ -159,7 +168,7 @@ defmodule HalC2.Acp.Antigravity do
                  else: ({_path, found} -> found)
 
           release() ->
-            {:error, "Antigravity is not installed or its executable could not be found."}
+            {:error, not_installed()}
 
           true ->
             {:error,
@@ -167,10 +176,12 @@ defmodule HalC2.Acp.Antigravity do
         end
 
       path ->
+        path = HalC2.Paths.expand_home(path, HalC2.Paths.user_home())
+
         candidates =
           if String.contains?(path, "/"), do: [Path.expand(path)], else: path_candidates(path)
 
-        case Enum.find_value(candidates, &external(&1, "override")) do
+        case Enum.find_value(candidates, &(cli(&1) || external(&1, "override"))) do
           nil ->
             {:error,
              "The custom Antigravity executable or its localharness_external sibling is missing or not executable."}
@@ -179,6 +190,15 @@ defmodule HalC2.Acp.Antigravity do
             {:ok, found}
         end
     end
+  end
+
+  # The Antigravity app brings the `agy` CLI but not the runtime HAL-C2 installs, so with
+  # the CLI there the message says which of them is missing.
+  defp not_installed do
+    if Enum.any?(path_candidates("agy"), &cli/1),
+      do:
+        "Antigravity's ACP runtime is missing in this environment. Install it from this environment's provider settings. The Antigravity app, IDE and CLI are separate installations.",
+      else: "Antigravity is not installed or its executable could not be found."
   end
 
   # `{path, {:ok, found} | {:error, reason}}` of the managed runtime, when there is one,
@@ -249,12 +269,52 @@ defmodule HalC2.Acp.Antigravity do
     end
   end
 
-  defp path_candidates(name),
-    do:
-      for(
-        dir <- String.split(System.get_env("PATH") || "", ":", trim: true),
-        do: Path.join(dir, name)
-      )
+  # Each place on the PATH `name` could be; Windows runs `agy` as `agy.exe`.
+  defp path_candidates(name) do
+    windows? = elem(platform(), 0) == "win32" and Path.extname(name) == ""
+    names = if windows?, do: [name <> ".exe", name], else: [name]
+
+    for dir <- ProviderCli.path_dirs(), name <- names, do: Path.join(dir, name)
+  end
+
+  # The `agy` CLI, which is its own ACP server, by its name or that of the file it links to.
+  # It runs under the name it was found by: a version manager's shim is a link to the
+  # manager, which starts the tool it was called as.
+  defp cli(candidate) do
+    if executable?(candidate) and
+         Enum.any?([candidate, ProviderCli.real_path(candidate)], &cli_name?/1),
+       do: %{executable: candidate, harness: nil, version: nil, source: "override", dir: nil}
+  end
+
+  defp cli_name?(path), do: Path.basename(path) =~ ~r/\A(?:agy|antigravity)(?:\.exe)?\z/i
+
+  @doc """
+  Keeps the version instance `id`'s runtime answered `initialize` with, and shows it: a
+  status check finds a custom executable's nowhere else (`HalC2.Acp.Antigravity.ReleaseInfo`).
+  """
+  @spec started(String.t(), map) :: String.t() | nil
+  def started(id, init) do
+    with {:ok, found} <- resolve(config(id)["binaryPath"]) do
+      version = ReleaseInfo.record(found.executable, init)
+      if found.version == nil and version != nil, do: HalC2.Settings.notify_providers()
+      found.version || version
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "The `clientInfo` HAL-C2 names itself with to instance `id`'s runtime."
+  @spec client_info(String.t()) :: map
+  def client_info(id) do
+    case resolve(config(id)["binaryPath"]) do
+      {:ok, found} -> ReleaseInfo.client(found.version)
+      _ -> ReleaseInfo.client(nil)
+    end
+  end
+
+  @doc "Whether an instance runs the `agy` CLI instead of a runtime of Google's."
+  @spec cli?(String.t()) :: boolean
+  def cli?(instance), do: match?({:ok, %{harness: nil}}, resolve(config(instance)["binaryPath"]))
 
   defp external(candidate, source) do
     {_exe, harness} = names()
@@ -502,13 +562,20 @@ defmodule HalC2.Acp.Antigravity do
             {"BROWSER", "true"},
             {"PYTHONUNBUFFERED", "1"},
             {"ELECTRON_RUN_AS_NODE", "1"},
-            {"TMPDIR", tmp},
-            {"ANTIGRAVITY_HARNESS_PATH", found.harness}
-          ] ++ crashpad_env() ++ extra_env
+            {"TMPDIR", tmp}
+          ] ++
+          if(found.harness, do: [{"ANTIGRAVITY_HARNESS_PATH", found.harness}], else: []) ++
+          crashpad_env() ++ extra_env
 
       set = MapSet.new(env, &elem(&1, 0))
       unset = for key <- @removed_env, not MapSet.member?(set, key), do: ["-u", key]
-      args = if elem(platform(), 0) == "linux", do: ["--uid="], else: []
+
+      args =
+        cond do
+          found.harness == nil -> ["acp"]
+          elem(platform(), 0) == "linux" -> ["--uid="]
+          true -> []
+        end
 
       # A review's sandbox clears what the MC inherited itself, and sets the key of its
       # own gateway, which `env -u` would take away again.
@@ -570,9 +637,14 @@ defmodule HalC2.Acp.Antigravity do
   def entry_fields(entry, id) do
     config = config(id)
     account = account(id)
+    runtime = resolve(config["binaryPath"])
+
+    # What is on disk now, so a session that learned the version shows it at once.
+    version = with {:ok, found} <- runtime, do: found.version, else: (_ -> nil)
 
     entry =
       Map.merge(entry, %{
+        "version" => version || entry["version"],
         "displayName" => entry["displayName"] || "Antigravity",
         "supportsConversationRollback" => false,
         "supportsTextGeneration" => false,
@@ -584,14 +656,14 @@ defmodule HalC2.Acp.Antigravity do
       not entry["enabled"] ->
         Map.merge(entry, %{
           # Disabled is not checked, but the runtime is either on this machine or it is not.
-          "installed" => match?({:ok, _}, resolve(config["binaryPath"])),
+          "installed" => match?({:ok, _}, runtime),
           "status" => "disabled",
           "models" => (account || %{})["models"] || [],
           "message" => "Antigravity is disabled in HAL-C2 settings."
         })
 
-      match?({:error, _}, resolve(config["binaryPath"])) ->
-        {:error, detail} = resolve(config["binaryPath"])
+      match?({:error, _}, runtime) ->
+        {:error, detail} = runtime
 
         Map.merge(entry, %{
           "installed" => false,
@@ -773,7 +845,7 @@ defmodule HalC2.Acp.Antigravity do
              ),
            _ <- Process.put(:antigravity_refresh_conn, conn),
            {:ok, _init} <-
-             refresh_call(conn, "initialize", HalC2.Acp.initialize_params()),
+             refresh_call(conn, "initialize", HalC2.Acp.initialize_params(instance)),
            :ok <- refresh_authenticate(conn, instance, config),
            {:ok, %{} = session} <-
              refresh_call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}) do
@@ -783,7 +855,7 @@ defmodule HalC2.Acp.Antigravity do
         :ok
       else
         {:error, detail} when is_binary(detail) -> {:error, detail}
-        {:error, reason} -> {:error, HalC2.Acp.Auth.last_words(could_not_refresh(), reason)}
+        {:error, reason} -> {:error, refresh_failed(reason)}
       end
     after
       if conn = Process.get(:antigravity_refresh_conn), do: Connection.stop(conn)
@@ -796,6 +868,13 @@ defmodule HalC2.Acp.Antigravity do
 
       SessionFiles.release(Process.get(:antigravity_refresh_tmp))
       File.rm_rf(cwd)
+    end
+  end
+
+  defp refresh_failed(reason) do
+    case StartFailure.explain(reason) do
+      nil -> HalC2.Acp.Auth.last_words(could_not_refresh(), reason)
+      said -> could_not_refresh() <> " " <> said
     end
   end
 
@@ -815,9 +894,16 @@ defmodule HalC2.Acp.Antigravity do
         ended
 
       {:error, message} ->
-        if message == sign_in_required(),
-          do: {:error, "Sign in to Antigravity in provider settings before refreshing models."},
-          else: {:error, could_not_refresh()}
+        cond do
+          message == sign_in_required() ->
+            {:error, "Sign in to Antigravity in provider settings before refreshing models."}
+
+          StartFailure.known?(message) ->
+            {:error, could_not_refresh() <> " " <> message}
+
+          true ->
+            {:error, could_not_refresh()}
+        end
     end
   end
 
@@ -899,11 +985,12 @@ defmodule HalC2.Acp.Antigravity do
   end
 
   # The scan's budget, as upstream's `AntigravitySkills.ts` keeps it: a skill
-  # file over 1 MB, over 8 MB of skill files, or over 10,000 folder entries
+  # header over 1 MB, over 8 MB of skill files read, or over 10,000 folder entries
   # stops the whole search instead of cutting it short.
   @skill_file_bytes 1_000_000
   @skill_scan_bytes 8_000_000
   @skill_scan_entries 10_000
+  @skill_chunk 1024
 
   @doc """
   The skills the agent loads in `cwd`, in its own order: the first skill of a
@@ -971,10 +1058,11 @@ defmodule HalC2.Acp.Antigravity do
     end
   end
 
+  # Only the header is read, and only what was read counts: a long body costs nothing.
   defp read_skill(path, dir, scope, budget, found) do
     limit = min(@skill_file_bytes, budget.bytes)
 
-    case HalC2.Paths.read_regular(path, limit) do
+    case read_header(path, limit) do
       {:ok, body} ->
         budget = %{budget | bytes: budget.bytes - byte_size(body)}
 
@@ -1002,6 +1090,41 @@ defmodule HalC2.Acp.Antigravity do
         {:error, "Antigravity could not read skills at '#{path}'."}
     end
   end
+
+  # The start of the file at `path`, up to the chunk its header ends in; the whole file
+  # when it has none. What is no file is not opened, as `HalC2.Paths.read_regular/3` does.
+  # Callers name a skill file the agent itself would load.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_header(path, limit) do
+    with {:ok, %File.Stat{type: :regular}} <- File.stat(path),
+         {:ok, read} <- File.open(path, [:read, :binary], &header(&1, "", limit)) do
+      read
+    else
+      {:ok, _} -> {:error, :not_regular}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp header(file, body, limit) do
+    # Twice as much each time, so a long file without a header is not searched over and over.
+    more = min(max(@skill_chunk, byte_size(body)), limit + 1 - byte_size(body))
+
+    case IO.binread(file, more) do
+      :eof ->
+        {:ok, body}
+
+      {:error, _} = error ->
+        error
+
+      more when byte_size(body) + byte_size(more) > limit ->
+        {:error, :too_big}
+
+      more ->
+        if header?(body <> more), do: {:ok, body <> more}, else: header(file, body <> more, limit)
+    end
+  end
+
+  defp header?(body), do: length(:binary.matches(body, "---")) >= 2
 
   defp scan_limit(path),
     do: {:error, "Antigravity skill discovery exceeded its scan limit at '#{path}'."}

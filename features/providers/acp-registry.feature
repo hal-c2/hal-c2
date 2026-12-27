@@ -919,19 +919,16 @@ Feature: ACP registry agents
       | a method that reads the variable ACME_API_KEY       | Set ACME_API_KEY under this instance's environment variables in provider settings. HAL-C2 will detect it on the next provider refresh.           |
       | the agent-run method "Browser"                      | Sign in in provider settings using "Browser".                                                                                                    |
 
-  @backlog
   Scenario: An agent that answers before sign-in is not called signed in
     Given "acme" lists its models without asking for sign-in
     When the MC checks the instance
     Then the sign-in state of "acme" is shown as unknown
 
-  @backlog
   Scenario: A confirmed sign-in is remembered across a restart
     Given the user signed in to "acme" from HAL-C2
     When the MC restarts
     Then "acme" is shown as signed in before the agent is started again
 
-  @backlog
   Scenario Outline: A remembered sign-in is forgotten when what it was made with changes
     Given the user signed in to "acme" from HAL-C2
     When <change>
@@ -946,20 +943,17 @@ Feature: ACP registry agents
       | the instance's home or profile folder changes                 |
       | a later check finds the agent signed out                      |
 
-  @backlog
   Scenario: Renaming an instance keeps its remembered sign-in
     Given the user signed in to "acme" from HAL-C2
     When the user renames the instance
     Then "acme" is still shown as signed in
 
   # ACP does not say where an agent keeps its login, so the MC assumes the widest scope.
-  @backlog
   Scenario: Instances of the same agent on an MC are treated as sharing one login
     Given two instances of "acme"
     When a sign-in for one of them is running
     Then no second sign-in is started for the other
 
-  @backlog
   Scenario Outline: Sign-in that cannot start says why
     Given <situation>
     When the user starts signing in to "acme"
@@ -1036,14 +1030,12 @@ Feature: ACP registry agents
     When the user signs in to "acme"
     Then the reason shown after the generic message is cut to 500 characters
 
-  @backlog
   Scenario: Terminal sign-in methods are not offered where the MC cannot open a terminal
     Given the MC cannot open terminals
     And "acme" offers a browser method and a terminal method
     When the user opens sign-in for "acme"
     Then only the browser method is offered
 
-  @backlog
   Scenario Outline: A terminal sign-in that did not work is reported
     Given a terminal sign-in for "acme" is running
     When <outcome>
@@ -1055,7 +1047,6 @@ Feature: ACP registry agents
       | the login command succeeds but a new session is refused  | The provider could not create a session after terminal sign-in.  |
       | the user types after the terminal has closed             | The provider sign-in terminal is no longer available.            |
 
-  @backlog
   Scenario: A client joining a terminal sign-in sees its recent output
     Given a terminal sign-in for "acme" has printed more than 16,384 characters
     When another client opens the sign-in
@@ -1071,7 +1062,6 @@ Feature: ACP registry agents
     Then the request is declined and cleared on every client
     And accepting it afterwards is refused
 
-  @backlog
   Scenario Outline: A sign-out that does not work is reported
     When the user signs out of "acme" and <problem>
     Then the user is told "<message>"
@@ -1218,7 +1208,6 @@ Feature: ACP registry agents
     When the user opens the provider list
     Then no update is offered for "acme"
 
-  @backlog
   Scenario Outline: The sign-in method an instance is set to use must be one the agent can run unattended
     Given the instance of "acme" is set to the sign-in method "<method>"
     When a thread starts a session on it
@@ -1229,7 +1218,6 @@ Feature: ACP registry agents
       | gone     | ACP agent did not advertise configured authentication method "gone"                                                        |
       | terminal | ACP authentication method "terminal" requires terminal authentication, which cannot run inside a headless provider session |
 
-  @backlog
   Scenario: A session refused for sign-in is retried once after the agent signs in by itself
     Given "acme" can sign in by itself without the user
     When "acme" refuses a new session saying sign-in is required
@@ -1477,7 +1465,6 @@ Feature: ACP registry agents
     When "acme" writes a workspace file in a folder that does not exist yet
     Then the folder and the file are created
 
-  @backlog
   Scenario Outline: What an agent may do through the client follows the thread's mode
     Given the thread's mode <mode>
     When "acme" asks to <request>
@@ -1501,7 +1488,6 @@ Feature: ACP registry agents
     When "acme" asks to edit a file through that link
     Then the request is denied
 
-  @backlog
   Scenario Outline: An approval for a file lasts as long as the user chose
     Given the user approved an edit of a file by "acme" <choice>
     When "acme" asks to edit that file again <later>
@@ -1513,13 +1499,11 @@ Feature: ACP registry agents
       | for this turn    | in the next turn   | asked again     |
       | for this session | in the next turn   | not asked again |
 
-  @backlog
   Scenario: An agent can run at most 16 client terminals at once
     Given "acme" has 16 commands running in terminals it asked the client for
     When "acme" asks for another terminal
     Then it is refused with "ACP terminal/create exceeded the limit of 16 concurrent terminals."
 
-  @backlog
   Scenario: Output of a client terminal is capped per terminal
     Given "acme" runs a command in a terminal it asked the client for
     When the command prints more than the terminal's limit of 4 MB, or of what the agent asked for up to 8 MB
@@ -1527,7 +1511,6 @@ Feature: ACP registry agents
 
   # Upstream #32391: error output arriving between the bytes of one character of normal output
   # turned both into replacement characters.
-  @backlog
   Scenario: A client terminal's output keeps its characters when its two streams interleave
     Given "acme" runs a command in a terminal it asked the client for
     When the command writes the first byte of "€", then "X" as error output, then the rest of "€"
@@ -1539,14 +1522,12 @@ Feature: ACP registry agents
 
   # Upstream #24596: an explicit kill waited forever on a command that ignored the stop; the
   # force-kill deadline is five seconds unless the MC is configured otherwise.
-  @backlog
   Scenario: A client terminal that ignores a stop is killed
     Given "acme" runs a command in a terminal it asked the client for
     When "acme" asks to kill it and the command has not exited after five seconds
     Then the command is force-killed
     And the agent's wait for the command's exit returns
 
-  @backlog
   Scenario: Client terminals end with the agent's session
     Given "acme" left commands running in terminals it asked the client for
     When the session ends
@@ -1713,7 +1694,6 @@ Feature: ACP registry agents
       | full access       | the call is approved without asking     |
       | approval required | the user is asked to approve the call   |
 
-  @backlog
   Scenario Outline: The kind of approval follows what the agent wants to do
     When "acme" asks permission for a tool it describes as <described>
     Then the user is asked to approve <kind>
@@ -1725,14 +1705,13 @@ Feature: ACP registry agents
       | editing, deleting or moving    | a file change  |
       | something it does not name     | a command      |
 
-  @backlog
   Scenario: Approving a tool the agent did not describe does not let it run commands through the client
     Given the user approved a tool "acme" did not describe
     When "acme" asks the client to run a command in a terminal
     Then the command is not covered by that approval
   # Upstream #26647: Devin asks permission by tool call id alone; the request now takes the
   # command it already announced, so the prompt names the command and approving it grants the terminal.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An approval asked by tool call alone shows the command it announced
     Given the thread runs "acme" with approval required
     And "acme" announced it will run "python3 build.py"
@@ -1749,7 +1728,6 @@ Feature: ACP registry agents
     Then the command is not covered by that approval
 
 
-  @backlog
   Scenario Outline: A client request the thread's mode stops tells the agent what to do next
     When "acme" asks the client to <operation> and the thread's mode <stops>
     Then "acme" is answered "<answer>"
@@ -2064,7 +2042,6 @@ Feature: ACP registry agents
       | write     | Could not write text file '/w/locked.txt'. |
 
   # AcpClientPolicy.ts: what an approval the user gave covers at the client boundary.
-  @backlog
   Scenario Outline: An approved command lets the agent run client terminals for as long as the user chose
     Given the thread asks before acting
     And the user approved a command of "acme" <choice>
@@ -2077,7 +2054,6 @@ Feature: ACP registry agents
       | for this turn    | in the next turn | refused until the user approves one |
       | for this session | in the next turn | run                                 |
 
-  @backlog
   Scenario: An approval that named no files covers every file for its scope
     Given the thread asks before acting
     And the user approved a file change for which "acme" named no files
@@ -2085,7 +2061,6 @@ Feature: ACP registry agents
     Then the write is carried out without asking again
     But the approval does not let "acme" run commands through the client
 
-  @backlog
   Scenario: An approval for a folder covers the files below it and nothing beside it
     Given the thread asks before acting
     And the user approved a change by "acme" to the folder "/w/src"
@@ -2123,13 +2098,11 @@ Feature: ACP registry agents
     And a model only the second option offers is refused before reaching "acme"
 
   # AcpClientTerminals.ts
-  @backlog
   Scenario: An agent that never releases its client terminals is stopped at 64 of them
     Given "acme" holds 64 terminals it asked the client for and has released none, most of them already finished
     When "acme" asks for another terminal
     Then it is refused with "ACP terminal/create exceeded the limit of 64 unreleased terminals."
 
-  @backlog
   Scenario: A client terminal the agent released is gone for the agent but its output stays in the thread
     Given "acme" ran a command in a terminal it asked the client for and showed that terminal in a tool call
     When "acme" releases the terminal
@@ -2137,31 +2110,26 @@ Feature: ACP registry agents
     And asking for that terminal again is refused as an unknown terminal
     And the tool call in the thread still shows the command's output
 
-  @backlog
   Scenario: Output of released client terminals is kept for the 32 newest only
     Given "acme" has released more than 32 client terminals, or their kept output exceeds 16 MiB
     When another terminal is released
     Then the output of the oldest released terminals is forgotten first
 
-  @backlog
   Scenario: A client terminal of one session cannot be reached from another
     Given "acme" created a client terminal in one session
     When a request names that terminal from a different session
     Then it is refused as an unknown terminal
 
-  @backlog
   Scenario: A command the client cannot start for an agent is answered with its name
     When "acme" asks the client to run "no-such-tool" in a terminal and it cannot be started
     Then "acme" is answered "Could not start terminal command 'no-such-tool'."
     And no terminal is counted for it
 
-  @backlog
   Scenario: A client terminal ended by a signal reports the signal instead of an exit code
     Given "acme" runs a command in a terminal it asked the client for
     When the command is ended by the signal "SIGTERM"
     Then waiting for the terminal answers with no exit code and the signal "SIGTERM"
 
-  @backlog
   Scenario: A terminal shown in a tool call that the client does not know is shown by its name
     When "acme" shows the terminal "t-9" in a tool call and the client has no such terminal
     Then the tool call shows "[terminal t-9]" in place of output
@@ -2185,14 +2153,12 @@ Feature: ACP registry agents
     Then commands announced within half a second of the test session starting are listed
     And the check does not wait longer than that for an agent that announces none
 
-  @backlog
   Scenario: A terminal sign-in method comes with the command that would run it
     Given "acme" offers a terminal sign-in that adds the argument "login" and sets the variable "ACME_MODE" to "team plan"
     When the MC checks the instance
     Then the method carries the command line "ACME_MODE='team plan'" followed by the agent's command and "login"
     And a command line longer than 2,048 characters is left out
 
-  @backlog
   Scenario: A sign-in method that reads variables names at most 16 of them and links only to web addresses
     Given "acme" offers a sign-in method that reads more than 16 variables and links to an address that is not http or https
     When the MC checks the instance
@@ -2254,7 +2220,6 @@ Feature: ACP registry agents
     Then that model provider is listed without a current setting
 
   # AcpRegistryAuth.ts: the steps of a sign-in that can fail before the agent is asked.
-  @backlog
   Scenario Outline: A sign-in whose agent cannot be reached says which step failed
     Given <problem>
     When the user <step> "acme"
@@ -2270,7 +2235,6 @@ Feature: ACP registry agents
       | the login terminal cannot be opened                     | starts a terminal sign-in for | Could not open the provider sign-in terminal.          |
       | "acme" refuses a session after a sign-in that succeeded | finishes signing in to        | The provider could not create a session after sign-in. |
 
-  @backlog
   Scenario: Sign-in methods are read once for each version of an agent
     Given the MC read the sign-in methods of version "1.2.0" of "acme"
     When the user opens sign-in for "acme" again
@@ -2544,7 +2508,6 @@ Feature: ACP registry agents
     When "acme" sends updates for a session it started by itself
     Then the thread does not show them
 
-  @backlog
   Scenario: An approval says what it is for
     When "acme" asks permission for a tool
     Then the approval names the tool's command when it has one, and its title otherwise
@@ -2723,7 +2686,6 @@ Feature: ACP registry agents
       | and answering it fails inside HAL-C2 | -32603 "ACP extension request handler failed for method 'x/thing'" |
 
   # AcpRegistryAuthenticationState.ts: the corners of a remembered sign-in.
-  @backlog
   Scenario: A damaged record of a confirmed sign-in is treated as not signed in
     Given the user signed in to "acme" from HAL-C2
     And the record of that sign-in on disk can no longer be read
@@ -2871,8 +2833,7 @@ Feature: ACP registry agents
     And HAL-C2 tool rows show their normal HAL-C2 labels while unrelated MCP servers keep their own names
   # Upstream #34526: approving non-execute ACP permission kinds such as switch_mode or other still
   # granted terminal/create permission.
-  # The MC advertises no client terminal and refuses every terminal/create, so no
-  # approval of any kind grants one.
+  # HalC2.Acp.ClientPolicy: only an approved command does, for the turn or the session.
   @priority-high
   Scenario: Only an approved execute permission grants terminal creation to an ACP agent
     Given an ACP agent has not been granted execute permission in the current turn
@@ -2900,8 +2861,7 @@ Feature: ACP registry agents
 
   # Upstream #34825: ACP terminal/wait_for_exit hung forever when the command exited but a
   # background child kept stdout or stderr open.
-  # Waits on the MC offering ACP terminals (hal-c2#3316).
-  @backlog @priority-high
+  @priority-high
   Scenario: An ACP terminal wait returns when the command exits even if a background child holds its pipes
     Given an ACP agent runs a command that spawns a background child holding stdout open
     When the main command exits
@@ -2970,7 +2930,7 @@ Feature: ACP registry agents
     Then the request is refused as unsupported without starting a failing turn
 
   # Upstream #35844: linked terminal output no longer reopens a completed tool call.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Late terminal output leaves a completed ACP call complete
     Given the agent marked a tool call complete
     When its linked terminal prints more output

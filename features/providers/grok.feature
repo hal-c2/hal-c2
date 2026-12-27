@@ -309,28 +309,20 @@ Feature: Grok
       | Grok kills the command                              |
 
   # Upstream #22709: a command's result read alongside a subagent's does not end the subagent.
-  @backlog
   Scenario: Reading a command's result does not end a subagent beside it
     Given Grok left a command and a subagent running in the background
     When Grok reads the finished command's output and the subagent's progress together
     Then Grok's command is completed
     And "Work" lists the subagent as background work
 
-  # A persistent monitor watches until the session ends, so nothing waits on it.
-  Scenario: A persistent Grok monitor is not background work
-    Given Grok left a persistent monitor running
-    Then Grok's monitor is not listed as background work
-
   # Upstream #24609: a Grok monitor was listed as a command and noted as a shell on restart.
-  # Replaces the scenario above once the MC carries it.
-  @backlog
+  # A persistent one watches until the session ends, so nothing waits on it.
   Scenario: A persistent Grok monitor is listed as a monitor that does not hold the thread
     Given Grok left a persistent monitor running
     Then "Work" lists the monitor as a monitor in its background work
     And the note after a restart names it as a monitor
     And "Work" does not stay Working for it
 
-  @backlog
   Scenario: Grok monitor updates do not end or hold the turn
     Given Grok reports a monitor update during a turn
     When the monitor reports progress again
@@ -340,7 +332,6 @@ Feature: Grok
     And the monitor is not part of the run
 
   # Upstream wakes the thread with a turn when a background task finishes.
-  @backlog
   Scenario: Finished Grok background work wakes the thread
     Given Grok left a command and a subagent running in the background
     When Grok reports the command and the subagent ended
@@ -400,12 +391,10 @@ Feature: Grok
     Then the subagent's thread is still running
     And it finishes when Grok reports the subagent's result
 
-  @backlog
   Scenario: A Grok subagent's result is shown without Grok's own markup
     When a Grok subagent finishes and its result carries Grok's machine tags
     Then the subagent's thread shows the result text without those tags
 
-  @backlog
   Scenario Outline: A Grok monitor that ends says how it ended
     Given a Grok monitor is watching a command
     When the monitor ends <how>
@@ -454,7 +443,6 @@ Feature: Grok
     When Grok writes its plan file in two plan-mode turns
     Then both plans are kept, each as its own plan
 
-  @backlog
   Scenario: Checking on a Grok background task shows its latest output
     Given Grok left a command running in the background
     When Grok checks on that command
@@ -473,7 +461,6 @@ Feature: Grok
 
   # Upstream #20180: Grok reports the selected model's context window from its session, so
   # the handoff budget is sized by it instead of an assumed 128,000 tokens.
-  @backlog
   Scenario: Switching a thread back to Grok sizes the handoff by Grok's context window
     Given a thread used Grok before and has since run on another provider
     And the Grok model reports a context window larger than 128,000 tokens
@@ -496,14 +483,12 @@ Feature: Grok
 
   # Legacy: apps/server/src/provider/Layers/GrokAdapter (a dead session is retired, then resumed)
   # Upstream #10607: a terminated Grok session is retired so the next turn resumes it
-  @backlog
   Scenario: A Grok process that exits between turns is resumed by the next message
     Given the Grok process ends with an error while the conversation is idle
     When the user sends a message on the same conversation
     Then a fresh Grok process loads the saved session and answers
     And the earlier messages stay in the thread
 
-  @backlog
   Scenario: Stopping a running Grok turn ends everything Grok started
     Given a Grok turn is running with background work it started earlier
     When the user stops the turn
@@ -529,28 +514,24 @@ Feature: Grok
     Then the turn fails with Grok's message and error code
     And it is not reported as a usage limit, even when the message mentions a rate limit
 
-  @backlog
   Scenario: A finished Grok turn closes only the tools that ran inside it
     Given a Grok turn ran a command, started a monitor and started a subagent
     When the turn's answer is complete
     Then the command is shown as finished
     And the monitor and the subagent stay running
 
-  @backlog
   Scenario: A Grok background task whose result never arrives stops holding the turn
     Given Grok said a background task ended but never sent its result
     When 60 seconds pass
     Then the task is shown as finished
     And the turn is no longer held open for it
 
-  @backlog
   Scenario: A Grok turn held for background work ends once that work has been quiet for 3 seconds
     Given a Grok turn whose answer is complete is held open for background work
     When the last of that work has reported and nothing more arrives for 3 seconds
     Then the turn completes
     And a summary Grok sends within those 3 seconds stays in the same turn
 
-  @backlog
   Scenario: A Grok turn waiting for the report on finished background work gives up after 25 seconds
     Given a Grok turn whose answer is complete is held open for Grok's report on a background task that ended
     When 25 seconds pass without that report
@@ -683,25 +664,21 @@ Feature: Grok
       | a non-zero exit code          | failed      |
       | the text "Exit Code: -1"      | failed      |
 
-  @backlog
   Scenario: A Grok monitor that has only just started is shown as running
     When Grok starts a monitor and the starting tool call returns
     Then the monitor is shown as running, not as finished
 
-  @backlog
   Scenario: Several Grok monitor updates that arrive together are each shown
     Given a Grok monitor is watching a command
     When Grok sends two monitor updates and the monitor's end in one piece of text
     Then both updates are added to the monitor's output
     And the monitor ends
 
-  @backlog
   Scenario: A Grok monitor whose output mentions an error still ends as completed
     Given a Grok monitor whose last lines of output mention an error
     When Grok says the monitor ended cleanly
     Then the monitor is shown as completed
 
-  @backlog
   Scenario: A Grok monitor that ends without saying anything reads "Monitor ended."
     Given a Grok monitor is watching a command
     When Grok says the monitor ended and gives no summary
@@ -736,13 +713,11 @@ Feature: Grok
     When text passes through the thread that talks about background subagents without being Grok's notice
     Then the subagent is still running
 
-  @backlog
   Scenario: Checking on a Grok task that is still running leaves it running
     Given Grok left a monitor and a subagent running in the background
     When Grok checks on them and the answer gives no final status
     Then both are still running
 
-  @backlog
   Scenario: Checking on several Grok tasks at once finishes only the one the answer names
     Given Grok left two subagents running in the background
     When Grok checks on both and the answer reports the first one finished
@@ -771,26 +746,22 @@ Feature: Grok
       | no status and exit code 0          | completed |
       | no status and a non-zero exit code | failed    |
 
-  @backlog
   Scenario: A Grok background command is listed by the first line of its command
     When Grok moves a command of several lines to the background
     Then the background work is listed by the command's first line, cut at 200 characters
     And a background monitor is listed by its description, or as "Monitor" when it has none
 
-  @backlog
   Scenario: A command Grok moves to the background on its own is listed while its tool call is still open
     Given a Grok turn is running a long command
     When Grok moves the command to the background before the tool call finishes
     Then the command is listed as background work
 
-  @backlog
   Scenario: A Grok background task first seen when Grok checks on it is still listed
     Given HAL-C2 never saw Grok start a background command
     When Grok checks on that command and it is running
     Then the command is listed as background work
     And it is not counted as work of the turn that checked on it
 
-  @backlog
   Scenario: A Grok kill that ends some tasks and not others ends only those
     Given Grok left two commands running in the background
     When Grok kills both and only the first is reported killed
@@ -864,7 +835,7 @@ Feature: Grok
 
   # Upstream #19938: a Grok command that finishes before its prompt settles keeps its result;
   # a sparse duplicate update does not turn a failure into success.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Grok background command that finished early reads as finished
     Given Grok finishes a background command with a failure before its turn ends
     And Grok then sends an update for the command without a result
@@ -872,14 +843,13 @@ Feature: Grok
     Then the command reads as failed, not running and not succeeded
 
   # Upstream #19573: Grok ran every turn at its default reasoning effort whatever the user chose.
-  @backlog
   Scenario: Grok runs a turn at the reasoning effort the user chose
     Given the user chose the reasoning effort "high" for a Grok model
     When the user sends a message
     Then Grok runs the turn at effort "high"
   # Upstream #32560: a GROK_HOME starting with "~" was passed as written, and Grok used a folder
   # named "~" in the thread's workspace.
-  @backlog @mc @plugin-grok @priority-low
+  @mc @plugin-grok @priority-low
   Scenario: A Grok home starting with "~" is the user's home
     Given the Grok instance's environment sets GROK_HOME to "~/.grok-work"
     When Grok starts for a thread or in a terminal
@@ -895,7 +865,7 @@ Feature: Grok
   # Upstream #35502: Grok's ACP adapter now normalizes Grok's use_tool wrapper and OkayOutput/Error
   # results into standard MCP tool calls and results for every MCP server, replacing #35434's
   # shared OkayOutput parser branch.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Grok MCP tool calls are stored with their real server, tool, arguments and result
     Given a Grok thread calls an MCP tool on any connected MCP server through Grok's "use_tool" wrapper
     When the tool call succeeds or returns an error

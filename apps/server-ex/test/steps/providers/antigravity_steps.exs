@@ -678,7 +678,7 @@ defmodule HalC2.Steps.Providers.Antigravity do
   step "the MC is still checking Antigravity", context do
     :persistent_term.erase({HalC2.Acp, @instance, :models})
     :persistent_term.erase({HalC2.Acp, @instance, :error})
-    :persistent_term.put({HalC2.Acp, @instance, :loading}, true)
+    HalC2.PersistentTerm.put({HalC2.Acp, @instance, :loading}, true)
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Acp, @instance, :loading}) end)
     context
   end
@@ -1654,7 +1654,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
     open_skills(context)
   end
 
-  defp open_skills(context) do
+  @doc false
+  def open_skills(context) do
+    # The scan reads the user's own skill folders too, which are the scenario's here.
+    HalC2.Test.Mc.Host.home(context)
     context = FakeAcp.thread(context, "Work")
 
     {reply, context} =
@@ -1671,7 +1674,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     end
   end
 
-  defp listed_skills(context) do
+  @doc false
+  def listed_skills(context) do
     root = World.project(context).root
 
     entry =
@@ -1712,7 +1716,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     end
   end
 
-  defp write_skill(dir, name, body \\ nil) do
+  @doc false
+  def write_skill(dir, name, body \\ nil) do
     skill = Path.join(dir, name)
     File.mkdir_p!(skill)
 
@@ -3775,7 +3780,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   # A release zip of the fake's wrapper and a helper, as Google publishes it for the
   # platform the MC runs on.
-  defp build_release(context, version) do
+  @doc false
+  def build_release(context, version) do
     {exe, harness} = Antigravity.names()
     dir = Mc.tmp_dir(context.mc, "agy-release")
     File.cp!(FakeAcp.fake(context, @instance).bin, Path.join(dir, exe))
@@ -3804,7 +3810,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # An installed, active runtime of `version`, as a finished install leaves it.
-  defp place(context, version) do
+  @doc false
+  def place(context, version) do
     id = :crypto.hash(:sha256, version) |> Base.encode16(case: :lower)
     dir = Path.join(Antigravity.versions_dir(), id)
     File.mkdir_p!(dir)
@@ -3830,7 +3837,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   # How the download behaves: `:copy` at once, `:gate` halfway until the test sends
   # `:go` to the worker, `:corrupt` with a changed byte.
-  defp fetch(context, mode) do
+  @doc false
+  def fetch(context, mode) do
     test = self()
     data = File.read!(context.archive)
 
@@ -3848,6 +3856,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
           receive do
             :go -> :ok
+          after
+            60_000 -> raise "The test never let the download go on."
           end
       end
 
@@ -3879,10 +3889,12 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  # An install started and halfway through its download.
+  # An install started and halfway through its download. It is subscribed to from there:
+  # what the start's own reply overtook is in the first state.
+  @doc false
   def downloading(context) do
     fetch(context, :gate)
-    context = context |> installer() |> watch_install()
+    context = installer(context)
     {_, context} = World.call!(context, "provider.install.start", %{"instanceId" => @instance})
 
     worker =
@@ -3892,10 +3904,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
         5_000 -> flunk("the download never started")
       end
 
-    {states, context} =
-      collect_install(context, &(is_integer(&1["downloadedBytes"]) and &1["downloadedBytes"] > 0))
-
-    context |> Map.put(:fetch_worker, worker) |> Map.put(:install_state, List.last(states))
+    context = context |> Map.delete(:install_sub) |> watch_install()
+    assert %{"phase" => "downloading", "downloadedBytes" => bytes} = context.install_first
+    assert bytes > 0
+    Map.merge(context, %{fetch_worker: worker, install_state: context.install_first})
   end
 
   def previous_unchanged(context) do
@@ -3951,7 +3963,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
       else: collect_install(context, done?, acc)
   end
 
-  defp manual_folder(context, helper?) do
+  @doc false
+  def manual_folder(context, helper?) do
     folder = Mc.tmp_dir(context.mc, "antigravity-manual")
     exe = Path.join(folder, "agy_acp_server.par")
     File.cp!(FakeAcp.fake(context, @instance).bin, exe)
@@ -3967,7 +3980,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Rewrites the settings over the socket, as a client's settings page does.
-  defp write_settings(context, fun) do
+  @doc false
+  def write_settings(context, fun) do
     {%{"settings" => settings, "version" => version}, context} =
       World.call!(context, "hal-c2.readSettings")
 
@@ -4092,7 +4106,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Starts a sign-in; returns the context with its sign-in state.
-  defp start_flow(context, instance \\ @instance, name \\ "default") do
+  @doc false
+  def start_flow(context, instance \\ @instance, name \\ "default") do
     {id, context} = auth_sub(context, instance, name)
 
     {state, context} =
@@ -4134,7 +4149,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     end
   end
 
-  defp current_auth(context) do
+  @doc false
+  def current_auth(context) do
     {_name, instance, _id} = context.auth_at
     [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, instance)
     :sys.get_state(server).auth

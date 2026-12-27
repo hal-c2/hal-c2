@@ -12,6 +12,7 @@ defmodule HalC2.Acp.Antigravity.Session do
   """
 
   alias HalC2.Acp.Antigravity
+  alias HalC2.Acp.Antigravity.StartFailure
   alias HalC2.JsonRpc.Connection
 
   @doc "Whether an instance runs Antigravity."
@@ -41,6 +42,18 @@ defmodule HalC2.Acp.Antigravity.Session do
   defp pasted_only?(attachment),
     do: get_in(attachment, [Access.key(:source), "_tag"]) == "pasted-text"
 
+  @doc """
+  Whether HAL-C2 applies the thread's access mode to what the instance asks: the `agy`
+  CLI, which has no mode that acts without asking.
+  """
+  def gated?(instance), do: antigravity?(instance) and Antigravity.cli?(instance)
+
+  @doc "Keeps the version a thread's new runtime answered with (`Antigravity.started/2`)."
+  def started(instance, init) do
+    if antigravity?(instance), do: Antigravity.started(instance, init)
+    :ok
+  end
+
   @doc "The stderr lines a thread's agent connection passes on: Antigravity's sign-in link."
   def stderr_prefix(instance), do: if(antigravity?(instance), do: Antigravity.auth_prefix())
 
@@ -69,12 +82,18 @@ defmodule HalC2.Acp.Antigravity.Session do
         {:error, :closed} = closed ->
           closed
 
-        {:error, _reason} ->
-          if Antigravity.browser?(method) do
-            Antigravity.drop_account(instance)
-            {:error, Antigravity.sign_in_required()}
-          else
-            {:error, "Antigravity could not authenticate with the configured credentials."}
+        {:error, reason} ->
+          cond do
+            # The runtime could not ask Google: the sign-in stands.
+            said = StartFailure.explain(reason) ->
+              {:error, said}
+
+            Antigravity.browser?(method) ->
+              Antigravity.drop_account(instance)
+              {:error, Antigravity.sign_in_required()}
+
+            true ->
+              {:error, "Antigravity could not authenticate with the configured credentials."}
           end
       end
     else
@@ -114,17 +133,19 @@ defmodule HalC2.Acp.Antigravity.Session do
 
   @doc """
   After a session opens: records the account's `models` and sets the thread's
-  access mode (full access is `yolo`, auto-accept edits `auto_edit`).
+  access mode (full access is `yolo`, auto-accept edits `auto_edit`). The `agy` CLI has
+  neither: it stays in `default`, and the thread answers its approvals by its mode.
   """
   def opened(conn, session_id, instance, runtime_mode, models) do
     if antigravity?(instance) do
       Registry.update_value(HalC2.Acp.Registry, self_key(), fn _ -> instance end)
 
       mode =
-        case runtime_mode do
-          "full-access" -> "yolo"
-          "auto-accept-edits" -> "auto_edit"
-          _ -> "default"
+        cond do
+          runtime_mode not in ~w(full-access auto-accept-edits) -> "default"
+          Antigravity.cli?(instance) -> "default"
+          runtime_mode == "full-access" -> "yolo"
+          true -> "auto_edit"
         end
 
       Connection.call(conn, "session/set_mode", %{"sessionId" => session_id, "modeId" => mode})
@@ -224,14 +245,20 @@ defmodule HalC2.Acp.Antigravity.Session do
   end
 
   @doc "A session's start failure, as the thread shows it."
-  def failure(instance, %{"code" => -32000} = reason) do
-    if antigravity?(instance) do
-      Antigravity.drop_account(instance)
-      Antigravity.sign_in_required()
-    else
-      reason
+  def failure(instance, reason) do
+    cond do
+      not antigravity?(instance) ->
+        reason
+
+      said = StartFailure.explain(reason) ->
+        said
+
+      match?(%{"code" => -32000}, reason) ->
+        Antigravity.drop_account(instance)
+        Antigravity.sign_in_required()
+
+      true ->
+        reason
     end
   end
-
-  def failure(_instance, reason), do: reason
 end

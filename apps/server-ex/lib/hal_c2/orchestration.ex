@@ -2219,12 +2219,12 @@ defmodule HalC2.Orchestration do
 
   # The background items and provider subagents a stopped session left running, ended
   # as interrupted, when the row lists any (`listed?`), and apart from them every
-  # provider thread's roster (`pendingBackgroundTasks`, written only by imports: the
-  # source's runtime's work, which no runtime here owns or ends), emptied. Neither
-  # while a run is active, its process up and the work its own. A task the thread
-  # delegated runs on in its own thread, and a monitor that runs for the life of a
-  # session (`persistent`) is not listed. The agent's next turn hears what its last one
-  # lost (`Recovery.background_note/2`): boot would find nothing left running to name.
+  # provider thread's roster (`pendingBackgroundTasks`: what an import brought, the
+  # source's runtime's work, which no runtime here owns or ends; and what Grok ran that no
+  # call of the thread's started), emptied. Neither while a run is active, its process up
+  # and the work its own. A task the thread delegated runs on in its own thread. The
+  # agent's next turn hears what its last one lost (`Recovery.background_note/2`): boot
+  # would find nothing left running to name.
   defp left_work(state, thread_id, listed?) do
     if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) do
       {[], []}
@@ -2270,7 +2270,6 @@ defmodule HalC2.Orchestration do
           type in ~w(command_execution dynamic_tool subagent),
           item["status"] in ~w(pending running waiting),
           item["nodeId"] not in delegated,
-          not match?(%{"persistent" => true}, item["input"]),
           do:
             upsert(
               state,
@@ -9038,6 +9037,7 @@ defmodule HalC2.Orchestration do
             %{
               text: provider_text,
               attachments: attachments,
+              model: selection["model"],
               scheduled?: command["scheduledTaskId"] != nil
             }
           )

@@ -124,7 +124,6 @@ Feature: Muse Code
 
   # Upstream #32154: Muse resumed a session whose history view was unavailable and still took the
   # turn, whose events never arrived, so the thread ran forever.
-  @backlog
   Scenario: A resumed Muse Code session whose history is unavailable is replaced by a fresh one
     Given a Muse Code thread with history
     And Muse Code resumes its session reporting that the session's history is unavailable
@@ -247,12 +246,8 @@ Feature: Muse Code
     Given Muse Code delegates a review to a subagent it ends with a status HAL-C2 has not seen
     Then the subagent is shown as stopped with the turn, with the answer it had already sent
 
-  # Upstream's Muse adapter keeps a subagent that outlives a completed turn as
-  # the thread's background work and publishes its answer when it lands; only
-  # failed, cancelled or interrupted endings settle it. Until the MC does that
-  # (#447), such a subagent is settled as interrupted at turn end — so work
-  # shown as stopped never reads as finished — and a later answer is dropped.
-  @backlog
+  # As upstream's Muse adapter does: a subagent that outlives a completed turn stays the
+  # thread's background work until it answers; a turn that fails or is stopped ends it.
   Scenario: A Muse Code subagent still running when its turn completes answers afterwards
     Given Muse Code delegates a review to a subagent and the turn completes first
     When the subagent answers after the turn has ended
@@ -260,7 +255,6 @@ Feature: Muse Code
 
   # Upstream #23856: Muse lists a running child as background work under one id while its turn
   # item uses another that changes as the child runs, so the same child could show twice.
-  @backlog
   Scenario: A running Muse Code subagent is listed once as background work
     Given Muse Code delegates a review to a subagent that is still running
     When Muse Code names the subagent's own session while it runs
@@ -268,14 +262,12 @@ Feature: Muse Code
     And recovering after a restart does not stop it a second time
 
   # Upstream #18353. Muse child threads have no session of their own to answer through.
-  @backlog
   Scenario: A Muse Code subagent's approval is asked on the parent thread
     Given the thread is supervised
     And Muse Code delegates a review to a subagent that asks to run a command
     Then the approval is asked on the parent thread
     And approving it lets the subagent go on
 
-  @backlog
   Scenario Outline: A Muse Code turn that is <ended> ends its subagents and workflows
     Given Muse Code delegates a review to a subagent and starts a workflow
     When the turn is <ended> while both are running
@@ -286,7 +278,6 @@ Feature: Muse Code
       | stopped |
       | failed  |
 
-  @backlog
   Scenario: A Muse Code subagent keeps its title across updates
     Given Muse Code delegates a review titled "Review cart" to a subagent
     When Muse Code updates the subagent without its title
@@ -303,12 +294,10 @@ Feature: Muse Code
     When Muse Code fetches "https://example.com/docs"
     Then the fetch shows one result linking "https://example.com/docs"
 
-  @backlog
   Scenario: A finished Muse Code workflow shows its result
     Given Muse Code runs a workflow that ends with a summary
     Then the workflow shows that summary rather than its generated label
 
-  @backlog
   Scenario: A Muse Code workflow agent reported completed with a failure shows as failed
     Given a Muse Code workflow agent ends as completed with a failure kind and no reason
     Then the agent is shown as failed with the failure kind as its result
@@ -330,7 +319,6 @@ Feature: Muse Code
 
   # Signed in, Muse's own default lets an AI reviewer decide approvals, so the
   # mode names Muse's profile on every start and resume.
-  @backlog
   Scenario Outline: A signed-in Muse Code leaves supervised approvals to the user
     Given the user is signed in to Muse Code
     And a Muse Code thread in supervised <how>
@@ -359,7 +347,6 @@ Feature: Muse Code
     When a Muse Code workflow asks to run a command it offers no way to approve
     Then the request is shown to the user
 
-  @backlog
   Scenario: A workflow subagent's request after its parent turn ended is still answered
     Given the thread runs Muse Code in supervised
     And a Muse Code workflow's subagent is still running after the parent turn ended
@@ -367,7 +354,6 @@ Feature: Muse Code
     Then the request is shown to the user and stays open until answered or Muse Code stops
     And answering it lets the subagent continue
 
-  @backlog
   Scenario: A workflow subagent's request is approved for the user in full access
     Given the thread runs Muse Code in full access
     And a Muse Code workflow's subagent is still running after the parent turn ended
@@ -515,7 +501,6 @@ Feature: Muse Code
     When Muse Code runs a turn that reminds itself of its skills
     Then the timeline shows no row for that reminder
 
-  @backlog
   Scenario: A Muse Code workflow's report arrives in the thread after its turn ended
     Given Muse Code launched a workflow of two agents and ended its turn
     Then the workflow stays live and is listed as the thread's background work
@@ -523,7 +508,6 @@ Feature: Muse Code
     When Muse Code starts a turn on its own to report the workflow's result
     Then the report runs in the thread as a continuation and is not interrupted
 
-  @backlog
   Scenario: A Muse Code thread saved with a permission mode Muse lacks runs supervised
     Given a Muse Code thread saved with auto-accept edits
     When the user sends a message to it
@@ -537,7 +521,6 @@ Feature: Muse Code
     And a plain rate limit still fails the turn
 
   # Upstream #19195: a Muse host that died between turns stranded the thread.
-  @backlog
   Scenario: A Muse Code host that died between turns is started again
     Given a Muse Code thread finished a turn
     And its Muse Code host has since exited
@@ -546,7 +529,6 @@ Feature: Muse Code
     And nothing the old host left behind shows in the thread
 
   # Upstream #19306: approvals HAL-C2 answers for a workflow's agents in full access flashed up.
-  @backlog
   Scenario: A Muse Code workflow's approvals in full access are not shown
     Given a Muse Code thread in full access runs a workflow of two agents
     When a workflow agent asks for approval
@@ -556,14 +538,12 @@ Feature: Muse Code
 
   # Upstream #29910: the thread's error banner showed the failure unredacted and uncut, while the
   # timeline redacted it.
-  @backlog
   Scenario: A failed Muse Code turn shows the same redacted error in the banner as in the timeline
     Given a Muse Code turn fails with "Provider rejected this turn: api_key=abc123"
     Then the timeline and the thread's error banner both show "api_key=[REDACTED]"
     And a failure longer than 4,096 characters is cut the same way in both
 
   # Upstream #28454: a /compact Muse declined showed "Provider turn failed." and the next message failed too.
-  @backlog
   Scenario: A /compact Muse Code declines says why and leaves the thread usable
     Given Muse Code is running background work for the thread
     When the user sends "/compact" and Muse Code declines it as busy
@@ -572,7 +552,6 @@ Feature: Muse Code
     And the user's next message starts a turn
 
   # Upstream #33151: Muse's model retries showed nothing, then stayed pinned as warnings after it recovered.
-  @backlog
   Scenario Outline: A Muse Code model retry is shown like other providers' retries
     Given a Muse Code model request failed with HTTP 429 and Muse Code retries it
     When <ending>
@@ -580,7 +559,7 @@ Feature: Muse Code
 
     Examples:
       | ending                           | title                       |
-      | Muse Code is waiting to retry    | Retrying provider (2/9)     |
+      | Muse Code is waiting to retry    | Provider retry (2/9)        |
       | the model answers                | Provider recovered          |
       | the user stops the turn          | Provider retry stopped      |
   # Upstream #34927: when Muse's launcher exits nonzero with "installed binary is missing", the

@@ -1519,8 +1519,7 @@ defmodule HalC2.Orchestration.Delegation do
   """
   def owed_work?(task) do
     task["awaited"] == true or
-      not (task["taskType"] == "monitor" or
-             (task["taskType"] == "dynamic_tool" and task["description"] == "Monitor"))
+      task["taskType"] != "monitor"
   end
 
   # A run of `child_id` the provider has started and not ended.
