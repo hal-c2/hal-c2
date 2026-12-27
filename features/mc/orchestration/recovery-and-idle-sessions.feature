@@ -378,15 +378,10 @@ Feature: Recovering from restarts and releasing idle sessions
       | reason                                                         |
       | the restart closed an approval "t1" was waiting on             |
       | the restart closed a question "t1" was asking the user         |
+      | the restart closed a request for a secret from "t1"            |
       | the provider's turn had already ended                          |
       | "t1" is settled                                                |
       | "t1" is snoozed until tomorrow                                 |
-
-    # The MC has no secret requests yet: no provider adapter asks for one (#1182).
-    @backlog
-    Examples:
-      | reason                                                         |
-      | the restart closed a request for a secret from "t1"            |
 
   @mc
   Scenario: A continuation is checked again when it is delivered

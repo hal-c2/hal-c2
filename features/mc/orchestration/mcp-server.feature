@@ -795,7 +795,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #24809: a one-use reference cannot feed a shell CLI, so agents asked for tokens in
   # chat instead; a secret can now be delivered as a private file the agent's commands read.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: An agent asks for a secret its shell commands can read from a private file
     Given an agent needs a token for a command-line tool
     When it asks for a secret to be delivered as a file
@@ -805,7 +805,7 @@ Feature: The HAL-C2 MCP server agents receive
     And the transcript never holds the value
 
   # Upstream #33157: a sign-in link in the card's reason could not be clicked, and one in a note was summarized away.
-  @backlog @mc @shared @mobile
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @mobile
   Scenario: A secret card shows the agent's sign-in link as a button
     Given an agent signing a CLI in asks for the code with the sign-in address "https://auth.example.com/device"
     Then the card offers "Open auth.example.com"
@@ -813,7 +813,7 @@ Feature: The HAL-C2 MCP server agents receive
     And an address that is not http or https is refused
 
   # Upstream #27748: agents asked for a sudo password gave up instead of asking through a card.
-  @backlog @mc
+  @mc
   Scenario: An agent asks for a sudo password through a private card
     Given sudo on the machine asks for a password
     When the user asks the agent to run a command with sudo
@@ -854,7 +854,7 @@ Feature: The HAL-C2 MCP server agents receive
       | is not offered a saved login or kept by a password manager  |
 
   # Upstream #24809: a retried request to save a secret to a file returns the same file.
-  @backlog @mc
+  @mc
   Scenario: A retried file secret request returns the same file
     Given an agent asked for a secret delivered as a file and the user saved it
     When the agent repeats the same request
@@ -869,7 +869,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #30257: a secret the user pasted into chat was copied into children's briefs; the
   # agent now saves it to a private file instead of passing it on.
-  @backlog @mc
+  @mc
   Scenario: A secret the user pasted in the thread is saved to a private file without a card
     Given the user pasted a pairing code into the thread
     When the agent hands the pasted code to the secret tool to save as a file
@@ -889,7 +889,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #30805: agents bundled several credentials into one card whose single-line
   # field collapsed them; the tool now takes one secret per request.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: An agent needing several credentials asks for each on its own card
     Given an agent needs three credentials the user copied as three lines
     When it asks the user for them
