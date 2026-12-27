@@ -20,6 +20,14 @@ defmodule HalC2.Test.CodeChangeSweep do
 
   @doc "Returns `%{failed: [{module, reason}], unreached: [module], swept: [module]}`."
   def run do
+    sweep()
+  after
+    # Not waited for: one that is stuck answers nobody, and the others still resume.
+    for pid <- Process.delete(:held) || [],
+        do: :erlang.send(pid, {:system, {self(), make_ref()}, :resume})
+  end
+
+  defp sweep do
     # A server started here that crashes is one that failed, not the end of the sweep.
     Process.flag(:trap_exit, true)
     modules = MapSet.new(Application.spec(:hal_c2, :modules))
@@ -42,8 +50,6 @@ defmodule HalC2.Test.CodeChangeSweep do
     failed =
       for {pid, module} <- servers, reason = change_code(pid, module), do: {module, reason}
 
-    for {pid, _} <- servers, do: :erlang.send(pid, {:system, {self(), make_ref()}, :resume})
-
     swept = MapSet.new(servers, &elem(&1, 1))
     unreached = for module <- modules, own_code_change?(module), module not in swept, do: module
 
@@ -51,8 +57,10 @@ defmodule HalC2.Test.CodeChangeSweep do
   end
 
   # False for one that ended since it was listed, which has no code to take. If nothing
-  # else ran its module's `code_change/3`, `unreached` names it.
+  # else ran its module's `code_change/3`, `unreached` names it. Kept for `run/0` to
+  # resume before it is asked: one that answers too late is suspended all the same.
   defp suspend(pid) do
+    Process.put(:held, [pid | Process.get(:held, [])])
     :sys.suspend(pid, @ready) == :ok
   catch
     :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> false

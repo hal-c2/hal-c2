@@ -61,20 +61,16 @@ defmodule HalC2.Upgrade.CodeChangeTest do
       end)
 
       held = [index | plugins]
-      Enum.each(held, &:sys.suspend/1)
-      :ok = :sys.suspend(Plugins, 60_000)
 
-      changed =
-        try do
-          :sys.change_code(Plugins, Plugins, nil, [], 4_000)
-        catch
-          :exit, {reason, _} -> reason
-        after
-          Enum.each(held, &:sys.resume/1)
-          :sys.resume(Plugins, 60_000)
-        end
-
-      assert changed == :ok
+      # A timeout exits, naming the call that was waiting.
+      try do
+        Enum.each(held, &:sys.suspend(&1, 60_000))
+        :ok = :sys.suspend(Plugins, 60_000)
+        assert :sys.change_code(Plugins, Plugins, nil, [], 4_000) == :ok
+      after
+        Enum.each(held, &:sys.resume(&1, 60_000))
+        :sys.resume(Plugins, 60_000)
+      end
 
       _ = :sys.get_state(Plugins, 60_000)
       assert [%{"driver" => "codex"}] = Plugins.providers()
