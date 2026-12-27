@@ -1234,6 +1234,8 @@ defmodule HalC2.Subprocess.Orphans do
   def log_left(_mark, _since), do: :ok
 
   # Each by its pid and its program's name, never its arguments, which may hold a secret.
+  # The path is made of a pid read from /proc, never of anything a client sends.
+  # sobelow_skip ["Traversal.FileModule"]
   defp still_running(left) do
     names =
       Enum.map_join(Enum.sort(left), ", ", fn {pid, _started} ->

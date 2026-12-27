@@ -5341,7 +5341,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
           do: {run, text}
 
     assert said[first] == "model: #{model}"
-    assert said[last] == "model: #{model}"
+    # The message the failed switch kept from the agent goes along with this one.
+    assert said[last] == "model: #{model} with 1 earlier turns"
     context
   end
 
