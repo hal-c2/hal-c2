@@ -48,9 +48,24 @@ sending = threading.Lock()
 # stopped or failed turn's too.
 USAGE = os.environ.get("FAKE_CLAUDE_USAGE")
 
+# "spending A in, B read, C written, D out, E thinking" in a prompt or a steer: the part of
+# the turn it starts reports those tokens in the result that ends it, as Claude's do.
+SPENDING = re.compile(r"\bspending (\d+) in, (\d+) read, (\d+) written, (\d+) out, (\d+) thinking")
+part = {}
+
+def spending(text):
+    spent = SPENDING.search(text)
+    if not spent:
+        return {}
+    uncached, read, written, output, thinking = map(int, spent.groups())
+    return {"usage": {"input_tokens": uncached, "cache_read_input_tokens": read, "cache_creation_input_tokens": written,
+                      "output_tokens": output, "output_tokens_details": {"thinking_tokens": thinking}}}
+
 def send(msg):
-    if USAGE and msg.get("type") == "result" and "usage" not in msg:
-        msg = {**msg, "usage": {"input_tokens": 1000, "output_tokens": 50}}
+    if msg.get("type") == "result" and "usage" not in msg:
+        msg = {**msg, **(part or ({"usage": {"input_tokens": 1000, "output_tokens": 50}} if USAGE else {}))}
+    if msg.get("type") == "result" and msg["subtype"] == "success" and "terminal_reason" not in msg and asks_stop_hook(msg):
+        return
     with sending:
         sys.stdout.write(json.dumps(msg) + "\n")
         sys.stdout.flush()
@@ -129,6 +144,51 @@ asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its 
 pending_tool = None  # the Bash call a "leave a tool pending" turn has not answered yet
 pending_kind = "cancelled"  # how Claude marks that call when a steer cuts it off
 goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
+stop_hook = None  # the callback id of the host's Stop hook (initialize)
+stopping = None  # (request id, result) of a turn whose end waits on the Stop hook's answer
+unmet = True  # whether the goal's own check, run at the turn's end, finds it unmet
+
+# A turn of a goal "with a delegated task" ends as Claude Code's does: the Stop hooks run
+# first. The host's own is asked over the control protocol (hook_callback, as the Agent
+# SDK's SDKHookCallbackRequest).
+def asks_stop_hook(result):
+    global stopping
+    # A "/goal" Claude answers itself (num_turns 0) is no turn of the model's.
+    if not (stop_hook and goal and "with a delegated task" in goal and result.get("num_turns") != 0):
+        return False
+    stopping = (str(uuid.uuid4()), result)
+    send({"type": "control_request", "request_id": stopping[0], "request": {"subtype": "hook_callback", "callback_id": stop_hook,
+          "input": {"hook_event_name": "Stop", "session_id": session, "stop_hook_active": not unmet}}})
+    return True
+
+# "continue": false ends the turn there (terminal_reason stop_hook_prevented); else the
+# goal's check decides: unmet the first time, which prompts Claude again, then met.
+def stop_hook_answered(reply):
+    global stopping, unmet, goal
+    result, stopping = stopping[1], None
+    if reply.get("continue") is False:
+        send({"type": "system", "subtype": "informational", "level": "warning", "prevent_continuation": True,
+              "content": "A Stop hook ended the turn", "session_id": session, "uuid": str(uuid.uuid4())})
+        send({**result, "terminal_reason": "stop_hook_prevented"})
+    elif unmet:
+        unmet = False
+        send({"type": "user", "session_id": session, "parent_tool_use_id": None, "isSynthetic": True, "message": {"role": "user", "content": [
+            {"type": "text", "text": f"Stop hook feedback:\n[{goal}]: the tests still fail"}]}})
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "message": {"id": f"m-fixed-{uuid.uuid4()}", "role": "assistant", "content": [{"type": "text", "text": "Fixing the last test"}]}})
+        send(result)
+    else:
+        goal = None
+        send({**result, "terminal_reason": "completed"})
+
+# The goal's first turn works until the test ends it (the gate file "goal-turn" in
+# FAKE_CLAUDE_GATE); without a gate it ends at once.
+def end_goal_turn():
+    gate = os.environ.get("FAKE_CLAUDE_GATE")
+    for _ in range(3000):  # bounded: 30 s at most
+        if not gate or os.path.exists(os.path.join(gate, "goal-turn")):
+            break
+        time.sleep(0.01)
+    send({"type": "result", "subtype": "success", "is_error": False, "result": "Working on it", "session_id": session})
 five_asking = {}  # a "five subagents approve" turn's open asks: request id -> (Agent tool id, command)
 pending_elicit = None  # (request id, asks again after an accept) of an MCP elicitation waiting on its answer
 dialogs = []  # the dialog kinds the host said it can show (initialize)
@@ -147,7 +207,57 @@ def abort_compaction():
               "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
         compacting = False
 
+plugin_servers = []
+told = []
+
+def gateway_models():
+    config = os.environ["CLAUDE_CONFIG_DIR"]
+    with open(os.path.join(config, "settings.json")) as f:
+        env = json.load(f)["env"]
+    if str(env.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")) != "1" or not env.get("ANTHROPIC_BASE_URL"):
+        return []
+    cache = os.path.join(config, "cache", "gateway-models.json")
+    def discover():
+        fifo = os.environ.get("FAKE_CLAUDE_GATEWAY_FIFO")
+        said = open(fifo, "w") if fifo else None
+        time.sleep(0.2)  # the gateway's answer; a stop before it loses the models
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache + ".new", "w") as f:
+            f.write(os.environ["FAKE_CLAUDE_GATEWAY_MODELS"])
+        os.replace(cache + ".new", cache)
+        if said:
+            said.write("saved")
+            said.flush()
+            told.append(said)  # kept open until the process ends
+    threading.Thread(target=discover, daemon=True).start()
+    if os.path.exists(cache):
+        with open(cache) as f:
+            return json.load(f)
+    return []
+
+foreground_agent = None  # the subagent a "run a foreground survey" turn waits on
+background_asked = os.environ.get("FAKE_CLAUDE_BACKGROUND_LOG")  # see "background_tasks" below
 held = []  # `next` steers a compacting turn holds until its next tool boundary
+
+# A "run a foreground survey" subagent moved to the background: once the test opens the
+# gate file "subagent-done" in FAKE_CLAUDE_GATE it answers, and Claude reports it
+# completed and wakes the parent.
+def finish_survey(agent):
+    gate = os.path.join(os.environ["FAKE_CLAUDE_GATE"], "subagent-done")
+    for _ in range(3000):  # bounded: 30 s at most
+        if os.path.exists(gate):
+            break
+        time.sleep(0.01)
+    else:
+        return
+    report = {"role": "assistant", "content": [{"type": "text", "text": "The survey is done"}]}
+    send({"type": "assistant", "session_id": session, "parent_tool_use_id": agent, "message": {"id": f"s-{agent}", **report}})
+    send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+          "status": "completed", "summary": "The survey is done"})
+    send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
+    send({"type": "assistant", "session_id": session, "message": {"id": f"m-wake-{agent}", "role": "assistant", "content": [{"type": "text", "text": "The survey finished"}]}})
+    send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "The survey finished",
+          "origin": {"kind": "task-notification"}, "session_id": session})
 
 # Claude takes a held steer in at the next tool boundary, in the same turn. A turn the
 # user steers or stops first drops it.
@@ -247,7 +357,7 @@ if sys.argv[1:] == ["auth", "status"]:
                       "email": ACCOUNT_EMAIL}))
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
-trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_PROMPT_CACHE_TTL")}})
+trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_PROMPT_CACHE_TTL", "MCP_CONNECTION_NONBLOCKING")}})
 # FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
 # stderr before it says anything, as Claude Code does (Upstream #34621).
 if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
@@ -284,6 +394,9 @@ for line in sys.stdin:
     trace({"in": msg})
     if msg.get("type") == "control_response":
         reply = msg["response"]["response"]
+        if stopping and msg["response"].get("request_id") == stopping[0]:
+            stop_hook_answered(reply)
+            continue
         # A cancelled approval interrupts the turn (the reply's interrupt flag).
         if reply.get("interrupt"):
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_tools", "session_id": session})
@@ -411,6 +524,25 @@ for line in sys.stdin:
         if sub == "mcp_set_servers":
             answer_mcp_servers(msg)
             continue
+        # A foreground task goes on in the background, and its call returns as a background
+        # launch's does. FAKE_CLAUDE_BACKGROUND_LOG names a file each task asked for is
+        # appended to; the tasks in the file of that name with ".moves" are moved too,
+        # for a test that plays Claude's messages itself.
+        if sub == "background_tasks":
+            tool = msg["request"].get("tool_use_id")
+            moves = tool == foreground_agent
+            if background_asked:
+                with open(background_asked, "a") as f:
+                    f.write(f"{tool}\n")
+                moves = moves or tool in open(background_asked + ".moves").read().split()
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"backgrounded": moves}}})
+            if tool == foreground_agent:
+                foreground_agent = None
+                send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
+                      "content": [{"type": "text", "text": f"Async agent launched successfully.\nagentId: task-{tool}"}]}]}})
+                send({"type": "system", "subtype": "task_updated", "session_id": session, "task_id": f"task-{tool}", "patch": {"is_backgrounded": True}})
+                threading.Thread(target=finish_survey, args=(tool,), daemon=True).start()
+            continue
         if sub == "set_permission_mode":
             mode = msg["request"]["mode"]
         # Flag settings the session takes live; a model among them is the one it runs now.
@@ -437,6 +569,7 @@ for line in sys.stdin:
                 running = model
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
+            stop_hook = next((i for m in msg["request"].get("hooks", {}).get("Stop", []) for i in m["hookCallbackIds"]), None)
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
         reply = {"account": {"email": ACCOUNT_EMAIL, "subscriptionType": os.environ.get("FAKE_CLAUDE_SUBSCRIPTION", "max"), "tokenSource": os.environ.get("FAKE_CLAUDE_TOKEN_SOURCE", "claude.ai")},
                  "commands": [{"name": n, "description": "", "argumentHint": ""} for n in json.loads(os.environ.get("FAKE_CLAUDE_COMMANDS", "[]"))]} if sub == "initialize" else {}
@@ -455,6 +588,12 @@ for line in sys.stdin:
                 if named:
                     row["resolvedModel"] = named + ("[1m]" if row["value"] == "default" else "")
                     row["displayName"] = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL_NAME", named)
+        # FAKE_CLAUDE_GATEWAY_MODELS: the rows (as FAKE_CLAUDE_MODELS's) of what the gateway
+        # named in the settings file's env serves. With discovery on there, a start lists the
+        # ones an earlier start saved and asks again behind its answer, as Claude Code does.
+        # FAKE_CLAUDE_GATEWAY_FIFO is told "saved" once it has them, and ends with the process.
+        if sub == "initialize" and os.environ.get("FAKE_CLAUDE_GATEWAY_MODELS"):
+            reply["models"] = reply.get("models", []) + gateway_models()
         # FAKE_CLAUDE_NO_ACCOUNT: an initialize that reports no sign-in.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_NO_ACCOUNT"):
             reply.pop("account", None)
@@ -481,12 +620,18 @@ for line in sys.stdin:
             pending_elicit = None
             pending_tool = None
             foreground = None
+            stopping = None
+            foreground_agent = None
             held.clear()
         continue
     if msg.get("type") != "user":
         continue
-    # FAKE_CLAUDE_EXIT_ON_PROMPT: the process ends on its first message, before taking it.
-    if os.environ.get("FAKE_CLAUDE_EXIT_ON_PROMPT"):
+    # FAKE_CLAUDE_EXIT_ON_PROMPT: the process ends on its first message, before taking it
+    # (a path: once that file exists).
+    exit_on_prompt = os.environ.get("FAKE_CLAUDE_EXIT_ON_PROMPT")
+    if exit_on_prompt:
+        while "/" in exit_on_prompt and not os.path.exists(exit_on_prompt):
+            time.sleep(0.02)
         sys.exit(1)
     # $FAKE_CLAUDE_PROMPT_LOG records every user message's text, one JSON string per line.
     if os.environ.get("FAKE_CLAUDE_PROMPT_LOG"):
@@ -521,6 +666,15 @@ for line in sys.stdin:
         msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
         abort_compaction()
         held.clear()
+        # A subagent the turn still waits on is cut off with what Claude was at.
+        if foreground_agent:
+            send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": foreground_agent, "is_error": True, "content": "[Request interrupted by user for tool use]"}]}})
+            foreground_agent = None
+        # FAKE_CLAUDE_STEER_OPEN: the turn takes the steer in and goes on, for a test that
+        # plays Claude's messages itself.
+        if os.environ.get("FAKE_CLAUDE_STEER_OPEN"):
+            continue
         # A steer saying "fold" is folded into the running turn instead: no result
         # cuts that turn short, and the one result answers both.
         # Claude does not run the tool call a steer cuts off, and marks it so.
@@ -532,6 +686,10 @@ for line in sys.stdin:
             pending_tool = None
         if "fold" not in steer_text:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
+        part = spending(steer_text)
+        # A steer saying "and keep going" leaves the turn running, for another to cut short.
+        if "and keep going" in steer_text:
+            continue
         # A steer asking "what model are you?" is answered by the model the session runs now.
         answer = f"I am {running}" if "what model are you?" in steer_text else "steered: " + steer_text
         # "cache 1h" or "cache 5m" in a steer: its answer's request reports the cache it wrote,
@@ -585,6 +743,7 @@ for line in sys.stdin:
                     break
                 time.sleep(0.01)
         orphaned = None
+    part = spending(text.rsplit("</conversation_history>\n\n", 1)[-1])
     send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
     # The project's UserPromptSubmit hooks (.claude/settings.json) run on the prompt; one
     # that exits 2 drops it, and Claude reports the hook's reason as a warning, then
@@ -669,7 +828,8 @@ for line in sys.stdin:
     # background" in the objective Claude starts a background subagent (agent-N, task
     # task-agent-N) and ends the turn while it runs, deferring the check. "/goal" alone
     # says the goal's state, "/goal clear" clears it. Like Claude Code, it reads "/goal
-    # pause" as a goal named "pause".
+    # pause" as a goal named "pause". A goal "with a delegated task" ends its turns through
+    # the Stop hooks (asks_stop_hook).
     if command == "/goal" or command.startswith("/goal "):
         synthetic = lambda said: send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"goal-uuid-{turn}",
                                        "message": {"id": f"m{turn}goal", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": said}]}})
@@ -695,6 +855,10 @@ for line in sys.stdin:
             send({"type": "result", "subtype": "success", "is_error": False, "result": "A helper is surveying the repo", "session_id": session})
             continue
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"uuid-{turn}a", "message": {"id": f"m{turn}a", "role": "assistant", "content": [{"type": "text", "text": "Working on it"}]}})
+        if "with a delegated task" in goal:
+            unmet = True
+            threading.Thread(target=end_goal_turn, daemon=True).start()
+            continue
         send({"type": "user", "session_id": session, "parent_tool_use_id": None, "isSynthetic": True, "message": {"role": "user", "content": [
             {"type": "text", "text": f"Stop hook feedback:\n[{goal}]: the tests still fail"}]}})
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}b", "role": "assistant", "content": [{"type": "text", "text": "Fixing the last test"}]}})
@@ -809,6 +973,10 @@ for line in sys.stdin:
         # "start and wait": Claude says it started the prompt, and says nothing more.
         if "start and wait" in text and msg.get("uuid"):
             send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
+        if "HAL-C2 waits for" in text:
+            sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+            import fake_hal_c2_call
+            fake_hal_c2_call.begin(text, mcp_servers["hal-c2"]["url"], mcp_servers["hal-c2"]["headers"]["Authorization"])
         continue
     # "start a turn, then fail": Claude starts the prompt, and its result is an error that
     # reports the turn's usage. Read at the message's end, as history may come before it.
@@ -998,6 +1166,15 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}j", "role": "assistant", "content": [{"type": "text", "text": f"job {job.pid}"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": f"job {job.pid}", "session_id": session})
         continue
+    # "run a foreground survey": a subagent (agent-N) the turn waits on, until it is moved
+    # to the background or a steer cuts it off ("background_tasks" above).
+    if text == "run a foreground survey":
+        foreground_agent = f"agent-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": foreground_agent, "name": "Agent", "input": {
+            "description": "Survey the repo", "prompt": "List what is in the repo", "subagent_type": "general-purpose"}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{foreground_agent}", "tool_use_id": foreground_agent,
+              "description": "Survey the repo", "task_type": "local_agent", "prompt": "List what is in the repo", "is_backgrounded": False})
+        continue
     # "start a self-resuming survey": a background subagent (agent-N, task task-agent-N)
     # whose turn ends while a command of its own runs on. After the turn Claude reports
     # the subagent completed ("Waiting on the build") and wakes the parent, which answers.
@@ -1083,6 +1260,18 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "Both are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "Both are running", "session_id": session})
         continue
+    # "start a workflow": the turn ends with a workflow (workflow-N, task task-workflow-N)
+    # running in the background.
+    if text == "start a workflow":
+        flow = f"workflow-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": flow, "name": "Workflow", "input": {"name": "review-all"}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{flow}", "tool_use_id": flow,
+              "description": "Review every module", "task_type": "local_workflow", "workflow_name": "review-all", "is_backgrounded": True})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": flow,
+              "content": [{"type": "text", "text": f"Workflow launched in background. Task ID: task-{flow}"}]}]}})
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "The workflow is running"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "The workflow is running", "session_id": session})
+        continue
     # FAKE_CLAUDE_SIGNED_OUT: a CLI with no login answers every message with an auth error.
     if os.environ.get("FAKE_CLAUDE_SIGNED_OUT"):
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "error": "authentication_failed", "message": {"id": f"m{turn}x", "role": "assistant", "content": [{"type": "text", "text": "Invalid API key · Please run /login"}]}})
@@ -1108,6 +1297,15 @@ for line in sys.stdin:
         if pending_elicit:
             send(base)
             continue
+    # "start plugin server COMMAND": COMMAND runs as a plugin's stdio MCP server until this
+    # process ends, which stops the server and nothing the server started, as Claude Code does.
+    # The turn answers once the server has printed a line.
+    if text.startswith("start plugin server "):
+        server = subprocess.Popen(text.split()[3:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        server.stdout.readline()
+        plugin_servers.append(server)
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+        continue
     if text in ("which tools", "run env") or text.startswith("run git "):
         if text == "which tools":
             answer = "tools: " + (", ".join(sorted(mcp_servers)) or "none")
@@ -1245,7 +1443,7 @@ for line in sys.stdin:
             {"question": "", "header": "", "multiSelect": False, "options": []}]}}})
         continue
     # "task" in a delegated result's taskId is not a request to ask.
-    if "ask" in text.split("\nTask:\n")[-1] and not text.startswith("<delegated_task_result"):
+    if "ask" in text.split("\nTask:\n")[-1] and not text.startswith(("<delegated_task_result", "The delegated task this thread's goal")):
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": ""}]}]}}})
@@ -1303,5 +1501,8 @@ for line in sys.stdin:
 # Its stdin closed, the process says so in its trace and, with FAKE_CLAUDE_EXIT_DELAY
 # (seconds), lingers that long before it exits, as one finishing its work does.
 trace({"eof": os.getpid()})
+for server in plugin_servers:
+    server.terminate()
+    server.wait()
 if os.environ.get("FAKE_CLAUDE_EXIT_DELAY"):
     time.sleep(float(os.environ["FAKE_CLAUDE_EXIT_DELAY"]))

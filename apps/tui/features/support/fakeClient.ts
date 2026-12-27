@@ -7,6 +7,7 @@ import {
   type GitRunStackedActionResult,
   type GitStackedAction,
   type OrchestrationThread,
+  type ProjectCloneSnapshot,
   type ServerProvider,
   type TerminalAttachStreamEvent,
   type TerminalMetadataStreamEvent,
@@ -173,6 +174,7 @@ const UNRECORDED = new Set([
   "subscribeThread",
   "peekThread",
   "subscribeVcsStatus",
+  "subscribeProjectClones",
   "subscribeTerminalMetadata",
   "subscribeTerminal",
   "getServerConfig",
@@ -490,6 +492,7 @@ export function fakeClient({
       };
     },
     viewProject: () => {},
+    dispose: async () => {},
     browseFilesystem,
     discoverSourceControl,
     clusterStatus: async () => clusterStatus(),
@@ -566,6 +569,14 @@ export function fakeClient({
       return () => {
         vcsSubscribers.delete(onStatus);
       };
+    },
+    // The MC answers with the clones it runs, which is none here.
+    subscribeProjectClones: (
+      _cwd: string,
+      onClones: (clones: ReadonlyArray<ProjectCloneSnapshot>) => void,
+    ) => {
+      onClones([]);
+      return () => {};
     },
     subscribeTerminalMetadata: (onEvent: (event: TerminalMetadataStreamEvent) => void) => {
       terminalMetadataSubscriber = onEvent;

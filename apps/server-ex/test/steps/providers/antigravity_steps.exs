@@ -678,7 +678,7 @@ defmodule HalC2.Steps.Providers.Antigravity do
   step "the MC is still checking Antigravity", context do
     :persistent_term.erase({HalC2.Acp, @instance, :models})
     :persistent_term.erase({HalC2.Acp, @instance, :error})
-    :persistent_term.put({HalC2.Acp, @instance, :loading}, true)
+    HalC2.PersistentTerm.put({HalC2.Acp, @instance, :loading}, true)
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Acp, @instance, :loading}) end)
     context
   end
@@ -1654,7 +1654,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
     open_skills(context)
   end
 
-  defp open_skills(context) do
+  @doc false
+  def open_skills(context) do
+    # The scan reads the user's own skill folders too, which are the scenario's here.
+    HalC2.Test.Mc.Host.home(context)
     context = FakeAcp.thread(context, "Work")
 
     {reply, context} =
@@ -1671,7 +1674,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     end
   end
 
-  defp listed_skills(context) do
+  @doc false
+  def listed_skills(context) do
     root = World.project(context).root
 
     entry =
@@ -1712,7 +1716,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     end
   end
 
-  defp write_skill(dir, name, body \\ nil) do
+  @doc false
+  def write_skill(dir, name, body \\ nil) do
     skill = Path.join(dir, name)
     File.mkdir_p!(skill)
 
@@ -2171,15 +2176,14 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   step "Antigravity answers that the quota resets in 4 hours, 26 minutes", context do
-    quota_reply(
+    recorded_turn(
       context,
-      "Usage Limit Reached\n\nYou have reached your current quota for this period. " <>
-        "Your limit will reset in 4 hours, 26 minutes."
+      "request failed (code 429): Individual quota reached. Resets in 4h26m0s."
     )
   end
 
   step "Antigravity's answer talks about a usage limit among other text", context do
-    quota_reply(
+    reply_turn(
       context,
       "The error page says Usage Limit Reached. You have reached your current quota " <>
         "for this period, so the client should back off."
@@ -2187,16 +2191,7 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   step "the thread is limited until 4 hours and 26 minutes after the answer", context do
-    state = FakeAcp.await_run(context, "failed")
-    assert last_error(state) =~ "You have reached your current quota for this period."
-
-    row =
-      World.await_row(World.thread_id(context, "Work"), &(&1["lastErrorClass"] == "usage_limit"))
-
-    {:ok, reset, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
-    expected = context.sent_at + (4 * 60 + 26) * 60_000
-    assert_in_delta DateTime.to_unix(reset, :millisecond), expected, 60_000
-    context
+    limited_for(context, "Individual quota reached.", (4 * 60 + 26) * 60_000)
   end
 
   step "the turn completes", context do
@@ -2216,6 +2211,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
         World.await_runs(context, title, ["completed"])
         context
+
+      # A turn whose scenario brought its own way to end it.
+      context[:end_turn] ->
+        context.end_turn.(context)
 
       true ->
         antigravity_turn_completes(context)
@@ -2585,14 +2584,16 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   # --- stopping ---------------------------------------------------------------------
 
-  defp hang_turn(context) do
+  @doc false
+  def hang_turn(context) do
     context
     |> script_turn(%{"match" => "long task", "steps" => [%{"hang" => true}]})
     |> run_turn("long task")
   end
 
   # Waits until `fun` returns a truthy value, and returns it.
-  defp wait_for(fun, attempts \\ 1_000) do
+  @doc false
+  def wait_for(fun, attempts \\ 1_000) do
     case fun.() do
       nil -> retry_wait(fun, attempts)
       false -> retry_wait(fun, attempts)
@@ -2608,16 +2609,19 @@ defmodule HalC2.Steps.Providers.Antigravity do
     wait_for(fun, attempts - 1)
   end
 
-  defp await_prompt(context) do
+  @doc false
+  def await_prompt(context) do
     assert [_ | _] = wait_for(fn -> FakeAcp.received(context, "session/prompt") end)
     context
   end
 
-  defp prompts(context) do
+  @doc false
+  def prompts(context) do
     for %{"params" => params} <- FakeAcp.received(context, "session/prompt"), do: params
   end
 
-  defp process_stopped?(context) do
+  @doc false
+  def process_stopped?(context) do
     %{conn: nil} = :sys.get_state(runtime(context))
     %{"pid" => pid} = List.last(FakeAcp.starts(context))
     {_out, code} = System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true)
@@ -2683,25 +2687,6 @@ defmodule HalC2.Steps.Providers.Antigravity do
   step "an Antigravity thread with earlier turns", context do
     context = run_turn(context, "hello")
     FakeAcp.await_run(context, "completed")
-    context
-  end
-
-  step ~r{^the user sends "/compact" with no attachments and the turn completes$}, context do
-    context = FakeAcp.send_message(context, "/compact")
-    FakeAcp.await_runs(context, 2)
-    context
-  end
-
-  step "the work log shows \"Context compacted\" once", context do
-    state = FakeAcp.await_run(context, "completed")
-
-    compacted =
-      Enum.filter(
-        turn_items(state),
-        &(&1["type"] == "compaction" and &1["title"] == "Context compacted")
-      )
-
-    assert length(compacted) == 1, inspect(turn_items(state))
     context
   end
 
@@ -3349,6 +3334,9 @@ defmodule HalC2.Steps.Providers.Antigravity do
       context
     else
       case ending do
+        "is still running" when is_map_key(context, :antigravity_waited) ->
+          HalC2.Steps.Providers.AntigravityRest.still_running(context)
+
         # Any agent's turn, held open by its scenario without a batch.
         "is still running" when not is_map_key(context, :batch_pending) ->
           assert List.last(World.runs(context, context.thread))["status"] == "running"
@@ -3745,19 +3733,23 @@ defmodule HalC2.Steps.Providers.Antigravity do
   defp wtext(context, text), do: String.replace(text, "/w", World.project(context).root)
 
   # Adds a scripted turn to the fake, ahead of its defaults.
-  defp script_turn(context, turn) do
+  @doc false
+  def script_turn(context, turn) do
     FakeAcp.configure(context, &Map.update!(&1, "turns", fn turns -> [turn | turns] end))
     context
   end
 
   # A signed-in thread that has sent `text`.
-  defp run_turn(context, text) do
+  @doc false
+  def run_turn(context, text) do
     context |> signed_in() |> FakeAcp.thread("Work") |> FakeAcp.send_message(text)
   end
 
-  defp turn_items(state), do: HalC2.StreamState.list(state, "turn-item")
+  @doc false
+  def turn_items(state), do: HalC2.StreamState.list(state, "turn-item")
 
-  defp release_file(context, name) do
+  @doc false
+  def release_file(context, name) do
     File.write!(Path.join(FakeAcp.fake(context, @instance).dir, name), "go\n")
     context
   end
@@ -3785,7 +3777,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   # A release zip of the fake's wrapper and a helper, as Google publishes it for the
   # platform the MC runs on.
-  defp build_release(context, version) do
+  @doc false
+  def build_release(context, version) do
     {exe, harness} = Antigravity.names()
     dir = Mc.tmp_dir(context.mc, "agy-release")
     File.cp!(FakeAcp.fake(context, @instance).bin, Path.join(dir, exe))
@@ -3814,7 +3807,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # An installed, active runtime of `version`, as a finished install leaves it.
-  defp place(context, version) do
+  @doc false
+  def place(context, version) do
     id = :crypto.hash(:sha256, version) |> Base.encode16(case: :lower)
     dir = Path.join(Antigravity.versions_dir(), id)
     File.mkdir_p!(dir)
@@ -3840,7 +3834,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   # How the download behaves: `:copy` at once, `:gate` halfway until the test sends
   # `:go` to the worker, `:corrupt` with a changed byte.
-  defp fetch(context, mode) do
+  @doc false
+  def fetch(context, mode) do
     test = self()
     data = File.read!(context.archive)
 
@@ -3858,6 +3853,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
           receive do
             :go -> :ok
+          after
+            60_000 -> raise "The test never let the download go on."
           end
       end
 
@@ -3889,10 +3886,12 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  # An install started and halfway through its download.
+  # An install started and halfway through its download. It is subscribed to from there:
+  # what the start's own reply overtook is in the first state.
+  @doc false
   def downloading(context) do
     fetch(context, :gate)
-    context = context |> installer() |> watch_install()
+    context = installer(context)
     {_, context} = World.call!(context, "provider.install.start", %{"instanceId" => @instance})
 
     worker =
@@ -3902,10 +3901,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
         5_000 -> flunk("the download never started")
       end
 
-    {states, context} =
-      collect_install(context, &(is_integer(&1["downloadedBytes"]) and &1["downloadedBytes"] > 0))
-
-    context |> Map.put(:fetch_worker, worker) |> Map.put(:install_state, List.last(states))
+    context = context |> Map.delete(:install_sub) |> watch_install()
+    assert %{"phase" => "downloading", "downloadedBytes" => bytes} = context.install_first
+    assert bytes > 0
+    Map.merge(context, %{fetch_worker: worker, install_state: context.install_first})
   end
 
   def previous_unchanged(context) do
@@ -3961,7 +3960,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
       else: collect_install(context, done?, acc)
   end
 
-  defp manual_folder(context, helper?) do
+  @doc false
+  def manual_folder(context, helper?) do
     folder = Mc.tmp_dir(context.mc, "antigravity-manual")
     exe = Path.join(folder, "agy_acp_server.par")
     File.cp!(FakeAcp.fake(context, @instance).bin, exe)
@@ -3977,7 +3977,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Rewrites the settings over the socket, as a client's settings page does.
-  defp write_settings(context, fun) do
+  @doc false
+  def write_settings(context, fun) do
     {%{"settings" => settings, "version" => version}, context} =
       World.call!(context, "hal-c2.readSettings")
 
@@ -3991,7 +3992,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # A saved Google login and the account a session showed, as a finished sign-in leaves them.
-  defp signed_in(context, instance \\ @instance) do
+  @doc false
+  def signed_in(context, instance \\ @instance) do
     token = Antigravity.token_path(instance)
     File.mkdir_p!(Path.dirname(token))
     File.write!(token, JSON.encode!(%{"account" => "user@example.com"}))
@@ -4000,7 +4002,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Signed in, with a thread whose session is open.
-  defp running_session(context) do
+  @doc false
+  def running_session(context) do
     context = context |> installer() |> signed_in() |> FakeAcp.thread("Work")
     context = FakeAcp.send_message(context, "hello")
     FakeAcp.await_run(context, "completed")
@@ -4008,7 +4011,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  defp runtime(context) do
+  @doc false
+  def runtime(context) do
     [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, World.thread_id(context, "Work"))
     pid
   end
@@ -4031,19 +4035,37 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  defp quota_reply(context, text) do
-    turn = %{"match" => "keep going", "steps" => [%{"text" => text}]}
-    FakeAcp.configure(context, &Map.update!(&1, "turns", fn turns -> [turn | turns] end))
-    sent_at = System.system_time(:millisecond)
-
-    context
-    |> signed_in()
-    |> FakeAcp.thread("Work")
-    |> FakeAcp.send_message("keep going")
-    |> Map.put(:sent_at, sent_at)
+  # A turn Antigravity ends as any other after recording `error` as its last step.
+  @doc false
+  def recorded_turn(context, error) do
+    steps = [[14, "keep going"], [17, "Agent execution terminated due to error.\u0012" <> error]]
+    ended_turn(context, [%{"recordSteps" => steps}, %{"text" => "I could not go on."}])
   end
 
-  defp last_error(state) do
+  defp reply_turn(context, text), do: ended_turn(context, [%{"text" => text}])
+
+  defp ended_turn(context, steps) do
+    context = script_turn(context, %{"match" => "keep going", "steps" => steps})
+    sent_at = System.system_time(:millisecond)
+    context |> run_turn("keep going") |> Map.put(:sent_at, sent_at)
+  end
+
+  # The thread stopped on a usage limit saying `message`, for `ms` after the answer.
+  @doc false
+  def limited_for(context, message, ms) do
+    assert last_error(FakeAcp.await_run(context, "failed")) =~ message
+
+    row =
+      World.await_row(World.thread_id(context, "Work"), &(&1["lastErrorClass"] == "usage_limit"))
+
+    {:ok, reset, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    after_answer = DateTime.to_unix(reset, :millisecond) - ms
+    assert after_answer in context.sent_at..System.system_time(:millisecond)
+    Map.put(context, :limited_row, row)
+  end
+
+  @doc false
+  def last_error(state) do
     state
     |> HalC2.StreamState.list("provider-session")
     |> Enum.find_value(& &1["lastError"])
@@ -4081,7 +4103,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Starts a sign-in; returns the context with its sign-in state.
-  defp start_flow(context, instance \\ @instance, name \\ "default") do
+  @doc false
+  def start_flow(context, instance \\ @instance, name \\ "default") do
     {id, context} = auth_sub(context, instance, name)
 
     {state, context} =
@@ -4091,7 +4114,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Starts a browser sign-in and waits for Google's link.
-  defp start_sign_in(context, instance \\ @instance, name \\ "default") do
+  @doc false
+  def start_sign_in(context, instance \\ @instance, name \\ "default") do
     context = context |> start_flow(instance, name) |> await_auth("waiting", name)
     %{"interaction" => %{"url" => url, "id" => flow_id}} = context.auth
     assert url =~ "https://accounts.google.com/o/oauth2/v2/auth?"
@@ -4100,7 +4124,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # The sign-in state once its phase is one of `phases`.
-  defp await_auth(context, phases, _name \\ nil) do
+  @doc false
+  def await_auth(context, phases, _name \\ nil) do
     phases = List.wrap(phases)
     {name, _instance, id} = context.auth_at
 
@@ -4121,7 +4146,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     end
   end
 
-  defp current_auth(context) do
+  @doc false
+  def current_auth(context) do
     {_name, instance, _id} = context.auth_at
     [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, instance)
     :sys.get_state(server).auth
@@ -4132,7 +4158,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     do: flow.redirect <> "?" <> URI.encode_query(Map.put(params, "state", flow.state))
 
   # The browser following Google's redirect to the agent's loopback listener.
-  defp browser(flow, params) do
+  @doc false
+  def browser(flow, params) do
     {:ok, {{_, 200, _}, _headers, body}} =
       :httpc.request(
         :get,
@@ -4160,7 +4187,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # The provider list, once it shows `instance` signed in.
-  defp await_signed_in(context, instance) do
+  @doc false
+  def await_signed_in(context, instance) do
     {providers, _} =
       FakeAcp.await_providers(
         Map.drop(context, [:config_sub]),

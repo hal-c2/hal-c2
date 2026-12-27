@@ -92,6 +92,104 @@ defmodule HalC2.McpTest do
     assert text =~ "invalid_request"
   end
 
+  test "an agent's send joins the running turn, or says it waits when the turn refuses it",
+       %{dir: dir} do
+    reject = keep_turns(dir)
+    {caller, tool} = caller("wait for it")
+    [%{"id" => running}] = runs(current(caller))
+
+    assert {:ok, %{"delivery" => "steer_active", "runId" => ^running, "status" => "running"}} =
+             tool.("hal_c2_thread_send", %{"message" => "also this"})
+
+    File.write!(reject, "")
+
+    assert {:ok, %{"delivery" => "queue_after_active", "runId" => waiting, "status" => "queued"}} =
+             tool.("hal_c2_thread_send", %{"message" => "and that"})
+
+    assert [%{"id" => ^running}, %{"id" => ^waiting}] =
+             runs(await_statuses(caller, ["running", "queued"]))
+
+    # A steer asked for by name is not turned into a wait.
+    assert {:error, _} =
+             tool.("hal_c2_thread_send", %{"message" => "now", "mode" => "steer"})
+
+    await_statuses(caller, ["running", "queued"])
+  end
+
+  # The turn the send was meant for ends just before the thread takes the message.
+  test "an agent's send whose turn ended meanwhile says it started one", %{dir: dir} do
+    keep_turns(dir)
+    {caller, tool} = caller("wait for it")
+    [%{"id" => ended}] = runs(current(caller))
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :end_turn_first, [self(), caller]})
+
+    assert {:ok, %{"delivery" => "start_immediately", "runId" => started}} =
+             tool.("hal_c2_thread_send", %{"message" => "also this"})
+
+    assert_received :turn_ended
+
+    assert [%{"id" => ^ended}, %{"id" => ^started}] =
+             runs(await_statuses(caller, ["completed", "completed"]))
+  end
+
+  # A `:streams_hook`: ends the turn of `thread_id` once, as a send to it is dispatched.
+  def end_turn_first(test, thread_id, :ensured, thread_id) do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+
+    if List.keymember?(stack, Orchestration, 0) do
+      Application.delete_env(:hal_c2, :streams_hook)
+      # In a process of its own: this one is in the middle of the send.
+      Task.await(Task.async(fn -> finish(thread_id, ["completed"]) end), :infinity)
+      send(test, :turn_ended)
+    end
+  end
+
+  def end_turn_first(_test, _thread_id, _stage, _stream_id), do: :ok
+
+  # What a finished subagent is sent is new work, whose end its caller waits for: also
+  # when the user is at work there and their turn does not take the message.
+  test "an agent's send that waits behind the user's turn in its subagent wakes it when done",
+       %{dir: dir} do
+    reject = keep_turns(dir)
+    {caller, tool} = caller("wait for it")
+    task = %{"task" => "hello", "mode" => "async", "clientRequestId" => "job"}
+    {:ok, %{"taskId" => first, "childThreadId" => child}} = tool.("delegate_task", task)
+    await_statuses(child, ["completed"])
+    await_results(caller, 1)
+    await_row(child)
+
+    send_turn(child, "wait for the user")
+    await_statuses(child, ["completed", "running"])
+
+    send = fn key, text ->
+      args = %{"threadId" => child, "message" => text, "clientRequestId" => key}
+      {:ok, sent} = tool.("hal_c2_thread_send", args)
+      sent
+    end
+
+    # The user's turn took it: what comes of it is that turn's.
+    for _ <- 1..2 do
+      sent = send.("joined", "also this")
+      assert sent["delivery"] == "steer_active"
+      refute is_map_key(sent, "taskId")
+    end
+
+    File.write!(reject, "")
+    assert %{"delivery" => "queue_after_active", "taskId" => task_id} = send.("waits", "and that")
+    assert is_binary(task_id) and task_id != first
+    assert %{"status" => "running"} = subagent(caller, task_id)
+    # A send made again is the same message, and so the same task.
+    assert %{"delivery" => "queue_after_active", "taskId" => ^task_id} =
+             send.("waits", "and that")
+
+    await_statuses(child, ["completed", "running", "queued"])
+    File.rm!(reject)
+    finish(child, ["completed", "completed", "completed"])
+    await_results(caller, 2)
+    assert %{"status" => "completed"} = subagent(caller, task_id)
+    assert length(StreamState.list(current(caller), "subagent")) == 2
+  end
+
   test "an agent's fresh send waits for the running turn and never steers it" do
     {caller, tool} = caller("wait for it")
     steer = %{"message" => "over", "freshSession" => true, "mode" => "steer"}
@@ -2034,6 +2132,39 @@ defmodule HalC2.McpTest do
     idle_since = System.monotonic_time(:millisecond) - (24 * 60 + 1) * 60 * 1_000
     assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, idle_since})
     assert {401, %{"error" => "invalid_mcp_credential"}} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
+  # Has the fake Codex keep a waiting turn running after a steer; returns the file that,
+  # while it exists, has it refuse them.
+  defp keep_turns(dir) do
+    [keep, reject] = for name <- ~w(keep reject), do: Path.join(dir, name)
+    env = ["env", "FAKE_CODEX_KEEP_TURN=#{keep}", "FAKE_CODEX_REJECT_STEER=#{reject}"]
+    Application.put_env(:hal_c2, :codex_command, env ++ ["python3", "-u", @fake_codex])
+    File.write!(keep, "")
+    reject
+  end
+
+  defp subagent(thread_id, task_id),
+    do: StreamState.get(current(thread_id), "subagent")[task_id]
+
+  # Waits until the results of `count` of its tasks reached the thread: those that end
+  # while an earlier one's message still waits are added to that message.
+  defp await_results(thread_id, count) do
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+    results(thread_id, count)
+  end
+
+  defp results(thread_id, count) do
+    messages = StreamState.list(current(thread_id), "message")
+    got = messages |> Enum.flat_map(&(&1["delegatedCompletion"]["taskIds"] || [])) |> length()
+
+    if got != count do
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> results(thread_id, count)
+      after
+        HalC2.Test.Wait.ms() -> flunk("#{got} results reached the caller, not #{count}")
+      end
+    end
   end
 
   defp send_turn(thread_id, text) do

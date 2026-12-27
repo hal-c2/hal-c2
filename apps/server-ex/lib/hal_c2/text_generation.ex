@@ -439,7 +439,7 @@ defmodule HalC2.TextGeneration do
     with %{"instanceId" => ^id, "model" => model} = default when is_binary(model) <-
            settings["defaultModelSelection"],
          custom =
-           get_in(settings, ["providerInstances", id, "config", "customModels"]) ||
+           HalC2.Settings.instance_config(settings, id)["customModels"] ||
              get_in(settings, ["providers", id, "customModels"]),
          true <-
            Enum.any?(List.wrap(custom), &(&1 == model or (is_map(&1) and &1["slug"] == model))) do
@@ -676,11 +676,20 @@ defmodule HalC2.TextGeneration do
         &if(option(selection, "fastMode") == true, do: Map.put(&1, "fastMode", true), else: &1)
       )
 
-    # An effort the model has no option for is left out.
+    # An effort the model has no option for is left out, and so is a gateway model's
+    # "default", which asks for none.
     model = selection["model"] || @default_models["claudeAgent"]
     instance = selection["instanceId"] || "claudeAgent"
     effort = option(selection, "effort")
-    effort = if HalC2.Claude.Provider.offers_option?(model, "effort", instance), do: effort
+
+    effort =
+      if effort != "default" and
+           HalC2.Claude.Provider.offers_option?(model, "effort", instance),
+         do: effort
+
+    # The level a selection saved before Ultracode was a switch ran at.
+    effort = if effort == "ultracode", do: "xhigh", else: effort
+
     settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
 
     args =
@@ -1141,7 +1150,8 @@ defmodule HalC2.TextGeneration do
               )
           end
         catch
-          _kind, reason -> {:error, reason}
+          # As `HalC2.Acp.with_agent/5` gives an error, without the instance's secrets.
+          _kind, reason -> {:error, HalC2.ProviderSecrets.hide(reason, id)}
         end
       end)
 
@@ -1151,6 +1161,13 @@ defmodule HalC2.TextGeneration do
       with {:ok, {:error, reason}} <- result,
            %{} = error <- died(reason),
            do: {:ok, {:error, error}},
+           else: (_ -> result)
+
+    # A cause Antigravity's sessions explain, such as a signed-out account, is said so.
+    result =
+      with true <- antigravity,
+           {:ok, {:error, reason}} <- result,
+           do: {:ok, {:error, AntigravitySession.failure(id, reason)}},
            else: (_ -> result)
 
     case result do
@@ -1174,7 +1191,7 @@ defmodule HalC2.TextGeneration do
 
         cond do
           # A sandbox stop is retried unsandboxed; a usage limit is said plainly.
-          is_binary(message) and cursor_sandbox_retry?(selection, retried, message) ->
+          cursor_sandbox_retry?(retried, reason) ->
             acp(selection, prompt, label, attachments, "text-generation-unsandboxed")
 
           is_binary(message) and String.contains?(String.downcase(message), "usage limit") ->
@@ -1186,21 +1203,12 @@ defmodule HalC2.TextGeneration do
         end
 
       {:ok, {:error, reason}} when is_binary(reason) ->
-        if cursor_sandbox_retry?(selection, retried, reason),
-          do: acp(selection, prompt, label, attachments, "text-generation-unsandboxed"),
-          else: {:error, reason}
+        {:error, reason}
 
       {:ok, {:error, %{"message" => message} = error}} ->
-        cond do
-          cursor_sandbox_retry?(selection, retried, message) ->
-            acp(selection, prompt, label, attachments, "text-generation-unsandboxed")
-
-          driver(id) == "opencode" ->
-            {:error, opencode_failure(error)}
-
-          true ->
-            {:error, "#{label} request failed: #{message}"}
-        end
+        if driver(id) == "opencode",
+          do: {:error, opencode_failure(error)},
+          else: {:error, "#{label} request failed: #{message}"}
 
       {:ok, {:error, %{} = error}} ->
         if driver(id) == "opencode",
@@ -1220,12 +1228,12 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  # Only Cursor's first, sandboxed attempt is retried, and only when its
-  # sandbox is what stopped it.
-  defp cursor_sandbox_retry?(selection, retried, message) do
-    retried == nil && driver(selection["instanceId"]) == "cursor" &&
-      String.contains?(String.downcase(message), "sandbox")
-  end
+  # Only Cursor's first, sandboxed attempt is retried, and only when the bridge
+  # (`packages/cursor-acp`) marked the failure as Cursor's own sandbox refusing to start.
+  # The words say nothing: a host name or a model's answer can mention a sandbox too, and
+  # a retry then drops the sandbox for no reason.
+  defp cursor_sandbox_retry?(retried, reason),
+    do: retried == nil and match?(%{"data" => %{"sandboxRefused" => true}}, reason)
 
   # How an agent that died ended (`HalC2.Acp.with_agent/5`'s `last_words`): the failure
   # its calls met, or the exit of a call that found its connection already stopped.
@@ -1311,7 +1319,8 @@ defmodule HalC2.TextGeneration do
   end
 
   # Picks the model when the agent offers it; an alias such as `grok-build` keeps the
-  # session's. Antigravity refuses a model its account does not list.
+  # session's. Antigravity refuses a model its account does not list, and a model saved
+  # with its thinking level in one id sets both (`AntigravitySession.model_and_level/3`).
   defp acp_model(conn, session_id, session, model, antigravity) do
     option = Enum.find(session["configOptions"] || [], &(&1["id"] == "model")) || %{}
 
@@ -1320,14 +1329,15 @@ defmodule HalC2.TextGeneration do
           name <- [value | HalC2.Acp.model_aliases(choice)],
           do: name
 
+    {model, level} =
+      if antigravity,
+        do: AntigravitySession.split_level(model, offered),
+        else: {model, nil}
+
     cond do
       model in offered and model != option["currentValue"] ->
-        params = %{"sessionId" => session_id, "configId" => "model", "value" => model}
-
-        case Connection.call(conn, "session/set_config_option", params) do
-          {:ok, _} -> :ok
-          error -> error
-        end
+        with {:ok, result} <- acp_option(conn, session_id, "model", model),
+             do: acp_level(conn, session_id, result || session, level)
 
       antigravity and is_binary(model) and model not in ["", "default", "antigravity-default"] and
           model not in offered ->
@@ -1335,8 +1345,20 @@ defmodule HalC2.TextGeneration do
          "Antigravity model '#{model}' is unavailable for this Google account. Select an available model."}
 
       true ->
-        :ok
+        acp_level(conn, session_id, session, level)
     end
+  end
+
+  defp acp_level(conn, session_id, session, level) do
+    with {id, value} <- AntigravitySession.level_option(session["configOptions"], level),
+         {:error, _} = error <- acp_option(conn, session_id, id, value),
+         do: error,
+         else: (_ -> :ok)
+  end
+
+  defp acp_option(conn, session_id, id, value) do
+    params = %{"sessionId" => session_id, "configId" => id, "value" => value}
+    Connection.call(conn, "session/set_config_option", params)
   end
 
   # Other agents have their tool and permission requests refused and go on. Antigravity
@@ -1427,32 +1449,45 @@ defmodule HalC2.TextGeneration do
   # Antigravity signs in with the instance's own login, answers in an empty directory,
   # and leaves neither files there nor its session in the profile.
   defp antigravity(id, dir, model, prompt, caller) do
-    if antigravity_available?(Antigravity.profile(id)) do
-      prompt =
-        "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\n" <>
-          "Return only the requested JSON object.\n\n" <> prompt
+    cond do
+      # Its settings and its sign-in, in the words Settings has for them.
+      issue = Antigravity.config_issue(Antigravity.config(id)) ->
+        {:error, issue}
 
-      result =
-        HalC2.Acp.with_agent(
-          id,
-          dir,
-          fn conn, _init ->
-            with :ok <- AntigravitySession.authenticate(conn, id),
-                 do: acp_prompt(conn, dir, model, prompt, true, [], caller)
-          end,
-          nil,
-          last_words: true
-        )
+      HalC2.ProviderAuth.changing?(id) ->
+        {:error, "Antigravity sign-in or sign-out is in progress. Try again after it finishes."}
 
-      remove_antigravity_session(id, dir)
+      antigravity_available?(Antigravity.profile(id)) ->
+        antigravity_text(id, dir, model, prompt, caller)
 
-      if antigravity_left_nothing?(dir),
-        do: result,
-        else: {:error, "Antigravity wrote files during text generation."}
-    else
-      {:error,
-       "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model."}
+      true ->
+        {:error,
+         "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model."}
     end
+  end
+
+  defp antigravity_text(id, dir, model, prompt, caller) do
+    prompt =
+      "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\n" <>
+        "Return only the requested JSON object.\n\n" <> prompt
+
+    result =
+      HalC2.Acp.with_agent(
+        id,
+        dir,
+        fn conn, _init ->
+          with :ok <- AntigravitySession.authenticate(conn, id),
+               do: acp_prompt(conn, dir, model, prompt, true, [], caller)
+        end,
+        nil,
+        last_words: true
+      )
+
+    remove_antigravity_session(id, dir)
+
+    if antigravity_left_nothing?(dir),
+      do: result,
+      else: {:error, "Antigravity wrote files during text generation."}
   end
 
   # The empty skill folders Antigravity makes when its session starts

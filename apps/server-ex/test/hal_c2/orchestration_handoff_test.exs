@@ -1055,6 +1055,7 @@ defmodule HalC2.Orchestration.HandoffTest do
 
     assert plan.new_conversation
     assert plan.context == nil
+    refute plan.handed_history
     assert plan.changes == []
   end
 
@@ -1137,6 +1138,48 @@ defmodule HalC2.Orchestration.HandoffTest do
       )
     end
 
+    # The memory plugin goes on distrusting a conversation that took in outside content
+    # (`"handedHistory"`, `HalC2.Plugins.Kinds`).
+    test "a plan says whether its conversation is handed the thread's earlier one" do
+      other = [{1, "po", "completed", "one", %{}}]
+      own = provider_thread(%{"firstRunOrdinal" => 2, "lastRunOrdinal" => 2})
+      lost = provider_thread(%{"firstRunOrdinal" => 1, "nativeThreadRef" => nil})
+      mine = {1, "pt", "completed", "one", %{}}
+
+      # Another provider's first run in the thread, and one whose conversation is lost.
+      assert %{handed_history: true, context: "" <> _} = plan_run(state(runs(other)), 2)
+      assert %{handed_history: true} = plan_run(state(runs([mine]) ++ [lost]), 2)
+
+      # Its own conversation goes on, with what another provider's run added to it or not.
+      going_on = other ++ [{2, "pt", "completed", "two", %{}}]
+      assert %{handed_history: false} = plan_run(state(runs(going_on) ++ [own]), 3)
+
+      delta = going_on ++ [{3, "po", "completed", "three", %{}}]
+      assert %{handed_history: false, context: text} = plan_run(state(runs(delta) ++ [own]), 4)
+      assert text =~ "User: three"
+
+      # A thread's first run has nothing before it.
+      assert %{handed_history: false} = plan_run(state([{"thread", %{"id" => "t"}}]), 1)
+
+      # A fork goes on with its source, also when the source's turns left no text to copy.
+      silent = {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}
+
+      forked =
+        {"context-transfer",
+         %{
+           "id" => "transfer",
+           "type" => "fork",
+           "status" => "pending",
+           "sourceThreadId" => "source",
+           "sourcePoint" => %{"runId" => "run-1"}
+         }}
+
+      assert %{handed_history: true, fork: nil, context: nil} =
+               plan_run(state([silent, forked]), 2)
+
+      assert %{handed_history: false} = plan_run(state([silent]), 2)
+    end
+
     # A wake's turn is the provider thread's own: it answered it itself.
     test "a delta leaves out the provider thread's own completed runs between the ones it missed" do
       state =
@@ -1210,6 +1253,184 @@ defmodule HalC2.Orchestration.HandoffTest do
                for({"context-handoff", _, %{"s" => handoff}} <- new.changes, do: handoff)
 
       assert "po" in from
+    end
+
+    # hal-c2#4060. Every runtime but Claude's leaves the place at the run that never went.
+    @unsent %{"unsent" => true, "startedAt" => "2026-10-01T10:02:00Z"}
+
+    for status <- ~w(interrupted failed) do
+      test "a run #{status} before its agent got its message goes along with the next, once" do
+        ended = [
+          {1, "pt", "completed", "one", %{}},
+          {2, "pt", unquote(status), "never read", @unsent}
+        ]
+
+        state = state(runs(ended) ++ [provider_thread(%{"lastRunOrdinal" => 2})])
+        plan = plan_run(state, 3)
+        assert plan.context =~ "User: never read"
+        refute plan.context =~ "User: one"
+        refute plan.new_conversation
+        assert plan.unconfirmed_since == 1
+
+        # Run 3 took it along: run 4 on the same agent is not told again.
+        told = ended ++ [{3, "pt", "completed", "three", %{}}]
+        after_it = state(runs(told) ++ [provider_thread(%{"lastRunOrdinal" => 3})])
+        assert plan_run(after_it, 4).context == nil
+      end
+    end
+
+    # hal-c2#4185: what a failed run was asked may reach the agent some other way.
+    test "a failed run's message that is asked or told again is not handed over besides" do
+      again = Map.put(@unsent, "askedAgainByRunId", "run-3")
+      news = %{"delegatedCompletion" => %{"taskIds" => ["task"]}}
+
+      for {extra, message, third, told?} <- [
+            {again, %{}, %{}, false},
+            # The run that asked again was refused, so it asked nobody.
+            {again, %{}, %{"refused" => true}, true},
+            {@unsent, news, %{}, true},
+            {Map.put(@unsent, "newsOwed", true), news, %{}, false},
+            {@unsent, %{"providerWake" => true}, %{}, false}
+          ] do
+        rows =
+          for {kind, entity} <-
+                runs([
+                  {1, "pt", "completed", "one", %{}},
+                  {2, "pt", "failed", "never read", Map.put(extra, "userMessageId", "user-2")},
+                  {3, "pt", "failed", "three", Map.merge(@unsent, third)}
+                ]) do
+            if kind == "message" and entity["runId"] == "run-2",
+              do: {kind, Map.merge(entity, message)},
+              else: {kind, entity}
+          end
+
+        state = state(rows ++ [provider_thread(%{"lastRunOrdinal" => 3})])
+        context = plan_run(state, 4).context || ""
+        assert {extra, message, context =~ "never read"} == {extra, message, told?}
+      end
+    end
+
+    test "several runs in a row that never reached their agent all go along" do
+      state =
+        state(
+          runs([
+            {1, "pt", "completed", "one", %{}},
+            {2, "pt", "failed", "first unread", @unsent},
+            {3, "pt", "interrupted", "second unread", @unsent}
+          ]) ++
+            [
+              # Run 3 handed run 2 over, which went nowhere either.
+              provider_thread(%{
+                "lastRunOrdinal" => 3,
+                "unconfirmedRunId" => "run-3",
+                "unconfirmedSince" => 1
+              })
+            ]
+        )
+
+      plan = plan_run(state, 4)
+      refute plan.new_conversation
+      assert plan.context =~ "User: first unread"
+      assert plan.context =~ "User: second unread"
+      refute plan.context =~ "User: one"
+    end
+
+    # The message alone would have gone on in it too: the provider makes room by compacting.
+    test "a full conversation is not left for a message its agent never got" do
+      began = %{"startedAt" => "2026-10-01T10:00:00Z", "sentTokens" => 10}
+      ran = for n <- 1..3, do: {n, "pt", "completed", "run #{n}.", began}
+      own = provider_thread(%{"lastRunOrdinal" => 4})
+      unread = fn text -> {4, "pt", "interrupted", text, @unsent} end
+
+      # Three turns nobody reported on fill the window that is assumed.
+      plan = plan_run(state(runs(ran ++ [unread.("never read")]) ++ [own]), 5)
+      refute plan.new_conversation
+      assert {plan.refusal, times(plan, ["run 3.", "never read"])} == {nil, [0, 1]}
+
+      # What another agent did since still needs its room.
+      other = {5, "po", "completed", "run 5.", began}
+      plan = plan_run(state(runs(ran ++ [unread.("never read"), other]) ++ [own]), 6)
+      assert plan.new_conversation
+      assert times(plan, ["run 3.", "never read", "run 5."]) == [1, 1, 1]
+    end
+
+    test "a run that ended once its agent had read it is not said again" do
+      for status <- ~w(interrupted failed),
+          extra <- [%{"startedAt" => "2026-10-01T10:02:00Z"}, %{"sentTokens" => 10}] do
+        state =
+          state(
+            runs([
+              {1, "pt", "completed", "one", %{}},
+              {2, "pt", status, "read", extra}
+            ]) ++ [provider_thread(%{"lastRunOrdinal" => 2, "driver" => "codex"})]
+          )
+
+        assert plan_run(state, 3).context == nil
+      end
+    end
+
+    # What an MC before the field recorded: the runtimes that write a run's start before
+    # they send its prompt prove it with a run that has none. Codex writes it after.
+    test "an earlier MC's run without a start went nowhere, but for a Codex one" do
+      for status <- ~w(interrupted failed),
+          {driver, told?} <- [{"claudeAgent", true}, {"pi", true}, {"codex", false}] do
+        state =
+          state(
+            runs([
+              {1, "pt", "completed", "one", %{}},
+              {2, "pt", status, "maybe read", %{"startedAt" => nil}}
+            ]) ++ [provider_thread(%{"lastRunOrdinal" => 2, "driver" => driver})]
+          )
+
+        context = plan_run(state, 3).context || ""
+        assert {status, driver, context =~ "maybe read"} == {status, driver, told?}
+      end
+    end
+
+    test "a message its agent never got is handed over saying how its run ended" do
+      request = fn stop? ->
+        {"turn-item",
+         %{
+           "id" => "turn-item:run:run-2:signal:interrupt-request",
+           "runId" => "run-2",
+           "type" => "run_interrupt_request",
+           "stopDelegated" => stop?
+         }}
+      end
+
+      steered = Map.put(@unsent, "steeredByRunId", "run-3")
+
+      for {status, extra, items, said} <- [
+            {"interrupted", @unsent, [request.(true)], "the user stopped this run"},
+            {"interrupted", steered, [request.(false)], "the next message"},
+            {"interrupted", @unsent, [request.(false)], "interrupted before"},
+            {"failed", @unsent, [], "failed before"}
+          ] do
+        state =
+          state(
+            runs([
+              {1, "pt", "completed", "one", %{}},
+              {2, "pt", status, "never read", extra}
+            ]) ++ items ++ [provider_thread(%{"lastRunOrdinal" => 2})]
+          )
+
+        # The same agent, and another one's new conversation.
+        for plan <- [
+              plan_run(state, 3),
+              Handoff.plan(
+                state,
+                nil,
+                %{driver: "codex", run: "run-3", thread: "t", provider_thread: "po"},
+                3,
+                "2026-10-01T10:09:00Z",
+                %{text: "next", attachments: []}
+              )
+            ] do
+          assert plan.context =~ said
+          assert plan.context =~ "never got"
+          assert plan.context =~ "User: never read"
+        end
+      end
     end
 
     # Run 4 handed over run 3 and was never answered; background work keeps the
@@ -1466,6 +1687,15 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       assert %{carried: true} = plan_run(state(runs ++ [carried.(%{})]), 3).fork
 
+      # hal-c2#4060: the session goes on here, without the message its agent never got.
+      unread =
+        runs([{1, "pt", "completed", "one", %{}}, {2, "pt", "interrupted", "two", @unsent}])
+
+      moved = plan_run(state(unread ++ [carried.(%{})]), 3)
+      assert %{carried: true} = moved.fork
+      assert moved.context =~ "User: two"
+      refute moved.context =~ "User: one"
+
       plan = plan_run(state(runs ++ [carried.(%{"unconfirmedRunId" => "run-2"})]), 3)
       assert plan.fork == nil
       assert plan.context =~ "User: one"
@@ -1503,6 +1733,7 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       plan = plan_run(state, 2)
       assert times(plan, ["Fix the cart", "Fixed the total", "User: one"]) == [1, 1, 1]
+      assert plan.handed_history
 
       assert plan.context =~
                ~r/<imported_history>.*Fix the cart.*Fixed the total.*<\/imported_history>.*User: one/s
@@ -2340,6 +2571,38 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert times(plan, ["Fix the cart"]) == [0]
     end
 
+    # The memory plugin judges the earlier turns of a conversation handed them again.
+    test "says whether the new conversation of a carried session is handed any history" do
+      session = %{"driver" => "claudeAgent", "path" => "/s.jsonl"}
+
+      carried =
+        provider_thread(%{
+          "firstRunOrdinal" => 1,
+          "nativeThreadRef" => nil,
+          "lastRunOrdinal" => 2,
+          "carriedSession" => session
+        })
+
+      moved = %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}
+      one = {1, "pt", "completed", "one", @began}
+      clear = {2, "pt", "completed", "/clear", Map.put(@began, "driver", "claudeAgent")}
+
+      opened = fn thread, runs ->
+        plan = plan_run(state([{"thread", thread} | runs(runs)] ++ [carried]), 3)
+        assert plan.fork.carried
+        turn = Map.merge(plan, %{text: "next", native_thread_id: nil})
+        Handoff.not_carried(turn)
+      end
+
+      assert %{handed_history: true, text: text} = opened.(moved, [one])
+      assert text =~ "User: one"
+
+      # Only the note about the move is left once the conversation was cleared.
+      assert %{handed_history: false, text: text} = opened.(moved, [one, clear])
+      assert text =~ "/old"
+      refute text =~ "User: one"
+    end
+
     test "is nothing to a thread that was never migrated" do
       items = for {kind, item} <- tl(cart()), do: {kind, item}
 
@@ -2994,6 +3257,57 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{"code" => "context_window_exceeded"} = big_plan([window(128_000)], long).refusal
       assert big_plan([], long).refusal == nil
       assert big_plan([window(1_000_000)], long).refusal == nil
+    end
+
+    test "is sized by the window the session gave its model until a turn reports one" do
+      thread = %{"id" => "pt", "modelWindows" => %{"big" => 500_000, "small" => 32_000}}
+
+      room = fn entities, model ->
+        Handoff.room(state(entities), thread, %{text: "", attachments: [], model: model})
+      end
+
+      assert %{window: 500_000, reported: false} = room.([], "big")
+      assert %{window: 32_000, reserve: 16_000, reported: false} = room.([], "small")
+      assert %{window: 128_000, reported: false} = room.([], "unknown")
+      assert %{window: 64_000, reported: true} = room.([window(64_000)], "big")
+    end
+
+    test "keeps an earlier run's answer the room its own model could have filled" do
+      windows = %{"wide" => 128_000, "narrow" => 100_000}
+      thread = %{"id" => "pt", "modelWindows" => windows}
+
+      run = fn ordinal ->
+        {"run",
+         %{
+           "id" => "run-#{ordinal}",
+           "ordinal" => ordinal,
+           "providerThreadId" => "pt",
+           "status" => "completed",
+           "startedAt" => "2026-10-01T10:0#{ordinal}:00Z",
+           "sentTokens" => 1_000,
+           "modelSelection" => %{"model" => "wide"}
+         }}
+      end
+
+      turn = fn ordinal, id, usage ->
+        {"provider-turn",
+         %{
+           "id" => id,
+           "ordinal" => ordinal,
+           "providerThreadId" => "pt",
+           "startedAt" => "2026-10-01T10:0#{ordinal}:00.#{id}Z",
+           "tokenUsage" => usage
+         }}
+      end
+
+      message = %{text: "", attachments: [], model: "narrow"}
+      room = &Handoff.room(state(&1), thread, message)
+
+      assert %{window: 100_000, reserve: 25_000, held: 66_000} = room.([run.(1), run.(2)])
+
+      # So does a turn after its run's last report, when no report named the window.
+      reported = [run.(1), turn.(1, "1", %{"usedTokens" => 5_000}), turn.(1, "2", nil)]
+      assert %{reserve: 25_000, held: 37_000} = room.(reported)
     end
 
     # A file goes to the provider as its path; the agent reads what it needs of it.

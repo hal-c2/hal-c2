@@ -119,8 +119,8 @@ export const Flow = Schema.Struct({
   /** Runs at once; extra triggers while one runs coalesce into one more run. */
   concurrency: Schema.Literal(1),
   /**
-   * Whether its runs keep the raw values their triggers passed on (a turn's answer, a
-   * page's text, a comment) in their stored outputs and checkpoints. Absent means kept.
+   * Whether its runs keep the values their triggers passed on (a turn's answer, a page's
+   * text, a comment), and what nodes built from them, in what they store. Absent means kept.
    * When false, nodes downstream still get them within the run, and the run's nodes
    * list the outputs it did not keep in `notKept`.
    */
@@ -252,7 +252,7 @@ export const FlowRunNode = Schema.Struct({
   /** Its output, cut to `FLOW_LIMITS.previewBytes`; `flow.run.value` has the whole. */
   preview: Schema.optional(Schema.String),
   /**
-   * Its output ports the run did not keep, because they carry its trigger's raw values and
+   * Its output ports the run did not keep, because they can carry its trigger's values and
    * the flow does not keep them (`Flow.keepTriggerValues`).
    */
   notKept: Schema.optional(Schema.Array(Schema.String)),
@@ -264,6 +264,7 @@ export const FlowRunNode = Schema.Struct({
   /**
    * What a proposal node proposes, cut to `FLOW_LIMITS.previewBytes`. While the node waits
    * on it, a person decides it with `flow.run.decide`, and the run outlives an MC restart.
+   * Gone once decided in a flow that does not keep its trigger's values.
    */
   proposal: Schema.optional(Schema.String),
   decision: Schema.optional(FlowDecision),

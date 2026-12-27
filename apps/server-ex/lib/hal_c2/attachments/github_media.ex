@@ -192,7 +192,7 @@ defmodule HalC2.Attachments.GitHubMedia do
             v = upstream[name],
             do: {name, v}
 
-      # An SVG renders, but no script in it runs (`HalC2.Attachments.served_as/2`).
+      # An SVG renders, but no script in it runs (`HalC2.Attachments.served_as/3`).
       sandbox =
         case HalC2.Attachments.served_as(type, "inline") do
           {_type, nil} -> []

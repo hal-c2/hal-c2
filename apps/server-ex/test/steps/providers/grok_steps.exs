@@ -1642,6 +1642,24 @@ defmodule HalC2.Steps.Providers.Grok do
     context
   end
 
+  step ~r{^the user sends "/compact" with no attachments and the turn completes$}, context do
+    context = FakeAcp.send_message(context, "/compact")
+    FakeAcp.await_runs(context, 2)
+    context
+  end
+
+  # OpenCode's compaction scenario uses this one too.
+  step "the work log shows \"Context compacted\" once", context do
+    state = FakeAcp.await_run(context, "completed")
+    items = HalC2.StreamState.list(state, "turn-item")
+
+    compacted =
+      Enum.filter(items, &(&1["type"] == "compaction" and &1["title"] == "Context compacted"))
+
+    assert length(compacted) == 1, inspect(items)
+    context
+  end
+
   # --- unnamed completion notices and plain failures --------------------------------
 
   step "two prompts are waiting on the same Grok session", context do
@@ -1803,7 +1821,9 @@ defmodule HalC2.Steps.Providers.Grok do
   end
 
   step "the command is shown as stopped", context do
-    await_command(context, "cancelled")
+    if context[:antigravity_command],
+      do: HalC2.Steps.Providers.AntigravityRest.await_command(context, "interrupted"),
+      else: await_command(context, "cancelled")
   end
 
   step "Grok tries to kill it and the kill fails", context do
@@ -2210,16 +2230,6 @@ defmodule HalC2.Steps.Providers.Grok do
   step "the user asks Grok to stop the dev server", context do
     context = FakeAcp.send_message(context, "stop the dev server")
     FakeAcp.await_runs(context, 2)
-    context
-  end
-
-  step "Grok's monitor is not listed as background work", context do
-    id = World.thread_id(context, context.thread)
-    World.await_row(id, &(&1["runningBackgroundTasks"] == []))
-
-    assert %{"mon-1" => "running"} =
-             background_items(World.state(context, context.thread))
-
     context
   end
 

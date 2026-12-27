@@ -29,6 +29,35 @@ defmodule HalC2.Claude.Provider do
     ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR
   )
+  # What else, beside its config directory, decides which account Claude Code uses, by
+  # its environment variables reference (code.claude.com/docs/en/env-vars) and, for the
+  # injected token's account, `HalC2.Claude.Skills`.
+  @setup_env_keys @auth_env_keys ++
+                    ~w(
+                      ANTHROPIC_CUSTOM_HEADERS ANTHROPIC_FEDERATION_RULE_ID
+                      ANTHROPIC_ORGANIZATION_ID ANTHROPIC_PROFILE ANTHROPIC_WORKSPACE_ID
+                      CLAUDE_CODE_ACCOUNT_UUID CLAUDE_CODE_OAUTH_TOKEN
+                      CLAUDE_CODE_ORGANIZATION_UUID CLAUDE_CODE_USE_ANTHROPIC_AWS
+                      CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_FOUNDRY
+                      CLAUDE_CODE_USE_MANTLE
+                    )
+  # Gateway model discovery, by Claude Code's gateway protocol reference
+  # (code.claude.com/docs/en/llm-gateway-protocol#model-discovery): off unless enabled,
+  # and not run with another provider selected.
+  @other_provider_keys ~w(
+    CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE
+    CLAUDE_CODE_USE_VERTEX
+  )
+  @discovery_keys @other_provider_keys ++
+                    ~w(
+                      ANTHROPIC_BASE_URL CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+                      CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS
+                    )
+  @discovery_ms 3_000
+  # However long the user lets a gateway take, a check's process does not outlive this.
+  @max_discovery_ms 30_000
+  @last_known "Claude's last status check failed. Its account and commands are the last ones known."
   # How long an `initialize` read (account, commands, models) stands before the
   # next check reads it again; a refresh by hand always reads afresh.
   @capabilities_ttl_ms 300_000
@@ -42,6 +71,9 @@ defmodule HalC2.Claude.Provider do
     "xhigh" => "Extra High",
     "max" => "Max"
   }
+
+  # Sent to Claude Code as no effort at all, so it picks (upstream #30511).
+  @no_effort %{"id" => "default", "label" => "Default", "isDefault" => true}
 
   # The names Claude Code expands to models of its own, and the variable that says what
   # each one runs (upstream #34938).
@@ -240,19 +272,39 @@ defmodule HalC2.Claude.Provider do
             Map.put(entry, "auth", Map.merge(%{"status" => "authenticated"}, fields))
 
           :unknown ->
-            if auth_unverified?(id, path) do
-              entry
-              |> Map.merge(%{
-                "status" => "warning",
-                "auth" => %{"status" => "unknown"},
-                "message" =>
+            if auth_unverified?(id, path),
+              do:
+                unverified(
+                  entry,
                   "Could not verify Claude authentication status from initialization result."
-              })
-            else
-              entry
+                ),
+              else: entry
+
+          :timed_out ->
+            # An account that `initialize` reported is signed in whatever this check says.
+            cond do
+              cached_capabilities(id, path)["account"] not in [nil, ""] ->
+                entry
+
+              checked_at = HalC2.ProviderUsageLimits.account_checked_at(id) ->
+                check_failed(entry, checked_at)
+
+              true ->
+                unverified(
+                  entry,
+                  "Could not verify Claude authentication status. Timed out while running command."
+                )
             end
         end
     end
+  end
+
+  defp unverified(entry, message) do
+    Map.merge(entry, %{
+      "status" => "warning",
+      "auth" => %{"status" => "unknown"},
+      "message" => message
+    })
   end
 
   defp join_message(nil, hint), do: hint
@@ -265,13 +317,103 @@ defmodule HalC2.Claude.Provider do
   Only the keys that decide how Claude authenticates are read.
   """
   @spec effective_env(String.t()) :: %{optional(String.t()) => String.t()}
-  def effective_env(instance \\ "claudeAgent") do
-    system = Map.take(System.get_env(), @auth_env_keys)
+  def effective_env(instance \\ "claudeAgent"), do: effective_env(instance, @auth_env_keys)
 
-    system
-    |> Map.merge(settings_env(instance))
-    |> Map.merge(Map.take(HalC2.Settings.instance_env(instance), @auth_env_keys))
+  defp effective_env(instance, keys) do
+    System.get_env()
+    |> Map.take(keys)
+    |> Map.merge(settings_env(instance, keys))
+    |> Map.merge(Map.take(HalC2.Settings.instance_env(instance), keys))
   end
+
+  @doc """
+  What decides the account instance `instance`'s Claude shows, as a digest to compare
+  with an earlier one: its config directory, its sign-in variables, and the account and
+  organization its files name (`oauthAccount` in the account file, `apiKeyHelper` and
+  `forceLoginOrgUUID` in its settings). It covers keys and tokens, so it stays in
+  memory: never written down, logged or sent.
+  """
+  @spec setup(String.t()) :: binary
+  def setup(instance) do
+    variables =
+      System.get_env()
+      |> Map.merge(HalC2.Settings.instance_env(instance))
+      |> Map.take(@setup_env_keys)
+
+    settings = HalC2.Claude.Skills.read_settings(Path.join(config_dir(instance), "settings.json"))
+
+    account =
+      with %{} = account <- HalC2.Claude.Skills.account(instance),
+           do: Map.take(account, ["accountUuid", "organizationUuid"])
+
+    # A variable set in both places counts in each: a change of either is a new setup,
+    # whichever of them Claude goes by.
+    decides =
+      {config_dir(instance), Enum.sort(variables),
+       Enum.sort(settings_env(instance, @setup_env_keys)), account,
+       Map.take(settings, ["apiKeyHelper", "forceLoginOrgUUID"])}
+
+    binary_part(:crypto.hash(:sha256, :erlang.term_to_binary(decides, [:deterministic])), 0, 8)
+  end
+
+  @doc """
+  Drops what instance `id`'s Claude listed under another `setup/1` than `setup`: the
+  account and commands it reported and its models. What was read before readings named
+  their setup stays until it is read again.
+  """
+  @spec forget_other_setups(String.t(), binary) :: :ok
+  def forget_other_setups(id, setup) do
+    records = :persistent_term.get(@capabilities, %{})
+
+    case for {{^id, _path} = key, {_reply, _at, other}} <- records, other != setup, do: key do
+      [] ->
+        :ok
+
+      gone ->
+        update_cache(@capabilities, &Map.drop(&1, gone))
+        update_cache(@models, &Map.drop(&1, gone))
+        :ok
+    end
+  end
+
+  # Reads of several instances end at once, and each keeps the others'.
+  defp update_cache(key, fun) do
+    :global.trans(
+      {key, self()},
+      fn ->
+        cached = :persistent_term.get(key, %{})
+        updated = fun.(cached)
+        if updated != cached, do: HalC2.PersistentTerm.put(key, updated)
+        updated != cached
+      end,
+      [node()]
+    )
+  end
+
+  @doc """
+  `entry` when the last check of its account failed: with the account and commands of the
+  check at `kept`, as last known, or with the failure when there is nothing to keep (nil).
+  An entry that already says something is wrong keeps saying that.
+  """
+  @spec check_failed(map, String.t() | nil) :: map
+  def check_failed(%{"status" => "ready"} = entry, kept) when is_binary(kept) do
+    # Both the `initialize` read and `claude auth status` can have failed.
+    message =
+      if String.contains?(entry["message"] || "", @last_known),
+        do: entry["message"],
+        else: join_message(entry["message"], @last_known)
+
+    Map.merge(entry, %{"checkedAt" => kept, "message" => message})
+  end
+
+  def check_failed(%{"status" => "ready"} = entry, nil),
+    do:
+      unverified(
+        entry,
+        join_message(entry["message"], "Claude Agent CLI failed while checking account status.")
+      )
+
+  def check_failed(entry, _kept), do: entry
 
   @compact_buffer 33_000
   @compact_env "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
@@ -378,7 +520,7 @@ defmodule HalC2.Claude.Provider do
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
-  defp settings_env(instance, keys \\ @auth_env_keys) do
+  defp settings_env(instance, keys) do
     path = Path.join(config_dir(instance), "settings.json")
 
     with {:ok, text} <- File.read(path),
@@ -502,6 +644,9 @@ defmodule HalC2.Claude.Provider do
 
           :unreadable ->
             if older?(version, @auth_status_floor), do: {:authenticated, %{}}, else: :unknown
+
+          :timed_out ->
+            :timed_out
         end
     end
   end
@@ -552,7 +697,7 @@ defmodule HalC2.Claude.Provider do
   end
 
   # `claude auth status` for `id`, as last read (at most once in five minutes
-  # per executable and environment): `:signed_in`, `:signed_out`, or
+  # per executable and environment): `:signed_in`, `:signed_out`, `:timed_out`, or
   # `:unreadable` when the CLI has no such command or its answer is not the
   # JSON it prints. The read runs in the background — a provider check never
   # waits on spawning Claude — so until the first read lands the sign-in is
@@ -691,7 +836,6 @@ defmodule HalC2.Claude.Provider do
 
   # `path` is the instance's claude (`executable/1`), started as its sessions start it:
   # through Omarchy's dispatcher where there is one, which picks the account.
-  # sobelow_skip ["CI.System"]
   defp run_auth_status(id, path) do
     home =
       case home_path(id) do
@@ -708,43 +852,30 @@ defmodule HalC2.Claude.Provider do
         %{cli: path, id: nil}
       )
 
-    # A spawn that cannot run at all (the binary went away in an update since
-    # `path` was resolved) raises in the task; caught there, because as a
-    # linked exit it would kill the caller before it lands its read — and
-    # strand the key's in-flight token for good.
-    task =
-      Task.async(fn ->
-        try do
-          {:ok,
-           System.cmd(exe, ["auth", "status"],
-             env:
-               HalC2.Subprocess.Env.overlay(
-                 HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
-               ),
-             stderr_to_stdout: true
-           )}
-        rescue
-          _ -> :error
-        catch
-          _, _ -> :error
-        end
-      end)
-
-    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
-
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, {output, _status}}} ->
+    case run_check(exe, ["auth", "status"], env) do
+      {:ok, %{stdout: output}} ->
         case JSON.decode(String.trim(output)) do
           {:ok, %{"loggedIn" => true}} -> :signed_in
           {:ok, %{"loggedIn" => false}} -> :signed_out
           _ -> :unreadable
         end
 
-      _ ->
+      {:error, {:timed_out, _message}} ->
+        :timed_out
+
+      {:error, _reason} ->
         :unreadable
     end
   rescue
     _ -> :unreadable
+  end
+
+  # A health check's run of the CLI. One still running at the deadline is ended, by
+  # force when it ignores SIGTERM (`HalC2.Command.run/3`), so none is left behind.
+  defp run_check(exe, args, env) do
+    env = HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
+    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    HalC2.Command.run(exe, args, env: env, timeout: timeout)
   end
 
   # The program instance `id` starts to run the claude at `path`: its dispatcher, though
@@ -832,44 +963,35 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp probe_version(path) do
-    task = Task.async(fn -> run_version(path) end)
-    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    case run_check(path, ["--version"], []) do
+      {:ok, %{code: 0} = ran} ->
+        {:ok, version_token(ran.stdout <> ran.stderr) || "unknown"}
 
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, version}} ->
-        {:ok, version}
+      # A program that cannot be executed at all (a launcher whose interpreter
+      # is gone) fails before it can say anything: the words are Exile's spawner's.
+      {:ok, %{stdout: "", stderr: ""}} ->
+        not_run(path)
 
-      {:ok, {:exit, output}} ->
-        {:error, "Claude Agent CLI is installed but failed to run.", version_token(output)}
+      {:ok, %{stdout: "", stderr: "[spawner]" <> _}} ->
+        not_run(path)
 
-      {:ok, {:spawn, :enoent}} ->
-        if System.find_executable(path) do
-          {:error, "Failed to execute Claude Agent CLI health check.", nil}
-        else
-          {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
-        end
+      {:ok, ran} ->
+        {:error, "Claude Agent CLI is installed but failed to run.",
+         version_token(ran.stdout <> ran.stderr)}
 
-      {:ok, {:spawn, _reason}} ->
-        {:error, "Failed to execute Claude Agent CLI health check.", nil}
-
-      _ ->
+      {:error, {:timed_out, _message}} ->
         {:error,
          "Claude Agent CLI is installed but failed to run. Timed out while running command.", nil}
+
+      {:error, _reason} ->
+        not_run(path)
     end
   end
 
-  defp run_version(path) do
-    env = HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
-
-    case System.cmd(path, ["--version"], stderr_to_stdout: true, env: env) do
-      {output, 0} -> {:ok, version_token(output) || "unknown"}
-      # A program that cannot be executed at all (a launcher whose interpreter
-      # is gone) fails before it can say anything: an empty failure is the OS's.
-      {"", _status} -> {:spawn, :enoent}
-      {output, _status} -> {:exit, output}
-    end
-  rescue
-    error in ErlangError -> {:spawn, error.original}
+  defp not_run(path) do
+    if System.find_executable(path),
+      do: {:error, "Failed to execute Claude Agent CLI health check.", nil},
+      else: {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
   end
 
   defp version_token(output) do
@@ -909,26 +1031,16 @@ defmodule HalC2.Claude.Provider do
 
     # Loads run at once (boot, and refreshes from several clients), so each merges what
     # it read into the latest map rather than into the one it started from.
-    :global.trans(
-      {@models, self()},
-      fn ->
-        cached = :persistent_term.get(@models, %{})
+    changed? =
+      update_cache(@models, fn cached ->
+        Enum.reduce(results, cached, fn
+          {key, {:ok, models}}, acc -> Map.put(acc, key, models)
+          {key, :none}, acc -> Map.delete(acc, key)
+          {_key, :error}, acc -> acc
+        end)
+      end)
 
-        updated =
-          Enum.reduce(results, cached, fn
-            {key, {:ok, models}}, acc -> Map.put(acc, key, models)
-            {key, :none}, acc -> Map.delete(acc, key)
-            {_key, :error}, acc -> acc
-          end)
-
-        if updated != cached do
-          HalC2.PersistentTerm.put(@models, updated)
-          HalC2.Settings.notify_providers()
-        end
-      end,
-      [node()]
-    )
-
+    if changed?, do: HalC2.Settings.notify_providers()
     :ok
   end
 
@@ -958,13 +1070,15 @@ defmodule HalC2.Claude.Provider do
   # The last `initialize` reply read for an instance, when it is still fresh.
   defp cached_capabilities(id, path) do
     case Map.get(:persistent_term.get(@capabilities, %{}), {id, path}) do
-      {reply, at} ->
-        if System.monotonic_time(:millisecond) - at < @capabilities_ttl_ms, do: reply
-
-      _ ->
-        nil
+      {reply, at, _setup} -> fresh(reply, at)
+      # Read before readings named their setup.
+      {reply, at} -> fresh(reply, at)
+      nil -> nil
     end
   end
+
+  defp fresh(reply, at),
+    do: if(System.monotonic_time(:millisecond) - at < @capabilities_ttl_ms, do: reply)
 
   @doc """
   What `initialize` reports for instance `id` — its account, commands, agents and
@@ -992,14 +1106,13 @@ defmodule HalC2.Claude.Provider do
   # Reads them afresh and keeps them under the executable that answered, `path` unless it
   # gave way to another.
   defp keep_capabilities(id, path) do
+    # Taken first: a setup that changes under the read leaves it outdated.
+    setup = setup(id)
+
     with {:ok, answered, reply} <- read_capabilities(id) do
       answered = answered || path
-      records = :persistent_term.get(@capabilities, %{})
-
-      HalC2.PersistentTerm.put(
-        @capabilities,
-        Map.put(records, {id, answered}, {reply, System.monotonic_time(:millisecond)})
-      )
+      record = {reply, System.monotonic_time(:millisecond), setup}
+      update_cache(@capabilities, &Map.put(&1, {id, answered}, record))
 
       {:ok, answered, reply}
     end
@@ -1059,7 +1172,9 @@ defmodule HalC2.Claude.Provider do
             @probe_timeout -> :error
           end
 
-        stop(session)
+        if match?({:ok, _, _}, result),
+          do: stop_after(session, discovery_ms(id)),
+          else: stop(session)
 
         case result do
           :next -> read_capabilities(id)
@@ -1081,6 +1196,37 @@ defmodule HalC2.Claude.Provider do
   catch
     :exit, _ -> :ok
   end
+
+  # Claude Code asks its gateway for models once it has started and saves the answer for
+  # its next start, so a check stopped as it answers never has them (upstream #30511).
+  # The reader does not wait: the session outlives it, for as long as the question may take.
+  defp stop_after(session, 0), do: stop(session)
+
+  defp stop_after(session, ms) do
+    Process.unlink(session)
+    {:ok, _timer} = :timer.apply_after(ms, fn -> stop(session) end)
+    :ok
+  end
+
+  # How long instance `id`'s Claude Code may take to ask its gateway for models: 0 when
+  # it asks none. The timeout takes plain digits; any other value is the default.
+  defp discovery_ms(id) do
+    env = effective_env(id, @discovery_keys)
+    url = text(env["ANTHROPIC_BASE_URL"])
+
+    if on?(env["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"]) and url != nil and
+         URI.parse(String.trim(url)).host != "api.anthropic.com" and
+         not Enum.any?(@other_provider_keys, &on?(env[&1])) do
+      timeout = env["CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS"] || ""
+      ms = if timeout =~ ~r/\A\d{1,9}\z/, do: String.to_integer(timeout), else: 0
+      if ms > 0, do: min(ms, @max_discovery_ms), else: @discovery_ms
+    else
+      0
+    end
+  end
+
+  defp on?(value),
+    do: String.downcase(String.trim(value || "")) not in ["", "0", "false"]
 
   # What Claude Code listed for instance `id`, or nil when it has not said.
   defp reported(id) do
@@ -1183,19 +1329,56 @@ defmodule HalC2.Claude.Provider do
         manifest_models(version(path))
 
       reported ->
-        custom? = custom_endpoint?(id)
+        endpoint = endpoint(id)
+        from_cli = for model <- cli_models(reported, endpoint), do: Map.delete(model, "adapter")
 
-        from_cli =
-          for model <- cli_models(reported, custom_endpoint?: custom?),
-              do: Map.delete(model, "adapter")
+        others =
+          cond do
+            served != [] -> served
+            endpoint[:custom_endpoint?] -> manifest_models(version(path))
+            true -> []
+          end
 
-        cond do
-          served != [] -> merge_models(from_cli, served)
-          custom? -> merge_models(from_cli, manifest_models(version(path)))
-          true -> from_cli
-        end
+        if endpoint[:gateway?],
+          do: name_default(from_cli, others),
+          else: merge_models(from_cli, others)
     end
   end
+
+  # What `cli_models/2` is told of where instance `id`'s models come from.
+  defp endpoint(id),
+    do: [custom_endpoint?: custom_endpoint?(id), gateway?: discovery_ms(id) > 0]
+
+  # The merged list without the CLI's `default` row, which behind a gateway points at a
+  # model the list has, or at one only the row names: that model is the default, and a
+  # thread saved on `default` finds it. A row that names none leaves the manifest's.
+  defp name_default(from_cli, others) do
+    {pointer, named} = Enum.split_with(from_cli, &(&1["slug"] == "default"))
+    models = merge_models(named, others)
+
+    case pointer do
+      [%{"aliases" => [target | _]} = row] ->
+        covers? = &(bare(target) in names(&1))
+        only = Map.merge(row, %{"slug" => target, "name" => target, "aliases" => []})
+        models = if Enum.any?(models, covers?), do: models, else: [only | models]
+        default = Enum.find(models, covers?)
+
+        for model <- models do
+          if model == default,
+            do: %{model | "isDefault" => true, "aliases" => model["aliases"] ++ ["default"]},
+            else: %{model | "isDefault" => false}
+        end
+
+      _ ->
+        models
+    end
+  end
+
+  # The names a model goes by, to compare: in lower case, without a suffix such as `[1m]`.
+  defp names(model),
+    do: for(name <- [model["slug"] | model["aliases"] || []], is_binary(name), do: bare(name))
+
+  defp bare(name), do: name |> String.downcase() |> unsuffixed()
 
   defp served_models(id) do
     for %{"slug" => slug} = model <-
@@ -1213,25 +1396,11 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp merge_models(from_cli, others) do
-    covered =
-      for model <- from_cli,
-          key <- [model["slug"] | model["aliases"] || []],
-          is_binary(key),
-          into: MapSet.new() do
-        key |> String.downcase() |> String.replace(~r/\[[^\]]*\]$/, "")
-      end
-
+    covered = MapSet.new(Enum.flat_map(from_cli, &names/1))
     has_default? = Enum.any?(from_cli, &(&1["isDefault"] == true))
 
     extra =
-      for model <- others,
-          keys =
-            for(
-              k <- [model["slug"] | model["aliases"] || []],
-              is_binary(k),
-              do: k |> String.downcase() |> String.replace(~r/\[[^\]]*\]$/, "")
-            ),
-          not Enum.any?(keys, &MapSet.member?(covered, &1)) do
+      for model <- others, not Enum.any?(names(model), &MapSet.member?(covered, &1)) do
         if has_default?, do: Map.put(model, "isDefault", false), else: model
       end
 
@@ -1315,17 +1484,22 @@ defmodule HalC2.Claude.Provider do
 
   # The levels Claude Code reports make the effort select. The manifest profile adds
   # what the CLI does not list: its other options (thinking, context window) and the
-  # efforts it knows how to run otherwise (ultracode as xhigh, ultrathink in the
-  # prompt). Fast mode is offered when the CLI says the model has it; the context
-  # window is not when the row's id already names one.
+  # efforts it knows how to run otherwise (ultrathink in the prompt). Fast mode is
+  # offered when the CLI says the model has it; the context window is not when the
+  # row's id already names one. A gateway's own model (one the manifest does not know)
+  # takes only an effort, and none unless one is picked.
   defp cli_capabilities(row, profile, opts) do
     known = get_in(profile, ["capabilities", "optionDescriptors"]) || []
     effort_map = get_in(profile, ["adapter", "claudeCode", "effortMap"]) || %{}
     custom_endpoint? = Keyword.get(opts, :custom_endpoint?, false)
     levels = for level <- List.wrap(row["supportedEffortLevels"]), is_binary(level), do: level
+    gateways_own? = Keyword.get(opts, :gateway?, false) and profile == %{}
 
     effort_desc =
       cond do
+        levels != [] and gateways_own? ->
+          Map.update!(effort(levels, nil, %{}), "options", &[@no_effort | &1])
+
         levels != [] ->
           effort(levels, descriptor(known, "effort"), effort_map)
 
@@ -1342,6 +1516,9 @@ defmodule HalC2.Claude.Provider do
 
     fast =
       cond do
+        gateways_own? ->
+          nil
+
         row["supportsFastMode"] == true ->
           descriptor(known, "fastMode") ||
             %{"id" => "fastMode", "label" => "Fast Mode", "type" => "boolean"}
@@ -1356,6 +1533,8 @@ defmodule HalC2.Claude.Provider do
     others =
       for %{"id" => id} = descriptor <- known,
           id not in ["effort", "fastMode"],
+          # Ultracode needs the effort it was made for.
+          id != "ultracode" or option?((effort_desc || %{})["options"] || [], "xhigh"),
           not (id == "contextWindow" and (suffixed?(row["value"]) or claude_5?(resolved_id(row)))),
           do: descriptor
 
@@ -1502,6 +1681,13 @@ defmodule HalC2.Claude.Provider do
 
       %{"slug" => slug, "capabilities" => capabilities, "adapter" => adapter} ->
         descriptors = (capabilities || %{})["optionDescriptors"] || []
+
+        options =
+          options
+          |> Enum.map(fn {id, value} -> %{"id" => id, "value" => value} end)
+          |> saved_options(descriptors)
+          |> Map.new(&{&1["id"], &1["value"]})
+
         effort = choice(descriptors, "effort", options)
 
         suffix =
@@ -1513,14 +1699,17 @@ defmodule HalC2.Claude.Provider do
         settings = %{
           "fastMode" => toggle(descriptors, "fastMode", options),
           "alwaysThinkingEnabled" => toggle(descriptors, "thinking", options),
-          "ultracode" => if(effort == "ultracode", do: true)
+          "ultracode" => toggle(descriptors, "ultracode", options)
         }
 
         injected = (descriptor(descriptors, "effort") || %{})["promptInjectedValues"] || []
 
         %{
           model: launch_name(slug, adapter, suffix),
-          effort: Map.get(adapter["effortMap"] || %{}, effort, effort),
+          effort:
+            if(effort != @no_effort["id"],
+              do: Map.get(adapter["effortMap"] || %{}, effort, effort)
+            ),
           settings: Map.reject(settings, fn {_, value} -> value == nil end),
           prompt_effort: if(effort in injected, do: effort),
           context_window:
@@ -1748,7 +1937,7 @@ defmodule HalC2.Claude.Provider do
     settings = HalC2.Settings.settings()
 
     added =
-      get_in(settings, ["providerInstances", instance, "config", "customModels"]) ||
+      HalC2.Settings.instance_config(settings, instance)["customModels"] ||
         get_in(settings, ["providers", "claudeAgent", "customModels"])
 
     slugs =
@@ -1842,7 +2031,7 @@ defmodule HalC2.Claude.Provider do
     name = String.downcase(model)
 
     Enum.find(
-      cli_models(reported(instance) || [], custom_endpoint?: custom_endpoint?(instance)),
+      cli_models(reported(instance) || [], endpoint(instance)),
       fn row ->
         Enum.any?([row["slug"] | row["aliases"]], &(String.downcase(&1) == name))
       end
@@ -1947,7 +2136,68 @@ defmodule HalC2.Claude.Provider do
 
   defp find(_model), do: nil
 
-  defp profile(model), do: catalog()["profiles"][model["profile"]] || %{}
+  defp profile(model) do
+    case catalog()["profiles"][model["profile"]] do
+      %{"capabilities" => %{"optionDescriptors" => [_ | _] = descriptors} = capabilities} =
+          profile ->
+        descriptors = ultracode_toggle(descriptors)
+        %{profile | "capabilities" => %{capabilities | "optionDescriptors" => descriptors}}
+
+      profile ->
+        profile || %{}
+    end
+  end
+
+  # The manifest names Ultracode as an effort level, which servers before this one read.
+  # Claude Code takes it as a setting of its own beside the effort (the Agent SDK's
+  # `Settings.ultracode`), so it is offered as a switch (upstream #27034).
+  defp ultracode_toggle(descriptors) do
+    Enum.flat_map(descriptors, fn
+      %{"id" => "effort", "options" => options} = effort ->
+        case Enum.split_with(options, &(&1["id"] == "ultracode")) do
+          {[], _} ->
+            [effort]
+
+          # Ultracode ran at extra high, which a model with it therefore takes.
+          {_level, levels} ->
+            xhigh = %{"id" => "xhigh", "label" => @effort_labels["xhigh"]}
+            levels = if option?(levels, "xhigh"), do: levels, else: levels ++ [xhigh]
+
+            [
+              %{effort | "options" => levels},
+              %{"id" => "ultracode", "label" => "Ultracode", "type" => "boolean"}
+            ]
+        end
+
+      descriptor ->
+        [descriptor]
+    end)
+  end
+
+  @doc """
+  The option selections `options` as a model with `descriptors` reads them: an effort
+  saved as "ultracode", from before Ultracode was a switch, is extra high with Ultracode
+  on (upstream #27034). Anything else is as it was.
+  """
+  @spec saved_options([map], [map] | nil) :: [map]
+  def saved_options(options, descriptors) do
+    legacy = %{"id" => "effort", "value" => "ultracode"}
+
+    if Enum.any?(options, &match?(^legacy, Map.take(&1, ["id", "value"]))) and
+         match?(%{"type" => "boolean"}, descriptor(descriptors || [], "ultracode")) do
+      Enum.map(options, fn option ->
+        if Map.take(option, ["id", "value"]) == legacy,
+          do: %{option | "value" => "xhigh"},
+          else: option
+      end) ++
+        if(option?(options, "ultracode"),
+          do: [],
+          else: [%{"id" => "ultracode", "value" => true}]
+        )
+    else
+      options
+    end
+  end
 
   defp descriptor(descriptors, id), do: Enum.find(descriptors, &(&1["id"] == id))
 

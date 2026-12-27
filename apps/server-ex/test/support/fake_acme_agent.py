@@ -45,10 +45,11 @@ def signed_in():
         return os.environ.get(auth[4:], "") != ""
     return os.path.exists(AUTH_FILE)
 
-# The terminal sign-in: `<agent> login` asks for a code and reports resizes.
+# The terminal sign-in: `<agent> login` asks for a code and reports resizes, after
+# control's "loginOutput".
 if "login" in ARGS:
     signal.signal(signal.SIGWINCH, lambda *_: (sys.stdout.write("size %dx%d\n" % os.get_terminal_size()), sys.stdout.flush()))
-    sys.stdout.write("Paste code: ")
+    sys.stdout.buffer.write((CONTROL.get("loginOutput", "") + "Paste code: ").encode())
     sys.stdout.flush()
     while True:
         try:
@@ -159,6 +160,19 @@ def providers():
 def save_providers(value):
     json.dump(value, open(PROVIDERS_FILE, "w"))
 
+# "keepHistory": DIR/NAME.history.json holds every new session until it is deleted, and
+# session/list lists them.
+HISTORY_FILE = os.path.join(DIR, NAME + ".history.json")
+
+def history():
+    try:
+        return json.load(open(HISTORY_FILE))
+    except FileNotFoundError:
+        return []
+
+def save_history(value):
+    json.dump(value, open(HISTORY_FILE, "w"))
+
 sessions = 0
 # With `loseSessions`, a launch that finds DIR/NAME.lost (which it removes) has lost
 # every session an earlier launch made, and no later launch finds them either.
@@ -186,6 +200,8 @@ held = None          # a prompt held until session/cancel: (id, session)
 asked = {}           # our request id -> (kind, prompt id, session)
 answers = {}         # replies collected for a "read file" turn
 permits = {}         # "permit" turns: prompt id -> the request spec and its answers
+script = None        # a "script" turn: its prompt id, session, steps left, and the answer it waits on
+known = {}           # what the client answered each named step of the scripts so far
 authenticating = None
 
 def mode_entry(m):
@@ -205,8 +221,72 @@ def title_json(text):
     keys = [k.strip() for k in keys.group(1).split(",")] if keys else ["title", "needsRefinement"]
     return json.dumps({k: (False if k == "needsRefinement" else "%s %s" % (NAME, k)) for k in keys})
 
+# A string "$name" in a step is the terminal that step made.
+def filled(value):
+    if isinstance(value, dict):
+        return {k: filled(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [filled(v) for v in value]
+    if isinstance(value, str) and value[:1] == "$" and value[1:] in known:
+        return (known[value[1:]]["result"] or {}).get("terminalId", value)
+    return value
+
+# Runs a script on until a step waits on an answer of the client's. A step is one of
+#   {"ask": METHOD, "params": {...}, "as": NAME, "on": bool}  a client request; "on" goes on
+#                                                             without its answer
+#   {"await": NAME}      waits for the answer of a step that went on
+#   {"permit": {...}, "options": [...], "bare": bool, "as": NAME}  announces the tool call and
+#                        asks permission for it, "bare" by its id alone
+#   {"update": {...}}    a session update
+#   {"hear": PIPE}       waits until a command writes a line to the pipe
+#   {"tell": PIPE}       writes a line to the pipe
+#   {"exit": CODE}       the agent's process ends
+#   {"hold": true}       leaves the turn open until session/cancel, once the answers are in
+#                        the log and the thread shows the command "held"
+# and the turn ends with a "script" entry in the log: each answer, and when it came.
+def run_script():
+    global held, script
+    pid, sid = script["pid"], script["sid"]
+    while script["steps"]:
+        step = script["steps"].pop(0)
+        name = step.get("as")
+        if "ask" in step or "permit" in step:
+            rid = "script-%s-%s" % (pid, name)
+            asked[rid] = ("script", pid, name)
+            known.pop(name, None)
+        if "ask" in step:
+            log({"event": "asked", "as": name, "at": time.time()})
+            send({"id": rid, "method": step["ask"], "params": dict({"sessionId": sid}, **filled(step.get("params", {})))})
+        elif "permit" in step:
+            call = dict({"toolCallId": rid}, **step["permit"])
+            update(sid, dict(call, sessionUpdate="tool_call", status="pending"))
+            send({"id": rid, "method": "session/request_permission",
+                  "params": {"sessionId": sid, "options": step["options"],
+                             "toolCall": {"toolCallId": call["toolCallId"]} if step.get("bare") else call}})
+        elif "update" in step:
+            update(sid, filled(step["update"]))
+        elif "hear" in step:
+            open(step["hear"]).readline()
+        elif "tell" in step:
+            open(step["tell"], "w").write("\n")
+        elif "exit" in step:
+            os._exit(step["exit"])
+        elif "hold" in step:
+            log({"event": "script", "answers": known})
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": "held-%s" % pid, "title": "Hold",
+                         "kind": "execute", "status": "completed", "rawInput": {"command": "held"}})
+            held, script = (pid, sid), None
+            return
+        name = step.get("await") or (name if not step.get("on") else None)
+        if name and name not in known:
+            script["waiting"] = name
+            return
+    script = None
+    log({"event": "script", "answers": known})
+    finish(pid, sid, "script done")
+
 def prompt(pid, sid, text):
-    global held, legacy_mode, shell
+    global held, legacy_mode, script, shell
     # With DIR/NAME.crash present (which it removes), the agent exits as the prompt arrives,
     # before its session holds any of it.
     if os.path.exists(CRASH_FILE):
@@ -238,6 +318,11 @@ def prompt(pid, sid, text):
         os._exit(CONTROL.get("exitCode", 1))
     if "Return a JSON object" in text or "Return JSON with keys" in text:
         return finish(pid, sid, "Here it is: " + title_json(text))
+    # "script [...]": does each step in turn (`run_script`).
+    m = re.search(r"script (\[.*\])", text)
+    if m and "<conversation_history>" not in text:
+        script = {"pid": pid, "sid": sid, "steps": json.loads(m.group(1)), "waiting": None}
+        return run_script()
     # "switch yourself to MODE": changes its older session mode on its own, as an agent
     # leaving plan mode does, and says so. "say your mode" names the mode it is in.
     m = re.search(r"switch yourself to (\S+)", text)
@@ -277,8 +362,16 @@ def prompt(pid, sid, text):
                      "kind": "execute", "status": "completed", "rawInput": {"command": "npm run dev"}})
         shell = (pid, sid, False)
         return
+    # "wait", with a call for fake_hal_c2_call.py: makes it over this connection, as an agent
+    # that carries MCP over ACP does (control's "mcpOverAcp").
     if "wait" in text:
         held = (pid, sid)
+        if CONTROL.get("mcpOverAcp") and "HAL-C2 waits for" in text:
+            sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+            import fake_hal_c2_call
+            call, path = fake_hal_c2_call.asked(text)
+            asked["mcp-connect"] = ("connected", call, path)
+            send({"id": "mcp-connect", "method": "mcp/connect", "params": {"serverId": "hal-c2"}})
         return
     if "approve" in text or "edit file" in text:
         edit = "edit file" in text
@@ -439,6 +532,8 @@ def initialize_result():
         caps["providers"] = {}
     if CONTROL.get("logout", True):
         caps["auth"] = {"logout": {}}
+    if CONTROL.get("mcpOverAcp"):
+        caps["mcpCapabilities"] = {"acp": True}
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
@@ -449,8 +544,18 @@ for line in sys.stdin:
     log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
          "params": params, "result": msg.get("result"), "error": msg.get("error")})
 
+    # "tells": {method: pipe}, a line written to the pipe as the request comes; the pipe is
+    # held open, so who reads it also learns when this agent ends.
+    if method in CONTROL.get("tells", {}):
+        told = open(CONTROL["tells"][method], "w")
+        told.write(method + "\n")
+        told.flush()
+
     # Requests left unanswered, or answered with an error.
     if method in CONTROL.get("silent", []):
+        continue
+    if method == "session/prompt" and CONTROL.get("promptError"):
+        send({"id": mid, "error": {"code": -32603, "message": CONTROL["promptError"]}})
         continue
     if method in CONTROL.get("fail", []):
         send({"id": mid, "error": {"code": -32603, "message": "acme could not do " + method}})
@@ -481,6 +586,30 @@ for line in sys.stdin:
                 send({"id": authenticating, "result": {}})
             else:
                 send({"id": authenticating, "error": {"code": -32000, "message": "declined"}})
+        elif kind == "connected":
+            connection = msg["result"]["connectionId"]
+            asked["mcp-call"] = ("called", pid, sid)
+            send({"id": "mcp-call", "method": "mcp/message", "params": {
+                "connectionId": connection, "method": "tools/call", "params": pid}})
+        elif kind == "called":
+            import fake_hal_c2_call
+            fake_hal_c2_call.heard(sid, {"failed": msg["error"]} if "error" in msg else {"answer": msg["result"]})
+            # control's "mcpGoesOn": it goes on with the connection, closes it, tries it once
+            # more, and ends its turn.
+            if CONTROL.get("mcpGoesOn"):
+                asked["mcp-on"] = ("went on", None, None)
+                send({"id": "mcp-on", "method": "mcp/message", "params": {
+                    "connectionId": connection, "method": "tools/list"}})
+        elif kind == "went on":
+            asked["mcp-off"] = ("closed", None, None)
+            send({"id": "mcp-off", "method": "mcp/disconnect", "params": {"connectionId": connection}})
+        elif kind == "closed":
+            asked["mcp-gone"] = ("gone", None, None)
+            send({"id": "mcp-gone", "method": "mcp/message", "params": {
+                "connectionId": connection, "method": "tools/list"}})
+        elif kind == "gone":
+            finish(*held, "done")
+            held = None
         elif kind == "permission":
             allowed = msg["result"]["outcome"].get("optionId") == "allow"
             finish(pid, sid, "allowed" if allowed else "denied")
@@ -497,6 +626,11 @@ for line in sys.stdin:
             spec = permits.pop(pid)
             spec["then_answer"] = msg.get("result") or msg.get("error")
             finish(pid, sid, "permit: %s" % json.dumps(spec))
+        elif kind == "script":
+            known[sid] = {"result": msg.get("result"), "error": msg.get("error"), "at": time.time()}
+            if script and script["waiting"] == sid:
+                script["waiting"] = None
+                run_script()
         elif kind == "ask":
             finish(pid, sid, "answer: %s" % json.dumps(msg.get("result") or msg.get("error")))
         elif kind == "read":
@@ -526,6 +660,11 @@ for line in sys.stdin:
         failure = CONTROL.get("authenticateError")
         if failure:
             send({"id": mid, "error": {"code": -32000, "message": failure}})
+        elif CONTROL.get("signsInAlone"):
+            # Without asking the user anything; "forgets" says it did and is still signed out.
+            if CONTROL["signsInAlone"] != "forgets":
+                open(AUTH_FILE, "w").write("signed in")
+            send({"id": mid, "result": {}})
         else:
             authenticating = mid
             send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
@@ -563,7 +702,13 @@ for line in sys.stdin:
                                "availableModes": [mode_entry(m) for m in legacy_modes]}
         if method == "session/new":
             result["sessionId"] = sid
+            if CONTROL.get("keepHistory"):
+                save_history(history() + [{"sessionId": sid, "cwd": os.getcwd(), "title": sid}])
         send({"id": mid, "result": result})
+        # "announceCommands": a new session's commands follow it, that many seconds later.
+        if method == "session/new" and CONTROL.get("announceCommands") is not None:
+            time.sleep(CONTROL["announceCommands"])
+            update(sid, {"sessionUpdate": "available_commands_update", "availableCommands": CONTROL.get("commands", [])})
     elif method == "session/set_mode" and legacy_modes:
         legacy_mode = params["modeId"]
         send({"id": mid, "result": {}})
@@ -614,13 +759,15 @@ for line in sys.stdin:
             held = None
     elif method == "session/list":
         # `sessions`, `pageSize` at a time; the cursor is where the next page starts.
-        listed = CONTROL.get("sessions", [])
+        listed = CONTROL.get("sessions", []) + history()
         start = int(params.get("cursor") or 0)
         size = CONTROL.get("pageSize", len(listed) or 1)
         more = start + size < len(listed)
         send({"id": mid, "result": {"nextCursor": str(start + size) if more else None,
                                     "sessions": listed[start:start + size]}})
     elif method == "session/delete":
+        if CONTROL.get("keepHistory"):
+            save_history([s for s in history() if s["sessionId"] != params.get("sessionId")])
         send({"id": mid, "result": {}})
     elif method == "providers/list":
         send({"id": mid, "result": {"providers": providers()}})

@@ -30,6 +30,14 @@ took part. Fork merge-back handoffs carry the child's eligible work, prepared wh
 Neither path reconstructs provider-native session state, tool state, approvals, or text a condensed
 transcript left out.
 
+A run that was interrupted or failed before its agent got the message counts as missed, for its own
+agent too. That is never read from the run's status: its runtime says it (`unsent` on the run), or
+the run has no start and its provider's runtime records the start before it sends the prompt.
+Codex's records it after, so a Codex run without a start proves nothing. Where neither holds, as
+after an answer to the prompt that got lost, the message may have been read, and it is not sent
+again. Nor is a message the MC asks again itself, such as the continuation it retries: a second way
+of telling an agent something has to record on the run that it took the message over.
+
 A run that started a fresh session (`freshSession` on the run) bounds all of it: for every later
 run, "the whole thread" begins there, and a conversation from before it is not gone back to, on
 any provider. The rewind of that run is the one way back, so a new path that hands history over

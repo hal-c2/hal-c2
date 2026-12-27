@@ -998,9 +998,11 @@ defmodule HalC2.ProviderUpdates do
   end
 
   # "Succeeded" needs the provider to be installed and no longer behind, or at the
-  # version that was asked for.
+  # version that was asked for, and a new CLI that answers its check.
   defp verify(driver, instance, started, output, target) do
-    forget_version(driver, instance, executable(driver, instance))
+    path = executable(driver, instance)
+    forget_version(driver, instance, path)
+    checked? = check_updated(driver, instance, path)
     entry = Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == instance))
 
     {status, message} =
@@ -1016,12 +1018,44 @@ defmodule HalC2.ProviderUpdates do
           {"unchanged",
            "Update command completed, but HAL-C2 still detects an outdated provider version."}
 
+        not checked? ->
+          {"unchanged",
+           "Update command completed, but HAL-C2 could not verify the new version: it did not list its models."}
+
         true ->
           {"succeeded", "Provider updated."}
       end
 
     put_state(instance, status, started, message, output)
     {:ok, %{"providers" => HalC2.Environment.providers()}}
+  end
+
+  # Every account on the updated CLI reads its models from the new one (upstream #14319);
+  # false when the Codex of `instance` did not list them. A Claude that does not answer
+  # keeps the models it listed before.
+  defp check_updated("codex", instance, path) do
+    accounts = accounts_on("codex", path)
+    HalC2.Codex.Provider.load(accounts)
+    instance not in accounts or HalC2.Codex.Provider.models_read?(instance)
+  end
+
+  defp check_updated("claudeAgent", _instance, path) do
+    HalC2.Claude.Provider.load(accounts_on("claudeAgent", path))
+    true
+  end
+
+  # `forget_version/3` had the agent of `instance` read again.
+  defp check_updated(driver, instance, path) do
+    Enum.each(accounts_on(driver, path) -- [instance], &HalC2.Acp.reload/1)
+    true
+  end
+
+  defp accounts_on(driver, path) do
+    for id <- [driver | HalC2.Settings.instances_of(driver)],
+        HalC2.Settings.instance_enabled?(id, driver) or
+          HalC2.Settings.provider_on_in_a_project?(id),
+        path != nil and executable(driver, id) == path,
+        do: id
   end
 
   defp failed(driver, instance, started, reason, output \\ nil) do
@@ -1223,11 +1257,7 @@ defmodule HalC2.ProviderUpdates do
       driver == "claudeAgent" and chocolatey?(real) ->
         nil
 
-      # Claude's own installer puts `claude` in the user's `.local/bin`, linked to
-      # the version it keeps under `.local/share/claude`; it updates itself.
-      driver == "claudeAgent" and
-          (String.contains?(real, "/claude/") or
-             String.ends_with?(path, "/.local/bin/claude")) ->
+      driver == "claudeAgent" and native_claude?(path, real) ->
         [path, "update"]
 
       driver == "codex" and standalone_codex?(path) ->
@@ -1243,6 +1273,15 @@ defmodule HalC2.ProviderUpdates do
       true ->
         nil
     end
+  end
+
+  # Whether Claude Code's own installer put it there, which then updates itself: a link in
+  # the user's `.local/bin` to a version under `claude/versions` in the data folder, or on
+  # Windows the program itself. Any other file at that path is a launcher: `claude update`
+  # says it worked and leaves the Claude it starts as it was (upstream #14170).
+  defp native_claude?(path, real) do
+    String.contains?(real, ["/claude/versions/", "/.local/share/claude/"]) or
+      path |> String.replace("\\", "/") |> String.ends_with?("/.local/bin/claude.exe")
   end
 
   # Reads two bytes of the provider's own program.

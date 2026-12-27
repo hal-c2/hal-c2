@@ -185,18 +185,14 @@ defmodule HalC2.Projection.BackgroundWork do
 
   defp pending_item?(item, rolled_back) do
     get(item, "type") in @background_types and get(item, "status") in @active_statuses and
-      not persistent_monitor?(item) and
       not (get(item, "runId") != nil and MapSet.member?(rolled_back, get(item, "runId")))
   end
 
-  # Grok monitors run for the life of the session and never finish.
-  defp persistent_monitor?(item),
-    do:
-      get(item, "type") == "dynamic_tool" and match?(%{"persistent" => true}, get(item, "input"))
-
   defp item_task(item) do
-    %{"taskId" => native_task_id(item), "taskType" => get(item, "type")}
-    |> put_present("description", description(item))
+    type = if monitor?(item), do: "monitor", else: get(item, "type")
+
+    %{"taskId" => native_task_id(item), "taskType" => type}
+    |> put_present("description", describe(item))
     |> put_present("awaited", if(get(item, "awaited") == true, do: true))
   end
 
@@ -207,7 +203,23 @@ defmodule HalC2.Projection.BackgroundWork do
     end
   end
 
-  defp description(item) do
+  @doc """
+  Whether a turn item is a monitor. One that runs for the life of its session watches
+  too, whatever its tool is called.
+  """
+  def monitor?(item) do
+    get(item, "type") == "dynamic_tool" and
+      (monitor_name?(get(item, "toolName")) or
+         match?(%{"persistent" => true}, get(item, "input")))
+  end
+
+  @doc "Whether a tool's name is a monitor's: `Monitor`, or `Monitor: <what it watches>`."
+  def monitor_name?("Monitor"), do: true
+  def monitor_name?("Monitor: " <> _), do: true
+  def monitor_name?(_name), do: false
+
+  @doc "What a turn item is about, on one line, as its task's description says it; or nil."
+  def describe(item) do
     type = get(item, "type")
 
     cond do
@@ -216,6 +228,10 @@ defmodule HalC2.Projection.BackgroundWork do
 
       type == "command_execution" and is_binary(get(item, "input")) ->
         non_blank(get(item, "input"))
+
+      monitor?(item) and is_map(get(item, "input")) and
+          non_blank(get(get(item, "input"), "description")) != nil ->
+        non_blank(get(get(item, "input"), "description"))
 
       type == "dynamic_tool" and non_blank(get(item, "toolName")) ->
         non_blank(get(item, "toolName"))
@@ -229,14 +245,16 @@ defmodule HalC2.Projection.BackgroundWork do
   end
 
   # A description is one line, the first that says anything: a subagent's
-  # prompt or a heredoc command is many, and clients show it in a single row.
+  # prompt or a heredoc command is many, and clients show it in a single row. A long one
+  # is cut there.
+  @longest 200
   defp non_blank(value) when is_binary(value) do
     value
     |> String.split(["\r\n", "\n", "\r"])
     |> Enum.find_value(fn line ->
       case trim(line) do
         "" -> nil
-        trimmed -> trimmed
+        trimmed -> String.slice(trimmed, 0, @longest)
       end
     end)
   end

@@ -266,6 +266,7 @@ mod PROVIDER-HANDOFF is
 
   --- The run resumes the provider's conversation with what it has not seen. With nothing
   --- to hand over the provider makes room itself (it compacts), so only a handoff needs it.
+  --- Its own messages that never reached it go along as part of the message (S).
   crl [resume] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) cfg(MK, RM, FR, KY, QU, BS, SI)
                   win(W) C }
     => { next(N) active(N, P, S) cfg(MK, RM, FR, KY, QU, BS, SI) win(W) leave(P, N, C)
@@ -424,6 +425,13 @@ mod PROVIDER-HANDOFF is
   crl [late-ack] : { ack(N, P, I) mc(P, K, Q, M, E, G) cfg(MK, RM, FR, KY, QU, BS, SI) C }
     => { mc(P, K, Q, if KY then clear(M, N) else 0 fi, E, G) cfg(MK, RM, FR, KY, QU, BS, SI) C }
     if not running(N, C) .
+
+  --- Keyed, one that comes after its run ended and finds another run's mark, or none, can
+  --- never change anything: a mark is only set for the run being planned. It is dropped at
+  --- once, as keeping it in flight would count every later state twice.
+  ceq { ack(N, P, I) mc(P, K, Q, M, E, G) cfg(MK, RM, FR, true, QU, BS, SI) C }
+    = { mc(P, K, Q, M, E, G) cfg(MK, RM, FR, true, QU, BS, SI) C }
+    if M =/= N /\ not running(N, C) .
 
   --- The finished turn confirms it too, and reports the occupancy. A report that comes
   --- after its run ended still lands on its own turn.

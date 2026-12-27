@@ -784,6 +784,8 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
       checkpointId: Schema.optional(CheckpointId),
     }),
   ),
+  /** Claude: the run its goal is held after, until a task the thread delegated ends. */
+  goalHeldAfter: Schema.optional(RunId),
   // Optional Type so adapters can omit empty rosters; historical JSON decodes to [].
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1229,6 +1231,8 @@ const OrchestrationV2TurnItemBaseFields = {
   title: Schema.NullOr(Schema.String),
   /** The provider's own name for the tool the item ran, where that names it (Claude's). */
   providerToolName: Schema.optional(Schema.String),
+  /** Whether the agent marked this command or monitor as work it waits on. */
+  awaited: Schema.optional(Schema.Boolean),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,
@@ -1373,6 +1377,9 @@ export const OrchestrationV2TurnItem = Schema.Union([
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     // Whether the stop holds the queue; absent on older items.
     holdQueue: Schema.optional(Schema.Boolean),
+    // Whether it is the user's own Stop, which gives up delegated results; absent on
+    // older items.
+    stopDelegated: Schema.optional(Schema.Boolean),
     // When the MC gave up waiting for the agent to answer the stop (15 s): the run is
     // still active, so clients say "Agent not responding to Stop" and offer Force stop
     // (`run.force-stop`).
@@ -1748,6 +1755,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   /** True while a task the thread delegated has not ended or its result has not reached it; omitted otherwise. */
   owedResults: Schema.optional(Schema.Boolean),
+  /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
+  goalWaits: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   /** Start of the activity-owning run; request time while it is preparing. */
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2178,6 +2187,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     holdQueue: Schema.optional(Schema.Boolean),
+    stopDelegated: Schema.optional(Schema.Boolean),
     unresponsiveAt: Schema.optional(Schema.String),
   }),
   Schema.Struct({
@@ -2883,7 +2893,8 @@ export const OrchestrationV2Command = Schema.Union([
     reason: Schema.optional(Schema.String),
     /** A user's Stop holds the queue behind the run (the default); cleanup sends false. */
     holdQueue: Schema.optional(Schema.Boolean),
-    // The user's Stop: also stops the subagents still working on what the thread delegated.
+    // The user's Stop: also stops the subagents still working on what the thread delegated,
+    // and gives up the results they still owe it. Without it those results still arrive.
     stopDelegated: Schema.optional(Schema.Boolean),
   }),
   /**

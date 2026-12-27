@@ -364,16 +364,33 @@ defmodule HalC2.OrchestrationTest do
   test "a steer whose session stops as it is asked is refused while the turn runs" do
     thread_id = launch("wait for it")
     _ = await_run(thread_id, "running")
+    [%{"id" => active}] = runs(current(thread_id))
     stand_in(HalC2.Codex.Registry, thread_id, :steer)
 
     assert {:error, message} =
+             send_message(thread_id, "m2", "look here instead", %{
+               "dispatchMode" => %{"type" => "steer_active", "targetRunId" => active}
+             })
+
+    assert message =~ "did not take the message into its running turn (its session stopped)"
+    assert ["running"] = Enum.map(runs(current(thread_id)), & &1["status"])
+  end
+
+  # Its sender left the delivery to the MC, so it waits its turn instead.
+  test "an automatic message whose session stops as it is asked queues" do
+    thread_id = launch("wait for it")
+    _ = await_run(thread_id, "running")
+    stand_in(HalC2.Codex.Registry, thread_id, :steer)
+
+    assert {:ok, _} =
              send_message(thread_id, "m2", "look here instead", %{
                "dispatchMode" => %{"type" => "start_immediately"},
                "deliveryIntent" => "auto"
              })
 
-    assert message =~ "did not take the message into its running turn (its session stopped)"
-    assert ["running"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    state = current(thread_id)
+    assert ["running", "queued"] = Enum.map(runs(state), & &1["status"])
+    refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["messageId"] == "m2"))
   end
 
   test "a promoted message whose session stops as it is asked to steer goes first instead" do
@@ -538,6 +555,7 @@ defmodule HalC2.OrchestrationTest do
   # hal-c2#3636: the time a Stop has to be answered was kept on the VM's own timer, which
   # outlives the MC's services: it asked for the thread once they were gone, or asked the
   # next test's MC. Traced from before the Stop, so a deadline that passes early is seen.
+  # Only this thread's: what an earlier test's flow left stopping may ask for its own.
   test "the watch on a Stop goes with the MC" do
     watch = start_supervised!(TurnWatch)
     Application.put_env(:hal_c2, :stop_unanswered_ms, 3_000)
@@ -557,13 +575,13 @@ defmodule HalC2.OrchestrationTest do
     :ok = stop_supervised(TurnWatch)
     :ok = stop_supervised(HalC2.Streams)
 
-    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, _}},
+    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, [^thread_id, _]}},
                     "the Stop's time was up before the MC went, so this shows nothing"
 
     # The next MC, in the same VM.
     start_supervised!(HalC2.Streams)
     start_supervised!(TurnWatch)
-    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 3_500
+    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, [^thread_id, _]}}, 3_500
 
     # The first MC was watching the Stop.
     assert_received {:trace, ^watch, :receive,
@@ -2958,6 +2976,33 @@ defmodule HalC2.OrchestrationTest do
       assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
     end
 
+    # A thread is not archived while its agent runs, but a message sent to an archived
+    # one still starts a turn.
+    test "a turn ending in an archived thread stops its session, which the next turn starts again" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
+      {:ok, _} = send_message(thread_id, "m2", "hello again")
+
+      state =
+        await_state(thread_id, fn state ->
+          match?([_, %{"status" => "completed"}], runs(state)) and
+            match?([%{"status" => "stopped"}], StreamState.list(state, "provider-session"))
+        end)
+
+      assert [%{"stopReason" => "Thread archived."}] = StreamState.list(state, "provider-session")
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => thread_id})
+      {:ok, _} = send_message(thread_id, "m3", "and again")
+      state = await_statuses(thread_id, ["completed", "completed", "completed"])
+
+      assert [%{"status" => status, "stopReason" => nil}] =
+               StreamState.list(state, "provider-session")
+
+      assert status != "stopped"
+    end
+
     test "queued runs can be reordered, edited, and cancelled" do
       thread_id = launch("wait for it")
       _ = await_run(thread_id, "running")
@@ -3957,10 +4002,9 @@ defmodule HalC2.OrchestrationTest do
   end
 
   # What a session with no runtime left (one killed without its terminate/2) leaves
-  # running ends as it is released (hal-c2#3504), less the work that is not its to end:
-  # a monitor that runs for the life of a session, and a task the thread delegated,
-  # which runs on in its own thread.
-  test "releasing a dead session ends its tools, not its persistent monitors or delegated tasks" do
+  # running ends as it is released (hal-c2#3504), a monitor for the life of the session
+  # with it, less a task the thread delegated, which runs on in its own thread.
+  test "releasing a dead session ends its tools and monitors, not its delegated tasks" do
     {thread_id, run_id} = recorded_run("completed")
     :ok = HalC2.Shell.subscribe(self())
     running = &Map.merge(%{"id" => &1, "runId" => run_id, "status" => "running"}, &2)
@@ -3987,7 +4031,7 @@ defmodule HalC2.OrchestrationTest do
           for(item <- items, do: {"turn-item", item["id"], %{"s" => item}})
       )
 
-    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 3))
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 4))
     assert :ok = Orchestration.release_session(thread_id)
     await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"]) == 1))
 
@@ -3999,7 +4043,7 @@ defmodule HalC2.OrchestrationTest do
     assert statuses == %{
              "bg-command" => "interrupted",
              "bg-tool" => "interrupted",
-             "bg-monitor" => "running",
+             "bg-monitor" => "interrupted",
              "bg-delegated" => "running"
            }
   end
@@ -4371,6 +4415,10 @@ defmodule HalC2.OrchestrationTest do
 
       await_shell_row(thread_id, &(&1["runningBackgroundTasks"] == []))
       assert ["completed", "completed"] = Enum.map(background_items(thread_id), & &1["status"])
+
+      # The end of the work wakes the thread with a turn telling Grok; the session idles after it.
+      _ = await_statuses(thread_id, ["completed", "completed"])
+      await_shell_row(thread_id, &(&1["activeRunId"] == nil))
       assert HalC2.Orchestration.IdleSessions.check() == [thread_id]
     end
 
@@ -7404,6 +7452,67 @@ defmodule HalC2.OrchestrationTest do
       # It asks once.
       :ok = HalC2.Orchestration.Recovery.continue()
       assert length(runs(current(thread_id))) == 2
+    end
+
+    # A command a subagent left running is the subagent's: the thread waits on that, and
+    # resumes it by its id. What the thread started itself it starts again.
+    test "a wake after a restart names what to start again and what to resume" do
+      start_supervised!(HalC2.Settings)
+      {_, version} = HalC2.Settings.get()
+      {:ok, _} = HalC2.Settings.put(%{"continueThreadsAfterServerUpdate" => true}, version)
+      :ok = HalC2.Shell.subscribe(self())
+
+      thread_id = launch("hello")
+      [run] = runs(await_statuses(thread_id, ["completed"]))
+      own = %{"runId" => run["id"], "ordinal" => 90, "status" => "running"}
+      agent = %{"runId" => run["id"], "ordinal" => 91, "status" => "completed"}
+      command = &Map.merge(own, %{"id" => &1, "type" => "command_execution", "input" => &2})
+      owned = %{"parentItemId" => "turn-item:subagent:s1"}
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"turn-item", "i1", %{"s" => command.("i1", "npm run build")}},
+          {"turn-item", "i2", %{"s" => Map.merge(command.("i2", "npm run watch"), owned)}},
+          {"turn-item", "i3", %{"s" => Map.merge(command.("i3", "npm run serve"), owned)}},
+          {"subagent", "s1",
+           %{
+             "s" =>
+               Map.merge(agent, %{
+                 "id" => "s1",
+                 "origin" => "provider_native",
+                 "nativeTaskId" => "agent-map"
+               })
+           }},
+          {"turn-item", "turn-item:subagent:s1",
+           %{
+             "s" =>
+               Map.merge(agent, %{
+                 "id" => "turn-item:subagent:s1",
+                 "type" => "subagent",
+                 "title" => "Map the code"
+               })
+           }}
+        ])
+
+      await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"]) == 3))
+
+      for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
+          do: :ok = DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
+
+      assert thread_id in HalC2.Orchestration.Recovery.run()
+      :ok = HalC2.Orchestration.Recovery.continue()
+      # The wake says "wait", on which the fake keeps its turn running.
+      state = await_statuses(thread_id, ["completed", "running"])
+
+      assert %{"text" => text} =
+               StreamState.get(state, "message")["message:restart-continuation:" <> run["id"]]
+
+      assert text ==
+               "The server stopped, which ended the background work this thread was waiting " <>
+                 "on: the command `npm run build`, the subagent \"Map the code\" (id " <>
+                 "`agent-map`). Start again what you still need. No subagent named here with " <>
+                 "an id will report back on its own: resume each one you still need, and wait " <>
+                 "for it again, then continue where you left off."
     end
 
     test "an MC without automatic actions leaves a cut-off turn where it stopped" do

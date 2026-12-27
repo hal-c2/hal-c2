@@ -24,11 +24,14 @@ ColumnLayout {
     function showMore() {
         more.ask([
             { id: "environment", label: qsTr("Environment"), icon: "monitor" },
+            { id: "usage", label: qsTr("Usage"), icon: "chart-no-axes-column" },
             { id: "settings", label: qsTr("Settings"), icon: "settings" },
             { id: "addProject", label: qsTr("Add project"), icon: "folder-plus" }
         ], choice => {
             if (choice === "environment")
                 Shell.dispatch("settings.navigate", { to: "/settings/pairing" });
+            else if (choice === "usage")
+                Shell.dispatch("usage.open");
             else if (choice === "settings")
                 Shell.dispatch("settings.open");
             else

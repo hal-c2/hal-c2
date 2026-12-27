@@ -8,8 +8,8 @@ defmodule HalC2.Orchestration.OwedResults do
 
   The callers are the threads here whose sidebar row says they are owed one
   (`owedResults`), so no other thread is opened. One is asked for when its row comes to
-  say so, when it changes provider or project, and all are on each change of the settings or the
-  providers.
+  say so, when it changes provider or project, when its goal is left waiting (`goalWaits`),
+  and all are on each change of the settings or the providers.
 
   Nothing is asked for on start: Recovery does that. It starts turns, an automatic
   action, so an MC without those (`HAL_C2_MC_NO_AUTO_ACTIONS`) asks for nothing.
@@ -73,7 +73,8 @@ defmodule HalC2.Orchestration.OwedResults do
   end
 
   defp on(row) do
-    {row["projectId"], get_in(row, ["modelSelection", "instanceId"]) || row["providerInstanceId"]}
+    {row["projectId"], get_in(row, ["modelSelection", "instanceId"]) || row["providerInstanceId"],
+     row["goalWaits"] == true}
   end
 
   defp flush_all(callers) do

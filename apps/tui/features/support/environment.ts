@@ -79,7 +79,7 @@ export interface EnvThread {
   lastErrorClass?: "usage_limit";
   latestUserMessageAt: string | null;
   /** The last message the user typed, which the MC reports apart from wakes and agents' own. */
-  latestUserAuthoredMessageAt?: string | null;
+  latestUserAuthoredMessageAt?: string | null | undefined;
   /** Background work the MC says holds the thread Working once its turn ended. */
   backgroundLiveness?: "working" | "monitoring" | null;
   hasPendingApprovals: boolean;

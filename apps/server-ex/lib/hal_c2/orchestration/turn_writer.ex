@@ -908,18 +908,18 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc """
   Closes this turn's items that are still running (their node too) with `status`, and
-  tells plugins that hear turns how each ended. Items of a kind in `unconfirmed` are
-  ones a completed turn does not show finished (a provider that reports each one's end
-  never reported it): they end `"cancelled"` with a completed turn, and as any other
-  item with a failed or interrupted one. An `:image` still generating is not told here:
-  its runtime tells plugins of it itself, as it ends the turn.
+  tells plugins that hear turns how each ended. A web search or fetch still open, or an
+  image still generating, was never reported to finish, which a completed turn does not
+  show either: it ends `"cancelled"` with a completed turn, whatever the provider, and as
+  any other item with a failed or interrupted one. An `:image` is not told here: its
+  runtime tells plugins of it itself, as it ends the turn.
   """
-  def close_open_items(state, status, unconfirmed \\ []) do
+  def close_open_items(state, status) do
     {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
 
     ending = fn item ->
-      if status == "completed" and item.kind in unconfirmed, do: "cancelled", else: status
+      if status == "completed" and item.kind in [:web, :image], do: "cancelled", else: status
     end
 
     closed =
@@ -1154,7 +1154,9 @@ defmodule HalC2.Orchestration.TurnWriter do
         "instanceId" => Entities.instance(turn.ids),
         "provider" => Entities.driver(turn.ids),
         "model" => Map.get(turn, :model),
-        "newConversation" => new_conversation?(turn)
+        "newConversation" => new_conversation?(turn),
+        # A turn planned before an upgrade of the MC in place does not say.
+        "handedHistory" => Map.get(turn, :handed_history, new_conversation?(turn))
       })
     end
   end
@@ -1316,7 +1318,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   # goal's turn, completed while its run went on). `stop_reason:` is why the provider
   # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
   # asked it to stop. `unsent:` is what its runtime says of a prompt it never sent
-  # (`ContinuationRetry`).
+  # (`ContinuationRetry`); a run that failed or was interrupted keeps it, for the next run
+  # to be handed its message (`Handoff`). The delegated results an interrupted one brought
+  # are owed again (`Delegation.unheard/2`); a failed one's go along with its message, as
+  # sending them again at once would only fail again.
   defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
     provider_turn = opts[:provider_turn]
 
@@ -1331,6 +1336,10 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     done = %{"status" => status, "completedAt" => at}
     run_done = if checkpoint, do: Map.put(done, "checkpointId", checkpoint["id"]), else: done
+
+    run = StreamState.get(stream, "run")[ids.run]
+    unsent? = status in ["interrupted", "failed"] and unsent?(run, ids, opts[:unsent])
+    run_done = if unsent?, do: Map.put(run_done, "unsent", true), else: run_done
 
     # The run keeps its own failure text: the provider session's `lastError` outlives it.
     text = status == "failed" && failure_message(failure)
@@ -1381,11 +1390,24 @@ defmodule HalC2.Orchestration.TurnWriter do
           &Map.put(&1, "continuationRetry", retry)
         )
     ] ++
+      if(unsent? and status == "interrupted",
+        do: HalC2.Orchestration.Delegation.unheard(stream, run),
+        else: []
+      ) ++
       plans_ended(stream, ids, status, at) ++
       held_queue(stream, status, failure) ++
       stopped_limit(stream, ids, status, failure) ++
       Orchestration.requested_settle(stream, ids.thread, ids.run, status, at)
   end
+
+  # Whether the prompt of a run ending unfinished surely never reached its provider.
+  defp unsent?(_run, _ids, said) when said in [true, :refused], do: true
+  defp unsent?(%{"status" => "preparing"}, _ids, _said), do: true
+
+  defp unsent?(run, ids, _said),
+    do:
+      is_map(run) and run["startedAt"] == nil and
+        ContinuationRetry.records_first?(Entities.instance(ids))
 
   defp provider_turn_running?(stream, id),
     do: match?(%{"status" => "running"}, StreamState.get(stream, "provider-turn")[id])
@@ -1611,8 +1633,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
 
-    # Either way, a session whose secrets changed during the turn stops now
-    # (`HalC2.Orchestration.release_marked/1`).
+    # Either way, a session whose secrets changed during the turn stops now, as an
+    # archived thread's does (`HalC2.Orchestration.release_marked/1`).
     HalC2.Streams.Tasks.start(fn ->
       if queue?,
         do: Orchestration.start_next(thread_id),

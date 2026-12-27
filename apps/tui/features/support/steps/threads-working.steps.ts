@@ -2,6 +2,10 @@
 // thread there, and the order it keeps.
 import { expect } from "bun:test";
 
+import type { OrchestrationV2ThreadShell } from "@hal-c2/contracts";
+import * as DateTime from "effect/DateTime";
+
+import { presentTuiThreadShell } from "../../../src/orchestrationV2Adapter.ts";
 import { step } from "../../steps.ts";
 import { addThread, change, flush, threadNamed, ui, type EnvThread } from "../environment.ts";
 import {
@@ -162,3 +166,56 @@ step(
     expect(drawn).toEqual(drawn.toSorted((a, b) => a - b));
   },
 );
+
+// The Working section is the terminal's list in this order.
+step("threads are ordered by the user's last message", async (ctx: OrderWorld) => {
+  await turnOn(ctx);
+  change(ctx, () => {
+    for (const [title, sent] of [
+      ["Older", at(30)],
+      ["Newer", at(60)],
+    ] as const) {
+      addThread(ctx, title, { ...BUSY, ...messageTimes({ user: sent, any: sent }) });
+    }
+  });
+  await openWorking(ctx);
+  ctx.before = workingTitles(ctx);
+  expect(ctx.before).toEqual(["Newer", "Older"]);
+});
+
+/**
+ * A row's message times as the MC sends them (HalC2.Projection.Shell): a wake is stored
+ * under the user role, so it moves the latest message but not the latest the user wrote.
+ */
+function messageTimes(times: { user: string; any: string }) {
+  const { latestUserMessageAt, latestUserAuthoredMessageAt } = presentTuiThreadShell({
+    status: "idle",
+    latestRunId: null,
+    activeProviderThreadId: null,
+    pendingRuntimeRequest: null,
+    createdAt: DateTime.makeUnsafe(times.user),
+    updatedAt: DateTime.makeUnsafe(times.any),
+    archivedAt: null,
+    settledAt: null,
+    latestUserMessageAt: DateTime.makeUnsafe(times.any),
+    latestUserAuthoredMessageAt: DateTime.makeUnsafe(times.user),
+  } as unknown as OrchestrationV2ThreadShell);
+  return { latestUserMessageAt, latestUserAuthoredMessageAt };
+}
+
+step("an agent posts a wake in an older thread under the user role", async (ctx: OrderWorld) => {
+  change(ctx, () => {
+    Object.assign(threadNamed(ctx, "Older"), {
+      ...messageTimes({ user: at(30), any: at(90) }),
+      updatedAt: at(90),
+    });
+  });
+  await flush(ctx);
+});
+
+step("the older thread keeps its place", async (ctx: OrderWorld) => {
+  expect(workingTitles(ctx)).toEqual(ctx.before!);
+  const screen = await snapshot(ctx);
+  expect(screen.indexOf("Newer")).toBeGreaterThanOrEqual(0);
+  expect(screen.indexOf("Older")).toBeGreaterThan(screen.indexOf("Newer"));
+});

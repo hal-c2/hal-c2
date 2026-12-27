@@ -724,6 +724,407 @@ defmodule HalC2.AgentSessionsTest do
     end
   end
 
+  describe "a Codex rollout compressed by Codex" do
+    @rollout "codex-s1"
+
+    setup %{tmp_dir: dir} do
+      %{
+        plain:
+          Path.join([dir, "codex", "sessions", "2026", "09", "20", "rollout-2026-09-20-a.jsonl"])
+      }
+    end
+
+    test "after its import is the same thread, still certified", %{app: app, plain: plain} do
+      project("p1", app)
+      assert {:ok, %{"skippedCount" => 0}} = AgentSessions.import_project(%{"projectId" => "p1"})
+      before = thread("import:codex:#{@rollout}")
+      compress(plain)
+
+      assert {:ok, %{"importedCount" => 2, "createdCount" => 0, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      state = thread("import:codex:#{@rollout}")
+      assert texts(state) == texts(before)
+      assert thread_entity(state) == thread_entity(before)
+    end
+
+    # Codex writes the compressed file and then removes the plain one.
+    test "is one session while both files are there", %{app: app, plain: plain} do
+      File.write!(plain <> ".zst", "half written")
+      assert_scanned_threads(app, 2)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 2, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    # A small file can unpack without end: its reading stops at the limit, and the
+    # sessions beside it are still imported.
+    test "that unpacks past the limit is skipped", %{app: app, plain: plain} do
+      File.write!(plain, String.duplicate(String.duplicate("x", 1023) <> "\n", 4096), [:append])
+      compress(plain)
+      assert File.stat!(plain <> ".zst").size < 64 * 1024
+      limit(:agent_sessions_max_unpacked_bytes, 1024 * 1024)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 1, "skippedCount" => 1}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      refute imported?("import:codex:#{@rollout}")
+    end
+
+    test "counts against an import's bytes as what it unpacks to", %{app: app, plain: plain} do
+      File.write!(plain, String.duplicate("x", 1024 * 1024) <> "\n", [:append])
+      compress(plain)
+      # Read before the Claude session: less is left than that one's 5 MiB.
+      limit(:agent_sessions_max_import_total_bytes, 6 * 1024 * 1024)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 1, "skippedCount" => 1}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert texts(thread("import:codex:#{@rollout}")) != []
+    end
+
+    test "that is damaged is left out, the rest imported", %{app: app, plain: plain} do
+      File.rm!(plain)
+      File.write!(plain <> ".zst", "not zstd at all")
+      assert_scanned_threads(app, 1)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 1, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    test "is still the history a rewound session builds on", %{tmp_dir: dir, app: app} do
+      {session, [_newest | older], _offsets} = rewound_codex(dir, app)
+      for path <- older, do: compress(path)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert sorted_texts(thread("import:codex:#{session}")) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+    end
+
+    test "past the limit is no history for a rewound session", %{tmp_dir: dir, app: app} do
+      {session, [_newest | older], [_ | kept]} = rewound_codex(dir, app)
+      for path <- older, do: compress(path)
+      limit(:agent_sessions_max_unpacked_bytes, Enum.min(kept) - 1)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+    end
+  end
+
+  describe "unpacking a compressed transcript" do
+    setup %{tmp_dir: dir} do
+      plain = Path.join(dir, "rollout.jsonl")
+      File.write!(plain, for(k <- 1..40_000, do: ["line ", Integer.to_string(k), "\n"]))
+      text = File.read!(plain)
+      compress(plain)
+      %{packed: plain <> ".zst", text: text, to: Path.join(dir, "unpacked")}
+    end
+
+    test "gives back what was compressed, for its owner alone", ctx do
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == :ok
+      assert File.read!(ctx.to) == ctx.text
+      assert Bitwise.band(File.stat!(ctx.to).mode, 0o777) == 0o600
+    end
+
+    test "takes one as large as the limit and none larger", ctx do
+      limit(:agent_sessions_max_unpacked_bytes, byte_size(ctx.text))
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == :ok
+      File.rm!(ctx.to)
+      limit(:agent_sessions_max_unpacked_bytes, byte_size(ctx.text) - 1)
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == {:error, :bytes}
+      refute File.exists?(ctx.to)
+    end
+
+    test "leaves nothing of a damaged one", ctx do
+      whole = File.read!(ctx.packed)
+      size = byte_size(whole)
+      cut = for left <- [5, 9, div(size, 2), size - 1], do: binary_part(whole, 0, left)
+
+      for damaged <- ["", "not zstd at all", whole <> "more" | cut] do
+        File.write!(ctx.packed, damaged)
+        assert AgentSessions.unpack(ctx.packed, ctx.to) == {:error, :damaged}
+        refute File.exists?(ctx.to)
+      end
+    end
+
+    test "never writes over a file", ctx do
+      File.write!(ctx.to, "kept")
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == {:error, :eexist}
+      assert File.read!(ctx.to) == "kept"
+      assert {:error, :enoent} = AgentSessions.unpack(ctx.packed <> "x", ctx.to <> "x")
+    end
+  end
+
+  describe "a Pi session" do
+    setup %{tmp_dir: dir} do
+      sessions = Path.join(dir, "pi")
+      put_env("PI_CODING_AGENT_SESSION_DIR", sessions)
+      start_supervised!(HalC2.Settings)
+      enable_pi(true)
+      on_exit(fn -> HalC2.Acp.forget("pi") end)
+      %{sessions: sessions}
+    end
+
+    test "is imported once Pi is on, from its project's folder or beside it", %{
+      app: app,
+      sessions: sessions
+    } do
+      pi_session(Path.join(sessions, "--work-app--"), "one", app, [pi("a", nil, "user", "One")])
+      pi_session(sessions, "two", app, [pi("a", nil, "user", "Two")])
+      enable_pi(false)
+      assert_scanned_threads(app, 2)
+      enable_pi(true)
+      assert_scanned_threads(app, 4)
+      import_all(app, 4)
+      assert texts(thread("import:pi:one")) == [{"user", "One"}]
+
+      assert {:ok, %{"importedCount" => 4, "createdCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    test "is imported once when a second account's folder is a link to the first's", %{
+      app: app,
+      sessions: sessions
+    } do
+      pi_session(sessions, "one", app, [pi("a", nil, "user", "One")])
+      linked = sessions <> "-linked"
+      File.ln_s!(sessions, linked)
+
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "pi_work" => %{
+            "driver" => "pi",
+            "enabled" => true,
+            "environment" => [%{"name" => "PI_CODING_AGENT_SESSION_DIR", "value" => linked}]
+          }
+        })
+      )
+
+      assert HalC2.PortableSessions.pi_sessions("pi_work") == linked
+      on_exit(fn -> HalC2.Acp.forget("pi_work") end)
+      assert_scanned_threads(app, 3)
+      import_all(app, 3)
+      assert imported?("import:pi:one")
+      refute imported?("import:pi_work:one")
+    end
+
+    test "is resumed by its file and takes its name and model from Pi", %{
+      app: app,
+      sessions: sessions
+    } do
+      file =
+        pi_session(sessions, "named", app, [
+          pi("a", nil, "user", "Fix it"),
+          pi("b", "a", "assistant", "Done.", %{"provider" => "acme", "model" => "large"}),
+          %{"type" => "session_info", "id" => "c", "parentId" => "b", "name" => "Login"}
+        ])
+
+      pi_session(sessions, "plain", app, [pi("a", nil, "user", "Fix it")])
+      import_all(app, 4)
+      named = thread("import:pi:named")
+      assert %{"title" => "Login", "modelSelection" => model} = thread_entity(named)
+      assert model == %{"instanceId" => "pi", "model" => "acme/large"}
+      assert [%{"nativeThreadRef" => ref}] = StreamState.list(named, "provider-thread")
+      assert %{"driver" => "pi", "nativeId" => ^file} = ref
+
+      # Pi's own choice of model, when the session names none.
+      assert %{"title" => "Fix it", "modelSelection" => %{"model" => "default"}} =
+               thread_entity(thread("import:pi:plain"))
+    end
+
+    test "is the branch its last entry is on, however its entries are linked", %{
+      app: app,
+      sessions: sessions
+    } do
+      pi_session(sessions, "branched", app, [
+        pi("a", nil, "user", "Start"),
+        pi("b", "a", "user", "Dropped"),
+        pi("c", "a", "user", "Kept")
+      ])
+
+      # Pi's first format: a line of entries without ids.
+      pi_session(sessions, "first-format", app, [
+        Map.drop(pi(nil, nil, "user", "One"), ["id", "parentId"]),
+        Map.drop(pi(nil, nil, "assistant", "Two"), ["id", "parentId"])
+      ])
+
+      pi_session(sessions, "looping", app, [
+        pi("a", "b", "user", "Round"),
+        pi("b", "a", "assistant", "and round")
+      ])
+
+      import_all(app, 5)
+      assert sorted_texts(thread("import:pi:branched")) == ["Start", "Kept"]
+      assert sorted_texts(thread("import:pi:first-format")) == ["One", "Two"]
+      assert sorted_texts(thread("import:pi:looping")) == ["Round", "and round"]
+    end
+
+    test "whose id cannot name a thread, or past the history limit, is skipped", %{
+      app: app,
+      sessions: sessions
+    } do
+      pi_session(sessions, "bad", app, [pi("a", nil, "user", "Hi")], "../../bad id")
+      long = String.duplicate("x", 2000)
+      pi_session(sessions, "long", app, [pi("a", nil, "user", long)])
+      limit(:agent_sessions_max_history_bytes, 1000)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 2, "skippedCount" => 2}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    # A rewind here goes on in a fork, a new file, and leaves the one before it.
+    test "a thread runs or ran before a rewind is not imported", %{app: app, sessions: sessions} do
+      left = pi_session(sessions, "left", app, [pi("a", nil, "user", "Hi")])
+      between = pi_session(sessions, "between", app, [pi("a", nil, "user", "Hi")], nil, left)
+      runs = pi_session(sessions, "runs", app, [pi("a", nil, "user", "Hi")], nil, between)
+      pi_session(sessions, "other", app, [pi("a", nil, "user", "Hi")])
+      project("p1", app)
+      running_thread("t1", "p1", "pi", runs)
+
+      assert {:ok, %{"createdCount" => 3, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      for id <- ~w(left between runs),
+          do: refute(imported?("import:pi:#{id}"), id)
+
+      assert texts(thread("import:pi:other")) == [{"user", "Hi"}]
+    end
+  end
+
+  describe "a session longer than its thread" do
+    test "is imported from Claude however long, saying what it left out", %{app: app} = context do
+      claude = Path.join([context.tmp_dir, "claude", "projects", "-work-app"])
+      text = &String.pad_trailing("message #{&1} ", 100, "x")
+
+      jsonl(Path.join(claude, "#{@claude_session}.jsonl"), [
+        %{"type" => "system", "cwd" => app, "sessionId" => @claude_session}
+        | for(
+            n <- 1..700,
+            do: %{
+              "type" => if(rem(n, 2) == 1, do: "user", else: "assistant"),
+              "timestamp" => "2026-09-20T10:00:00.000Z",
+              "message" => %{"content" => text.(n)}
+            }
+          )
+      ])
+
+      # Room for the 200 messages the thread keeps, no more.
+      limit(:agent_sessions_max_history_bytes, 200 * 100)
+      import_all(app, 2)
+      state = thread("import:claudeAgent:#{@claude_session}")
+      assert sorted_texts(state) == for(n <- [1 | Enum.to_list(502..700)], do: text.(n))
+      assert notice(state) =~ "500 older messages were left out"
+    end
+
+    # As a session does that Claude opened with a word of its own.
+    test "holds its first prompt once when a reply comes before it", %{app: app} = context do
+      claude = Path.join([context.tmp_dir, "claude", "projects", "-work-app"])
+      text = &String.pad_trailing("message #{&1} ", 100, "x")
+
+      jsonl(Path.join(claude, "#{@claude_session}.jsonl"), [
+        %{"type" => "system", "cwd" => app, "sessionId" => @claude_session}
+        | for(
+            n <- 1..200,
+            do: %{
+              "type" => if(rem(n, 2) == 0, do: "user", else: "assistant"),
+              "timestamp" => "2026-09-20T10:00:00.000Z",
+              "message" => %{"content" => text.(n)}
+            }
+          )
+      ])
+
+      limit(:agent_sessions_max_history_bytes, 200 * 100)
+      import_all(app, 2)
+      state = thread("import:claudeAgent:#{@claude_session}")
+      assert sorted_texts(state) == for(n <- 1..200, do: text.(n))
+      assert notice(state) == nil
+    end
+
+    test "is skipped when even the messages it keeps are past the limit", %{app: app} do
+      limit(:agent_sessions_max_history_bytes, 25)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 0, "skippedCount" => 2}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      refute imported?("import:claudeAgent:#{@claude_session}")
+    end
+
+    # Codex records each prompt twice; the thread shows it once, and so counts it.
+    test "counts a Codex prompt once", %{tmp_dir: dir, app: app} do
+      for {name, turns} <- [{"fits", 100}, {"over", 101}] do
+        path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-#{name}.jsonl"])
+        meta = %{"type" => "session_meta", "payload" => %{"id" => name, "cwd" => app}}
+
+        jsonl(path, [
+          meta
+          | for(n <- 1..turns, r <- [untyped("P#{n}"), typed("P#{n}"), reply("R#{n}")], do: r)
+        ])
+      end
+
+      import_all(app, 4)
+      assert notice(thread("import:codex:fits")) == nil
+      assert length(texts(thread("import:codex:over"))) == 200
+      assert notice(thread("import:codex:over")) =~ "2 older messages were left out"
+    end
+
+    test "counts messages that are all alike", %{tmp_dir: dir, app: app} do
+      # In "many" the first prompt is not among the latest messages, all like it.
+      for {name, count} <- [{"alike", 2}, {"many", 202}] do
+        path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-#{name}.jsonl"])
+        meta = %{"type" => "session_meta", "payload" => %{"id" => name, "cwd" => app}}
+        jsonl(path, [meta | List.duplicate(typed("go"), count)])
+      end
+
+      import_all(app, 4)
+      assert notice(thread("import:codex:alike")) == nil
+      assert notice(thread("import:codex:many")) =~ "2 older messages were left out"
+    end
+  end
+
+  test "a session a thread made here runs is not imported", %{app: app} do
+    project("p1", app)
+    running_thread("t1", "p1", "claudeAgent", @claude_session)
+
+    assert {:ok, %{"createdCount" => 1}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    refute imported?("import:claudeAgent:#{@claude_session}")
+  end
+
+  # As a user leaves them who keeps some of an agent's sessions elsewhere.
+  for what <- ["file", "folder"] do
+    test "a transcript behind a linked #{what} in the sessions folder is read",
+         %{tmp_dir: dir, app: app} do
+      outside = Path.join([dir, "outside", "rollout-elsewhere.jsonl"])
+      meta = %{"id" => "codex-elsewhere", "cwd" => app}
+      jsonl(outside, [%{"type" => "session_meta", "payload" => meta}, typed("Kept elsewhere")])
+      sessions = Path.join([dir, "codex", "sessions", "2026", "09"])
+
+      if unquote(what) == "file",
+        do: File.ln_s!(outside, Path.join([sessions, "20", "rollout-linked.jsonl"])),
+        else: File.ln_s!(Path.dirname(outside), Path.join(sessions, "21"))
+
+      assert_scanned_threads(app, 3)
+      project("p1", app)
+      assert {:ok, %{"importedCount" => 3}} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert texts(thread("import:codex:codex-elsewhere")) == [{"user", "Kept elsewhere"}]
+    end
+  end
+
+  test "a sessions folder that is itself a link is read", %{tmp_dir: dir, app: app} do
+    sessions = Path.join([dir, "codex", "sessions"])
+    File.rename!(sessions, Path.join(dir, "moved"))
+    File.ln_s!(Path.join(dir, "moved"), sessions)
+    assert_scanned_threads(app, 2)
+  end
+
   describe "thread.history.import" do
     setup do
       at = "2026-09-20T09:00:00.000Z"
@@ -939,6 +1340,72 @@ defmodule HalC2.AgentSessionsTest do
     {session, paths, offsets}
   end
 
+  # A rollout as Codex leaves it once it is old: compressed, the plain file gone.
+  defp compress(path) do
+    File.write!(path <> ".zst", :zstd.compress(File.read!(path)))
+    File.touch!(path <> ".zst", File.stat!(path, time: :posix).mtime)
+    File.rm!(path)
+  end
+
+  defp limit(key, value) do
+    Application.put_env(:hal_c2, key, value)
+    on_exit(fn -> Application.delete_env(:hal_c2, key) end)
+  end
+
+  # Imports `app` as project "p1", which skips nothing and makes `count` threads.
+  defp import_all(app, count) do
+    project("p1", app)
+
+    assert {:ok, %{"importedCount" => ^count, "createdCount" => ^count, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+  end
+
+  # What an imported thread says it left out, ahead of its messages; nil for nothing.
+  defp notice(state) do
+    [first | rest] = state |> StreamState.list("turn-item") |> Enum.sort_by(& &1["ordinal"])
+    refute Enum.any?(rest, &(&1["type"] == "system_notice"))
+    if first["type"] == "system_notice", do: first["message"]
+  end
+
+  defp enable_pi(on),
+    do: HalC2.Settings.update(&Map.put(&1, "providers", %{"pi" => %{"enabled" => on}}))
+
+  # A Pi session file `folder/<name>.jsonl`, its header with `id` (default `name`) and the
+  # session `parent` it was forked from; returns its path.
+  defp pi_session(folder, name, cwd, entries, id \\ nil, parent \\ nil) do
+    path = Path.join(folder, "#{name}.jsonl")
+    header = %{"type" => "session", "version" => 3, "id" => id || name, "cwd" => cwd}
+    header = if parent, do: Map.put(header, "parentSession", parent), else: header
+    jsonl(path, [header | entries])
+    path
+  end
+
+  defp pi(id, parent, role, text, extra \\ %{}) do
+    content = [%{"type" => "text", "text" => text}]
+    message = Map.merge(%{"role" => role, "content" => content}, extra)
+    %{"type" => "message", "id" => id, "parentId" => parent, "message" => message}
+  end
+
+  # A thread of `project` made here, running the session its agent resumes by `native`.
+  defp running_thread(id, project, driver, native) do
+    alias HalC2.Orchestration.Entities
+    at = Entities.now()
+
+    provider =
+      Entities.provider_thread("#{id}:pt", id, nil, nil, at, driver, driver)
+      |> Map.put("nativeThreadRef", Entities.provider_ref(native, driver))
+
+    entity = Entities.thread(%{"threadId" => id, "projectId" => project}, at)
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id, HalC2.Patch.diff(nil, entity)},
+        {"provider-thread", provider["id"], HalC2.Patch.diff(nil, provider)}
+      ])
+
+    :ok = HalC2.Streams.flush_shell(id)
+  end
+
   # A scan offers `app` with `count` threads: as many as its import makes.
   defp assert_scanned_threads(app, count) do
     assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => ^count}]}} =
@@ -974,6 +1441,7 @@ defmodule HalC2.AgentSessionsTest do
     do: state |> StreamState.list("message") |> Enum.sort_by(& &1["id"]) |> Enum.map(& &1["text"])
 
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+  defp imported?(id), do: StreamState.list(thread(id), "thread") != []
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()
 
   defp texts(state),

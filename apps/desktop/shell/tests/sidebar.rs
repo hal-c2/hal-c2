@@ -163,6 +163,27 @@ fn the_controllers_wait_for_the_first_snapshot() {
 }
 
 #[test]
+fn a_renamed_project_reaches_the_scope_pickers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, mc) = start(dir.path());
+    mc.send(&engine, snapshot(&[]));
+    let named = |engine: &Engine| {
+        Bridge::of(engine)
+            .published(engine, "settingsScope")
+            .expect("a scope")["projects"][0]["title"]
+            .clone()
+    };
+    Bridge::of(&engine).dispatch(&engine, "usage.open", json!({}));
+    assert_eq!(named(&engine), "Ljos");
+    mc.send(
+        &engine,
+        json!({"t": "shell.rows", "mc": "mc-a", "epoch": "e1", "rev": 2, "rows": [["p1", "project",
+            {"id": "p1", "title": "Light", "workspaceRoot": "/w/ljos", "createdAt": AT, "updatedAt": AT}]]}),
+    );
+    assert_eq!(named(&engine), "Light");
+}
+
+#[test]
 fn a_later_start_previews_what_the_cache_kept() {
     let dir = tempfile::tempdir().unwrap();
     {

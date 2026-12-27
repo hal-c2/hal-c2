@@ -14,7 +14,7 @@ defmodule HalC2.AcpContainedFilesTest do
   @write "fs/write_text_file"
 
   defp ask(agent, turn, method, params) do
-    state = %{agent: agent, turn: turn}
+    state = %{agent: agent, turn: turn, items: %{}}
 
     assert {:noreply, ^state} =
              ThreadRuntime.handle_info({:json_rpc, self(), {:request, 7, method, params}}, state)

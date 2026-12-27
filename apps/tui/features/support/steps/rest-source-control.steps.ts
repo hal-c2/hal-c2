@@ -256,6 +256,7 @@ step(
           visibility: "public",
           protocol: "ssh",
         },
+        "p1",
       ],
     ]);
     expect(statusText(ctx)).toBe(
@@ -314,7 +315,7 @@ step(
     await pasteText(ctx, link);
     await pressKey(ctx, "Enter");
     await settle(ctx);
-    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, link]]);
+    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, link, "p1"]]);
   },
 );
 
@@ -328,6 +329,7 @@ step(
     expect(select(ctx).options.map((option) => option.label)).toEqual([
       "Check out here",
       "Check out in a worktree",
+      "Start a thread on it",
     ]);
     const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
     expect(rows).toContain("#42 Add tax to the cart · feature/tax → main");
@@ -335,7 +337,7 @@ step(
     // Nothing was checked out to show it.
     expect(callsTo(ctx, "preparePullRequest")).toEqual([]);
     await pick(ctx, "Check out in a worktree");
-    expect(callsTo(ctx, "preparePullRequest")).toMatchObject([[{ mode: "worktree" }]]);
+    expect(callsTo(ctx, "preparePullRequest")).toMatchObject([[{ mode: "worktree" }, "p1"]]);
   },
 );
 

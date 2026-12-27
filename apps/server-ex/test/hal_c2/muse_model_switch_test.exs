@@ -86,14 +86,26 @@ defmodule HalC2.MuseModelSwitchTest do
 
     # Muse loses its sessions, with the runtime that had one open.
     File.rm_rf!(Path.join(fake, "sessions"))
-    [{pid, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
-    ref = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, _}
+    kill_runtime()
 
     assert {"failed", ""} = turn("m2", "fake/broken", "try the broken model")
     assert {"completed", reply} = turn("m3", "fake/one", "what was it")
     assert reply =~ "remember the walrus"
+  end
+
+  # hal-c2#4185: Muse refused the model before the turn was sent, so it has not read it.
+  test "a message whose model switch failed goes along with the next one, once",
+       %{fake: fake} do
+    assert {"completed", _} = turn("m1", "fake/one", "remember the walrus")
+    assert {"failed", ""} = turn("m2", "fake/broken", "never sent")
+    refute sent(fake) =~ "never sent"
+
+    assert {"completed", _} = turn("m3", "fake/one", "what was it")
+    assert [_before, told] = String.split(sent(fake), "never sent")
+    assert told =~ "what was it"
+
+    assert {"completed", _} = turn("m4", "fake/one", "and now")
+    assert [_before, _after] = String.split(sent(fake), "never sent")
   end
 
   # HalC2.AcpModelSwitchPropTest found it in ACP: "Stop session" took the runtime that
@@ -103,10 +115,7 @@ defmodule HalC2.MuseModelSwitchTest do
     assert {"completed", _} = turn("m1", "fake/one", "remember the walrus")
 
     File.rm_rf!(Path.join(fake, "sessions"))
-    [{pid, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
-    ref = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, _}
+    kill_runtime()
 
     assert {"failed", ""} = turn("m2", "fake/broken", "try the broken model")
 
@@ -119,6 +128,53 @@ defmodule HalC2.MuseModelSwitchTest do
 
     assert {"completed", reply} = turn("m3", "fake/one", "what was it")
     assert reply =~ "remember the walrus"
+  end
+
+  # Muse has the session and tells nothing of a turn in it: one started there never ends.
+  test "a session Muse cannot show is left for one that is handed the thread, and never gone back to",
+       %{fake: fake} do
+    assert {"completed", _} = turn("m1", "fake/one", "remember the walrus")
+    config(fake, %{"noView" => "session/resume", "refuseModels" => ["fake/broken"]})
+    kill_runtime()
+
+    assert {"failed", ""} = turn("m2", "fake/broken", "try the broken model")
+    assert {"completed", reply} = turn("m3", "fake/one", "what was it")
+    assert reply =~ "remember the walrus"
+  end
+
+  test "a session Muse starts and cannot show fails the turn, not the next", %{fake: fake} do
+    config(fake, %{"noView" => "session/start"})
+    assert {"failed", ""} = turn("m1", "fake/one", "remember the walrus")
+    assert run("m1")["failure"] =~ "cannot show what goes on"
+
+    config(fake, %{})
+    assert {"completed", _} = turn("m2", "fake/one", "hello again")
+  end
+
+  defp config(fake, config),
+    do: File.write!(Path.join(fake, "config.json"), JSON.encode!(config))
+
+  defp kill_runtime do
+    [{pid, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+  end
+
+  defp run(message) do
+    HalC2.Streams.ensure(@tid)
+    |> HalC2.Streams.Server.state()
+    |> StreamState.list("run")
+    |> Enum.find(&(&1["userMessageId"] == message))
+  end
+
+  # What Muse was asked to start turns with.
+  defp sent(fake) do
+    Path.join(fake, "log.jsonl")
+    |> File.read!()
+    |> HalC2.Test.Jsonl.decode()
+    |> Enum.filter(&(get_in(&1, ["recv", "method"]) == "turn/start"))
+    |> Enum.map_join("\n", &JSON.encode!(get_in(&1, ["recv", "params", "input"])))
   end
 
   defp turn(id, model, text) do

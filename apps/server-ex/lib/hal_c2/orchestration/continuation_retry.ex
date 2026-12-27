@@ -38,15 +38,23 @@ defmodule HalC2.Orchestration.ContinuationRetry do
     HalC2.Muse.ThreadRuntime
   ]
 
+  @doc """
+  Whether the runtime of `instance` records a turn's start before it sends the prompt, so
+  that a run which ended without a start was never sent. Codex's start is recorded once it
+  answers, and what a plugin's runtime does is not known.
+  """
+  def records_first?(instance), do: Orchestration.runtime(instance) in @records_first
+
   # JSON-RPC's invalid request, method and params, and the Agent Client Protocol's
   # sign-in required.
   @refusals [-32600, -32601, -32602, -32000]
 
   @doc """
   A runtime's `state` with its turn marked as one whose start trying again cannot help:
-  the MC refused it itself (the provider is signed out, say).
+  the MC refused it itself (the provider is signed out, say). Its prompt was not sent, so
+  the next run is handed its message all the same (`HalC2.Orchestration.Handoff`).
   """
-  def refused(state), do: %{state | turn: Map.put(state.turn, :unsent, false)}
+  def refused(state), do: %{state | turn: Map.put(state.turn, :unsent, :refused)}
 
   @doc "`refused/1`, if the provider answered `reason`: the request is invalid or not allowed."
   def refused(state, %{"code" => code}) when code in @refusals, do: refused(state)
@@ -158,18 +166,19 @@ defmodule HalC2.Orchestration.ContinuationRetry do
   one if it was a restart's continuation, its prompt certainly never reached the agent,
   nobody stopped it, trying again may help, and it is not the third in a row to fail so.
 
-  `unsent` is what its runtime says of the prompt: true, false for a start refused for
-  good, or nil. `stream` is the thread as the end commits on it.
+  `unsent` is what its runtime says of the prompt: true when it was never sent, `:refused`
+  when that start was also refused for good, or nil. `stream` is the thread as the end
+  commits on it.
   """
   def wait(stream, ids, "failed", %{"code" => "turn_start_failed"}, at, unsent)
-      when unsent != false do
+      when unsent != :refused do
     run = StreamState.get(stream, "run")[ids.run]
     thread = StreamState.get(stream, "thread")[ids.thread]
     request = "turn-item:run:#{ids.run}:signal:interrupt-request"
 
     with %{"userMessageId" => "message:restart-continuation:" <> source} <- run,
          true <- auto_actions?() and is_map(thread),
-         true <- unsent == true or Orchestration.runtime(Entities.instance(ids)) in @records_first,
+         true <- unsent == true or records_first?(Entities.instance(ids)),
          nil <- StreamState.get(stream, "turn-item")[request],
          delay when delay != nil <- Enum.at(@delays_ms, failed_before(stream, source)),
          true <- Recovery.goes_on?(stream, thread, Map.put(run, "status", "failed")) do

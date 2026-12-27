@@ -384,8 +384,14 @@ defmodule HalC2.Terminal do
         (input["env"] || %{})
         |> Map.merge(HalC2.Settings.instance_env(id))
         |> Map.new(fn
-          {key, value} when key in ~w(CODEX_HOME CLAUDE_CONFIG_DIR) -> {key, Path.expand(value)}
-          pair -> pair
+          {key, value} when key in ~w(CODEX_HOME CLAUDE_CONFIG_DIR) ->
+            {key, Path.expand(value)}
+
+          {"GROK_HOME", dir} ->
+            {"GROK_HOME", HalC2.Paths.expand_home(dir, HalC2.Paths.user_home())}
+
+          pair ->
+            pair
         end)
         |> put_home(driver, String.trim(config["homePath"] || ""))
 
@@ -876,6 +882,12 @@ defmodule HalC2.Terminal do
     end
   end
 
+  @doc """
+  Whether this MC can open a terminal: a container can leave out the device they come
+  from, and Windows has none.
+  """
+  def available?, do: File.exists?(Application.get_env(:hal_c2, :pty_device, "/dev/ptmx"))
+
   defp start_shell(state, event, command \\ nil) do
     state = stop_shell(state)
 
@@ -1266,9 +1278,19 @@ defmodule HalC2.Terminal do
       |> without_fish_queries()
       |> Map.put("TERM", "xterm-256color")
       |> Map.put_new("COLORTERM", "truecolor")
+      |> with_registry_agents()
 
     for {key, value} <- env, value != "" or key == "COLORTERM", do: {key, value}
   end
+
+  # The commands of installed registry agents, so `acme login` runs by name. They come
+  # last: one never hides a tool of the user's.
+  defp with_registry_agents(%{"PATH" => path} = env) when path != "" do
+    dirs = HalC2.Acp.Catalog.command_dirs() -- String.split(path, ":")
+    %{env | "PATH" => Enum.join([path | dirs], ":")}
+  end
+
+  defp with_registry_agents(env), do: env
 
   # fish 4.1 and newer asks the terminal what it can do before its first prompt, and
   # waits about ten seconds for an answer that may not come. `fish_features` is a comma

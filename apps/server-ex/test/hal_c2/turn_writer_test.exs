@@ -198,8 +198,9 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       end
     end
 
-    # Upstream #32177: a Codex search the turn ended without its outcome.
-    test "an unconfirmed item left open is cancelled by a completed turn, else ends with it" do
+    # Upstream #32177, and hal-c2#3141 for every provider: a search the turn ended
+    # without its outcome.
+    test "a web search left open is cancelled by a completed turn, else ends with it" do
       state = %{
         state("paragraph")
         | items: %{
@@ -213,28 +214,42 @@ defmodule HalC2.Orchestration.TurnWriterTest do
             {"failed", "failed", "failed"},
             {"interrupted", "interrupted", "interrupted"}
           ] do
-        {:ok, _} =
-          HalC2.Streams.commit("t1", :thread, [
-            {"turn-item", "i4", %{"s" => %{"id" => "i4", "status" => "running"}}},
-            {"node", "n4", %{"s" => %{"id" => "n4", "status" => "running"}}},
-            {"turn-item", "i5", %{"s" => %{"id" => "i5", "status" => "running"}}},
-            {"node", "n5", %{"s" => %{"id" => "n5", "status" => "running"}}}
-          ])
+        running([{"i4", "n4"}, {"i5", "n5"}])
 
-        _ = TurnWriter.close_open_items(state, status, [:web])
+        _ = TurnWriter.close_open_items(state, status)
         assert text("i4")["status"] == web
         assert node_of("n4")["status"] == web
         assert text("i5")["status"] == tool
       end
+    end
 
-      # Without the kind listed, a completed turn completes the item, as before.
+    # hal-c2#3141: its end came in just before the turn's.
+    test "a web search whose end was reported stays as reported when the turn completes" do
+      for status <- ["completed", "failed"] do
+        running([{"i4", "n4"}])
+
+        %{
+          state("paragraph")
+          | items: %{"w" => %{id: "i4", node: "n4", message: nil, kind: :web}}
+        }
+        |> TurnWriter.finish_item("w", status, & &1)
+        |> TurnWriter.close_open_items("completed")
+
+        assert text("i4")["status"] == status
+        assert node_of("n4")["status"] == status
+      end
+    end
+
+    defp running(items) do
       {:ok, _} =
-        HalC2.Streams.commit("t1", :thread, [
-          {"turn-item", "i4", %{"s" => %{"status" => "running"}}}
-        ])
-
-      _ = TurnWriter.close_open_items(state, "completed")
-      assert text("i4")["status"] == "completed"
+        HalC2.Streams.commit(
+          "t1",
+          :thread,
+          for {item, node} <- items,
+              {type, id} <- [{"turn-item", item}, {"node", node}] do
+            {type, id, %{"s" => %{"id" => id, "status" => "running"}}}
+          end
+        )
     end
 
     defp node_of(id) do
@@ -378,6 +393,7 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       refute Map.has_key?(state, :fresh_start)
       assert turn.text =~ "the first ask"
       assert String.ends_with?(turn.text, "next")
+      assert turn.handed_history
 
       stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("t1"))
       provider_thread = StreamState.get(stream, "provider-thread")["pt"]
@@ -386,6 +402,22 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       assert provider_thread["nativeSinceRunOrdinal"] == 2
       refute Map.has_key?(provider_thread, "contextUsage")
       assert StreamState.get(stream, "run")["run-2"]["sentTokens"] > 3
+    end
+
+    test "says a thread with nothing to hand over was handed nothing" do
+      {:ok, _} =
+        HalC2.Streams.commit("t2", :thread, [
+          {"run", "run-1", %{"s" => %{"id" => "run-1", "ordinal" => 1, "status" => "running"}}}
+        ])
+
+      turn = %{
+        ids: %{thread: "t2", run: "run-1", provider_thread: "pt", driver: "codex"},
+        text: "next",
+        fresh: %{thread: "t2", ordinal: 1, merged: "", moved: nil, restart: nil, text: "next"}
+      }
+
+      {_state, turn} = HalC2.Orchestration.Handoff.fresh_start(%{fresh_start: true}, turn)
+      assert %{text: "next", handed_history: false} = turn
     end
 
     # A migrated thread's messages from before its runs were in the lost conversation too
@@ -640,6 +672,53 @@ defmodule HalC2.Orchestration.TurnWriterTest do
         assert :ok = TurnWriter.abandon("t1", run, unquote(status), "The runtime went")
         assert %{"status" => unquote(status), "title" => unquote(title)} = item("i4")
         assert item("i4")["retry"] == retry
+      end
+    end
+
+    # hal-c2#4185: decided from what the runtime says of the prompt, or from a run that has
+    # no start in a runtime that records it before it sends, never from the status alone.
+    test "a run that ends unfinished keeps that its prompt never reached the agent" do
+      started = %{"startedAt" => "2026-10-01T10:02:00Z"}
+
+      for {status, driver, start, said, unsent} <- [
+            {"failed", "codex", %{}, true, true},
+            {"failed", "codex", started, :refused, true},
+            {"failed", "codex", %{}, nil, nil},
+            {"failed", "pi", %{}, nil, true},
+            {"failed", "pi", started, nil, nil},
+            {"interrupted", "codex", %{}, :refused, true},
+            {"interrupted", "pi", started, nil, nil}
+          ] do
+        id = "t-#{System.unique_integer([:positive])}"
+
+        run =
+          Map.merge(
+            %{
+              "id" => "run-1",
+              "threadId" => id,
+              "status" => "starting",
+              "ordinal" => 1,
+              "providerInstanceId" => driver,
+              "rootNodeId" => "node-root",
+              "activeAttemptId" => "attempt-1"
+            },
+            start
+          )
+
+        {:ok, _} =
+          HalC2.Streams.commit(id, :thread, [
+            {"run", "run-1", %{"s" => run}},
+            {"run-attempt", "attempt-1",
+             %{
+               "s" => %{"id" => "attempt-1", "runId" => "run-1", "providerInstanceId" => driver}
+             }}
+          ])
+
+        assert :ok = TurnWriter.abandon(id, "run-1", status, "It went", unsent: said)
+        ended = HalC2.StreamState.get(HalC2.Streams.state(id), "run")["run-1"]
+
+        assert {status, driver, start, said, ended["status"], ended["unsent"]} ==
+                 {status, driver, start, said, status, unsent}
       end
     end
 

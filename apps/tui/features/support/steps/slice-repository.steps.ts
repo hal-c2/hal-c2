@@ -2,6 +2,7 @@
 // (branches, worktrees, pull requests, init, providers, publishing) and what a
 // running or failed action leaves in the panel.
 import { expect } from "bun:test";
+import type { OrchestrationV2ThreadLaunchInput } from "@hal-c2/contracts";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
@@ -16,6 +17,7 @@ import {
   statusText,
   vcsStatus,
 } from "../gitWorld.ts";
+import { launchClient } from "../launchClient.ts";
 import { chooseCommand, palette } from "../threadUi.ts";
 import { pressKey, typeText, type World } from "../world.ts";
 
@@ -181,9 +183,9 @@ step(
   "the pull request is resolved and a local checkout or worktree is prepared",
   (ctx: PullRequestWorld) => {
     // Whatever the user typed goes to the server as typed; it finds the pull request.
-    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, ctx.reference]]);
+    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, ctx.reference, "p1"]]);
     expect(callsTo(ctx, "preparePullRequest")).toEqual([
-      [{ cwd: CWD, reference: ctx.reference, mode: ctx.mode, threadId: "t1" }],
+      [{ cwd: CWD, reference: ctx.reference, mode: ctx.mode, threadId: "t1" }, "p1"],
     ]);
     expect(statusText(ctx)).toBe(
       ctx.mode === "worktree"
@@ -305,6 +307,7 @@ step("the repository is created on the provider and set as the remote", async (c
         visibility: "private",
         protocol: "auto",
       },
+      "p1",
     ],
   ]);
   expect(statusText(ctx)).toBe(
@@ -399,4 +402,98 @@ step("the git status is refreshed", (ctx: World) => {
   expect(callsTo(ctx, "refreshVcsStatus")).toEqual([[CWD]]);
   // What the refresh found shows: the commit that did not get pushed.
   expect(gitState(ctx).syncLine).toContain("↑1");
+});
+
+// --- A thread started from a pull request -------------------------------------------------------
+
+type LaunchWorld = World & {
+  /** The MC's note of each checkout made for a thread: its branch there → thread and address. */
+  checkouts: Map<string, { threadId: string; url: string }>;
+  launches: OrchestrationV2ThreadLaunchInput[];
+  /** The pull requests the MC linked, by thread. */
+  linked: Record<string, string[]>;
+};
+
+step(
+  "a connected environment with the thread {string} on the branch {string}",
+  (ctx: World, title: string, branch: string) => {
+    scm(ctx, { title });
+    setCheckout(ctx, vcsStatus({ refName: branch }));
+  },
+);
+
+step(
+  "the user checks out pull request {int} to start a thread",
+  async (ctx: LaunchWorld, number: number) => {
+    await ready(ctx);
+    const url = `https://github.com/acme/shop/pull/${number}`;
+    ctx.fake!.server.pullRequests = [
+      {
+        number,
+        title: "Add tax to the cart",
+        url,
+        baseBranch: "main",
+        headBranch: "feature/tax",
+        state: "open",
+      },
+    ];
+    serveRefs(ctx, ["main"]);
+    ctx.checkouts = new Map();
+    ctx.launches = [];
+    ctx.linked = {};
+    // As the MC does it: the checkout keeps the id of the thread it was made for
+    // (HalC2.PullRequests.Checkout), and a launch links the pull request only when it has
+    // that id and works on that branch there (`link_checked_out_pull_request`).
+    ctx.fake!.override("preparePullRequest", async (input) => {
+      const worktreePath = input.mode === "worktree" ? `${input.cwd}-worktrees/pr-${number}` : null;
+      const at = `${worktreePath ?? input.cwd} feature/tax`;
+      if (input.threadId) ctx.checkouts.set(at, { threadId: input.threadId, url });
+      return {
+        pullRequest: ctx.fake!.server.pullRequests[0],
+        branch: "feature/tax",
+        worktreePath,
+        isOnPullRequestHead: true,
+      } as never;
+    });
+    const { createThread } = launchClient((launch) => {
+      ctx.launches.push(launch);
+      const on = launch.workspaceStrategy;
+      const cwd = on.type === "existing_worktree" ? on.worktreePath : CWD;
+      const checkout = ctx.checkouts.get(`${cwd} ${on.branch}`);
+      const threadId = String(launch.threadId);
+      ctx.linked[threadId] = checkout?.threadId === threadId ? [checkout.url] : [];
+    });
+    ctx.fake!.override("createThread", createThread);
+    await command(ctx, "Check out a pull request…");
+    await answer(ctx, `#${number}`);
+    await pick(ctx, "Start a thread on it");
+    expect(statusText(ctx)).toBe(
+      `#${number} is on feature/tax. Send a message to start the thread.`,
+    );
+    expect(hostMode(ctx)).toBe("newThread");
+  },
+);
+
+step("the user sends the thread's first message", async (ctx: LaunchWorld) => {
+  await typeText(ctx, "Review the tax rounding");
+  await pressKey(ctx, "Enter");
+  await ctx.host!.settled();
+  await settle(ctx);
+});
+
+step("pull request {int} is linked to the new thread", (ctx: LaunchWorld, number: number) => {
+  expect(ctx.launches).toMatchObject([
+    {
+      initialMessage: { text: "Review the tax rounding" },
+      workspaceStrategy: {
+        type: "existing_worktree",
+        branch: "feature/tax",
+        worktreePath: `${CWD}-worktrees/pr-${number}`,
+      },
+    },
+  ]);
+  const made = String(ctx.launches[0]!.threadId);
+  // A thread of its own: the one that was open is not the pull request's.
+  expect(made).not.toBe("t1");
+  expect(ctx.linked).toEqual({ [made]: [`https://github.com/acme/shop/pull/${number}`] });
 });

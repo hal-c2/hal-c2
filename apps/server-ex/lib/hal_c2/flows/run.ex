@@ -42,14 +42,23 @@ defmodule HalC2.Flows.Run do
   agent items (`HalC2.Flows.Nodes.ForEach`) parks the same way.
 
   A flow that does not keep its triggers' values (`keepTriggerValues` false) hands them
-  to the nodes downstream as any other, but never writes them: not the fired trigger's
-  outputs, nor an output that passes one of them on unchanged (a lock's, a proposal's).
-  Its file marks each `"kept" => false`, its receipt lists them as `notKept`, and its
-  checkpoint names them with the trigger output each carries. A parked run holds them
-  in its process and has them back as it wakes; one resumed after a restart reads them
-  again from where they came from (`c:HalC2.Flows.NodeType.reread/2`), and where its
-  trigger cannot, a node that reads one fails saying the flow does not keep them, as
-  does a tool answer that answered with one, rather than answer its caller empty.
+  to the nodes downstream as any other, but never writes them, nor what is built from
+  them: the fired trigger's outputs are withheld, and so is every output of a node that
+  read a withheld one, but those its type says cannot carry it
+  (`c:HalC2.Flows.NodeType.own_outputs/0`). Its file marks each `"kept" => false`, its
+  receipt lists them as `notKept`, and its checkpoint names them with what tells each
+  again: the trigger output it carries, or a keyed digest of it (`digest/1`). What such
+  a node says as it fails may hold the value too, so its receipt says only that it
+  failed. The one text that shows is a proposal's, for as long as it waits: a person
+  has to read it to decide.
+
+  A parked run holds the withheld values in its process and has them back as it wakes.
+  One resumed after a restart reads the trigger's again from where they came from
+  (`c:HalC2.Flows.NodeType.reread/2`) and works out again what a node made of them where
+  that changes nothing outside (`c:HalC2.Flows.NodeType.recompute/2`). It never runs a
+  node a second time for its text. What stays lost fails the node that reads it, saying
+  the flow does not keep it, as it does a tool answer that answered with one, rather
+  than answer its caller empty.
   """
 
   alias HalC2.Flows
@@ -57,10 +66,14 @@ defmodule HalC2.Flows.Run do
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
+  require Logger
+
   @preview_bytes 2 * 1024
   @recheck 5_000
   @restarted "The MC restarted during this run."
   @not_kept "This flow does not keep its trigger's values, so the run no longer has the value this node reads. Turn on keeping them to take such a run up again."
+  @why_hidden "This flow does not keep its trigger's values, so why is not shown."
+  @not_shown "The node failed on a value this flow does not keep, so what it said is not shown. Turn on keeping its trigger's values to see why."
   @ended ~w(completed failed cancelled)
 
   @doc """
@@ -101,7 +114,32 @@ defmodule HalC2.Flows.Run do
         {failed(flow_id, run_id, "The tool it was called as changed before it ran."), nil}
 
       true ->
-        walk(flow_id, run_id, graph, node_id, payload)
+        guarded(flow_id, run_id, fn -> walk(flow_id, run_id, graph, node_id, payload) end)
+    end
+  end
+
+  # Runs `fun`, the walk of a run or part of it. A task that crashes is logged with its
+  # arguments, and its reason goes on the receipt (`crashed/3`), which either way can
+  # hold the trigger's values: in a flow that does not keep them, only the kind of the
+  # crash is logged, and the task ends with that alone.
+  defp guarded(flow_id, run_id, fun) do
+    if Flows.keeps_trigger_values?(Flows.get(flow_id)) do
+      fun.()
+    else
+      try do
+        fun.()
+      catch
+        :exit, reason when reason in [:normal, :shutdown] ->
+          exit(reason)
+
+        :exit, {:shutdown, _} = reason ->
+          exit(reason)
+
+        kind, reason ->
+          what = with :error <- kind, do: inspect(Exception.normalize(:error, reason).__struct__)
+          Logger.error("Flow #{flow_id}'s run #{run_id} stopped (#{what}).")
+          exit({:shutdown, {:withheld, what}})
+      end
     end
   end
 
@@ -135,8 +173,9 @@ defmodule HalC2.Flows.Run do
       owner: flow["owner"] || %{"type" => "user"},
       rank: order |> Enum.with_index() |> Map.new(),
       keep?: Flows.keeps_trigger_values?(flow),
-      # The trigger's values the run does not keep, `{node, port}` (or `:answer`) to the
-      # trigger output each carries, and those a resume could not get back.
+      # The values the run does not keep, `{node, port}` (or `:answer`) to its origin: the
+      # trigger output it carries, or `%{"digest" => digest}` for one a node built. And
+      # those a resume could not get back.
       raw: %{},
       lost: MapSet.new(),
       # The fired trigger and what it reads its values again by (`reread/2`).
@@ -175,10 +214,10 @@ defmodule HalC2.Flows.Run do
   """
   def resume(flow_id, run_id) do
     Registry.register(HalC2.Flows.Registry, {:run, flow_id, run_id}, nil)
-    walk_again(flow_id, run_id)
+    guarded(flow_id, run_id, fn -> walk_again(flow_id, run_id) end)
   end
 
-  # `held` is the trigger values the run does not keep, as its parked process held them.
+  # `held` is the values the run does not keep, as its parked process held them.
   defp walk_again(flow_id, run_id, pending \\ %{}, held \\ %{}) do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"status" => status} = run when status in @ended ->
@@ -187,7 +226,8 @@ defmodule HalC2.Flows.Run do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id, held)
         walk = %{walk | pending: pending}
-        walked = answer_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
+        walked = rework(graph, settled(run, graph, outputs, walk))
+        walked = answer_again(flow_id, run_id, graph, walked)
         walked = hold_again(flow_id, run_id, graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
@@ -197,7 +237,7 @@ defmodule HalC2.Flows.Run do
   end
 
   # The graph the run started with, its walk and its nodes' outputs, from its
-  # checkpoint, with the trigger values it did not keep back in them (`refill/5`). A
+  # checkpoint, with the values it did not keep back in them (`refill/5`). A
   # run that waited before runs kept one walks the flow as it is now, with the outputs
   # its file kept.
   defp restore(flow_id, run_id, held) do
@@ -229,9 +269,10 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # Puts back the trigger values a checkpoint left out (`checkpoint/2`): as the parked
-  # process held them, else read again from the trigger (`reread/2`). What neither has
-  # is lost, and fails the node that reads it (`step/6`).
+  # Puts back the values a checkpoint left out (`checkpoint/2`): as the parked process
+  # held them, else read again from the trigger (`reread/2`). What neither has is lost,
+  # unless it can be worked out again (`rework/2`), and fails the node that reads it
+  # (`step/6`).
   defp refill(nil, _graph, _held, walk, outputs), do: {walk, outputs}
 
   defp refill(not_kept, graph, held, walk, outputs) do
@@ -263,6 +304,62 @@ defmodule HalC2.Flows.Run do
   defp put_raw({id, port}, value, walk, outputs),
     do: {walk, Map.update(outputs, id, %{port => value}, &Map.put(&1, port, value))}
 
+  # Works out again what the run's nodes built from the values it does not keep, in the
+  # order they ran: a value lost that another output still carries (a proposal passing a
+  # template's text on), else what the node's type answers for the same inputs with
+  # nothing done outside (`NodeTypes.recompute/3`). Each only as it was (`digest/1`).
+  defp rework(graph, acc) do
+    acc =
+      Enum.reduce(Graph.order(graph), acc, fn id, acc ->
+        lost = for {^id, _} = key <- acc.lost, do: key
+
+        case Enum.reduce(lost, acc, &carried_again/2) do
+          %{status: %{^id => "completed"}} = acc -> built_again(graph, graph.nodes[id], lost, acc)
+          acc -> acc
+        end
+      end)
+
+    if MapSet.member?(acc.lost, :answer), do: carried_again(:answer, acc), else: acc
+  end
+
+  defp carried_again(key, acc) do
+    origin = acc.raw[key]
+
+    same =
+      Enum.find(acc.raw, fn {other, from} ->
+        origin != nil and from == origin and not MapSet.member?(acc.lost, other)
+      end)
+
+    if same, do: found(key, value(acc, elem(same, 0)), acc), else: acc
+  end
+
+  defp built_again(graph, node, lost, acc) do
+    {inputs, sources} = inputs(graph, acc, node["id"])
+
+    with [_ | _] = lost <- Enum.filter(lost, &MapSet.member?(acc.lost, &1)),
+         false <- Enum.any?(sources, fn {_, from} -> lost?(acc, from) end),
+         {:ok, outputs} <-
+           safely(fn -> NodeTypes.recompute(node["type"], inputs, node["config"] || %{}) end) do
+      for {_, port} = key <- lost,
+          %{"digest" => digest} <- [acc.raw[key]],
+          is_map_key(outputs, port),
+          Plug.Crypto.secure_compare(digest, digest(outputs[port])),
+          reduce: acc,
+          do: (acc -> found(key, outputs[port], acc))
+    else
+      _ -> acc
+    end
+  end
+
+  defp found(key, value, acc) do
+    {acc, outputs} = put_raw(key, value, acc, acc.outputs)
+    %{acc | outputs: outputs, lost: MapSet.delete(acc.lost, key)}
+  end
+
+  # A value the run holds, by its key in `raw`.
+  defp value(acc, :answer), do: acc.answer
+  defp value(acc, {id, port}), do: get_in(acc.outputs, [id, port])
+
   # The fired trigger's outputs read again from where they came from, each only as it
   # was when the trigger fired (`digests/1`): what reads otherwise now, as a turn's
   # answer gone or a later one under the same run id, is lost rather than taken for it.
@@ -284,7 +381,8 @@ defmodule HalC2.Flows.Run do
   defp reread(_graph, _trigger), do: %{}
 
   # A keyed digest of each of a fired trigger's outputs, which tells a value read again
-  # from the one it fired with without keeping that value: keyed, as a short value's
+  # from the one it fired with without keeping that value (as it does one worked out
+  # again, `rework/2`): keyed, as a short value's
   # plain hash could be guessed back. The key is the MC's, kept in its secret store, so
   # it outlives a restart; without a store, one for this boot, and a value read again
   # after a restart is lost.
@@ -319,8 +417,8 @@ defmodule HalC2.Flows.Run do
     _ -> :crypto.strong_rand_bytes(32)
   end
 
-  # The tool answer a resumed run answers with, which `refill/5` could not get back
-  # when it was a trigger value the run did not keep: its tool answer fails, as a node
+  # The tool answer a resumed run answers with, which neither `refill/5` nor `rework/2`
+  # could get back when it was a value the run did not keep: its tool answer fails, as a node
   # that reads a value lost so does (`step/6`), so the caller is not answered empty.
   # The one that answered is the last of them to complete, as `put_answer/4` keeps.
   defp answer_again(flow_id, run_id, graph, acc) do
@@ -362,8 +460,8 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # A lock shown waiting whose output the run kept, or did not keep as a trigger's value
-  # (`refill/5`), had completed: it waited to take its key again (`hold_again/4`) when
+  # A lock shown waiting whose output the run kept, or withheld (`refill/5`), had
+  # completed: it waited to take its key again (`hold_again/4`) when
   # the MC stopped, and takes it again as before, or fails if the key is lost.
   defp restored("waiting", %{"type" => "lock"}, %{"key" => key}, _lost) when is_binary(key),
     do: "completed"
@@ -379,8 +477,8 @@ defmodule HalC2.Flows.Run do
   # wait would never end (`Nodes.Lock.hold/4`) fails. What it let through before then
   # stands, but feeds nothing on (`cut_below/3`), so nothing below it runs without
   # the key: a lock below it is not taken again, and shows skipped. A lock whose key was
-  # a trigger's value the run did not keep, and could not get back (`refill/5`), cannot
-  # take it again, so fails the same way. The cut is not kept: a later resume makes it
+  # a value the run did not keep, and could not get back (`rework/2`), cannot take it
+  # again, so fails the same way. The cut is not kept: a later resume makes it
   # again from the locks it finds failed or skipped though they took a key, which only a
   # resume makes.
   defp hold_again(flow_id, run_id, graph, walked) do
@@ -420,6 +518,8 @@ defmodule HalC2.Flows.Run do
         acc
 
       {:error, message} ->
+        # The lock's own words name its key.
+        message = if is_map_key(acc.raw, {node["id"], "key"}), do: @not_shown, else: message
         cut_below(graph, node["id"], fail(flow_id, run_id, node, message, acc))
     end
   end
@@ -490,7 +590,7 @@ defmodule HalC2.Flows.Run do
     id = node["id"]
     spec = NodeTypes.spec(node["type"])
     edges = Graph.inputs(graph, id)
-    done = Enum.filter(edges, &fed_by?(acc, graph, &1["from"]))
+    done = fed(graph, acc, id)
     required = if spec, do: for(%{"optional" => false} = p <- spec["inputs"], do: p), else: []
 
     cond do
@@ -510,21 +610,29 @@ defmodule HalC2.Flows.Run do
         fail(flow_id, run_id, node, "Nothing is connected to #{missing["label"]}.", acc)
 
       true ->
-        # The output each input reads: its first feeder that completed, in the run's order.
-        sources =
-          done
-          |> Enum.sort_by(&acc.rank[&1["from"]["nodeId"]], :desc)
-          |> Map.new(&{&1["to"]["port"], &1["from"]})
-
-        inputs =
-          Map.new(sources, fn {port, from} ->
-            {port, get_in(acc.outputs, [from["nodeId"], from["port"]])}
-          end)
+        {inputs, sources} = inputs(graph, acc, id)
 
         if Enum.any?(sources, fn {_, from} -> lost?(acc, from) end),
           do: fail(flow_id, run_id, node, @not_kept, acc),
           else: run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc)
     end
+  end
+
+  # The edges into the node that carry a value.
+  defp fed(graph, acc, id),
+    do: graph |> Graph.inputs(id) |> Enum.filter(&fed_by?(acc, graph, &1["from"]))
+
+  # The node's inputs by port, and the output each reads: its first feeder that
+  # completed, in the run's order.
+  defp inputs(graph, acc, id) do
+    sources =
+      graph
+      |> fed(acc, id)
+      |> Enum.sort_by(&acc.rank[&1["from"]["nodeId"]], :desc)
+      |> Map.new(&{&1["to"]["port"], &1["from"]})
+
+    {Map.new(sources, fn {port, from} -> {port, value(acc, {from["nodeId"], from["port"]})} end),
+     sources}
   end
 
   defp lost?(acc, %{"nodeId" => from, "port" => port}), do: MapSet.member?(acc.lost, {from, port})
@@ -571,10 +679,11 @@ defmodule HalC2.Flows.Run do
     }
 
     acc = %{acc | pending: Map.delete(acc.pending, id)}
+    withheld? = spec["role"] == "source" or reads_withheld?(graph, acc, id)
 
     case safely(fn -> NodeTypes.run(node["type"], inputs, node["config"] || %{}, ctx) end) do
       {:ok, outputs} when is_map(outputs) ->
-        raw = raw_ports(acc, spec, outputs, sources)
+        raw = if withheld?, do: raw_ports(acc, spec, outputs, sources), else: %{}
 
         typed =
           for %{"id" => port, "type" => type} <- spec["outputs"],
@@ -607,28 +716,50 @@ defmodule HalC2.Flows.Run do
         end
 
       {:error, message} ->
+        message = if withheld? and not acc.keep?, do: @not_shown, else: message
         fail(flow_id, run_id, node, message, acc)
     end
   end
 
-  # The node's outputs the run does not keep, each to the trigger output it carries: a
-  # fired trigger's every one, and any other node's that passes one of its inputs on
-  # unchanged, an input that is itself one.
+  # Whether the node read a value the run does not keep. The id of a thread whose agent
+  # was given one is kept, but what the thread says may hold it, so a node that is handed
+  # the thread read one too.
+  defp reads_withheld?(graph, acc, id) do
+    {_, sources} = inputs(graph, acc, id)
+
+    Enum.any?(sources, fn {_, %{"nodeId" => from, "port" => port}} ->
+      is_map_key(acc.raw, {from, port}) or
+        (thread?(graph.nodes[from], port) and reads_withheld?(graph, acc, from))
+    end)
+  end
+
+  defp thread?(node, port) do
+    outputs = (NodeTypes.spec(node["type"]) || %{})["outputs"] || []
+    Enum.any?(outputs, &(&1["id"] == port and &1["type"] == "thread"))
+  end
+
+  # The outputs the run does not keep of a node that read one, each to its origin: a
+  # fired trigger's every one, and any other node's but what its type says cannot carry
+  # them.
   defp raw_ports(%{keep?: true}, _spec, _outputs, _sources), do: %{}
 
   defp raw_ports(_acc, %{"role" => "source"}, outputs, _sources),
     do: Map.new(outputs, fn {port, _} -> {port, port} end)
 
-  defp raw_ports(acc, _spec, outputs, sources) do
+  defp raw_ports(acc, spec, outputs, sources) do
+    own = NodeTypes.own_outputs(spec["type"])
+
     carried =
       for {_, from} <- sources,
           origin = acc.raw[{from["nodeId"], from["port"]}],
           do: {get_in(acc.outputs, [from["nodeId"], from["port"]]), origin}
 
-    for {port, value} when value != nil <- outputs,
-        {_, origin} <- [List.keyfind(carried, value, 0)],
-        into: %{},
-        do: {port, origin}
+    for {port, value} when value != nil <- outputs, port not in own, into: %{} do
+      case List.keyfind(carried, value, 0) do
+        {_, origin} -> {port, origin}
+        nil -> {port, %{"digest" => digest(value)}}
+      end
+    end
   end
 
   defp typed(type, _value, true), do: %{"type" => type, "kept" => false}
@@ -646,8 +777,8 @@ defmodule HalC2.Flows.Run do
 
   defp put_trigger(acc, _node, _spec, _outputs), do: acc
 
-  # A tool answer's value is what the run answers its caller with, and kept as the
-  # trigger's values are, so not when it is one of them.
+  # A tool answer's value is what the run answers its caller with, and withheld when the
+  # output it reads is.
   defp put_answer(acc, %{"type" => "tool.answer"}, inputs, sources) do
     raw =
       case sources["value"] do
@@ -793,9 +924,12 @@ defmodule HalC2.Flows.Run do
   # proposal (`nudge/2`), the `:DOWN` of the lock's holder it waits for, a thread
   # stream commit, or its recheck/cap timer. It walks on once that came, ending its
   # process with `{:shutdown, {:ran, {run, answer}}}` for its Live, and parks again
-  # otherwise. A run that ended meanwhile (cancelled) just ends. `held` is the trigger
-  # values the run does not keep (`held/1`), which it walks on with.
-  def parked(flow_id, run_id, wait, held) do
+  # otherwise. A run that ended meanwhile (cancelled) just ends. `held` is the values
+  # the run does not keep (`held/1`), which it walks on with.
+  def parked(flow_id, run_id, wait, held),
+    do: guarded(flow_id, run_id, fn -> woke(flow_id, run_id, wait, held) end)
+
+  defp woke(flow_id, run_id, wait, held) do
     woken = drain(wait, false)
 
     case wait do
@@ -887,7 +1021,7 @@ defmodule HalC2.Flows.Run do
 
   # What a resumed run walks on with (`restore/3`): the graph this run walks, whose
   # owner it runs as, its tool answer if set, and every output so far, whole, but for
-  # the trigger values it does not keep, which `notKept` names instead (`refill/5`).
+  # the values it does not keep, which `notKept` names instead (`refill/5`).
   defp checkpoint(graph, acc) do
     outputs =
       Enum.reduce(acc.raw, acc.outputs, fn
@@ -922,14 +1056,12 @@ defmodule HalC2.Flows.Run do
     })
   end
 
-  # The trigger values the run does not keep and still has, for its parked process.
+  # The values the run does not keep and still has, for its parked process.
   defp held(acc) do
-    for {key, _} <- acc.raw, not MapSet.member?(acc.lost, key), into: %{} do
-      case key do
-        :answer -> {key, acc.answer}
-        {id, port} -> {key, get_in(acc.outputs, [id, port])}
-      end
-    end
+    for {key, _} <- acc.raw,
+        not MapSet.member?(acc.lost, key),
+        into: %{},
+        do: {key, value(acc, key)}
   end
 
   defp keep(_flow_id, _run_id, _id, typed) when typed == %{}, do: :ok
@@ -948,6 +1080,9 @@ defmodule HalC2.Flows.Run do
       # A cancel that stopped the node's git ends the run here, not as a failed node.
       HalC2.Git.exit_if_stopped()
       {:error, "The node stopped: #{inspect(reason, limit: 5)}"}
+
+    :throw, value ->
+      {:error, "The node threw #{inspect(value, limit: 5)}."}
   end
 
   # The node's outputs the run does not keep, for its entry on the receipt.
@@ -1066,13 +1201,26 @@ defmodule HalC2.Flows.Run do
           {[], run}
 
         run ->
-          case fun.(run) do
+          case decided(flow_id, fun.(run)) do
             ^run -> {[], run}
             next -> {[{"flowRun", run_id, Patch.diff(run, next)}], next}
           end
       end
     end)
   end
+
+  # `run` without the text of its proposals that no longer wait, in a flow that does not
+  # keep its trigger's values: it shows them only for a person to decide on.
+  defp decided(flow_id, %{"nodes" => nodes} = run) do
+    shown =
+      for {id, %{"proposal" => _, "status" => status}} <- nodes, status != "waiting", do: id
+
+    if shown == [] or Flows.keeps_trigger_values?(Flows.get(flow_id)),
+      do: run,
+      else: %{run | "nodes" => Enum.reduce(shown, nodes, &drop_proposal/2)}
+  end
+
+  defp drop_proposal(id, nodes), do: Map.update!(nodes, id, &Map.delete(&1, "proposal"))
 
   # --- ends from outside the run -------------------------------------------------------
 
@@ -1085,10 +1233,19 @@ defmodule HalC2.Flows.Run do
 
   @doc "Ends a run whose task stopped before it ended it."
   def crashed(flow_id, run_id, reason) do
-    message = "The run stopped: #{inspect(reason, limit: 5)}"
+    message = "The run stopped: " <> why(reason, Flows.get(flow_id))
     run = update(flow_id, run_id, &stopped(&1, "failed", "failed", message))
     State.drop_checkpoint(flow_id, run_id)
     run
+  end
+
+  # A crash's reason can hold the values the run was given (`guarded/3`).
+  defp why({:shutdown, {:withheld, what}}, _flow), do: "#{what}. #{@why_hidden}"
+
+  defp why(reason, flow) do
+    if is_atom(reason) or Flows.keeps_trigger_values?(flow),
+      do: inspect(reason, limit: 5),
+      else: @why_hidden
   end
 
   @doc "A run the MC, or what ran it, stopped during, ended failed with `reason`."

@@ -54,6 +54,9 @@ function parseQuestions(payload: Record<string, unknown> | null): UserInputQuest
         options.push({ label: optionRecord.label, description: optionRecord.description });
       }
     }
+    // With no option to pick and no typed answer taken, nothing could answer it.
+    const optionsOnly = record.allowCustomAnswer === false;
+    if (optionsOnly && options.length === 0) continue;
     questions.push({
       id: record.id,
       header: record.header,
@@ -62,6 +65,7 @@ function parseQuestions(payload: Record<string, unknown> | null): UserInputQuest
       multiSelect: record.multiSelect === true,
       // A Pi editor dialog's current text, kept whole (spaces and line breaks included).
       ...(typeof record.initialAnswer === "string" ? { initialAnswer: record.initialAnswer } : {}),
+      ...(optionsOnly ? { allowCustomAnswer: false } : {}),
     });
   }
   return questions.length > 0 ? questions : null;

@@ -97,6 +97,10 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.history/2" => @history,
       "HalC2.Orchestration.Handoff.select/2" => @history,
       "HalC2.Orchestration.Handoff.ahead/2" => @handoff,
+      "HalC2.Orchestration.Handoff.not_carried/1" =>
+        "a carried session that does not open starts a new conversation; no run here is carried one",
+      "HalC2.Orchestration.Handoff.asked_again/3" =>
+        "a message the MC asks again itself leaves the handoff; the model's messages are the user's, which nobody asks again; test/hal_c2/codex_app_server_gone_test.exs holds that the agent gets it once",
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.goes_on/2" =>
@@ -134,7 +138,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
-      "HalC2.Orchestration.TurnWriter.close_open_items/3" => @items,
+      "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms a retry's budget; its expiry stops the turn through the runtime's interrupt",
       "HalC2.Orchestration.TurnWriter.retry_deadline/2" =>

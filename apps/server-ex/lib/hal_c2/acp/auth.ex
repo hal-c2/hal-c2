@@ -6,8 +6,9 @@ defmodule HalC2.Acp.Auth do
   `authenticate`, during which the agent may ask the client to open a URL
   (`elicitation/create`); `terminal` methods run the agent's login command in a
   PTY whose output the client shows and types into; `env_var` methods read
-  variables set on the instance, so there is nothing to run. Every method ends by
-  opening a session, which only works once the agent is signed in.
+  variables set on the instance, so there is nothing to run. What either takes when done
+  by hand comes with the method (`needs/3`). Every method ends by opening a session, which
+  only works once the agent is signed in.
 
   Failures reach clients as fixed messages. One the agent refused, its sign-in or the
   session after it, also names the agent's reason (upstream #30295), redacted as its
@@ -24,47 +25,152 @@ defmodule HalC2.Acp.Auth do
   require Logger
 
   @login_timeout 300_000
-  @transcript_bytes 16_384
+  # As clients count characters: UTF-16 code units.
+  @transcript_chars 16_384
+  @command_chars 2048
+  @unstarted "Could not start the selected ACP agent."
 
-  @doc "The instance's sign-in methods as `ProviderAuthMethod`s."
+  @doc """
+  The instance's sign-in methods as `ProviderAuthMethod`s, asked of the agent once for
+  each version of it (`HalC2.Acp.SignIn.methods/2`). One that runs in a terminal is left
+  out where the MC cannot open one.
+  """
   def methods(instance) do
-    result =
+    with {:ok, methods} <- HalC2.Acp.SignIn.methods(instance, fn -> read_methods(instance) end) do
+      terminal? = HalC2.Terminal.available?()
+      {:ok, Enum.filter(methods, &(terminal? or &1["type"] != "terminal"))}
+    end
+  end
+
+  # A registry agent is made ready first, which can take as long as an install does and
+  # has bounds of its own; what is left is the agent's time to answer.
+  defp read_methods(instance) do
+    with {:ok, command, _env} <- ready(instance),
+         {:ok, methods} <-
+           HalC2.Acp.Discovery.run(instance, fn -> ask_methods(instance, command) end) do
+      {:ok, methods}
+    else
+      {:error, {step, reason}} ->
+        Logger.warning("#{instance} sign-in methods: #{step} #{redacted(instance, reason)}")
+        {:error, step |> last_words(reason) |> HalC2.ProviderSecrets.hide(instance)}
+
+      {:error, given_up} ->
+        Logger.warning("#{instance} sign-in methods: #{undiscovered(given_up)}")
+        {:error, undiscovered(given_up)}
+    end
+  end
+
+  # The command that runs the agent; a registry agent's newest version is installed when
+  # only an older one is there.
+  defp ready(instance) do
+    with :ok <- installed(instance),
+         {:error, reason} <- HalC2.Acp.command(instance),
+         do: {:error, {"Could not prepare the selected ACP agent.", reason}}
+  end
+
+  # Signing in never fetches an agent the user has not added to this MC.
+  defp installed(instance) do
+    case HalC2.Acp.prepared(instance) do
+      {:ok, true} -> :ok
+      {:ok, false} -> {:error, {"Prepare this ACP agent before signing in.", ""}}
+      {:error, reason} -> {:error, {"Could not inspect the selected ACP agent.", reason}}
+    end
+  end
+
+  defp ask_methods(instance, command) do
+    asked =
       HalC2.Acp.with_agent(
         instance,
         System.tmp_dir!(),
-        fn _conn, init ->
-          {:ok,
-           for %{"id" => id, "name" => name} = method <- Enum.take(init["authMethods"] || [], 32),
-               is_binary(id) and is_binary(name) and byte_size(id) <= 128 and known?(method) do
-             %{
-               "id" => id,
-               "name" => String.slice(name, 0, 128),
-               "description" =>
-                 if(is_binary(method["description"]),
-                   do: String.slice(method["description"], 0, 1024)
-                 ),
-               "type" =>
-                 case method["type"] do
-                   "terminal" -> "terminal"
-                   "env_var" -> "credentials"
-                   _agent -> "agent"
-                 end
-             }
-           end}
-        end,
+        fn _conn, init -> {:ok, advertised(init)} end,
         nil,
-        last_words: true
+        last_words: true,
+        initialize_timeout: :infinity
       )
 
-    case result do
+    case asked do
       {:ok, methods} ->
-        {:ok, methods}
+        {:ok, Enum.map(methods, &Map.merge(listed(&1), needs(&1, instance, command)))}
 
       {:error, reason} ->
-        Logger.warning("#{instance} sign-in methods: #{redacted(reason)}")
-        {:error, last_words("Could not discover this agent's sign-in methods.", reason)}
+        {:error, {unasked(reason, "Could not discover this agent's sign-in methods."), reason}}
     end
   end
+
+  defp undiscovered(:timeout), do: "The ACP agent did not advertise sign-in methods in time."
+
+  defp undiscovered(:interrupted),
+    do: "Sign-in discovery was interrupted by an active provider session. Try again."
+
+  # The methods of an agent's `initialize` answer that a client can be shown. One without a
+  # kind is the agent's own; one of a kind HAL-C2 does not know is not offered at all,
+  # rather than run as the agent's own.
+  defp advertised(init) do
+    methods = if is_list(init["authMethods"]), do: init["authMethods"], else: []
+
+    for %{"id" => id, "name" => name} = method <- Enum.take(methods, 32),
+        is_binary(id) and is_binary(name) and byte_size(id) <= 128,
+        method["type"] in [nil, "agent", "terminal", "env_var"],
+        do: method
+  end
+
+  defp listed(%{"id" => id, "name" => name} = method) do
+    %{
+      "id" => id,
+      "name" => String.slice(name, 0, 128),
+      "description" =>
+        if(is_binary(method["description"]), do: String.slice(method["description"], 0, 1024)),
+      "type" =>
+        case method["type"] do
+          "terminal" -> "terminal"
+          "env_var" -> "credentials"
+          _agent -> "agent"
+        end
+    }
+  end
+
+  # What signing in by hand takes: a terminal method's command line, or the variables a
+  # method reads and the page that says how to get them. What cannot be shown is left out,
+  # such as a line holding a key the user set for the agent.
+  defp needs(%{"type" => "terminal"} = method, instance, command) do
+    env = for {name, value} <- method_env(method), do: name <> "=" <> quoted(value)
+    line = Enum.join(env ++ Enum.map(command ++ method_args(method), &quoted/1), " ")
+
+    if utf16_length(line) <= @command_chars and
+         HalC2.ProviderSecrets.hide(line, instance) == line,
+       do: %{"command" => line},
+       else: %{}
+  end
+
+  defp needs(%{"type" => "env_var"} = method, _instance, _command) do
+    names =
+      for %{"name" => name} <- List.wrap(method["vars"]),
+          is_binary(name) and String.trim(name) != "" and String.length(name) <= 256,
+          do: name
+
+    needs = if names == [], do: %{}, else: %{"envVarNames" => Enum.take(names, 16)}
+
+    case web_address(method["link"]) do
+      {:ok, url} -> Map.put(needs, "link", url)
+      :error -> needs
+    end
+  end
+
+  defp needs(_method, _instance, _command), do: %{}
+
+  defp quoted(word) do
+    if word =~ ~r/\A[A-Za-z0-9_@%+=:,.\/-]+\z/,
+      do: word,
+      else: "'" <> String.replace(word, "'", "'\\''") <> "'"
+  end
+
+  # The step an agent that gave no methods failed at. One whose program could not be run at
+  # all never started: the MC's program runner says so in its place and exits with 125, and
+  # a folder that cannot be entered fails the start itself.
+  defp unasked(%{"exitCode" => 125, "stderr" => "[spawner]" <> _}, _asked), do: @unstarted
+  defp unasked(%{"message" => _}, asked), do: asked
+  defp unasked(:closed, asked), do: asked
+  defp unasked(_reason, _asked), do: @unstarted
 
   @doc """
   `fixed`, a sign-in failure the user is shown, then how the agent ended when `reason`
@@ -83,49 +189,86 @@ defmodule HalC2.Acp.Auth do
 
   def last_words(fixed, _reason), do: fixed
 
-  # A method without a kind is the agent's own; one of a kind HAL-C2 does not know is
-  # not offered at all, rather than run as the agent's own.
-  defp known?(method), do: method["type"] in [nil, "agent", "terminal", "env_var"]
-
-  @doc "Runs one sign-in; exits `:normal` on success (see `HalC2.ProviderAuth`)."
+  @doc """
+  Runs one sign-in; exits `:normal` on success (see `HalC2.ProviderAuth`). Without a
+  method it is the first one the agent offers.
+  """
   def login(instance, method_id, server, flow_id) do
     cwd = System.tmp_dir!()
     # An agent that dies stops its connection with how it ended and what it printed
     # (`start/4`); trapped, that fails the sign-in in those words rather than ending it.
     Process.flag(:trap_exit, true)
 
-    with {:command, {:ok, command, env}} <- {:command, HalC2.Acp.command(instance)},
+    with {:ok, command, env} <- ready(instance),
          {:ok, conn} <- start(instance, command, env, cwd),
-         {:ok, init} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
-      case Enum.find(init["authMethods"] || [], &(&1["id"] == method_id and known?(&1))) do
+         {:ok, init} <- discover(instance, conn) do
+      case picked(advertised(init), method_id) do
+        nil when method_id == nil ->
+          fail("The provider did not advertise this sign-in method.")
+
         nil ->
+          HalC2.Acp.SignIn.forget_methods(instance)
+          # The user is offered what the agent has now.
+          send(server, :refresh)
           fail("The agent no longer advertises this sign-in method.")
 
         %{"type" => "terminal"} = method ->
           Connection.stop(conn)
-          terminal(command, env, method, cwd, server, flow_id)
+          terminal(instance, {command, env}, method, cwd, server, flow_id)
+          send(server, {:auth_verifying, flow_id})
+          failed = "The provider could not create a session after terminal sign-in."
 
           with {:ok, conn} <- start(instance, command, env, cwd),
-               {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
-            verify(conn, cwd, server, flow_id, instance)
+               {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params(instance)) do
+            verify(conn, cwd, instance, failed)
           else
-            {:error, reason} -> fail("Could not initialize the selected ACP agent.", reason)
+            {:error, reason} -> refused(instance, failed, reason)
           end
 
-        %{"type" => "env_var"} ->
-          verify(conn, cwd, server, flow_id, instance)
+        method ->
+          if method["type"] != "env_var",
+            do: authenticate(conn, method["id"], server, flow_id, instance)
 
-        _agent ->
-          authenticate(conn, method_id, server, flow_id, instance)
-          verify(conn, cwd, server, flow_id, instance)
+          send(server, {:auth_verifying, flow_id})
+          verify(conn, cwd, instance, "The provider could not create a session after sign-in.")
       end
     else
-      {:command, {:error, reason}} ->
-        fail("Could not prepare the selected ACP agent.", reason)
+      {:error, reason} when reason in [:timeout, :interrupted] ->
+        Logger.warning("ACP sign-in failed: #{undiscovered(reason)}")
+        fail(undiscovered(reason))
+
+      {:error, {step, reason}} when is_binary(step) ->
+        fail(instance, step, reason)
 
       {:error, reason} ->
-        fail("Could not initialize the selected ACP agent.", reason)
+        fail(instance, unasked(reason, "Could not initialize the selected ACP agent."), reason)
     end
+  end
+
+  # An agent that only signs in through a terminal gets as far as saying there is none.
+  defp picked(methods, nil),
+    do:
+      Enum.find(methods, List.first(methods), fn method ->
+        method["type"] != "terminal" or HalC2.Terminal.available?()
+      end)
+
+  defp picked(methods, id), do: Enum.find(methods, &(&1["id"] == id))
+
+  # The agent's first answer, which names the methods it offers now. How an agent that died
+  # ended is in this process's mailbox, as it started the connection.
+  defp discover(instance, conn) do
+    params = HalC2.Acp.initialize_params(instance)
+
+    asked =
+      HalC2.Acp.Discovery.run(instance, fn ->
+        try do
+          Connection.call(conn, "initialize", params, :infinity)
+        catch
+          :exit, reason -> {:exit, reason}
+        end
+      end)
+
+    with {:exit, reason} <- asked, do: Connection.gone(conn, reason)
   end
 
   @doc """
@@ -149,10 +292,31 @@ defmodule HalC2.Acp.Auth do
         :ok
 
       {:error, reason} ->
-        Logger.warning("#{instance} sign-out failed: #{message(reason)}")
-        {:error, "Could not sign out. Try again."}
+        Logger.warning("#{instance} sign-out failed: #{redacted(instance, reason)}")
+        {:error, not_signed_out(HalC2.Acp.driver(instance), instance, reason)}
+    end
+  catch
+    # An agent that never got as far as being asked.
+    :exit, {:timeout, _} = reason ->
+      Logger.warning("#{instance} sign-out failed: #{redacted(instance, :timeout)}")
+      {:error, not_signed_out(HalC2.Acp.driver(instance), instance, reason)}
+  end
+
+  @unfinished "The ACP agent did not finish signing out in time."
+
+  defp not_signed_out("acpRegistry", _instance, {:timeout, _}), do: @unfinished
+
+  defp not_signed_out("acpRegistry", instance, reason) do
+    fixed = "This ACP agent could not sign out. It may not advertise logout support."
+
+    cond do
+      HalC2.Acp.Sessions.timed_out?(reason) -> @unfinished
+      reason["reason"] == "logout_unsupported" -> fixed
+      true -> with_reason(fixed, redacted(instance, reason))
     end
   end
+
+  defp not_signed_out(_driver, _instance, _reason), do: "Could not sign out. Try again."
 
   defp start(instance, command, env, cwd) do
     Connection.start_link(
@@ -166,10 +330,12 @@ defmodule HalC2.Acp.Auth do
     )
   end
 
-  # An agent that dies as a call is sent stops its connection before the call reaches it.
+  # An agent that dies as a call is sent stops its connection before the call reaches it;
+  # one that does not answer is stopped as the sign-in ends.
   defp call(conn, method, params, timeout \\ 30_000) do
     Connection.call(conn, method, params, timeout)
   catch
+    :exit, {:timeout, _} -> {:error, "It did not answer in time."}
     :exit, reason -> Connection.gone(conn, reason)
   end
 
@@ -228,19 +394,30 @@ defmodule HalC2.Acp.Auth do
          server,
          flow_id
        )
-       when is_binary(raw) and byte_size(raw) <= 2048 and is_binary(id) and
-              byte_size(id) <= 128 do
-    with %URI{scheme: scheme, host: host} = url
-         when scheme in ["http", "https"] and host not in [nil, ""] <-
-           URI.parse(raw),
+       when is_binary(id) and byte_size(id) <= 128 do
+    with {:ok, url} <- web_address(raw),
          id when id != "" <- String.trim(id) do
-      ask(URI.to_string(url), id, conn, server, flow_id)
+      ask(url, id, conn, server, flow_id)
     else
       _ -> %{"action" => "decline"}
     end
   end
 
   defp elicit(_params, _conn, _server, _flow_id), do: %{"action" => "decline"}
+
+  # An agent's address, when it is one a browser may be sent to.
+  defp web_address(raw) when is_binary(raw) and byte_size(raw) <= 2048 do
+    case URI.parse(raw) do
+      %URI{scheme: scheme, host: host} = url
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        {:ok, URI.to_string(url)}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp web_address(_raw), do: :error
 
   # Local sign-in pages (http://localhost:…) count as much as hosted ones. An agent that
   # dies meanwhile is declined, and its `authenticate` call says how it ended.
@@ -257,7 +434,10 @@ defmodule HalC2.Acp.Auth do
   end
 
   # The agent's login command, in a PTY the client sees and types into.
-  defp terminal(command, env, method, cwd, server, flow_id) do
+  defp terminal(instance, {command, env}, method, cwd, server, flow_id) do
+    unless HalC2.Terminal.available?(),
+      do: fail("Interactive provider login is unavailable on this environment.")
+
     {argv, env} = terminal_command(command, env, method)
 
     # Linked, so a cancelled sign-in (this worker killed) takes the command down too;
@@ -286,7 +466,7 @@ defmodule HalC2.Acp.Auth do
         end
 
       {:error, reason} ->
-        fail("Could not open the sign-in terminal: #{message(reason)}")
+        fail(instance, "Could not open the provider sign-in terminal.", reason)
     end
   end
 
@@ -294,14 +474,18 @@ defmodule HalC2.Acp.Auth do
   # The login command's argv and whole environment: the MC's without what its release
   # put there (`HalC2.Subprocess.Env`), then the agent's and the method's variables.
   def terminal_command(command, env, method) do
-    [program | args] = command ++ Enum.filter(method["args"] || [], &is_binary/1)
-    method_env = for {k, v} <- method["env"] || %{}, is_binary(v), do: {k, v}
+    [program | args] = command ++ method_args(method)
     # erlexec sets a blank variable rather than unsetting it, so the whole environment.
-    env = Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env ++ method_env))
+    env = Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env ++ method_env(method)))
     # erlexec runs an argv as is, so the program is looked up on the child's own PATH.
     found = :os.find_executable(to_charlist(program), to_charlist(env["PATH"] || ""))
     {[if(found, do: to_string(found), else: program) | args], env}
   end
+
+  defp method_args(method), do: Enum.filter(List.wrap(method["args"]), &is_binary/1)
+
+  defp method_env(%{"env" => %{} = env}), do: for({k, v} <- env, is_binary(v), do: {k, v})
+  defp method_env(_method), do: []
 
   # `offset` counts UTF-16 code units, as clients measure the
   # transcript: a byte count would make a client replay the tail of what it already
@@ -315,7 +499,7 @@ defmodule HalC2.Acp.Auth do
     receive do
       {:stdout, ^os_pid, data} ->
         {text, partial} = complete_utf8(partial <> data)
-        transcript = binary_tail(transcript <> text, @transcript_bytes)
+        transcript = recent(transcript <> text, @transcript_chars)
         offset = offset + utf16_length(text)
         if text != "", do: show(server, flow_id, transcript, offset)
         terminal_loop(process, server, flow_id, {transcript, offset, partial})
@@ -382,32 +566,39 @@ defmodule HalC2.Acp.Auth do
   def utf16_length(text),
     do: div(byte_size(:unicode.characters_to_binary(text, :utf8, :utf16)), 2)
 
-  # Keeps the last `max` bytes without splitting a UTF-8 character.
-  defp binary_tail(text, max) when byte_size(text) <= max, do: text
+  @doc false
+  # The last `max` UTF-16 code units of `text`, or one fewer where that would split a
+  # character that takes two.
+  def recent(text, max) when byte_size(text) <= max, do: text
 
-  defp binary_tail(text, max) do
-    tail = binary_part(text, byte_size(text) - max, max)
-    if String.valid?(tail), do: tail, else: binary_tail(tail, max - 1)
+  def recent(text, max) do
+    utf16 = :unicode.characters_to_binary(text, :utf8, :utf16)
+    tail = binary_part(utf16, max(byte_size(utf16) - 2 * max, 0), min(byte_size(utf16), 2 * max))
+
+    case tail do
+      <<0b110111::6, _::10, rest::binary>> -> rest
+      tail -> tail
+    end
+    |> :unicode.characters_to_binary(:utf16, :utf8)
   end
 
-  defp verify(conn, cwd, server, flow_id, instance) do
-    send(server, {:auth_verifying, flow_id})
-
+  # `failed` is what a refused session is told as.
+  defp verify(conn, cwd, instance, failed) do
     case call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}, 60_000) do
       {:ok, _} ->
         Connection.stop(conn)
         :ok
 
       {:error, reason} ->
-        refused(instance, "The provider could not create a session after sign-in.", reason)
+        refused(instance, failed, reason)
     end
   end
 
   defp fail(message), do: exit({:shutdown, {:failed, message}})
 
-  defp fail(message, reason) do
-    Logger.warning("ACP sign-in failed: #{message} #{redacted(reason)}")
-    fail(last_words(message, reason))
+  defp fail(instance, message, reason) do
+    Logger.warning("ACP sign-in failed: #{message} #{redacted(instance, reason)}")
+    message |> last_words(reason) |> HalC2.ProviderSecrets.hide(instance) |> fail()
   end
 
   @reason_chars 500
@@ -444,53 +635,64 @@ defmodule HalC2.Acp.Auth do
   # The user's words for a failed sign-in: the agent's reason after the fixed message, except
   # from our own Cursor sidecar, whose error is written for the user (see moduledoc). An
   # agent that died says how instead (`last_words/2`).
-  defp refused(_instance, fixed, %{"ended" => true} = reason), do: fail(fixed, reason)
+  defp refused(instance, fixed, %{"ended" => true} = reason),
+    do: fail(instance, fixed, reason)
 
   defp refused(instance, fixed, reason) do
     with "cursor" <- HalC2.Acp.driver(instance),
          %{"message" => text} when is_binary(text) and text != "" <- reason,
-         {:ok, said} <- user_words(text) do
+         {:ok, said} <- user_words(instance, text) do
       Logger.warning("ACP sign-in failed: #{said}")
       fail(said)
     else
-      _ -> refused(fixed, reason)
+      _ -> reasoned(instance, fixed, reason)
     end
   end
 
   # Cursor's own wording goes through the same redaction, sign-in-secret suppression and
   # length limit as any agent's reason; only the fixed message in front of it is dropped.
-  defp user_words(text) do
-    said = text |> HalC2.Acp.Stderr.redact() |> String.trim()
+  defp user_words(instance, text) do
+    said = instance |> redacted(text) |> String.trim()
 
     if said == "" or sign_in_secret?(said),
       do: :error,
       else: {:ok, String.slice(said, 0, @reason_chars)}
   end
 
-  defp refused(message, reason) do
-    said = redacted(reason)
+  defp reasoned(instance, message, reason) do
+    said = redacted(instance, reason)
     Logger.warning("ACP sign-in failed: #{message} #{said}")
 
-    # Redacted whole, then its start kept: the start of an error page says what it is.
+    fail(with_reason(message, said))
+  end
+
+  # `fixed`, then the agent's reason for it, already redacted. Redacted whole, then its start
+  # kept: the start of an error page says what it is.
+  defp with_reason(fixed, said) do
     said = String.trim(said)
 
-    cond do
-      said == "" ->
-        fail(message)
-
-      # A device code or a sign-in address in the reason is for the user's eyes only
-      # through the sign-in interaction, never in a failure shown or stored with it.
-      sign_in_secret?(said) ->
-        fail(message)
-
-      true ->
-        said = String.slice(said, 0, @reason_chars)
-        fail(message <> " " <> if(said =~ ~r/[.!?]$/, do: said, else: said <> "."))
+    # A device code or a sign-in address in the reason is for the user's eyes only
+    # through the sign-in interaction, never in a failure shown or stored with it.
+    if said == "" or sign_in_secret?(said) do
+      fixed
+    else
+      said = String.slice(said, 0, @reason_chars)
+      fixed <> " " <> if(said =~ ~r/[.!?]$/, do: said, else: said <> ".")
     end
   end
 
-  # An agent's reason as the MC's log keeps it: the log is no place for its secrets.
-  defp redacted(reason), do: reason |> message() |> HalC2.Acp.Stderr.redact()
+  @doc """
+  `fixed`, then the agent's `reason` for it as a user may be told it: without secrets, and
+  left out whole when it holds a sign-in address or a device code.
+  """
+  @spec explained(String.t(), String.t(), term) :: String.t()
+  def explained(instance, fixed, reason), do: with_reason(fixed, redacted(instance, reason))
+
+  # An agent's reason as the MC's log keeps it: the log is no place for its secrets, nor
+  # for those set on its instance. The instance's own go first, whole, as a pattern can
+  # stop inside one.
+  defp redacted(instance, reason),
+    do: reason |> message() |> HalC2.ProviderSecrets.hide(instance) |> HalC2.Acp.Stderr.redact()
 
   defp message(%{"message" => message}) when is_binary(message), do: message
   defp message(reason), do: HalC2.ProviderEnding.words(reason)

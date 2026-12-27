@@ -151,14 +151,13 @@ defmodule HalC2.ClaudeProviderTest do
     :ok = Provider.load()
 
     # The CLI's levels, then what the manifest runs otherwise.
-    assert option_ids(model("opus"), "effort") ==
-             ~w(low medium high xhigh max ultracode ultrathink)
+    assert option_ids(model("opus"), "effort") == ~w(low medium high xhigh max ultrathink)
 
     # `opus` resolves to Opus 5.5, which runs a fixed 1M window: no context window choice.
-    assert descriptor_ids(model("opus")) == ~w(effort fastMode)
+    assert descriptor_ids(model("opus")) == ~w(effort fastMode ultracode)
 
     # An id that names its context window offers no other.
-    assert descriptor_ids(model("claude-fable-5-1[1m]")) == ~w(effort)
+    assert descriptor_ids(model("claude-fable-5-1[1m]")) == ~w(effort ultracode)
 
     # The manifest has no effort for Haiku 4.5, nor does the CLI; thinking stays.
     assert descriptor_ids(model("claude-haiku-4-5-20251001")) == ~w(thinking)
@@ -194,8 +193,8 @@ defmodule HalC2.ClaudeProviderTest do
                end)
 
       # The CLI's levels and no fast mode, with what the manifest runs otherwise.
-      assert descriptor_ids(sonnet) == ~w(effort)
-      assert option_ids(sonnet, "effort") == ~w(low medium high xhigh max ultracode ultrathink)
+      assert descriptor_ids(sonnet) == ~w(effort ultracode)
+      assert option_ids(sonnet, "effort") == ~w(low medium high xhigh max ultrathink)
     end
 
     System.delete_env("ANTHROPIC_BASE_URL")
@@ -232,6 +231,17 @@ defmodule HalC2.ClaudeProviderTest do
     # A Claude 5 alias keeps its name, with the 1M suffix its fixed window runs under.
     assert %{model: "opus[1m]", effort: "xhigh", settings: %{"ultracode" => true}} =
              Provider.launch("opus", %{"effort" => "ultracode"})
+
+    # Ultracode is a switch beside the effort, and off is said too (upstream #27034).
+    for on <- [true, false] do
+      assert %{effort: "high", settings: %{"ultracode" => ^on}} =
+               Provider.launch("opus", %{"effort" => "high", "ultracode" => on})
+    end
+
+    assert %{effort: "xhigh", settings: %{"ultracode" => false}} =
+             Provider.launch("opus", %{"effort" => "ultracode", "ultracode" => false})
+
+    refute Map.has_key?(Provider.launch("opus", %{"effort" => "high"}).settings, "ultracode")
 
     assert %{model: "opus[1m]", context_window: 1_000_000} =
              Provider.launch("opus", %{"contextWindow" => "200k"})
@@ -446,7 +456,6 @@ defmodule HalC2.ClaudeProviderTest do
   # Upstream #32951: where the MC looks, which a relative folder alone does not say.
   test "the sign-in hint of an instance names its folder in full" do
     for name <- ["API_KEY", "AUTH_TOKEN"], do: with_env("ANTHROPIC_#{name}", nil)
-    with_env("CLAUDE_CONFIG_DIR", nil)
     with_env("FAKE_CLAUDE_AUTH_STATUS", ~s({"loggedIn":false,"authMethod":"none"}))
     on_exit(fn -> HalC2.Settings.update(&Map.delete(&1, "providerInstances")) end)
 
@@ -537,10 +546,9 @@ defmodule HalC2.ClaudeProviderTest do
   end
 
   test "a claude that vanishes before its sign-in read does not strand it", %{tmp_dir: dir} do
-    # The binary is gone by the time the read spawns it, so System.cmd raises
-    # :enoent inside the read's task. Driven synchronously (land_auth_read is
-    # what the background task runs): the read lands :unreadable instead of
-    # the raise killing the landing task and stranding the claim.
+    # The binary is gone by the time the read spawns it. Driven synchronously
+    # (land_auth_read is what the background task runs): the read lands
+    # :unreadable, so the claim is free again.
     path = Path.join(dir, "no-such-claude")
     key = {"claudeAgent", path, 7}
     on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
@@ -549,6 +557,45 @@ defmodule HalC2.ClaudeProviderTest do
     Provider.land_auth_read(key, "claudeAgent", path, 1)
     assert {:unreadable, _at} = Provider.auth_lookup(key)
     assert Provider.auth_claim(key, 2)
+  end
+
+  test "a check that ignores SIGTERM is ended at its deadline, and the entry says so",
+       %{tmp_dir: dir} do
+    [path, pids] = for name <- ["stuck-claude", "pids"], do: Path.join(dir, name)
+    File.write!(pids, "")
+    on_exit(fn -> File.rm(pids) end)
+
+    File.write!(path, """
+    #!/bin/sh
+    trap '' TERM
+    echo $$ >> '#{pids}'
+    while [ -e '#{pids}' ]; do sleep 0.1; done
+    """)
+
+    File.chmod!(path, 0o755)
+    Application.put_env(:hal_c2, :claude_health_timeout_ms, 500)
+    on_exit(fn -> Application.delete_env(:hal_c2, :claude_health_timeout_ms) end)
+
+    key = {"claudeAgent", path, 11}
+    on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
+    assert Provider.auth_claim(key, 1)
+    Provider.land_auth_read(key, "claudeAgent", path, 1)
+    assert {:timed_out, _at} = Provider.auth_lookup(key)
+
+    Application.put_env(:hal_c2, :claude_command, [path])
+    :ok = Provider.load()
+
+    assert %{
+             "status" => "error",
+             "message" =>
+               "Claude Agent CLI is installed but failed to run. Timed out while running command."
+           } = Provider.entry()
+
+    started = pids |> File.read!() |> String.split()
+    assert length(started) >= 2
+
+    for pid <- started,
+        do: assert({_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
   end
 
   test "a relative --add-dir without a session folder offers no skills", %{tmp_dir: dir} do
@@ -754,6 +801,110 @@ defmodule HalC2.ClaudeProviderTest do
 
     assert thinking_launch.model == "claude-haiku-4-5-proxy"
     assert thinking_launch.settings["alwaysThinkingEnabled"] == true
+  end
+
+  # A gateway in Claude's settings file, whose models Claude Code asks for behind its
+  # answer. The FIFO reads "saved" once it has them and ends with that Claude's process.
+  defp behind_gateway(dir, env, rows) do
+    File.write!(Path.join(dir, "settings.json"), JSON.encode!(%{"env" => env}))
+    fifo = Path.join(dir, "gateway")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+    HalC2.Test.Env.put_system("CLAUDE_CONFIG_DIR", dir)
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_GATEWAY_MODELS", JSON.encode!(rows))
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_GATEWAY_FIFO", fifo)
+    Task.async(fn -> System.cmd("timeout", ["20", "cat", fifo]) end)
+  end
+
+  @gateway %{
+    "ANTHROPIC_BASE_URL" => "https://gateway.test",
+    "ANTHROPIC_AUTH_TOKEN" => "[REDACTED]",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => 1,
+    "CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS" => "2000"
+  }
+  @relay %{
+    "value" => "claude-relay-1",
+    "displayName" => "Relay 1",
+    "supportsEffort" => true,
+    "supportedEffortLevels" => ~w(low high),
+    "supportsFastMode" => true
+  }
+
+  test "a check leaves Claude Code the time to ask its gateway for models, and no more",
+       %{tmp_dir: dir} do
+    reports([
+      %{"value" => "default", "displayName" => "Default", "resolvedModel" => "claude-opus-5-5"}
+    ])
+
+    gateway = behind_gateway(dir, @gateway, [@relay])
+
+    :ok = Provider.load()
+    assert model("claude-relay-1") == nil
+    # The whole of it: the process ended by itself, with nothing reading it again.
+    assert {"saved", 0} = Task.await(gateway, HalC2.Test.Wait.ms() + 20_000)
+
+    :ok = Provider.load()
+
+    assert %{"name" => "Relay 1", "isCustom" => false, "isDefault" => false} =
+             model("claude-relay-1")
+
+    assert descriptor_ids(model("claude-relay-1")) == ["effort"]
+    assert option_ids(model("claude-relay-1"), "effort") == ~w(default low high)
+
+    # Its default asks Claude Code for none, and so does no choice at all.
+    for {picked, sent} <- [
+          {%{}, nil},
+          {%{"effort" => "default"}, nil},
+          {%{"effort" => "high"}, "high"}
+        ],
+        do: assert(Provider.launch("claude-relay-1", picked).effort == sent)
+  end
+
+  test "behind a gateway, the CLI's default pointer is the model it points at", %{tmp_dir: dir} do
+    default = &%{"value" => "default", "displayName" => "Default", "resolvedModel" => &1}
+    behind_gateway(dir, @gateway, [])
+    # One the manifest's default runs on.
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_VERSION", "2.1.400")
+
+    for {resolved, slug, run} <- [
+          {"claude-opus-4-6[1m]", "claude-opus-4-6", "claude-opus-4-6[1m]"},
+          {"claude-relay-1", "claude-relay-1", "default"},
+          {"acme-opus", "acme-opus", "default"}
+        ] do
+      reports([default.(resolved), @relay])
+      :ok = Provider.load()
+
+      assert model("default") == nil
+      assert [%{"slug" => ^slug, "aliases" => aliases}] = Enum.filter(models(), & &1["isDefault"])
+      # A thread saved on the pointer still finds a model, and still starts on it.
+      assert "default" in aliases
+      assert Provider.launch("default", %{}).model == run
+    end
+
+    # A pointer that names no model leaves the manifest's default.
+    reports([%{"value" => "default"}, @relay])
+    :ok = Provider.load()
+    assert model("default") == nil
+    assert [%{"slug" => "claude-" <> _}] = Enum.filter(models(), & &1["isDefault"])
+  end
+
+  test "a gateway Claude Code asks for no models lists the CLI's rows as they are", %{
+    tmp_dir: dir
+  } do
+    reports([%{"value" => "default", "resolvedModel" => "claude-opus-5-5"}, @relay])
+    behind_gateway(dir, @gateway, [])
+
+    for changed <- [
+          %{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => false},
+          %{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => "0"},
+          %{"CLAUDE_CODE_USE_VERTEX" => "1"},
+          %{"ANTHROPIC_BASE_URL" => "https://api.anthropic.com"}
+        ] do
+      env = Map.merge(@gateway, changed)
+      File.write!(Path.join(dir, "settings.json"), JSON.encode!(%{"env" => env}))
+      :ok = Provider.load()
+      assert model("default"), inspect(Map.keys(changed))
+      assert option_ids(model("claude-relay-1"), "effort") == ~w(low high)
+    end
   end
 
   # The account's own config directory is set by the dispatcher, so asked of the CLI

@@ -81,7 +81,7 @@ step(
   async (ctx: World, _remote: string) => {
     await pick(ctx, "SSH");
     expect(ctx.fake!.calls.filter((call) => call.method === "publishRepository")).toMatchObject([
-      { args: [{ repository: "acme/notes", protocol: "ssh" }] },
+      { args: [{ repository: "acme/notes", protocol: "ssh" }, "p1"] },
     ]);
     // The MC's own words, so the user knows the repository exists.
     expect(ctx.host!.state.get("status")).toMatchObject({

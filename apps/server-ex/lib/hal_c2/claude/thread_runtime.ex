@@ -35,6 +35,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
+  alias HalC2.Claude.TurnUsage
   alias HalC2.Orchestration
 
   alias HalC2.Orchestration.{
@@ -49,7 +50,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.StreamState
 
-  @state_version 14
+  @state_version 15
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -508,7 +509,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       state.launch ||
         Provider.launch(turn.model, Map.get(turn, :options, %{}), Entities.instance(ids))
 
-    turn = turn |> Map.put(:ids, ids) |> Map.put(:launch, launch)
+    turn =
+      turn
+      |> Map.put(:ids, ids)
+      |> Map.put(:launch, launch)
+      |> Map.put(:spent, TurnUsage.new())
+
     wake = state.wake || %{open: false, buffer: nil}
     buffer = Enum.reverse(wake.buffer || [])
     last_ids = state.last_ids
@@ -568,6 +574,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   def handle_call({:take_turn, %{ids: ids} = turn}, _from, state) do
+    turn = Map.put(turn, :spent, TurnUsage.new())
     # The user's run holds the thread working now.
     state = release_notices(state)
     last_ids = state.last_ids
@@ -758,6 +765,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     uuid = HalC2.Environment.uuid4()
     urgent = Map.get(message, :priority, :now) != :next
     priority = if urgent, do: "now", else: "next"
+    state = if urgent, do: background_subagents(state), else: state
     Session.send_message(state.session, content, priority: priority, uuid: uuid)
 
     state =
@@ -1015,6 +1023,33 @@ defmodule HalC2.Claude.ThreadRuntime do
     :exit, {reason, {GenServer, :call, _}} when reason != :timeout -> {:error, :closed}
   end
 
+  # The user's steer cuts what Claude is at, the subagents it waits on with it. Each is
+  # asked to go on in the background first (Upstream #19210), its own subagents staying
+  # with it. One Claude does not move, or not in time, leaves the steer to go out as it
+  # is: `:claude_background_timeout_ms` bounds the wait for them all.
+  defp background_subagents(state) do
+    timeout = Application.get_env(:hal_c2, :claude_background_timeout_ms, 5_000)
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    for {tool, %{sub: %{}, background: false} = work} <- state.work,
+        not nested?(work),
+        background_subagent?(state.session, tool, deadline),
+        reduce: state do
+      state -> put_in(state.work[tool].background, true)
+    end
+  end
+
+  defp background_subagent?(session, tool, deadline) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    case Session.control(session, "background_tasks", %{"tool_use_id" => tool}, left) do
+      {:ok, answer} -> Map.get(answer, "backgrounded", true)
+      _held_or_refused -> false
+    end
+  catch
+    :exit, _ -> false
+  end
+
   # A Stop the thread recorded that the save does not hold as sent: the MC went between
   # the two, before this runtime asked Claude to stop or before it saved that it had.
   # The interrupt goes out now, or the turn would run on (hal-c2#3375).
@@ -1248,6 +1283,18 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  # A turn of a goal is over. While a task the thread delegated is still to wake it, the
+  # goal's check could only find it running and prompt Claude again, so the turn ends here
+  # and the goal waits for that wake (upstream #30646; `Delegation.goal_waits?/1`).
+  def handle_info({:claude, session, {:stop_hook, id}}, state) do
+    held? =
+      match?(%{"status" => "active"}, state.goal) and
+        Orchestration.Delegation.wake_due?(state.thread_id)
+
+    Session.answer_stop_hook(session, id, if(held?, do: :stop, else: :go_on))
+    {:noreply, Map.put(state, :goal_held, held?)}
+  end
+
   def handle_info({:claude, session, {:dialog, id, _kind, _payload}}, %{turn: nil} = state) do
     Session.answer_dialog(session, id, :cancelled)
     {:noreply, state}
@@ -1291,6 +1338,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     state =
       cond do
+        # Stopped before the CLI took its prompt, which went with the CLI.
+        state.turn && state.interrupted && prompt_unstarted?(state) ->
+          unsent(state, state.turn)
+          end_turn(put_in(state.turn[:unsent], true), "interrupted", nil)
+
         state.turn && state.interrupted ->
           end_turn(state, "interrupted", nil)
 
@@ -1580,8 +1632,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_wake(wake), do: wake
 
   # A turn from before v13 did not record whether Claude answered in it, so it may
-  # have: its run keeps room for an answer (`answerless?/1`).
-  defp upgrade_turn(%{turn: %{}} = state, v) when v < 13, do: answered(state)
+  # have: its run keeps room for an answer (`answerless?/1`). One from before v15 did
+  # not count the parts a steer had ended, so its usage may lack some.
+  defp upgrade_turn(%{turn: %{}} = state, v) when v < 15 do
+    state = if v < 13, do: answered(state), else: state
+    put_in(state.turn[:spent], TurnUsage.new(false))
+  end
+
   defp upgrade_turn(state, _v), do: state
 
   # Asks from before v14 were sorted into `mode_asks` by a list of the reasons that
@@ -2194,7 +2251,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp handed_over(state, turn, fork) do
-    turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+    turn = HalC2.Orchestration.Handoff.not_carried(turn)
 
     with {:ok, state} <- ensure_session(state, turn) do
       not_carried(state, turn, fork)
@@ -2288,11 +2345,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp semver(_text), do: nil
 
-  # Fast mode left off launches as it does unset.
-  defp plain_launch(%{settings: %{"fastMode" => false} = settings} = launch),
-    do: %{launch | settings: Map.delete(settings, "fastMode")}
-
-  defp plain_launch(launch), do: launch
+  # Fast mode and Ultracode left off launch as they do unset.
+  defp plain_launch(%{settings: settings} = launch) do
+    off = for {key, false} <- settings, key in ["fastMode", "ultracode"], do: key
+    %{launch | settings: Map.drop(settings, off)}
+  end
 
   # A new process would end the background work Claude runs, so a turn on another model
   # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
@@ -2601,6 +2658,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       resume_at: fork_or(turn, :turn, Map.get(turn, :head)),
       fork_session: Map.get(turn, :fork) != nil,
       partial_messages: true,
+      stop_hook: true,
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
       tools: if(Map.get(turn, :read_only), do: ["Read", "Glob", "Grep"]),
       mcp: turn.launch.mcp,
@@ -2749,12 +2807,29 @@ defmodule HalC2.Claude.ThreadRuntime do
        add_dirs: [HalC2.Attachments.dir()],
        # The instance's variables in settings (such as CLAUDE_CONFIG_DIR) reach Claude,
        # over the project's environment when the project loads it.
-       env: HalC2.ProjectEnvironment.for_turn(turn, session_env(turn), command),
+       env:
+         turn
+         |> HalC2.ProjectEnvironment.for_turn(session_env(turn), command)
+         |> await_mcp(opts[:resume], Entities.instance(turn.ids)),
        durable: state.thread_id,
        # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
        contain: Map.get(turn, :contain),
        command: command
      )}
+  end
+
+  # A resumed conversation may call at once the MCP tools it knows, so Claude connects its
+  # servers first: "0" makes it wait for them at startup, five seconds at most (Claude
+  # Code's environment variables reference). The user's own value stands, wherever they
+  # set it (upstream #34822).
+  @nonblocking "MCP_CONNECTION_NONBLOCKING"
+
+  defp await_mcp(env, nil, _instance), do: env
+
+  defp await_mcp(env, _resume, instance) do
+    if List.keymember?(env, @nonblocking, 0) or Provider.env_value(instance, @nonblocking) != nil,
+      do: env,
+      else: env ++ [{@nonblocking, "0"}]
   end
 
   # The environment of the turn's `claude`. Its MCP client gives up on a tool after 60 s
@@ -2881,7 +2956,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       %{turn: %{held: result}} ->
         status = if state.interrupted, do: "interrupted", else: "completed"
-        state |> goal_met(status, result["terminal_reason"]) |> end_turn(status, nil)
+        goal_turn_ended(state, status, nil, result["terminal_reason"])
 
       %{wake: %{open: true}} ->
         %{state | wake: nil}
@@ -2939,10 +3014,12 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case state.turn do
       %{prompt: %{} = prompt} ->
-        if echoes_prompt?(result, prompt), do: message(result, state), else: answered(state)
+        if echoes_prompt?(result, prompt),
+          do: message(result, state),
+          else: state |> spent_part(result) |> answered()
 
       _ ->
-        state
+        spent_part(state, result)
     end
   end
 
@@ -2954,7 +3031,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        when not state.interrupted do
     if other_turn?(result, prompt) do
       Logger.info("claude result for a turn of its own: #{inspect(result["origin"])}")
-      if empty_turn?(result), do: state, else: answered(state)
+      if empty_turn?(result), do: state, else: state |> spent_part(result) |> answered()
     else
       message(result, state)
     end
@@ -3347,12 +3424,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   # process (`session` was another) ended the wake. A wake that already ended keeps
   # its messages for its own run.
   defp take_wake(%{wake: %{open: true} = wake} = state, session) do
-    state =
-      replay(
-        %{state | wake: nil},
-        wake,
-        (wake.buffer || []) |> Enum.reverse() |> Enum.reject(&result?/1)
-      )
+    {results, messages} = Enum.split_with(Enum.reverse(wake.buffer || []), &result?/1)
+    state = replay(%{state | wake: nil}, wake, messages)
+    state = Enum.reduce(results, state, &spent_part(&2, &1))
 
     if state.session == session,
       do: {%{state | wake: %{open: true, buffer: []}}, [priority: "now"]},
@@ -3739,11 +3813,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The part of a steered turn that the new message cut short; the turn goes on.
   defp claude_message(
-         %{"type" => "result", "terminal_reason" => reason},
+         %{"type" => "result", "terminal_reason" => reason} = result,
          %{steered: true} = state
        )
        when reason in ["aborted_streaming", "aborted_tools"] and not state.interrupted,
-       do: %{state | steered: false}
+       do: %{spent_part(state, result) | steered: false}
 
   # Claude changed model rather than answer on the refused one: its own notice is
   # shown and the turn carries on.
@@ -3768,6 +3842,13 @@ defmodule HalC2.Claude.ThreadRuntime do
        )
        when not is_map_key(message, "prevent_continuation") or
               :erlang.map_get("prevent_continuation", message) != true,
+       do: state
+
+  # The MC's own Stop hook held the goal (`goal_held`): nothing to warn of.
+  defp claude_message(
+         %{"type" => "system", "subtype" => "informational", "prevent_continuation" => true},
+         %{goal_held: true} = state
+       ),
        do: state
 
   # Claude's notices above info level, such as a hook's reason for blocking the prompt
@@ -3797,7 +3878,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     if empty_turn?(result) do
       update_in(state.turn, &Map.put_new(&1, :held, result))
     else
-      state = state |> record_usage(result) |> result_answer(result)
+      state = state |> spent_part(result, :last) |> record_usage(result) |> result_answer(result)
 
       # The turn that follows uses the context anew, and may say so only in its result.
       held = %{
@@ -3829,7 +3910,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         true -> "completed"
       end
 
-    state = record_usage(state, result)
+    state = state |> spend(result, :last) |> record_usage(result)
 
     # A turn Claude answered only in its result shows that as the answer.
     state = if status == "completed", do: result_answer(state, result), else: state
@@ -3847,7 +3928,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           limit
       end
 
-    state |> goal_met(status, reason) |> end_turn(status, failure)
+    goal_turn_ended(state, status, failure, reason)
   end
 
   defp claude_message(_message, state), do: state
@@ -4182,6 +4263,47 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp goal_met(state, _status, _reason), do: %{state | goal_checked: false}
 
+  # Ends the turn, its goal met, or held by the MC's own Stop hook (`:stop_hook`). Another
+  # hook that stops Claude gives the same reason, and its goal is not the MC's to resume.
+  # The hold stays through turns Claude does not check its goal in (a `/goal` that asks for
+  # its state), and ends with Claude's own check, or a turn that failed with nothing to
+  # wake the thread again.
+  defp goal_turn_ended(state, status, failure, reason) do
+    state = goal_met(state, status, reason)
+
+    cond do
+      state[:goal_held] == true and {status, reason} == {"completed", "stop_hook_prevented"} ->
+        hold_goal(state, state.turn.ids.run)
+
+      state[:goal_held] == false or
+          (status == "failed" and not Orchestration.Delegation.wake_due?(state.thread_id)) ->
+        hold_goal(state, nil)
+
+      true ->
+        :ok
+    end
+
+    end_turn(state, status, failure)
+  end
+
+  # The run the goal is held after, for a delegated task (`Delegation.goal_waits?/1`).
+  defp hold_goal(state, run_id) do
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(stream, "provider-thread", state.turn.ids.provider_thread, fn
+          %{"goalHeldAfter" => _} = thread when run_id == nil ->
+            Map.delete(thread, "goalHeldAfter")
+
+          %{} = thread when run_id != nil ->
+            Map.put(thread, "goalHeldAfter", run_id)
+
+          _ ->
+            nil
+        end)
+      ]
+    end)
+  end
+
   defp provider_goal(state, ids) do
     HalC2.Streams.read(
       state.thread_id,
@@ -4203,7 +4325,7 @@ defmodule HalC2.Claude.ThreadRuntime do
             stream,
             "provider-thread",
             ids.provider_thread,
-            &Map.put(&1, "goal", goal)
+            &(&1 |> Map.put("goal", goal) |> keep_hold(state.goal))
           )
         ]
       end)
@@ -4211,6 +4333,14 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     %{state | goal: goal}
   end
+
+  # What held the goal (`hold_goal/2`) says nothing of another, or of one that is met.
+  defp keep_hold(%{"goal" => %{"status" => "active", "objective" => same}} = thread, %{
+         "objective" => same
+       }),
+       do: thread
+
+  defp keep_hold(thread, _goal), do: Map.delete(thread, "goalHeldAfter")
 
   defp task_progress(task, state) do
     state =
@@ -4350,6 +4480,44 @@ defmodule HalC2.Claude.ThreadRuntime do
     if is_map(usage) and counted?(usage),
       do: write_usage(state, usage, reported_window(state, result)),
       else: state
+  end
+
+  # Counts what `result` says the part of the turn it ended used (`TurnUsage`).
+  defp spend(state, result, place) do
+    spent = state.turn[:spent] || TurnUsage.new(false)
+    put_in(state.turn[:spent], TurnUsage.add(spent, result, place))
+  end
+
+  # The same for a part the turn goes on after, recorded at once: were this runtime
+  # lost before the turn ends, the turn would keep what was measured.
+  defp spent_part(state, result, place \\ :more) do
+    state = spend(state, result, place)
+    commit(state, fn stream -> [measured(state, stream, "running")] end)
+    state
+  end
+
+  # The turn's own usage so far; the context's is `write_usage/3`'s.
+  defp measured(state, stream, status) do
+    run = state.turn.ids.run
+
+    subagents =
+      stream
+      |> StreamState.list("subagent")
+      |> Enum.any?(&(&1["origin"] == "provider_native" and NativeSubagent.run(&1) == run))
+
+    usage =
+      TurnUsage.report(
+        state.turn[:spent] || TurnUsage.new(false),
+        status == "completed",
+        subagents
+      )
+
+    Orchestration.upsert(
+      stream,
+      "provider-turn",
+      state.turn.ids.provider_turn,
+      &(&1 && Map.put(&1, "turnTokenUsage", usage))
+    )
   end
 
   defp counted?(usage),
@@ -5107,14 +5275,17 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
        )
        when is_list(content) do
-    {origin, owner_model} =
+    {origin, owner} =
       case running_subagent(state, parent) do
-        {_tool, work} -> {work_origin(work), recorded_model(state, work)}
-        nil -> {nil, nil}
+        {_tool, work} ->
+          {work_origin(work),
+           %{owner_model: recorded_model(state, work), owner: owner_item(work)}}
+
+        nil ->
+          {nil, %{}}
       end
 
-    launched =
-      for block <- content, parent_work?(block), do: Map.put(block, :owner_model, owner_model)
+    launched = for block <- content, parent_work?(block), do: Map.merge(block, owner)
 
     state
     |> parent_work(launched, origin)
@@ -5158,6 +5329,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: StreamState.get(HalC2.Streams.state(state.thread_id), "subagent")[id]["model"]
 
   defp recorded_model(_state, _work), do: nil
+
+  # The timeline item of the subagent of `work`: `NativeSubagent` names it by the
+  # subagent's id, so a handle that does not say it is still answered.
+  defp owner_item(%{sub: %{id: id}}), do: "turn-item:subagent:" <> id
+  defp owner_item(_work), do: nil
 
   defp parent_work?(%{"type" => "tool_use", "name" => "Monitor"}), do: true
   defp parent_work?(block), do: background_launch?(block)
@@ -5340,6 +5516,14 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     {kind, fields} = tool_kind(name, input, block["presentation"])
+
+    # What a subagent left running says whose it is: a restart that ends it names the
+    # subagent to resume (`HalC2.Orchestration.Recovery`).
+    fields =
+      if owner = block[:owner],
+        do: Map.put(fields, "parentItemId", owner),
+        else: fields
+
     ensure_item(state, tool_id, kind, Map.put(fields, :native_name, name))
   end
 
@@ -5780,19 +5964,21 @@ defmodule HalC2.Claude.ThreadRuntime do
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
-    if head = state.turn[:head] do
-      commit(state, fn stream ->
-        [
+    commit(state, fn stream ->
+      head = state.turn[:head]
+
+      [
+        measured(state, stream, status),
+        head &&
           Orchestration.upsert(
             stream,
             "provider-turn",
             state.turn.ids.provider_turn,
             &recorded_head(&1, head, turn_session(state.turn))
           ),
-          kept_head(state.turn, status, stream)
-        ]
-      end)
-    end
+        head && kept_head(state.turn, status, stream)
+      ]
+    end)
 
     # Claude's own word that it never started a turn for the prompt, recorded on the
     # run before it ends: no answer or usage report follows, so the handoff's room
@@ -5815,7 +6001,15 @@ defmodule HalC2.Claude.ThreadRuntime do
     wake = if match?(%{buffer: [_ | _]}, state.wake), do: state.wake
     if match?(%{refused: true}, wake), do: send(self(), {:wake_refused, wake.message_id})
     finish(state, status, failure)
-    %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}, wake: wake}
+
+    Map.merge(state, %{
+      turn: nil,
+      items: %{},
+      blocks: %{},
+      requests: %{},
+      wake: wake,
+      goal_held: nil
+    })
   end
 
   # Claude took a steer in when it says it started it, or a result names it; until then

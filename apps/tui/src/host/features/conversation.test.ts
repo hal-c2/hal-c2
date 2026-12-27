@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { createConversationFeature, filePaths } from "./conversation.ts";
+import { createConversationFeature, filePaths, fileReferences } from "./conversation.ts";
 import type { FeatureKit, FeatureWorkspace } from "./kit.ts";
 
 describe("filePaths", () => {
@@ -12,6 +12,25 @@ describe("filePaths", () => {
 
   it("leaves out URLs and paths that climb out of the project", () => {
     expect(filePaths("Read https://example.com/a.md and ../other/notes.md")).toEqual([]);
+  });
+});
+
+describe("fileReferences", () => {
+  it("takes links and paths with a line, and a link without one", () => {
+    expect(
+      fileReferences(
+        "See [the plan](./notes/plan.md), [the cart](src/cart.ts#L42), [it](a.ts:3) and b.ts:7.",
+      ),
+    ).toEqual([
+      { path: "notes/plan.md", line: null },
+      { path: "src/cart.ts", line: 42 },
+      { path: "a.ts", line: 3 },
+      { path: "b.ts", line: 7 },
+    ]);
+  });
+
+  it("leaves out URLs and bare paths without a line", () => {
+    expect(fileReferences("Read [it](https://example.com/a.md) and README.md")).toEqual([]);
   });
 });
 
@@ -56,6 +75,54 @@ describe("editing a file the conversation names as a page", () => {
     const { ids, dispatched } = offered(remote);
     expect(ids).not.toContain("reference.space");
     expect(dispatched).toEqual([]);
+  });
+});
+
+describe("opening a file the conversation names", () => {
+  const at = (minute: number) => `2026-09-23T10:0${minute}:00.000Z`;
+  const entered = (minute: number, command: string) => ({
+    createdAt: at(minute),
+    payload: { itemType: "command_execution", data: { item: { command } } },
+  });
+  const cited = (minute: number, path: string) => ({
+    createdAt: at(minute),
+    text: `See [it](${path}).`,
+  });
+
+  /** The menu's rows, and what choosing each opens. */
+  const menu = (detail: unknown) => {
+    const rows: unknown[] = [];
+    const kit = {
+      store: { getState: () => ({ detail }) },
+      workspace: () => ({ cwd: "/w" }),
+      citations: () => [],
+      dispatch: (_action: string, payload: unknown) => rows.push(payload) > 0,
+      menu: (spec: {
+        options: ReadonlyArray<{ value: string; label: string; description?: string }>;
+        onChoose: (value: string) => void;
+      }) => {
+        for (const { value, label, description } of spec.options) {
+          rows.push(description ? `${label} (${description})` : label);
+          spec.onChoose(value);
+        }
+      },
+    } as unknown as FeatureKit;
+    createConversationFeature(kit).dispatch("reference.open", undefined);
+    return rows;
+  };
+
+  it("tells the same name in two checkouts apart", () => {
+    expect(
+      menu({
+        activities: [entered(1, "cd /srv/a && ls"), entered(3, "cd /srv/b && ls")],
+        messages: [cited(2, "notes/plan.md"), cited(4, "notes/plan.md"), cited(5, "notes/plan.md")],
+      }),
+    ).toEqual([
+      "notes/plan.md (Cited from /srv/b)",
+      { path: "notes/plan.md", line: null, checkouts: ["/srv/b", "/srv/a"] },
+      "notes/plan.md (Cited from /srv/a)",
+      { path: "notes/plan.md", line: null, checkouts: ["/srv/a"] },
+    ]);
   });
 });
 

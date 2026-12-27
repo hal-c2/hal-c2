@@ -4,12 +4,14 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   import ExUnit.Assertions
 
   alias HalC2.Orchestration.{Entities, Handoff}
+  alias HalC2.Test.CallTrace
   alias HalC2.Test.Mc.World
 
   @models %{
     "codex" => "gpt-5.4",
     "claudeAgent" => "claude-haiku",
     "claude-work" => "claude-haiku",
+    "codex-work" => "gpt-5.4",
     "opencode" => "openai/gpt-5"
   }
   @working ~w(pending running waiting)
@@ -388,14 +390,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   # instance's thread (`FAKE_CODEX_INSTANCE`), as a Codex in another home cannot.
   step ~r/^an?(?:other| second) Codex instance "(?<instance>[^"]+)" with its own home$/,
        %{args: [instance]} = context do
-    variable = %{"name" => "FAKE_CODEX_INSTANCE", "value" => instance}
-
-    World.merge_settings(%{
-      "providerInstances" => %{
-        instance => %{"driver" => "codex", "enabled" => true, "environment" => [variable]}
-      }
-    })
-
+    codex_instance(instance)
     context
   end
 
@@ -1513,6 +1508,12 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   end
 
   step "the background command keeps running", context do
+    if context[:antigravity_command],
+      do: HalC2.Steps.Providers.AntigravityRest.command_kept(context),
+      else: codex_command_kept(context)
+  end
+
+  defp codex_command_kept(context) do
     pid = context[:codex_pid] || elem(context.live, 1)
     refute_received {:DOWN, _, :process, ^pid, _}
     assert Process.alive?(pid)
@@ -2426,6 +2427,102 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  # --- a message its agent never got (hal-c2#4060, #4185) ----------------------------
+
+  # Codex is held at opening the thread, so it is not asked to start the turn yet.
+  step "the user sent {string} to {string} and stopped it before Codex got it",
+       %{args: [text, thread]} = context do
+    {runtime, _} = World.codex_runtime(context, thread)
+    :ok = GenServer.call(runtime, :release)
+    hold = Path.join(context.mc.home, "hold-open")
+    File.write!(hold, "")
+    World.put_os_env("FAKE_CODEX_HOLD_OPEN", hold)
+
+    CallTrace.calls(
+      {HalC2.JsonRpc.Connection, :call, 3},
+      [[:_, "thread/resume", :_], [:_, "thread/start", :_]]
+    )
+
+    sending = Task.async(fn -> World.dispatch_message(context, thread, text).reply end)
+    assert_receive {:trace, _, :call, {_, :call, [_, "thread/" <> _, _]}}, 30_000
+
+    # The composer's Stop.
+    stop = %{"type" => "run.interrupt", "stopDelegated" => true, "stopDelegatedBy" => []}
+    stopping = Task.async(fn -> change(context, thread, stop) end)
+
+    World.await_state(
+      context,
+      thread,
+      &Enum.any?(HalC2.StreamState.list(&1, "turn-item"), fn item ->
+        item["type"] == "run_interrupt_request"
+      end),
+      30_000
+    )
+
+    File.rm!(hold)
+    assert {:ok, _} = Task.await(sending, 30_000)
+    assert {:ok, _} = Task.await(stopping, 30_000)
+    World.await_latest_run(context, thread, "interrupted", 30_000)
+    refute Enum.any?(World.provider_inputs(context), &(JSON.encode!(&1) =~ text))
+    context
+  end
+
+  # Codex refuses to open the thread, so it is never asked to start the turn.
+  step "the user sent {string} to {string} and its run failed before Codex got it",
+       %{args: [text, thread]} = context do
+    {runtime, _} = World.codex_runtime(context, thread)
+    :ok = GenServer.call(runtime, :release)
+    refusal = Path.join(context.mc.home, "refuse-open")
+    File.write!(refusal, "Invalid request: unknown variant `x`")
+    World.put_os_env("FAKE_CODEX_REFUSE_OPEN", refusal)
+
+    World.dispatch_message(context, thread, text)
+    World.await_latest_run(context, thread, "failed", 30_000)
+    refute Enum.any?(World.provider_inputs(context), &(JSON.encode!(&1) =~ text))
+
+    File.rm!(refusal)
+    context
+  end
+
+  step ~r/^the user sends "(?<text>[^"]+)" to "(?<thread>[^"]+)" for (?<agent>the same agent|another account of Codex|another agent)$/,
+       %{args: [text, thread, agent]} = context do
+    instance =
+      case agent do
+        "the same agent" -> "codex"
+        "another account of Codex" -> codex_instance("codex-work")
+        "another agent" -> "claudeAgent"
+      end
+
+    context = carry_on(context, thread, text, instance)
+
+    assert %{"status" => "completed", "providerInstanceId" => ^instance} =
+             World.latest_run(context, thread)
+
+    context
+  end
+
+  step "the agent is given {string} once, ahead of {string}",
+       %{args: [text, message]} = context do
+    assert [_before, history] = String.split(prompt(context), "User: #{text}")
+    assert String.ends_with?(history, message)
+    context
+  end
+
+  step "it is told that the user stopped that run", context do
+    assert prompt(context) =~ "the user stopped this run, and its agent never got this message"
+    context
+  end
+
+  step "it is told that the run failed before it began", context do
+    assert prompt(context) =~ "failed before it began: its agent never got this message"
+    context
+  end
+
+  step "the agent is not given {string} again", %{args: [text]} = context do
+    refute prompt(context) =~ text
+    context
+  end
+
   # --- long tool output --------------------------------------------------------------
 
   step "a finished turn of {string} has a very long tool output", %{args: [thread]} = context do
@@ -2492,6 +2589,19 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     do: message == Handoff.left_busy_refusal()["message"]
 
   defp refused_as_busy?(_reply), do: false
+
+  # Another account of Codex, whose fake names its threads and turns after it.
+  defp codex_instance(instance) do
+    variable = %{"name" => "FAKE_CODEX_INSTANCE", "value" => instance}
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        instance => %{"driver" => "codex", "enabled" => true, "environment" => [variable]}
+      }
+    })
+
+    instance
+  end
 
   # Sends `text` to go to `instance`, as the composer does with what it shows.
   defp carry_on(context, thread, text, instance) do

@@ -26,7 +26,10 @@ defmodule HalC2.Steps.Settings.Updates do
   @latest "9.9.9"
   @drivers %{"Codex" => "codex", "Claude" => "claudeAgent"}
 
-  # A provider CLI: `--version` and Claude's own `update`.
+  @fake_codex Path.expand("../../support/fake_codex.py", __DIR__)
+
+  # A provider CLI: `--version`, Claude's own `update`, and Codex's app-server, which
+  # answers the check after an update.
   @cli """
   #!/bin/sh
   dir=$(dirname "$(readlink -f "$0")")
@@ -36,6 +39,7 @@ defmodule HalC2.Steps.Settings.Updates do
       [ -f "$dir/delay" ] && sleep "$(cat "$dir/delay")"
       if [ -f "$dir/stderr" ]; then cat "$dir/stderr" >&2; exit 1; fi
       echo 9.9.9 > "$dir/version" ;;
+    *) exec python3 -u #{sh(@fake_codex)} "$@" ;;
   esac
   """
 
@@ -850,7 +854,7 @@ defmodule HalC2.Steps.Settings.Updates do
     :ok
   end
 
-  defp claude_dir(context), do: Path.join(context.mc.home, "claude/bin")
+  defp claude_dir(context), do: Path.join(context.mc.home, "claude/versions")
 
   # --- desktop app helpers -------------------------------------------------------------------
 
@@ -1022,7 +1026,7 @@ defmodule HalC2.Steps.Settings.Updates do
 
         {"Claude", "its own updater"} ->
           {:claude_command,
-           cli(context, "claude/bin/claude", "local/bin/claude", "%s (Claude Code)")}
+           cli(context, "claude/versions/claude", "local/bin/claude", "%s (Claude Code)")}
       end
 
     World.put_app_env(key, [path])

@@ -42,6 +42,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState}
+  alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
 
   @active_runs ~w(preparing queued starting running waiting)
@@ -59,6 +60,9 @@ defmodule HalC2.Orchestration.Recovery do
   @shut_down_key "recovery:shutdown"
   # Threads and projects made in the moment before a crash, whose first row was still due.
   @crash_missing 100
+
+  # How a note that names cut-off subagents ends, after its "None" or "No subagent …".
+  @resume "will report back on its own: resume each one you still need, and wait for it again"
 
   # What a turn a restart cut short is continued with. A command it started may have
   # finished or still be running, and an agent told only to continue ran a deploy
@@ -111,7 +115,7 @@ defmodule HalC2.Orchestration.Recovery do
       for thread_id <- threads,
           {count, what} = settle(thread_id),
           count = count + Map.get(reconciled, thread_id, 0),
-          count > 0,
+          count > 0 or what == :requeued,
           do: {thread_id, what}
 
     # A thread settled again here (its program survived the stop but not the boot)
@@ -254,7 +258,7 @@ defmodule HalC2.Orchestration.Recovery do
           # One still up (a service an update added stops before them) ends its own.
           not HalC2.Orchestration.IdleSessions.live?(thread_id),
           {count, what} = settle(thread_id, :shutdown),
-          count > 0,
+          count > 0 or what == :requeued,
           do: {thread_id, what}
 
     for {thread_id, _} <- settled, do: HalC2.Streams.flush_shell(thread_id)
@@ -442,10 +446,11 @@ defmodule HalC2.Orchestration.Recovery do
             unsent(state) ++ note(state, thread_id, "The server")
 
         requeued? =
-          Enum.any?(
-            StreamState.list(state, "run"),
-            &(unstarted?(state, &1) and not lost_wake?(state, &1) and not unsent?(state, &1))
-          )
+          going_on(state) != [] or
+            Enum.any?(
+              StreamState.list(state, "run"),
+              &(unstarted?(state, &1) and not lost_wake?(state, &1) and not unsent?(state, &1))
+            )
 
         what =
           cond do
@@ -484,7 +489,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   # The background work of the thread's finished latest run that is still marked active
   # (`ended_work/2`): it ran in the provider process, which is gone. A thread whose
-  # sessions were all released before the stop (`Orchestration.release_session/1`) is
+  # sessions were all released before the stop (`Orchestration.release_session/3`) is
   # not woken for it: that work was gone already, and only its records were left.
   defp ended_background(state) do
     with %{"status" => "completed"} = run <- latest_run(state),
@@ -533,12 +538,41 @@ defmodule HalC2.Orchestration.Recovery do
   end
 
   # What the run left running in the background, as the continuation names it: a
-  # command by its command line, other work as `%{"kind", "label"}`. Monitors that run
-  # for the life of the session (`persistent`) are not waited on, so not named, and a
-  # task the thread delegated runs on in its own thread. A provider subagent's is of the
-  # run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
+  # command by its command line, other work as `%{"kind", "label"}`. What a subagent
+  # left running (its item's `parentItemId`) is the subagent's, which the thread waits
+  # on: that is named instead, once, with the id to resume it by. A task the thread
+  # delegated runs on in its own thread, so it is not named. A provider subagent's is of
+  # the run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
   # cold run.
-  defp ended_work(state, run), do: state |> ended_items(run) |> Enum.map(&work/1)
+  defp ended_work(state, run) do
+    items = ended_items(state, run)
+    owners = for item <- items, owner = owner(state, item), into: %{}, do: {item["id"], owner}
+    owning = MapSet.new(Map.values(owners), & &1.item)
+
+    items
+    |> Enum.reject(&(&1["id"] in owning))
+    |> Enum.map(fn item ->
+      case owners[item["id"]] do
+        nil -> work(item)
+        owner -> owner.work
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  # The subagent that left `item` running, when its provider knows it by a name to
+  # resume it by.
+  defp owner(state, %{"parentItemId" => "turn-item:subagent:" <> id = item_id}) do
+    with %{"origin" => "provider_native", "nativeTaskId" => name} = subagent
+         when is_binary(name) <- StreamState.fetch(state, "subagent", id) do
+      item = StreamState.fetch(state, "turn-item", item_id) || subagent
+      %{item: item_id, work: Map.put(work(Map.put(item, "type", "subagent")), "id", name)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp owner(_state, _item), do: nil
 
   defp ended_items(state, %{"id" => run_id}) do
     delegated =
@@ -559,7 +593,6 @@ defmodule HalC2.Orchestration.Recovery do
         type in @background and item["status"] in @active and
           Map.get(driven, {"turn-item", item["id"]}, item["runId"]) == run_id,
         item["nodeId"] not in delegated,
-        not match?(%{"persistent" => true}, item["input"]),
         do: item
   end
 
@@ -614,8 +647,7 @@ defmodule HalC2.Orchestration.Recovery do
       case item do
         %{"type" => "subagent"} -> "subagent"
         %{"type" => "command_execution"} -> "command"
-        %{"toolName" => "Monitor"} -> "monitor"
-        _ -> "tool"
+        _ -> if BackgroundWork.monitor?(item), do: "monitor", else: "tool"
       end
 
     described = if is_map(item["input"]), do: item["input"]["description"]
@@ -1047,13 +1079,12 @@ defmodule HalC2.Orchestration.Recovery do
           HalC2.Orchestration.NativeSubagent.run(subagent) == run["id"],
           item = StreamState.fetch(state, "turn-item", "turn-item:subagent:#{subagent["id"]}"),
           is_map(item) and cut_off?(item),
-          do: named(work(item)) <> " (id `#{name}`)"
+          do: item |> work() |> Map.put("id", name) |> named()
 
     if names == [],
       do: "",
       else:
-        " The restart also ended what you were waiting on: #{Enum.join(names, ", ")}. None " <>
-          "will report back on its own: resume each one you still need, and wait for it again."
+        " The restart also ended what you were waiting on: #{Enum.join(names, ", ")}. None #{@resume}."
   end
 
   defp background_text([command]) when is_binary(command),
@@ -1067,13 +1098,26 @@ defmodule HalC2.Orchestration.Recovery do
         Enum.map_join(work, ", ", &"`#{&1}`") <>
         ". Start them again if you still need them, then continue where you left off."
     else
+      {resumed, started} = Enum.split_with(work, &match?(%{"id" => _}, &1))
+
       "The server stopped, which ended the background work this thread was waiting on: " <>
-        Enum.map_join(work, ", ", &named/1) <>
-        ". Start again what you still need, then continue where you left off."
+        Enum.map_join(started ++ resumed, ", ", &named/1) <>
+        case {started, resumed} do
+          {_, []} ->
+            ". Start again what you still need, then continue where you left off."
+
+          {[], _} ->
+            ". None #{@resume}, then continue where you left off."
+
+          _ ->
+            ". Start again what you still need. No subagent named here with an id " <>
+              "#{@resume}, then continue where you left off."
+        end
     end
   end
 
   defp named(command) when is_binary(command), do: "the command `#{command}`"
+  defp named(%{"id" => id} = work), do: named(Map.delete(work, "id")) <> " (id `#{id}`)"
   defp named(%{"kind" => kind, "label" => label}), do: "the #{kind} \"#{label}\""
 
   # A message the user sent since takes precedence; a held one does not when it
@@ -1124,6 +1168,31 @@ defmodule HalC2.Orchestration.Recovery do
       )
   end
 
+  # The queued runs that bring the caller delegated results its newest turn was interrupted
+  # before, by anything but the user's Stop (`Delegation`, hal-c2#3173): they start after
+  # the restart, as they would have without it. A stop an earlier MC recorded does not say
+  # whose it was, and holds them.
+  defp going_on(state) do
+    {queued, begun} =
+      state |> StreamState.list("run") |> Enum.split_with(&(&1["status"] == "queued"))
+
+    newest = Enum.max_by(begun, &(&1["ordinal"] || 0), fn -> %{} end)
+
+    if match?(%{"stopDelegated" => false}, stop_requested(state, newest)) and
+         newest["status"] in ["interrupted" | @active_runs],
+       do:
+         for(
+           run <- queued,
+           run["queueHeld"] != true,
+           match?(
+             %{"delegatedCompletion" => %{}},
+             StreamState.fetch(state, "message", run["userMessageId"])
+           ),
+           do: run["id"]
+         ),
+       else: []
+  end
+
   # A run the user had asked to stop is not continued: the restart only finished the stop.
   defp continuable(state) do
     with %{"status" => "running"} = run <- latest_run(state),
@@ -1136,10 +1205,10 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
-  defp stopped?(state, run),
-    do:
-      StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"] !=
-        nil
+  defp stopped?(state, run), do: stop_requested(state, run) != nil
+
+  defp stop_requested(state, run),
+    do: StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"]
 
   # Whether the user wrote the message `run` was started for (`HalC2.Search.typed?/2`).
   # A message the user sent whose run never reached its provider, which the restart
@@ -1203,6 +1272,11 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
+  # A run still waiting for its workspace had asked its provider nothing yet, so the next
+  # run is handed its message (`Handoff`).
+  defp unread(%{"status" => "preparing"}), do: %{"unsent" => true}
+  defp unread(_run), do: %{}
+
   # A question its provider was waiting on live: the provider is gone, but the user can
   # still answer it.
   defp question?(request) do
@@ -1222,6 +1296,8 @@ defmodule HalC2.Orchestration.Recovery do
           own != nil,
           into: MapSet.new(),
           do: own
+
+    going_on = going_on(state)
 
     wakes =
       for run <- StreamState.list(state, "run"),
@@ -1259,10 +1335,13 @@ defmodule HalC2.Orchestration.Recovery do
             {"run",
              fn run ->
                cond do
-                 # Queued messages wait for the user to resume the queue.
                  run["id"] in wakes ->
                    Map.merge(run, Map.put(cancelled, "queuePosition", nil))
 
+                 run["id"] in going_on ->
+                   nil
+
+                 # Queued messages wait for the user to resume the queue.
                  run["status"] == "queued" ->
                    Map.put(run, "queueHeld", true)
 
@@ -1279,6 +1358,7 @@ defmodule HalC2.Orchestration.Recovery do
                    run
                    |> Map.merge(worked(state, run, done))
                    |> Map.put("cutOffBy", Atom.to_string(trigger))
+                   |> Map.merge(unread(run))
 
                  true ->
                    nil

@@ -19,6 +19,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   alias HalC2.Test.Mc.World
 
   @login [%{"id" => "acme-login", "name" => "Log in with Acme"}]
+  @fake_codex Path.expand("../../support/fake_codex.py", __DIR__)
 
   # The ledger's words for a compatibility status, and the title clients show for it.
   @compatibility %{
@@ -1586,9 +1587,13 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     unless File.dir?(bin) do
       File.mkdir_p!(bin)
 
-      for tool <- ~w(sh dirname readlink cat printf python3 git env uname),
+      for tool <- ~w(sh dirname readlink cat printf git env uname),
           path = System.find_executable(tool),
           do: File.ln_s!(path, Path.join(bin, tool))
+
+      # The interpreter itself: a version manager's shim finds none on this PATH.
+      {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable, end='')"])
+      File.ln_s!(python, Path.join(bin, "python3"))
 
       World.put_env("PATH", bin)
     end
@@ -2035,6 +2040,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     File.write!(real, """
     #!/bin/sh
+    [ "$1" = --version ] || exec python3 -u #{sh(@fake_codex)} "$@"
     dir=$(dirname "$(readlink -f "$0")")
     if [ -f "$dir/version" ]; then v=$(cat "$dir/version"); else v=0.1.0; fi
     echo "codex-cli $v"
@@ -2254,13 +2260,17 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   # A registry agent, run as the fake agent "acme".
   @checked "acpRegistry_acme"
 
+  # Not a registry agent: what one answered is reused, and its failure is a warning
+  # (`acp-registry.feature`).
+  @periodic "cursor"
+
   step "an enabled provider is ready", context do
-    ctx = Acp.publish(context) |> Acp.run_as(@checked, "acme")
+    ctx = Acp.publish(context) |> Acp.run_as(@periodic, "acme")
     Acp.control(ctx, "acme", %{"auth" => "file", "methods" => @login})
     File.write!(Path.join(Acp.dir(ctx), "acme.auth"), "signed in")
-    Acp.add_registry_instance(@checked, "acme")
+    Acp.put_instance(@periodic, %{"driver" => @periodic, "enabled" => true})
     HalC2.Acp.load()
-    assert %{"status" => "ready", "models" => [_ | _]} = Acp.provider(@checked)
+    assert %{"status" => "ready", "models" => [_ | _]} = Acp.provider(@periodic)
     ctx
   end
 
@@ -2286,10 +2296,10 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   step "the provider stays marked ready and schedules a recheck in 30 seconds", context do
-    assert {30_000, %{action: :full, held: [@checked]}} = context.periodic
+    assert {30_000, %{action: :full, held: [@periodic]}} = context.periodic
     # The check did ask the agent, and got its error.
     assert length(Acp.requests(context, "acme", "session/new")) >= 2
-    assert %{"status" => "ready", "models" => [_ | _]} = entry = Acp.provider(@checked)
+    assert %{"status" => "ready", "models" => [_ | _]} = entry = Acp.provider(@periodic)
     refute entry["message"]
     context
   end
@@ -2297,14 +2307,14 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "only if the recheck also fails does the provider become unavailable", context do
     # A recheck that passes leaves it ready, and the next failure is a first one again.
     session_error(context, nil)
-    assert {_, %{action: :recheck, acp: [@checked], held: []}} = tick()
-    assert Acp.provider(@checked)["status"] == "ready"
+    assert {_, %{action: :recheck, acp: [@periodic], held: []}} = tick()
+    assert Acp.provider(@periodic)["status"] == "ready"
 
     session_error(context, "the agent is busy")
-    assert {30_000, %{held: [@checked]}} = full_check()
-    assert Acp.provider(@checked)["status"] == "ready"
+    assert {30_000, %{held: [@periodic]}} = full_check()
+    assert Acp.provider(@periodic)["status"] == "ready"
     assert {_, %{action: :recheck, held: []}} = tick()
-    assert %{"status" => "error", "message" => message} = Acp.provider(@checked)
+    assert %{"status" => "error", "message" => message} = Acp.provider(@periodic)
     assert message =~ "the agent is busy"
     context
   end
@@ -2312,11 +2322,11 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "an unauthenticated result still updates the provider status immediately", context do
     session_error(context, nil)
     full_check()
-    assert Acp.provider(@checked)["status"] == "ready"
+    assert Acp.provider(@periodic)["status"] == "ready"
 
     File.rm!(Path.join(Acp.dir(context), "acme.auth"))
     assert {_, %{action: :full, held: []}} = full_check()
-    assert %{"auth" => %{"status" => "unauthenticated"}} = entry = Acp.provider(@checked)
+    assert %{"auth" => %{"status" => "unauthenticated"}} = entry = Acp.provider(@periodic)
     refute entry["status"] == "ready"
     context
   end
@@ -2604,7 +2614,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     log = in_home.("updater.log")
     fake_npm(in_home.("#{prefix}/bin/npm"), log, in_home.(package))
 
-    claude = in_home.("#{prefix}/share/claude/claude")
+    claude = in_home.("#{prefix}/share/claude/versions/claude")
     File.mkdir_p!(Path.dirname(claude))
 
     File.write!(claude, """

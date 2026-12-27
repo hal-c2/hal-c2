@@ -14,6 +14,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
   """
 
   alias HalC2.Acp.Antigravity
+  alias HalC2.Acp.Antigravity.StartFailure
   alias HalC2.JsonRpc.Connection
 
   @login_timeout 300_000
@@ -46,7 +47,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
     # trapped, that fails the sign-in in those words rather than ending it.
     Process.flag(:trap_exit, true)
 
-    with {:ok, command, env} <- Antigravity.command(instance),
+    with {:ok, command, env} <- Antigravity.command(instance, [], config: config),
          {:ok, conn} <-
            Connection.start_link(
              cmd: command,
@@ -58,7 +59,11 @@ defmodule HalC2.Acp.Antigravity.Auth do
              program: HalC2.Acp.program(instance),
              stderr_tail: true
            ),
-         {:ok, _init} <- call(conn, "initialize", HalC2.Acp.initialize_params(), 60_000) do
+         # As long as the sign-in lasts: `HalC2.ProviderAuth` ends one that never answers.
+         {:ok, init} <-
+           call(conn, "initialize", HalC2.Acp.initialize_params(instance), :infinity) do
+      send(server, {:auth_started, flow_id})
+      Antigravity.started(instance, init)
       Process.put(:antigravity_login_tmp, Antigravity.runtime_tmp(env))
 
       task =
@@ -71,24 +76,23 @@ defmodule HalC2.Acp.Antigravity.Auth do
           verify(conn, cwd, instance, server, flow_id)
 
         {:error, %{"ended" => true} = ended} ->
-          fail(HalC2.Acp.Auth.last_words("Antigravity sign-in failed.", ended))
+          fail(ended_with("Antigravity sign-in failed.", ended))
 
         {:error, reason} ->
-          fail(failure(reason, Antigravity.browser?(method)))
+          fail(StartFailure.explain(reason) || failure(reason, Antigravity.browser?(method)))
       end
     else
       {:error, detail} when is_binary(detail) ->
         fail(detail)
 
       {:error, reason} ->
-        fail(
-          HalC2.Acp.Auth.last_words(
-            "Could not start Antigravity. Check its installation.",
-            reason
-          )
-        )
+        fail(ended_with("Could not start Antigravity. Check its installation.", reason))
     end
   end
+
+  # Why the runtime failed, for a cause HAL-C2 knows, else `fixed` and how it ended.
+  defp ended_with(fixed, reason),
+    do: StartFailure.explain(reason) || HalC2.Acp.Auth.last_words(fixed, reason)
 
   # A runtime that dies as a call is sent stops its connection before the call reaches it.
   defp call(conn, method, params, timeout) do
@@ -172,7 +176,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
         reason = with {:error, reason} <- other, do: reason
 
         fail(
-          HalC2.Acp.Auth.last_words(
+          ended_with(
             "Antigravity authenticated, but could not initialize a session or load models.",
             reason
           )

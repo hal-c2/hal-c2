@@ -2238,6 +2238,9 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp take_wake(state), do: {state, false}
 
+  # The turn as one whose prompt Pi never took, which its run then records.
+  defp unsent(state), do: put_in(state.turn[:unsent], true)
+
   defp busy_rejection?(reason) when is_binary(reason),
     do: String.contains?(String.downcase(reason), "already processing")
 
@@ -2259,10 +2262,13 @@ defmodule HalC2.Pi.ThreadRuntime do
         send_prompt(%{state | turn: turn}, turn, false)
 
       not compaction_rejection?(event["error"]) ->
-        end_turn(state, "failed", detail(nonblank(event["error"]) || "Pi rejected the prompt."))
+        failure = detail(nonblank(event["error"]) || "Pi rejected the prompt.")
+        # Work Pi did meanwhile may have been on the prompt, unless Pi was at its own.
+        untouched? = not state.turn_active or state.turn[:follow_up] == :sent
+        end_turn(if(untouched?, do: unsent(state), else: state), "failed", failure)
 
       state.interrupted ->
-        end_turn(state, "interrupted", nil)
+        end_turn(unsent(state), "interrupted", nil)
 
       true ->
         hold_rejected(%{state | prompt_held: :rejected})
@@ -3314,7 +3320,11 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
   end
 
+  # A turn that ends while its prompt still waits on a compaction ends without Pi having
+  # taken it.
   defp end_turn(state, status, failure) do
+    state = if state.prompt_held, do: unsent(state), else: state
+
     state =
       state
       |> announce_stop_unread([])

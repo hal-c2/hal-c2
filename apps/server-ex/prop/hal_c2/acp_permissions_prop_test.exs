@@ -11,8 +11,9 @@ defmodule HalC2.AcpPermissionsPropTest do
   - it is an option of the decision's kind when the agent offers one, and a
     cancellation when it does not;
   - the user is asked exactly when the access mode is not full access;
-  - a terminal is created only after an approved execute in that turn, and as the
-    MC advertises no terminal to ACP agents, never (upstream #34526).
+  - a terminal is created under full access, after an approved execute in that turn, and
+    after one the user approved for the session, and otherwise never: the agent is told
+    to ask first (upstream #34526).
   """
 
   use ExUnit.Case, async: false
@@ -39,6 +40,13 @@ defmodule HalC2.AcpPermissionsPropTest do
     },
     %{"optionId" => "bypassPermissions", "name" => "Bypass always", "kind" => "allow_always"}
   ]
+
+  @refused %{
+    "code" => -32603,
+    "message" =>
+      "The active HAL-C2 runtime policy requires approval for terminal/create. " <>
+        "Request permission with session/request_permission before retrying."
+  }
 
   property "an approval never bypasses, and no terminal comes without an approved execute",
     numtests: HalC2.Prop.numtests(40),
@@ -67,7 +75,7 @@ defmodule HalC2.AcpPermissionsPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  def initial_state, do: %{sends: 0, access: "full-access"}
+  def initial_state, do: %{sends: 0, access: "full-access", session: false}
 
   def command(state) do
     frequency([
@@ -89,7 +97,11 @@ defmodule HalC2.AcpPermissionsPropTest do
   def precondition(state, {:call, _, :turn, [n | _]}), do: n == state.sends
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :turn, _}), do: %{state | sends: state.sends + 1}
+  def next_state(state, _result, {:call, _, :turn, [_, kind, _, decision]}) do
+    kept = state.access != "full-access" and kind == "execute" and decision == "acceptForSession"
+    %{state | sends: state.sends + 1, session: state.session or kept}
+  end
+
   def next_state(state, _result, {:call, _, :set_access, [mode]}), do: %{state | access: mode}
 
   def postcondition(state, {:call, _, :turn, [_, kind, options, decision]}, {asked, report}) do
@@ -104,19 +116,19 @@ defmodule HalC2.AcpPermissionsPropTest do
         _ -> answer["outcome"] == "selected" and chosen in offered
       end
 
-    granted_execute = kind == "execute" and decision != "decline" and picked_right
-    created = not Map.has_key?(report["then_answer"], "code")
+    may_run =
+      state.access == "full-access" or state.session or
+        (kind == "execute" and decision != "decline")
 
     picked_right and not (chosen != nil and bypass?(chosen)) and
       asked == (state.access != "full-access") and
-      (not created or granted_execute) and
-      report["then_answer"] == %{
-        "code" => -32601,
-        "message" => "terminal/create is not supported"
-      }
+      if(may_run, do: created?(report["then_answer"]), else: report["then_answer"] == @refused)
   end
 
   def postcondition(_state, {:call, _, :set_access, _}, result), do: result == :ok
+
+  defp created?(%{"terminalId" => id}), do: is_binary(id)
+  defp created?(_answer), do: false
 
   defp kinds("decline"), do: ["reject_once", "reject_always"]
   defp kinds(_accept), do: ["allow_once", "allow_always"]

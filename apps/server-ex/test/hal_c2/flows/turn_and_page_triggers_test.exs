@@ -246,6 +246,28 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
   # A flow keeping none of its turn trigger's values: the turn's text waits on a
   # proposal, whose approval writes it to the flow's state as "text".
+  # As `keeps_none_flow/0`, with a template between the turn's text and the proposal.
+  defp template_flow do
+    {:ok, %{"id" => flow_id}} = Flows.create("Builds text")
+    {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+    turn = add_node(flow_id, "trigger.turn", %{"projectId" => "proj-a"}, 0)
+    t = add_node(flow_id, "text.template", %{"template" => "They said: {{value}}"}, 200)
+    p = add_node(flow_id, "proposal", %{"text" => "Save the answer?"}, 300)
+    w = add_node(flow_id, "state.write", %{"key" => "text"}, 600)
+    wire(flow_id, turn, "text", t, "variables")
+    wire(flow_id, t, "text", p, "value")
+    wire(flow_id, p, "approved", w, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {flow_id, t, p, w}
+  end
+
+  # All a run stores: its outputs, its checkpoint and its receipt.
+  defp stored(flow_id, run_id) do
+    receipt = Enum.find(runs(flow_id), &(&1["id"] == run_id))
+
+    JSON.encode!([State.outputs(flow_id, run_id), State.checkpoint(flow_id, run_id), receipt])
+  end
+
   defp keeps_none_flow do
     {:ok, %{"id" => flow_id}} = Flows.create("Keeps none")
     {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
@@ -455,6 +477,63 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert run["status"] == "failed"
       assert run["nodes"][p]["error"] =~ "does not keep its trigger's values"
       assert state_value(flow_id, "text") == nil
+    end
+
+    # Issue #3129: text a node builds from the turn's answer is no more stored than the
+    # answer is, and a template, which changes nothing outside, is worked out again.
+    test "a run stores no text a template built from its turn's, and builds it again on resume" do
+      {flow_id, t, p, _w} = template_flow()
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a", assistant_text: "In May.")
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+      run_id = proposal_waits(flow_id)
+
+      refute stored(flow_id, run_id) =~ "In May.", "the run stored the answer"
+      [waiting] = runs(flow_id)
+      assert waiting["nodes"][t]["notKept"] == ["text"]
+      # The thread's title is the turn's too, so the run says only what kind it is.
+      assert waiting["trigger"]["summary"] == NodeTypes.spec("trigger.turn")["label"]
+
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "completed"
+      assert state_value(flow_id, "text") == "They said: In May."
+      refute stored(flow_id, run_id) =~ "In May.", "the run stored the answer"
+    end
+
+    test "a resumed run whose turn answer changed fails what reads the text built from it" do
+      {flow_id, _t, p, _w} = template_flow()
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a", assistant_text: "In May.")
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+      run_id = proposal_waits(flow_id)
+
+      change_answer("thread-1", "run-1", "In June.")
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "failed"
+      assert run["nodes"][p]["error"] =~ "does not keep its trigger's values"
+      assert state_value(flow_id, "text") == nil
+    end
+
+    # A run waiting since an MC that stored built text goes on with what it stored.
+    test "a run stored before built text was withheld still goes on" do
+      {flow_id, t, p, _w} = template_flow()
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a", assistant_text: "In May.")
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+      run_id = proposal_waits(flow_id)
+
+      checkpoint =
+        State.checkpoint(flow_id, run_id)
+        |> put_in(["outputs", t], %{"text" => "They said: In May."})
+        |> Map.update!("notKept", fn not_kept ->
+          Map.update!(not_kept, "outputs", &Map.delete(&1, t))
+        end)
+
+      :ok = State.put_checkpoint(flow_id, run_id, checkpoint)
+      change_answer("thread-1", "run-1", "In June.")
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "completed"
+      assert state_value(flow_id, "text") == "They said: In May."
     end
 
     # A turn that never started has an empty answer (a failed workspace preparation),
@@ -2652,15 +2731,15 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                )
     end
 
-    test "Claude.ThreadRuntime.code_change/3 keeps v14 rollback-safe with wake_origins" do
-      assert {:ok, %{v: 14, wake_origins: []}} =
+    test "Claude.ThreadRuntime.code_change/3 gives a v14 state its wake_origins and keeps the ones it has" do
+      assert {:ok, %{wake_origins: []}} =
                HalC2.Claude.ThreadRuntime.code_change(
                  nil,
                  %{v: 14, turn: nil, last_ids: %{run: "run-claude-1"}, requests: %{}},
                  nil
                )
 
-      assert {:ok, %{v: 14, wake_origins: ["run-kept"]}} =
+      assert {:ok, %{wake_origins: ["run-kept"]}} =
                HalC2.Claude.ThreadRuntime.code_change(
                  nil,
                  %{

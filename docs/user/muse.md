@@ -34,6 +34,8 @@ changing files; answer its approvals and questions in the conversation.
 
 - Send a message while Muse Code is working to steer the running turn.
 - Stop a turn to interrupt Muse Code.
+- Subagents and workflows can go on after a turn completes. They stay listed as background work,
+  ask for approval in the thread, and end when you stop the thread.
 - When a workflow or command Muse Code left running ends, it may go on by itself. That work is a turn
   in the thread, which you can steer or stop like any other.
 - Send `/compact` to compact the conversation.

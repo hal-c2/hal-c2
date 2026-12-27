@@ -71,15 +71,14 @@ defmodule HalC2.Acp.GoneAtSendTest do
     Acp.control(ctx, "acme", dying)
     before = length(Acp.launches(ctx, "acme"))
     end_agent(ctx, "acme", thread, :writing)
-    Acp.follow_up(ctx, "Work", "which model")
+    Acp.follow_up(ctx, "Work", "never sent")
     assert [_, %{"status" => "failed", "failure" => failure}] = Acp.await_runs(thread, 2)
     assert failure =~ "the disk is full"
     assert length(Acp.launches(ctx, "acme")) == before + 1
     assert [_] = prompts(ctx, "acme")
 
     Acp.control(ctx, "acme", %{"die" => []})
-    Acp.follow_up(ctx, "Work", "which model")
-    assert [_, _, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
+    handed_once(ctx, thread, "never sent")
   end
 
   test "a stop pressed as the agent ends stops the turn, on no new agent", %{ctx: ctx} do
@@ -92,9 +91,14 @@ defmodule HalC2.Acp.GoneAtSendTest do
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread})
     release.(conn)
 
-    assert [_, %{"status" => "interrupted"}] = Acp.await_runs(thread, 2)
+    assert [_, %{"status" => "interrupted", "unsent" => true}] = Acp.await_runs(thread, 2)
     assert [_] = prompts(ctx, "acme")
     assert [_] = prompted(ctx, "acme")
+
+    # The next run brings the message nobody read (hal-c2#4060).
+    Acp.follow_up(ctx, "Work", "which model")
+    assert [_, _, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
+    assert words(List.last(prompts(ctx, "acme"))) =~ "User: never sent"
   end
 
   test "a stop pressed as an agent started for the turn ends stops it", %{ctx: ctx} do
@@ -118,8 +122,9 @@ defmodule HalC2.Acp.GoneAtSendTest do
     Task.await(stopping, 10_000)
 
     # The agent had the prompt, so no other gets it.
-    assert [%{"status" => status}] = Acp.await_runs(thread, 1)
+    assert [%{"status" => status} = run] = Acp.await_runs(thread, 1)
     assert status in ~w(interrupted failed)
+    refute run["unsent"]
     assert [_] = prompts(ctx, "acme")
   end
 
@@ -131,16 +136,15 @@ defmodule HalC2.Acp.GoneAtSendTest do
     Acp.control(ctx, "acme", dying)
     end_agent(ctx, "acme", thread, :taking)
 
-    Acp.follow_up(ctx, "Work", "which model")
+    Acp.follow_up(ctx, "Work", "never sent")
     assert [_, %{"status" => "failed", "failure" => failure}] = Acp.await_runs(thread, 2)
     assert failure =~ "the disk is full"
     assert [_] = Acp.requests(ctx, "acme", "session/resume")
 
     Acp.control(ctx, "acme", %{"die" => []})
-    Acp.follow_up(ctx, "Work", "which model")
-    assert [_, _, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
+    handed_once(ctx, thread, "never sent")
     # The thread's conversation went on in its session.
-    assert [first, last] = prompts(ctx, "acme")
+    assert [first, last, _] = prompts(ctx, "acme")
     assert first["params"]["sessionId"] == last["params"]["sessionId"]
   end
 
@@ -214,6 +218,18 @@ defmodule HalC2.Acp.GoneAtSendTest do
 
     Acp.follow_up(ctx, "Work", "which model")
     assert [_, _, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
+  end
+
+  # The next run brings the failed second one's message, which the agent never got, and the
+  # one after it does not (hal-c2#4185).
+  defp handed_once(ctx, thread, text) do
+    Acp.follow_up(ctx, "Work", "which model")
+    assert [_, %{"unsent" => true}, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
+    assert [_before, _after] = String.split(words(List.last(prompts(ctx, "acme"))), text)
+
+    Acp.follow_up(ctx, "Work", "which model")
+    assert [_, _, _, %{"status" => "completed"}] = Acp.await_runs(thread, 4)
+    refute words(List.last(prompts(ctx, "acme"))) =~ text
   end
 
   defp answered(ctx, agent) do

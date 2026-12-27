@@ -55,6 +55,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     // Always present (null when unset) so client-runtime's snooze helpers accept it.
     readonly snoozedUntil: string | null;
     readonly snoozedAt: string | null;
+    /** When the question it waits on was asked: a snooze set since then holds over it. */
+    readonly pendingUserInputAt?: string | null;
     /** Set while the user has turned automatic settlement off for the thread. */
     readonly autoSettleDisabledAt?: string | null;
     /** Why the latest run failed, its class, and when a usage limit resets. */
@@ -251,6 +253,9 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
       thread.pendingRuntimeRequest.kind !== "user_input" &&
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    ...(thread.pendingRuntimeRequest?.kind === "user_input"
+      ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
+      : {}),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),

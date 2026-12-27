@@ -554,9 +554,11 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     context
   end
 
-  # Kimi Code as a registry instance, running the fake with `turn`, and keeping its
-  # session records in the fake's directory.
-  defp kimi(context, turn) do
+  @doc """
+  Kimi Code as a registry instance, running the fake with `turn`, and keeping its
+  session records in the fake's directory.
+  """
+  def kimi(context, turn) do
     context = FakeAcp.install(context, "kimi", %{"turns" => [turn | FakeAcp.turns()]})
     World.put_app_env(:acp_commands, %{"kimi" => [context.fakes["kimi"].bin]})
     HalC2.Acp.forget("kimi")

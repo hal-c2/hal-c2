@@ -10,6 +10,9 @@ defmodule HalC2.Acp.Antigravity.Installation do
   previous runtime active. Subscribers get `{:hal_c2_provider_install, state}`
   (`ProviderInstallState`) on every change; the install goes on without them.
 
+  An install that succeeded checks the account's access once, off this process: the models
+  of each enabled Antigravity instance that uses it are read again, for every client.
+
   The runtime can be removed only while no Antigravity session or sign-in uses it,
   and never from under an instance whose custom executable lives inside it.
 
@@ -18,9 +21,10 @@ defmodule HalC2.Acp.Antigravity.Installation do
 
   Test seams (application env): `:antigravity_fetch` (`fn url, dest, progress ->
   :ok | {:error, detail}`, `progress.(bytes)` as bytes arrive),
-  `:antigravity_free_space` (`fn dir -> bytes`) and `:antigravity_rename` (`fn from,
+  `:antigravity_free_space` (`fn dir -> bytes`), `:antigravity_page_size` (`fn ->
+  bytes`, the kernel's memory pages) and `:antigravity_rename` (`fn from,
   to -> :ok | {:error, posix}`, `File.rename/2` by default), which publishes a checked
-  runtime.
+  runtime, and `:antigravity_validate_timeout_ms`, how long that check waits for it.
   """
 
   use GenServer
@@ -28,6 +32,9 @@ defmodule HalC2.Acp.Antigravity.Installation do
   require Logger
 
   alias HalC2.Acp.Antigravity
+  alias HalC2.Acp.Antigravity.ReleaseInfo
+  alias HalC2.Acp.Antigravity.StartFailure
+  alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderInstall
 
   @margin 256 * 1024 * 1024
@@ -261,6 +268,7 @@ defmodule HalC2.Acp.Antigravity.Installation do
               do: HalC2.Acp.forget(id)
 
           HalC2.Settings.notify_providers()
+          Task.start(&check_access/0)
 
           publish(state, %{
             "phase" => "succeeded",
@@ -314,6 +322,18 @@ defmodule HalC2.Acp.Antigravity.Installation do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # An account that cannot be read (signed out, say) leaves what its provider shows.
+  defp check_access do
+    for id <- HalC2.Acp.instances(),
+        HalC2.Acp.driver(id) == "antigravity" and HalC2.Acp.enabled?(id),
+        Antigravity.config(id)["binaryPath"] == nil do
+      with {:error, detail} <- Antigravity.refresh_models(id),
+           do: Logger.info("#{id}'s account was not checked after the install: #{detail}")
+    end
+
+    HalC2.Settings.notify_providers()
+  end
+
   # What of each Antigravity instance's settings decides how its sessions run.
   defp seen(_settings) do
     for id <- HalC2.Acp.instances(), HalC2.Acp.driver(id) == "antigravity", into: %{} do
@@ -346,7 +366,8 @@ defmodule HalC2.Acp.Antigravity.Installation do
       {_, exe_bytes} = release.executable
       {_, harness_bytes} = release.harness
 
-      with :ok <- free_space(release.archive_bytes + exe_bytes + harness_bytes + @margin),
+      with :ok <- StartFailure.kernel(page_size()),
+           :ok <- free_space(release.archive_bytes + exe_bytes + harness_bytes + @margin),
            :ok <- download(release, archive, report),
            :ok <- verify(archive, release),
            _ <-
@@ -377,6 +398,22 @@ defmodule HalC2.Acp.Antigravity.Installation do
         end
       end
     end
+  end
+
+  # Google's Linux ARM runtime is built for 4 KiB pages; an unknown size does not stop the
+  # install, whose check of the runtime names it too.
+  defp page_size do
+    probe = Application.get_env(:hal_c2, :antigravity_page_size, &kernel_page_size/0)
+    if Antigravity.platform() == {"linux", "arm64"}, do: probe.()
+  end
+
+  defp kernel_page_size do
+    task = Task.async(fn -> System.cmd("getconf", ["PAGESIZE"], stderr_to_stdout: true) end)
+
+    with {:ok, {out, 0}} <- Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill),
+         {bytes, _} <- Integer.parse(out),
+         do: bytes,
+         else: (_ -> nil)
   end
 
   defp staging(op), do: Path.join(Antigravity.managed_dir(), ".staging-#{op}")
@@ -488,39 +525,7 @@ defmodule HalC2.Acp.Antigravity.Installation do
     args = if elem(Antigravity.platform(), 0) == "linux", do: ["--uid="], else: []
 
     try do
-      case HalC2.JsonRpc.Connection.start_link(
-             cmd: [executable | args],
-             handler: self(),
-             cd: home,
-             env: env,
-             dialect: :v2
-           ) do
-        {:ok, conn} ->
-          try do
-            case HalC2.JsonRpc.Connection.call(
-                   conn,
-                   "initialize",
-                   HalC2.Acp.initialize_params(),
-                   60_000
-                 ) do
-              {:ok, init} ->
-                if expected?(init, release),
-                  do: :ok,
-                  else:
-                    {:error,
-                     "The downloaded runtime did not identify as the expected Google Antigravity release."}
-
-              {:error, _} ->
-                {:error,
-                 "The downloaded Antigravity runtime could not start in this environment."}
-            end
-          after
-            HalC2.JsonRpc.Connection.stop(conn)
-          end
-
-        {:error, _} ->
-          {:error, "The downloaded Antigravity runtime could not start in this environment."}
-      end
+      Connection.trapping(fn -> start(executable, args, home, env, release) end)
     after
       while_locked(
         fn ->
@@ -530,6 +535,60 @@ defmodule HalC2.Acp.Antigravity.Installation do
       )
     end
   end
+
+  defp start(executable, args, home, env, release) do
+    # A runtime that dies says why on stderr, which its connection ends with.
+    opts = [
+      cmd: [executable | args],
+      handler: self(),
+      cd: home,
+      env: env,
+      dialect: :v2,
+      program: "Antigravity",
+      stderr_tail: true
+    ]
+
+    with {:ok, conn} <- Connection.start_link(opts) do
+      try do
+        with {:ok, init} <- call_initialize(conn, release) do
+          if expected?(init, release),
+            do: :ok,
+            else:
+              {:error,
+               "The downloaded runtime did not identify as the expected Google Antigravity release."}
+        end
+      after
+        Connection.close(conn)
+      end
+    end
+    |> case do
+      {:error, reason} when not is_binary(reason) ->
+        {:error,
+         StartFailure.explain(reason) ||
+           "The downloaded Antigravity runtime could not start in this environment."}
+
+      result ->
+        result
+    end
+  end
+
+  defp call_initialize(conn, release) do
+    params = %{
+      HalC2.Acp.initialize_params("antigravity")
+      | "clientInfo" => ReleaseInfo.client(release.version)
+    }
+
+    Connection.call(conn, "initialize", params, validate_timeout())
+  catch
+    :exit, {:timeout, _} ->
+      {:error, "The downloaded Antigravity runtime started but did not respond. Try again."}
+
+    :exit, reason ->
+      Connection.gone(conn, reason)
+  end
+
+  defp validate_timeout,
+    do: Application.get_env(:hal_c2, :antigravity_validate_timeout_ms, 60_000)
 
   defp windows?, do: elem(Antigravity.platform(), 0) == "win32"
 
@@ -579,7 +638,12 @@ defmodule HalC2.Acp.Antigravity.Installation do
 
     Enum.any?(HalC2.Acp.instances(), fn id ->
       path = HalC2.Acp.driver(id) == "antigravity" && Antigravity.config(id)["binaryPath"]
-      is_binary(path) and String.starts_with?(Path.expand(path), managed <> "/")
+
+      is_binary(path) and
+        path
+        |> HalC2.Paths.expand_home(HalC2.Paths.user_home())
+        |> Path.expand()
+        |> String.starts_with?(managed <> "/")
     end)
   end
 

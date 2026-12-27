@@ -12,6 +12,7 @@ defmodule HalC2.Acp.Antigravity.Session do
   """
 
   alias HalC2.Acp.Antigravity
+  alias HalC2.Acp.Antigravity.StartFailure
   alias HalC2.JsonRpc.Connection
 
   @doc "Whether an instance runs Antigravity."
@@ -41,50 +42,16 @@ defmodule HalC2.Acp.Antigravity.Session do
   defp pasted_only?(attachment),
     do: get_in(attachment, [Access.key(:source), "_tag"]) == "pasted-text"
 
-  # Antigravity reports a spent quota as the turn's whole reply, not as an error.
-  @reply_limit 1024
-  @quota ~r/\A\s*Usage Limit Reached\s+(You have reached your current quota\b.*?)\s*\z/s
-  @reset_in ~r/(\d+)\s+(day|hour|minute|second)s?\b/
-  @unit_ms %{"day" => 86_400_000, "hour" => 3_600_000, "minute" => 60_000, "second" => 1000}
-
-  @doc "Keeps the start of an Antigravity turn's reply, where `usage_limit/2` looks."
-  def reply(turn, text) do
-    if antigravity?(turn.ids.driver) do
-      reply = Map.get(turn, :reply, "")
-      if byte_size(reply) > @reply_limit, do: turn, else: Map.put(turn, :reply, reply <> text)
-    else
-      turn
-    end
-  end
-
   @doc """
-  The `usage_limit` failure of a turn whose whole reply was Antigravity's quota notice,
-  resetting after the time it names from `now_ms`; nil for any other reply.
+  Whether HAL-C2 applies the thread's access mode to what the instance asks: the `agy`
+  CLI, which has no mode that acts without asking.
   """
-  def usage_limit(turn, now_ms) do
-    with reply when is_binary(reply) and byte_size(reply) <= @reply_limit <- turn[:reply],
-         [_, message] <- Regex.run(@quota, reply) do
-      reset_ms =
-        case Regex.run(~r/reset in ([^.]*)/, message) do
-          [_, after_] ->
-            for [_, n, unit] <- Regex.scan(@reset_in, after_),
-                reduce: 0,
-                do: (ms -> ms + String.to_integer(n) * @unit_ms[unit])
+  def gated?(instance), do: antigravity?(instance) and Antigravity.cli?(instance)
 
-          nil ->
-            0
-        end
-
-      %{
-        "class" => "usage_limit",
-        "message" => message,
-        "code" => "quota_exhausted",
-        "retryable" => nil,
-        "resetAt" => if(reset_ms > 0, do: HalC2.Projection.JS.iso(now_ms + reset_ms))
-      }
-    else
-      _ -> nil
-    end
+  @doc "Keeps the version a thread's new runtime answered with (`Antigravity.started/2`)."
+  def started(instance, init) do
+    if antigravity?(instance), do: Antigravity.started(instance, init)
+    :ok
   end
 
   @doc "The stderr lines a thread's agent connection passes on: Antigravity's sign-in link."
@@ -115,12 +82,18 @@ defmodule HalC2.Acp.Antigravity.Session do
         {:error, :closed} = closed ->
           closed
 
-        {:error, _reason} ->
-          if Antigravity.browser?(method) do
-            Antigravity.drop_account(instance)
-            {:error, Antigravity.sign_in_required()}
-          else
-            {:error, "Antigravity could not authenticate with the configured credentials."}
+        {:error, reason} ->
+          cond do
+            # The runtime could not ask Google: the sign-in stands.
+            said = StartFailure.explain(reason) ->
+              {:error, said}
+
+            Antigravity.browser?(method) ->
+              Antigravity.drop_account(instance)
+              {:error, Antigravity.sign_in_required()}
+
+            true ->
+              {:error, "Antigravity could not authenticate with the configured credentials."}
           end
       end
     else
@@ -160,17 +133,19 @@ defmodule HalC2.Acp.Antigravity.Session do
 
   @doc """
   After a session opens: records the account's `models` and sets the thread's
-  access mode (full access is `yolo`, auto-accept edits `auto_edit`).
+  access mode (full access is `yolo`, auto-accept edits `auto_edit`). The `agy` CLI has
+  neither: it stays in `default`, and the thread answers its approvals by its mode.
   """
   def opened(conn, session_id, instance, runtime_mode, models) do
     if antigravity?(instance) do
       Registry.update_value(HalC2.Acp.Registry, self_key(), fn _ -> instance end)
 
       mode =
-        case runtime_mode do
-          "full-access" -> "yolo"
-          "auto-accept-edits" -> "auto_edit"
-          _ -> "default"
+        cond do
+          runtime_mode not in ~w(full-access auto-accept-edits) -> "default"
+          Antigravity.cli?(instance) -> "default"
+          runtime_mode == "full-access" -> "yolo"
+          true -> "auto_edit"
         end
 
       Connection.call(conn, "session/set_mode", %{"sessionId" => session_id, "modeId" => mode})
@@ -201,6 +176,7 @@ defmodule HalC2.Acp.Antigravity.Session do
   """
   def check_model(instance, model, models) do
     slugs = for %{"slug" => slug} <- models || [], do: slug
+    {model, _level} = model_and_level(instance, model, models)
 
     if antigravity?(instance) and is_binary(model) and not default_alias?(model) and
          slugs != [] and model not in slugs,
@@ -209,6 +185,52 @@ defmodule HalC2.Acp.Antigravity.Session do
           "Antigravity model '#{model}' is unavailable for this Google account. Select an available model."},
        else: :ok
   end
+
+  @levels ~w(minimal low medium high)
+
+  @doc """
+  The model and thinking level the thread's `model` asks for: `{model, level | nil}`.
+  Antigravity once listed each level of a model as a model of its own
+  ("gemini-3.8-flash-low"), and threads were saved with those ids. It now lists the model
+  and takes the level as a session option, so an id it no longer lists that is a listed
+  model and a level is read as the two. Every other id is a model as it stands.
+  """
+  def model_and_level(instance, model, models) do
+    if antigravity?(instance),
+      do: split_level(model, for(%{"slug" => slug} <- models || [], do: slug)),
+      else: {model, nil}
+  end
+
+  @doc "`model_and_level/3` for an Antigravity model, `offered` the ids the account lists."
+  def split_level(model, offered) do
+    with true <- is_binary(model) and model not in offered,
+         level when level != nil <- Enum.find(@levels, &String.ends_with?(model, "-" <> &1)),
+         family = String.replace_suffix(model, "-" <> level, ""),
+         true <- family in offered,
+         do: {family, level},
+         else: (_ -> {model, nil})
+  end
+
+  @doc """
+  The session option and value that set thinking `level`, among a session's `options`:
+  `{id, value}`, or nil when it offers no such level or none is asked for.
+  """
+  def level_option(options, level) do
+    with true <- is_binary(level),
+         %{"id" => id} = option <-
+           Enum.find(options || [], &(&1["category"] == "thought_level")),
+         choices = Enum.flat_map(List.wrap(option["options"]), &(&1["options"] || [&1])),
+         %{"value" => value} <- Enum.find(choices, &level?(&1, level)),
+         do: {id, value},
+         else: (_ -> nil)
+  end
+
+  defp level?(choice, level),
+    do:
+      Enum.any?(
+        [choice["value"], choice["name"]],
+        &(is_binary(&1) and String.downcase(&1) == level)
+      )
 
   @doc """
   The model a turn on the default alias runs on: HAL-C2's preferred model
@@ -223,14 +245,20 @@ defmodule HalC2.Acp.Antigravity.Session do
   end
 
   @doc "A session's start failure, as the thread shows it."
-  def failure(instance, %{"code" => -32000} = reason) do
-    if antigravity?(instance) do
-      Antigravity.drop_account(instance)
-      Antigravity.sign_in_required()
-    else
-      reason
+  def failure(instance, reason) do
+    cond do
+      not antigravity?(instance) ->
+        reason
+
+      said = StartFailure.explain(reason) ->
+        said
+
+      match?(%{"code" => -32000}, reason) ->
+        Antigravity.drop_account(instance)
+        Antigravity.sign_in_required()
+
+      true ->
+        reason
     end
   end
-
-  def failure(_instance, reason), do: reason
 end

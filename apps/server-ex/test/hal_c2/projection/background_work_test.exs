@@ -165,23 +165,48 @@ defmodule HalC2.Projection.BackgroundWorkTest do
            ) == [%{"taskId" => "task-9", "description" => "Agent review"}]
   end
 
-  test "persistent monitors never count as pending" do
-    monitor = fn id, persistent ->
+  # Upstream #24609.
+  test "a monitor is listed as one, however long it runs, and holds nothing" do
+    monitor = fn id, input ->
       %{
         "id" => id,
         "type" => "dynamic_tool",
+        "toolName" => "Monitor",
         "status" => "running",
-        "title" => id,
-        "input" => %{"persistent" => persistent}
+        "input" => input
       }
     end
 
-    assert BackgroundWork.derive(
-             latest_run: run("run-1", 1, "completed"),
-             provider_threads: [],
-             turn_items: [monitor.("tail", true), monitor.("finite", false)]
-           )
-           |> Enum.map(& &1["taskId"]) == ["finite"]
+    tasks =
+      BackgroundWork.derive(
+        latest_run: run("run-1", 1, "completed"),
+        provider_threads: [],
+        turn_items: [
+          monitor.("tail", %{"persistent" => true, "description" => "Watch the log"}),
+          monitor.("finite", %{"command" => "make"}),
+          # Grok's keep what they watch in their name.
+          Map.put(
+            monitor.("named", %{"description" => "watch the build"}),
+            "toolName",
+            "Monitor: watch the build"
+          )
+        ]
+      )
+
+    assert tasks == [
+             %{"taskId" => "tail", "taskType" => "monitor", "description" => "Watch the log"},
+             %{"taskId" => "finite", "taskType" => "monitor", "description" => "Monitor"},
+             %{"taskId" => "named", "taskType" => "monitor", "description" => "watch the build"}
+           ]
+
+    assert BackgroundWork.holding(tasks) == []
+  end
+
+  test "a long description is cut at 200 characters of its first line" do
+    long = String.duplicate("é", 300)
+
+    assert BackgroundWork.describe(command("c", "running", "\n  #{long}\nmore")) ==
+             String.duplicate("é", 200)
   end
 
   test "items of rolled-back runs are abandoned; items without a run stay" do

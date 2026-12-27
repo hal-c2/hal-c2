@@ -37,6 +37,8 @@ defmodule HalC2.NativeSubagentsPropTest do
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @fake_acp Path.expand("../../test/support/fake_acp_scripted.py", __DIR__)
   @off %{"multi_agent" => false, "multi_agent_v2" => false}
+  # A session asks for reasoning summaries beside tool calls whatever its subagents are.
+  @summaries %{"concurrent_reasoning_summaries" => true}
   @wait_ms 10_000
 
   setup_all do
@@ -213,7 +215,11 @@ defmodule HalC2.NativeSubagentsPropTest do
 
     seen == %{
       completed: state.turns.codex + 1,
-      features: if(state.codex, do: :none, else: {:started, if(workers, do: @off)}),
+      features:
+        if(state.codex,
+          do: :none,
+          else: {:started, if(workers, do: Map.merge(@summaries, @off), else: @summaries)}
+        ),
       instructions: told_to(workers)
     }
   end

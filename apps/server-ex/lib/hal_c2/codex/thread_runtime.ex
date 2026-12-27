@@ -711,6 +711,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       ),
       do: {:reply, {:error, "no running turn"}, end_turn(state, "failed", nil)}
 
+  # Between a run's provider turns (a goal goes on in turns of Codex's own) no turn can
+  # take it either: Codex would only refuse one that names none.
+  def handle_call(
+        {:steer, run_id, _message},
+        _from,
+        %{turn: %{ids: %{run: run_id}, native_turn_id: nil}} = state
+      ),
+      do: {:reply, {:error, "no running turn"}, state}
+
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
   # stop or a failure before that drops it (`announce_unread/2`), and an overloaded end
@@ -1552,25 +1561,31 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # Marks a turn that failed with Codex not asked to start it yet, so that a restart's
-  # continuation may be tried again (`HalC2.Orchestration.ContinuationRetry`). Not one
-  # that would only fail the same way: a Codex that does not work with this release, a
-  # managed policy that forbids the access mode, or a request Codex calls invalid.
-  defp unsent({:error, {:broken_version, _message}, _state} = result), do: result
-
-  defp unsent({:error, {_step, %{"message" => @managed_policy <> _}}, _state} = result),
-    do: result
-
+  # continuation may be tried again (`HalC2.Orchestration.ContinuationRetry`) and the next
+  # run is handed its message. One that would only fail the same way is not tried again: a
+  # Codex that does not work with this release, a managed policy that forbids the access
+  # mode, or a request Codex calls invalid.
   defp unsent({:error, reason, %{turn: %{} = turn} = state}) when not is_map_key(turn, :asked) do
-    refusal = with {_step, refusal} <- reason, do: refusal
     state = %{state | turn: Map.put(turn, :unsent, true)}
-    {:error, reason, ContinuationRetry.refused(state, refusal)}
+
+    state =
+      case reason do
+        {:broken_version, _message} -> ContinuationRetry.refused(state)
+        {_step, %{"message" => @managed_policy <> _}} -> ContinuationRetry.refused(state)
+        {_step, refusal} -> ContinuationRetry.refused(state, refusal)
+        refusal -> ContinuationRetry.refused(state, refusal)
+      end
+
+    {:error, reason, state}
   end
 
   defp unsent(result), do: result
 
-  # A turn whose failure is no longer an unsent one's for `ContinuationRetry`: a goal's, whose
+  # A turn whose failure is no longer an unsent one's (`unsent/1`): a goal's, whose
   # commands change what Codex keeps, and any turn on its way to Codex (`sending/1`).
-  defp asked(%{turn: %{} = turn} = state), do: %{state | turn: Map.put(turn, :asked, true)}
+  defp asked(%{turn: %{} = turn} = state),
+    do: %{state | turn: turn |> Map.delete(:unsent) |> Map.put(:asked, true)}
+
   defp asked(state), do: state
 
   # From here on Codex may have the turn's prompt, whatever it answers, so the turn never
@@ -2163,7 +2178,9 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ launch
            ),
-         # The project's environment may name the home a profile is read from.
+         # The project's environment may name the home a profile is read from, but not a
+         # sandboxed project's: that one stays hidden (`HalC2.AgentSandbox.Carried`), since
+         # the MC would read outside the sandbox what the agent wrote there.
          {:ok, args} <- HalC2.Codex.Provider.app_server_args(instance, turn.cwd, env),
          binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
@@ -2377,7 +2394,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A session carried from another machine that this Codex cannot open (a newer
   # Codex wrote it, say) starts a new thread with the handoff instead, and the user
   # is told.
-  defp open_thread(state, %{fork: %{carried: true} = fork} = turn) do
+  defp open_thread(state, %{fork: %{carried: true}} = turn) do
     case ensure_native_thread(state, turn) do
       {:ok, state} ->
         {:ok, state, turn}
@@ -2387,7 +2404,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         if ended?(reason) do
           {:error, reason, state}
         else
-          turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+          turn = HalC2.Orchestration.Handoff.not_carried(turn)
 
           with {:ok, state} <- ensure_native_thread(state, turn) do
             not_carried(state, turn, rpc_message(reason))
@@ -2618,7 +2635,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       # A long thread's turns would pass Codex's transport limit; only the id is read.
       |> Map.put("excludeTurns", true)
       |> then(&if(last, do: Map.put(&1, "lastTurnId", last), else: &1))
-      |> then(&if(fork[:path], do: Map.put(&1, "path", fork[:path]), else: &1))
+      |> then(&if(copy?(fork[:path]), do: Map.put(&1, "path", fork.path), else: &1))
 
     case fork_call(state, params, source) do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
@@ -2862,6 +2879,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp trim_fork(state, _fork, _source, id), do: {:ok, %{state | native_thread_id: id}}
+
+  # Whether a carried session's copy is still where it was placed. Codex may have
+  # compressed or archived it since, and finds it by the thread's id, as it does its own.
+  defp copy?(path), do: is_binary(path) and File.regular?(path)
 
   # The wordings with which Codex says a thread is gone (`CodexSessionRuntime.ts`
   # `isRecoverableThreadResumeError`).
@@ -3455,11 +3476,6 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
 
-  # The kinds of item a completed turn does not show finished, for
-  # `TurnWriter.close_open_items/3`: Codex's web searches (upstream #32177) and the
-  # images it was still generating.
-  @unconfirmed [:web, :image]
-
   # Codex's own tools whose calls no thread shows as calls (an image it viewed), as the
   # item type and tool name plugins that hear turns hear them under (`observe_item/3`).
   @unshown %{"imageView" => {"image_view", "view_image"}}
@@ -3923,8 +3939,9 @@ defmodule HalC2.Codex.ThreadRuntime do
     do: ensure_item(state, native, :plan)
 
   # Codex reports each search's end (`complete_item/2`): one the turn ends without that
-  # report was never seen to finish, so a completed turn cancels it (`@unconfirmed`); a
-  # failed or interrupted one ends it as it ended.
+  # report was never seen to finish, so a completed turn cancels it
+  # (`TurnWriter.close_open_items/2`, upstream #32177); a failed or interrupted one ends
+  # it as it ended.
   defp notification(
          "item/started",
          %{"item" => %{"type" => "webSearch", "id" => native} = item},
@@ -4417,13 +4434,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp held?(state), do: match?(%{turn: %{}, leftover: %{hold: _}}, state)
 
-  # The held run is the runtime's from here, so its crash ends the run (TurnWatch).
+  # The held run is the runtime's from here, so its crash ends the run (TurnWatch). Codex
+  # has not been asked for its turn, whatever ends it meanwhile.
   defp hold_for_leftover(state) do
     TurnWatch.claim(state.thread_id, state.turn.ids.run)
     hold = make_ref()
     deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
     Process.send_after(self(), {:leftover_deadline, hold}, deadline)
-    %{state | leftover: Map.put(state.leftover, :hold, hold)}
+    turn = Map.put(state.turn, :unsent, true)
+    %{state | turn: turn, leftover: Map.put(state.leftover, :hold, hold)}
   end
 
   defp leftover_ended(%{leftover: %{provider_turn: id}} = state, status) do
@@ -4531,7 +4550,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: state
 
     state = end_images(state, status, stream)
-    state = close_open_items(state, status, @unconfirmed)
+    state = close_open_items(state, status)
     finish(state, status, failure)
 
     run_id = state.turn.ids.run
@@ -5054,7 +5073,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
     state = state |> to_background() |> to_persistent() |> end_images("completed", :open)
-    state = close_open_items(state, "completed", @unconfirmed)
+    state = close_open_items(state, "completed")
 
     %{ids: ids} = turn = state.turn
     at = Entities.now()

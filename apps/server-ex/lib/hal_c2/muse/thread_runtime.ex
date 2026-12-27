@@ -22,6 +22,9 @@ defmodule HalC2.Muse.ThreadRuntime do
   its end. A message of the user's that gets there first takes the turn over instead,
   as its run would have joined it, and the wake's run then shows nothing. A wake with
   no run to come is stopped: Muse is never at work where nobody sees it.
+
+  The subagents and workflows it runs (`HalC2.Muse.Children`) are the thread's
+  provider-native subagents, and go on after the turn that started them.
   """
 
   use GenServer, restart: :temporary
@@ -34,10 +37,11 @@ defmodule HalC2.Muse.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Muse
+  alias HalC2.Muse.Children
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UnreadSteers}
 
-  @state_version 6
+  @state_version 7
   @registry HalC2.Muse.Registry
   # Muse's "overloaded" and "backpressured": the command may be sent again.
   @retryable [-32001, -32031]
@@ -45,10 +49,11 @@ defmodule HalC2.Muse.ThreadRuntime do
   @hidden_tools ~w(write_todos request_user_input workflow)
   # Muse's own bookkeeping, not part of the conversation shown.
   @skipped_items ~w(userMessage reminderChild)
-  # A subagent ends only on a status Muse is known to end one with: its answer comes
-  # once, so a status not seen before is taken as still running, not as a failure that
-  # would drop the answer after it. One that never ends ends with the turn.
-  @subagent_ended ~w(completed failed cancelled canceled)
+  @child_kinds Children.kinds()
+  # Why a session/resume came without the session's history: Muse can stream none of it.
+  @no_view "projectionUnavailable"
+  # Approvals already answered, kept to know a repeat of one by.
+  @answered_kept 128
   # Muse caps a question's free-text answer.
   @max_free_text 500
 
@@ -193,9 +198,13 @@ defmodule HalC2.Muse.ThreadRuntime do
        items: %{},
        # Muse's items as last seen (itemId -> item), for revisions and deltas.
        muse: %{},
-       # Muse's subagents of the running turn (itemId -> the subagent as last shown, or
-       # :tool for one a v3 runtime showed as a tool call before a hot update).
+       # Muse's subagents and workflows, and those live as the thread shows them
+       # (`HalC2.Orchestration.NativeSubagent`), by their key in `children`.
+       children: Children.new(),
        subs: %{},
+       # Approvals settled (their id) and requirements of them answered for the user
+       # (`{id, requirement}`), newest first: Muse saying one again asks nobody again.
+       answered: [],
        buffer: %{},
        flush_timer: nil,
        interrupted: false,
@@ -205,7 +214,8 @@ defmodule HalC2.Muse.ThreadRuntime do
        started: false,
        # The provider turn of the run that ended last, for usage Muse reports after it.
        last_ids: nil,
-       # Open prompts: request id -> {:approval, approval} | {:question, user input}.
+       # Open prompts: request id -> {:approval, approval} | {:question, user input}, each
+       # with the ids of the turn it was asked in (`:ids`).
        requests: %{}
      }}
   end
@@ -254,6 +264,8 @@ defmodule HalC2.Muse.ThreadRuntime do
         state = if state.model, do: AppliedModel.record(state, state.model), else: state
         state = replay(%{state | started: true}, wake)
         state = if state.turn && wake.cut, do: end_turn(state, "failed", wake.cut), else: state
+        # The host that ran what the turn left going is gone.
+        state = if wake[:gone], do: turn_over(state, [wake.id], "failed"), else: state
         {:reply, :ok, %{state | wakes: wakes ++ state.wakes}}
 
       # Stopped before it started, so Muse stops too.
@@ -313,6 +325,17 @@ defmodule HalC2.Muse.ThreadRuntime do
   def handle_call({:interrupt, run_id}, _from, %{turn: %{ids: %{run: other}}} = state)
       when is_binary(run_id) and run_id != other,
       do: {:reply, {:error, "no running turn"}, state}
+
+  # Between turns, stopping the thread stops the subagents and workflows it left running,
+  # with the host that runs them; the next turn resumes the session. A stop naming an
+  # earlier run than the last leaves them (`Orchestration.earlier_run?/3`).
+  def handle_call({:interrupt, run_id}, _from, %{turn: nil} = state) do
+    if Children.live?(state.children) and
+         (run_id in [nil, state.last_ids.run] or
+            not Orchestration.earlier_run?(state.thread_id, run_id, state.last_ids.run)),
+       do: {:reply, :ok, close_host(state, "Muse Code was stopped.", "cancelled")},
+       else: {:reply, {:error, "no running turn"}, state}
+  end
 
   def handle_call({:interrupt, _run_id}, from, state), do: handle_call(:interrupt, from, state)
 
@@ -396,11 +419,7 @@ defmodule HalC2.Muse.ThreadRuntime do
 
         with %{"choiceId" => choice} <- choices(approval)[decision] || {:error, :no_choice},
              {:ok, _} <-
-               command(state, "approval/decide", %{
-                 "approvalId" => approval["approvalId"],
-                 "requirementId" => approval["currentRequirementId"],
-                 "choiceId" => choice
-               }) do
+               command(state, "approval/decide", decision_params(approval, choice)) do
           {:reply, :ok, submitted(state, request_id, decision)}
         else
           {:error, :no_choice} -> {:reply, {:error, "Muse did not offer this decision."}, state}
@@ -422,33 +441,20 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   @impl true
-  def handle_cast({:runtime_mode, mode}, %{turn: turn, session: session} = state)
-      when turn != nil and is_binary(session) do
+  # Between turns the next turn's session takes the mode as it opens, but a turn Muse
+  # starts by itself opens none, nor does a workflow that still runs.
+  def handle_cast({:runtime_mode, mode}, %{session: session} = state) when is_binary(session) do
     case command(state, "session/setApprovalMode", %{"mode" => Muse.approval_mode(mode)}) do
       {:ok, _} ->
-        state = %{state | turn: %{turn | runtime_mode: mode}}
-        if mode == "full-access", do: accept_open(state)
-        {:noreply, state}
+        state =
+          if state.turn, do: %{state | turn: %{state.turn | runtime_mode: mode}}, else: state
+
+        {:noreply, if(mode == "full-access", do: accept_open(state), else: state)}
 
       {:error, reason} ->
-        require Logger
-
-        Logger.warning(
-          "a running Muse turn kept its access mode: #{ProviderEnding.summary(reason)}"
-        )
-
+        Logger.warning("a Muse session kept its access mode: #{ProviderEnding.summary(reason)}")
         {:noreply, state}
     end
-  end
-
-  # Between turns the next turn's session takes the mode as it opens, but a turn Muse
-  # starts by itself opens none.
-  def handle_cast({:runtime_mode, mode}, %{session: session} = state) when is_binary(session) do
-    with {:error, reason} <-
-           command(state, "session/setApprovalMode", %{"mode" => Muse.approval_mode(mode)}),
-         do: Logger.warning("an idle Muse session kept its access mode: #{format(reason)}")
-
-    {:noreply, state}
   end
 
   def handle_cast({:runtime_mode, _mode}, state), do: {:noreply, state}
@@ -483,7 +489,7 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   def handle_info({:json_rpc, conn, {:notification, method, params}}, %{conn: conn} = state) do
     if is_map(params) and params["sessionId"] == state.session,
-      do: {:noreply, notification(method, params, started(state, params))},
+      do: {:noreply, heard(method, params, started(state, params))},
       else: {:noreply, state}
   end
 
@@ -499,6 +505,7 @@ defmodule HalC2.Muse.ThreadRuntime do
       {:noreply, state}
     else
       failure = ProviderEnding.exited("Muse Code", reason) || "Muse Code exited unexpectedly"
+      state = lose_children(state, "failed")
       state = if state.turn, do: end_turn(state, "failed", failure), else: state
       {:noreply, cut_wake(state, failure)}
     end
@@ -544,6 +551,16 @@ defmodule HalC2.Muse.ThreadRuntime do
     {:noreply, stop_wake(%{state | wakes: wakes}, wake)}
   end
 
+  # Muse went on with no turn of its own after its last child ended (`child_item/2`). A
+  # child that ended later has its own message; the end of a run reports by itself.
+  def handle_info({:child_ended, key}, state) do
+    if state.turn == nil and state.wakes == [] and
+         match?([%{key: ^key} | _], state.children.ended),
+       do: Orchestration.Delegation.work_ended(state.thread_id)
+
+    {:noreply, state}
+  end
+
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
 
@@ -578,8 +595,13 @@ defmodule HalC2.Muse.ThreadRuntime do
   @impl true
   def terminate(_reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
-    if state.conn, do: Connection.stop(state.conn)
+    # An MC on its way down leaves them to the next boot (`Recovery.stopping?/0`).
+    if not HalC2.Orchestration.Recovery.stopping?(), do: lose_children(state, "interrupted")
     :ok
+  catch
+    _, _ -> :ok
+  after
+    if state.conn, do: Connection.stop(state.conn)
   end
 
   @impl true
@@ -587,6 +609,38 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state), do: state
+
+  # v7 keeps the subagents and workflows that outlive their turn. A workflow the running
+  # turn shows as a tool call stays one (`item/2`).
+  defp migrate(%{v: 6} = state) do
+    # The prompt shown stays the child's: its latest item may no longer name it.
+    shown =
+      for {id, %{sub: sub} = entry} <- state[:subs] || %{} do
+        item = state.muse[id]
+
+        {if(entry[:prompt] in [nil, ""],
+           do: item,
+           else: Map.put(item, "objective", entry.prompt)
+         ), sub}
+      end
+
+    children =
+      Enum.reduce(shown, Children.new(), fn {item, sub}, children ->
+        owner = %{run: sub.run, turn: item["turnId"] || state.native}
+        children |> Children.hear(item, owner) |> elem(0)
+      end)
+
+    subs = for {_, %{native: key} = sub} <- shown, children.live[key], into: %{}, do: {key, sub}
+
+    requests =
+      Map.new(state[:requests] || %{}, fn {id, {kind, request}} ->
+        {id, {kind, Map.put(request, :ids, state.turn.ids)}}
+      end)
+
+    state
+    |> Map.merge(%{v: 7, children: children, subs: subs, requests: requests, answered: []})
+    |> migrate()
+  end
 
   # v6 keeps the turns Muse starts by itself between runs, and which turns are over. A
   # joined turn may be: v5 did not note its end.
@@ -627,7 +681,6 @@ defmodule HalC2.Muse.ThreadRuntime do
       | turn: %{turn | ids: ids, cwd: canonical(turn.cwd)},
         items: %{},
         muse: %{},
-        subs: %{},
         native: native,
         joined: MapSet.new(),
         compact: false,
@@ -700,7 +753,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   defp replay(state, %{buffer: buffer}),
-    do: List.foldr(buffer, state, fn {method, params}, s -> notification(method, params, s) end)
+    do: List.foldr(buffer, state, fn {method, params}, s -> heard(method, params, s) end)
 
   # The turn Muse is at by itself joins the run that starts (see `joined`), which shows
   # what Muse said in it before; the run's own turn, sent next, has not started.
@@ -731,8 +784,11 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp stop_wake(state, _wake), do: state
 
-  # Muse's host is gone, and with it the turn it was at by itself: the run to come fails.
+  # Muse's host is gone, and with it the turn it was at by itself, whose run to come
+  # fails, and whatever the turns with a run to come left running (`gone`).
   defp cut_wake(state, failure) do
+    state = %{state | wakes: Enum.map(state.wakes, &Map.put(&1, :gone, true))}
+
     case List.last(state.wakes) do
       %{open: true} = wake ->
         put_wake(over(state, [wake.id]), %{wake | open: false, cut: failure})
@@ -742,7 +798,8 @@ defmodule HalC2.Muse.ThreadRuntime do
     end
   end
 
-  defp put_wake(state, wake), do: %{state | wakes: List.replace_at(state.wakes, -1, wake)}
+  defp put_wake(state, wake),
+    do: %{state | wakes: Enum.map(state.wakes, &if(&1.id == wake.id, do: wake, else: &1))}
 
   # Turns of Muse's that are over. The last few are enough: what comes late comes soon.
   defp over(state, ids), do: %{state | ended: Enum.take(ids ++ state.ended, 20)}
@@ -818,13 +875,21 @@ defmodule HalC2.Muse.ThreadRuntime do
     Process.send_after(self(), {:settle_interrupt, turn.ids.run}, settle)
   end
 
-  defp close_host(state, why \\ "Muse Code was stopped before its turn ended.")
-  defp close_host(%{conn: nil} = state, _why), do: state
+  # What the host runs ends as `status`: the turn that needs another host (another access
+  # mode, say) interrupts the subagents and workflows earlier ones left.
+  defp close_host(
+         state,
+         why \\ "Muse Code was stopped before its turn ended.",
+         status \\ "interrupted"
+       )
+
+  defp close_host(%{conn: nil} = state, _why, _status), do: state
 
   # The connection may already be gone: `command/5` stops it when Muse does not answer.
-  defp close_host(state, why) do
+  defp close_host(state, why, status) do
     close_conn(state.conn)
     flush_exit(state.conn)
+    state = lose_children(state, status)
     cut_wake(%{state | conn: nil, host: nil, session: nil, model: nil}, why)
   end
 
@@ -842,9 +907,22 @@ defmodule HalC2.Muse.ThreadRuntime do
        do: set_mode(state, turn)
 
   defp open_session(state, %{native_thread_id: id} = turn) when is_binary(id) do
-    params = Map.merge(%{"sessionId" => id, "excludeItems" => true}, config(state, turn))
+    # A session keeps the approver it last had, Muse's own reviewer say.
+    params =
+      Map.merge(
+        %{
+          "sessionId" => id,
+          "excludeItems" => true,
+          "permissionProfile" => Muse.permission_profile(turn.runtime_mode)
+        },
+        config(state, turn)
+      )
 
     case command(state, "session/resume", params) do
+      # Muse has the session and cannot say what goes on in it: its turns would never end.
+      {:ok, %{"session" => %{"sessionId" => ^id}, "history" => %{"noneReason" => @no_view}}} ->
+        replace_session(state, turn)
+
       {:ok, %{"session" => %{"sessionId" => ^id} = session}} ->
         set_mode(%{state | session: id, model: session["modelId"]}, turn)
 
@@ -853,8 +931,7 @@ defmodule HalC2.Muse.ThreadRuntime do
         {:error, "Muse resumed another session", close_host(state)}
 
       {:error, %{"data" => %{"kind" => kind}}} when kind in ["sessionNotFound", "notFound"] ->
-        with {:ok, state} <- start_session(state, turn),
-             do: {:ok, Map.put(state, :fresh_start, true)}
+        replace_session(state, turn)
 
       {:error, reason} ->
         {:error, reason, state}
@@ -862,6 +939,12 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   defp open_session(state, turn), do: start_session(state, turn)
+
+  # The thread's session is lost: a new one is handed the thread.
+  defp replace_session(state, turn) do
+    with {:ok, state} <- start_session(state, turn),
+         do: {:ok, Map.put(state, :fresh_start, true)}
+  end
 
   # A turn that started afresh (`Handoff.fresh_start/2`) but never reached Muse leaves
   # the new session as empty as it found it: the next turn hands it the thread.
@@ -886,13 +969,18 @@ defmodule HalC2.Muse.ThreadRuntime do
           "sessionId" => id,
           "workspaceRoot" => turn.cwd,
           "providerId" => "meta",
-          "approvalMode" => Muse.approval_mode(turn.runtime_mode)
+          "approvalMode" => Muse.approval_mode(turn.runtime_mode),
+          "permissionProfile" => Muse.permission_profile(turn.runtime_mode)
         },
         config(state, turn)
       )
       |> then(&if(model?(turn.model), do: Map.put(&1, "modelId", turn.model), else: &1))
 
     case command(%{state | session: id}, "session/start", params) do
+      {:ok, %{"session" => %{"sessionId" => ^id}, "history" => %{"noneReason" => @no_view}}} ->
+        {:error, "Muse Code cannot show what goes on in the session it started",
+         close_host(state)}
+
       {:ok, %{"session" => %{"sessionId" => ^id} = session}} ->
         {:ok, %{state | session: id, model: session["modelId"]}}
 
@@ -1039,7 +1127,7 @@ defmodule HalC2.Muse.ThreadRuntime do
         end_turn(%{state | compact: false}, "failed", r["reason"] || "Nothing to compact.")
 
       {:ok, other} ->
-        failure = "Muse could not compact: #{inspect(other)}"
+        failure = other["reason"] || "Muse could not compact (#{inspect(other["status"])})."
         end_turn(%{state | compact: false}, "failed", failure)
 
       {:error, reason} ->
@@ -1075,9 +1163,19 @@ defmodule HalC2.Muse.ThreadRuntime do
       # A refusal on the subscription quota carries it in the error's data, as the
       # turn's own failure does: the thread is Limited, not just failed.
       {:error, reason} ->
-        end_turn(unsent_fresh(state, turn), "failed", start_refusal(reason))
+        state = unsent_fresh(state, turn)
+        state = if never_got?(reason), do: put_in(state.turn[:unsent], true), else: state
+        end_turn(state, "failed", start_refusal(reason))
     end
   end
+
+  # Whether a `turn/start` that failed with `reason` surely left Muse without the message,
+  # which its run then records: Muse refused it, or was gone before it was written. An
+  # internal error of Muse's, or no answer at all, says neither.
+  defp never_got?(%{"unsent" => true}), do: true
+  defp never_got?(%{"ended" => true}), do: false
+  defp never_got?(%{"code" => code}) when is_integer(code), do: code != -32_603
+  defp never_got?(_reason), do: false
 
   defp start_refusal(%{"data" => %{"quota" => %{}} = data} = reason),
     do: failure(%{"error" => Map.merge(data, %{"message" => format(reason)})})
@@ -1119,10 +1217,38 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   # --- notifications ---------------------------------------------------------------
 
+  # What is said of a child of a turn that is over (its item, an approval it waits for)
+  # is heard whatever turn runs now. That of a turn whose run is still to come is held
+  # for it with the turn's own.
+  defp heard(method, %{"item" => %{"itemId" => _, "kind" => kind} = item} = params, state)
+       when kind in @child_kinds and method in ["item/started", "item/updated", "item/completed"] do
+    wake = Enum.find(state.wakes, &(&1.id == item["turnId"]))
+
+    cond do
+      Children.live?(state.children, item) -> child_item(state, item)
+      wake != nil -> hold(state, wake, method, params)
+      true -> notification(method, params, state)
+    end
+  end
+
+  defp heard(method, %{"approvalId" => id} = params, %{turn: nil} = state)
+       when method in ["approval/requested", "approval/updated", "approval/resolved"] do
+    known? =
+      open?(state, id) or Children.asker(state.children, params["subagentOrigin"]) != :unknown
+
+    cond do
+      state.wakes != [] and not known? -> hold(state, List.last(state.wakes), method, params)
+      method == "approval/resolved" -> settled(state, params)
+      true -> approval(state, method, params)
+    end
+  end
+
+  defp heard(method, params, state), do: notification(method, params, state)
+
   # Muse lost events this client needs: the session's view cannot be trusted.
   defp notification("view/gap", _params, state) do
     lost = "Muse Code lost session events."
-    state = close_host(state, lost)
+    state = close_host(state, lost, "failed")
     if state.turn, do: end_turn(state, "failed", lost), else: state
   end
 
@@ -1219,23 +1345,18 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp notification("turn/completed", %{"turnId" => id} = params, %{compact: false} = state)
        when id == state.native do
     state = completed_usage(state, params["usage"])
-
-    status =
-      case params["terminal"] do
-        "completed" -> "completed"
-        "cancelled" when state.interrupted -> "interrupted"
-        "cancelled" -> "cancelled"
-        _ -> "failed"
-      end
-
+    status = turn_status(state, params)
     failure = if status == "failed", do: failure(params)
 
     end_turn(state, status, failure)
   end
 
-  defp notification("turn/completed", %{"turnId" => id}, state) do
+  defp notification("turn/completed", %{"turnId" => id} = params, state) do
     if MapSet.member?(state.joined, id),
-      do: over(%{state | joined: MapSet.delete(state.joined, id)}, [id]),
+      do:
+        %{state | joined: MapSet.delete(state.joined, id)}
+        |> turn_over([id], turn_status(state, params))
+        |> over([id]),
       else: state
   end
 
@@ -1266,7 +1387,9 @@ defmodule HalC2.Muse.ThreadRuntime do
     state |> flush() |> write_todo("todos:#{state.turn.ids.run}", steps)
   end
 
-  defp notification("turn/retryScheduled", params, state) do
+  # Muse retries a request to its model, or the turn.
+  defp notification(method, params, state)
+       when method in ["turn/modelRetryScheduled", "turn/retryScheduled"] do
     if owns?(state, params["turnId"]), do: retry(state, params), else: state
   end
 
@@ -1281,33 +1404,20 @@ defmodule HalC2.Muse.ThreadRuntime do
       else: state
   end
 
-  # Settled after our answer (which it records), in Muse's own UI, or by the turn
-  # ending (Muse's decision stands).
   defp notification(method, params, state)
-       when method in ["approval/resolved", "userInput/settled"] do
-    native = params["approvalId"] || params["userInputId"]
-
-    case Enum.find(state.requests, fn {_id, {_, req}} ->
-           (req["approvalId"] || req["userInputId"]) == native
-         end) do
-      {request_id, {_kind, req}} ->
-        decision =
-          case {req[:submitted], params["decision"]} do
-            {nil, d} when is_binary(d) -> decision(%{"decision" => d, "scope" => "once"})
-            {submitted, _} -> submitted
-          end
-
-        status = if match?(%{"dismissed" => true}, decision), do: "cancelled", else: "resolved"
-
-        %{state | requests: Map.delete(state.requests, request_id)}
-        |> resolve_request(request_id, decision, status)
-
-      nil ->
-        state
-    end
-  end
+       when method in ["approval/resolved", "userInput/settled"],
+       do: settled(state, params)
 
   defp notification(_method, _params, state), do: state
+
+  defp turn_status(state, params) do
+    case params["terminal"] do
+      "completed" -> "completed"
+      "cancelled" when state.interrupted -> "interrupted"
+      "cancelled" -> "cancelled"
+      _ -> "failed"
+    end
+  end
 
   defp hold(state, wake, method, params),
     do: put_wake(state, %{wake | buffer: [{method, params} | wake.buffer]})
@@ -1358,75 +1468,106 @@ defmodule HalC2.Muse.ThreadRuntime do
     end
   end
 
-  # Muse's own subagent is a provider-native subagent: its objective is the child
-  # thread's prompt, what Muse says it is doing the progress, its result the answer.
-  # The child's own transcript (`childSessionId`) is not streamed.
-  defp item(state, %{"kind" => "subagent"} = item) do
-    case state.subs[item["itemId"]] do
-      :tool -> tool_item(state, item)
-      entry -> subagent_item(state, item, entry)
-    end
+  # One a runtime before v7 showed as a tool call goes on as one.
+  defp item(state, %{"kind" => kind} = item) when kind in @child_kinds do
+    if Map.has_key?(state.items, native(state, item)),
+      do: tool_item(state, item),
+      else: child_item(state, item)
   end
 
   defp item(state, item), do: tool_item(state, item)
 
-  defp subagent_item(state, item, entry) do
-    ended? = item["status"] in @subagent_ended
-    # Its turn item goes after the text before it; a progress tick allocates none.
-    state = if entry == nil or ended?, do: flush(state), else: state
-    id = item["itemId"]
+  # Muse's own subagent or workflow is a provider-native subagent: its objective is the
+  # child thread's prompt, what Muse says it is doing the progress, its result the answer.
+  # A subagent's own transcript (`childSessionId`) is not streamed; a workflow's agents
+  # are listed in its thread.
+  defp child_item(state, item) do
+    owner =
+      if state.turn != nil and owns?(state, item["turnId"]),
+        do: %{run: state.turn.ids.run, turn: item["turnId"] || state.native}
 
-    # Muse's item ids are the turn's, so the subagent's is scoped to the run as the
-    # other items' are (`native/2`). Its task is the first revision's, as the item that
-    # starts a subagent names its objective (upstream's Muse adapter takes the child
-    # thread's title and prompt from it too).
-    entry =
-      entry ||
-        (
-          task = subagent_task(item)
+    {_, changes} = heard = Children.hear(state.children, item, owner)
 
-          %{
-            sub: NativeSubagent.start(state.turn.ids, native(state, item), task),
-            progress: nil,
-            prompt: task["prompt"],
-            done: false
-          }
-        )
+    # Between turns that may be the last thing a delegated task of this thread waited on.
+    # Muse often goes on with a turn of its own then, whose run answers, and gives no
+    # sign of it before: the caller is told once that has had the time to start.
+    for {:ended, key, _, _} <- changes, state.turn == nil and state.wakes == [] do
+      wait = Application.get_env(:hal_c2, :muse_follow_up_ms, 3_000)
+      Process.send_after(self(), {:child_ended, key}, wait)
+    end
 
-    entry =
-      cond do
-        # Settled: a later revision cannot reopen it (its answer came once).
-        entry.done ->
-          entry
-
-        # The ended item may be the first to say what it did, when Muse sends fewer
-        # revisions or one first seen ended.
-        ended? ->
-          status = status(item)
-          entry = progressed(entry, item)
-          sub = NativeSubagent.finish(entry.sub, status, subagent_result(item, status))
-          %{entry | sub: sub, done: true}
-
-        true ->
-          progressed(entry, item)
-      end
-
-    %{state | subs: Map.put(state.subs, id, entry)}
+    changed(state, heard)
   end
 
-  defp progressed(entry, item) do
-    progress = subagent_progress(item)
+  defp turn_over(state, turns, status),
+    do: changed(state, Children.turn_over(state.children, turns, status))
 
-    # Started without a task (the started item named no objective and said
-    # nothing yet): the first thing Muse says it is doing becomes it.
-    entry =
-      if progress != nil and Map.get(entry, :prompt) == "",
-        do: %{entry | sub: NativeSubagent.prompt(entry.sub, progress), prompt: progress},
-        else: entry
+  # The host is gone, or about to be: nothing of its is live or waits for an answer. What
+  # waited on work that ran between turns, with no run to come, hears of its end.
+  defp lose_children(state, status) do
+    idle? = state.turn == nil and state.wakes == [] and Children.live?(state.children)
 
-    if progress != nil and progress != entry.progress,
-      do: %{entry | sub: NativeSubagent.progress(entry.sub, progress), progress: progress},
-      else: entry
+    state =
+      state
+      |> changed(Children.settle(state.children, status))
+      |> cancel_requests(fn _ -> true end)
+
+    if idle?, do: Orchestration.Delegation.work_ended(state.thread_id)
+    state
+  end
+
+  # A child that ended waits for no answer.
+  defp changed(state, {children, changes}) do
+    state = Enum.reduce(changes, %{state | children: children}, &child_change/2)
+
+    if Enum.any?(changes, &match?({:ended, _, _, _}, &1)),
+      do: cancel_requests(state, &(asker(state, &1) == :ended)),
+      else: state
+  end
+
+  # Its turn item goes after the text before it. No item of the turn's own shows it, so
+  # a retry the turn was in is told here that Muse went on.
+  defp child_change({:started, key, task}, state) do
+    state = state |> went_on() |> flush()
+    %{state | subs: Map.put(state.subs, key, NativeSubagent.start(state.turn.ids, key, task))}
+  end
+
+  defp child_change({:ended, key, status, result}, state) do
+    state = flush(state)
+    {sub, subs} = Map.pop!(state.subs, key)
+    NativeSubagent.finish(sub, status, result)
+    %{state | subs: subs}
+  end
+
+  defp child_change({change, key, said}, state) do
+    sub = state.subs[key]
+
+    sub =
+      case change do
+        :prompt -> NativeSubagent.prompt(sub, said)
+        :progress -> NativeSubagent.progress(sub, said)
+        :agent -> workflow_agent(sub, key, said, instance(state))
+      end
+
+    %{state | subs: Map.put(state.subs, key, sub)}
+  end
+
+  defp instance(%{turn: %{ids: ids}}), do: Entities.instance(ids)
+  defp instance(state), do: Entities.instance(state.last_ids)
+
+  defp workflow_agent(sub, key, agent, instance) do
+    native = "#{key}:#{agent.id}"
+
+    NativeSubagent.item(sub, native, "subagent", agent.status, %{
+      "title" => agent.title,
+      "subagentId" => "node:subagent:#{sub.driver}:#{native}",
+      "origin" => "provider_native",
+      "driver" => sub.driver,
+      "providerInstanceId" => instance,
+      "childThreadId" => nil,
+      "prompt" => agent.title,
+      "result" => agent.result
+    })
   end
 
   defp tool_item(state, item) do
@@ -1444,82 +1585,6 @@ defmodule HalC2.Muse.ThreadRuntime do
         else: finish_item(state, native, status, &Map.merge(&1, fields))
     end
   end
-
-  # The item's fields are Muse's shape of the day: a value of some other shape than
-  # the text it has been so far degrades this subagent, not the turn.
-  defp subagent_task(item) do
-    objective = non_empty(item["objective"], nil)
-
-    title =
-      case objective && String.trim(objective) do
-        text when text in [nil, ""] -> non_empty(item["role"], "Muse agent")
-        text -> text |> String.split("\n") |> hd() |> String.slice(0, 80)
-      end
-
-    # Upstream's `objective ?? fallbackText ?? ""`: without an objective, what
-    # Muse says the subagent is doing is the child's task, not a blank prompt.
-    %{"prompt" => objective || subagent_progress(item) || "", "title" => title}
-  end
-
-  # What the running subagent is doing: Muse's one-line summary. Its control state
-  # ("starting", "resultReady") is protocol, not progress; the item's status shows it runs.
-  defp subagent_progress(item), do: non_empty(item["fallbackText"], nil)
-
-  # The answer: the result's text, else its summary. One that did not complete shows
-  # Muse's reason and what it answered before it stopped, as the tool-call rendering
-  # did (`tool/2` joins the two). What it was doing (its `fallbackText`, which the ended
-  # item still carries) is its progress, never its answer. A result that is not the map
-  # Muse has sent so far carries no answer to read out of it.
-  defp subagent_result(item, status) do
-    result = if is_map(item["result"]), do: item["result"], else: %{}
-    answer = Enum.find([result["text"], result["summary"]], &non_empty(&1, nil))
-
-    if status == "completed" do
-      answer
-    else
-      [non_empty(item["failureReason"], nil), answer]
-      |> Enum.reject(&is_nil/1)
-      |> case do
-        [] -> nil
-        parts -> Enum.join(parts, "\n")
-      end
-    end
-  end
-
-  # Interim (#447): Muse's subagents still running when the turn ends end with
-  # it, unanswered — as interrupted when the turn completed, so none reads as
-  # finished work, and an answer Muse sends later is dropped. That is not the
-  # behaviour HAL-C2 wants: upstream's Muse adapter keeps a subagent that
-  # outlives a *completed* turn as the thread's background work and publishes
-  # its answer when it lands (only failed/cancelled/interrupted endings settle
-  # it), as the MC's Claude adapter does. The ledger records that as the
-  # `@backlog` scenario "A Muse Code subagent still running when its turn
-  # completes answers afterwards" (`features/providers/muse.feature`); until it
-  # lands, "interrupted" is the honest label for work shown as stopped. The
-  # exception is a subagent last seen in a status Muse is not known to run or
-  # end one with: that status may have been a new way of ending it, and no
-  # later revision is coming, so an answer already on that item is kept
-  # (progress still never is one).
-  defp end_subagents(state, status) do
-    status = if status == "completed", do: "interrupted", else: status
-
-    Enum.each(state.subs, fn
-      {id, %{done: false, sub: sub}} ->
-        NativeSubagent.finish(sub, status, unrecognized_answer(state.muse[id], status))
-
-      _ ->
-        :ok
-    end)
-
-    state
-  end
-
-  defp unrecognized_answer(%{"status" => raw} = item, status) when is_binary(raw) do
-    if raw != "inProgress" and raw not in @subagent_ended,
-      do: subagent_result(item, status)
-  end
-
-  defp unrecognized_answer(_item, _status), do: nil
 
   # Text streams through deltas; the completed item's text is authoritative.
   defp text_item(state, item, kind) do
@@ -1870,19 +1935,21 @@ defmodule HalC2.Muse.ThreadRuntime do
   # A provider retry is one item per turn, running until the turn goes on or ends.
   defp retry(state, params) do
     native = "terminal-failure:#{state.turn.ids.provider_turn}"
-    attempt = max(1, params["nextAttempt"] || 1)
+    # Muse counts the first request as an attempt, the entry only the retries. An older
+    # Muse named the attempt to come instead of the one that failed.
+    attempt = max(1, params["attempt"] || (params["nextAttempt"] || 2) - 1)
 
     fields = %{
       "title" => "Provider retry",
       "failure" => %{
         "class" => "provider_error",
-        "message" => params["reason"] || "Muse is retrying the request.",
-        "code" => nil,
+        "message" => params["reason"] || retried(params),
+        "code" => params["errorKind"],
         "retryable" => true
       },
       "retry" => %{
         "attempt" => attempt,
-        "maxAttempts" => max(attempt, params["maxAttempts"] || attempt),
+        "maxAttempts" => max(attempt, (params["maxAttempts"] || 1) - 1),
         "retryDelayMs" => max(0, round(params["retryDelayMs"] || 0))
       }
     }
@@ -1891,75 +1958,176 @@ defmodule HalC2.Muse.ThreadRuntime do
     state |> update_item(native, Map.put(fields, "status", "running")) |> retrying(native)
   end
 
+  defp retried(%{"httpStatus" => status}) when is_integer(status),
+    do: "Model request failed (HTTP #{status})."
+
+  defp retried(%{"errorKind" => kind}) when is_binary(kind), do: "Model request failed (#{kind})."
+  defp retried(_params), do: "Model request failed."
+
   # --- approvals and questions -------------------------------------------------------
 
-  defp open?(state, native),
-    do:
-      Enum.any?(state.requests, fn {_id, {_, req}} ->
-        (req["approvalId"] || req["userInputId"]) == native
-      end)
+  defp open?(state, native), do: open_id(state, native) != nil
 
+  defp open_id(state, native) do
+    Enum.find_value(state.requests, fn {id, {_, request}} ->
+      if (request["approvalId"] || request["userInputId"]) == native, do: id
+    end)
+  end
+
+  # A child asks between turns too: under the ids of the turn that ended last.
   defp approval(state, method, %{"approvalId" => id} = approval) do
     child? = approval["subagentOrigin"] != nil
+    open = open_id(state, id)
 
     cond do
-      # A newer requirement on an open prompt: the answer goes to it. One for a request
-      # never stored (a workflow child's, accepted for it) is asked like a new one.
-      method == "approval/updated" and open?(state, id) ->
-        requests =
-          Map.new(state.requests, fn
-            {rid, {:approval, %{"approvalId" => ^id}}} -> {rid, {:approval, approval}}
-            other -> other
-          end)
-
-        %{state | requests: requests}
-
-      open?(state, id) ->
+      id in state.answered or requirement(approval) in state.answered ->
         state
 
-      not child? and not owns?(state, approval["turnId"]) ->
+      open != nil and method == "approval/updated" ->
+        renewed(state, open, approval)
+
+      open != nil or (not child? and (state.turn == nil or not owns?(state, approval["turnId"]))) ->
         state
+
+      # Nobody waits for the answer any more, or nobody can be shown who does.
+      child? and lost?(state, approval) ->
+        elem(decide(state, approval, "decline"), 1)
 
       # Muse does not give a workflow's children the session's allowAll mode. One Muse
       # will not take an accept for goes to the user instead.
-      child? and state.turn.runtime_mode == "full-access" and accepted?(state, approval) ->
-        state
+      child? and mode(state) == "full-access" ->
+        case decide(state, approval, "accept") do
+          {:ok, state} -> state
+          {:error, state} -> ask(state, approval)
+        end
 
       true ->
-        native = "#{state.turn.ids.run}:approval:#{id}"
-        subject = approval["subject"] || %{}
-
-        prompt =
-          subject["command"] || subject["path"] || subject["host"] || subject["target"] ||
-            approval["toolName"] || "Muse requests permission"
-
-        {state, request_id} = open_request(flush(state), native, request_kind(subject), prompt)
-        %{state | requests: Map.put(state.requests, request_id, {:approval, approval})}
+        ask(state, approval)
     end
   end
 
   defp approval(state, _method, _params), do: state
 
-  # Prompts left open when the thread switches to full access: Muse's allowAll covers
-  # what comes next, not what it already asked. Each settles with `approval/resolved`.
-  defp accept_open(state) do
-    for {_id, {:approval, approval}} <- state.requests, do: accepted?(state, approval)
+  defp requirement(approval), do: {approval["approvalId"], approval["currentRequirementId"]}
+
+  # A newer requirement on an open prompt: the answer goes to it, also the one full
+  # access gives. The one it had answered, said again, stays answered.
+  defp renewed(state, request_id, approval) do
+    {:approval, open} = state.requests[request_id]
+    kept = if requirement(open) == requirement(approval), do: [:ids, :submitted], else: [:ids]
+    approval = Map.merge(approval, Map.take(open, kept))
+    state = put_in(state.requests[request_id], {:approval, approval})
+    if mode(state) == "full-access", do: accept_open(state), else: state
   end
 
-  defp accepted?(state, approval) do
-    case choices(approval)["accept"] do
-      %{"choiceId" => choice} ->
-        match?(
-          {:ok, _},
-          command(state, "approval/decide", %{
-            "approvalId" => approval["approvalId"],
-            "requirementId" => approval["currentRequirementId"],
-            "choiceId" => choice
-          })
-        )
+  defp lost?(state, approval) do
+    case asker(state, approval) do
+      :ended -> true
+      :live -> false
+      :unknown -> state.turn == nil and not Children.live?(state.children)
+    end
+  end
 
+  # The child behind a request (`Children.asker/2`), or :none for the turn's own.
+  defp asker(_state, request) when not is_map_key(request, "subagentOrigin"), do: :none
+  defp asker(_state, %{"subagentOrigin" => nil}), do: :none
+  defp asker(state, %{"subagentOrigin" => origin}), do: Children.asker(state.children, origin)
+
+  # The thread's access now: the running turn's as Muse took it, else the thread's own.
+  defp mode(%{turn: %{runtime_mode: mode}}), do: mode
+
+  defp mode(state) do
+    thread = HalC2.StreamState.get(HalC2.Streams.state(state.thread_id), "thread")
+    (thread[state.thread_id] || %{})["runtimeMode"]
+  end
+
+  defp ask(state, approval) do
+    ids = if state.turn, do: state.turn.ids, else: state.last_ids
+    native = "#{ids.run}:approval:#{approval["approvalId"]}"
+    subject = approval["subject"] || %{}
+
+    prompt =
+      subject["command"] || subject["path"] || subject["host"] || subject["target"] ||
+        approval["toolName"] || "Muse requests permission"
+
+    {state, request_id} =
+      under(flush(state), ids, &open_request(&1, native, request_kind(subject), prompt))
+
+    request = {:approval, Map.put(approval, :ids, ids)}
+    %{state | requests: Map.put(state.requests, request_id, request)}
+  end
+
+  # Runs `write`, which writes under the running turn's ids, under `ids`: a request can
+  # outlive the turn it was asked in.
+  defp under(%{turn: %{ids: ids}} = state, ids, write), do: write.(state)
+
+  defp under(%{turn: turn} = state, ids, write) do
+    case write.(%{state | turn: %{ids: ids}}) do
+      {state, result} -> {%{state | turn: turn}, result}
+      state -> %{state | turn: turn}
+    end
+  end
+
+  # Prompts left open when the thread switches to full access: Muse's allowAll covers
+  # what comes next, not what it already asked. Each settles with `approval/resolved`;
+  # one Muse will not take the accept for stays the user's.
+  defp accept_open(state) do
+    for {id, {:approval, approval}} <- state.requests,
+        not is_map_key(approval, :submitted),
+        reduce: state do
+      state ->
+        with {:ok, state} <- decide(state, approval, "accept"),
+             do: submitted(state, id, "accept"),
+             else: ({:error, state} -> state)
+    end
+  end
+
+  # Answers an approval for the user, who hears of it only when Muse refuses.
+  defp decide(state, approval, decision) do
+    with %{"choiceId" => choice} <- choices(approval)[decision],
+         {:ok, _} <- command(state, "approval/decide", decision_params(approval, choice)) do
+      {:ok, answered(state, requirement(approval))}
+    else
+      _ -> {:error, state}
+    end
+  end
+
+  defp decision_params(approval, choice) do
+    %{
+      "approvalId" => approval["approvalId"],
+      "requirementId" => approval["currentRequirementId"],
+      "choiceId" => choice
+    }
+  end
+
+  defp answered(state, approval),
+    do: %{state | answered: Enum.take([approval | state.answered], @answered_kept)}
+
+  # Settled after our answer (which it records), in Muse's own UI, or by the turn
+  # ending (Muse's decision stands).
+  defp settled(state, params) do
+    state = if id = params["approvalId"], do: answered(state, id), else: state
+
+    case open_id(state, params["approvalId"] || params["userInputId"]) do
       nil ->
-        false
+        state
+
+      request_id ->
+        {{_kind, request}, requests} = Map.pop!(state.requests, request_id)
+
+        decision =
+          case {request[:submitted], params["decision"]} do
+            {nil, d} when is_binary(d) -> decision(%{"decision" => d, "scope" => "once"})
+            {submitted, _} -> submitted
+          end
+
+        status = if match?(%{"dismissed" => true}, decision), do: "cancelled", else: "resolved"
+
+        under(
+          %{state | requests: requests},
+          request.ids,
+          &resolve_request(&1, request_id, decision, status)
+        )
     end
   end
 
@@ -2031,7 +2199,8 @@ defmodule HalC2.Muse.ThreadRuntime do
       end
 
     {state, request_id} = open_question(flush(state), native, questions)
-    %{state | requests: Map.put(state.requests, request_id, {:question, input})}
+    request = {:question, Map.put(input, :ids, state.turn.ids)}
+    %{state | requests: Map.put(state.requests, request_id, request)}
   end
 
   # Muse cannot leave a question unanswered: a dismissed one tells it so, and the turn
@@ -2111,9 +2280,13 @@ defmodule HalC2.Muse.ThreadRuntime do
     %{state | requests: requests}
   end
 
-  defp cancel_requests(state) do
-    Enum.reduce(state.requests, %{state | requests: %{}}, fn {request_id, _}, state ->
-      resolve_request(state, request_id, nil, "cancelled")
+  # Cancels the open requests nobody waits on any more, those `gone?`.
+  defp cancel_requests(state, gone?) do
+    {gone, kept} = Map.split_with(state.requests, fn {_, {_, request}} -> gone?.(request) end)
+
+    Enum.reduce(gone, %{state | requests: kept}, fn {request_id, {_, request}}, state ->
+      state = if id = request["approvalId"], do: answered(state, id), else: state
+      under(state, request.ids, &resolve_request(&1, request_id, nil, "cancelled"))
     end)
   end
 
@@ -2127,12 +2300,16 @@ defmodule HalC2.Muse.ThreadRuntime do
         do: announce_unread(state, status),
         else: state
 
-    state =
-      state |> end_subagents(status) |> close_open_items(status) |> cancel_requests()
-
-    finish(state, status, failure)
     left = left_joined(state)
     over = [state.native | Enum.reject(state.joined, &(&1 in left))]
+
+    state =
+      state
+      |> turn_over(over, status)
+      |> close_open_items(status)
+      |> then(&cancel_requests(&1, fn request -> left_unasked?(&1, request, over, status) end))
+
+    finish(state, status, failure)
 
     state = %{
       state
@@ -2140,12 +2317,21 @@ defmodule HalC2.Muse.ThreadRuntime do
         last_ids: state.turn.ids,
         items: %{},
         muse: %{},
-        subs: %{},
         joined: MapSet.new(),
         compact: false
     }
 
     Enum.reduce(left, over(state, over), &wake(&2, &1, []))
+  end
+
+  # Whether nobody waits for a request once Muse's `turns` ended as `status`. What a
+  # subagent or workflow that goes on asks still waits for its answer.
+  defp left_unasked?(state, request, turns, status) do
+    case asker(state, request) do
+      :none -> true
+      :unknown when status != "completed" -> request["turnId"] in turns
+      _ -> lost?(%{state | turn: nil}, request)
+    end
   end
 
   # The joined turns Muse is still at as the run ends, which go on in runs of their own:
