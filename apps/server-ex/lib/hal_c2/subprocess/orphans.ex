@@ -1168,11 +1168,91 @@ defmodule HalC2.Subprocess.Orphans do
     end
   end
 
+  @doc """
+  Asks what a program that has ended left at work outside its process group `group` (nil:
+  asks all of it) to end, the processes carrying `mark`, and gives it a second to, as a
+  scope's stop does (`Scopes.stop/2`): SIGTERM ahead of the SIGKILL of `sweep_group/4`,
+  which the caller runs next. `since` is as there, and nothing is asked on macOS.
+  """
+  @ask_ms 1_000
+  @spec ask_moved(pos_integer | nil, String.t() | nil, String.t() | nil) :: :ok
+  def ask_moved(group, mark, since) when is_binary(mark) and mark != "" do
+    asked =
+      if File.dir?("/proc/self") do
+        {marked, _unreadable?, _strangers} =
+          members(:any, {mark_entry(mark), since}, MapSet.new())
+
+        for {pid, started} <- marked, ask(pid, started, group), do: {pid, started}
+      else
+        []
+      end
+
+    deadline = System.monotonic_time(:millisecond) + @ask_ms
+    await_asked(asked, deadline)
+  end
+
+  def ask_moved(_group, _mark, _since), do: :ok
+
+  # Read once more right before the signal, so a pid that came round again is spared.
+  defp ask(pid, started, group) do
+    case process_result(pid) do
+      {:ok, {_state, ^started, own}} when own != group ->
+        Exile.Process.Nif.nif_kill(pid, :sigterm)
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  # Nothing signals an outside process's death, so it is looked for.
+  defp await_asked(asked, deadline) do
+    left = for {pid, started} <- asked, running_since?(pid, started), do: {pid, started}
+
+    if left != [] and System.monotonic_time(:millisecond) < deadline do
+      Process.sleep(10)
+      await_asked(left, deadline)
+    else
+      :ok
+    end
+  end
+
+  defp running_since?(pid, started),
+    do: match?({:ok, {state, ^started, _}} when state not in ["Z", "X"], process_result(pid))
+
+  @doc """
+  Names in the log what of a stopped program is still running: the processes carrying its
+  `mark`, in any group. `since` is as in `sweep_group/4`.
+  """
+  @spec log_left(String.t() | nil, String.t() | nil) :: :ok
+  def log_left(mark, since) when is_binary(mark) and mark != "" do
+    {left, _unreadable?, _strangers} = members(:any, {mark_entry(mark), since}, MapSet.new())
+    if left != [], do: Logger.warning(still_running(left))
+    :ok
+  end
+
+  def log_left(_mark, _since), do: :ok
+
+  # Each by its pid and its program's name, never its arguments, which may hold a secret.
+  defp still_running(left) do
+    names =
+      Enum.map_join(Enum.sort(left), ", ", fn {pid, _started} ->
+        case File.read("/proc/#{pid}/comm") do
+          {:ok, name} -> "#{pid} (#{name |> String.replace_invalid() |> String.trim()})"
+          _ -> "#{pid}"
+        end
+      end)
+
+    "processes of a stopped program are still running after a kill: #{names}"
+  end
+
+  defp mark_entry(mark), do: "#{@mark_var}=#{mark}"
+
   # `since`, the program's start time: nothing it started can be older, so a sweep of
   # `:any` reads no environ of a process that is.
   defp sweep(path, group, mark, since) when is_binary(mark) and mark != "" do
     if File.dir?("/proc/self") do
-      sweep(path, group, {"#{@mark_var}=#{mark}", since}, 50, :gone, MapSet.new())
+      sweep(path, group, {mark_entry(mark), since}, 50, :gone, MapSet.new())
     else
       drop_record(path)
       :gone
@@ -1270,11 +1350,15 @@ defmodule HalC2.Subprocess.Orphans do
         drop_record(path)
         outcome
 
-      _left when tries == 0 ->
+      {[], true, _strangers} when tries == 0 ->
         Logger.warning(
-          "commands of #{if group == :any, do: "a program", else: "group #{group}"}, which an earlier MC left, are still there or unreadable"
+          "what a stopped program left in #{if group == :any, do: "any group", else: "group #{group}"} could not be read"
         )
 
+        :kept
+
+      {left, _unreadable?, _strangers} when tries == 0 ->
+        Logger.warning(still_running(left))
         :kept
 
       {[], true, strangers} ->
