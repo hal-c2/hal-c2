@@ -260,3 +260,53 @@ describe("TUI server update scope gating", () => {
     expect(pageWords(page)).not.toContain("refused to describe your session");
   });
 });
+
+describe("how another machine's server updates", () => {
+  const boot = () => {
+    const booted = bootUpdates({ sessionScopes: null });
+    booted.fake.cluster.members = [
+      {
+        id: "env-laptop",
+        label: "laptop",
+        addresses: ["laptop.example:47730"],
+        version: "1.3.0",
+        connected: true,
+      },
+    ];
+    return booted;
+  };
+
+  it("holds only its own row until the machine has said", async () => {
+    const { fake, host } = boot();
+    const asked = Promise.withResolvers<{ serverSelfUpdate: "boot-service" }>();
+    fake.settings.capabilitiesOf = () => asked.promise;
+    host.dispatch("section.open", { id: "updates" });
+    const words = () => pageWords(host.state.get("settingsSection") as TuiSettingsSectionState);
+    while (!words().includes("laptop 1.3.0")) await Promise.resolve();
+    expect(words()).toContain("laptop 1.3.0 → 1.4.0 · Checking how it updates…");
+    expect(words()).toContain("server 1.3.0 → 1.4.0 · Update server");
+
+    asked.resolve({ serverSelfUpdate: "boot-service" });
+    await host.settled();
+    expect(words()).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+  });
+
+  it("offers the command when the machine cannot say", async () => {
+    const { fake, host } = boot();
+    fake.settings.capabilitiesOf = () => null;
+    expect(pageWords(await openUpdates(host))).toContain(
+      "laptop 1.3.0 → 1.4.0 · Copy update command",
+    );
+  });
+
+  it("names the version it was updated to while the cluster still tells the one before", async () => {
+    const { fake, host } = boot();
+    fake.settings.capabilitiesOf = () => ({ serverSelfUpdate: "boot-service" });
+    await openUpdates(host);
+    host.dispatch("section.activate", { id: "server-env-laptop" });
+    await host.settled();
+    const page = host.state.get("settingsSection") as TuiSettingsSectionState;
+    expect(pageWords(page)).toContain("laptop was updated and reconnected on 1.4.0.");
+    expect(pageWords(page)).toContain("laptop 1.4.0 · up to date");
+  });
+});

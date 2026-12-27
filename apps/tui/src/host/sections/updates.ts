@@ -55,13 +55,15 @@ export function serverIsBehind(appVersion: string | null, serverVersion: string 
 export const manualUpdateCommand = (targetVersion: string): string => `npx hal-c2@${targetVersion}`;
 
 /** How a server behind this app can be brought up to it. */
-export type UpdatePath = "update" | "desktop" | "desktop-manual" | "command";
+export type UpdatePath = "update" | "desktop" | "desktop-manual" | "command" | "unknown";
 
+/** `unknown` until another machine has said what its server can do. */
 export function updatePath(machine: Machine): UpdatePath {
-  const selfUpdate = machine.capabilities?.serverSelfUpdate ?? null;
+  if (machine.capabilities === null) return "unknown";
+  const selfUpdate = machine.capabilities.serverSelfUpdate ?? null;
   if (selfUpdate === null) return "command";
   if (selfUpdate !== "desktop-managed") return "update";
-  return machine.capabilities?.desktopAppUpdate === true ? "desktop" : "desktop-manual";
+  return machine.capabilities.desktopAppUpdate === true ? "desktop" : "desktop-manual";
 }
 
 const noticeUsesServerUpdate = (capabilities?: Machine["capabilities"]): boolean => {
@@ -269,6 +271,8 @@ export function updatesSection(
   const { client } = host;
   const appVersion = options.appVersion;
   let machines: Machine[] = [];
+  /** What the other machines behind this app last said their servers can do, by machine id. */
+  const capabilities = new Map<string, Machine["capabilities"]>();
   let sessionScopes: ReadonlyArray<string> | null = null;
   /** Why the MC did not describe the session on the last read, or null. */
   let sessionFailure: string | null = null;
@@ -336,6 +340,36 @@ export function updatesSection(
       });
   };
 
+  /**
+   * `list` with what each machine said it can do. The ones behind this app are asked again,
+   * and one that cannot say is left with the command, which needs nothing from it. Not waited
+   * on: a slow machine holds only its own row.
+   */
+  const described = (list: ReadonlyArray<Machine>): Machine[] =>
+    list.map((machine) => ({
+      ...machine,
+      capabilities: machine.capabilities ?? capabilities.get(machine.id) ?? null,
+    }));
+  const readCapabilities = (asked: number) => {
+    for (const { id } of machines.filter(
+      (machine) => !machine.local && machine.online && behind(machine),
+    )) {
+      void host.track(
+        client
+          .readCapabilities(id)
+          .catch(() => ({}))
+          .then((said) => {
+            if (asked !== generation) return;
+            capabilities.set(id, said);
+            machines = machines.map((machine) =>
+              machine.id === id ? { ...machine, capabilities: said } : machine,
+            );
+            host.refresh();
+          }),
+      );
+    }
+  };
+
   const load = () => {
     const asked = ++generation;
     loading = true;
@@ -343,7 +377,8 @@ export function updatesSection(
     void host.track(
       host.machines().then(async (next) => {
         if (asked !== generation) return;
-        machines = next;
+        machines = described(next);
+        readCapabilities(asked);
         host.refresh();
         const lists = await Promise.all(
           next
@@ -384,12 +419,16 @@ export function updatesSection(
       }>("server.updateServer", { targetVersion: appVersion }, environmentOf(machine))
       .then(
         async (result) => {
-          // The version it answers with now is the one it came back on.
-          const now = (await host.machines().catch(() => machines)).find(
+          // The version it answers with now is the one it came back on. Another machine's is
+          // the last one it told this MC, which can still be the one before the update.
+          const now = described(await host.machines().catch(() => machines)).find(
             (candidate) => candidate.id === machine.id,
           );
-          const version = now?.version ?? result.targetVersion ?? appVersion;
-          machines = machines.map((known) => (known.id === machine.id && now ? now : known));
+          const stale = now !== undefined && !now.local && behind(now);
+          const version = (stale ? null : now?.version) ?? result.targetVersion ?? appVersion;
+          machines = machines.map((known) =>
+            known.id === machine.id && now ? { ...now, version } : known,
+          );
           const text = `${machine.label} was updated and reconnected on ${version}.`;
           serverOutcomes.set(machine.id, { kind: "done", ok: true, text });
           host.status(text, "success");
@@ -491,36 +530,40 @@ export function updatesSection(
         tone: "warning",
         ...(outcome?.kind === "running"
           ? { value: `${base} · Updating…` }
-          : path === "command"
-            ? {
-                value: `${base} · Copy update command`,
-                run: () => {
-                  const command = manualUpdateCommand(target);
-                  if (host.copyToClipboard(command)) {
-                    host.status(
-                      `Update command copied. Run \`${command}\` on ${machine.label}.`,
-                      "success",
-                    );
-                  } else host.status(`Run \`${command}\` on ${machine.label}.`, "info");
-                },
-              }
-            : path === "desktop-manual"
-              ? { value: `${base} · Update the desktop app on that machine to update this server.` }
-              : blocked !== null
-                ? { value: `${base} · Update unavailable` }
-                : path === "desktop"
-                  ? {
-                      value: `${base} · Update the desktop app`,
-                      run: () =>
-                        host.confirm(
-                          `Update the HAL-C2 desktop app that runs ${machine.label}? It will close and relaunch on that machine.`,
-                          () => void host.track(updateServer(machine)),
-                        ),
-                    }
-                  : {
-                      value: `${base} · Update server`,
-                      run: () => void host.track(updateServer(machine)),
-                    }),
+          : path === "unknown"
+            ? { value: `${base} · Checking how it updates…` }
+            : path === "command"
+              ? {
+                  value: `${base} · Copy update command`,
+                  run: () => {
+                    const command = manualUpdateCommand(target);
+                    if (host.copyToClipboard(command)) {
+                      host.status(
+                        `Update command copied. Run \`${command}\` on ${machine.label}.`,
+                        "success",
+                      );
+                    } else host.status(`Run \`${command}\` on ${machine.label}.`, "info");
+                  },
+                }
+              : path === "desktop-manual"
+                ? {
+                    value: `${base} · Update the desktop app on that machine to update this server.`,
+                  }
+                : blocked !== null
+                  ? { value: `${base} · Update unavailable` }
+                  : path === "desktop"
+                    ? {
+                        value: `${base} · Update the desktop app`,
+                        run: () =>
+                          host.confirm(
+                            `Update the HAL-C2 desktop app that runs ${machine.label}? It will close and relaunch on that machine.`,
+                            () => void host.track(updateServer(machine)),
+                          ),
+                      }
+                    : {
+                        value: `${base} · Update server`,
+                        run: () => void host.track(updateServer(machine)),
+                      }),
       });
       if (blocked !== null && outcome?.kind !== "running") {
         items.push({
@@ -557,6 +600,7 @@ export function updatesSection(
     open: () => {
       opening += 1;
       machines = [];
+      capabilities.clear();
       sessionScopes = null;
       sessionFailure = null;
       providers = [];

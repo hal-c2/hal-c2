@@ -22,6 +22,7 @@ import {
   pageText,
   paneWords,
   sectionState,
+  syncMembers,
   type SettingsWorld,
 } from "../settingsWorld.ts";
 import { clickObject, pressKey, settle, snapshot } from "../world.ts";
@@ -59,8 +60,10 @@ function serversUpdate(ctx: SettingsWorld, failing: ReadonlyArray<string> = []):
     if (link && failing.includes(link.label)) {
       throw new Error("The desktop app could not be reached.");
     }
-    if (link) link.serverVersion = payload.targetVersion;
-    else fixture(ctx).local.serverVersion = payload.targetVersion;
+    if (link) {
+      link.serverVersion = payload.targetVersion;
+      syncMembers(ctx);
+    } else fixture(ctx).local.serverVersion = payload.targetVersion;
     return { targetVersion: payload.targetVersion, method: "boot-service" };
   });
 }

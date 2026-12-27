@@ -793,7 +793,8 @@ Feature: Codex
     And screen readers announce the notice
 
   # Upstream #23361: ChatGPT Business usage limits offer a copyable admin request.
-  @shared @backlog-desktop @backlog-mobile
+  # Client-only: the feature's @mc has no notice to show, so the MC keeps @backlog-mc.
+  @shared @backlog-mc @backlog-desktop @backlog-mobile
   Scenario: Copying the request for a workspace admin confirms it
     Given a turn stopped at a ChatGPT Business workspace limit
     When the user chooses "Copy request for admin"
