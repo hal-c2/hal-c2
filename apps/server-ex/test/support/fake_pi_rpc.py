@@ -21,7 +21,8 @@
 #                    (with "compactUnheard": true, its `compaction_start` is sent only
 #                    once the next prompt reaches Pi, just before Pi turns it back, and
 #                    its n seconds count from then; "compactUnheardUntil": name holds
-#                    that prompt until the file FAKE_DIR/<name> exists),
+#                    that prompt until the file FAKE_DIR/<name> exists; "compactUntil":
+#                    name keeps Pi compacting until that file exists as well),
 #                    or "wake": {"text", "steps"[, "quiet": true]}: once it settled, Pi runs
 #                    that turn by itself, as when an extension wakes it, once per
 #                    process; a "quiet" one shows nothing until a prompt reaches Pi, and
@@ -393,10 +394,13 @@ def read():
     return msg
 
 
-def end_compaction_in(seconds):
-    """Ends the compaction a turn left running, `seconds` from now."""
+def end_compaction_after(turn):
+    """Ends the compaction a turn left running, once its time and its file are there."""
     def later():
-        time.sleep(float(seconds))
+        time.sleep(float(turn["compactAfter"]))
+        if "compactUntil" in turn:
+            while not os.path.exists(os.path.join(DIR, turn["compactUntil"])):
+                time.sleep(0.02)
         send({"type": "compaction_end", "aborted": False,
               "result": {"summary": "Compacted after the turn.", "tokensBefore": 1000,
                          "estimatedTokensAfter": 200}})
@@ -414,7 +418,7 @@ def rejected(msg, compacting=False):
                 gate = os.path.join(DIR, turn["compactUnheardUntil"])
                 serve_while(lambda: not os.path.exists(gate))
             send({"type": "compaction_start", "reason": "threshold"})
-            end_compaction_in(turn["compactAfter"])
+            end_compaction_after(turn)
         log({"rejected": msg.get("message")})
         respond(msg, error=COMPACTING_ERROR)
         return True
@@ -942,7 +946,7 @@ def run_turn(text, wake=None):
             unheard_compaction[0] = turn
         else:
             send({"type": "compaction_start", "reason": "threshold"})
-            end_compaction_in(turn["compactAfter"])
+            end_compaction_after(turn)
     global settled_sent
     if not settled_sent:
         settled_sent = True

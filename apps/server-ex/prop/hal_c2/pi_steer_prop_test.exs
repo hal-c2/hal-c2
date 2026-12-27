@@ -227,17 +227,21 @@ defmodule HalC2.PiSteerPropTest do
       "match" => "holds",
       "steps" => [%{"text" => "Working on it."}, %{"compactFor" => 20}, %{"waitAbort" => true}]
     },
-    # A turn after which Pi compacts for a while (its own threshold compaction).
+    # A turn after which Pi compacts until the test lets it end (its own threshold
+    # compaction): one that ended by the clock could be over before the next message
+    # on a busy machine.
     %{
       "match" => "aftercompact",
-      "compactAfter" => 3,
+      "compactAfter" => 0,
+      "compactUntil" => "compact-go",
       "steps" => [%{"text" => "Done."}]
     },
     # As "aftercompact", but Pi says it compacts only as the next prompt reaches it
     # (held until the test lets it), just before turning that prompt back.
     %{
       "match" => "unheard",
-      "compactAfter" => 3,
+      "compactAfter" => 0,
+      "compactUntil" => "compact-go",
       "compactUnheard" => true,
       "compactUnheardUntil" => "unheard-go",
       "steps" => [%{"text" => "Done."}]
@@ -2116,9 +2120,11 @@ defmodule HalC2.PiSteerPropTest do
     first = Orchestration.dispatch(message(a, text, "queue_after_active", "auto"))
     done = settled(unfinished_runs(), deadline)
     second = Orchestration.dispatch(message(b, "joins #{b}", "queue_after_active", "auto"))
-    held = if heard == :unheard, do: unheard_mark(b), else: :ok
+    held = if heard == :unheard, do: unheard_mark(b), else: await_prompt_held(b)
+    end_compaction()
     projection = settled([], System.monotonic_time(:millisecond) + @wait_ms)
     taken = if heard == :unheard, do: handoff_mark(b), else: nil
+    File.rm(compact_go())
     fake_config(&Map.delete(&1, "rejectWhileCompacting"))
     log = fake_log()
     accepted = for {%{"accepted" => "joins " <> ^b}, i} <- log, do: i
@@ -2172,7 +2178,9 @@ defmodule HalC2.PiSteerPropTest do
 
     # Pi's compaction goes on past the stop; once it ended, the release lets Pi go.
     fake_config(&Map.delete(&1, "rejectWhileCompacting"))
+    end_compaction()
     over = await_until(fn -> call_release(pid) == :ok end, deadline + @wait_ms)
+    File.rm(compact_go())
     log = fake_log()
 
     reply =
@@ -2233,6 +2241,8 @@ defmodule HalC2.PiSteerPropTest do
     alive? = Process.alive?(pid)
     if heard == :unheard, do: File.touch!(Path.join(dir, "unheard-go"))
     second = Orchestration.dispatch(message(b, "plain #{b}", "queue_after_active", "auto"))
+    held = await_prompt_held(b)
+    end_compaction()
     ended = settled(unfinished_runs(), System.monotonic_time(:millisecond) + @wait_ms)
     log = fake_log()
     accepted = for {%{"accepted" => "plain " <> ^b}, i} <- log, do: i
@@ -2241,6 +2251,7 @@ defmodule HalC2.PiSteerPropTest do
       for {%{"compaction" => phase}, i} <- log, i < List.first(accepted, 0), do: phase
 
     if heard == :unheard, do: File.rm(Path.join(dir, "unheard-go"))
+    File.rm(compact_go())
     fake_config(&Map.delete(&1, "rejectWhileCompacting"))
     gone = call_release(pid)
     released? = Registry.lookup(HalC2.Pi.Registry, @tid) == []
@@ -2252,6 +2263,7 @@ defmodule HalC2.PiSteerPropTest do
         heard == :unheard and compacting -> {:error, "Pi announced its compaction before #{b}"}
         kept != :busy -> {:error, "the release took Pi while it compacted: #{inspect(kept)}"}
         not alive? -> {:error, "the release stopped Pi while it compacted"}
+        held != :ok -> held
         length(accepted) != 1 -> {:error, "Pi took #{b} #{length(accepted)} times"}
         List.last(compaction) != "end" -> {:error, "Pi took #{b} while it compacted"}
         match?({:timeout, _}, ended) -> {:error, "#{b} never ended"}
@@ -2262,6 +2274,23 @@ defmodule HalC2.PiSteerPropTest do
 
     {reply, projection(current())}
   end
+
+  # Whether the runtime holds `b`'s prompt for Pi's compaction, sent or not.
+  defp await_prompt_held(b) do
+    [{pid, _}] = Registry.lookup(HalC2.Pi.Registry, @tid)
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+
+    case await_until(fn -> :sys.get_state(pid).prompt_held != false end, deadline) do
+      :ok -> :ok
+      :timeout -> {:error, "#{b}'s prompt was never held"}
+    end
+  end
+
+  # Lets the compaction Pi runs after a turn end.
+  defp end_compaction, do: File.touch!(compact_go())
+
+  defp compact_go,
+    do: Path.join(Application.get_env(:hal_c2, :pi_prop_fake_dir), "compact-go")
 
   defp call_release(pid) do
     try do
