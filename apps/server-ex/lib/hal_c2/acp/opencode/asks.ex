@@ -1,9 +1,13 @@
 defmodule HalC2.Acp.OpenCode.Asks do
   @moduledoc """
-  Answers the permission asks of an OpenCode 1 thread's subagents. OpenCode 1 leaves
-  them out of ACP and waits for their answer without end, so the subagent and the turn
-  would hang (OpenCode 2 sends them on). What the user's OpenCode rules allow or deny is
-  settled there, and never asked.
+  Follows the events of an OpenCode 1 agent's server for what ACP leaves out: it answers
+  the permission asks of the thread's subagents, and tells the runtime when a subagent's
+  session works, when it has ended, and when OpenCode sets the thread's own session to work
+  without a prompt (`HalC2.Acp.OpenCode.Activity`).
+
+  OpenCode 1 leaves a subagent's permission asks out of ACP and waits for their answer
+  without end, so the subagent and the turn would hang (OpenCode 2 sends them on). What the
+  user's OpenCode rules allow or deny is settled there, and never asked.
 
   An agent started in Full access has each ask granted, that one time, as the main
   agent's are. In any other mode, and when the mode is not known, each is refused.
@@ -13,19 +17,20 @@ defmodule HalC2.Acp.OpenCode.Asks do
   agent, with a watcher of its own. The server has the asks of every session, and those of
   the thread's own are the user's to answer, over ACP: they are left alone. The watcher
   follows the server's events, and each time it has connected it also goes through the asks
-  already waiting, so none asked in between is missed. A stream that ends, and anything
-  that fails, is tried again after a pause.
+  already waiting and the sessions that work, so nothing in between is missed. A stream that
+  ends, and anything that fails, is tried again after a pause.
 
   An ask is refused with a message, which the subagent reads and works on from; without
   one OpenCode would stop it. OpenCode itself ends the other waiting asks of a session
   one of whose asks is refused, without a message.
 
-  The runtime hears `{:opencode_asks, conn, event}`, an event being `{:refused, ask}` or
-  `{:failed, reason}`, and shows the user what `notice/1` says of it: nothing OpenCode 1
-  sends over ACP tells of a subagent's asks. A grant is not told of.
+  The runtime hears `{:opencode_asks, conn, event}`. For `{:refused, ask}` and `{:failed,
+  reason}` it shows the user what `notice/1` says: nothing OpenCode 1 sends over ACP tells
+  of a subagent's asks. A grant is not told of.
   """
 
   alias HalC2.Acp.OpenCode
+  alias HalC2.Acp.OpenCode.Activity
 
   @refusal "HAL-C2 refused this: it cannot show a subagent's permission request to the " <>
              "user. Carry on without it, or end your work and say what you need, so that the " <>
@@ -35,7 +40,20 @@ defmodule HalC2.Acp.OpenCode.Asks do
   @silence 30_000
 
   @type ask :: %{optional(String.t()) => term}
-  @type event :: {:refused, ask} | {:failed, String.t()}
+  @type notice :: {:refused, ask} | {:failed, String.t()}
+
+  @typedoc """
+  A session at rest comes with what it said last, where that could be read. `:working` is
+  every session that works, told each time the watcher has connected, with the
+  `System.monotonic_time/0` it was asked at: one set to work since may be missing.
+  """
+  @type event ::
+          notice
+          | {:woken, message :: String.t()}
+          | {:busy, session :: String.t()}
+          | {:idle, session :: String.t(), Activity.outcome(),
+             %{id: String.t(), text: String.t()} | nil}
+          | {:working, [String.t()], asked_at :: integer}
 
   @doc """
   Watches `server`, of the agent on `conn`, for the thread whose own session is
@@ -52,16 +70,18 @@ defmodule HalC2.Acp.OpenCode.Asks do
       grants: mode == "full-access",
       folder: nil,
       # The open event stream, as `OpenCode.listen/2` gave it, what came of an unfinished
-      # event, and what is left to do: `:list`, or an ask to answer.
+      # event, and what is left to do: `:list`, `:working`, `{:heard, event}`, or an ask
+      # to answer.
       stream: nil,
       buffer: "",
       todo: [],
-      doing: nil
+      doing: nil,
+      activity: %Activity{}
     })
   end
 
   @doc "The title and message that tell the user of `event`."
-  @spec notice(event) :: %{String.t() => String.t()}
+  @spec notice(notice) :: %{String.t() => String.t()}
   def notice({:refused, ask}) do
     permission = if is_binary(ask["permission"]), do: ask["permission"], else: "permission"
     patterns = for pattern <- List.wrap(ask["patterns"]), is_binary(pattern), do: pattern
@@ -95,6 +115,9 @@ defmodule HalC2.Acp.OpenCode.Asks do
     doing = with {:refuse, ask} <- state.doing, do: {:answer, ask}
     step(Map.merge(state, %{grants: false, doing: doing}), event)
   end
+
+  def step(state, event) when not is_map_key(state, :activity),
+    do: step(Map.put(state, :activity, %Activity{}), event)
 
   def step(state, :start) do
     Process.monitor(state.conn)
@@ -138,6 +161,19 @@ defmodule HalC2.Acp.OpenCode.Asks do
     next(state)
   end
 
+  defp called({:working, _at}, {:ok, nil}, state), do: next(state)
+
+  defp called({:working, at}, {:ok, sessions}, state) do
+    tell(state, {:working, sessions, at})
+    next(%{state | activity: Activity.listed(state.activity, sessions, state.session)})
+  end
+
+  defp called({:idle, session, outcome}, said, state) do
+    said = with {:ok, said} <- said, do: said, else: (_ -> nil)
+    tell(state, {:idle, session, outcome, said})
+    next(state)
+  end
+
   # Settled since: with another of its session, or by a stop.
   defp called({:answer, _ask}, :gone, state), do: next(state)
   defp called(_doing, {:error, reason}, state), do: failed(state, reason)
@@ -145,27 +181,32 @@ defmodule HalC2.Acp.OpenCode.Asks do
   # OpenCode says it is connected before anything else, and has the events from then on.
   defp read(state) do
     {blocks, [rest]} = state.buffer |> String.split("\n\n") |> Enum.split(-1)
-
-    todo =
-      Enum.flat_map(blocks, fn block ->
-        cond do
-          block =~ "server.connected" -> [:list]
-          block =~ "permission.asked" -> block |> asked() |> Enum.filter(&childs?(&1, state))
-          true -> []
-        end
-      end)
-
+    todo = Enum.flat_map(blocks, &(&1 |> event() |> asked_for(state)))
     next(%{state | buffer: rest, todo: state.todo ++ todo})
   end
 
-  defp asked(block) do
-    with [_, data] <- Regex.run(~r/^data:(.*)$/m, block),
-         {:ok, %{"type" => "permission.asked", "properties" => ask}} <- JSON.decode(data) do
-      [ask]
+  # Most events are pieces of messages, of no interest here: those are not even decoded.
+  @read ["server.connected", "permission.asked", "session.status", "session.idle"] ++
+          ["session.error", "<task id="]
+
+  defp event(block) do
+    with true <- String.contains?(block, @read),
+         [_, data] <- Regex.run(~r/^data:(.*)$/m, block),
+         {:ok, %{"type" => type} = event} when is_binary(type) <- JSON.decode(data) do
+      event
     else
-      _ -> []
+      _ -> nil
     end
   end
+
+  defp asked_for(nil, _state), do: []
+  defp asked_for(%{"type" => "server.connected"}, _state), do: [:list, :working]
+
+  defp asked_for(%{"type" => "permission.asked", "properties" => ask}, state),
+    do: if(childs?(ask, state), do: [ask], else: [])
+
+  defp asked_for(%{"type" => type} = event, _state),
+    do: if(Activity.reads?(type), do: [{:heard, event}], else: [])
 
   defp childs?(%{"id" => id, "sessionID" => session}, state) when is_binary(id),
     do: is_binary(session) and session != state.session
@@ -174,6 +215,28 @@ defmodule HalC2.Acp.OpenCode.Asks do
 
   defp next(%{todo: [:list | todo]} = state) do
     {:call, {OpenCode, :asks, [state.server, state.folder]}, %{state | doing: :list, todo: todo}}
+  end
+
+  defp next(%{todo: [:working | todo]} = state) do
+    {:call, {OpenCode, :busy, [state.server, state.folder]},
+     %{state | doing: {:working, System.monotonic_time()}, todo: todo}}
+  end
+
+  defp next(%{todo: [{:heard, event} | todo]} = state) do
+    {change, activity} = Activity.heard(state.activity, event, state.session)
+    state = %{state | activity: activity, todo: todo}
+
+    case change do
+      nil ->
+        next(state)
+
+      {:idle, session, _outcome} ->
+        {:call, {OpenCode, :last_said, [state.server, session]}, %{state | doing: change}}
+
+      change ->
+        tell(state, change)
+        next(state)
+    end
   end
 
   defp next(%{todo: [ask | todo]} = state) do

@@ -76,6 +76,12 @@ defmodule HalC2.OpencodeChildrenPropTest do
     holds(__MODULE__.Asks, "1.19.0")
   end
 
+  property "what an OpenCode 1 says unasked after a background subagent is shown once, in a run that ends",
+    numtests: HalC2.Prop.numtests(20),
+    max_size: 10 do
+    holds(__MODULE__.FollowUps, "1.19.0")
+  end
+
   # That every run of `model`'s commands, on a new thread of an OpenCode `version`, holds.
   defp holds(model, version) do
     forall cmds <- commands(model) do
@@ -94,6 +100,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
               HalC2.Streams,
               HalC2.Shell,
               HalC2.Orchestration.TurnWatch,
+              HalC2.Orchestration.Wake,
               Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
                 id: :codex_registry
               ),
@@ -1151,5 +1158,303 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
         max(deadline - System.monotonic_time(:millisecond), 0) -> false
       end
     end
+  end
+end
+
+defmodule HalC2.OpencodeChildrenPropTest.FollowUps do
+  @moduledoc """
+  A state machine over one OpenCode 1 thread whose subagents work in the background. Such a
+  subagent ends once the turn that launched it is over, or before that; it finishes, is
+  aborted or fails, while the server's events are followed or not. OpenCode then replies in
+  the thread by itself, which comes to an end, is aborted or fails, with ACP up to the whole
+  reply behind the server's word of it. The user stops it, or sends a prompt meanwhile.
+
+  The promise: the subagent runs until its session is at rest, and then has the outcome and
+  the answer of it. The reply is shown once and whole, in a run of its own that ends as the
+  reply did. OpenCode gets the user's prompts and no other, and nothing is left running.
+  """
+
+  use PropCheck
+  use PropCheck.StateM
+
+  alias HalC2.{Orchestration, StreamState}
+  alias HalC2.OpencodeChildrenPropTest, as: Thread
+  alias HalC2.Test.OpencodeBackground, as: Background
+
+  @tid "opencode-children-thread"
+  @wait_ms 10_000
+
+  # turns: how each run ended; prompts: how many the user sent; next: numbers what is said.
+  def initial_state, do: %{turns: [], prompts: 0, next: 1}
+
+  def command(%{next: n}) do
+    ending = oneof([:completed, :interrupted, :failed])
+    pieces = integer(0, 3)
+
+    frequency([
+      {4, {:call, __MODULE__, :follows_up, [n, ending, ending, pieces, pieces]}},
+      {1, {:call, __MODULE__, :missed, [n, ending]}},
+      {1, {:call, __MODULE__, :within, [n, ending]}},
+      {1, {:call, __MODULE__, :stopped, [n]}},
+      {1, {:call, __MODULE__, :prompted, [n, pieces]}}
+    ])
+  end
+
+  def precondition(%{next: next}, {:call, _, _, [n | _]}), do: n == next
+
+  def next_state(state, _result, {:call, _, command, args}) do
+    turns = state.turns ++ turns(command, args)
+    prompts = state.prompts + if(command == :prompted, do: 2, else: 1)
+    %{turns: turns, prompts: prompts, next: state.next + 1}
+  end
+
+  defp turns(:follows_up, [_, _, ending, _, _]), do: ["completed", Atom.to_string(ending)]
+  defp turns(:missed, _args), do: ["completed", "completed"]
+  defp turns(:within, _args), do: ["completed"]
+  defp turns(:stopped, _args), do: ["completed", "interrupted"]
+  defp turns(:prompted, _args), do: ["completed", "completed", "completed"]
+
+  def postcondition(state, {:call, _, command, [n | _] = args} = call, %{} = seen) do
+    state = next_state(state, nil, call)
+
+    seen.turns == state.turns and seen.prompts == state.prompts and
+      seen.said == said(command, n) and seen.child == child(command, args)
+  end
+
+  def postcondition(_state, _call, _timeout), do: false
+
+  # What the command's runs show, in the order it is said.
+  defp said(:within, n), do: ["Started #{n}."]
+  defp said(:stopped, n), do: ["Started #{n}.", "Reply #{n}: "]
+  defp said(:prompted, n), do: ["Started #{n}.", reply(n), "Next #{n}."]
+  defp said(_command, n), do: ["Started #{n}.", reply(n)]
+
+  # The subagent's status while its launch is over and it works, how it ended, and its answer.
+  # A subagent whose end was missed is known to be at rest, and no more.
+  defp child(:missed, _args), do: {"running", "completed", nil}
+  defp child(:within, [n, ending]), do: {nil, Atom.to_string(ending), answer(n, ending)}
+
+  defp child(:follows_up, [n, ending | _]),
+    do: {"running", Atom.to_string(ending), answer(n, ending)}
+
+  defp child(_command, [n | _]), do: {"running", "completed", answer(n, :completed)}
+
+  defp answer(n, :completed), do: "Answer #{n}."
+  defp answer(_n, _ending), do: nil
+
+  defp reply(n), do: "Reply #{n}: the subagent is done."
+  defp pieces(n), do: ["Reply #{n}: ", "the subagent ", "is done."]
+
+  # --- commands ---------------------------------------------------------------------
+
+  # The subagent ends as `ending` after its turn, and OpenCode's reply as `replied`. ACP
+  # sends `before` pieces of the reply ahead of the server's word that it is over, and as
+  # many of the others as `after_it` behind it.
+  def follows_up(n, ending, replied, before, after_it) do
+    {early, late} = n |> pieces() |> Enum.split(before)
+
+    turn(n, [
+      ends(n, ending),
+      Background.wakes(answer(n, ending) || "", "result-#{n}"),
+      for(piece <- early, do: Background.said(piece, "reply-#{n}")),
+      failure("ROOT", replied),
+      Background.replied(reply(n), "reply-#{n}"),
+      for(piece <- Enum.take(late, after_it), do: Background.said(piece, "reply-#{n}"))
+    ])
+  end
+
+  # The events break off, the subagent ends, and OpenCode replies once they are followed
+  # again.
+  def missed(n, ending) do
+    turn(n, [
+      %{"hangUp" => true},
+      ends(n, ending),
+      %{"followed" => true},
+      Background.wakes("", "result-#{n}"),
+      Background.replied(reply(n), "reply-#{n}")
+    ])
+  end
+
+  # The subagent ends while its turn runs, which reads its answer.
+  def within(n, ending) do
+    call = "task-#{n}"
+
+    run(n, fn ->
+      start(
+        n,
+        [
+          %{"followed" => true},
+          Background.status("ROOT", "busy"),
+          Background.call(call),
+          Background.launched(call),
+          Background.status(Background.child(), "busy"),
+          ends(n, ending),
+          Background.wakes("", "result-#{n}"),
+          %{"text" => "Started #{n}."},
+          Background.rest("ROOT")
+        ]
+      )
+
+      nil
+    end)
+  end
+
+  # The user stops the reply.
+  def stopped(n) do
+    steps = [
+      ends(n, :completed),
+      Background.wakes(answer(n, :completed), "result-#{n}"),
+      Background.said("Reply #{n}: ", "reply-#{n}"),
+      %{"waitCancel" => true},
+      failure("ROOT", :interrupted),
+      Background.replied("Reply #{n}: ", "reply-#{n}")
+    ]
+
+    turn(n, steps, fn ->
+      [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+      :ok = GenServer.call(pid, :interrupt)
+    end)
+  end
+
+  # The user sends a prompt while OpenCode replies.
+  def prompted(n, before) do
+    {early, late} = n |> pieces() |> Enum.split(before)
+
+    steps = [
+      ends(n, :completed),
+      Background.wakes(answer(n, :completed), "result-#{n}"),
+      for(piece <- early, do: Background.said(piece, "reply-#{n}")),
+      %{"waitFile" => "prompted-#{n}"},
+      for(piece <- late, do: Background.said(piece, "reply-#{n}")),
+      Background.replied(reply(n), "reply-#{n}")
+    ]
+
+    turn(n, steps, fn ->
+      send_prompt("next", "queue_after_active")
+      let("prompted-#{n}")
+    end)
+  end
+
+  defp ends(n, ending) do
+    [
+      Background.message(Background.child(), "child-#{n}", "assistant", answer(n, ending) || ""),
+      failure(Background.child(), ending),
+      Background.rest(Background.child())
+    ]
+  end
+
+  defp failure(_session, :completed), do: []
+
+  defp failure(session, :interrupted),
+    do: Background.failed(session, %{"name" => "MessageAbortedError"})
+
+  defp failure(session, :failed),
+    do: Background.failed(session, %{"name" => "APIError", "data" => %{"message" => "Broke."}})
+
+  # A turn that launches a subagent and ends; `steps` come after. `meanwhile` is called while
+  # the reply's run runs.
+  defp turn(n, steps, meanwhile \\ nil) do
+    launch = Background.launch("Started #{n}.", "task-#{n}")
+
+    run(n, fn ->
+      start(n, [launch, %{"waitFile" => "ends-#{n}"}, steps])
+      runs = length(runs())
+      await(fn -> List.last(runs())["status"] == "completed" end)
+      working = subagent(n)["status"]
+      let("ends-#{n}")
+      await(fn -> length(runs()) > runs end)
+
+      if meanwhile do
+        await(fn -> List.last(runs())["status"] == "running" end)
+        meanwhile.()
+      end
+
+      working
+    end)
+  end
+
+  defp run(n, turn) do
+    before = MapSet.new(texts(), &elem(&1, 0))
+    working = turn.()
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+
+    with %{turns: turns} <- Thread.settled(deadline),
+         true <- await(fn -> subagent(n)["status"] != "running" end) do
+      %{
+        turns: turns,
+        prompts: prompts(),
+        said: for({id, text} <- texts(), id not in before, do: text),
+        child: {working, subagent(n)["status"], subagent(n)["result"]}
+      }
+    end
+  end
+
+  defp start(n, steps) do
+    turns = [
+      %{"match" => "next", "steps" => [%{"text" => "Next #{n}."}]},
+      %{"steps" => List.flatten(steps)}
+    ]
+
+    {:ok, _} = Thread.start_turn([], %{"version" => "1.19.0", "turns" => turns})
+  end
+
+  defp send_prompt(text, mode) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => @tid,
+        "messageId" => "m#{System.unique_integer([:positive])}",
+        "text" => text,
+        "attachments" => [],
+        "dispatchMode" => %{"type" => mode}
+      })
+  end
+
+  # Lets the agent go on from `{"waitFile": name}`.
+  defp let(name), do: File.write!(Path.join(Process.get(:fake_dir), name), "")
+
+  # --- the thread ---------------------------------------------------------------------
+
+  defp runs, do: Enum.sort_by(StreamState.list(Thread.current(), "run"), & &1["ordinal"])
+
+  defp subagent(n) do
+    Enum.find(
+      StreamState.list(Thread.current(), "subagent"),
+      %{},
+      &(get_in(&1, ["nativeTaskRef", "nativeId"]) == "task-#{n}")
+    )
+  end
+
+  # What the agent said, with the ids of it, in order.
+  defp texts do
+    runs = Map.new(runs(), &{&1["id"], &1["ordinal"]})
+
+    for(
+      %{"type" => "assistant_message"} = item <- StreamState.list(Thread.current(), "turn-item"),
+      do: item
+    )
+    |> Enum.sort_by(&{runs[&1["runId"]], &1["ordinal"]})
+    |> Enum.map(&{&1["id"], &1["text"]})
+  end
+
+  # The prompts OpenCode got.
+  defp prompts do
+    Path.join(Process.get(:fake_dir), "log.jsonl")
+    |> File.stream!()
+    |> Enum.count(&match?(%{"recv" => %{"method" => "session/prompt"}}, JSON.decode!(&1)))
+  end
+
+  # Waits until `done?` holds, looking again whenever the thread changes.
+  defp await(done?), do: await(System.monotonic_time(:millisecond) + @wait_ms, done?)
+
+  defp await(deadline, done?) do
+    Thread.flush()
+
+    done?.() ||
+      receive do
+        {:hal_c2_stream, @tid, _} -> await(deadline, done?)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> false
+      end
   end
 end

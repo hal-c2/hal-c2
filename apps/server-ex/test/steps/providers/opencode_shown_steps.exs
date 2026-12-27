@@ -148,8 +148,54 @@ defmodule HalC2.Steps.Providers.OpencodeShown do
     context
   end
 
-  defp turn(context, reply) do
-    steps = [%{"text" => "Done."}, Map.put(reply, "stop", "end_turn")]
+  # While a turn runs OpenCode says how full the session is, as often as it likes, and adds
+  # the steps up in its reply.
+  step "OpenCode reports the tokens of one step several times", context do
+    step = %{"update" => context_used(1540)}
+    usage = %{"inputTokens" => 1200, "outputTokens" => 340, "totalTokens" => 1540}
+    turn(context, %{"usage" => usage}, List.duplicate(step, 3))
+  end
+
+  step "the turn's token usage counts that step once", context do
+    [turn] = context |> World.state(@thread) |> StreamState.list("provider-turn")
+    assert %{"inputTokens" => 1200, "outputTokens" => 340} = turn["turnTokenUsage"]
+    assert turn["tokenUsage"]["usedTokens"] == 1540
+    context
+  end
+
+  # OpenCode sends the model's limit with what it used (`usage_update`, OpenCode 1.19).
+  step "the model catalog lists a context limit and the thread uses the default variant",
+       context do
+    step = %{"update" => context_used(11_000)}
+    turns = [%{"match" => "count", "steps" => [step, %{"text" => "Done."}]}]
+
+    context =
+      context
+      |> FakeAcp.install("opencode", %{"version" => "1.19.0", "turns" => turns}, enabled: true)
+      |> FakeAcp.thread(@thread)
+
+    [thread] = context |> World.state(@thread) |> StreamState.list("thread")
+    assert thread["modelSelection"]["options"] in [nil, []]
+    context
+  end
+
+  step "an OpenCode 1.x turn reports its usage", context do
+    context = FakeAcp.send_message(context, "count")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "the thread shows used tokens against the model's limit", context do
+    [thread] = context |> World.state(@thread) |> StreamState.list("provider-thread")
+    assert %{"usedTokens" => 11_000, "maxTokens" => 200_000} = thread["contextUsage"]
+    context
+  end
+
+  defp context_used(tokens),
+    do: %{"sessionUpdate" => "usage_update", "used" => tokens, "size" => 200_000}
+
+  defp turn(context, reply, first \\ []) do
+    steps = first ++ [%{"text" => "Done."}, Map.put(reply, "stop", "end_turn")]
 
     context =
       context
