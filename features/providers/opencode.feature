@@ -1769,10 +1769,17 @@ Feature: OpenCode
 
   # Upstream #36887: show background replies after a turn settles.
   # Backlog: OpenCode's ACP agent streams the follow-up but never says when it ended (it keeps
-  # the parent session's idle to itself), so the MC has no end for the new run yet (hal-c2#3324).
+  # the parent session's idle to itself). The MC hears that from the server of an OpenCode 1.x
+  # (below); one of OpenCode 2 has none, so its new run has no end yet (hal-c2#3324).
   @backlog @shared @priority-high
   Scenario: An OpenCode background reply appears after the foreground turn settles
     Given an OpenCode background agent finishes after the foreground run has settled
+    When OpenCode follows up in the parent session
+    Then a new run shows the follow-up once in the parent thread
+
+  @mc @priority-high
+  Scenario: An OpenCode 1.x background reply appears after the foreground turn settles
+    Given an OpenCode 1.x background agent finishes after the foreground run has settled
     When OpenCode follows up in the parent session
     Then a new run shows the follow-up once in the parent thread
 
@@ -1828,7 +1835,7 @@ Feature: OpenCode
 
   # Upstream #36523: OpenCode 1.x marked background subagent tool calls as completed immediately
   # after launching them instead of tracking the child session until it finished or aborted.
-  @backlog @mc
+  @mc
   Scenario: OpenCode 1.x background subagents stay running until their child session finishes
     Given an OpenCode 1.x thread launches a background subagent session
     When the launch call returns while the child session is still active

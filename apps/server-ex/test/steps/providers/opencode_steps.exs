@@ -10,7 +10,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.{FakeAcp, Mc}
+  alias HalC2.Test.{FakeAcp, Mc, OpencodeBackground}
   alias HalC2.Test.Mc.World
 
   # A supported OpenCode (1.14.19 is the oldest HAL-C2 runs) connected to `models`.
@@ -2286,8 +2286,8 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
-  defp subagents(context) do
-    World.thread_id(context, @thread)
+  defp subagents(context, title \\ @thread) do
+    World.thread_id(context, title)
     |> HalC2.Streams.state()
     |> StreamState.list("subagent")
   end
@@ -6696,6 +6696,116 @@ defmodule HalC2.Steps.Providers.Opencode do
       assert Enum.map(messages, & &1["text"]) == [turn["prompt"], turn["result"]]
     end
 
+    context
+  end
+
+  # --- a background subagent of OpenCode 1 (upstream pingdotgg/t3code#36887, #36523) ------
+  #
+  # OpenCode 1.19 with its experimental background subagents on. Its server's events say how
+  # the sessions go; ACP says nothing of them.
+  defp opencode_1_background(context, turns) do
+    turns =
+      for {match, steps} <- turns, do: %{"match" => match, "steps" => List.flatten(steps)}
+
+    context
+    |> FakeAcp.install("opencode", %{"version" => "1.19.0", "turns" => turns}, enabled: true)
+  end
+
+  # Lets the fake go on from `{"waitFile": name}`.
+  defp let(context, name), do: File.write!(Path.join(FakeAcp.fake(context).dir, name), "")
+
+  defp await_subagents(context, title, status) do
+    World.await_value(context, title, fn state ->
+      match?([%{"status" => ^status}], StreamState.list(state, "subagent"))
+    end)
+  end
+
+  step "an OpenCode 1.x background agent finishes after the foreground run has settled",
+       context do
+    context =
+      opencode_1_background(context, [
+        {"in the background",
+         [
+           OpencodeBackground.launch("Started."),
+           %{"waitFile" => "child-ends"},
+           OpencodeBackground.child_ends("CHILD_OK"),
+           %{"waitFile" => "follow-up"},
+           OpencodeBackground.wakes("CHILD_OK"),
+           OpencodeBackground.said("The subagent "),
+           # ACP is behind the server's word that the reply is whole.
+           OpencodeBackground.replied("The subagent says OK."),
+           OpencodeBackground.said("says OK.")
+         ]}
+      ])
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("work in the background")
+
+    World.await_runs(context, @thread, ["completed"])
+    assert [%{"status" => "running"}] = subagents(context)
+    let(context, "child-ends")
+    await_subagents(context, @thread, "completed")
+    assert [%{"result" => "CHILD_OK"}] = subagents(context)
+    assert [_the_users] = World.runs(context, @thread)
+    context
+  end
+
+  step "OpenCode follows up in the parent session", context do
+    let(context, "follow-up")
+    context
+  end
+
+  step "a new run shows the follow-up once in the parent thread", context do
+    state = World.await_runs(context, @thread, ["completed", "completed"])
+    [first, second] = state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+    said =
+      for %{"type" => "assistant_message"} = item <- StreamState.list(state, "turn-item"),
+          do: {item["runId"], item["text"]}
+
+    assert Enum.sort(said) ==
+             Enum.sort([{first["id"], "Started."}, {second["id"], "The subagent says OK."}])
+
+    # OpenCode follows up by itself: the MC asks for nothing.
+    assert [_the_users] = prompts(context)
+    context
+  end
+
+  # Each way for the subagent to end, and what it is then reported as.
+  @child_ends [
+    {"finishes", "completed", OpencodeBackground.child_ends("CHILD_OK")},
+    {"is aborted", "interrupted",
+     OpencodeBackground.child_ends("", %{"name" => "MessageAbortedError"})},
+    {"disconnects", "failed", [%{"exit" => 1}]}
+  ]
+
+  step "an OpenCode 1.x thread launches a background subagent session", context do
+    turns =
+      for {how, _status, ends} <- @child_ends,
+          do: {how, [OpencodeBackground.launch("Started."), %{"waitFile" => how}, ends]}
+
+    context = opencode_1_background(context, turns)
+
+    for {how, _status, _ends} <- @child_ends, reduce: context do
+      context -> context |> FakeAcp.thread(how) |> FakeAcp.send_message(how, how)
+    end
+  end
+
+  step "the launch call returns while the child session is still active", context do
+    for {how, _status, _ends} <- @child_ends,
+        do: World.await_runs(context, how, ["completed"])
+
+    context
+  end
+
+  step "the subagent stays reported as running until the child session finishes, aborts or disconnects",
+       context do
+    for {how, status, _ends} <- @child_ends do
+      assert [%{"status" => "running", "completedAt" => nil}] = subagents(context, how)
+      let(context, how)
+      await_subagents(context, how, status)
+    end
+
+    assert [%{"result" => "CHILD_OK"}] = subagents(context, "finishes")
     context
   end
 end
