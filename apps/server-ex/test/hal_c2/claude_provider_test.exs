@@ -324,13 +324,26 @@ defmodule HalC2.ClaudeProviderTest do
     assert traced_load() == 0
   end
 
-  # Runs `Provider.load/0` in a traced process; how many provider notices it sent.
+  # Whoever read Claude meanwhile was told it is not checked yet, and reads again.
+  test "clients are told when Claude's first check is over, and only then" do
+    HalC2.Test.CallTrace.calls({HalC2.Settings, :notify_providers, 0}, [[]])
+
+    assert {%{"installed" => true}, 1} = traced(&Provider.entry/0)
+    assert {%{"installed" => true}, 0} = traced(&Provider.entry/0)
+  end
+
   defp traced_load do
-    task = Task.async(fn -> receive(do: (:go -> Provider.load())) end)
+    {:ok, notices} = traced(&Provider.load/0)
+    notices
+  end
+
+  # Runs `fun` in a traced process: what it returned, and how many provider notices it sent.
+  defp traced(fun) do
+    task = Task.async(fn -> receive(do: (:go -> fun.())) end)
     send(task.pid, :go)
-    :ok = Task.await(task, :infinity)
+    result = Task.await(task, :infinity)
     HalC2.Test.CallTrace.delivered(task.pid)
-    count_notices(task.pid, 0)
+    {result, count_notices(task.pid, 0)}
   end
 
   defp count_notices(pid, n) do
