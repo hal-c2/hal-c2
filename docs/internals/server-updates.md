@@ -28,6 +28,9 @@ hand. What that asks of the MC's code:
 - **State that changes shape needs `code_change/3`.** A changed module of a process behaviour is
   `{update, M, {advanced, []}}`: its processes are suspended, migrate their state, and resume. A
   GenServer that keeps a new shape without a clause for the old one crashes at the upgrade.
+- **`code_change/3` calls no other process.** Every changed process is suspended until all have
+  migrated, so one that waits on another there times out and fails the upgrade. Work that needs
+  them is a message the process sends itself, taken once it resumes (see `HalC2.Plugins`).
 - **A client socket gets no `code_change/3`.** It migrates on its next callback, and an MC taken
   back in place hands it to the older code. So a key the version before can ignore does not bump
   the socket's state version: that code would not know the number.

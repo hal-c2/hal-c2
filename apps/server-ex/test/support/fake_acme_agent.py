@@ -188,15 +188,36 @@ legacy_mode = legacy_modes[0] if legacy_modes else None
 # "sessionOptions": more configOptions, as given; a set one keeps its new value.
 extra_options = [dict(o) for o in CONTROL.get("sessionOptions", [])]
 
+# "modelOptions": {model: [options]}, more of them that go with the model the session is
+# on; each model's keep what was set. "which model" says the values the session runs at.
+model_options = {m: [dict(o) for o in own] for m, own in CONTROL.get("modelOptions", {}).items()}
+
+# "claims": the model a session says it is on until it is told one, whatever it runs
+# (github/copilot-cli#5363).
+claimed = CONTROL.get("claims")
+
+# "claimsEffort": {model: level} the "effort" a session says a model runs at until it is
+# told one there, whatever it runs at.
+claimed_efforts = dict(CONTROL.get("claimsEffort", {}))
+
+def own_options(m):
+    claim = claimed_efforts.get(m)
+    return [dict(o, currentValue=claim) if claim and o.get("id") == "effort" else o
+            for o in model_options.get(m, [])]
+
 def config_options():
     options = []
     if models and not CONTROL.get("legacyModels"):
-        options.append({"id": "model", "name": "Model", "type": "select", "currentValue": model,
+        options.append({"id": "model", "name": "Model", "type": "select", "currentValue": claimed or model,
                         "options": [{"value": v, "name": n} for v, n in models]})
     if modes:
         options.append({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
                         "currentValue": mode, "options": [{"value": v, "name": v} for v in modes]})
-    return options + extra_options
+    return options + extra_options + own_options(claimed or model)
+
+# "modelMeta": {model: {...}}, the `_meta` its models list (`models`) names with each.
+def listed_models():
+    return [dict({"modelId": v, "name": n}, _meta=CONTROL["modelMeta"].get(v, {})) for v, n in models]
 
 def providers():
     try:
@@ -231,6 +252,11 @@ LOST_FILE = os.path.join(DIR, NAME + ".lost")
 MADE_FILE = os.path.join(DIR, NAME + ".sessions")
 GONE_FILE = os.path.join(DIR, NAME + ".gone")
 CRASH_FILE = os.path.join(DIR, NAME + ".crash")
+BUSY_FILE = os.path.join(DIR, NAME + ".busy")
+# While DIR/NAME.option-error is present, setting an option other than the model is answered
+# with the error code it holds.
+OPTION_ERROR_FILE = os.path.join(DIR, NAME + ".option-error")
+MODEL_ERROR_FILE = os.path.join(DIR, NAME + ".model-error")
 # While DIR/NAME.uncancelled is present, session/cancel goes unheard.
 UNCANCELLED_FILE = os.path.join(DIR, NAME + ".uncancelled")
 lost = bool(CONTROL.get("loseSessions")) and os.path.exists(LOST_FILE)
@@ -369,6 +395,10 @@ def prompt(pid, sid, text):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         while True:
             time.sleep(1)
+    # "refuse {...}": answers the prompt with that error.
+    m = re.search(r"refuse (\{.*\})", text)
+    if m and "<conversation_history>" not in text:
+        return send({"id": pid, "error": json.loads(m.group(1))})
     # "fail without a code": answers the prompt with an error that has no JSON-RPC code.
     if "fail without a code" in text:
         return send({"id": pid, "error": {"message": "Prompt refused"}})
@@ -492,11 +522,14 @@ def prompt(pid, sid, text):
             held = (pid, sid)
             return
         return finish(pid, sid, "printed")
-    # "updates [...]": sends each session update as given, then ends the turn, or holds it as
+    # "updates [...]": sends each session update as given, then ends the turn (without a stop
+    # reason when the text says "then answer nothing"), or holds it as
     # "print" does.
     m = re.search(r"updates (\[.*\])", text)
     if m and "<conversation_history>" not in text:
         updates(sid, json.loads(m.group(1)))
+        if "then answer nothing" in text:
+            return send({"id": pid, "result": {}})
         if "then hold" in text:
             held = (pid, sid)
             return
@@ -573,6 +606,7 @@ def prompt(pid, sid, text):
         # handed nothing says nothing of it.
         handed = text.count("User: which model") if "<conversation_history>" in text else None
         at = " at %s" % level if REASONING else ""
+        at += "".join(" at %s" % o["currentValue"] for o in model_options.get(model, []))
         given = " with %d earlier turns" % handed if handed is not None else ""
         return finish(pid, sid, "model: %s" % model + at + given)
     if "report" in text:
@@ -609,6 +643,9 @@ def initialize_result():
         caps["auth"] = {"logout": {}}
     if CONTROL.get("mcpOverAcp"):
         caps["mcpCapabilities"] = {"acp": True}
+    # "mcpHttp": it takes MCP servers over HTTP.
+    if CONTROL.get("mcpHttp"):
+        caps["mcpCapabilities"] = {"http": True}
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
@@ -650,6 +687,11 @@ for line in sys.stdin:
 
     # Requests left unanswered, or answered with an error.
     if method in CONTROL.get("silent", []):
+        continue
+    # With DIR/NAME.busy present it is still at its last turn and takes no prompt.
+    if method == "session/prompt" and os.path.exists(BUSY_FILE):
+        send({"id": mid, "error": {"code": -32603, "message": "Agent is already processing. Use "
+              "steer() or followUp() to queue messages, or wait for completion."}})
         continue
     if method == "session/prompt" and CONTROL.get("promptError"):
         send({"id": mid, "error": {"code": -32603, "message": CONTROL["promptError"]}})
@@ -805,6 +847,8 @@ for line in sys.stdin:
         if CONTROL.get("legacyModels") and not (method != "session/new" and CONTROL.get("resumeWithoutModels")):
             result["models"] = {"currentModelId": model,
                                 "availableModels": [{"modelId": v, "name": n} for v, n in models]}
+        if CONTROL.get("modelMeta"):
+            result["models"] = {"currentModelId": model, "availableModels": listed_models()}
         if REASONING:
             level = REASONING.get(model)
             result["models"] = {"currentModelId": model, "availableModels": [
@@ -813,6 +857,9 @@ for line in sys.stdin:
         if legacy_modes:
             result["modes"] = {"currentModeId": answered_mode,
                                "availableModes": [mode_entry(m) for m in legacy_modes]}
+        # "quietResume": a resumed session says nothing of its options.
+        if CONTROL.get("quietResume") and method != "session/new":
+            result = {}
         if method == "session/new":
             result["sessionId"] = sid
             if CONTROL.get("keepHistory"):
@@ -826,15 +873,24 @@ for line in sys.stdin:
         legacy_mode = params["modeId"]
         send({"id": mid, "result": {}})
     elif method == "session/set_config_option":
+        # "beforeSet": session updates that come ahead of the answer.
+        updates(params["sessionId"], CONTROL.get("beforeSet", []))
         if CONTROL.get("legacyModels") and params.get("configId") == "model":
             send({"id": mid, "error": {"code": -32601, "message": "Use session/set_model"}})
             continue
-        # "refuseModels": models the session will not switch to.
+        # "refuseModels": models the session will not switch to, with the error "refuseCode".
         if params.get("configId") == "model" and params["value"] in CONTROL.get("refuseModels", []):
-            send({"id": mid, "error": {"code": -32000, "message": "model not available"}})
+            send({"id": mid, "error": {"code": CONTROL.get("refuseCode", -32000), "message": "model not available"}})
+            continue
+        # DIR/NAME.model-error: the code it refuses every model with while the file is there.
+        if params.get("configId") == "model" and os.path.exists(MODEL_ERROR_FILE):
+            send({"id": mid, "error": {"code": int(open(MODEL_ERROR_FILE).read()), "message": "model not available"}})
+            continue
+        if params.get("configId") != "model" and os.path.exists(OPTION_ERROR_FILE):
+            send({"id": mid, "error": {"code": int(open(OPTION_ERROR_FILE).read()), "message": "option not set"}})
             continue
         if params.get("configId") == "model":
-            model = params["value"]
+            model, claimed = params["value"], None
             level = (REASONING or {}).get(model)
             # "takeThenFail": models the session switches to and answers with an error.
             if model in CONTROL.get("takeThenFail", []):
@@ -844,15 +900,18 @@ for line in sys.stdin:
             mode = params["value"]
             if CONTROL.get("keepMode"):
                 open(MODE_FILE, "w").write(mode)
-        for option in extra_options:
+        for option in extra_options + model_options.get(model, []):
             if option.get("id") == params.get("configId"):
                 option["currentValue"] = params["value"]
+        if params.get("configId") == "effort":
+            claimed_efforts.pop(model, None)
         send({"id": mid, "result": {"configOptions": config_options()}})
+    elif method == "session/set_model" and (REASONING or CONTROL.get("legacyModels")) and \
+            params["modelId"] in CONTROL.get("refuseModels", []):
+        send({"id": mid, "error": {"code": CONTROL.get("refuseCode", -32000), "message": "model not available"}})
     elif method == "session/set_model" and CONTROL.get("legacyModels"):
         model = params["modelId"]
         send({"id": mid, "result": {}})
-    elif method == "session/set_model" and REASONING and params["modelId"] in CONTROL.get("refuseModels", []):
-        send({"id": mid, "error": {"code": -32000, "message": "model not available"}})
     elif method == "session/set_model" and REASONING:
         model = params["modelId"]
         level = (params.get("_meta") or {}).get("reasoningEffort") or REASONING.get(model)

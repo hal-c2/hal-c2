@@ -16,6 +16,7 @@ defmodule HalC2.Acp do
 
   import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
 
+  alias HalC2.Acp.ModelOptions
   alias HalC2.JsonRpc.Connection
 
   @agents %{
@@ -54,6 +55,7 @@ defmodule HalC2.Acp do
   # Instances of this driver run an agent from the ACP Registry (`HalC2.Acp.Catalog`).
   @registry "acpRegistry"
   @server ~w(serverUrl serverPassword)
+  @cli_version ~r/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/
 
   @doc "Instance ids of the ACP agents: the built-in agents and configured instances."
   def instances do
@@ -116,6 +118,25 @@ defmodule HalC2.Acp do
 
   @doc "The version instance `id` last reported; nil until it has."
   def version(id), do: :persistent_term.get({__MODULE__, id, :version}, nil)
+
+  @doc """
+  Whether the OpenCode server on this machine that instance `id` names runs another version
+  than the CLI installed here, as it does from an update until it restarts. Asks the server,
+  for up to ten seconds, so it is for the end of an update and no read of the instance.
+  """
+  @spec server_behind?(String.t()) :: boolean
+  def server_behind?(id) do
+    settings = HalC2.Settings.settings()
+
+    with {"opencode", entry} <- instance(id, settings),
+         {server, password} when is_binary(server) <- server(id, entry, settings),
+         true <- HalC2.Acp.OpenCode.Server.local?(server),
+         running when is_binary(running) <- HalC2.Acp.OpenCode.Server.version(server, password) do
+      running != version(id)
+    else
+      _ -> false
+    end
+  end
 
   @doc """
   Whether `instance` runs GitHub Copilot CLI from the registry. Cancelling its prompt
@@ -1098,7 +1119,7 @@ defmodule HalC2.Acp do
     Process.put(:antigravity_disk_check, mode == :disk)
 
     try do
-      result = read_agent(id, dir)
+      result = read_agent(id, dir, mode)
       # Worked out before the lock, which only `:persistent_term` work may run under.
       error = error_message(id, result)
       if error, do: log_read_failure(id, error)
@@ -1260,14 +1281,22 @@ defmodule HalC2.Acp do
   # option still offers it.
   defp publish_staged(id, :config, config) do
     set = :persistent_term.get({__MODULE__, id, :session_set}, %{})
+    held = ModelOptions.learn(model_options(id), config, model_options(id).current)
 
     config =
       Enum.map(config, fn option ->
-        value = set[option["id"]]
+        value = Map.get(set, {held.current, option["id"]}, set[option["id"]])
         if offers?(option, value), do: Map.put(option, "currentValue", value), else: option
       end)
 
+    put_model_options(id, ModelOptions.learn(held, config, held.current))
     HalC2.PersistentTerm.put({__MODULE__, id, :config}, config)
+  end
+
+  defp publish_staged(id, :model_options, models) do
+    held = ModelOptions.advertise(model_options(id), models)
+    current = if is_map(models), do: text(models["currentModelId"])
+    put_model_options(id, %{held | current: current})
   end
 
   # What to offer when no list was ever read; a failed read drops none it knew.
@@ -1390,7 +1419,7 @@ defmodule HalC2.Acp do
 
   defp describe(reason), do: HalC2.ProviderEnding.words(reason)
 
-  defp read_agent(id, dir) do
+  defp read_agent(id, dir, mode) do
     settings = HalC2.Settings.settings()
     {driver, entry} = instance(id, settings)
 
@@ -1402,8 +1431,62 @@ defmodule HalC2.Acp do
         do: read_server(id, server, password),
         else: read_agent(id, dir, driver, entry)
 
+    if is_binary(server) and HalC2.Acp.OpenCode.Server.local?(server),
+      do: local_version(id, entry, mode)
+
     if driver == "opencode" and result == :ok, do: saved_models(id, server)
     result
+  end
+
+  # The version of an instance whose server is on this machine is the installed CLI's,
+  # which its threads run on and an update moves; the server keeps the one it was started
+  # with (`server_behind?/1`).
+  defp local_version(id, entry, mode) do
+    program = HalC2.ProviderCli.target(id, binary(id, "opencode", entry, "opencode"))
+
+    with path when is_binary(path) <- System.find_executable(program),
+         version when is_binary(version) <- cli_version(path, instance_env(id), mode),
+         do: stage(id, :version, version)
+  end
+
+  # Read once per executable, as Codex's and Claude's are, and again by a `reload/1`
+  # (`:spawn`): a refresh by hand, or an update. Of the reads of one executable the one that
+  # began last stands, so one from before an update cannot put the old version back. A CLI
+  # that did not answer is asked again by the next read.
+  defp cli_version(path, env, mode) do
+    case :persistent_term.get({__MODULE__, :version}, %{}) do
+      %{^path => {_began, version}} when mode == :disk and is_binary(version) ->
+        version
+
+      _ ->
+        began = System.unique_integer([:monotonic])
+        keep_cli_version(path, began, read_cli_version(path, env))
+    end
+  end
+
+  defp read_cli_version(path, env) do
+    with {:ok, out} <- ask_version(path, env, 10_000),
+         [version] <- Regex.run(@cli_version, out),
+         do: version,
+         else: (_ -> nil)
+  end
+
+  # The version that stands for `path` once the read that `began` then found `version`, nil
+  # when the CLI did not say.
+  defp keep_cli_version(path, began, version) do
+    locked(:version, fn ->
+      versions = :persistent_term.get({__MODULE__, :version}, %{})
+
+      case versions do
+        %{^path => {later, kept}} when later > began ->
+          kept
+
+        _ ->
+          kept = Map.put(versions, path, {began, version})
+          HalC2.PersistentTerm.put({__MODULE__, :version}, kept)
+          version
+      end
+    end)
   end
 
   # The address of an OpenCode instance's server and the password to send it, of one read of
@@ -1650,6 +1733,8 @@ defmodule HalC2.Acp do
               end
 
             if driver == @registry, do: end_probe_session(conn, id, init, session)
+            # Ahead of the options, which are kept for the model named here.
+            if driver == @registry, do: stage(id, :model_options, session["models"])
             stage(id, :config, session_config(session))
             # Whether Cursor's model list failed: its session then offers Auto alone.
             catalog_error = driver == "cursor" && get_in(session, ["_meta", "catalogError"])
@@ -2152,7 +2237,7 @@ defmodule HalC2.Acp do
     case result do
       {:ok, out} when is_binary(out) ->
         version =
-          case Regex.run(~r/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/, out) do
+          case Regex.run(@cli_version, out) do
             [version] -> version
             nil -> "unknown"
           end
@@ -2183,7 +2268,7 @@ defmodule HalC2.Acp do
 
     result =
       with path when is_binary(path) <- System.find_executable(program) do
-        grok_version(path, env, timeout)
+        ask_version(path, env, timeout)
       else
         _ -> :failed
       end
@@ -2191,7 +2276,7 @@ defmodule HalC2.Acp do
     case result do
       {:ok, out} ->
         version =
-          case Regex.run(~r/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/, out) do
+          case Regex.run(@cli_version, out) do
             [version] -> version
             nil -> "unknown"
           end
@@ -2301,10 +2386,10 @@ defmodule HalC2.Acp do
     {HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok")), env}
   end
 
-  # Runs `grok --version` under erlexec so a hang past the timeout kills the
+  # Runs `<path> --version` under erlexec so a hang past the timeout kills the
   # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
   # variable instead of unsetting it, so the program gets a whole environment.
-  defp grok_version(path, env, timeout) do
+  defp ask_version(path, env, timeout) do
     env = Map.new(Enum.to_list(env) ++ HalC2.Subprocess.Env.probe_vars())
     env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), env))]
     options = [:stdout, {:stderr, :stdout}, :monitor, {:env, env}, {:kill_timeout, 1}]
@@ -2537,14 +2622,12 @@ defmodule HalC2.Acp do
   # What a registry agent's running session advertises (`put_commands/2`), and its
   # session options with every model (`session_options/1`).
   defp driver_fields(entry, "acpRegistry", id, _instance) do
-    options = session_options(id)
-
     entry
     |> Map.merge(%{
       "slashCommands" => :persistent_term.get({__MODULE__, id, :commands}, []),
       "skills" => :persistent_term.get({__MODULE__, id, :skills}, [])
     })
-    |> Map.update!("models", &with_options(&1, options))
+    |> Map.update!("models", &with_options(&1, id))
   end
 
   defp driver_fields(entry, _driver, _id, _instance), do: entry
@@ -3137,8 +3220,9 @@ defmodule HalC2.Acp do
   Forgets what was read from an instance's agent, so it is probed again. Workspace
   snapshots (`:workspaces`, kept by Pi, Cursor, Grok and OpenCode per folder) stay: they are what
   the user already saw for a folder, and only the next workspace refresh replaces
-  them. So do the values a running session set on its options (`put_option/4`): the
-  next probe's options keep those they still offer. `drop/1` is for an instance that
+  them. So do the values a running session set on its options (`put_option/5`), and the
+  options of each model (`HalC2.Acp.ModelOptions`): the next probe's options keep those
+  they still offer. `drop/1` is for an instance that
   is gone, or that names another agent now.
   """
   def forget(id) do
@@ -3153,6 +3237,7 @@ defmodule HalC2.Acp do
     locked(id, fn ->
       forget_now(id)
       :persistent_term.erase({__MODULE__, id, :session_set})
+      :persistent_term.erase({__MODULE__, id, :model_options})
       :persistent_term.erase({__MODULE__, id, :workspaces})
       :persistent_term.erase({__MODULE__, id, :workspace_reads})
       HalC2.PersistentTerm.put({__MODULE__, id, :workspaces_epoch}, epoch(id) + 1)
@@ -3370,47 +3455,84 @@ defmodule HalC2.Acp do
   keeps its models, so its session options follow what it last offered. `agent` is
   the agent the session's runtime was launched on (`config.agentId`); a runtime left
   on an agent the instance no longer names writes nothing. `:any` skips that check.
+  `model` is the model the session is on, for options that do not name it.
   """
-  def put_config(id, config_options, agent \\ :any)
+  def put_config(id, config_options, agent \\ :any, model \\ nil)
 
-  def put_config(id, config_options, agent) when is_list(config_options) do
+  def put_config(id, config_options, agent, model) when is_list(config_options) do
+    learned = fn -> ModelOptions.learn(model_options(id), config_options, model) end
+
     if driver(id) == "acpRegistry" and
-         :persistent_term.get({__MODULE__, id, :config}, nil) != config_options and
+         (:persistent_term.get({__MODULE__, id, :config}, nil) != config_options or
+            learned.() != model_options(id)) and
          locked(id, fn ->
-           runs?(id, agent) and
+           if runs?(id, agent) do
+             put_model_options(id, learned.())
              HalC2.PersistentTerm.put({__MODULE__, id, :config}, config_options)
+           end
          end) == :ok,
        do: HalC2.Settings.notify_providers()
 
     :ok
   end
 
-  def put_config(_id, _config_options, _agent), do: :ok
+  def put_config(_id, _config_options, _agent, _model), do: :ok
+
+  # What each of a registry instance's models has for its own options.
+  defp model_options(id),
+    do: :persistent_term.get({__MODULE__, id, :model_options}, %ModelOptions{})
+
+  defp put_model_options(id, held) do
+    if held != model_options(id),
+      do: HalC2.PersistentTerm.put({__MODULE__, id, :model_options}, held)
+
+    :ok
+  end
 
   @doc """
   Records `value` as what the registry session option `option` now holds because a
-  session set it, as `put_config/3` does for `agent`'s runtime. A probe keeps it over
-  the agent's default (`publish_staged/3`); defaults a session merely reports do not.
+  session on `model` set it, as `put_config/4` does for `agent`'s runtime. A probe keeps
+  it over the agent's default (`publish_staged/3`); defaults a session merely reports do
+  not.
   """
-  def put_option(id, option, value, agent \\ :any) do
+  def put_option(id, option, value, agent \\ :any, model \\ nil) do
     # Recorded apart too, for a probe that publishes after a `forget/1` emptied the
     # config; and in one lock with the config, so a probe's publish is not undone.
     if driver(id) == "acpRegistry" and
          locked(id, fn ->
            if runs?(id, agent) do
-             session_set(id, %{option => value})
              key = {__MODULE__, id, :config}
              old = :persistent_term.get(key, [])
+             held = model_options(id)
+
+             own? =
+               model != nil and
+                 Enum.any?(
+                   old ++ Map.get(held.learned, model, []),
+                   &(&1["id"] == option and ModelOptions.own?(&1))
+                 )
+
+             models =
+               if own?, do: ModelOptions.set(held, old, model, option, value), else: held
+
+             session_set(id, %{if(own?, do: {model, option}, else: option) => value})
+             put_model_options(id, models)
+
+             # The config may describe another model, that of the last session to report.
+             others? = own? and model != held.current
 
              new =
-               Enum.map(
-                 old,
-                 &if(&1["id"] == option, do: Map.put(&1, "currentValue", value), else: &1)
-               )
+               for o <- old,
+                   do:
+                     if(o["id"] == option and not others?,
+                       do: Map.put(o, "currentValue", value),
+                       else: o
+                     )
 
-             new != old and HalC2.PersistentTerm.put(key, new) == :ok
+             if new != old, do: HalC2.PersistentTerm.put(key, new)
+             if new != old or models != held, do: :ok
            end
-         end),
+         end) == :ok,
        do: HalC2.Settings.notify_providers()
 
     :ok
@@ -3468,6 +3590,19 @@ defmodule HalC2.Acp do
 
   def session_options(_config), do: []
 
+  @doc "The session options offered with the model `model` of a registry instance."
+  def session_options(id, model) do
+    options = :persistent_term.get({__MODULE__, id, :config}, [])
+    id |> model_options() |> ModelOptions.for_model(options, model) |> session_options()
+  end
+
+  @doc """
+  The options of a session gone from the model `from`, where it reported `options`, to
+  `model` without saying what it offers there.
+  """
+  def moved_options(id, options, from, model),
+    do: ModelOptions.for_model(%{model_options(id) | current: from}, options, model)
+
   @doc """
   Checks a value a client picked for a registry session option against the option
   `session_options/1` offers: `:ok`, `:skip` for an option the session does not
@@ -3505,10 +3640,19 @@ defmodule HalC2.Acp do
   defp plan_option?(%{"category" => "mode"} = option) do
     option
     |> choices()
-    |> Enum.any?(&(&1["value"] in ["plan", "architect"]))
+    |> Enum.any?(&plan_mode?(&1["value"]))
   end
 
   defp plan_option?(_option), do: false
+
+  @doc """
+  Whether a mode is the agent's own for planning, `plan` or `architect`. Copilot names its
+  modes by address (".../session-modes#plan"), where the part after the "#" says.
+  """
+  def plan_mode?(mode) when is_binary(mode),
+    do: mode |> String.split("#") |> List.last() |> Kernel.in(["plan", "architect"])
+
+  def plan_mode?(_mode), do: false
 
   # Whether `value` is one `option` can hold: a choice it lists, or a boolean's.
   defp offers?(_option, nil), do: false
@@ -3578,12 +3722,14 @@ defmodule HalC2.Acp do
 
   defp option_label(option), do: text(option["name"]) || option["id"]
 
-  defp with_options(models, []), do: models
-
-  defp with_options(models, options) do
+  defp with_options(models, id) do
     Enum.map(models, fn model ->
       own = get_in(model, ["capabilities", "optionDescriptors"]) || []
-      Map.put(model, "capabilities", %{"optionDescriptors" => own ++ taken(options, model)})
+
+      case id |> session_options(model["slug"]) |> taken(model) do
+        [] -> model
+        options -> Map.put(model, "capabilities", %{"optionDescriptors" => own ++ options})
+      end
     end)
   end
 

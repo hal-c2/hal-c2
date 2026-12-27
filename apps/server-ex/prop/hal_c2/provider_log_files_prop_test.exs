@@ -8,7 +8,9 @@ defmodule HalC2.ProviderLogFilesPropTest do
   Thread IDs map to distinct log names that fit a file name. A running tool's growing output
   (`HalC2.ProviderLog.settle/2`) is logged at its start and once it settles, never in
   between, however tools interleave, and what is remembered of running tools stays within
-  its cap. The retention service itself is
+  its cap. The shape of a message (`HalC2.ProviderLog.shape/1`), which is what an OpenCode
+  thread's log keeps, holds no text of the message but the protocol's own names. The
+  retention service itself is
   `HalC2.ProviderLogRetentionPropTest`'s.
   """
   use ExUnit.Case, async: true
@@ -125,6 +127,54 @@ defmodule HalC2.ProviderLogFilesPropTest do
       ok?
     end
   end
+
+  property "a message's shape holds none of its text, wherever the message has it" do
+    forall message <- message() do
+      shape = JSON.encode!(HalC2.ProviderLog.shape(message))
+      not String.contains?(shape, "secret")
+    end
+  end
+
+  # A JSON-RPC message, or what is not one, with text that is not the protocol's in any place.
+  defp message do
+    let {known, rest} <- {list(member()), json(3)} do
+      if known == [], do: rest, else: Map.new(known)
+    end
+  end
+
+  defp member do
+    oneof([
+      {"method", oneof(["session/update", json(1)])},
+      {"id", json(1)},
+      {oneof(["params", "result", "error"]),
+       oneof([
+         json(3),
+         let {update, more} <- {update(), json(2)} do
+           %{"update" => update, "secret key" => more}
+         end
+       ])}
+    ])
+  end
+
+  defp update do
+    let {kind, status, content} <-
+          {oneof(["tool_call_update", json(1)]), oneof(["completed", json(1)]), json(2)} do
+      %{"sessionUpdate" => kind, "status" => status, "secret content" => content}
+    end
+  end
+
+  # A JSON value whose every text and key is a secret.
+  defp json(0), do: oneof([secret(), integer(), boolean(), nil])
+
+  defp json(depth) do
+    oneof([
+      json(0),
+      list(json(depth - 1)),
+      let(pairs <- list({secret(), json(depth - 1)}), do: Map.new(pairs))
+    ])
+  end
+
+  defp secret, do: let(n <- range(1, 200), do: "a secret " <> String.duplicate("é", n))
 
   # A tool's event, ACP's or Pi's, and whether it settles the tool.
   defp tool_step(ids), do: {ids, elements([:acp, :pi]), boolean()}

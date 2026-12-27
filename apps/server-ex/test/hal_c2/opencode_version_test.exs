@@ -428,13 +428,21 @@ defmodule HalC2.Acp.OpencodeVersionTest do
 
   defp stream(thread \\ @tid), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread))
 
+  # What the thread's runtime is doing, for a turn that does not end.
+  defp where do
+    with [{pid, _}] <- Registry.lookup(HalC2.Acp.Registry, @tid),
+         {:current_stacktrace, stack} <- Process.info(pid, :current_stacktrace),
+         do: "\n" <> Exception.format_stacktrace(stack),
+         else: (_ -> "its end")
+  end
+
   # What `fun` returns once it returns something, waiting on the threads' own events.
   defp await(fun) do
     fun.() ||
       receive do
         {:hal_c2_stream, _, _} -> await(fun)
       after
-        10_000 -> flunk("timed out")
+        10_000 -> flunk("timed out, with the runtime at #{where()}")
       end
   end
 end

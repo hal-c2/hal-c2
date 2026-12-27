@@ -10,7 +10,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.{FakeAcp, Mc, OpencodeBackground}
+  alias HalC2.Test.{FakeAcp, Mc, OpencodeBackground, OpencodeDatabase}
   alias HalC2.Test.Mc.World
 
   # A supported OpenCode (1.14.19 is the oldest HAL-C2 runs) connected to `models`.
@@ -968,7 +968,11 @@ defmodule HalC2.Steps.Providers.Opencode do
            ]
 
     # Read with OpenCode's own Go key.
-    assert [_ | _] = requests = HalC2.Test.FakeHttp.requests(context.usage_log)
+    # A Given may have asked before it.
+    requests =
+      context.usage_log |> HalC2.Test.FakeHttp.requests() |> Enum.drop(context[:asked] || 0)
+
+    assert requests != []
     assert Enum.all?(requests, &(&1["authorization"] == "Bearer go-key"))
     context
   end
@@ -1775,7 +1779,9 @@ defmodule HalC2.Steps.Providers.Opencode do
 
   # A global npm prefix: `bin/opencode` links into `lib/node_modules/opencode-ai`, and
   # its npm logs what it was asked and installs the latest.
-  step "the opencode command on the MC was installed with npm", context do
+  step("the opencode command on the MC was installed with npm", context, do: npm_install(context))
+
+  defp npm_install(context) do
     prefix = HalC2.Test.Mc.Host.path(context, "/usr/local")
     real = Path.join(prefix, "lib/node_modules/opencode-ai/bin/opencode")
     link = Path.join(prefix, "bin/opencode")
@@ -1803,7 +1809,9 @@ defmodule HalC2.Steps.Providers.Opencode do
 
   # The card the user updates from shows this install, not one found on the machine's
   # PATH before the scenario installed it.
-  step "the user updates OpenCode from HAL-C2", context do
+  step("the user updates OpenCode from HAL-C2", context, do: update_opencode(context))
+
+  defp update_opencode(context) do
     {_, context} =
       World.call!(context, "server.refreshProviders", %{"instanceId" => "opencode"})
 
@@ -1837,6 +1845,64 @@ defmodule HalC2.Steps.Providers.Opencode do
              "install -g --prefix #{prefix} opencode-ai@latest\n"
 
     updated(context)
+  end
+
+  # --- a server of the user's own on this machine, through an update ---
+
+  # An OpenCode 1 server, which says its version at `/global/health`: the one it was
+  # started with, whatever the CLI is updated to.
+  step "the OpenCode instance uses a server on this machine started with the old CLI",
+       context do
+    context = npm_install(context)
+
+    with_password = fn reply ->
+      fn conn ->
+        if Plug.Conn.get_req_header(conn, "authorization") ==
+             ["Basic " <> Base.encode64("opencode:secret")],
+           do: reply,
+           else: {401, %{"error" => "unauthorized"}}
+      end
+    end
+
+    {url, log} =
+      HalC2.Test.FakeHttp.start(%{
+        "/provider" => with_password.(inventory(nil)),
+        "/global/health" => with_password.({200, %{"healthy" => true, "version" => "1.14.19"}})
+      })
+
+    FakeAcp.settings(fn settings ->
+      update_in(
+        settings,
+        ["providers", "opencode"],
+        &Map.merge(&1, %{"serverUrl" => url, "serverPassword" => "secret"})
+      )
+    end)
+
+    Map.merge(context, %{server_url: url, server_log: log})
+  end
+
+  step "the user updates OpenCode and the new CLI is installed", context do
+    context = update_opencode(context)
+    assert File.read!(Path.join(context.npm_prefix, "npm.log")) =~ "opencode-ai@latest"
+    context
+  end
+
+  step "the update is reported as done", context do
+    updated(context)
+  end
+
+  step "the user is told the server keeps the old version until it restarts", context do
+    {:ok, %{"providers" => providers}} = context.reply
+
+    assert FakeAcp.find(providers, "opencode")["updateState"]["message"] ==
+             "OpenCode CLI updated. Restart the configured local OpenCode server to use the new version."
+
+    # The server is the user's: it was only ever read, and still runs.
+    asked = HalC2.Test.FakeHttp.requests(context.server_log)
+    assert Enum.any?(asked, &(&1["path"] == "/global/health"))
+    assert Enum.all?(asked, &(&1["method"] == "GET"))
+    assert HalC2.Acp.OpenCode.Server.version(context.server_url, "secret") == "1.14.19"
+    context
   end
 
   # The update succeeded and OpenCode now reports the latest version.
@@ -3924,6 +3990,147 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # --- the protocol log ----------------------------------------------------------------
+
+  # What an OpenCode turn says, reads and writes, none of which the log may hold.
+  @said ["the reply says plum", "a private thought", "cat /etc/quince", "the file held mango"]
+
+  step "OpenCode streams text, tool input and tool output", context do
+    [reply, thought, input, output] = @said
+
+    context =
+      opencode_2(context, [
+        %{
+          "match" => "asked about medlar",
+          "steps" => [
+            %{"thought" => thought},
+            %{
+              "update" => %{
+                "sessionUpdate" => "tool_call",
+                "toolCallId" => "call-1",
+                "title" => input,
+                "kind" => "execute",
+                "status" => "in_progress",
+                "rawInput" => %{"command" => input}
+              }
+            },
+            %{
+              "update" => %{
+                "sessionUpdate" => "tool_call_update",
+                "toolCallId" => "call-1",
+                "status" => "completed",
+                "content" => [
+                  %{"type" => "content", "content" => %{"type" => "text", "text" => output}}
+                ],
+                "rawOutput" => %{"output" => output}
+              }
+            },
+            %{"text" => reply}
+          ]
+        }
+      ])
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("asked about medlar")
+
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  defp protocol_log(context),
+    do: context |> World.thread_id(@thread) |> HalC2.ProviderLog.path() |> File.read!()
+
+  # OpenCode 2 over ACP. Its text arrives a few characters at a time, and those pieces are
+  # left out of every provider's log; the prompt's own reply says the turn ended.
+  step "the protocol log records each event's direction, kind and structure", context do
+    records =
+      for [_, json] <- Regex.scan(~r/^\[[^\]]+\] NTIVE: (.*)$/m, protocol_log(context)),
+          record = JSON.decode!(json),
+          record["kind"] != "session-options",
+          do: record
+
+    assert records != []
+
+    for record <- records do
+      assert record["direction"] == "incoming"
+      assert record["messageKind"] in ~w(request response notification error)
+      assert %{"valueType" => _} = record["payload"]
+    end
+
+    assert [
+             %{"update" => "tool_call", "status" => "in_progress", "payload" => call},
+             %{"update" => "tool_call_update", "status" => "completed", "payload" => result}
+           ] = Enum.filter(records, &(&1["update"] in ["tool_call", "tool_call_update"]))
+
+    assert call == %{"valueType" => "object", "fieldCount" => 6}
+    assert result == %{"valueType" => "object", "fieldCount" => 5}
+    assert %{"messageKind" => "response"} = List.last(records)
+    context
+  end
+
+  # In the whole file, HAL-C2's own records of the thread beside OpenCode's included.
+  step "it holds none of the text, input or output", context do
+    log = protocol_log(context)
+    assert log =~ "CANON: "
+    for text <- ["asked about medlar" | @said], do: refute(log =~ text, text)
+    for word <- ~w(plum quince mango medlar), do: refute(log =~ word, word)
+
+    # The thread itself has them.
+    state = World.await_stream(World.thread_id(context, @thread), & &1)
+    shown = inspect(StreamState.list(state, "turn-item"), limit: :infinity)
+    for word <- ~w(plum quince mango), do: assert(shown =~ word, word)
+    context
+  end
+
+  step "protocol logging is on and the log cannot be written", context do
+    World.put_app_env(:provider_event_log, true)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :provider_log_failing) end)
+
+    context =
+      context
+      |> FakeAcp.install("opencode", models(@connected), enabled: true)
+      |> FakeAcp.thread(@thread)
+
+    # A folder where the log goes fails every write, as a full disk would.
+    path = context |> World.thread_id(@thread) |> HalC2.ProviderLog.path()
+    File.rm_rf!(path)
+    File.mkdir_p!(path)
+    Application.delete_env(:hal_c2, :provider_log_failing)
+    Map.put(context, :unwritable_log, path)
+  end
+
+  step "an OpenCode turn runs", context do
+    {context, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        context = FakeAcp.send_message(context, "hello")
+        FakeAcp.await_run(context, "completed")
+        context
+      end)
+
+    Map.put(context, :mc_log, log)
+  end
+
+  # OpenCode 1.14.19 here; the log is the same code for OpenCode 2.
+  step "the turn runs normally", context do
+    state = World.await_stream(World.thread_id(context, @thread), & &1)
+
+    assert [%{"text" => "Hello from the fake agent"}] =
+             for(
+               item <- StreamState.list(state, "turn-item"),
+               item["type"] == "assistant_message",
+               do: item
+             )
+
+    assert File.ls!(context.unwritable_log) == []
+    context
+  end
+
+  step "the MC logs the warning {string}", %{args: [warning]} = context do
+    # Once for the streak of failures, not for each event.
+    assert length(String.split(context.mc_log, warning)) == 2
+    refute context.mc_log =~ "Failed to log a"
+    context
+  end
+
   # --- Go usage read again, and through a Console key -----------------------------------
 
   defp go_windows,
@@ -3935,7 +4142,10 @@ defmodule HalC2.Steps.Providers.Opencode do
       }
     }
 
-  defp go_install(context, auth, respond) do
+  defp go_install(context, %{} = auth, respond),
+    do: go_install(context, [{"OPENCODE_AUTH_CONTENT", JSON.encode!(auth)}], respond)
+
+  defp go_install(context, environment, respond) do
     {url, log} = HalC2.Test.FakeHttp.start(%{"/zen/go/v1/usage" => respond})
     Application.put_env(:hal_c2, :opencode_go_usage_url, url <> "/zen/go/v1/usage")
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :opencode_go_usage_url) end)
@@ -3947,9 +4157,8 @@ defmodule HalC2.Steps.Providers.Opencode do
         &Map.put(&1, "providerInstances", %{
           "opencode" => %{
             "driver" => "opencode",
-            "environment" => [
-              %{"name" => "OPENCODE_AUTH_CONTENT", "value" => JSON.encode!(auth)}
-            ]
+            "environment" =>
+              for({name, value} <- environment, do: %{"name" => name, "value" => value})
           }
         })
       )
@@ -4017,6 +4226,46 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert length(HalC2.Test.FakeHttp.requests(context.usage_log)) > context.usage_before
 
     assert %{"windows" => [_ | _]} = HalC2.ProviderUsageLimits.get("opencode")
+    context
+  end
+
+  # OpenCode 2 imports `auth.json` into its own database once, and keeps a key replaced
+  # since there alone.
+  step "a local OpenCode 2 whose Go key was replaced after it imported \"auth.json\"",
+       context do
+    data = Path.join(HalC2.Test.Mc.Host.home(context), ".local/share")
+
+    OpencodeDatabase.write(data, [
+      {"opencode-go", OpencodeDatabase.key("expired-go-key"), 0},
+      {"opencode-go", OpencodeDatabase.key("go-key"), 1}
+    ])
+
+    File.write!(
+      Path.join(data, "opencode/auth.json"),
+      JSON.encode!(%{"opencode-go" => %{"type" => "api", "key" => "expired-go-key"}})
+    )
+
+    context =
+      go_install(context, [{"XDG_DATA_HOME", data}], fn conn ->
+        if Plug.Conn.get_req_header(conn, "authorization") == ["Bearer go-key"],
+          do: {200, go_windows()},
+          else: {401, %{"error" => "expired"}}
+      end)
+
+    FakeAcp.configure(context, &Map.put(&1, "version", "2.2.0"))
+  end
+
+  # The service refuses it: only "go-key" is answered above.
+  step "the key left in \"auth.json\" has expired", context do
+    url = Application.fetch_env!(:hal_c2, :opencode_go_usage_url)
+    headers = [{~c"authorization", ~c"Bearer expired-go-key"}]
+    {:ok, {{_, status, _}, _, _}} = :httpc.request(:get, {to_charlist(url), headers}, [], [])
+    assert status == 401
+    Map.put(context, :asked, length(HalC2.Test.FakeHttp.requests(context.usage_log)))
+  end
+
+  step "the user is not told {string}", %{args: [text]} = context do
+    refute JSON.encode!(context.providers) =~ text
     context
   end
 
@@ -6960,6 +7209,78 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert [_the_users] = prompts(context)
     context
   end
+
+  # --- the server's events, followed again (upstream pingdotgg/t3code#25596) --------------
+  #
+  # OpenCode 1, whose server the MC owns and follows the events of. It drops them mid-turn,
+  # then answers 503, and then takes the request for the asks it holds and does not answer.
+  # The turn itself goes over ACP. OpenCode 2 has no such server.
+
+  @unready 7
+
+  step "a HAL-C2-owned OpenCode server is still alive but slow to respond during recovery",
+       context do
+    World.put_app_env(:opencode_asks_pause_ms, 5)
+
+    steps = [
+      %{"followed" => true},
+      # A finished paragraph, so it shows while the turn runs.
+      %{"text" => "Working.\n\n"},
+      %{"waitFile" => "drop"},
+      %{"hangUp" => true},
+      %{"waitCancel" => true}
+    ]
+
+    opencode_1_background(context, [{"take a while", steps}])
+  end
+
+  step "recovery retries more than five times while a turn is active", context do
+    context = context |> FakeAcp.thread(@thread) |> FakeAcp.send_message("take a while")
+
+    World.await_value(context, @thread, fn state ->
+      reply(state) =~ "Working."
+    end)
+
+    unready = List.duplicate(503, @unready)
+
+    FakeAcp.configure(
+      context,
+      &Map.put(&1, "asksFail", %{"session" => unready, "list" => "hold"})
+    )
+
+    let(context, "drop")
+    await_fake(context, fn _log -> unserved(context, "list") != [] end)
+    context
+  end
+
+  step "recovery keeps retrying with capped backoff instead of failing the active turn",
+       context do
+    asked = unserved(context, "session")
+    assert length(asked) == @unready
+    assert Enum.all?(asked, &(&1["status"] == 503))
+
+    # Each pause is twice the one before, the first being 5 ms; the asking itself takes some
+    # of the time between two, so half the pause is what is sure. That it stops growing at 30
+    # seconds is `HalC2.Acp.OpencodeAsksTest`'s to show.
+    gaps = asked |> Enum.map(& &1["at"]) |> Enum.chunk_every(2, 1, :discard)
+
+    for {[one, next], n} <- Enum.with_index(gaps),
+        do: assert((next - one) * 1_000 >= 5 * 2 ** n / 2)
+
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+    context
+  end
+
+  step "stopping the turn is not blocked while recovery reads history", context do
+    stop_accepted(context, @thread)
+    # The read was never answered: the turn ended without it.
+    assert [_] = unserved(context, "list")
+    refute File.exists?(Path.join(FakeAcp.fake(context).dir, "answers"))
+    context
+  end
+
+  defp unserved(context, endpoint),
+    do: for(%{"unserved" => ^endpoint} = entry <- FakeAcp.log(context), do: entry)
 
   # Each way for the subagent to end, and what it is then reported as.
   @child_ends [

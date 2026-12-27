@@ -2888,7 +2888,11 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the user sends the next message", context do
-    title = if context[:provider] in ["pi", "muse", "acme"], do: context.thread, else: @thread
+    title =
+      if context[:provider] in ["pi", "muse", "acme", "copilot"],
+        do: context.thread,
+        else: @thread
+
     context = World.post_message(context, title, "hello")
 
     World.await_value(context, title, fn state ->

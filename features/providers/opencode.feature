@@ -603,7 +603,7 @@ Feature: OpenCode
     And OpenCode Go shows its session, weekly and monthly windows
 
   # Upstream #26165: a Go key replaced in OpenCode 2 lived only in its credential store, so usage used the old key.
-  @backlog @priority-low
+  @priority-low
   Scenario: OpenCode Go limits use a Go key replaced in OpenCode 2
     Given a local OpenCode 2 whose Go key was replaced after it imported "auth.json"
     And the key left in "auth.json" has expired
@@ -1323,14 +1323,14 @@ Feature: OpenCode
       | a steer reaches OpenCode after the turn "t1" has ended  | OpenCode turn t1 is not active                        |
       | a turn starts on a session "s1" the MC no longer tracks | OpenCode session s1 is not registered                 |
 
-  @backlog @priority-low
+  @priority-low
   Scenario: OpenCode's protocol log records the shape of events, never their content
     Given protocol logging is on
     When OpenCode streams text, tool input and tool output
     Then the protocol log records each event's direction, kind and structure
     And it holds none of the text, input or output
 
-  @backlog @priority-low
+  @priority-low
   Scenario: A protocol log that cannot be written does not disturb the OpenCode turn
     Given protocol logging is on and the log cannot be written
     When an OpenCode turn runs
@@ -1571,7 +1571,7 @@ Feature: OpenCode
 
   # Upstream #22839: with a server URL on this machine, an OpenCode update was reported as not
   # done because the running server still reported the old version.
-  @backlog @priority-low
+  @priority-low
   Scenario: Updating OpenCode is verified by the CLI while its own server still runs
     Given the OpenCode instance uses a server on this machine started with the old CLI
     When the user updates OpenCode and the new CLI is installed
@@ -1818,7 +1818,7 @@ Feature: OpenCode
     Then the MC retries briefly until plugin activation finishes and populates the available models
 
   # Upstream #25596: a slow but live managed OpenCode server exhausted five recovery attempts and failed active turns, and recovery held the event lock during history reads.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: Managed OpenCode recovery keeps retrying without failing active turns or blocking Stop
     Given a HAL-C2-owned OpenCode server is still alive but slow to respond during recovery
     When recovery retries more than five times while a turn is active
