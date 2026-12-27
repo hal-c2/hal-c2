@@ -66,6 +66,25 @@ defmodule HalC2.HomeLockTest do
     refute HomeLock.taken?(other)
   end
 
+  # Pairing asks while the MC it waits for starts: asking must not be what refuses it.
+  test "asking about a free home never takes it", %{tmp_dir: dir} do
+    path = Path.join(dir, "mc.lock")
+    Sqlite3.close(hold(path))
+
+    refute HomeLock.taken?(path)
+    assert HomeLock.acquire(path: path) == :ok
+    assert HomeLock.taken?(path)
+
+    # Another command in the middle of asking leaves the home free. A probe that tried
+    # to take the lock would be refused here, and call the home taken.
+    free = Path.join(dir, "free.lock")
+    Sqlite3.close(hold(free))
+    asking = read(free)
+    refute HomeLock.taken?(free)
+    Sqlite3.close(asking)
+    assert HomeLock.acquire(path: free) == :ok
+  end
+
   test "a waiting MC takes the home once its holder lets go", %{tmp_dir: dir} do
     path = Path.join(dir, "mc.lock")
     holder = hold(path)
@@ -108,6 +127,13 @@ defmodule HalC2.HomeLockTest do
     {:ok, db} = Sqlite3.open(Path.join(dir, "hal-c2.sqlite"))
     assert Sqlite3.execute(db, "CREATE TABLE t (x)") == :ok
     Sqlite3.close(db)
+  end
+
+  # A connection in the middle of a read of the lock file.
+  defp read(path) do
+    {:ok, db} = Sqlite3.open(path, mode: :readonly)
+    :ok = Sqlite3.execute(db, "BEGIN; SELECT count(*) FROM sqlite_master")
+    db
   end
 
   defp hold(path) do
