@@ -24,7 +24,10 @@ defmodule HalC2.Orchestration.Effects do
 
   When the server process ends, unfinished work tied to the old provider
   process (a turn start, interrupt, steer or restart, an answer) is cancelled
-  rather than run again: the provider it meant is gone. Work that is safe to
+  rather than run again: the provider it meant is gone. The same goes when this worker
+  alone crashes, though the providers go on: whether the work reached one is not known.
+  `HalC2.Orchestration.TurnWatch.starting/2` then ends the turns whose start went with
+  it, and whoever asked for the rest hears that it failed. Work that is safe to
   repeat runs again from the start. A record that ran to done is deleted;
   failed and cancelled records are kept for diagnosis, newest hundred per
   thread and no older than a week, pruned at boot and dropped with their

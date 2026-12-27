@@ -12,7 +12,11 @@ defmodule HalC2.TurnWatchPropTest do
   before TurnWatch heard its answer, with the next run started on a new runtime in
   between. A turn start can also fail its last try with nothing recorded, the run
   still starting and no runtime claiming it, which hands the run's end to TurnWatch
-  (`fail_start/0`).
+  (`fail_start/1`).
+
+  A start is first with the effects worker (`hand_start/0`), which can crash at any point
+  (`crash_worker/1`), the user having asked to stop the turn or not, and just as a runtime
+  takes the start (`race_start/2`).
 
   The promise: a run is driven while its runtime lives and claims it, and while its
   end waits on the store; TurnWatch monitors exactly the runtimes of the runs it
@@ -24,7 +28,9 @@ defmodule HalC2.TurnWatchPropTest do
   a later run's, and never a delegated task. A runtime that stops with no run of its
   own left alone changes nothing. A start that failed leaves its run starting until its
   end records, and then the run has failed with one "Turn failed to start" in the
-  thread (#14424, #36635).
+  thread (#14424, #36635). So does a start whose worker crashed with it, or it ends
+  interrupted if the user had stopped it (#4225); a start a runtime took first goes on,
+  and no work of an earlier run ends with a start.
 
   A provider subagent's work runs in a thread of its own. A Stop of a run whose
   runtime crashed can race TurnWatch's end of it (`stop_crashed/0`): the end that
@@ -60,7 +66,7 @@ defmodule HalC2.TurnWatchPropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{Entities, TurnWatch, TurnWriter}
+  alias HalC2.Orchestration.{Effects, Entities, TurnWatch, TurnWriter}
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -135,6 +141,7 @@ defmodule HalC2.TurnWatchPropTest do
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
       HalC2.Streams,
       HalC2.Shell,
+      HalC2.Prop.crashable(Effects),
       TurnWatch
     ])
 
@@ -155,10 +162,13 @@ defmodule HalC2.TurnWatchPropTest do
   # --- model ---------------------------------------------------------------------
 
   # runs: each run by ordinal, the latest last, with its status (:running, :held while
-  # its end waits on the store, :completed, :failed), its runtime, whether its runtime
-  # went before the end recorded (`lost`) and the work the runtime ended (`ended`).
+  # its end waits on the store, :completed, :failed, :interrupted), its runtime, whether
+  # its runtime went before the end recorded (`lost`) and the work the runtime ended
+  # (`ended`). A run whose start is with the effects worker is :handed; one whose start
+  # ends it is `starting`, and `stopped` if the user had asked for that.
   # work: each piece by id, with its run, kind and status. claimed: the runs TurnWatch
-  # holds a claim for. runtime: the live runtime, if any, numbered from 1 by `runtimes`.
+  # holds a runtime's claim for, and handed: those whose start it holds the effects
+  # worker to. runtime: the live runtime, if any, numbered from 1 by `runtimes`.
   # stops: the runs whose agent left a Stop unanswered: `:watched` while its time may
   # still run, `:marked` once it was up with the run going.
   def initial_state,
@@ -169,6 +179,7 @@ defmodule HalC2.TurnWatchPropTest do
       runs: %{},
       work: %{},
       claimed: MapSet.new(),
+      handed: MapSet.new(),
       stops: %{}
     }
 
@@ -199,7 +210,26 @@ defmodule HalC2.TurnWatchPropTest do
           do: [{6, {:call, __MODULE__, :start_run, [boolean()]}}],
           else: []
         ) ++
-        if(active(state) == nil, do: [{1, {:call, __MODULE__, :fail_start, []}}], else: []) ++
+        if(active(state) == nil,
+          do: [
+            {1, {:call, __MODULE__, :fail_start, [boolean()]}},
+            {3, {:call, __MODULE__, :hand_start, []}}
+          ],
+          else: []
+        ) ++
+        [{1, {:call, __MODULE__, :crash_worker, [false]}}] ++
+        if(handed?(state),
+          do: [{4, {:call, __MODULE__, :crash_worker, [boolean()]}}],
+          else: []
+        ) ++
+        if(handed?(state) and not state.refusing,
+          do: [
+            {3, {:call, __MODULE__, :take_start, []}},
+            {4,
+             {:call, __MODULE__, :race_start, [oneof([:start_first, :end_first]), integer(1, 3)]}}
+          ],
+          else: []
+        ) ++
         case driving do
           :running ->
             if(state.refusing,
@@ -254,12 +284,13 @@ defmodule HalC2.TurnWatchPropTest do
   end
 
   # What happens while the watch is down: nothing, its runtime crashes, or that hands over
-  # its run's end.
+  # its run's end, or the effects worker crashes with a start.
   defp between(state, open) do
     oneof(
       [:nothing] ++
         if(state.runtime != nil, do: [:crash], else: []) ++
-        if(driving(state) == :running, do: [{:fail, ended(open)}], else: [])
+        if(driving(state) == :running, do: [{:fail, ended(open)}], else: []) ++
+        if(handed?(state), do: [:crash_worker], else: [])
     )
   end
 
@@ -303,10 +334,13 @@ defmodule HalC2.TurnWatchPropTest do
     if active(state) && state.stops[ordinal] == :watched, do: ordinal
   end
 
-  # The thread's run in progress, the latest: running, or its end held.
+  # The start of the run in progress is with the effects worker.
+  defp handed?(state), do: match?(%{status: :handed}, active(state))
+
+  # The thread's run in progress, the latest: starting, running, or its end held.
   defp active(state) do
     case state.runs[map_size(state.runs)] do
-      %{status: status} = run when status in [:running, :held] -> run
+      %{status: status} = run when status in [:handed, :running, :held] -> run
       _ -> nil
     end
   end
@@ -322,7 +356,16 @@ defmodule HalC2.TurnWatchPropTest do
   def precondition(state, {:call, _, :start_run, [_delayed]}),
     do: active(state) == nil and not state.refusing
 
-  def precondition(state, {:call, _, :fail_start, []}), do: active(state) == nil
+  def precondition(state, {:call, _, :fail_start, [_answered]}), do: active(state) == nil
+  def precondition(state, {:call, _, :hand_start, []}), do: active(state) == nil
+
+  def precondition(state, {:call, _, :crash_worker, [stopped?]}),
+    do: not stopped? or handed?(state)
+
+  def precondition(state, {:call, _, :take_start, []}), do: handed?(state) and not state.refusing
+
+  def precondition(state, {:call, _, :race_start, [_order, _nth]}),
+    do: handed?(state) and not state.refusing
 
   def precondition(state, {:call, _, cmd, _})
       when cmd in [:add_work, :say, :complete, :stop_crashed],
@@ -356,6 +399,7 @@ defmodule HalC2.TurnWatchPropTest do
   def precondition(_state, {:call, _, :restart_streams, []}), do: true
   def precondition(_state, {:call, _, :restart_watch, [:nothing]}), do: true
   def precondition(state, {:call, _, :restart_watch, [:crash]}), do: state.runtime != nil
+  def precondition(state, {:call, _, :restart_watch, [:crash_worker]}), do: handed?(state)
 
   def precondition(state, {:call, mod, :restart_watch, [{:fail, ended}]}),
     do: precondition(state, {:call, mod, :fail_unrecorded, [ended]})
@@ -378,6 +422,9 @@ defmodule HalC2.TurnWatchPropTest do
   def next_state(state, result, {:call, mod, :restart_watch, [:crash]}),
     do: next_state(state, result, {:call, mod, :exit_runtime, [:crash]})
 
+  def next_state(state, result, {:call, mod, :restart_watch, [:crash_worker]}),
+    do: next_state(state, result, {:call, mod, :crash_worker, [false]})
+
   def next_state(state, result, {:call, mod, :restart_watch, [{:fail, ended}]}),
     do: next_state(state, result, {:call, mod, :fail_unrecorded, [ended]})
 
@@ -390,30 +437,51 @@ defmodule HalC2.TurnWatchPropTest do
   def next_state(state, _result, {:call, _, :stop_due, [_streams]}),
     do: put_in(state.stops[map_size(state.runs)], :marked)
 
-  def next_state(state, _result, {:call, _, :start_run, [_delayed]}) do
-    {runtime, runtimes} =
-      if state.runtime,
-        do: {state.runtime, state.runtimes},
-        else: {state.runtimes + 1, state.runtimes + 1}
-
-    ordinal = map_size(state.runs) + 1
-    run = %{status: :running, runtime: runtime, lost: false, ended: MapSet.new()}
-
-    %{
-      state
-      | runs: Map.put(state.runs, ordinal, run),
-        runtime: runtime,
-        runtimes: runtimes,
-        claimed: MapSet.put(state.claimed, ordinal)
-    }
-  end
+  def next_state(state, _result, {:call, _, :start_run, [_delayed]}),
+    do: taken(state, map_size(state.runs) + 1)
 
   # The start's end waits on the store, held by no runtime.
-  def next_state(state, _result, {:call, _, :fail_start, []}) do
+  def next_state(state, _result, {:call, _, :fail_start, [answered?]}) do
     ordinal = map_size(state.runs) + 1
     run = %{status: :held, runtime: nil, lost: false, ended: MapSet.new(), starting: true}
     state = put_in(state.runs[ordinal], run)
+    state = if answered?, do: state, else: update_in(state.handed, &MapSet.put(&1, ordinal))
     if state.refusing, do: state, else: recorded(state, ordinal)
+  end
+
+  def next_state(state, _result, {:call, _, :hand_start, []}) do
+    ordinal = map_size(state.runs) + 1
+    run = %{status: :handed, runtime: :worker, lost: false, ended: MapSet.new()}
+    %{state | runs: Map.put(state.runs, ordinal, run), handed: MapSet.put(state.handed, ordinal)}
+  end
+
+  # Only a start still with the worker ends with it: one a runtime took goes on, and one
+  # whose end was handed over keeps that end.
+  def next_state(state, _result, {:call, _, :crash_worker, [stopped?]}) do
+    ordinal = map_size(state.runs)
+    handed? = handed?(state)
+    state = %{state | handed: MapSet.new()}
+
+    if handed? do
+      lost = %{status: :held, runtime: nil, starting: true, stopped: stopped?}
+      state = update_in(state.runs[ordinal], &Map.merge(&1, lost))
+      if state.refusing, do: state, else: recorded(state, ordinal)
+    else
+      state
+    end
+  end
+
+  def next_state(state, _result, {:call, _, :take_start, []}),
+    do: taken(state, map_size(state.runs))
+
+  def next_state(state, _result, {:call, _, :race_start, [:start_first, _nth]}),
+    do: taken(state, map_size(state.runs))
+
+  # The runtime lives on, with no run.
+  def next_state(state, _result, {:call, mod, :race_start, [:end_first, _nth]}) do
+    {runtime, runtimes} = live_runtime(state)
+    state = %{state | runtime: runtime, runtimes: runtimes}
+    next_state(state, nil, {:call, mod, :crash_worker, [false]})
   end
 
   def next_state(state, _result, {:call, _, :add_work, [kind]}) do
@@ -486,11 +554,30 @@ defmodule HalC2.TurnWatchPropTest do
     end
   end
 
+  # The live runtime, a new one if none lives, drives run `ordinal`.
+  defp taken(state, ordinal) do
+    {runtime, runtimes} = live_runtime(state)
+    run = %{status: :running, runtime: runtime, lost: false, ended: MapSet.new()}
+
+    %{
+      state
+      | runs: Map.put(state.runs, ordinal, run),
+        runtime: runtime,
+        runtimes: runtimes,
+        claimed: MapSet.put(state.claimed, ordinal),
+        handed: MapSet.delete(state.handed, ordinal)
+    }
+  end
+
+  defp live_runtime(%{runtime: nil, runtimes: runtimes}), do: {runtimes + 1, runtimes + 1}
+  defp live_runtime(%{runtime: runtime, runtimes: runtimes}), do: {runtime, runtimes}
+
   # Run `ordinal`'s end records: the run fails, and so does the work its runtime ended;
   # a runtime that went first takes with it the work it kept running, its run's and its
   # instance's earlier runs', but not a delegated task.
   defp recorded(state, ordinal) do
     run = state.runs[ordinal]
+    status = if run[:stopped], do: :interrupted, else: :failed
 
     work =
       Map.new(state.work, fn {id, piece} ->
@@ -503,9 +590,10 @@ defmodule HalC2.TurnWatchPropTest do
 
     %{
       state
-      | runs: Map.put(state.runs, ordinal, %{run | status: :failed}),
+      | runs: Map.put(state.runs, ordinal, %{run | status: status}),
         work: work,
-        claimed: MapSet.delete(state.claimed, ordinal)
+        claimed: MapSet.delete(state.claimed, ordinal),
+        handed: MapSet.delete(state.handed, ordinal)
     }
   end
 
@@ -567,9 +655,14 @@ defmodule HalC2.TurnWatchPropTest do
       Map.new(state.runs, fn {ordinal, run} ->
         status =
           cond do
-            run.status == :held and Map.get(run, :starting, false) -> "starting"
-            run.status == :held -> "running"
-            true -> Atom.to_string(run.status)
+            run.status == :handed or (run.status == :held and run[:starting] == true) ->
+              "starting"
+
+            run.status == :held ->
+              "running"
+
+            true ->
+              Atom.to_string(run.status)
           end
 
         {run_id(ordinal), status}
@@ -592,13 +685,15 @@ defmodule HalC2.TurnWatchPropTest do
       end)
 
     claimed = MapSet.new(state.claimed, &run_id/1)
+    handed = MapSet.new(state.handed, &run_id/1)
 
     %{
       runs: runs,
       entities: entities,
       driven: driven,
       claimed: claimed,
-      monitors: MapSet.size(claimed),
+      handed: handed,
+      monitors: MapSet.size(claimed) + MapSet.size(handed),
       start_failures: start_failures
     }
   end
@@ -634,7 +729,10 @@ defmodule HalC2.TurnWatchPropTest do
     watch = Process.whereis(TurnWatch)
     :ok = :sys.suspend(watch)
 
-    for {run, %{trying: true}} <- watch_state(watch).pending,
+    held = watch_state(watch)
+    stops = Map.keys(held.stops)
+
+    for {run, %{trying: true}} <- held.pending,
         do: await_trace(watch, &match?({:attempted, ^run, _}, &1))
 
     :ok =
@@ -642,6 +740,7 @@ defmodule HalC2.TurnWatchPropTest do
         case between do
           :nothing -> :ok
           :crash -> stop_runtime(Process.get({__MODULE__, :runtime}), :crash)
+          :crash_worker -> :ok = HalC2.Prop.crash_service(Effects)
           {:fail, ended} -> hand_over(ended)
         end
       end)
@@ -650,7 +749,11 @@ defmodule HalC2.TurnWatchPropTest do
     delivered = :erlang.trace_delivered(watch)
     receive do: ({:trace_delivered, ^watch, ^delivered} -> :ok)
     note_traces(watch)
-    :erlang.trace(Process.whereis(TurnWatch), true, [:receive])
+    watch = Process.whereis(TurnWatch)
+    :erlang.trace(watch, true, [:receive])
+    # One due before the trace began may be marked already.
+    marked = for {_, run} = stop <- stops, not is_map_key(watch_state(watch).stops, stop), do: run
+    Process.put({__MODULE__, :marked}, marked ++ noted(:marked))
     drain()
     observe()
   end
@@ -689,6 +792,12 @@ defmodule HalC2.TurnWatchPropTest do
   # Stop's request is recorded and watched (`Orchestration.watch_stop/3`).
   def ignore_stop(after_ms) do
     run = run_id(latest())
+    request_stop(run)
+    :ok = TurnWatch.watch_stop(@tid, run, after_ms)
+    observe()
+  end
+
+  defp request_stop(run) do
     id = stop_id(run)
 
     seed([
@@ -700,9 +809,6 @@ defmodule HalC2.TurnWatchPropTest do
         "ordinal" => 1_000 + latest()
       })
     ])
-
-    :ok = TurnWatch.watch_stop(@tid, run, after_ms)
-    observe()
   end
 
   # The time of the run's Stop is up, with the streams up, or down when it comes unless
@@ -756,23 +862,104 @@ defmodule HalC2.TurnWatchPropTest do
     observe()
   end
 
-  # A turn start failed its last try with nothing recorded, the store perhaps refusing
-  # (its run is seeded past the refusal): the effects worker hands the end of the run,
-  # still starting, to TurnWatch (`Orchestration.start_or_hand_over/3`).
-  def fail_start do
-    hook = Application.get_env(:hal_c2, :store_hook)
-    Application.delete_env(:hal_c2, :store_hook)
-    ordinal = new_run("starting")
-    if hook, do: Application.put_env(:hal_c2, :store_hook, hook)
+  # A turn start failed its last try with nothing recorded, the store perhaps refusing:
+  # the effects worker hands the end of the run, still starting, to TurnWatch
+  # (`Orchestration.start_or_hand_over/3`), and then answers whoever asked for the
+  # start, unless it is to crash first.
+  def fail_start(answered?) do
+    run = new_start()
 
-    TurnWatch.unrecorded(@tid, run_id(ordinal), %{
+    TurnWatch.unrecorded(@tid, run, %{
       at: Entities.now(),
       failure: TurnWriter.start_failure(nil, :closed),
       provider_turn: nil
     })
 
+    if answered?, do: TurnWatch.start_answered(run)
     drain()
     observe()
+  end
+
+  # The start of the next run is with the effects worker (`Orchestration.watched_start/2`).
+  def hand_start do
+    new_start()
+    observe()
+  end
+
+  # The effects worker crashes and is started again, with a start of its own, which the
+  # user asked to stop just before when `stopped?`, or with none.
+  def crash_worker(stopped?) do
+    if stopped?, do: past_refusal(fn -> request_stop(run_id(latest())) end)
+    watch = Process.whereis(TurnWatch)
+    worker = Process.whereis(Effects)
+    watched? = Enum.any?(watch_state(watch).claims, fn {_, claim} -> elem(claim, 1) == worker end)
+    :ok = HalC2.Prop.crash_service(Effects)
+    if watched?, do: await_down(watch, worker)
+    drain()
+    observe()
+  end
+
+  # The start reaches the runtime, which claims the run and starts it, and the worker
+  # answers.
+  def take_start do
+    run = run_id(latest())
+    :ok = in_runtime(fn -> TurnWatch.claim(@tid, run) end)
+    :ok = in_runtime(fn -> commit_started(run) end)
+    TurnWatch.start_answered(run)
+    observe()
+  end
+
+  # The start reaches the runtime as the worker crashes: TurnWatch's try at ending the
+  # run holds at its `nth` use of the thread, the last being the end's own commit, while
+  # the runtime claims the run. Whichever of the two commits first has the run.
+  def race_start(order, nth) do
+    run = run_id(latest())
+    watch = Process.whereis(TurnWatch)
+    worker = Process.whereis(Effects)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_nth, [self(), watch, nth]})
+    :ok = HalC2.Prop.crash_service(Effects)
+    await_down(watch, worker)
+
+    held =
+      receive do
+        {:held_try, try} -> try
+      after
+        @wait_ms -> raise "no try at ending #{run} came to its use #{nth} of the thread"
+      end
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = in_runtime(fn -> TurnWatch.claim(@tid, run) end)
+    if order == :start_first, do: :ok = in_runtime(fn -> commit_started(run) end)
+    send(held, :go)
+    await_trace(watch, &match?({:attempted, ^run, :ok}, &1))
+    if order == :end_first, do: :ended = in_runtime(fn -> commit_started(run) end)
+    drain()
+    observe()
+  end
+
+  # TurnWatch's try waits for the test's go at its `nth` use of the thread.
+  def hold_nth(test, watch, nth, :ensured, @tid) do
+    if Process.get(:"$callers") == [watch] do
+      seen = Process.get({__MODULE__, :seen}, 0) + 1
+      Process.put({__MODULE__, :seen}, seen)
+
+      if seen == nth do
+        send(test, {:held_try, self()})
+        receive do: (:go -> :ok)
+      end
+    end
+
+    :ok
+  end
+
+  def hold_nth(_test, _watch, _nth, _stage, _stream_id), do: :ok
+
+  # As a runtime marks the turn it took started (`TurnWriter.started/1`).
+  defp commit_started(run) do
+    TurnWriter.commit_active(%{thread_id: @tid}, run, fn stream ->
+      started = %{"status" => "running", "startedAt" => Entities.now()}
+      [Orchestration.upsert(stream, "run", run, &Map.merge(&1, started))]
+    end)
   end
 
   def add_work(kind) do
@@ -917,7 +1104,7 @@ defmodule HalC2.TurnWatchPropTest do
     watch = Process.whereis(TurnWatch)
 
     watched? =
-      Enum.any?(watch_state(watch).claims, fn {_, {_, claimant, _}} -> claimant == pid end)
+      Enum.any?(watch_state(watch).claims, fn {_, claim} -> elem(claim, 1) == pid end)
 
     stop_runtime(pid, reason)
     if watched?, do: await_down(watch, pid)
@@ -1140,6 +1327,22 @@ defmodule HalC2.TurnWatchPropTest do
     ordinal
   end
 
+  # The next run, starting, which TurnWatch hears the effects worker is about to get. Its
+  # message was accepted before the store refused anything.
+  defp new_start do
+    run = run_id(past_refusal(fn -> new_run("starting") end))
+    :ok = TurnWatch.starting(@tid, run)
+    run
+  end
+
+  defp past_refusal(fun) do
+    hook = Application.get_env(:hal_c2, :store_hook)
+    Application.delete_env(:hal_c2, :store_hook)
+    result = fun.()
+    if hook, do: Application.put_env(:hal_c2, :store_hook, hook)
+    result
+  end
+
   defp latest, do: Process.get({__MODULE__, :runs}, 0)
 
   # The next piece of work's id.
@@ -1157,9 +1360,10 @@ defmodule HalC2.TurnWatchPropTest do
     stream = HalC2.Streams.state(@tid)
     watch = Process.whereis(TurnWatch)
     claims = watch_state(watch).claims
-    # The runtimes it watches; it also monitors its tries at marking a Stop.
+    {handed, claims} = Enum.split_with(claims, fn {_, claim} -> tuple_size(claim) == 4 end)
+    # The runtimes and the worker it watches; it also monitors its tries at marking a Stop.
     {:monitors, monitors} = Process.info(watch, :monitors)
-    runtimes = Process.get({__MODULE__, :spawned}, [])
+    watched = [Process.whereis(Effects) | Process.get({__MODULE__, :spawned}, [])]
 
     runs = for {id, run} <- StreamState.get(stream, "run"), into: %{}, do: {id, run["status"]}
 
@@ -1170,7 +1374,7 @@ defmodule HalC2.TurnWatchPropTest do
     entities =
       for {kind, entities} <- all,
           {id, entity} <- entities,
-          entity["type"] not in ["error", "run_interrupt_request", "assistant_message"],
+          entity["type"] not in ~w(error run_interrupt_request run_interrupt_result assistant_message),
           into: %{},
           do: {{kind, id}, entity["status"]}
 
@@ -1183,8 +1387,9 @@ defmodule HalC2.TurnWatchPropTest do
       runs: runs,
       entities: entities,
       driven: Map.new(runs, fn {id, _} -> {id, TurnWatch.driven?(id)} end),
-      claimed: MapSet.new(Map.keys(claims)),
-      monitors: Enum.count(monitors, fn {_, pid} -> pid in runtimes end),
+      claimed: MapSet.new(claims, &elem(&1, 0)),
+      handed: MapSet.new(handed, &elem(&1, 0)),
+      monitors: Enum.count(monitors, fn {_, pid} -> pid in watched end),
       unanswered:
         for(
           %{"unresponsiveAt" => at, "runId" => run} when at != nil <- items,
@@ -1318,6 +1523,8 @@ defmodule HalC2.TurnWatchPropTest do
     send(pid, {:run, self(), ref, fun})
     ref
   end
+
+  defp in_runtime(fun), do: runtime() |> ask(fun) |> answer()
 
   defp answer(ref) do
     receive do

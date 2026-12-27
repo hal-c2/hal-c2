@@ -13,6 +13,14 @@ defmodule HalC2.Orchestration.TurnWatch do
   at its shutdown limit: this outlives the runtimes, and a failed run is one boot
   recovery would skip, leaving a steer it cut off pending.
 
+  Before that, a turn's start is with the effects worker, which is watched the same way
+  (`starting/2`): a worker that crashes takes the starts waiting and running in it, and
+  those turns end as failed, saying so (#4225). A runtime the start had reached may claim
+  the turn as that end is on its way. The thread's stream decides between them, as both
+  commit there only while the turn has not started: the end first, and the runtime is
+  told the run ended (`TurnWriter.commit_active/3`) and drives nothing; the start first,
+  and the end changes nothing.
+
   An end the store could not record (a full disk) waits here, in memory, and is tried
   again until the store takes it, with the time the run failed
   (`unrecorded/3`): a provider runtime hands over the end of a turn whose events it
@@ -47,10 +55,19 @@ defmodule HalC2.Orchestration.TurnWatch do
 
   require Logger
 
+  alias HalC2.Orchestration.Effects
   alias HalC2.Orchestration.Entities
   alias HalC2.Orchestration.TurnWriter
 
   @endings __MODULE__.Endings
+  @start_lost %{
+    "class" => "unknown",
+    "code" => "turn_start_failed",
+    "message" =>
+      "The turn could not start: its start was lost before the provider got it. " <>
+        "Send the message again.",
+    "retryable" => true
+  }
   # `{:state, state}`, and `{key, request}` for each request not handled yet (`post/1`).
   @kept __MODULE__.Kept
 
@@ -65,6 +82,25 @@ defmodule HalC2.Orchestration.TurnWatch do
     ended(run_id)
     ask({:claim, self(), thread_id, run_id}, :ok)
   end
+
+  @doc """
+  The start of run `run_id` of `thread_id` is about to be handed to the effects worker.
+  Until a runtime claims the run or `start_answered/1`, a crash of that worker ends it as
+  failed. Nothing drives the run meanwhile (`driven?/1`). Without a worker the start runs
+  in its caller, and nothing is watched.
+  """
+  def starting(thread_id, run_id) do
+    case Process.whereis(Effects) do
+      nil -> :ok
+      worker -> ask({:starting, worker, thread_id, run_id}, :ok)
+    end
+  end
+
+  @doc """
+  The effects worker is done with the start of run `run_id`: its crash no longer ends the
+  run. A runtime's claim stands.
+  """
+  def start_answered(run_id), do: tell({:start_answered, run_id})
 
   @doc """
   The supervisor `sup` stops with the plugin it runs (turned off, restarted,
@@ -232,6 +268,13 @@ defmodule HalC2.Orchestration.TurnWatch do
       else: {:noreply, forget(state, run_id)}
   end
 
+  def handle_cast({:start_answered, run_id}, state) do
+    case state.claims do
+      %{^run_id => {_, _, _, :start}} -> {:noreply, unwatch(state, run_id)}
+      _ -> {:noreply, state}
+    end
+  end
+
   def handle_cast({:unrecorded, thread_id, run_id, ending}, state) do
     ending =
       state.pending
@@ -259,11 +302,19 @@ defmodule HalC2.Orchestration.TurnWatch do
   def handle_call({:posted, key, request}, from, state),
     do: once(key, {:reply, :ok, state}, fn -> handle_call(request, from, state) end)
 
+  # The runtime has the start, so a lost one is not tried again: whether the try on its
+  # way ended the run, the runtime's own commit hears.
   def handle_call({:claim, pid, thread_id, run_id}, _from, state) do
-    state = unwatch(state, run_id)
+    state = state |> unwatch(run_id) |> drop_lost_start(run_id)
     {:reply, :ok, put_in(state.claims[run_id], {Process.monitor(pid), pid, thread_id})}
   end
 
+  def handle_call({:starting, worker, thread_id, run_id}, _from, state) do
+    claim = {Process.monitor(worker), worker, thread_id, :start}
+    {:reply, :ok, put_in(unwatch(state, run_id).claims[run_id], claim)}
+  end
+
+  # A start's worker is no driver: the pattern leaves it out.
   def handle_call(:drivers, _from, state),
     do:
       {:reply, for({run_id, {_, pid, thread_id}} <- state.claims, do: {run_id, thread_id, pid}),
@@ -324,7 +375,30 @@ defmodule HalC2.Orchestration.TurnWatch do
 
   @impl true
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
-    case Enum.find(state.claims, fn {_run_id, {run_ref, _, _}} -> run_ref == ref end) do
+    case Enum.find(state.claims, fn {_run_id, claim} -> elem(claim, 0) == ref end) do
+      {run_id, {_, _, thread_id, :start}} ->
+        state = %{state | claims: Map.delete(state.claims, run_id)}
+
+        if crashed?(reason) and not HalC2.Orchestration.Recovery.stopping?() do
+          Logger.warning("run #{run_id} lost its start: #{inspect(reason)}")
+
+          lost = %{
+            thread: thread_id,
+            failures: 0,
+            trying: false,
+            at: Entities.now(),
+            failure: @start_lost,
+            provider_turn: nil,
+            unstarted: true
+          }
+
+          # An end a runtime handed over already stands.
+          pending = Map.put_new(state.pending, run_id, lost)
+          {:noreply, try_record(%{state | pending: pending}, run_id)}
+        else
+          {:noreply, state}
+        end
+
       {run_id, {_, _, thread_id}} ->
         {stopped, stopping} = Map.pop(state.stopping, pid)
         state = %{state | claims: Map.delete(state.claims, run_id), stopping: stopping}
@@ -362,7 +436,7 @@ defmodule HalC2.Orchestration.TurnWatch do
     case {result, state.pending} do
       {:ok, %{^run_id => ending}} ->
         claim = state.claims[run_id]
-        ending = if claim && lost?(elem(claim, 1)), do: gone(ending), else: ending
+        ending = if lost?(claim), do: gone(ending), else: ending
 
         # The runtime went while the try ran, its `:DOWN` heard or not: the work it
         # kept running went with it, which the next try ends, the run recorded.
@@ -531,6 +605,9 @@ defmodule HalC2.Orchestration.TurnWatch do
   defp take({:claims, {run_id, {_ref, pid, thread_id}}}, state),
     do: put_in(state.claims[run_id], {Process.monitor(pid), pid, thread_id})
 
+  defp take({:claims, {run_id, {_ref, pid, thread_id, :start}}}, state),
+    do: put_in(state.claims[run_id], {Process.monitor(pid), pid, thread_id, :start})
+
   defp take({:pending, {run_id, %{thread: _, at: _, failure: _} = ending}}, state) do
     ending = again(ending, {:retry, run_id})
     put_in(state.pending[run_id], Map.delete(ending, :tried_lost))
@@ -556,7 +633,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   # The callers of the requests posted to a watch that crashed have gone on.
   defp handle_posted(request, state) do
     case elem(request, 0) do
-      call when call in [:claim, :stopping, :watch_leftover, :watch_stop] ->
+      call when call in [:claim, :starting, :stopping, :watch_leftover, :watch_stop] ->
         {:reply, :ok, state} = handle_call(request, nil, state)
         state
 
@@ -592,7 +669,7 @@ defmodule HalC2.Orchestration.TurnWatch do
         watch = self()
         claim = state.claims[run_id]
         # A runtime that went before its `:DOWN` reached here went as one that had.
-        ending = if claim && lost?(elem(claim, 1)), do: gone(ending), else: ending
+        ending = if lost?(claim), do: gone(ending), else: ending
 
         Task.start(fn ->
           result =
@@ -602,7 +679,8 @@ defmodule HalC2.Orchestration.TurnWatch do
                 provider_turn: ending.provider_turn,
                 ended: ending[:ended],
                 lost: ending[:lost],
-                leftover: ending[:leftover]
+                leftover: ending[:leftover],
+                unstarted: ending[:unstarted] == true
               )
 
               :ok
@@ -696,14 +774,25 @@ defmodule HalC2.Orchestration.TurnWatch do
     unwatch(state, run_id)
   end
 
+  defp drop_lost_start(state, run_id) do
+    case state.pending do
+      %{^run_id => %{unstarted: true}} -> %{state | pending: Map.delete(state.pending, run_id)}
+      _ -> state
+    end
+  end
+
   defp unwatch(state, run_id) do
     {claim, claims} = Map.pop(state.claims, run_id)
     if claim, do: Process.demonitor(elem(claim, 0), [:flush])
     %{state | claims: claims}
   end
 
-  defp lost?(pid),
+  # Whether the runtime that holds `claim` went. A start's worker is none: it had no
+  # app-server, and what earlier turns left running goes on.
+  defp lost?({_ref, pid, _thread_id}),
     do: not Process.alive?(pid) and not HalC2.Orchestration.Recovery.stopping?()
+
+  defp lost?(_claim), do: false
 
   # A run whose runtime went: its app-server went too, and the work it kept running.
   defp gone(ending),

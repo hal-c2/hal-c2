@@ -233,6 +233,30 @@ defmodule HalC2.Prop do
     :ok
   end
 
+  @doc "The spec of a service for `start_services/1` that a case crashes with `crash_service/1`."
+  def crashable(module), do: Supervisor.child_spec(module, restart: :temporary)
+
+  @doc """
+  Kills the service `module`, listed as `crashable/1`, and starts it again, as
+  `HalC2.Supervisor` does when it alone crashes: what monitors or is linked to it sees a
+  crash, where `restart_service/2` stops it in good order.
+  """
+  def crash_service(module) do
+    pid = Process.whereis(module)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    receive do: ({:DOWN, ^ref, :process, ^pid, _} -> :ok)
+    start_crashed(Process.get({__MODULE__, :services}), module, pid)
+  end
+
+  # Until the supervisor has heard of the crash itself, it answers with the dead service.
+  defp start_crashed(sup, module, dead) do
+    case Supervisor.start_child(sup, crashable(module)) do
+      {:ok, _pid} -> :ok
+      {:error, {:already_started, ^dead}} -> start_crashed(sup, module, dead)
+    end
+  end
+
   @doc "Stops the service `id` and leaves it down, for a case that acts while it is gone."
   def stop_service(id) do
     sup = Process.get({__MODULE__, :services})
