@@ -189,6 +189,17 @@ Feature: How clients reach an environment
     When an operator asks for a Tailscale pairing link on the taken port
     Then the refusal tells them to run "hal-c2-service pair"
 
+  # `Pair.on_its_way/1` sees a starting MC by its home lock, which the MC takes early but not
+  # first: between the service being asked to start and that lock, nothing on disk says an MC
+  # is coming, so pairing gives up. Seeing it needs the OS service's own state
+  # (systemd/launchd), not a file.
+  @backlog @mc @priority-low
+  Scenario: Pairing waits for an MC the service has been asked to start
+    Given the OS service for an installed MC has been asked to start
+    And that MC has not yet taken its home lock
+    When an operator runs the pairing command for that home
+    Then it waits for the service to bring the MC up rather than saying no server is running
+
   @backlog @desktop @priority-high
   Scenario: The first SSH launch installs the server on the host
     Given a host that has never run HAL-C2
