@@ -215,8 +215,9 @@ defmodule HalC2.ModelRefresh do
   defp run(action, held) do
     codex_ids = ["codex" | HalC2.Settings.instances_of("codex")]
     codex = codex_check(due(action, held, codex_ids, &codex_failing?/1))
-    if action == :full, do: HalC2.Claude.Provider.load()
-    agents = due(action, held, HalC2.Acp.instances(), &acp_failing?/1)
+    if action == :full, do: HalC2.Claude.Provider.load(claude_on())
+    acp_ids = Enum.filter(HalC2.Acp.instances(), &HalC2.Acp.enabled?/1)
+    agents = due(action, held, acp_ids, &acp_failing?/1)
     acp = HalC2.Acp.periodic_check(agents, reuse: true)
 
     failing? =
@@ -224,6 +225,14 @@ defmodule HalC2.ModelRefresh do
         Enum.any?(HalC2.Acp.instances(), &acp_failing?/1)
 
     %{acp: agents, held: codex ++ acp, failing: failing?}
+  end
+
+  # A Claude that is off here and in every project is not started for its models.
+  defp claude_on do
+    for id <- HalC2.Claude.Provider.instances(),
+        HalC2.Settings.instance_enabled?(id, "claudeAgent") or
+          HalC2.Settings.provider_on_in_a_project?(id),
+        do: id
   end
 
   defp due(:full, _held, ids, _failing?), do: ids

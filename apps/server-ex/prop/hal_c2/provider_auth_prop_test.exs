@@ -11,6 +11,8 @@ defmodule HalC2.ProviderAuthPropTest do
   it runs. Meanwhile it, and every instance sharing its login, is changing
   (`changing?/1`), and neither a sign-in nor a sign-out of another of those starts: the
   one that runs goes on as it was. Once it ends, or its process dies, the other's can.
+  An instance whose shared login another changed says so and is idle again, whatever its
+  own last sign-in said; one that was not signed in or out after all changes nothing.
   """
 
   use ExUnit.Case, async: false
@@ -27,6 +29,7 @@ defmodule HalC2.ProviderAuthPropTest do
   @not_active "This sign-in is no longer active in this client."
   @elsewhere "Sign-in is in progress in another client."
   @shared "Another provider instance is changing this shared sign-in. Finish or cancel it first."
+  @changed "This provider's shared sign-in changed."
 
   defmodule Stub do
     @moduledoc false
@@ -80,8 +83,9 @@ defmodule HalC2.ProviderAuthPropTest do
   end
 
   # `owner` is whose the state is (`"_owner"`); `flow` whether one runs, and `other`
-  # whether one does for the instance sharing the login.
-  def initial_state, do: %{flow: false, owner: nil, phase: "idle", other: false}
+  # whether one does for the instance sharing the login. `told` is whether the last thing
+  # the instance said is that the other changed the login.
+  def initial_state, do: %{flow: false, owner: nil, phase: "idle", other: false, told: false}
 
   def command(_state) do
     frequency([
@@ -91,6 +95,7 @@ defmodule HalC2.ProviderAuthPropTest do
       {1, {:call, __MODULE__, :expire, []}},
       {1, {:call, __MODULE__, :logout, [elements(@owners), boolean()]}},
       {3, {:call, __MODULE__, :start_other, []}},
+      {2, {:call, __MODULE__, :respond_other, []}},
       {1, {:call, __MODULE__, :cancel_other, []}},
       {1, {:call, __MODULE__, :logout_other, [boolean()]}},
       {1, {:call, __MODULE__, :die, [elements([@instance, @sharing])]}}
@@ -105,6 +110,7 @@ defmodule HalC2.ProviderAuthPropTest do
     {reply, next} = expect(state, call)
 
     result == reply and auth["phase"] == next.phase and auth["_owner"] == next.owner and
+      auth["message"] == @changed == next.told and
       Enum.all?(@owners, &shown?(auth, next, &1)) and changing?(next)
   end
 
@@ -125,7 +131,7 @@ defmodule HalC2.ProviderAuthPropTest do
     do: {{:error, @shared}, state}
 
   defp expect(state, {:call, _, :start, [o]}),
-    do: {{:ok, "starting"}, %{state | flow: true, owner: o, phase: "waiting"}}
+    do: {{:ok, "starting"}, %{state | flow: true, owner: o, phase: "waiting", told: false}}
 
   defp expect(state, {:call, _, op, [o, which]}) when op in [:respond, :cancel] do
     if state.flow and which == :current and owns?(state, o) do
@@ -144,10 +150,12 @@ defmodule HalC2.ProviderAuthPropTest do
   defp expect(state, {:call, _, :expire, []}), do: {:ok, state}
 
   defp expect(state, {:call, _, :logout, [_o, true]}),
-    do: {{:ok, "idle"}, %{state | flow: false, owner: nil, phase: "idle"}}
+    do: {{:ok, "idle"}, %{state | flow: false, owner: nil, phase: "idle", told: false}}
 
   defp expect(state, {:call, _, :logout, [_o, false]}),
-    do: {{:error, "agent said no"}, %{state | flow: false, owner: nil, phase: "failed"}}
+    do:
+      {{:error, "agent said no"},
+       %{state | flow: false, owner: nil, phase: "failed", told: false}}
 
   defp expect(%{flow: true} = state, {:call, _, op, _}) when op in [:start_other, :logout_other],
     do: {{:error, @shared}, state}
@@ -160,11 +168,21 @@ defmodule HalC2.ProviderAuthPropTest do
 
   defp expect(state, {:call, _, :cancel_other, []}), do: {{:error, @not_active}, state}
 
-  defp expect(state, {:call, _, :logout_other, [ok]}),
-    do: {if(ok, do: {:ok, "idle"}, else: {:error, "agent said no"}), %{state | other: false}}
+  # Neither runs beside a flow of the instance's own, so it is always free to be told.
+  defp expect(%{other: true} = state, {:call, _, :respond_other, []}),
+    do: {{:ok, "succeeded"}, changed(state)}
+
+  defp expect(state, {:call, _, :respond_other, []}), do: {{:error, @not_active}, state}
+
+  defp expect(state, {:call, _, :logout_other, [true]}), do: {{:ok, "idle"}, changed(state)}
+
+  defp expect(state, {:call, _, :logout_other, [false]}),
+    do: {{:error, "agent said no"}, %{state | other: false}}
 
   defp expect(state, {:call, _, :die, [@sharing]}), do: {:ok, %{state | other: false}}
   defp expect(state, {:call, _, :die, [_]}), do: {:ok, %{initial_state() | other: state.other}}
+
+  defp changed(state), do: %{state | other: false, owner: nil, phase: "idle", told: true}
 
   defp owns?(state, o), do: o == nil or state.owner == o
 
@@ -264,6 +282,30 @@ defmodule HalC2.ProviderAuthPropTest do
     {short(ProviderAuth.cancel(flow, nil)), auth()}
   end
 
+  # The user opens the page of the other's sign-in, which then succeeds.
+  def respond_other do
+    flow = flow_id(:current, @sharing)
+    input = %{"instanceId" => @sharing, "flowId" => flow}
+
+    reply =
+      if flow == "no-flow" do
+        ProviderAuth.cancel(input, nil)
+      else
+        {:ok, auth} = ProviderAuth.subscribe(@sharing, self())
+        other_until(auth, flow, "waiting")
+        answer = %{"type" => "browser", "action" => "accept"}
+
+        {:ok, auth} =
+          ProviderAuth.respond(Map.merge(input, %{"interactionId" => "i", "response" => answer}))
+
+        done = other_until(auth, flow, "succeeded")
+        :ok = ProviderAuth.unsubscribe(@sharing, self())
+        {:ok, done}
+      end
+
+    {short(reply), auth()}
+  end
+
   def logout_other(ok), do: {short(sign_out(@sharing, nil, ok)), auth()}
 
   # The instance's process dies, and its sign-in with it.
@@ -320,6 +362,16 @@ defmodule HalC2.ProviderAuthPropTest do
           else: await(fun)
     after
       5_000 -> raise "no sign-in state matched"
+    end
+  end
+
+  defp other_until(%{"flowId" => flow, "phase" => phase} = auth, flow, phase), do: auth
+
+  defp other_until(_auth, flow, phase) do
+    receive do
+      {:hal_c2_provider_auth, @sharing, auth} -> other_until(auth, flow, phase)
+    after
+      5_000 -> raise "the other instance's sign-in did not get to #{phase}"
     end
   end
 

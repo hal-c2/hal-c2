@@ -198,6 +198,46 @@ defmodule HalC2.ProviderAuthTest do
     assert {:ok, %{"phase" => "starting"}} = HalC2.ProviderAuth.start(work)
   end
 
+  # The login one instance changed is the others' too: what they showed of it no longer holds.
+  test "a sign-in tells the instances that share its login, and only those" do
+    {settings, version} = HalC2.Settings.get()
+    work = settings["providerInstances"]["opencode"]
+    {:ok, _} = HalC2.Settings.put(put_in(settings["providerInstances"]["work"], work), version)
+
+    commands = Application.get_env(:hal_c2, :acp_commands)
+    Application.put_env(:hal_c2, :acp_commands, Map.put(commands, "work", commands["opencode"]))
+    on_exit(fn -> HalC2.Acp.forget("work") end)
+
+    for id <- ["work", "cursor"] do
+      {:ok, _} = HalC2.ProviderAuth.subscribe(id, self())
+      assert_receive {:hal_c2_provider_auth, ^id, %{"methods" => [_ | _]}}, Wait.ms()
+    end
+
+    {:ok, %{"flowId" => flow}} =
+      HalC2.ProviderAuth.start(%{"instanceId" => "opencode", "methodId" => "browser"})
+
+    waiting = await_phase("waiting")
+
+    {:ok, _} =
+      HalC2.ProviderAuth.respond(%{
+        "instanceId" => "opencode",
+        "flowId" => flow,
+        "interactionId" => waiting["interaction"]["id"],
+        "response" => %{"type" => "browser", "action" => "accept"}
+      })
+
+    # Told in either order, so each is waited for by its own instance.
+    assert_receive {:hal_c2_provider_auth, "opencode", %{"phase" => "succeeded"}}, Wait.ms()
+    changed = "This provider's shared sign-in changed."
+
+    assert_receive {:hal_c2_provider_auth, "work",
+                    %{"phase" => "idle", "message" => ^changed, "methods" => [_ | _]}},
+                   Wait.ms()
+
+    refute_received {:hal_c2_provider_auth, "cursor", _}
+    refute_received {:hal_c2_provider_auth, "opencode", %{"message" => ^changed}}
+  end
+
   defmodule Stub do
     @moduledoc false
     # Stands in for `HalC2.Acp.Auth`: an agent that gave no methods, whose sign-in says

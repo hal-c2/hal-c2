@@ -227,6 +227,106 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # Everything the check at boot reads was read, so the periodic one finds nothing new.
+  step "Grok is disabled and a client is watching provider status", context do
+    ctx = Acp.ready(context)
+    Acp.run_as(ctx, "grok", "grok")
+    Acp.put_provider("grok", %{"enabled" => false})
+    HalC2.Codex.Provider.load()
+    HalC2.Claude.Provider.load()
+    HalC2.Environment.providers()
+    settled_providers()
+    {_, ctx} = opened_providers(ctx)
+    :ok = HalC2.Settings.watch(self())
+
+    test = self()
+    handler = "periodic-provider-check-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :read],
+      fn _, _, read, _ -> send(test, {:periodic_check, read}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    # Its ticks come when `periodic_check/0` says it is time.
+    World.put_app_env(:model_refresh_ms, 900_000)
+    World.put_app_env(:model_refresh_retry_ms, 900_000)
+    ExUnit.Callbacks.start_supervised!(HalC2.ModelRefresh)
+    ctx
+  end
+
+  step "the periodic provider check runs", context do
+    Map.put(context, :checked, periodic_check())
+  end
+
+  step "Grok is not checked and no status is sent for it", context do
+    refute "grok" in context.checked.acp
+    assert Acp.launches(context, "grok") == []
+    # Nor is one about to be: the news of a burst of changes is sent a moment after them.
+    refute :sys.get_state(HalC2.Settings)[:providers_pending]
+    refute_received {:hal_c2_providers_changed, _}
+    context
+  end
+
+  # A check of a provider that is off says it is off: it starts no agent (upstream's
+  # `managedProvider` answers its disabled snapshot).
+  step "Grok is checked", context do
+    grok = Enum.find(context.providers, &(&1["instanceId"] == "grok"))
+    assert %{"enabled" => false, "status" => "disabled", "checkedAt" => at} = grok
+    assert Acp.launches(context, "grok") == []
+
+    {sent, ctx} = await_provider(context, "grok", &(&1["checkedAt"] >= at))
+    assert sent["status"] == "disabled"
+    ctx
+  end
+
+  step "Grok is checked at once and on the schedule after that", context do
+    {_, ctx} = await_provider(context, "grok", &(&1["status"] == "ready" and &1["models"] != []))
+    assert [_] = Acp.launches(ctx, "grok")
+
+    assert "grok" in periodic_check().acp
+    assert [_, _] = Acp.launches(ctx, "grok")
+    ctx
+  end
+
+  # Runs the periodic check as if its interval had passed, and answers what it read.
+  defp periodic_check do
+    :sys.replace_state(
+      HalC2.ModelRefresh,
+      &%{&1 | full_at: System.monotonic_time(:millisecond)}
+    )
+
+    send(HalC2.ModelRefresh, :tick)
+    assert_receive {:periodic_check, %{action: :full} = read}, 60_000
+    read
+  end
+
+  # Waits until client "default" is sent a provider list whose entry `id` matches `fun`.
+  defp await_provider(ctx, id, fun) do
+    entry = fn frame -> Enum.find(frame["providers"] || [], &(&1["instanceId"] == id)) end
+
+    {frame, client} =
+      Mc.await(
+        World.client(ctx, "default"),
+        &(&1["t"] == "config.providers" and entry.(&1) != nil and fun.(entry.(&1))),
+        30_000
+      )
+
+    {entry.(frame), World.put_client(ctx, "default", client)}
+  end
+
+  # Waits until no news of the providers is about to be sent.
+  defp settled_providers do
+    :ok = HalC2.Settings.watch(self())
+
+    if :sys.get_state(HalC2.Settings)[:providers_pending] do
+      assert_receive {:hal_c2_providers_changed, _}, 15_000
+      settled_providers()
+    end
+  end
+
   # --- updates -----------------------------------------------------------------------
 
   # Codex 0.1.0 under a policy that gives every release before 0.2 that status.
@@ -1029,6 +1129,99 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     send(Acp.auth_server("grok"), {:expire, flow_id})
     {state, ctx} = Acp.await_auth(ctx, "grok", &(&1["phase"] == "failed"))
     Map.put(ctx, :shown, state)
+  end
+
+  # --- a sign-in address that is no web page -------------------------------------------
+
+  step "an environment supplies a sign-in address with a script scheme", context do
+    ctx = signed_out_grok(context)
+    {_, ctx} = Acp.watch_auth(ctx, "grok")
+    Map.put(ctx, :script_urls, ["javascript:alert('code')", "JavaScript://acme.test/%0aalert(1)"])
+  end
+
+  # A client opens the address a sign-in shows it, so this keeps every state shown.
+  step "the user tries to open it", context do
+    test = self()
+
+    Enum.reduce(context.script_urls, context, fn url, ctx ->
+      Acp.control(ctx, "grok", %{"loginUrl" => url})
+      {%{"flowId" => flow_id} = started, ctx} = start_sign_in(ctx)
+      send(test, {:shown, started})
+
+      {_, ctx} =
+        Acp.await_auth(ctx, "grok", fn state ->
+          if state["flowId"] == flow_id, do: send(test, {:shown, state})
+          state["flowId"] == flow_id and state["phase"] in ["waiting", "failed"]
+        end)
+
+      ctx
+    end)
+  end
+
+  # The client's half is to open nothing but a web address; the MC's is to show it none.
+  step "the client refuses the address without executing it", context do
+    shown = shown_states()
+    assert Enum.count(shown, &(&1["phase"] == "failed")) == length(context.script_urls)
+
+    for state <- shown do
+      assert state["authorizationUrl"] == nil
+      assert state["interaction"] == nil
+      refute JSON.encode!(state) =~ ~r/javascript|alert/i
+    end
+
+    # The agent was told no, and its sign-in did not go through.
+    assert length(Acp.requests(context, "grok", "authenticate")) == length(context.script_urls)
+    refute File.exists?(Path.join(Acp.dir(context), "grok.auth"))
+    context
+  end
+
+  defp shown_states do
+    receive do
+      {:shown, state} -> [state | shown_states()]
+    after
+      0 -> []
+    end
+  end
+
+  # --- one login, two instances --------------------------------------------------------
+
+  # Grok twice, signed in, the second with a turn running.
+  step "two instances of a provider share one login", context do
+    ctx = signed_out_grok(context)
+    File.write!(Path.join(Acp.dir(ctx), "grok.auth"), "signed in")
+    Acp.run_as(ctx, "grok-work", "grok")
+    Acp.put_instance("grok-work", %{"driver" => "grok", "enabled" => true})
+    assert %{"status" => "authenticated"} = Acp.check("grok")["auth"]
+    assert %{"status" => "authenticated"} = Acp.check("grok-work")["auth"]
+
+    ctx = Acp.launch(ctx, "Running", "grok-work", "wait for me")
+
+    Acp.await_stream(ctx.threads["Running"], fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "running"))
+    end)
+
+    {_, ctx} = Acp.watch_auth(ctx, "grok-work")
+    {_, ctx} = Acp.watch_auth(ctx, "grok")
+    ctx
+  end
+
+  # The user signs in again, as with another account.
+  step "the login of one of them changes", context do
+    {%{"flowId" => flow_id}, ctx} = start_sign_in(context)
+    {%{"interaction" => interaction}, ctx} = Acp.await_auth(ctx, "grok", waiting?(flow_id))
+    ctx = accept(ctx, flow_id, interaction, "default")
+    ctx
+  end
+
+  step "the other instance shows {string}", %{args: [message]} = context do
+    {state, ctx} = Acp.await_auth(context, "grok-work", &(&1["message"] != nil))
+    assert %{"message" => ^message, "phase" => "idle", "flowId" => nil} = state
+    ctx
+  end
+
+  step "its running sessions stop", context do
+    assert [%{"status" => "interrupted"}] = Acp.await_runs(context.threads["Running"], 1)
+    context
   end
 
   step "the sign-in shows {string}", %{args: [message]} = context do
