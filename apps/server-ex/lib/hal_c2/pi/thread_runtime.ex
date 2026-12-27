@@ -1073,11 +1073,15 @@ defmodule HalC2.Pi.ThreadRuntime do
   def terminate(_reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
     if state.conn, do: Connection.stop(state.conn)
-    if state.conn, do: drop_statuses(state)
+    if state.conn, do: drop_last_statuses(state)
     :ok
+  end
+
+  # The thread's stream can be gone already; a new Pi drops them as it starts.
+  defp drop_last_statuses(state) do
+    drop_statuses(state)
   catch
-    # The thread's stream can be gone already; a new Pi drops them as it starts.
-    :exit, _ -> :ok
+    :exit, _ -> state
   end
 
   @impl true

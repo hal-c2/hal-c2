@@ -466,7 +466,7 @@ defmodule HalC2.PiSteerPropTest do
   def command(%{turn: nil, next: next}) do
     frequency([
       {4, show_status()},
-      {2, {:call, __MODULE__, :let_go, []}},
+      {3, {:call, __MODULE__, :let_go, []}},
       {5,
        {:call, __MODULE__, :send,
         [id(next), oneof([:joins, :ends, :pair, :aborts, :shows, :delegates])]}},
@@ -1028,15 +1028,27 @@ defmodule HalC2.PiSteerPropTest do
         _ -> reply == :ok
       end
 
-    replied? and wakes_ok?(model.pending) and statuses?() and
-      Enum.sort(projection.runs) == Enum.sort(model.runs) and
-      Enum.sort(projection.replies) == Enum.sort(model.replies) and
-      projection.compactions == model.compactions and
-      Enum.sort(projection.unread) == Enum.sort(model.unread) and
-      (model.turn != nil or projection.waiting == []) and
-      Enum.sort(projection.images) == Enum.sort(model.images) and
-      Enum.sort(projection.subagents) == Enum.sort(subagents(model)) and
-      Enum.sort(projection.died) == Enum.sort(model.died)
+    held? =
+      replied? and wakes_ok?(model.pending) and statuses?() and
+        Enum.sort(projection.runs) == Enum.sort(model.runs) and
+        Enum.sort(projection.replies) == Enum.sort(model.replies) and
+        projection.compactions == model.compactions and
+        Enum.sort(projection.unread) == Enum.sort(model.unread) and
+        (model.turn != nil or projection.waiting == []) and
+        Enum.sort(projection.images) == Enum.sort(model.images) and
+        Enum.sort(projection.subagents) == Enum.sort(subagents(model)) and
+        Enum.sort(projection.died) == Enum.sort(model.died)
+
+    if not held?, do: explain_failures()
+    held?
+  end
+
+  # Why each failed run did, which the report's projections leave out.
+  defp explain_failures do
+    for %{"status" => "failed"} = run <- runs(current()),
+        do: IO.puts("#{run["userMessageId"]} failed: #{inspect(run["failure"])}")
+
+    IO.puts("shown: #{inspect(shown_statuses())}, set: #{inspect(Process.get(:statuses))}")
   end
 
   defp subagents(model) do
@@ -2568,8 +2580,10 @@ defmodule HalC2.PiSteerPropTest do
     reply({:ok, %{}}, [])
   end
 
-  # The idle release takes a Pi with nothing left to do; the next turn starts another.
+  # The idle release takes a Pi with nothing left to do, one that shows a status too;
+  # the next turn starts another.
   def let_go do
+    show_status("plan", "going")
     with {_conn, runtime} <- serving(), do: call_release(runtime)
     reply({:ok, %{}}, [])
   end
