@@ -1556,16 +1556,16 @@ defmodule HalC2.ProviderUsageLimitsTest do
       @behaviour Plug
       import Plug.Conn
 
-      def init(test), do: test
+      def init(config), do: config
 
-      def call(conn, test) do
+      def call(conn, {test, plan}) do
         [auth] = get_req_header(conn, "authorization")
         send(test, {:cursor_request, conn.request_path, auth})
 
         body =
           case conn.request_path do
             "/auth/exchange_user_api_key" -> %{"accessToken" => "from-key"}
-            _ -> %{"planUsage" => %{"totalPercentUsed" => 10}}
+            _ -> %{"planUsage" => plan}
           end
 
         conn
@@ -1574,8 +1574,9 @@ defmodule HalC2.ProviderUsageLimitsTest do
       end
     end
 
-    defp cursor_usage(environment) do
-      server = start_supervised!({Bandit, plug: {CursorPlug, self()}, port: 0, ip: :loopback})
+    defp cursor_usage(environment, plan \\ %{"totalPercentUsed" => 10}) do
+      plug = {CursorPlug, {self(), plan}}
+      server = start_supervised!({Bandit, plug: plug, port: 0, ip: :loopback})
       {:ok, {_, port}} = ThousandIsland.listener_info(server)
       Application.put_env(:hal_c2, :cursor_api_url, "http://127.0.0.1:#{port}")
       on_exit(fn -> Application.delete_env(:hal_c2, :cursor_api_url) end)
@@ -1614,6 +1615,20 @@ defmodule HalC2.ProviderUsageLimitsTest do
 
       assert_received {:cursor_request, "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
                        "Bearer token-1"}
+    end
+
+    # Upstream #34506: a unified plan reports only the total and the auto bucket, the same.
+    for {plan, ids} <- [
+          {%{"totalPercentUsed" => 1.77, "autoPercentUsed" => 1.77}, ["autoPercentUsed"]},
+          {%{"totalPercentUsed" => 40, "autoPercentUsed" => 60},
+           ["autoPercentUsed", "totalPercentUsed"]},
+          {%{"totalPercentUsed" => 100, "apiPercentUsed" => 100},
+           ["apiPercentUsed", "totalPercentUsed"]}
+        ] do
+      test "a plan of #{inspect(Map.values(plan))} shows #{Enum.join(ids, " and ")}" do
+        usage = cursor_usage([{"CURSOR_AUTH_TOKEN", "t"}], unquote(Macro.escape(plan)))
+        assert Enum.map(usage["windows"], & &1["id"]) == unquote(ids)
+      end
     end
   end
 

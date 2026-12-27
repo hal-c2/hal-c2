@@ -29,6 +29,17 @@ export const OrchestrationProjectShell = Schema.Struct({
   defaultModelSelection: Schema.NullOr(ModelSelection),
   /** What a new thread here gets, resolved by the MC that owns the project; absent from older MCs, and the selection until that MC has read its providers. Null: no provider can run. */
   newThreadModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /**
+   * Present while `newThreadModelSelection` is the fallback model, in place of a default
+   * whose provider is out of usage: that default, and when it has usage again (null when
+   * the provider does not say). A thread that names the default still runs on it.
+   */
+  newThreadFallback: Schema.optional(
+    Schema.Struct({
+      defaultModelSelection: ModelSelection,
+      resetsAt: Schema.NullOr(IsoDateTime),
+    }),
+  ),
   newThreadRuntimeMode: Schema.optional(RuntimeMode),
   /** Absent from MCs without the agent sandbox, which never sandbox. */
   agentSandbox: Schema.optional(ProjectAgentSandbox),

@@ -706,7 +706,7 @@ Feature: Subscription limits
     And it does not report a failed usage check either
   # Upstream #34243: a seat-based Codex workspace giving members a zero-credit cap read as out of
   # usage even with session and weekly room left.
-  @backlog @mc
+  @mc
   Scenario: A zero-credit cap does not mark seat-based Codex out of usage
     Given a seat-based Codex workspace gives its members a monthly credit cap of zero
     And the session and weekly limits have room left
@@ -749,7 +749,7 @@ Feature: Subscription limits
 
   # Upstream #33800: Usage → Limits lacked Muse Code's limits and the xAI and Antigravity accounts
   # a CLIProxyAPI hub manages.
-  @backlog @mc @plugin-muse
+  @mc @plugin-muse
   Scenario: Muse Code's limits are shown once its CLI reports them
     When Muse Code reports its usage in a thread
     Then Limits shows its session and weekly limits, with its tier as the plan
@@ -761,7 +761,7 @@ Feature: Subscription limits
     Then Limits shows both accounts' limits
     And an account also signed in on this machine is shown once
   # Upstream #34506: Cursor unified usage plans showed duplicate pooled meters instead of one meter.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: A Cursor unified usage plan shows one meter
     Given a Cursor account is on a unified usage plan
     When HAL-C2 reads its usage limits
@@ -804,35 +804,34 @@ Feature: Subscription limits
     Then the monthly extra-usage slot shows a dashed "$0 cap" tile rather than a blank cell or a 100% full bar
 
   # Upstream #26164: new threads fall back when the default model's usage pool is exhausted
-  @backlog
   Rule: A fallback model for new threads when the default is out of usage
 
     Background:
       Given the environment's default model is Codex "GPT-6.1 Sol"
       And the fallback model in Settings > Threads is Claude "Haiku"
 
-    @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A new thread opens on the fallback while the default is out of usage
       Given Codex reports its session limit 100% used
       When the user starts a new thread without choosing a model
       Then the composer has Claude "Haiku" selected
       And a notice says the default is out of usage and the fallback is used instead
 
-    @shared
+    @backlog @shared
     Scenario: Using the default from the notice switches back and removes it
       Given a new thread fell back to Claude "Haiku"
       When the user chooses to use "GPT-6.1 Sol" from the notice
       Then the composer has Codex "GPT-6.1 Sol" selected
       And the notice is gone
 
-    @shared
+    @backlog @shared
     Scenario: A dismissed fallback notice stays hidden until the usage window resets
       Given the user dismissed the fallback notice
       When the user starts another new thread, or the client restarts
       Then the fallback model is still selected and the notice stays hidden
       And the notice returns once the window resets and the default is out of usage again
 
-    @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario Outline: The fallback applies only when nothing else chose the model
       Given Codex reports its session limit 100% used
       When <case>
@@ -859,7 +858,7 @@ Feature: Subscription limits
         | is not signed in              |
         | reports its own limit 100% used |
 
-    @mc @shared @priority-low
+    @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A fallback of none turns the fallback off
       Given the fallback model is set to none
       And Codex reports its session limit 100% used

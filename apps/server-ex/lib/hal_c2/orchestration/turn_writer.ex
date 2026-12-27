@@ -1632,6 +1632,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     )
 
     observe_finished(state, status)
+    note_usage(Entities.instance(ids), state.turn[:model], status, failure)
 
     # Either way, a session whose secrets changed during the turn stops now, as an
     # archived thread's does (`HalC2.Orchestration.release_marked/1`).
@@ -1670,6 +1671,15 @@ defmodule HalC2.Orchestration.TurnWriter do
     _heard = notify_flows(thread_id, ids.run, status, armed, Keyword.get(opts, :finished_at))
     :ok
   end
+
+  # What a run's end says of its provider's usage: used up when it stopped at the limit.
+  defp note_usage(instance, model, "failed", %{"class" => "usage_limit"} = failure),
+    do: HalC2.ProviderUsageLimits.limit_reached(instance, model, failure["resetAt"])
+
+  defp note_usage(instance, model, "completed", _failure),
+    do: HalC2.ProviderUsageLimits.turn_completed(instance, model)
+
+  defp note_usage(_instance, _model, _status, _failure), do: :ok
 
   # Flows' turn triggers `armed` as a run's end committed hear it end, off this process.
   # `:stopped` while `HalC2.Streams.Tasks` is down: nothing heard it.

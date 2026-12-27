@@ -487,6 +487,15 @@ defmodule HalC2.Muse.ThreadRuntime do
     {:noreply, state}
   end
 
+  # The account's quota, which is no session's.
+  def handle_info(
+        {:json_rpc, conn, {:notification, "usage/changed", %{} = params}},
+        %{conn: conn} = state
+      ) do
+    HalC2.ProviderUsageLimits.muse_event(elem(state.host, 0), params)
+    {:noreply, state}
+  end
+
   def handle_info({:json_rpc, conn, {:notification, method, params}}, %{conn: conn} = state) do
     if is_map(params) and params["sessionId"] == state.session,
       do: {:noreply, heard(method, params, started(state, params))},

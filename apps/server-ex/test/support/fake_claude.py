@@ -491,6 +491,9 @@ for line in sys.stdin:
                 for name in open(refilled).read().split():
                     window = usage["rate_limits"][name]
                     (window[0] if name == "model_scoped" else window)["utilization"] = 0
+            # FAKE_CLAUDE_SESSION=<percent>: the session window, that used and still running.
+            if os.environ.get("FAKE_CLAUDE_SESSION") and usage.get("rate_limits"):
+                usage["rate_limits"]["five_hour"] = {"utilization": float(os.environ["FAKE_CLAUDE_SESSION"]), "resets_at": "2099-01-01T00:00:00Z"}
             # FAKE_CLAUDE_MONTHLY=<percent>: the account's monthly spending limit, that used.
             if os.environ.get("FAKE_CLAUDE_MONTHLY") and isinstance(usage.get("rate_limits"), dict) and usage["rate_limits"]:
                 usage["rate_limits"]["extra_usage"] = {"is_enabled": True, "utilization": float(os.environ["FAKE_CLAUDE_MONTHLY"]), "resets_at": "2026-10-01T00:00:00Z"}
