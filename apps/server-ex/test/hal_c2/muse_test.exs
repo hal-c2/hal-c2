@@ -36,6 +36,25 @@ defmodule HalC2.MuseTest do
                ]
              })
 
+    # Muse labels its own models with their ids, or not at all; a label it chose stands.
+    names = fn models -> with {:ok, models} <- models, do: Enum.map(models, & &1["name"]) end
+
+    assert ["Muse Wonder Full 1.0", "Muse Spark", "muse one", "fake-one"] =
+             names.(
+               Muse.models(%{
+                 "providerId" => "meta",
+                 "models" =>
+                   for {id, label} <- [
+                         {"muse-wonder-full-1.0", "muse-wonder-full-1.0"},
+                         {"muse-spark", nil},
+                         {"muse-one", "muse one"},
+                         {"fake-one", "fake-one"}
+                       ] do
+                     %{"modelId" => id, "providerId" => "meta", "displayLabel" => label}
+                   end
+               })
+             )
+
     # A malformed label or tier list does not cost the catalog.
     assert {:ok, [%{"slug" => "m3", "name" => "m3", "capabilities" => %{}}]} =
              Muse.models(%{
@@ -809,6 +828,35 @@ defmodule HalC2.MuseTest do
                  },
                  "completed"
                )
+
+      # A hit that says nothing is none, and what the others say is trimmed.
+      hits = [%{"url" => " https://x ", "title" => "X"}, %{"url" => "", "title" => 3}, "y"]
+
+      assert {:web, %{"results" => [%{"url" => "https://x", "title" => "X"} = hit]}} =
+               ThreadRuntime.tool(
+                 %{
+                   "kind" => "toolCall",
+                   "tool" => "web_search",
+                   "args" => "{}",
+                   "visibleOutput" => JSON.encode!(%{"results" => hits})
+                 },
+                 "completed"
+               )
+
+      assert map_size(hit) == 2
+
+      # A page fetch links its page, once it says what the page holds.
+      fetch = %{
+        "kind" => "toolCall",
+        "tool" => "web_fetch",
+        "args" => ~s({"url":" https://example.com/docs "})
+      }
+
+      assert {:web, %{"results" => [%{"url" => "https://example.com/docs", "snippet" => "Hi"}]}} =
+               ThreadRuntime.tool(Map.put(fetch, "visibleOutput", "Hi"), "completed")
+
+      assert {:web, running} = ThreadRuntime.tool(fetch, "running")
+      refute running["results"]
 
       # Arguments still streaming are not JSON yet.
       assert {:tool, %{"toolName" => "grep", "input" => ~s({"pat)}} =

@@ -210,6 +210,15 @@ defmodule HalC2.Environment do
             {:error, refresh_error(id, detail)}
         end
 
+      HalC2.Acp.driver(id) == "grok" ->
+        case HalC2.Acp.GrokSkills.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
       HalC2.Acp.driver(id) == "antigravity" ->
         case HalC2.Acp.Antigravity.refresh_workspace(id, cwd) do
           :ok ->
@@ -277,8 +286,9 @@ defmodule HalC2.Environment do
       # Antigravity's and Claude's skills come from the workspace's folders
       # (`HalC2.Acp.Antigravity.skills/2`, `HalC2.Claude.Skills`), Codex's from
       # its app-server for that folder (`HalC2.Codex.Provider.refresh_workspace/2`),
-      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), and OpenCode's
-      # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
+      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), OpenCode's from
+      # one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`), and Grok's from its
+      # CLI there (`HalC2.Acp.GrokSkills`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
         case HalC2.SkillScans.run({id, cwd}, fn -> scan_workspace(id, cwd) end) do
           {:stopped, detail} -> {:error, refresh_error(id, detail)}

@@ -62,11 +62,12 @@ defmodule HalC2.GrokWorkPropTest do
   # runs: every turn's status, in order; turn: nil, :running, or :held once its answer is
   # complete; work: the status of each task a call or a check listed, by task; ended: how
   # each task Grok said ended did, listed or not; owed: the tasks an open turn waits to
-  # hear of, and whether for their `:result` or a `:report` on them; quiet: whether it ends if Grok says no more; calls: the calls so
+  # hear of, and whether for their `:result` or a `:report` on them; told: the tasks whose
+  # result Grok need not fetch any more, as it was told to once, did, or killed them; quiet: whether it ends if Grok says no more; calls: the calls so
   # far; mode: the thread's permissions, which a running Grok cannot change; grok: the
   # mode the last one was started with.
   def initial_state do
-    %{runs: [], turn: nil, work: %{}, ended: %{}, owed: %{}, quiet: false, calls: 0}
+    %{runs: [], turn: nil, work: %{}, ended: %{}, owed: %{}, told: [], quiet: false, calls: 0}
     |> Map.merge(%{mode: "full-access", grok: "full-access"})
   end
 
@@ -92,13 +93,21 @@ defmodule HalC2.GrokWorkPropTest do
         :held -> [{3, call(:quiet, [])}, {1, call(:stop, [])}]
       end
 
+    # A reminder that follows another notice of the same end.
+    late =
+      case Map.keys(state.ended) -- state.told do
+        [] -> []
+        tasks -> [{12, call(:told_ended, [oneof(tasks), oneof(["completed", "failed"])])}]
+      end
+
     # Nothing has run yet: there is no Grok to say anything.
     if state.runs == [],
       do: call(:send, []),
-      else: frequency(grok ++ turn ++ [{2, call(:waited, [task])}, {1, call(:stale_quiet, [])}])
+      else: frequency(late ++ grok ++ turn ++ [{2, waited(task)}, {1, call(:stale_quiet, [])}])
   end
 
   defp call(name, args), do: {:call, __MODULE__, name, args}
+  defp waited(task), do: call(:waited, [task, oneof([:result, :report])])
 
   def precondition(state, {:call, _, :send, []}), do: state.turn == nil
   def precondition(%{runs: []}, _call), do: false
@@ -125,7 +134,7 @@ defmodule HalC2.GrokWorkPropTest do
       state.turn == nil -> state
       status == nil -> sign(state)
       status == "running" -> state |> sign() |> started(task, state.ended[task] == nil)
-      true -> state |> finish(task, status) |> paid(task) |> sign()
+      true -> state |> finish(task, status) |> told(task) |> paid(task) |> sign()
     end
   end
 
@@ -133,15 +142,21 @@ defmodule HalC2.GrokWorkPropTest do
     state = %{state | calls: state.calls + 1}
 
     if state.turn,
-      do: state |> sign() |> owing(task, :report, [:held]) |> finish(task, "cancelled"),
+      do: state |> finish(task, "cancelled") |> told(task) |> paid(task) |> sign(),
       else: state
   end
 
-  def next_state(state, _result, {:call, _, :notice, [task, status]}),
-    do: state |> owing(task, :report, [:held]) |> finish(task, status)
+  # The first word of an end is one Grok has more to say of.
+  def next_state(state, _result, {:call, _, :notice, [task, status]}) do
+    owed? = state.turn == :held and state.ended[task] == nil
+    state |> owing(task, :report, owed?) |> finish(task, status)
+  end
 
-  def next_state(state, _result, {:call, _, :told_ended, [task, status]}),
-    do: state |> owing(task, :result, [:running, :held]) |> finish(task, status)
+  # The reminder has Grok fetch the result, whatever else said the task ended before.
+  def next_state(state, _result, {:call, _, :told_ended, [task, status]}) do
+    owed? = state.turn != nil and task not in state.told
+    state |> owing(task, :result, owed?) |> told(task) |> finish(task, status)
+  end
 
   def next_state(state, _result, {:call, _, name, _}) when name in [:printed, :think],
     do: sign(state)
@@ -158,9 +173,9 @@ defmodule HalC2.GrokWorkPropTest do
   def next_state(state, _result, {:call, _, :quiet, []}),
     do: if(state.quiet, do: over(state, "completed"), else: state)
 
-  def next_state(state, _result, {:call, _, :waited, [task]}) do
-    waiting? = is_map_key(state.owed, task)
-    state = paid(state, task)
+  def next_state(state, _result, {:call, _, :waited, [task, what]}) do
+    waiting? = state.owed[task] == what
+    state = if waiting?, do: paid(state, task), else: state
 
     if waiting? and state.turn == :held and state.owed == %{},
       do: over(state, "completed"),
@@ -181,6 +196,7 @@ defmodule HalC2.GrokWorkPropTest do
 
   defp cut_off(state) do
     running = for {task, "running"} <- state.work, into: %{}, do: {task, "interrupted"}
+    state = %{state | told: state.told ++ Map.keys(running)}
     %{state | work: Map.merge(state.work, running), ended: Map.merge(state.ended, running)}
   end
 
@@ -199,12 +215,12 @@ defmodule HalC2.GrokWorkPropTest do
 
   defp paid(state, task), do: %{state | owed: Map.delete(state.owed, task)}
 
-  # The first word of an end is one Grok has more to say of.
-  defp owing(state, task, what, turns) do
-    if state.turn in turns and state.ended[task] == nil,
-      do: %{state | owed: Map.put(state.owed, task, what), quiet: false},
-      else: state
-  end
+  defp told(state, task), do: %{state | told: [task | state.told]}
+
+  defp owing(state, _task, _what, false), do: state
+
+  defp owing(state, task, what, true),
+    do: %{state | owed: Map.put(state.owed, task, what), quiet: false}
 
   defp started(state, task, list? \\ true)
   defp started(state, _task, false), do: state
@@ -339,7 +355,7 @@ defmodule HalC2.GrokWorkPropTest do
     observed()
   end
 
-  def waited(task), do: over({:waited, task})
+  def waited(task, what), do: over({:waited, task, what})
 
   def quiet do
     {_pid, state} = runtime()
