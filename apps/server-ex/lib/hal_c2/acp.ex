@@ -2090,6 +2090,10 @@ defmodule HalC2.Acp do
     end
   end
 
+  @muse_unfinished "Muse Code has not finished installing. Run `muse --version` on this " <>
+                     "machine, then refresh its status."
+  @muse_broken "Muse Code CLI could not be run. Check the binary path in provider settings."
+
   # Any Muse that answers `muse --version` ("Muse Code 1.4.7 (...)") is tried.
   defp check_version(id, "muse", entry) do
     result =
@@ -2124,8 +2128,15 @@ defmodule HalC2.Acp do
       :missing ->
         {:error, "Muse Code was not found on this machine. Install it, or set its binary path."}
 
+      # Its installer leaves a launcher that fetches the rest when first run, which one
+      # run with MUSE_NO_AUTO_UPDATE refuses to do.
+      {:ok, {out, _status}} when is_binary(out) ->
+        if String.contains?(String.downcase(out), "installed binary is missing"),
+          do: {:error, @muse_unfinished},
+          else: {:error, @muse_broken}
+
       _ ->
-        {:error, "Muse Code CLI could not be run. Check the binary path in provider settings."}
+        {:error, @muse_broken}
     end
   end
 

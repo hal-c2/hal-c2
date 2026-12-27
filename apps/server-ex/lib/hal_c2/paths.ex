@@ -637,6 +637,33 @@ defmodule HalC2.Paths do
     end
   end
 
+  @doc """
+  `path`, absolute and free of links (`real/1`), spelled as the disk has it. macOS opens
+  `code/EEVEE` when the folder is `code/eevee`, and a tool that compares names then takes
+  it for another folder. A part its folder does not list by one other case only is kept as
+  written, as is every path on a system whose disks tell case apart.
+  """
+  def on_disk(path, os \\ Application.get_env(:hal_c2, :os_type, :os.type()))
+
+  def on_disk(path, {:unix, :darwin}) do
+    [root | parts] = Path.split(path)
+    Enum.reduce(parts, root, &Path.join(&2, listed(&2, &1)))
+  end
+
+  def on_disk(path, _os), do: path
+
+  defp listed(dir, name) do
+    with {:ok, names} <- File.ls(dir),
+         false <- name in names,
+         [listed] <- Enum.filter(names, &(folded(&1) == folded(name))) do
+      listed
+    else
+      _ -> name
+    end
+  end
+
+  defp folded(name), do: name |> String.normalize(:nfc) |> String.downcase()
+
   defp resolve(_parts, _acc, links) when links > 40, do: {:error, :eloop}
 
   defp resolve([], acc, _links) do
