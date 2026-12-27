@@ -534,11 +534,14 @@ step("only {string} is listed", async (ctx: World, title: string) => {
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-/** A thread in the sidebar, or a row of the picker open over it (a branch). */
+/** A thread in the sidebar, or a row of the palette or the picker open over it (a branch). */
 step("{string} is listed", async (ctx: World, name: string) => {
   const picker = select(ctx);
-  if (!picker.open) return expectListed(ctx, name);
-  expect(picker.options.map((option) => option.label)).toContain(name);
+  if (palette(ctx).open) {
+    expect(palette(ctx).commands.map((command) => command.title)).toContain(name);
+  } else if (picker.open) {
+    expect(picker.options.map((option) => option.label)).toContain(name);
+  } else return expectListed(ctx, name);
   expect(await snapshot(ctx)).toContain(name);
 });
 

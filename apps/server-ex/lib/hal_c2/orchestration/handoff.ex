@@ -3148,6 +3148,14 @@ defmodule HalC2.Orchestration.Handoff do
   def prompt(context, text), do: context <> "\n\n" <> text
 
   @doc """
+  Whether the turn has nothing to say and its provider only goes on with the turn the
+  user stopped (`resume`, a Resume). One handed any of the thread, as when the provider
+  no longer had its conversation (`fresh_start/2`), is sent that as a message.
+  """
+  @spec bare_resume?(map) :: boolean
+  def bare_resume?(turn), do: turn[:resume] == true and String.trim(turn.text) == ""
+
+  @doc """
   The turn with `context` put ahead of its text, as `prompt/2` does. What the turn
   carries ahead of the user's text so far is kept apart as `history`, for a runtime
   that sends it in a block of its own: Claude runs a slash command only from the last

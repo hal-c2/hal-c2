@@ -328,6 +328,51 @@ defmodule HalC2.ClaudeSubagentTest do
     assert subagent_status(context) == "cancelled"
   end
 
+  # Upstream #24254: the advisor runs at Anthropic. Its call and its result both come in
+  # assistant messages, and the result's own type says whether it failed.
+  test "an advisor call ends as its result says, the turn's own and a subagent's",
+       %{context: context} do
+    for message <- [
+          assistant("p1", [tool_use("agent-1", "Agent", %{"prompt" => "Check the tests"})]),
+          task("task_started", %{"prompt" => "Check the tests", "task_type" => "local_agent"})
+        ],
+        do: claude_says(context, message)
+
+    for {prefix, side} <- [
+          {"own", & &1},
+          {"sub", &Map.put(&1, "parent_tool_use_id", "agent-1")}
+        ],
+        {id, content} <- [
+          {"down", %{"type" => "advisor_tool_result_error", "error_code" => "overloaded"}},
+          {"up", %{"type" => "advisor_result", "text" => "Looks right."}}
+        ],
+        tool = "srvtoolu_#{prefix}_#{id}",
+        message <- [
+          assistant("m-#{tool}", [
+            %{"type" => "server_tool_use", "id" => tool, "name" => "advisor", "input" => %{}}
+          ]),
+          assistant("r-#{tool}", [
+            %{"type" => "advisor_tool_result", "tool_use_id" => tool, "content" => content}
+          ])
+        ],
+        do: claude_says(context, side.(message))
+
+    ended = [
+      {"advisor", "failed", "overloaded"},
+      {"advisor", "completed", "Looks right."}
+    ]
+
+    assert World.await_state(context, @thread, &(advisor_calls(&1) == ended))
+    [%{"childThreadId" => child}] = World.entities(context, @thread, "subagent")
+    assert World.await_stream(child, &(advisor_calls(&1) == ended))
+  end
+
+  defp advisor_calls(state) do
+    for %{"type" => "dynamic_tool"} = item <-
+          Enum.sort_by(StreamState.list(state, "turn-item"), & &1["ordinal"]),
+        do: {item["toolName"], item["status"], item["output"]}
+  end
+
   defp stop(context) do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{

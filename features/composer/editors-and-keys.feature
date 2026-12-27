@@ -1142,7 +1142,7 @@ Feature: Editing the draft
     And loading and empty results are announced
     And closing the menu leaves nothing dangling for the reader
 
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: One undo undoes one action
     Given the user typed, pasted, then typed more
     When the user undoes once

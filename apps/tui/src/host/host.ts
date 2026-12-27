@@ -10,7 +10,11 @@ import { projectScriptRuntimeEnv } from "@hal-c2/shared/projectScripts";
 import { createComputed, createPropertyMap, createRoot, type PropertyMap } from "opentui-qml";
 
 import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
-import type { TuiProjectShell, TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import {
+  projectLabel,
+  type TuiProjectShell,
+  type TuiThreadExtras,
+} from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
@@ -29,7 +33,13 @@ import {
 import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
 import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
-import { createStore, shellSummary, type StatusKind, type StoreState } from "../store.ts";
+import {
+  createStore,
+  shellSummary,
+  soleProjectScope,
+  type StatusKind,
+  type StoreState,
+} from "../store.ts";
 import { setNerdFont } from "../icons.ts";
 import {
   COLOUR_THEME_CHOICES,
@@ -55,6 +65,7 @@ import {
   memoryEffortDisplay,
   type EffortDisplayStore,
 } from "./effortDisplaySetting.ts";
+import type { ProjectFilterStore } from "./projectFilterSetting.ts";
 import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
@@ -203,6 +214,8 @@ export interface HostOptions {
   readonly effortDisplay?: EffortDisplayStore;
   /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
   readonly workingSection?: WorkingSectionStore;
+  /** Where this device keeps the projects the thread list is filtered to (default: this run only). */
+  readonly projectFilter?: ProjectFilterStore;
   /** This device's colour theme; kept only for the run when absent. */
   readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
@@ -216,6 +229,8 @@ export interface HostOptions {
   readonly appVersion?: string | null;
   /** Where this device keeps the update notices it dismissed (default: this run only). */
   readonly dismissedUpdates?: MutedThreadsStore;
+  /** Where this device keeps the fallback model notices it dismissed (default: this run only). */
+  readonly dismissedFallbacks?: MutedThreadsStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -320,6 +335,8 @@ const DECLINABLE_ACTIONS = new Set([
   "timeline.code.panLeft",
   "timeline.code.panRight",
   "timeline.code.pan",
+  "select.toggle",
+  "palette.submenu.leave",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>
@@ -350,7 +367,10 @@ const SHOWN_WITH_THE_THREADS = new Set([
 export function createHost(options: HostOptions): Host {
   const { client, log } = options;
   const now = options.now ?? (() => new Date().toISOString());
-  const store = createStore(client, { now });
+  const store = createStore(client, {
+    now,
+    ...(options.projectFilter ? { projectFilter: options.projectFilter } : {}),
+  });
   const workingSections = options.workingSection ?? memoryWorkingSection();
   store.setWorkingShelf(workingSections.load());
   const colourThemes = options.colourTheme ?? memoryColourTheme();
@@ -379,6 +399,7 @@ export function createHost(options: HostOptions): Host {
   let autoSettleOptOutSupported = false;
   let projectOrganizationSupported = false;
   let environmentId: string | null = null;
+  let environmentOs: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
   // named by `pane` scrolls by `by` rows each time `seq` changes.
@@ -506,7 +527,7 @@ export function createHost(options: HostOptions): Host {
       next.settledShown,
       next.selection?.kind === "thread" ? next.selection.id : null,
       next.filter,
-      next.projectScopeId,
+      next.projectScopeIds,
       now(),
       next.showSettledPluginThreads,
       pluginParts.listed,
@@ -555,6 +576,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
@@ -695,7 +717,7 @@ export function createHost(options: HostOptions): Host {
       rows: rowsNow(next),
       selectedThreadId,
       selection: next.selection,
-      projectScopeId: next.projectScopeId,
+      projectScopeIds: next.projectScopeIds,
       filter: next.filter,
       now: at,
       settlementSupported,
@@ -741,7 +763,7 @@ export function createHost(options: HostOptions): Host {
       prev.showSettledPluginThreads !== next.showSettledPluginThreads ||
       prev.selection !== next.selection ||
       prev.filter !== next.filter ||
-      prev.projectScopeId !== next.projectScopeId
+      prev.projectScopeIds !== next.projectScopeIds
     ) {
       publishSidebar();
     }
@@ -1125,13 +1147,14 @@ export function createHost(options: HostOptions): Host {
           ? selection.id
           : selection?.kind === "thread"
             ? current.shell?.threads.find((thread) => thread.id === selection.id)?.projectId
-            : current.projectScopeId;
+            : soleProjectScope(current);
       return (
         current.shell?.projects.find((project) => project.id === projectId)?.workspaceRoot ?? null
       );
     },
     // Pending the settings key: new paths start in the home folder.
     baseDirectory: () => null,
+    foldsCase: () => environmentOs === "windows" || environmentOs === "darwin",
     viewport: () => {
       const { width, maxRows } = popoverViewport();
       return { width, maxRows: Math.max(4, maxRows) };
@@ -1230,7 +1253,7 @@ export function createHost(options: HostOptions): Host {
         return { cwd: workspace.cwd, label: workspace.title, machineId };
       }
       const project =
-        projects.find((candidate) => candidate.id === current.projectScopeId) ??
+        projects.find((candidate) => candidate.id === soleProjectScope(current)) ??
         (projects.length === 1 ? projects[0] : undefined);
       return project
         ? { cwd: project.workspaceRoot, label: project.title, machineId: project.machineId }
@@ -1328,6 +1351,9 @@ export function createHost(options: HostOptions): Host {
     onInterrupt: (turnId) => threadView.turnInterrupted(turnId),
     offline: () => offline(),
     nowMs: () => Date.parse(now()),
+    environmentId: () => environmentId,
+    timestampFormat: () => timestampFormat,
+    ...(options.dismissedFallbacks ? { dismissedFallbacks: options.dismissedFallbacks } : {}),
     onRowsChange: (rows) => {
       editorRows = rows;
       publishLayout();
@@ -1346,6 +1372,13 @@ export function createHost(options: HostOptions): Host {
       const detail = store.getState().detail;
       return {
         ...context,
+        projects: organizeProjects(store.getState().shell?.projects ?? []).pickable.map(
+          (project) => ({
+            title: projectLabel(project),
+            action: "thread.new",
+            payload: { projectKey: projectKey(project.id) },
+          }),
+        ),
         hasProposedPlan:
           context.threadId !== null &&
           detail?.id === context.threadId &&
@@ -1598,7 +1631,7 @@ export function createHost(options: HostOptions): Host {
         return true;
       case "sidebar.scope": {
         const key = payloadField(payload, "projectKey");
-        store.setProjectScope(typeof key === "string" ? idFromKey(key) : null);
+        store.setProjectScope(typeof key === "string" ? [idFromKey(key)] : []);
         return true;
       }
       case "sidebar.section.toggle": {
@@ -1890,6 +1923,7 @@ export function createHost(options: HostOptions): Host {
         timestampFormat = format;
         timestampFormats.save(format);
         threadView.dispatch("timeline.tick", null);
+        composer?.sync();
         store.setStatus(`Times → ${TIMESTAMP_FORMAT_LABELS[format]}`, "success");
         return true;
       }
@@ -2047,6 +2081,7 @@ export function createHost(options: HostOptions): Host {
     (config) => {
       mcClock.home(config, configAskedAt);
       environmentId = config.environment?.environmentId ?? null;
+      environmentOs = config.environment?.platform?.os ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       projectOrganizationSupported = config.environment?.capabilities?.projectOrganization === true;

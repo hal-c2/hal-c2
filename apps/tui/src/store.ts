@@ -14,6 +14,7 @@ import { organizeProjects } from "./host/projectCheckouts.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
   buildRows,
+  inScope,
   SIDEBAR_SETTLED_INITIAL_COUNT,
   SIDEBAR_SETTLED_PAGE,
   SIDEBAR_SETTLED_SECTION_ID,
@@ -24,6 +25,7 @@ import {
   type Selection,
   selectionEquals,
 } from "./sidebar.logic.ts";
+import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
@@ -60,8 +62,8 @@ export interface StoreState {
   readonly statusKind: StatusKind;
   /** Sidebar filter text; empty = unfiltered. */
   readonly filter: string;
-  /** null shows all projects; otherwise the flat thread list is scoped to one project. */
-  readonly projectScopeId: string | null;
+  /** The projects the thread list is filtered to; none shows every project. */
+  readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
   readonly vcsStatus: VcsStatusResult | null;
   /** True while a git stacked action is running. */
@@ -138,12 +140,14 @@ export interface Store {
   readonly select: (selection: Selection) => void;
   /** Open a thread the MC just made, which the list may not hold yet. */
   readonly openMade: (threadId: string) => void;
-  readonly toggleProject: (id: string) => void;
   readonly loadMore: (id: string) => void;
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
   /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
   readonly setWorkingShelf: (on: boolean) => void;
-  readonly setProjectScope: (projectId: string | null) => void;
+  /** Filter the list to these projects (none: every project), and keep that on this device. */
+  readonly setProjectScope: (projectIds: ReadonlyArray<string>) => void;
+  /** The user follows a thread or project that a filter without its project would hide. */
+  readonly followProject: (projectId: string) => void;
   readonly setStatus: (status: string, kind?: StatusKind) => void;
   readonly setFilter: (filter: string) => void;
   /** Follow the MC's `sidebarShowSettledPluginThreads`. */
@@ -172,7 +176,13 @@ export interface Store {
 export interface StoreOptions {
   /** Clock for snooze partitioning; tests pin it. */
   readonly now?: () => string;
+  /** Where this device keeps the project filter (default: this run only). */
+  readonly projectFilter?: ProjectFilterStore;
 }
+
+/** The project the list is filtered to, when it is exactly one. */
+export const soleProjectScope = (state: Pick<StoreState, "projectScopeIds">): string | null =>
+  state.projectScopeIds.length === 1 ? state.projectScopeIds[0]! : null;
 
 /** What the status row says after a shell snapshot, until something else is said. */
 export const shellSummary = (shell: OrchestrationShellSnapshot): string =>
@@ -180,6 +190,9 @@ export const shellSummary = (shell: OrchestrationShellSnapshot): string =>
 
 export function createStore(client: TuiClient, options: StoreOptions = {}): Store {
   const now = options.now ?? (() => new Date().toISOString());
+  const projectFilter = options.projectFilter ?? memoryProjectFilter();
+  // As the user chose it: a project the MC does not list (yet) filters nothing.
+  let chosenScope = projectFilter.load();
   let state: StoreState = {
     shell: null,
     expanded: new Set<string>([SIDEBAR_SETTLED_SECTION_ID]),
@@ -194,7 +207,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     status: "Connecting…",
     statusKind: "busy",
     filter: "",
-    projectScopeId: null,
+    projectScopeIds: [],
     vcsStatus: null,
     gitBusy: false,
     gitLog: [],
@@ -216,7 +229,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state.settledShown,
       selectedId,
       filter,
-      state.projectScopeId,
+      state.projectScopeIds,
       now(),
       state.showSettledPluginThreads,
       undefined,
@@ -232,6 +245,15 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       patch.status === undefined ? patch : { ...patch, status: plainLines(patch.status) };
     state = { ...state, ...safe };
     emit();
+  };
+
+  /**
+   * The chosen projects this shell lists: a deleted one drops out, and one on a
+   * machine that joins later comes back in. Kept as it is while nothing changed.
+   */
+  const listedScope = (shell: OrchestrationShellSnapshot): ReadonlyArray<string> => {
+    const listed = chosenScope.filter((id) => shell.projects.some((project) => project.id === id));
+    return listed.join("\n") === state.projectScopeIds.join("\n") ? state.projectScopeIds : listed;
   };
 
   /** The cwd to query git status for: the thread's worktree, else its project root. */
@@ -300,13 +322,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     }
     if (rows.length === 0) {
       const hasThreadInScope = (state.shell?.threads ?? []).some(
-        (thread) =>
-          thread.archivedAt == null &&
-          (state.projectScopeId === null || thread.projectId === state.projectScopeId),
+        (thread) => thread.archivedAt == null && inScope(state.projectScopeIds, thread.projectId),
       );
       const fallbackProject =
         state.filter.length === 0 && !hasThreadInScope
-          ? (state.shell?.projects.find((project) => project.id === state.projectScopeId) ??
+          ? (state.shell?.projects.find((project) => project.id === state.projectScopeIds[0]) ??
             organizeProjects(state.shell?.projects ?? []).pickable[0])
           : null;
       applySelection(
@@ -322,6 +342,14 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     applySelection(fallback ? selectionFromRow(fallback) : null, movedByList);
   };
 
+  const setProjectScope = (projectIds: ReadonlyArray<string>) => {
+    chosenScope = projectIds;
+    projectFilter.save(projectIds);
+    state = { ...state, projectScopeIds: projectIds };
+    ensureValidSelection(rowsNow());
+    emit();
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -331,15 +359,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
         const nextShell = shell;
-        const validProjectScope =
-          state.projectScopeId === null ||
-          nextShell.projects.some((project) => project.id === state.projectScopeId)
-            ? state.projectScopeId
-            : null;
         state = {
           ...state,
           shell: nextShell,
-          projectScopeId: validProjectScope,
+          projectScopeIds: listedScope(nextShell),
           status: shellSummary(nextShell),
           statusKind: "info",
         };
@@ -391,11 +414,6 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       unlisted = threadId;
       applySelection({ kind: "thread", id: threadId });
     },
-    toggleProject: (id) => {
-      state = { ...state, projectScopeId: id };
-      ensureValidSelection(rowsNow());
-      emit();
-    },
     loadMore: (id) => {
       if (id !== SIDEBAR_SETTLED_SECTION_ID) return;
       set({ settledShown: state.settledShown + SIDEBAR_SETTLED_PAGE });
@@ -414,10 +432,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       ensureValidSelection(rowsNow());
       emit();
     },
-    setProjectScope: (projectScopeId) => {
-      state = { ...state, projectScopeId };
-      ensureValidSelection(rowsNow());
-      emit();
+    setProjectScope,
+    followProject: (projectId) => {
+      const scope = state.projectScopeIds;
+      if (inScope(scope, projectId)) return;
+      setProjectScope(scope.length === 1 ? [projectId] : [...scope, projectId]);
     },
     setStatus: (status, kind = "info") => set({ status, statusKind: kind }),
     setFilter: (filter) => {

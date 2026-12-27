@@ -13,17 +13,21 @@ import { recorded } from "../threadWorld.ts";
 import { chooseCommand, palette } from "../threadUi.ts";
 import { boot, pressKey, settle, typeText, useClient, type World } from "../world.ts";
 
-interface ProjectsWorld extends World {
+export interface ProjectsWorld extends World {
   environment?: {
     projects: Array<{ id: string; title: string; workspaceRoot: string }>;
     /** Folders on the machine, by parent folder (with a trailing slash). */
     folders: Record<string, string[]>;
     platform: NodeJS.Platform;
     signedIn: Record<string, boolean>;
+    /** Every provider the MC reports; without it GitHub and GitLab, by `signedIn`. */
+    providers?: unknown[];
+    /** Folders the MC will not make a project of, with its reason. */
+    refused?: Record<string, string>;
   };
 }
 
-const env = (ctx: ProjectsWorld) =>
+export const env = (ctx: ProjectsWorld) =>
   (ctx.environment ??= {
     projects: [
       {
@@ -45,7 +49,7 @@ const projectRecord = (id: string, title: string, workspaceRoot: string) => ({
 });
 
 /** Boot against the fake environment described so far. */
-async function start(ctx: ProjectsWorld) {
+export async function start(ctx: ProjectsWorld) {
   if (ctx.app) return;
   const machine = env(ctx);
   const snapshot = () =>
@@ -73,7 +77,9 @@ async function start(ctx: ProjectsWorld) {
     shellSnapshot: snapshot(),
     hostPlatform: machine.platform,
     browseFilesystem: async (partialPath) => {
-      const directory = partialPath.endsWith("/") ? partialPath : `${partialPath}/`;
+      // The MC reads `~` as the home folder.
+      const path = partialPath.replace(/^~(?=\/|$)/, "/home/sam");
+      const directory = path.endsWith("/") ? path : `${path}/`;
       return {
         parentPath: directory.slice(0, -1) || "/",
         entries: (machine.folders[directory] ?? []).map((name) => ({
@@ -85,10 +91,15 @@ async function start(ctx: ProjectsWorld) {
     discoverSourceControl: async () =>
       ({
         versionControlSystems: [],
-        sourceControlProviders: [provider("github", "GitHub"), provider("gitlab", "GitLab")],
+        sourceControlProviders: machine.providers ?? [
+          provider("github", "GitHub"),
+          provider("gitlab", "GitLab"),
+        ],
       }) as never,
     // The server adds the project and the shell stream lists it.
     createProject: async (workspaceRoot) => {
+      const refusal = machine.refused?.[workspaceRoot];
+      if (refusal !== undefined) throw new Error(refusal);
       const id = `p-${machine.projects.length + 1}`;
       machine.projects.push({ id, title: inferProjectTitleFromPath(workspaceRoot), workspaceRoot });
       fake.emitShell(snapshot());

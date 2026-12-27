@@ -9,6 +9,7 @@ import type { ProjectScript } from "@hal-c2/contracts";
 import { connectionsSection } from "./connections.ts";
 import { diagnosticsSection } from "./diagnostics.ts";
 import { environmentsSection } from "./environments.ts";
+import { fallbackModelSection } from "./fallbackModel.ts";
 import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection, type SearchWorkspace } from "./projectSearch.ts";
@@ -91,6 +92,7 @@ export function registerSettingsSections(
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
   sections.register("snoozeOptions", snoozeOptionsSection);
+  sections.register("fallbackModel", fallbackModelSection);
   sections.register("textGeneration", textGenerationSection);
   sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);

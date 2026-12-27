@@ -140,6 +140,13 @@ defmodule HalC2.Steps.Providers.ClaudeOptions do
     options = World.row(context, @thread)["modelSelection"]["options"]
     assert options == [%{"id" => "effort", "value" => "ultracode"}]
 
+    assert %{"Reasoning" => ^effort, "Ultracode" => "On"} = composer(context, model, options)
+    context
+  end
+
+  # The options as the shared client code shows them for a model the MC serves and the
+  # `options` a thread has: `%{label => shown}`.
+  defp composer(context, model, options) do
     file = Path.join(Mc.tmp_dir(context.mc, "composer"), "options.json")
 
     File.write!(
@@ -150,9 +157,68 @@ defmodule HalC2.Steps.Providers.ClaudeOptions do
     script = Path.expand("../../support/composer_options.ts", __DIR__)
     {out, status} = System.cmd("bun", [script, file], stderr_to_stdout: true)
     assert status == 0, out
-    shown = JSON.decode!(out)
-    assert %{"Reasoning" => ^effort, "Ultracode" => "On"} = shown
+    JSON.decode!(out)
+  end
+
+  # --- what a model offers (upstream #27034, #30781, #14445) ------------------------------
+
+  # The model is the one "the user opens the options for" read, in `claude_steps.exs`.
+  step "Ultracode can be turned on or off at every reasoning level", context do
+    options = context.window_model["capabilities"]["optionDescriptors"]
+    assert %{"type" => "boolean"} = Enum.find(options, &(&1["id"] == "ultracode"))
+    levels = for level <- Enum.find(options, &(&1["id"] == "effort"))["options"], do: level["id"]
+    assert Enum.all?(~w(low medium high xhigh max), &(&1 in levels))
+    refute "ultracode" in levels
+
+    for level <- levels, on <- [true, false] do
+      launch =
+        HalC2.Claude.Provider.launch(context.window_model["slug"], %{
+          "effort" => level,
+          "ultracode" => on
+        })
+
+      assert launch.settings["ultracode"] == on
+      # One level is asked for in the prompt; the others are Claude's own.
+      assert (launch.effort || launch.prompt_effort) == level
+    end
+
     context
+  end
+
+  step "there is no Ultracode option", context do
+    options = context.window_model["capabilities"]["optionDescriptors"]
+    refute Enum.any?(options, &(&1["id"] == "ultracode"))
+    levels = Enum.find(options, &(&1["id"] == "effort"))["options"]
+    refute Enum.any?(levels, &(&1["id"] == "ultracode"))
+    context
+  end
+
+  step "the user has not chosen whether Claude Haiku 4.5 thinks", context do
+    context = World.fake_providers(context, claude_version: "999.0.0")
+    {model, context} = served_model(context, "Haiku 4.5")
+    send_first(context, selection(model, []))
+  end
+
+  # Settings reads the same options as the composer, for no thread. Claude thinks as shown,
+  # and only the user's choice turns it off.
+  step "the composer and settings show thinking On for Claude Haiku 4.5", context do
+    {model, context} = served_model(context, "Haiku 4.5")
+    options = World.row(context, @thread)["modelSelection"]["options"]
+    assert options in [nil, []]
+    assert %{"Thinking" => "On"} = composer(context, model, [])
+    refute settings(context.argv)["alwaysThinkingEnabled"] == false
+
+    off = [%{"id" => "thinking", "value" => false}]
+    assert %{"Thinking" => "Off"} = composer(context, model, off)
+    context
+  end
+
+  # The settings a start of Claude was given.
+  defp settings(argv) do
+    case Enum.find(Enum.chunk_every(argv, 2, 1), &match?(["--settings", _], &1)) do
+      ["--settings", json] -> JSON.decode!(json)
+      nil -> %{}
+    end
   end
 
   # --- MCP servers on a resumed session (upstream #34822) ---------------------------------

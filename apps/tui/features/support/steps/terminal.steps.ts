@@ -222,6 +222,50 @@ step("the terminal client shows a thread's terminal with focus", openDrawer);
 step("the terminal client shows a terminal", openDrawer);
 step("the terminal is open in the terminal client", openDrawer);
 step("the terminal drawer has focus", openDrawer);
+
+// --- Changing threads from the drawer (navigation/keybindings.feature) ----------
+
+const THREAD_KEYS = ["Alt+Down", "Alt+Up", "Alt+2", "Alt+1"];
+const threadShown = (ctx: World) => (ctx.host!.state.get("composer") as { target: string }).target;
+
+step("the terminal has focus and the binding permits terminal use", async (ctx: TerminalWorld) => {
+  await openDrawer(ctx);
+  expect(ctx.host!.state.get("mode")).toBe("terminal");
+  // The shell reads what the drawer does not keep.
+  await pressKey(ctx, "Alt+B");
+  expect(fakeTerminal(ctx, id(1)).writes).toHaveLength(1);
+});
+
+step(
+  "the user invokes a previous, next or numbered thread shortcut",
+  async (ctx: TerminalWorld & { landed?: string[] }) => {
+    ctx.landed = [];
+    for (const key of THREAD_KEYS) {
+      // Each from the drawer: a thread switch gives focus back to the prompt.
+      if (ctx.host!.state.get("mode") !== "terminal") ctx.host!.dispatch("terminal.focus.toggle");
+      if (ctx.host!.state.get("mode") !== "terminal") ctx.host!.dispatch("terminal.toggle");
+      await settle(ctx);
+      expect(ctx.host!.state.get("mode")).toBe("terminal");
+      await pressKey(ctx, key);
+      await settle(ctx);
+      ctx.landed.push(threadShown(ctx));
+    }
+  },
+);
+
+step(
+  "the app changes threads without sending keystrokes to the shell",
+  (ctx: World & { landed?: string[] }) => {
+    expect(ctx.landed).toEqual(["thread:t2", "thread:t1", "thread:t2", "thread:t1"]);
+    // Only the Alt+B from before, in the first thread's shell; nothing in the second's.
+    const written = [...ctx.fake!.terminals.entries()].map(([key, { writes }]) => [key, writes]);
+    expect(written).toEqual([
+      [`${THREAD_ID}:${id(1)}`, [expect.any(String)]],
+      [`t2:${id(1)}`, []],
+    ]);
+  },
+);
+
 step("a thread with no terminal open in the terminal client", async (ctx: TerminalWorld) => {
   await openThread(ctx);
   expect(state(ctx).open).toBe(false);

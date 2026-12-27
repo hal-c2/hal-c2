@@ -28,6 +28,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, LimitRecovery}
+  alias HalC2.Orchestration.SecretRequests
   alias HalC2.Projection.PullRequests, as: Links
 
   @active ~w(preparing starting running waiting)
@@ -3113,6 +3114,10 @@ defmodule HalC2.Orchestration.Delegation do
     where = "(threadId #{child}, requestId #{request["id"]})"
 
     cond do
+      SecretRequests.secret?(request) ->
+        "The subagent waits on a secret only the user can enter, on the card in the worker's " <>
+          "thread #{where}. Tell the user so; never ask for the value here."
+
       request["kind"] == "user_input" ->
         if(blocks?(request),
           do: "The subagent waits on your answer.",

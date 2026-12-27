@@ -459,21 +459,70 @@ defmodule HalC2.Claude.Provider do
   end
 
   @doc """
-  Where Claude launched as `launch` compacts on its own, for the meter: 33,000 tokens
-  before its window (`auto_compact/3`) when that is smaller than the model's `max`
-  (Upstream #22654), else nil: Claude compacts where it would for the model.
+  What Claude's own settings say of compacting by itself, for instance `instance` at
+  `cwd` (nil for a project whose settings are not read) launched as `launch`: `:off`
+  when a variable or the setting `autoCompactEnabled` turns it off (Upstream #36417),
+  else the window of the highest layer that sets one Claude takes (Upstream #29220).
   """
-  @spec compacts_at(map, term) :: pos_integer | nil
-  def compacts_at(launch, max) do
+  @spec own_compaction(map, String.t(), String.t() | nil) :: :off | pos_integer | nil
+  def own_compaction(launch, instance, cwd) do
+    layers = HalC2.Claude.Skills.layers(config_dir(instance, cwd), cwd, launch.settings)
+
+    enabled =
+      Enum.find_value(layers, fn settings ->
+        case settings["autoCompactEnabled"] do
+          enabled when is_boolean(enabled) -> {:ok, enabled}
+          _ -> nil
+        end
+      end)
+
+    if enabled == {:ok, false} or
+         Enum.any?(["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"], &set?(layers, instance, &1)),
+       do: :off,
+       else: Enum.find_value(layers, &compact_window(&1["autoCompactWindow"]))
+  end
+
+  # Whether the variable `key` is on, as Claude Code reads one: from the highest layer
+  # whose `env` holds it, else its environment.
+  defp set?(layers, instance, key) do
+    held =
+      Enum.find_value(layers, fn settings ->
+        case settings["env"] do
+          %{^key => value} when is_binary(value) or is_number(value) or is_boolean(value) ->
+            to_string(value)
+
+          _ ->
+            nil
+        end
+      end)
+
+    value = held || env_value(instance, key) || ""
+    String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
+  end
+
+  @doc """
+  Where Claude launched as `launch` compacts on its own, for the meter: 33,000 tokens
+  before its window (`auto_compact/3`, else `own_compaction/3`'s `own`) when that is
+  smaller than the model's `max` (Upstream #22654), else nil: Claude compacts where it
+  would for the model, or never.
+  """
+  @spec compacts_at(map, term, :off | pos_integer | nil) :: pos_integer | nil
+  def compacts_at(launch, max, own \\ nil)
+  def compacts_at(_launch, _max, :off), do: nil
+
+  def compacts_at(launch, max, own) do
     variables = launch.settings["env"]
 
     window =
       (is_map(variables) && compact_window(variables[@compact_env])) || launch[:compact_env] ||
-        launch.settings["autoCompactWindow"]
+        own || compact_window(launch.settings["autoCompactWindow"])
 
     if is_integer(window) and is_integer(max) and window < max,
       do: window - @compact_buffer
   end
+
+  defp compact_window(window) when is_integer(window) and window in 100_000..1_000_000,
+    do: window
 
   defp compact_window(window) when is_binary(window) do
     case Integer.parse(String.trim(window)) do
@@ -849,18 +898,12 @@ defmodule HalC2.Claude.Provider do
   # `path` is the instance's claude (`executable/1`), started as its sessions start it:
   # through Omarchy's dispatcher where there is one, which picks the account.
   defp run_auth_status(id, path) do
-    home =
-      case home_path(id) do
-        nil -> []
-        dir -> [{"CLAUDE_CONFIG_DIR", expand_home(dir)}]
-      end
-
     exe = launcher(id, path)
 
     env =
       HalC2.ProviderCli.env(
         [exe],
-        Enum.to_list(HalC2.Settings.instance_env(id)) ++ home,
+        Enum.to_list(HalC2.Settings.instance_env(id)) ++ check_home(id),
         %{cli: path, id: nil}
       )
 
@@ -887,7 +930,53 @@ defmodule HalC2.Claude.Provider do
   defp run_check(exe, args, env) do
     env = HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
     timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
-    HalC2.Command.run(exe, args, env: env, timeout: timeout)
+    HalC2.Command.run(exe, args, [env: env, timeout: timeout] ++ check_dir())
+  end
+
+  @doc """
+  Where the MC runs a `claude` that belongs to no project, as a `:cd` option: the MC's
+  state folder. The MC may have started in the home folder, where some wrappers refuse
+  to run (upstream #19320).
+  """
+  @spec check_dir() :: [cd: String.t()]
+  def check_dir do
+    dir = HalC2.Paths.state_dir()
+    if File.dir?(dir), do: [cd: dir], else: []
+  end
+
+  @doc """
+  What a `claude` run in `check_dir/0` needs to find instance `instance`'s config
+  directory, as variables that go over the instance's own: its `homePath`, or the relative
+  directory its variables name, which Claude would look for in the folder it runs in.
+  """
+  @spec check_home(String.t()) :: [{String.t(), String.t()}]
+  def check_home(instance) do
+    named =
+      trim(HalC2.Settings.instance_env(instance)["CLAUDE_CONFIG_DIR"]) ||
+        trim(System.get_env("CLAUDE_CONFIG_DIR"))
+
+    if home_path(instance) || (named && Path.type(named) != :absolute),
+      do: [{"CLAUDE_CONFIG_DIR", config_dir(instance)}],
+      else: []
+  end
+
+  @doc """
+  The arguments that keep every MCP server but the MC's own out of a `claude` contained by
+  `contain` (nil for none). Next to an administrator's `managed-mcp.json` Claude Code
+  refuses them, and loads only the servers that file names (upstream #18706). A microVM
+  shows none of this machine's.
+  """
+  @spec strict_mcp(HalC2.AgentSandbox.spec() | nil) :: [String.t()]
+  def strict_mcp(contain \\ nil) do
+    here? = contain == nil or contain.tier == "os"
+    if here? and managed_mcp?(), do: [], else: ["--strict-mcp-config"]
+  end
+
+  defp managed_mcp? do
+    case HalC2.Claude.Skills.managed_settings_path() do
+      nil -> false
+      path -> path |> Path.dirname() |> Path.join("managed-mcp.json") |> File.regular?()
+    end
   end
 
   # The program instance `id` starts to run the claude at `path`: its dispatcher, though
@@ -947,7 +1036,8 @@ defmodule HalC2.Claude.Provider do
   end
 
   # The version run's outcome, checked once per executable: the first reader runs
-  # it (readers while it runs see the check as pending), later ones read the record.
+  # it, later ones read the record. Readers while it runs see the check as pending, so its
+  # end is announced for them to read again.
   defp version_health(id, path) do
     records = :persistent_term.get(@health, %{})
 
@@ -970,6 +1060,7 @@ defmodule HalC2.Claude.Provider do
 
         records = :persistent_term.get(@health, %{})
         HalC2.PersistentTerm.put(@health, Map.put(records, {id, path}, {:done, health}))
+        HalC2.Settings.notify_providers()
         health
     end
   end
@@ -1137,17 +1228,11 @@ defmodule HalC2.Claude.Provider do
     Process.flag(:trap_exit, true)
     claude = command(id)
 
-    home =
-      case home_path(id) do
-        nil -> []
-        path -> [{"CLAUDE_CONFIG_DIR", expand_home(path)}]
-      end
-
     opts = [
       handler: self(),
       command:
         scrubbed_command(
-          claude ++ ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
+          claude ++ ["--settings", ~s({"disableAllHooks":true})] ++ strict_mcp(),
           id
         ),
       persist_session: false,
@@ -1155,7 +1240,7 @@ defmodule HalC2.Claude.Provider do
         spawn_env(
           id,
           Enum.to_list(HalC2.Settings.instance_env(id)) ++
-            home ++
+            check_home(id) ++
             HalC2.Subprocess.Env.probe_vars() ++
             [
               {"ENABLE_CLAUDEAI_MCP_SERVERS", "false"},
@@ -1167,7 +1252,7 @@ defmodule HalC2.Claude.Provider do
 
     started = HalC2.ProviderCli.starting(id, claude)
 
-    case Session.start_link([cli: started] ++ opts) do
+    case Session.start_link([cli: started] ++ check_dir() ++ opts) do
       {:ok, session} ->
         result =
           receive do

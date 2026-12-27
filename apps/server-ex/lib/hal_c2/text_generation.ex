@@ -34,6 +34,7 @@ defmodule HalC2.TextGeneration do
   alias HalC2.Acp.Antigravity
   alias HalC2.Acp.Antigravity.Session, as: AntigravitySession
   alias HalC2.JsonRpc.Connection
+  alias HalC2.ProviderUsageLimits.Spent
   alias HalC2.Subprocess.Priority
   alias HalC2.TextGeneration.Prompts
 
@@ -334,87 +335,7 @@ defmodule HalC2.TextGeneration do
   end
 
   defp may_write?(settings, selection),
-    do: usable?(settings, selection) and not spent?(selection)
-
-  # Whether a usage window that covers the selection's model is used up. Windows that
-  # cannot be read say nothing.
-  defp spent?(%{"instanceId" => id} = selection) do
-    windows = (HalC2.ProviderUsageLimits.get(id) || %{})["windows"] || []
-    now = DateTime.utc_now()
-
-    windows
-    |> Enum.filter(&exhausted?(&1, now))
-    |> blocks?(windows, driver(id), selection["model"] || "")
-  end
-
-  defp exhausted?(window, now) do
-    (window["usedPercent"] || 0) >= 100 and
-      case DateTime.from_iso8601(window["resetsAt"] || "") do
-        {:ok, resets_at, _} -> DateTime.after?(resets_at, now)
-        _ -> true
-      end
-  end
-
-  # Which used-up windows stop `model`, as `exhaustedUsageWindow` upstream does.
-  # The total decides only for a plan that does not report both of its pools.
-  defp blocks?(exhausted, windows, "cursor", model) do
-    ids = MapSet.new(exhausted, & &1["id"])
-    reported = MapSet.new(windows, & &1["id"])
-    pooled? = "apiPercentUsed" in reported and "autoPercentUsed" in reported
-    api? = "apiPercentUsed" in ids
-
-    (not pooled? and "totalPercentUsed" in ids) or
-      if model =~ ~r/^(auto|default|grok|composer)/,
-        do: api? and "autoPercentUsed" in ids,
-        else: api?
-  end
-
-  defp blocks?(exhausted, _windows, "antigravity", model) do
-    family = pool(model)
-
-    Enum.any?(exhausted, fn window ->
-      pool = pool(window["id"])
-
-      pool == nil or family == nil or pool == family or
-        (pool == "3p" and family in ["claude", "gpt"])
-    end)
-  end
-
-  # A plan spends credits (Codex) or extra usage (Claude) only past its plan windows,
-  # so that cap stops only an account without them. A window scoped to one Claude
-  # model stops only that model.
-  defp blocks?(exhausted, windows, "codex", _model),
-    do: blocks_past_plan?(exhausted, windows, "individual", ["primary", "secondary"])
-
-  defp blocks?(exhausted, windows, "claudeAgent", model) do
-    name = String.replace(model, ~r/[^a-z0-9]+/i, "_")
-
-    exhausted
-    |> Enum.reject(fn
-      %{"id" => "seven_day_" <> scope} -> not String.contains?(name, scope)
-      _ -> false
-    end)
-    |> blocks_past_plan?(windows, "monthly_spending", ["five_hour", "seven_day"])
-  end
-
-  defp blocks?(exhausted, _windows, "opencode", model) do
-    go? = String.starts_with?(model, "opencode-go/")
-    Enum.any?(exhausted, &(go? or not String.starts_with?(&1["id"], "go_")))
-  end
-
-  defp blocks?(exhausted, _windows, _driver, _model), do: exhausted != []
-
-  defp blocks_past_plan?(exhausted, windows, cap, plan) do
-    planned? = Enum.any?(windows, &(&1["id"] in plan))
-    Enum.any?(exhausted, &(&1["id"] != cap or not planned?))
-  end
-
-  defp pool(name) do
-    case Regex.run(~r/^(gemini|claude|gpt|3p)-/, name) do
-      [_, pool] -> pool
-      nil -> nil
-    end
-  end
+    do: usable?(settings, selection) and Spent.until(selection) == nil
 
   # The built-in instances in `@fallback_order`, then the added ones of those drivers.
   defp fallback(settings) do
@@ -703,7 +624,7 @@ defmodule HalC2.TextGeneration do
           do: [],
           else: ["--setting-sources", "user"]
         ) ++
-        ["--disable-slash-commands", "--strict-mcp-config", "--permission-mode", "dontAsk"]
+        ["--disable-slash-commands", "--permission-mode", "dontAsk"]
 
     # The instance's own env and config folder, as its sessions get them.
 
@@ -727,7 +648,7 @@ defmodule HalC2.TextGeneration do
       in_dir(root, fn dir ->
         cli = [label: "Claude", unexpected: unexpected(opts), env: env, contain: contain]
 
-        case exec_cli(command, dir, prompt, cli) do
+        case unsaved(command ++ HalC2.Claude.Provider.strict_mcp(contain), dir, prompt, cli) do
           {:ok, out} ->
             with {:ok, decoded} <- JSON.decode(out),
                  %{} = result <- structured(decoded) do
@@ -743,6 +664,19 @@ defmodule HalC2.TextGeneration do
             {:error, reason}
         end
       end)
+    end
+  end
+
+  @unsaved "--no-session-persistence"
+
+  # Runs Claude without a session of its own in the user's list. Claude Code 2.0.60 to
+  # 2.0.62 do not know the flag and say so before they read the prompt, so those run
+  # again and save it (upstream #28367).
+  defp unsaved(command, dir, prompt, cli) do
+    with {:failed, _out, message} = failed <- exec_cli(command ++ [@unsaved], dir, prompt, cli) do
+      if message =~ "unknown option '#{@unsaved}'",
+        do: exec_cli(command, dir, prompt, cli),
+        else: failed
     end
   end
 

@@ -2429,7 +2429,7 @@ defmodule HalC2.CodeReviewPropTest do
   defp pump(m) do
     m =
       for {key, %{status: :queued, asked: true} = r} <- m.reviews, held?(m, r), reduce: m do
-        m -> put_review(m, key, %{r | status: :failed, unrun: true})
+        m -> put_review(m, key, failed(%{r | unrun: true}, r.read || r.seen))
       end
 
     running = Enum.count(m.reviews, fn {_, r} -> r.status == :running end)

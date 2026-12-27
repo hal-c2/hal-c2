@@ -117,10 +117,14 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
   {
     title: "Conversation",
     bindings: [
-      { keys: "Alt+↑/↓", description: "Previous / next thread", chords: ["alt+up", "alt+down"] },
+      {
+        keys: "Alt+↑/↓",
+        description: "Previous / next thread, from the terminal too",
+        chords: ["alt+up", "alt+down"],
+      },
       {
         keys: "Alt+1…9",
-        description: "Jump to the Nth thread",
+        description: "Jump to the Nth thread, from the terminal too",
         chords: ["alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9"],
       },
       { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
@@ -145,6 +149,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["up", "down"],
       },
       { keys: "^G", description: "Edit the prompt in $EDITOR", chords: ["ctrl+g"] },
+      { keys: "^Z", description: "Undo the last thing done to the prompt" },
       { keys: "^↑/^↓", description: "Resize the prompt", chords: ["ctrl+up", "ctrl+down"] },
       {
         keys: "^B / Shift+Tab",
@@ -249,7 +254,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "← · Backspace",
-        description: "Files: up a folder · Spaces: up a level",
+        description:
+          "Files: up a folder · Spaces: up a level · Command palette: back from a list with nothing typed",
         chords: ["left", "backspace"],
       },
       {
@@ -275,6 +281,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Model picker: favourite / hide the highlighted model, or show a hidden one",
         chords: ["ctrl+f", "ctrl+d"],
         actions: ["select.favorite", "select.hide"],
+      },
+      {
+        keys: "Space",
+        description: "Project filter: add or remove the highlighted project",
+        chords: ["space"],
+        actions: ["select.toggle"],
       },
       {
         keys: "^P",
@@ -364,7 +376,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Tab · ^Enter",
-        description: "Add project: browse ⇄ edit · run the action",
+        description: "Add project: browse ⇄ edit, or complete and open folders · run the action",
         chords: ["tab", "ctrl+return"],
       },
       {
@@ -482,6 +494,10 @@ export const KEYMAP_LAYERS = {
     "ctrl+up": "terminal.grow",
     "ctrl+down": "terminal.shrink",
     "ctrl+o": "terminal.copy",
+    // Everything else is the shell's; a null in keymap.json gives it one of these back.
+    "alt+up": "thread.previous",
+    "alt+down": "thread.next",
+    ...THREAD_JUMPS,
     f1: "help.open",
     "shift+pageup": "terminal.scroll.pageUp",
     "shift+pagedown": "terminal.scroll.pageDown",
@@ -492,7 +508,8 @@ export const KEYMAP_LAYERS = {
     up: "palette.previous",
     down: "palette.next",
     return: "palette.run",
-    escape: "palette.close",
+    escape: "palette.back",
+    backspace: "palette.submenu.leave",
     "ctrl+k": "palette.open",
   },
   select: {
@@ -505,6 +522,8 @@ export const KEYMAP_LAYERS = {
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",
+    // Declined where nothing is picked by it, so a searchable picker's field still takes it.
+    space: "select.toggle",
   },
   contextMenu: {
     "up, k": "contextMenu.previous",
@@ -872,6 +891,65 @@ const chordId = (chords: string) =>
   splitChords(chords)
     .map((chord) => normalizeChord(chord) ?? chord)
     .join(",");
+
+/**
+ * The built-in layers for an engine that still holds `held` (keymap.json as the client
+ * was started with it): a chord one of its entries took is spelled twice, which that
+ * entry does not match, so the built-in binding is live beside it.
+ */
+export function builtInLayers(held: Record<string, unknown>): Record<string, KeymapLayer> {
+  return Object.fromEntries(
+    Object.entries<KeymapLayer>(KEYMAP_LAYERS).map(([name, layer]) => {
+      const taken = new Set(Object.keys(overridesOf(held, name)).map(chordId));
+      return [
+        name,
+        Object.fromEntries(
+          Object.entries(layer).map(([chords, action]) => [
+            taken.has(chordId(chords)) ? `${chords}, ${splitChords(chords)[0]!}` : chords,
+            action,
+          ]),
+        ),
+      ];
+    }),
+  );
+}
+
+/** keymap.json's entries for the layer `name`: the thread list has a section, the rest share the top level. */
+function overridesOf(file: Record<string, unknown>, name: string): Record<string, unknown> {
+  const section = file.list;
+  if (name === "list") return isSection(section) ? section : {};
+  return Object.fromEntries(Object.entries(file).filter(([, value]) => !isSection(value)));
+}
+
+/**
+ * The "mode chord action" triples of `held` (what the engine was started with) that
+ * neither `layers` nor keymap.json as it now is bind in that mode: ShellKeymap lets
+ * those keys through.
+ */
+export function retiredKeys(
+  held: Record<string, unknown>,
+  layers: Record<string, KeymapLayer>,
+  overrides: Record<string, unknown>,
+): string[] {
+  const pairsIn = (name: string, file: Record<string, unknown>, layer: KeymapLayer) =>
+    mergedLayer(layer, overridesOf(file, name)).flatMap(([chords, action]) =>
+      splitChords(chords).map((chord) => `${chord} ${action}`),
+    );
+  return Object.keys(layers).flatMap((mode) => {
+    const under = mode === "terminal" ? [] : ["global"];
+    const live = new Set(
+      [mode, ...under].flatMap((name) => pairsIn(name, overrides, layers[name] ?? {})),
+    );
+    return [mode, ...under]
+      .flatMap((name) => pairsIn(name, held, {}))
+      .filter((pair) => !live.has(pair))
+      .map((pair) => `${mode} ${pair}`);
+  });
+}
+
+/** True when keymap.json holds a key of the user's: a binding, or one in a section. */
+export const hasOverrides = (file: Record<string, unknown>): boolean =>
+  Object.values(file).some((value) => !isSection(value) || Object.keys(value).length > 0);
 
 /** A binding's action: the plain form, or the object form that also describes it. */
 const actionOf = (value: unknown): unknown =>

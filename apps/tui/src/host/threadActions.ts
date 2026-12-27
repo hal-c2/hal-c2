@@ -17,7 +17,7 @@ import { clip } from "../format.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects } from "./projectCheckouts.ts";
-import type { Store } from "../store.ts";
+import { soleProjectScope, type Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import { buildThreadContextMenuItems, type ThreadContextMenuAction } from "../threadMenu.logic.ts";
@@ -393,8 +393,26 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   // The server owns the settle rules and rejects a thread that still needs
   // attention, so its answer is what the status line reports.
-  const settle = (thread: TuiThreadShell) =>
-    report(client.settleThread(thread.id as never), "Settled.", "Settle failed");
+  const settle = (thread: TuiThreadShell) => {
+    const next = nextActive(thread.id);
+    const settled = client.settleThread(thread.id as never).then(() => {
+      // Staying on the thread would take the list along to the settled shelf.
+      const { selection } = store.getState();
+      if (next !== null && selection?.kind === "thread" && selection.id === thread.id) {
+        store.select({ kind: "thread", id: next });
+      }
+    });
+    report(settled, "Settled.", "Settle failed");
+  };
+
+  /** The active thread listed after this one, else the one before it; null when it is alone. */
+  const nextActive = (threadId: string): string | null => {
+    const active = ctx
+      .rows()
+      .filter((row) => row.kind === "thread" && ["working", "active"].includes(row.section));
+    const index = active.findIndex((row) => row.id === threadId);
+    return index < 0 ? null : ((active[index + 1] ?? active[index - 1])?.id ?? null);
+  };
 
   const rename = (thread: TuiThreadShell, raw: string) => {
     const title = raw.trim();
@@ -488,7 +506,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       }
     }
     // The thread list's project scope (the old sidebar's project picker).
-    const scopeId = store.getState().projectScopeId;
+    const { projectScopeIds } = store.getState();
+    const scopeId = soleProjectScope(store.getState());
     for (const project of organizeProjects(store.getState().shell?.projects ?? []).pickable) {
       if (project.id === scopeId) continue;
       list.push({
@@ -499,7 +518,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         payload: { projectKey: projectKey(project.id) },
       });
     }
-    if (scopeId !== null) {
+    if (projectScopeIds.length > 0) {
       list.push({
         id: "scope:all",
         title: "Show all projects",

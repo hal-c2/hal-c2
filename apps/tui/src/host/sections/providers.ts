@@ -1,6 +1,6 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { secretKindName, secretProvidersOf } from "./secrets.ts";
-import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
+import { changeSettings, errorText, isWebLink, type Machine, readSettings } from "./shared.ts";
 
 // Settings → Providers: each provider instance this MC offers, and the form its
 // plugin manifest declares for it (`instanceSettings` on the provider entry, the
@@ -259,7 +259,10 @@ export function providersSection(host: SectionHost): SettingsSection {
     picker = null;
   };
 
-  /** What a sign-in to `account` tells the user: the link to open, else the MC's own words. */
+  /**
+   * What a sign-in to `account` tells the user: the link to open, else the MC's own words.
+   * A terminal opens the addresses it shows, so one that is no web address is not shown.
+   */
   const signInText = (
     account: "OpenAI" | "Cursor",
     state: {
@@ -270,6 +273,12 @@ export function providersSection(host: SectionHost): SettingsSection {
   ) => {
     const link = state.authorizationUrl ?? null;
     if (state.phase === "waiting" && link) {
+      if (!isWebLink(link)) {
+        return {
+          message: `The sign-in address for ${account} is not a web address (HTTP or HTTPS), so it is not shown. Do not sign in with it.`,
+          tone: "warning" as const,
+        };
+      }
       return { message: `Open ${link} to sign in with ${account}.`, tone: "dim" as const };
     }
     if (!state.message) return null;

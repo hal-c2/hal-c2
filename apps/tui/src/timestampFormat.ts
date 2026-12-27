@@ -62,6 +62,22 @@ export function formatDayAwareTimestamp(
   return `${dateFormatter.format(date)} ${time}`;
 }
 
+/** When something ahead happens: `9:05 AM` today, else with its date, `9/20 9:05 AM`. */
+export function formatUpcomingTimestamp(
+  isoDate: string,
+  format: TimestampFormat,
+  nowMs: number,
+): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = formatShortTimestamp(isoDate, format);
+  const now = new Date(nowMs);
+  if (date.toDateString() === now.toDateString()) return time;
+  const dateFormatter =
+    date.getFullYear() === now.getFullYear() ? numericDate : numericDateWithYear;
+  return `${dateFormatter.format(date)} ${time}`;
+}
+
 // English like the ordinal and day-before-month order around it.
 const monthName = new Intl.DateTimeFormat("en-US", { month: "long" });
 

@@ -620,7 +620,7 @@ Feature: OpenCode
     Then OpenCode Go shows its windows read through the Console API key
 
   # Upstream #19636: a probe timeout cached an empty command list for good.
-  @backlog @priority-low
+  @mc @priority-low
   Scenario: OpenCode's workspace commands are read again after a probe times out
     Given OpenCode's workspace command list did not arrive within ten seconds
     When the MC checks OpenCode again
@@ -957,7 +957,7 @@ Feature: OpenCode
       | situation                                             | completeness |
       | the event stream reconnected during the turn          | partial      |
 
-  @backlog @priority-low
+  @mc @priority-low
   Scenario: A step's tokens are counted once
     When OpenCode reports the tokens of one step several times
     Then the turn's token usage counts that step once
@@ -1611,7 +1611,7 @@ Feature: OpenCode
     Then the prompt and its reply appear in the HAL-C2 thread
 
   # Upstream #31074: opening the $ picker in a cold OpenCode directory cached an empty skill list.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: OpenCode waits for a cold directory scan before caching its skills
     Given the OpenCode server has not yet served project "shop"
     When the user opens the "$" skill picker in "shop"
@@ -1697,11 +1697,20 @@ Feature: OpenCode
     When the user sends "/goal clear" or "/goal pause"
     Then the turn completes with no change
 
-  # Upstream #36526: resume stopped provider threads natively.
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. OpenCode 1 runs an ACP
+  # prompt with no content on the session as it stands. Nothing shows OpenCode 2 does, so
+  # the MC refuses the resume there and asks for a message (hal-c2/hal-c2#2717). Desktop and
+  # mobile offer Resume; neither has run this scenario yet.
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: OpenCode resumes a stopped thread without a new user message
     When the user resumes a stopped OpenCode turn whose input was accepted
     Then OpenCode continues its saved session with an empty prompt
+
+  @mc
+  Scenario: Resuming a stopped OpenCode 2 thread is refused
+    Given a stopped OpenCode 2 thread whose input was accepted
+    When the user resumes the stopped OpenCode thread
+    Then the resume is refused, asking for a message to continue
 
   # Upstream #23120: a native OpenCode fork counts shared usage once.
   @backlog @shared
@@ -1718,7 +1727,7 @@ Feature: OpenCode
     Then both calls leave the running list and the resumed call shows its own result
 
   # Upstream #36430: OpenCode 1.x reports context usage without a selected variant.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: OpenCode 1.x reports context usage without a selected variant
     Given the model catalog lists a context limit and the thread uses the default variant
     When an OpenCode 1.x turn reports its usage
@@ -1769,10 +1778,17 @@ Feature: OpenCode
 
   # Upstream #36887: show background replies after a turn settles.
   # Backlog: OpenCode's ACP agent streams the follow-up but never says when it ended (it keeps
-  # the parent session's idle to itself), so the MC has no end for the new run yet (hal-c2#3324).
+  # the parent session's idle to itself). The MC hears that from the server of an OpenCode 1.x
+  # (below); one of OpenCode 2 has none, so its new run has no end yet (hal-c2#3324).
   @backlog @shared @priority-high
   Scenario: An OpenCode background reply appears after the foreground turn settles
     Given an OpenCode background agent finishes after the foreground run has settled
+    When OpenCode follows up in the parent session
+    Then a new run shows the follow-up once in the parent thread
+
+  @mc @priority-high
+  Scenario: An OpenCode 1.x background reply appears after the foreground turn settles
+    Given an OpenCode 1.x background agent finishes after the foreground run has settled
     When OpenCode follows up in the parent session
     Then a new run shows the follow-up once in the parent thread
 
@@ -1828,7 +1844,7 @@ Feature: OpenCode
 
   # Upstream #36523: OpenCode 1.x marked background subagent tool calls as completed immediately
   # after launching them instead of tracking the child session until it finished or aborted.
-  @backlog @mc
+  @mc
   Scenario: OpenCode 1.x background subagents stay running until their child session finishes
     Given an OpenCode 1.x thread launches a background subagent session
     When the launch call returns while the child session is still active

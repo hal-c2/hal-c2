@@ -33,7 +33,7 @@ Rectangle {
             flexGrow: 1
             height: 1
             focus: palette.model.open && Shell.state.mode === "command"
-            placeholderText: "Type a command…"
+            placeholderText: palette.model.submenu || "Type a command…"
             placeholderColor: Theme.colors.dim
             cursorColor: Theme.colors.accent
             color: Theme.colors.text
@@ -64,7 +64,7 @@ Rectangle {
 
     Text {
         flexShrink: 0
-        text: "↑/↓ select · Enter run · Esc close"
+        text: `↑/↓ select · Enter run · Esc ${palette.model.submenu ? "back" : "close"}`
         color: Theme.colors.dim
     }
 }

@@ -68,7 +68,8 @@
 # about, `asks`, how many asks of the kind the subagent makes at once, and `missed`, asked
 # just after the event streams ended, say how OpenCode 1 asks), {"waitCancel": true[, "after": [sessionUpdate]]}
 # (the updates are sent once the cancel came, before the prompt ends; with "orPrompt": true
-# the next prompt ends the wait too, unanswered, as one Grok said was complete), {"exit": code},
+# the next prompt ends the wait too, unanswered, as one Grok said was complete; behind an
+# `answer` it only waits), {"exit": code},
 # {"error": {code, message}} (ends the prompt with it), {"stop": reason[, "usage": the
 # tokens the prompt's reply reports][, "then": [raw messages sent right behind the reply]]},
 # {"send": message} (a raw message, such as OpenCode's `opencode/session/child_update`),
@@ -76,7 +77,12 @@
 # {"reportOptions": true} (a `config_option_update` with the session's current options),
 # {"hang": true[, "after": [sessionUpdate]]} (never answers the prompt, even to a cancel; the
 # updates are sent once that came),
-# {"waitFile": name} (waits until that file appears in FAKE_DIR),
+# {"waitFile": name} (waits until that file appears in FAKE_DIR), {"event": type,
+# "properties": {…}} (one of OpenCode 1's server, below, on its session's folder; "ROOT"
+# stands for the prompt's session, "ses_child" is the subagent's), {"hangUp": true} (ends
+# the server's event streams), {"followed": true} (waits until the MC follows them, and has
+# asked what worked before), {"slowStatus": name} (its later answers to that wait for the
+# file),
 # {"helpers": name} (starts two programs that outlive a stop, one in the agent's process
 # group and one in a session of its own, and writes their pids to that file in FAKE_DIR),
 # {"writeFile": name} (leaves a file in the working folder), {"writeDir": name}
@@ -95,7 +101,8 @@
 #
 # Any other `acp --port P` is OpenCode 1: it serves its permission asks on that port
 # (fake_opencode_asks.py), the main agent's too, and logs each answer it gets there as
-# {"reply": {session, permission, reply, message}}. `asksFail` ({endpoint: status, or a list
+# {"reply": {session, permission, reply, message}}. It serves what `event` steps tell of the
+# sessions too. `asksFail` ({endpoint: status, or a list
 # with one status a request, from the start of the program and again of each turn}) fails
 # requests to it.
 import json, os, queue, sqlite3, subprocess, sys, threading, time
@@ -409,8 +416,9 @@ def run_turn(mid, sid, text):
                     return
             for u in step.get("after") or []:
                 update(sid, u)
-            send({"id": mid, "result": {"stopReason": "cancelled"}})
-            return
+            if not answered:
+                send({"id": mid, "result": {"stopReason": "cancelled"}})
+                return
         elif "hang" in step:
             if "after" in step:
                 wait_for(lambda m: m.get("method") == "session/cancel")
@@ -420,6 +428,16 @@ def run_turn(mid, sid, text):
                 read()
         elif "waitFile" in step:
             wait_file(step["waitFile"])
+        elif "event" in step:
+            of = json.loads(json.dumps(step["properties"]).replace('"ROOT"', json.dumps(sid)))
+            session = (of.get("info") or of.get("part") or of)["sessionID"]
+            asks.happened(session, step["event"], of)
+        elif "hangUp" in step:
+            asks.hang_up()
+        elif "slowStatus" in step:
+            asks.answering = lambda name=step["slowStatus"]: wait_file(name)
+        elif "followed" in step:
+            asks.followed.wait(30)
         elif "helpers" in step:
             pids = [subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

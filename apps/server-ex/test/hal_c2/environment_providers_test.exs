@@ -43,6 +43,17 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert DateTime.compare(time, DateTime.utc_now()) != :gt
   end
 
+  test "a provider says whether it goes on with a stopped turn, by the version it runs" do
+    assert codex()["resumesStoppedTurns"] == false
+
+    resumes? = &HalC2.Orchestration.Entities.resumes?/2
+    assert resumes?.("claudeAgent", "2.1.241")
+    assert resumes?.("opencode", "1.19.0")
+    assert resumes?.("opencode", nil)
+    refute resumes?.("opencode", "2.2.0")
+    refute resumes?.("grok", "1.0.0")
+  end
+
   test "a provider carries its instance's trimmed name and accent colour" do
     refute Map.has_key?(codex(), "displayName")
 
@@ -58,6 +69,27 @@ defmodule HalC2.EnvironmentProvidersTest do
       end)
 
     assert %{"displayName" => "Work Codex", "accentColor" => "#ff8800"} = codex()
+  end
+
+  test "a custom model with a built-in's id gives it its name, unless it has none" do
+    HalC2.Codex.Provider.load()
+    assert [%{"slug" => slug, "name" => own} = built_in | _] = codex()["models"]
+
+    named = fn custom ->
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providers", %{"codex" => %{"customModels" => custom}})
+        )
+
+      assert [model] = Enum.filter(codex()["models"], &(&1["slug"] == slug))
+      assert Map.delete(model, "name") == Map.delete(built_in, "name")
+      model["name"]
+    end
+
+    assert named.([%{"slug" => " #{slug} ", "name" => " Team GPT "}]) == "Team GPT"
+    assert named.([slug, %{"slug" => slug, "name" => " "}]) == own
+    assert named.([%{"slug" => slug, "name" => slug}]) == own
+    assert named.([]) == own
   end
 
   test "without the plugin host, the bundled plugins' providers are offered", %{tmp_dir: dir} do

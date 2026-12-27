@@ -18,11 +18,17 @@ import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
 import { fileUsageView, USAGE_VIEW_FILE } from "./host/usageViewSetting.ts";
 import { COLOUR_THEME_FILE, fileColourTheme } from "./host/colourThemeSetting.ts";
+import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSetting.ts";
 import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
 import { movePromptCursorToEnd } from "./host/promptCursor.ts";
-import { PLUGINS_DIR, readUserConfig, saveKeymapRebind } from "./host/userConfig.ts";
+import {
+  PLUGINS_DIR,
+  readUserConfig,
+  resetKeymapFile,
+  saveKeymapRebind,
+} from "./host/userConfig.ts";
 import { resolveShellConfigDir } from "./shellConfigDir.ts";
 import {
   connectRemoteMc,
@@ -245,6 +251,7 @@ async function main(): Promise<void> {
       },
       features: {
         saveKeymap: (action, chord) => saveKeymapRebind(configDir, action, chord),
+        resetKeymap: () => resetKeymapFile(configDir),
       },
       inlineImages,
       imageProtocol: inlineImageProtocol(process.env),
@@ -263,6 +270,7 @@ async function main(): Promise<void> {
       // The HAL-C2 release this client is; servers behind it are offered an update.
       appVersion: resolveAppVersion(process.env, bundledAppVersion),
       dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
+      dismissedFallbacks: fileMutedThreads(NodePath.join(configDir, "dismissed-fallbacks.json")),
       // Plugins turned off, and where downloaded ones came from, are this device's too.
       pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
       pluginDir: NodePath.join(configDir, PLUGINS_DIR),
@@ -272,6 +280,10 @@ async function main(): Promise<void> {
       timestampFormat: fileTimestampFormat(NodePath.join(configDir, TIMESTAMP_FORMAT_FILE)),
       effortDisplay: fileEffortDisplay(NodePath.join(configDir, EFFORT_DISPLAY_FILE)),
       workingSection: fileWorkingSection(NodePath.join(configDir, WORKING_SECTION_FILE)),
+      projectFilter: fileProjectFilter(
+        NodePath.join(configDir, PROJECT_FILTER_FILE),
+        environmentId,
+      ),
       colourTheme: fileColourTheme(NodePath.join(configDir, COLOUR_THEME_FILE), environmentId),
       usageView: fileUsageView(NodePath.join(configDir, USAGE_VIEW_FILE)),
       // So are the Space pane's project sections the user expanded.

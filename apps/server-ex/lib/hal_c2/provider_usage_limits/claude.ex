@@ -155,7 +155,8 @@ defmodule HalC2.ProviderUsageLimits.Claude do
       command:
         HalC2.Claude.Provider.scrubbed_command(
           command(instance) ++
-            ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
+            ["--settings", ~s({"disableAllHooks":true})] ++
+            HalC2.Claude.Provider.strict_mcp(),
           instance
         ),
       persist_session: false,
@@ -163,6 +164,7 @@ defmodule HalC2.ProviderUsageLimits.Claude do
         HalC2.Claude.Provider.spawn_env(
           instance,
           Enum.to_list(HalC2.Settings.instance_env(instance)) ++
+            HalC2.Claude.Provider.check_home(instance) ++
             [
               {"ENABLE_CLAUDEAI_MCP_SERVERS", "false"},
               {"CLAUDE_CODE_AUTO_CONNECT_IDE", "0"},
@@ -171,7 +173,7 @@ defmodule HalC2.ProviderUsageLimits.Claude do
         )
     ]
 
-    with {:ok, session} <- Session.start_link(opts) do
+    with {:ok, session} <- Session.start_link(HalC2.Claude.Provider.check_dir() ++ opts) do
       try do
         result =
           case Session.control(session, "get_usage", %{"skip_behaviors" => true}, 20_000) do

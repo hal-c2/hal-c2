@@ -209,10 +209,13 @@ describe("a searchable picker", () => {
   });
 });
 
+const projects: PaletteContext["projects"] = [];
+
 describe("the palette during a queued edit", () => {
   it("offers to cancel it only while one is open", () => {
     const titles = (editingQueued: boolean) =>
       buildPaletteCommands({
+        projects,
         threadId: "t1",
         editingQueued,
         hasQueued: true,
@@ -223,6 +226,7 @@ describe("the palette during a queued edit", () => {
 
   it("offers send now, edit and remove for a queued message", () => {
     const titles = buildPaletteCommands({
+      projects,
       threadId: "t1",
       hasQueued: true,
     } as PaletteContext).map((command) => command.title);
@@ -237,6 +241,7 @@ describe("the palette during a queued edit", () => {
 
   it("hints each leader command with the key that runs it", () => {
     const commands = buildPaletteCommands({
+      projects,
       threadId: "t1",
       hasQueued: true,
       queueHeld: true,
@@ -263,6 +268,7 @@ describe("the palette during a queued edit", () => {
 describe("the palette's Queue message", () => {
   const titles = (context: Partial<PaletteContext>) =>
     buildPaletteCommands({
+      projects,
       threadId: "t1",
       editingQueued: false,
       ...context,

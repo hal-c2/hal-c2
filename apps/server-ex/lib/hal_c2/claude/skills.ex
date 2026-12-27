@@ -517,17 +517,25 @@ defmodule HalC2.Claude.Skills do
   """
   @spec subagent_cache_ttl(String.t(), String.t() | nil) :: String.t() | nil
   def subagent_cache_ttl(config_dir, cwd) do
-    {user, project, managed} = settings_layers(config_dir, cwd)
-
-    (user ++ Enum.filter(project, &in_project?(&1, cwd)) ++ managed)
-    |> Enum.reverse()
-    |> Enum.find_value(fn path ->
-      with {:ok, text} <- Paths.read_regular(path, @max_file_bytes),
-           {:ok, %{"subagentPromptCacheTtl" => ttl}} when ttl in ["5m", "1h"] <-
-             decode_lenient(text),
-           do: ttl,
-           else: (_ -> nil)
+    config_dir
+    |> layers(cwd)
+    |> Enum.find_value(fn settings ->
+      ttl = settings["subagentPromptCacheTtl"]
+      if ttl in ["5m", "1h"], do: ttl
     end)
+  end
+
+  @doc """
+  The settings a session at `cwd` goes by, highest first: the organisation's managed
+  policy, the ones it is launched with (`launch`), the project's and the user's. A file
+  over a mebibyte is empty, and a project's that a link leads out of the project is left.
+  """
+  @spec layers(String.t(), String.t() | nil, map) :: [map]
+  def layers(config_dir, cwd, launch \\ %{}) do
+    {user, project, managed} = settings_layers(config_dir, cwd)
+    files = Enum.reverse(user ++ Enum.filter(project, &in_project?(&1, cwd)))
+
+    Enum.map(managed, &read_settings/1) ++ [launch] ++ Enum.map(files, &read_settings/1)
   end
 
   defp in_project?(path, cwd) do

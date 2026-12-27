@@ -239,7 +239,13 @@ defmodule HalC2.Mcp.Tools.Queue do
 
   defp no_longer(_request), do: "The pending request was not found."
 
-  # A question takes answers; an approval a decision, from its approver only.
+  # A question takes answers; an approval a decision, from its approver only. A secret is
+  # the user's to enter: an agent that has it would have read it in the chat.
+  defp answer(_me, _thread_id, %{"secret" => %{}}, _item, _args) do
+    {:error, "capability_denied",
+     "Only the user can enter a secret, on its card in the thread. Never ask for the value in chat."}
+  end
+
   defp answer(_me, _thread_id, %{"kind" => "user_input"}, _item, args) do
     case args["answers"] do
       %{} = answers -> {:ok, %{"answers" => answers}}

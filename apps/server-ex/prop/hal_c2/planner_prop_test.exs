@@ -442,6 +442,12 @@ defmodule HalC2.PlannerPropTest do
     ])
   end
 
+  # The counterexample of the main check of 2026-12-27: the launch of work whose worktree
+  # cannot be set up succeeds, and its thread's run fails, which held the work's turn.
+  test "work whose thread could not be set up fails and leaves its task alone" do
+    assert_scripted([{:add, ["b", nil, :milestone]}, {:work, ["b", "api"]}])
+  end
+
   defp assert_scripted(calls) do
     cmds =
       for {{f, args}, n} <- Enum.with_index(calls, 1),
@@ -2638,8 +2644,9 @@ defmodule HalC2.PlannerPropTest do
     observe(reply)
   end
 
-  # Work on a project the MC does not have, or on "api", whose launch exits calling the
-  # worktree setup the case does not run; either way its thread cannot launch.
+  # Work on a project the MC does not have, which refuses the launch, or on "api", whose
+  # thread launches and then fails calling the worktree setup the case does not run;
+  # either way no turn starts.
   def work(slot, project) do
     input = %{"action" => "work", "itemIds" => [item_id(slot)], "projectId" => project}
     {reply, value} = call("run", input)

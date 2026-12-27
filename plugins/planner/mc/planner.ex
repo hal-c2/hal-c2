@@ -292,7 +292,16 @@ defmodule HalC2Plugins.Planner do
 
   def call(method, _input, _context), do: {:error, "planner has no method #{method}."}
 
+  # Work whose thread could not be set up, which the MC tells after the launch succeeded.
   @impl HalC2.Plugins.Extension
+  def handle_event(
+        %{"type" => "turn.finished", "threadId" => thread_id, "started" => false} = event,
+        _context
+      ) do
+    why = event["error"] || "its setup was #{event["status"]}."
+    GenServer.cast(__MODULE__, {:not_started, thread_id, "The thread could not start: " <> why})
+  end
+
   def handle_event(
         %{"type" => "turn.finished", "threadId" => thread_id, "status" => status},
         _context
@@ -1302,6 +1311,12 @@ defmodule HalC2Plugins.Planner do
         run = Map.merge(run, %{"status" => "done", "finishedAt" => now()})
         {:noreply, state |> put_run(run) |> pump() |> changed()}
 
+      # The user had the thread's failed setup tried again, and it worked after all.
+      %{"notStarted" => true, "kind" => "work"} = run ->
+        done = %{"status" => "done", "error" => nil, "finishedAt" => now()}
+        run = run |> Map.delete("notStarted") |> Map.merge(done)
+        {:noreply, state |> working(run) |> changed()}
+
       %{"status" => "running"} = run ->
         error =
           if status == "completed",
@@ -1317,11 +1332,30 @@ defmodule HalC2Plugins.Planner do
     end
   end
 
+  # The run's turn ended before its agent started. The launch answers before its worktree
+  # is set up, so this comes before or after `:started`, and leaves the task as it was
+  # either way. A run a restart of the plugin failed meanwhile says so instead.
+  def handle_cast({:not_started, thread_id, message}, state) do
+    case by_thread(state, thread_id) do
+      %{"status" => status} = run when status in ~w(running failed) ->
+        failed = %{"status" => "failed", "error" => message, "finishedAt" => now()}
+        state = unlinked(state, run)
+        run = run |> Map.merge(failed) |> Map.put("notStarted", true)
+        {:noreply, state |> put_run(run) |> pump() |> changed()}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   # Only work whose thread started marks its task; work that could not start leaves it.
   def handle_cast({:started, id, thread_id}, state) do
     state = launched(state, id, thread_id)
 
     case state.runs[id] do
+      %{"threadId" => ^thread_id, "notStarted" => true} ->
+        {:noreply, state}
+
       %{"threadId" => ^thread_id, "kind" => "work"} = run ->
         {:noreply, state |> working(run) |> changed()}
 
@@ -1552,7 +1586,9 @@ defmodule HalC2Plugins.Planner do
   end
 
   defp queue(run) do
-    Map.merge(run, %{
+    run
+    |> Map.drop(~w(notStarted itemStatus))
+    |> Map.merge(%{
       "status" => "queued",
       "queuedAt" => now(),
       "threadId" => nil,
@@ -1609,14 +1645,34 @@ defmodule HalC2Plugins.Planner do
     %{state | launching: launching}
   end
 
-  # The task work started on is in progress, and linked to the work's thread.
+  # The task work started on is in progress, and linked to the work's thread. The run
+  # keeps the status it had, for `unlinked/2`.
   defp working(state, run) do
     with [id | _] <- run["itemIds"], %{} = item <- state.items[id] do
+      state = put_run(state, Map.put(run, "itemStatus", item["status"]))
+
       item =
         item
         |> Map.update!("status", &if(&1 in ~w(todo blocked), do: "doing", else: &1))
         |> Map.update("threads", [run["threadId"]], &Enum.uniq(&1 ++ [run["threadId"]]))
         |> Map.put("updatedAt", now())
+
+      put_in(state.items[id], item)
+    else
+      _ -> put_run(state, run)
+    end
+  end
+
+  # Takes back what `working/2` did, for a run whose agent never started; a status the
+  # user gave the task since stays.
+  defp unlinked(state, %{"threadId" => thread_id} = run) do
+    with [id | _] <- run["itemIds"],
+         %{"threads" => threads} = item when is_list(threads) <- state.items[id],
+         true <- thread_id in threads do
+      item =
+        item
+        |> Map.update!("status", &if(&1 == "doing", do: run["itemStatus"] || &1, else: &1))
+        |> Map.merge(%{"threads" => threads -- [thread_id], "updatedAt" => now()})
 
       put_in(state.items[id], item)
     else

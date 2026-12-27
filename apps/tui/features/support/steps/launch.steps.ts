@@ -160,8 +160,8 @@ step(
     const [socket] = sessionSockets(ctx);
     const url = new URL(socket!.url);
     expect(url.pathname).toBe("/ws");
-    // The ticket and the protocol version, and no token.
-    expect([...url.searchParams.keys()].toSorted()).toEqual(["protocol", "wsTicket"]);
+    // The ticket, the protocol version and that a large answer may come in parts: no token.
+    expect([...url.searchParams.keys()].toSorted()).toEqual(["frameParts", "protocol", "wsTicket"]);
     expect(url.searchParams.get("protocol")).toBe("3");
     expect(url.searchParams.get("wsTicket")).toBe(socket!.ticket);
   },

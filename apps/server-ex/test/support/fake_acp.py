@@ -219,7 +219,7 @@ class Api(BaseHTTPRequestHandler):
 if PORT:
     sys.dont_write_bytecode = True
     import fake_opencode_asks
-    asks = fake_opencode_asks.Asks(lambda sid: os.getcwd())
+    asks = fake_opencode_asks.Asks(lambda sid: os.getcwd(), messages=False)
     api = ThreadingHTTPServer(("127.0.0.1", PORT), Api)
     threading.Thread(target=api.serve_forever, daemon=True).start()
 
@@ -428,6 +428,13 @@ for line in sys.stdin:
         send({"id": mid, "result": {"configOptions": []}})
     elif method == "session/prompt":
         sid = params["sessionId"]
+        # OpenCode 1 takes a prompt with nothing in it as going on: its loop runs on the
+        # session's history with no new user message.
+        if not params["prompt"]:
+            update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "msg-continued-%s" % mid,
+                         "content": {"type": "text", "text": "continued the stopped turn"}})
+            end_prompt(mid, sid)
+            continue
         text = params["prompt"][0]["text"]
         prompt_images = [{"mimeType": b.get("mimeType"), "bytes": len(b.get("data") or "")}
                          for b in params["prompt"] if b.get("type") == "image"]

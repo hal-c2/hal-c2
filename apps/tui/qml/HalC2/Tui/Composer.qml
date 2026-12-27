@@ -174,6 +174,52 @@ Item {
             }
         }
 
+        // The new thread starts on the fallback model: why, and the way back to the default
+        // (palette commands too).
+        Item {
+            objectName: "composerFallback"
+            readonly property var fallback: dock.model.fallback
+            visible: fallback !== null
+            flexDirection: "column"
+            flexShrink: 0
+            Repeater {
+                model: dock.model.fallback ? dock.model.fallback.lines : []
+                delegate: Text {
+                    height: 1
+                    flexShrink: 0
+                    wrapMode: "none"
+                    text: (index === 0 ? "⚠ " : "  ") + modelData
+                    color: Theme.colors.warning
+                }
+            }
+            Item {
+                flexDirection: "row"
+                height: 1
+                flexShrink: 0
+                Text {
+                    flexShrink: 0
+                    wrapMode: "none"
+                    text: !dock.model.fallback ? "" : dock.model.fallback.lastLine === "" ? "  " : (dock.model.fallback.lines.length === 0 ? "⚠ " : "  ") + dock.model.fallback.lastLine + " "
+                    color: Theme.colors.warning
+                }
+                Text {
+                    objectName: "composerFallbackUse"
+                    flexShrink: 0
+                    wrapMode: "none"
+                    text: dock.model.fallback ? "[" + dock.model.fallback.use + "]" : ""
+                    color: Theme.colors.accent
+                    onMouseDown: Shell.dispatch("composer.fallback.useDefault")
+                }
+                Text {
+                    objectName: "composerFallbackDismiss"
+                    flexShrink: 0
+                    text: " ×"
+                    color: Theme.colors.dim
+                    onMouseDown: Shell.dispatch("composer.fallback.dismiss")
+                }
+            }
+        }
+
         // What "/usage-limits" answered: the provider's windows, until the next message is sent.
         Item {
             objectName: "composerLimits"
@@ -316,7 +362,9 @@ Item {
                 keyBindings: [
                     { name: "return", shift: true, action: "newline" },
                     { name: "kpenter", shift: true, action: "newline" },
-                    { name: "linefeed", action: "newline" }
+                    { name: "linefeed", action: "newline" },
+                    { name: "z", ctrl: true, action: "undo" },
+                    { name: "_", ctrl: true, action: "undo" }
                 ]
                 color: Theme.colors.text
                 focusedColor: Theme.colors.text

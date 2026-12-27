@@ -313,6 +313,8 @@ export interface TimelineInput {
   readonly cited?: { readonly messageId: string; readonly place: CitedPlace | null } | null;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
+  /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
+  readonly cannotResume?: (instanceId: string) => boolean;
   /** The thread this one is a subagent of. */
   readonly parent?: { readonly threadId: string; readonly title: string } | null;
   /** Width of the conversation pane (border and padding included). */
@@ -740,6 +742,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const workingFrom = working ? workingStartedAt(detail) : null;
   const elapsed = working ? workingElapsedSeconds(workingFrom, input.nowMs) : null;
   const contextWindow = deriveContextWindow(detail.activities);
+  const { resumableRunId, resumableTakenBy } = detail as OrchestrationThread & TuiThreadExtras;
+  const needsMessage =
+    resumableTakenBy !== undefined && (input.cannotResume?.(resumableTakenBy) ?? false);
 
   return {
     kind: "thread",
@@ -809,13 +814,16 @@ function drawTimeline(input: TimelineInput): TimelineState {
           }
         : null,
     stopped:
-      showingLatest && (detail as OrchestrationThread & TuiThreadExtras).resumableRunId
+      showingLatest && resumableRunId
         ? {
             text: styled(
               chunk("■ Stopped", { fg: palette.warning, bold: true }),
-              chunk("  Resume continues the turn.", { fg: palette.dim }),
+              chunk(
+                needsMessage ? "  Send a message to continue." : "  Resume continues the turn.",
+                { fg: palette.dim },
+              ),
             ),
-            hint: keyed(keyName("composer.run.resume"), "resume")[0] ?? "",
+            hint: needsMessage ? "" : (keyed(keyName("composer.run.resume"), "resume")[0] ?? ""),
           }
         : null,
   };

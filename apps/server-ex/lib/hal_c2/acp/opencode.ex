@@ -172,8 +172,9 @@ defmodule HalC2.Acp.OpenCode do
 
   @doc """
   What a turn needs before instance `turn.ids.driver` is started for it, when that is an
-  OpenCode: something to say (`says?/1`), and a model it could have. OpenCode names each
-  model by its provider; none, or the default, leaves the choice to it.
+  OpenCode: something to say (`says?/1`), unless it only goes on with a stopped turn, and a
+  model it could have. OpenCode names each model by its provider; none, or the default,
+  leaves the choice to it.
   """
   @spec check_turn(map) :: :ok | {:error, String.t()}
   def check_turn(turn) do
@@ -183,7 +184,7 @@ defmodule HalC2.Acp.OpenCode do
       HalC2.Acp.driver(turn.ids.driver) != "opencode" ->
         :ok
 
-      not says?(turn) ->
+      not says?(turn) and not HalC2.Orchestration.Handoff.bare_resume?(turn) ->
         {:error, "OpenCode turns require text or at least one valid attachment"}
 
       model in [nil, "", "default"] or model =~ ~r{^[^/]+/.} ->
@@ -312,6 +313,41 @@ defmodule HalC2.Acp.OpenCode do
     case request(server, :get, "/session/#{session}", nil) do
       {:ok, 200, %{"directory" => folder}} when is_binary(folder) -> {:ok, folder}
       other -> {:error, failure("read the session", other)}
+    end
+  end
+
+  @doc """
+  The sessions of `folder` that work now. nil from a release that does not list them.
+  """
+  @spec busy(server, String.t()) :: {:ok, [String.t()] | nil} | {:error, String.t()}
+  def busy(server, folder) do
+    case request(server, :get, "/session/status", nil, [within(folder)]) do
+      {:ok, 200, %{} = statuses} ->
+        {:ok, for({session, %{"type" => type}} <- statuses, type != "idle", do: session)}
+
+      {:ok, 404, _body} ->
+        {:ok, nil}
+
+      other ->
+        {:error, failure("list the working sessions", other)}
+    end
+  end
+
+  @doc """
+  What the session said last: the id and the text of its newest message, nil unless that is
+  the agent's.
+  """
+  @spec last_said(server, String.t()) ::
+          {:ok, %{id: String.t(), text: String.t()} | nil} | {:error, String.t()}
+  def last_said(server, session) do
+    with {:ok, list} <- messages(server, session, 1) do
+      case List.last(list) do
+        %{"info" => %{"role" => "assistant", "id" => id}, "parts" => parts} ->
+          {:ok, %{id: id, text: for(%{"type" => "text", "text" => t} <- parts, into: "", do: t)}}
+
+        _ ->
+          {:ok, nil}
+      end
     end
   end
 
