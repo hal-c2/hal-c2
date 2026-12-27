@@ -110,6 +110,23 @@ defmodule HalC2.AntigravityStartTest do
     end
   end
 
+  # Upstream #26928.
+  test "models listed under one name read apart, and stay saved as the runtime named them" do
+    start_supervised!(HalC2.Settings)
+
+    named =
+      for {id, name} <- [{"a", "Flash"}, {"b", "Flash"}, {"c", "Pro"}, {"d", "Flash"}],
+          do: %{"slug" => id, "name" => name}
+
+    Antigravity.put_account("antigravity", named)
+
+    entry = Antigravity.entry_fields(%{"enabled" => false, "auth" => %{}}, "antigravity")
+    shown = for model <- entry["models"], do: model["name"]
+    assert shown == ["Flash", "Flash (b)", "Pro", "Flash (d)"]
+    # A session's own list is compared with the saved one, so that stays as it was reported.
+    assert Antigravity.account("antigravity")["models"] == named
+  end
+
   describe "a skill file" do
     test "costs the search its header only, however long the header or the body",
          %{tmp_dir: dir} do

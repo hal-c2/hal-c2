@@ -52,6 +52,28 @@ defmodule HalC2.Acp.UrlAuthTest do
     assert Task.await(ask("e3", "file:///etc/passwd")) == %{"action" => "decline"}
   end
 
+  test "an agent that says its request is over takes the page back" do
+    task = ask("e1")
+    await_action("e1")
+
+    # Another request's end, another instance's, or none at all, changes nothing.
+    UrlAuth.complete("opencode", %{"elicitationId" => "e2"})
+    UrlAuth.complete("grok", %{"elicitationId" => "e1"})
+
+    for params <- [nil, [], %{}, %{"elicitationId" => 7}],
+        do: UrlAuth.complete("opencode", params)
+
+    :sys.get_state(UrlAuth)
+    assert %{"elicitationId" => "e1"} = UrlAuth.action("opencode")
+
+    UrlAuth.complete("opencode", %{"elicitationId" => " e1 "})
+    assert Task.await(task) == %{"action" => "cancel"}
+    assert UrlAuth.action("opencode") == nil
+
+    assert {:ok, %{"accepted" => false}} =
+             UrlAuth.accept(%{"instanceId" => "opencode", "elicitationId" => "e1"})
+  end
+
   describe "a sign-in page an agent asks for in a session" do
     @page %{"mode" => "url", "url" => "https://login.example.com", "elicitationId" => "e1"}
     @form %{
@@ -59,8 +81,10 @@ defmodule HalC2.Acp.UrlAuthTest do
       "requestedSchema" => %{"properties" => %{"name" => %{"type" => "string"}}}
     }
 
-    defp ask_session(state, params \\ @page) do
-      message = {:json_rpc, self(), {:request, 7, "elicitation/create", params}}
+    @names ["elicitation/create", "session/elicitation", "_session/elicitation"]
+
+    defp ask_session(state, params \\ @page, method \\ "elicitation/create") do
+      message = {:json_rpc, self(), {:request, 7, method, params}}
 
       assert {:noreply, ^state} = HalC2.Acp.ThreadRuntime.handle_info(message, state)
     end
@@ -73,6 +97,45 @@ defmodule HalC2.Acp.UrlAuthTest do
       assert_receive {:"$gen_cast", {:respond, 7, {:ok, %{"action" => "accept"}}}}
     end
 
+    test "is asked for under each name the protocol has had, and taken back so too" do
+      state = %{agent: "opencode", turn: nil}
+
+      for method <- @names, ended <- ["elicitation/complete", "session/elicitation/complete"] do
+        ask_session(state, @page, method)
+        await_action("e1")
+        message = {:json_rpc, self(), {:notification, ended, %{"elicitationId" => "e1"}}}
+        assert {:noreply, ^state} = HalC2.Acp.ThreadRuntime.handle_info(message, state)
+        assert_receive {:"$gen_cast", {:respond, 7, {:ok, %{"action" => "cancel"}}}}
+        assert UrlAuth.action("opencode") == nil
+      end
+    end
+
+    test "is refused as invalid when the request does not say what it asks" do
+      for params <- [
+            nil,
+            [],
+            %{},
+            %{"mode" => 7},
+            %{"mode" => "url"},
+            %{"mode" => "url", "url" => "https://login.example.com", "elicitationId" => 7},
+            %{"mode" => "form"},
+            %{@page | "url" => nil},
+            Map.put(@form, "message", %{})
+          ],
+          method <- @names do
+        ask_session(%{agent: "opencode", turn: nil}, params, method)
+
+        assert_received {:"$gen_cast", {:respond, 7, {:error, error}}}
+
+        assert error == %{
+                 "code" => -32602,
+                 "message" => "Invalid payload for ACP extension method '#{method}'."
+               }
+
+        assert UrlAuth.action("opencode") == nil
+      end
+    end
+
     # The code under review can have its agent ask, and the page would show on every
     # client as the provider's own sign-in.
     test "is refused in a sandboxed review, during a turn and after it" do
@@ -80,14 +143,35 @@ defmodule HalC2.Acp.UrlAuthTest do
             %{agent: "opencode", turn: %{review_sandbox: true}, review: true},
             %{agent: "opencode", turn: nil, review: true}
           ],
-          {mode, params} <- [{"url", @page}, {"form", @form}] do
-        ask_session(state, params)
+          params <- [@page, @form],
+          method <- @names do
+        ask_session(state, params, method)
 
         # Answered before the message was handled, so nothing is left to show a page.
-        assert_received {:"$gen_cast", {:respond, 7, {:error, %{"code" => -32602} = error}}}
-        assert error["message"] =~ "'#{mode}' was not advertised"
+        assert_received {:"$gen_cast", {:respond, 7, {:error, error}}}
+
+        assert error == %{
+                 "code" => -32601,
+                 "message" => "Method not found: #{method}"
+               }
+
         assert UrlAuth.action("opencode") == nil
       end
+    end
+
+    test "is not taken back by a sandboxed review's agent" do
+      task = ask("e1")
+      await_action("e1")
+      state = %{agent: "opencode", turn: nil, review: true}
+      message = {:notification, "elicitation/complete", %{"elicitationId" => "e1"}}
+
+      assert {:noreply, ^state} =
+               HalC2.Acp.ThreadRuntime.handle_info({:json_rpc, self(), message}, state)
+
+      :sys.get_state(UrlAuth)
+      assert %{"elicitationId" => "e1"} = UrlAuth.action("opencode")
+      UrlAuth.accept(%{"instanceId" => "opencode", "elicitationId" => "e1"})
+      assert Task.await(task) == %{"action" => "accept"}
     end
   end
 

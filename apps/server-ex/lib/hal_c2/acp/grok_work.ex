@@ -50,13 +50,14 @@ defmodule HalC2.Acp.GrokWork do
           | {:printed, task :: String.t(), String.t()}
           | {:ended, task :: String.t(), status, info}
           | {:told_ended, task :: String.t(), status, info}
-          | {:waited, task :: String.t()}
+          | {:killed, task :: String.t(), status, info}
+          | {:waited, task :: String.t(), :result | :report}
           | {:quiet, pos_integer}
 
   @typedoc """
   What to do: list a task whose call started it, or one only `:found` by checking on it;
-  add to its output or replace it; end it; come back with `{:waited, task}` or
-  `{:quiet, n}` after some ms; end the turn.
+  add to its output or replace it, which its result does after its end too; end it; come
+  back with `{:waited, task, what}` or `{:quiet, n}` after some ms; end the turn.
   """
   @type change ::
           {:listed, String.t(), info}
@@ -64,10 +65,12 @@ defmodule HalC2.Acp.GrokWork do
           | {:printed, String.t(), String.t()}
           | {:output, String.t(), String.t()}
           | {:ended, String.t(), status, info}
-          | {:wait, String.t(), pos_integer}
+          | {:wait, String.t(), :result | :report, pos_integer}
           | {:quiet, pos_integer, pos_integer}
           | :settle
 
+  # `ended` has each task's status and what Grok may still say of it: that it ended (its
+  # `:end`), and its `:result`.
   @doc "Nothing running, between turns; `ms` is how long its waits are."
   def new,
     do: %{running: MapSet.new(), ended: [], owed: %{}, turn: nil, quiet: nil, waits: 0, ms: @ms}
@@ -78,7 +81,7 @@ defmodule HalC2.Acp.GrokWork do
   @doc "The waits to ask for again when the runtime that asked for them is gone."
   def waits(work) do
     quiet = if work.quiet, do: [{:quiet, work.quiet, work.ms.quiet}], else: []
-    for({task, what} <- work.owed, do: {:wait, task, work.ms[what]}) ++ quiet
+    for({task, what} <- work.owed, do: {:wait, task, what, work.ms[what]}) ++ quiet
   end
 
   @doc "Takes an event: the work after it, and the changes it makes, in order."
@@ -101,7 +104,7 @@ defmodule HalC2.Acp.GrokWork do
 
   # A turn that starts Grok anew stops the one before, and goes on.
   def handle(work, :stopped) do
-    ended = for task <- work.running, do: {task, "interrupted"}
+    ended = for task <- work.running, do: {task, "interrupted", []}
     ended = keep(ended ++ work.ended)
     {%{work | running: MapSet.new(), ended: ended, owed: %{}, quiet: nil}, []}
   end
@@ -109,7 +112,7 @@ defmodule HalC2.Acp.GrokWork do
   def handle(work, {:started, task, info}) do
     case List.keyfind(work.ended, task, 0) do
       # Its end was ahead of its start.
-      {_, status} -> {work, [{:listed, task, info}, {:ended, task, status, %{}}]}
+      {_, status, _} -> {work, [{:listed, task, info}, {:ended, task, status, %{}}]}
       nil -> {run(work, task), if(running?(work, task), do: [], else: [{:listed, task, info}])}
     end
   end
@@ -124,7 +127,7 @@ defmodule HalC2.Acp.GrokWork do
       running?(work, task) ->
         {work, output(task, info)}
 
-      List.keymember?(work.ended, task, 0) or info[:command] == nil ->
+      known?(work, task) or info[:command] == nil ->
         {work, []}
 
       # One Grok never said it started.
@@ -136,11 +139,14 @@ defmodule HalC2.Acp.GrokWork do
   def handle(work, {:checked, task, nil, info}),
     do: {work, if(running?(work, task), do: output(task, info), else: [])}
 
-  # The result of a task Grok said ended is what the turn waited for.
-  def handle(work, {:checked, task, status, info}) do
-    {work, changes} = finish(work, task, status, info)
+  # The result of a task Grok said ended is what the turn waited for, and is the task's
+  # output whichever came first. Grok owes nothing on one it killed.
+  def handle(work, {kind, task, status, info}) when kind in [:checked, :killed] do
+    late = if kind == :checked and awaits?(work, task, :result), do: output(task, info), else: []
+    heard = if kind == :checked, do: [:end, :result], else: [:end]
+    {work, changes} = finish(work, task, status, info, heard)
     {work, quiet} = rest(%{work | owed: Map.delete(work.owed, task)})
-    {work, changes ++ quiet}
+    {work, late ++ changes ++ quiet}
   end
 
   def handle(work, {:ended, task, status, info}) do
@@ -152,31 +158,35 @@ defmodule HalC2.Acp.GrokWork do
       else: {work, changes}
   end
 
+  # Another notice may have said so before, but only this one has Grok fetch the result.
   def handle(work, {:told_ended, task, status, info}) do
-    known? = known?(work, task)
-    {work, changes} = finish(work, task, status, info)
-
-    if work.turn == nil or known?,
-      do: {work, changes},
-      else: owe(work, task, :result, changes)
+    owed? = work.turn != nil and (not known?(work, task) or awaits?(work, task, :end))
+    {work, changes} = finish(work, task, status, info, [:end])
+    if owed?, do: owe(work, task, :result, changes), else: {work, changes}
   end
 
-  def handle(work, {:waited, task}) when is_map_key(work.owed, task) do
+  # A wait for the report does not end the longer one for the result that replaced it.
+  def handle(work, {:waited, task, what}) when :erlang.map_get(task, work.owed) == what do
     work = %{work | owed: Map.delete(work.owed, task)}
     if held?(work) and work.owed == %{}, do: settle(work), else: {work, []}
   end
 
   def handle(%{turn: :answered, quiet: n} = work, {:quiet, n}), do: settle(work)
-  def handle(work, {wait, _}) when wait in [:waited, :quiet], do: {work, []}
+  def handle(work, {:quiet, _n}), do: {work, []}
+  def handle(work, {:waited, _task, _what}), do: {work, []}
 
   defp run(work, task), do: %{work | running: MapSet.put(work.running, task)}
   defp running?(work, task), do: MapSet.member?(work.running, task)
 
-  defp finish(work, task, status, info) do
+  # The first end counts; `heard` is what Grok will not say of the task again.
+  defp finish(work, task, status, info, heard \\ []) do
     running? = running?(work, task)
 
     ended =
-      if known?(work, task), do: work.ended, else: keep([{task, status} | work.ended])
+      case List.keyfind(work.ended, task, 0) do
+        nil -> keep([{task, status, [:end, :result] -- heard} | work.ended])
+        {_, first, left} -> List.keyreplace(work.ended, task, 0, {task, first, left -- heard})
+      end
 
     work = %{work | running: MapSet.delete(work.running, task), ended: ended}
     {work, if(running?, do: [{:ended, task, status, info}], else: [])}
@@ -185,12 +195,15 @@ defmodule HalC2.Acp.GrokWork do
   defp known?(work, task), do: List.keymember?(work.ended, task, 0)
   defp keep(ended), do: Enum.take(ended, @kept)
 
-  defp output(task, %{output: text}) when is_binary(text), do: [{:output, task, text}]
+  defp awaits?(work, task, what),
+    do: Enum.any?(work.ended, fn {ended, _, left} -> ended == task and what in left end)
+
+  defp output(task, %{output: text}) when text not in [nil, ""], do: [{:output, task, text}]
   defp output(_task, _info), do: []
 
   defp owe(work, task, what, changes) do
     {%{work | owed: Map.put(work.owed, task, what), quiet: nil},
-     changes ++ [{:wait, task, work.ms[what]}]}
+     changes ++ [{:wait, task, what, work.ms[what]}]}
   end
 
   defp settle(work), do: {%{work | turn: nil, owed: %{}, quiet: nil}, [:settle]}
@@ -311,15 +324,34 @@ defmodule HalC2.Acp.GrokWork do
 
   defp results(_output), do: []
 
-  # `=== Task <id> ===`, then its status and exit code, then `=== Output ===`.
+  # `=== Task <id> ===`, then its status and exit code, then `=== Output ===`. A task may
+  # print such a line itself, so none in an unnamed answer's output counts, past the first
+  # only another task asked for starts a section, and one named twice is left out: nothing
+  # says which is its own.
   defp sections(text, asked) do
-    case Regex.split(~r/===\s*Task\s+\S+\s*===/i, text) do
-      [whole] ->
-        with [task] <- asked, %{} = result <- section(task, whole), do: [result], else: (_ -> [])
+    header = ~r/^[ \t]*===[ \t]*Task[ \t]+(\S+)[ \t]*===[ \t\r]*$/im
 
-      [_before | parts] ->
-        names = Regex.scan(~r/===\s*Task\s+(\S+)\s*===/i, text, capture: :all_but_first)
-        Enum.zip_with(names, parts, fn [task], part -> section(task, part) end)
+    [before | rest] = Regex.split(header, text, include_captures: true)
+
+    parts =
+      for [line, part] <- Enum.chunk_every(rest, 2),
+          do: {header |> Regex.run(line) |> List.last(), line, part}
+
+    case if(before =~ ~r/===\s*Output\s*===/i, do: [], else: parts) do
+      [] ->
+        with [task] <- asked, do: [section(task, text)], else: (_ -> [])
+
+      [{first, _, part} | later] ->
+        named = Enum.frequencies_by(later, &elem(&1, 0))
+
+        later
+        |> Enum.reduce([{first, part}], fn {task, line, part}, [{open, text} | done] = parts ->
+          if task != first and task in asked and named[task] == 1,
+            do: [{task, part} | parts],
+            else: [{open, text <> line <> part} | done]
+        end)
+        |> Enum.reverse()
+        |> Enum.map(fn {task, text} -> section(task, text) end)
     end
   end
 

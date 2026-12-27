@@ -17,7 +17,7 @@ defmodule HalC2.Acp.AntigravityBackgroundTest do
     work = Path.join(dir, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-    Application.put_env(:hal_c2, :home, dir)
+    HalC2.Test.Env.put_app(:home, dir)
     File.write!(Path.join(dir, "config.json"), "{}")
     Application.put_env(:hal_c2, :settings_check_ms, nil)
 

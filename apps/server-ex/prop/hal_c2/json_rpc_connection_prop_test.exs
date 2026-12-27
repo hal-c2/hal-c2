@@ -12,7 +12,11 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   output after it (hal-c2#3367).
 
   The program may end the connection the same way by answering with a message longer than
-  its owner takes (`:max_message`): that call and every later one fail with it.
+  its owner takes (`:max_message`), or in a line that is not JSON (`:strict`): that call
+  and every later one fail with it.
+
+  And the ids of the calls, near the largest an agent that counts in 32 bits takes and
+  past those still waited on, before an upgrade or since: each is in range and its own.
   """
 
   # Not async: a kept program's run sets the MC's home and turns kept programs on.
@@ -48,6 +52,57 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     end
   end
 
+  @max_id 2_147_483_647
+
+  property "a call's id fits 32 bits and is no other open call's",
+    numtests: HalC2.Prop.numtests(30),
+    max_size: 12 do
+    forall {next, earlier, calls} <-
+             {near_the_end(), list(near_the_end()), list(elements(["id", "hold"]))} do
+      {:ok, conn} =
+        Connection.start_link(cmd: ["python3", "-u", @peer], handler: self(), program: "Peer")
+
+      :sys.replace_state(
+        conn,
+        &%{&1 | next_id: next, earlier: Map.new(earlier, fn id -> {id, :before} end)}
+      )
+
+      {ids, open, _next} =
+        Enum.reduce(calls, {[], MapSet.new(earlier), next}, fn method, {ids, open, next} ->
+          expected = expected_id(next, open)
+          reqids = Connection.request(conn, method, %{}, :call, :gen_server.reqids_new())
+          sent = :sys.get_state(conn).last_sent
+
+          if method == "id" do
+            {{:reply, {:ok, %{"id" => ^sent}}}, :call, _} =
+              :gen_server.receive_response(reqids, 5_000, true)
+
+            {[{sent, expected} | ids], open, expected + 1}
+          else
+            {[{sent, expected} | ids], MapSet.put(open, sent), expected + 1}
+          end
+        end)
+
+      Process.unlink(conn)
+      Connection.stop(conn)
+      flush(conn)
+
+      (Enum.all?(ids, fn {sent, expected} -> sent == expected and sent in 1..@max_id end) and
+         MapSet.size(open) ==
+           MapSet.size(MapSet.new(earlier)) + Enum.count(calls, &(&1 == "hold")))
+      |> when_fail(IO.puts("sent and expected, newest first: #{inspect(ids)}"))
+    end
+  end
+
+  defp near_the_end, do: oneof([integer(1, 4), integer(@max_id - 3, @max_id)])
+
+  # The first id not taken, from `next` on and round past the largest.
+  defp expected_id(next, open) do
+    next
+    |> Stream.iterate(&if(&1 >= @max_id, do: 1, else: &1 + 1))
+    |> Enum.find(&(&1 <= @max_id and &1 not in open))
+  end
+
   defp run(cmds, opts) do
     Process.flag(:trap_exit, true)
 
@@ -58,6 +113,7 @@ defmodule HalC2.JsonRpcConnectionPropTest do
           handler: self(),
           program: "Peer",
           stderr_tail: true,
+          strict: true,
           max_message: @limit
         ] ++
           opts
@@ -84,7 +140,8 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   end
 
   # --- model: the exit code the program was told to exit with (`:too_large`: it sent a
-  # message past the limit), and whether its stop was seen
+  # message past the limit, `:not_json`: a line that is not JSON), and whether its stop
+  # was seen
 
   def initial_state, do: %{exited: nil, down: false}
 
@@ -94,7 +151,8 @@ defmodule HalC2.JsonRpcConnectionPropTest do
         {:call, __MODULE__, :call, [integer(1, 9)]},
         {:call, __MODULE__, :program_exit, [integer(1, 3), boolean()]},
         {:call, __MODULE__, :exit_unanswered, [integer(1, 3)]},
-        {:call, __MODULE__, :answer_too_large, []}
+        {:call, __MODULE__, :answer_too_large, []},
+        {:call, __MODULE__, :answer_not_json, []}
       ])
 
   def command(%{down: false}),
@@ -103,7 +161,7 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   def command(_state), do: {:call, __MODULE__, :call, [integer(1, 9)]}
 
   def precondition(%{exited: code}, {:call, _, command, _})
-      when command in [:program_exit, :exit_unanswered, :answer_too_large],
+      when command in [:program_exit, :exit_unanswered, :answer_too_large, :answer_not_json],
       do: code == nil
 
   def precondition(%{exited: code, down: down}, {:call, _, :await_down, _}),
@@ -119,6 +177,9 @@ defmodule HalC2.JsonRpcConnectionPropTest do
 
   def next_state(state, _result, {:call, _, :answer_too_large, _}),
     do: %{state | exited: :too_large}
+
+  def next_state(state, _result, {:call, _, :answer_not_json, _}),
+    do: %{state | exited: :not_json}
 
   def next_state(state, _result, {:call, _, :await_down, _}), do: %{state | down: true}
   def next_state(state, _result, _call), do: state
@@ -143,6 +204,9 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   def postcondition(_state, {:call, _, :answer_too_large, _}, result),
     do: result == {:error, exit_error(:too_large)}
 
+  def postcondition(_state, {:call, _, :answer_not_json, _}, result),
+    do: result == {:error, exit_error(:not_json)}
+
   def postcondition(%{exited: code}, {:call, _, :await_down, _}, reason),
     do: reason == {:shutdown, {:ended, exit_error(code)}}
 
@@ -152,6 +216,12 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     do: %{
       "message" => "Peer sent a message too large to read",
       "tooLarge" => true,
+      "ended" => true
+    }
+
+  defp exit_error(:not_json),
+    do: %{
+      "message" => "Peer protocol operation 'decode-wire-message' failed.",
       "ended" => true
     }
 
@@ -198,6 +268,12 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   def answer_too_large do
     {conn, _ref} = Process.get(:conn)
     Connection.call(conn, "echo", String.duplicate("x", @limit), 5_000)
+  end
+
+  # The program writes a line that is not JSON in the place of its answer, and runs on.
+  def answer_not_json do
+    {conn, _ref} = Process.get(:conn)
+    Connection.call(conn, "print", %{"raw" => "Segmentation fault\n"}, 5_000)
   end
 
   # The connection's stop, so the calls after it find it gone.

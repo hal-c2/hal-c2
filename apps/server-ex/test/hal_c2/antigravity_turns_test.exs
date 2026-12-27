@@ -19,7 +19,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable)"])
     user_home = System.get_env("HOME")
     System.put_env("HOME", home)
-    Application.put_env(:hal_c2, :home, dir)
+    HalC2.Test.Env.put_app(:home, dir)
     File.write!(Path.join(dir, "config.json"), "{}")
     Application.put_env(:hal_c2, :settings_check_ms, nil)
 
@@ -154,6 +154,27 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     end
   end
 
+  # Asked again, it is allowed without the user, but only as Antigravity offers to: once.
+  test "an edit allowed for the session ends when Antigravity cannot be told so", ctx do
+    file = Path.join(ctx.work, "a.ts")
+    start_turn()
+
+    permission("e1", file, "allow_always")
+    {_, %{requests: requests}} = runtime()
+    [request] = Map.keys(requests)
+    accepted = %{"decision" => "acceptForSession"}
+    :ok = HalC2.Acp.ThreadRuntime.respond(@tid, request, accepted)
+    assert status("e1") == "running"
+
+    permission("e2", file, "allow_once")
+    assert status("e2") == "running"
+
+    permission("e3", file, "allow_always")
+    assert status("e3") == "cancelled"
+    assert {_, %{requests: none}} = runtime()
+    assert none == %{}
+  end
+
   describe "what Antigravity recorded of a turn" do
     @spent "request failed (code 429): Individual quota reached. Resets in 1h0m0s."
 
@@ -204,7 +225,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
       ref = Process.monitor(conn)
       silent()
 
-      assert_receive {:DOWN, ^ref, :process, _, _}, 10_000
+      assert_receive {:DOWN, ^ref, :process, _, _}, HalC2.Test.Wait.ms()
       assert run("m1")["status"] == "failed"
       assert run("m1")["failure"] =~ "Antigravity stopped responding"
       assert {_, %{conn: nil, turn: nil, session_id: nil}} = runtime()
@@ -356,7 +377,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
   defp check(run) do
     {pid, _} = runtime()
     send(pid, {:antigravity_silence, run})
-    :sys.get_state(pid)
+    :sys.get_state(pid, HalC2.Test.Wait.ms())
   end
 
   defp start_turn(message \\ "m1") do
@@ -400,6 +421,26 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
 
   defp ask(path), do: agent({:request, "ask-#{path}", "fs/read_text_file", %{"path" => path}})
 
+  defp permission(id, path, kind) do
+    {_, state} = runtime()
+
+    call = %{
+      "toolCallId" => id,
+      "title" => "Edit #{Path.basename(path)}",
+      "kind" => "edit",
+      "status" => "pending",
+      "content" => [%{"type" => "diff", "path" => path, "oldText" => nil, "newText" => "one"}]
+    }
+
+    params = %{
+      "sessionId" => state.session_id,
+      "toolCall" => call,
+      "options" => [%{"optionId" => "allow", "name" => "Allow", "kind" => kind}]
+    }
+
+    agent({:request, "ask-#{id}", "session/request_permission", params})
+  end
+
   defp update(update) do
     {_, state} = runtime()
 
@@ -412,7 +453,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
   defp agent(message) do
     {pid, state} = runtime()
     send(pid, {:json_rpc, state.conn, message})
-    :sys.get_state(pid)
+    :sys.get_state(pid, HalC2.Test.Wait.ms())
   end
 
   defp status(id) do
@@ -426,7 +467,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
 
   defp runtime do
     case Registry.lookup(HalC2.Acp.Registry, @tid) do
-      [{pid, _}] -> {pid, :sys.get_state(pid)}
+      [{pid, _}] -> {pid, :sys.get_state(pid, HalC2.Test.Wait.ms())}
       [] -> nil
     end
   end
@@ -439,7 +480,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
       receive do
         {:hal_c2_stream, @tid, _} -> await(fun)
       after
-        10_000 -> flunk("timed out")
+        HalC2.Test.Wait.ms() -> flunk("timed out")
       end
     end
   end

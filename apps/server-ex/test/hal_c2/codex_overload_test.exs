@@ -119,6 +119,35 @@ defmodule HalC2.CodexOverloadTest do
     assert [%{"status" => "completed", "title" => "Provider recovered"}] = retry_entries()
   end
 
+  # The turn Codex gave up on used tokens too: it keeps them, and the retry counts its own.
+  test "a retried turn records only the tokens the retry used", %{work: work} do
+    {pid, runtime, _run} = running_turn(work)
+    report_total(pid, runtime, 900, 40)
+    overload(pid, runtime)
+    %{overload: %{hold: hold}} = :sys.get_state(pid)
+    send(pid, {:overload_retry, hold})
+
+    retried =
+      await_state(
+        pid,
+        &match?(%{overload: %{hold: nil}, turn: %{native_turn_id: id}} when is_binary(id), &1)
+      )
+
+    report_total(pid, retried, 1500, 90)
+    turn = %{"id" => retried.turn.native_turn_id, "status" => "completed"}
+    notify(pid, retried, "turn/completed", %{"turn" => turn})
+    GenServer.call(pid, :settle)
+
+    assert [
+             %{"usageStatus" => "partial", "inputTokens" => 900, "outputTokens" => 40},
+             %{"usageStatus" => "complete", "inputTokens" => 600, "outputTokens" => 50}
+           ] =
+             "provider-turn"
+             |> list()
+             |> Enum.sort_by(& &1["ordinal"])
+             |> Enum.map(& &1["turnTokenUsage"])
+  end
+
   # A queued run that failed while waiting to retry read as one whose provider never
   # started ("Queued provider could not start"): its runtime names no provider turn then.
   test "a queued run the app-server leaves while it waits to retry keeps Codex's failure",
@@ -210,6 +239,16 @@ defmodule HalC2.CodexOverloadTest do
     })
 
     GenServer.call(pid, :settle)
+  end
+
+  # Codex reports the conversation's running total in the running turn.
+  defp report_total(pid, runtime, input, output) do
+    total = %{"inputTokens" => input, "outputTokens" => output, "totalTokens" => input + output}
+
+    notify(pid, runtime, "thread/tokenUsage/updated", %{
+      "turnId" => runtime.turn.native_turn_id,
+      "tokenUsage" => %{"total" => total, "last" => total}
+    })
   end
 
   # Codex says something in the running turn.

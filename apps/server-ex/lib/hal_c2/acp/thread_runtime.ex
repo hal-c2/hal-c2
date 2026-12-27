@@ -30,6 +30,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   require Logger
 
   import HalC2.Acp.ClientPolicy, only: [contained?: 1]
+  import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
@@ -37,17 +38,20 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
-  alias HalC2.Acp.Antigravity.{ClientFiles, Reads, Silence, TurnRecord}
+  alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
-  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
+  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
   alias HalC2.Acp.Form
-  alias HalC2.Acp.GrokWork
+  alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.{SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 26
+  @state_version 28
+
+  # How many ended tasks of Grok's keep their turn item for a late result.
+  @ended_tasks 128
   @registry HalC2.Acp.Registry
 
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
@@ -333,6 +337,11 @@ defmodule HalC2.Acp.ThreadRuntime do
        # them; and what ended since the turn, `{description, status}`, still to be told.
        grok_work: GrokWork.new(),
        finished: [],
+       # What was wrong with the updates this agent process had dropped: each is logged once.
+       warned: [],
+       # The turn items of the last of them that ended, `{task, item id}`, newest first:
+       # Grok may send a task's result after its end.
+       ended_tasks: [],
        # Grok's prompt completion: the id this turn's prompt carries, the next
        # one's number, and the ids of prompts already completed (newest last),
        # so a repeated notice cannot end a later turn.
@@ -721,14 +730,16 @@ defmodule HalC2.Acp.ThreadRuntime do
       {{:permission, rpc_id, options, tool}, requests} ->
         decision = response["decision"] || "decline"
 
-        Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
+        answer = decided(state, options, decision)
+        Connection.respond(state.conn, rpc_id, {:ok, answer})
 
         state =
           %{state | requests: requests}
           |> remember_allowed(tool, decision)
           |> ClientAccess.answered(request_id, decision)
+          |> resolve_request(request_id, decision)
 
-        {:reply, :ok, resolve_request(state, request_id, decision)}
+        {:reply, :ok, refuse_edit(state, rpc_id, decision, answer)}
 
       {{rpc_id, options}, requests} ->
         decision = response["decision"] || "decline"
@@ -759,7 +770,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_info(
         {:json_rpc, _conn, {:notification, "session/update", %{"update" => update} = params}},
         state
-      ) do
+      )
+      when is_map(update) do
     # Antigravity's tool data is bounded before anything of it is stored.
     {update, state} =
       if Antigravity.antigravity?(state.agent),
@@ -767,7 +779,12 @@ defmodule HalC2.Acp.ThreadRuntime do
           {HalC2.Acp.Antigravity.Protocol.normalize_update(update), Silence.heard(state, update)},
         else: {update, state}
 
+    flaw = UpdateShape.flaw(%{"update" => update})
+
     cond do
+      flaw != nil ->
+        {:noreply, dropped_update(state, flaw)}
+
       SessionOpening.replay?(params) or
           (state.replaying and update["sessionUpdate"] in @replayed) ->
         {:noreply, state}
@@ -822,6 +839,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  def handle_info({:json_rpc, _conn, {:notification, "session/update", params}}, state),
+    do: {:noreply, dropped_update(state, UpdateShape.flaw(params))}
+
   # Grok's background tasks: one it moved to the background, one that ended.
   def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
       when method in @xai_backgrounded do
@@ -844,6 +864,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     status = if status in [nil, "running"], do: "completed", else: status
     {:noreply, if(is_binary(task), do: grok(state, {:ended, task, status, %{}}), else: state)}
   end
+
+  # A wait asked for before v27 did not say what it was for.
+  def handle_info({:grok_wait, {:waited, task}}, state),
+    do: handle_info({:grok_wait, {:waited, task, state.grok_work.owed[task]}}, state)
 
   def handle_info({:grok_wait, event}, state), do: {:noreply, grok(state, event)}
 
@@ -885,41 +909,43 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, permission(conn, id, params, state)}
   end
 
-  # The code under review could have its agent ask for a sign-in page, which would show
-  # on every client as the provider's own: a sandboxed review is advertised none
-  # (`launch/4`) and refused all.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", params}},
-        %{review: true} = state
-      ) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
-    {:noreply, state}
+  def handle_info({:json_rpc, conn, {:request, id, method, params}}, state)
+      when is_request(method) do
+    cond do
+      # The code under review could have its agent ask for a sign-in page, which would show
+      # on every client as the provider's own: a sandboxed review is advertised none
+      # (`launch/4`) and refused all.
+      state[:review] == true ->
+        Connection.respond(conn, id, Elicitation.unserved(method))
+        {:noreply, state}
+
+      not Elicitation.valid?(params) ->
+        Connection.respond(conn, id, Elicitation.invalid(method))
+        {:noreply, state}
+
+      # Answered off this process: the user may take minutes to open the page.
+      params["mode"] == "url" ->
+        instance = state.agent
+
+        Task.start(fn ->
+          Connection.respond(conn, id, {:ok, UrlAuth.request(instance, params)})
+        end)
+
+        {:noreply, state}
+
+      params["mode"] == "form" ->
+        {:noreply, ask_form(conn, id, params, state)}
+
+      # A mode `launch/4` did not advertise is invalid params.
+      true ->
+        Connection.respond(conn, id, UrlAuth.unadvertised(params))
+        {:noreply, state}
+    end
   end
 
-  # Answered off this process: the user may take minutes to open the page.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}},
-        state
-      ) do
-    instance = state.agent
-
-    Task.start(fn ->
-      Connection.respond(conn, id, {:ok, HalC2.Acp.UrlAuth.request(instance, params)})
-    end)
-
-    {:noreply, state}
-  end
-
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "form"} = params}},
-        state
-      ) do
-    {:noreply, ask_form(conn, id, params, state)}
-  end
-
-  # A mode `launch/4` did not advertise is invalid params.
-  def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
+      when is_end(method) do
+    if state[:review] != true, do: UrlAuth.complete(state.agent, params)
     {:noreply, state}
   end
 
@@ -1187,7 +1213,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     if String.starts_with?(line, HalC2.Acp.Antigravity.auth_prefix()) do
       {:noreply, state}
     else
-      failure = "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+      # A registry agent's calls fail so too (`exits/1`).
+      failure =
+        if HalC2.Acp.driver(state.agent) == "acpRegistry",
+          do: Connection.undecoded(HalC2.Acp.program(state.agent)),
+          else: "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+
       Process.unlink(conn)
       Connection.stop(conn)
       state = let_go(state)
@@ -2131,6 +2162,24 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> migrate()
   end
 
+  # Of a task that ended before, nothing more is waited for, as it was then.
+  defp migrate(%{v: 26} = state) do
+    ended =
+      Enum.map(state.grok_work.ended, fn
+        {task, status} -> {task, status, []}
+        entry -> entry
+      end)
+
+    state
+    |> Map.merge(%{v: 27, grok_work: %{state.grok_work | ended: ended}})
+    |> Map.put_new(:ended_tasks, [])
+    |> migrate()
+  end
+
+  # A runtime from before has logged no dropped update.
+  defp migrate(%{v: 27} = state),
+    do: state |> Map.put_new(:warned, []) |> Map.put(:v, 28) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -2328,10 +2377,11 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A registry agent's connection fails its calls with how the agent ended, in the ACP
   # client's words ("ACP process exited with code 1", "ACP input stream ended."), and
-  # keeps its error output for the failure. Built-in agents keep their own wording.
+  # keeps its error output for the failure. A line of it that is not JSON ends it too.
+  # Built-in agents keep their own wording.
   defp exits(instance) do
     if HalC2.Acp.driver(instance) == "acpRegistry",
-      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100],
+      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100, strict: true],
       else: []
   end
 
@@ -2416,14 +2466,13 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # (`HalC2.Acp.UrlAuth`), a form as questions in the thread
                   # (`HalC2.Acp.Form`).
                   "elicitation" => %{"url" => %{}, "form" => %{}},
-                  # Antigravity edits workspace files through HAL-C2 in chat
-                  # sessions, a registry agent also runs commands through it, and an
-                  # agent in a sandbox does both itself.
+                  # An agent sends its notices only to a client that takes them.
+                  "session" => %{"notices" => %{}},
+                  # An agent in a sandbox reads files itself. A registry agent writes
+                  # files and runs commands through HAL-C2; every other does both itself.
                   "fs" => %{
                     "readTextFile" => not contained?(context),
-                    "writeTextFile" =>
-                      client != nil or
-                        (Antigravity.antigravity?(instance) and not contained?(context))
+                    "writeTextFile" => client != nil
                   },
                   "terminal" => client != nil
                 }
@@ -2443,6 +2492,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        %{
          state
          | conn: conn,
+           warned: [],
            agent: instance,
            agent_id: agent_id(instance),
            kimi: Kimi.agent?(instance),
@@ -2460,6 +2510,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        |> Map.put(:review, review?)
        |> Map.put(:client, client)
        |> Map.put(:auth_methods, init["authMethods"])
+       # What release this is, nil for a runtime an upgrade carried (`prompt_capabilities/1`).
+       |> Map.put(:release, get_in(init, ["agentInfo", "version"]))
        # OpenCode's major version, nil until known (a runtime an upgrade carried has none).
        |> Map.put(:opencode, OpenCode.major(get_in(init, ["agentInfo", "version"])))}
     else
@@ -3908,6 +3960,27 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # A session notice. It has no id, so each is an item of its own, and the message the
+  # agent is writing goes on past it.
+  defp update(%{"sessionUpdate" => "notice", "title" => title} = notice, state)
+       when is_binary(title) do
+    title = title |> String.trim() |> String.slice(0, 1_024)
+    description = if is_binary(notice["description"]), do: notice["description"], else: ""
+    description = description |> String.trim() |> String.slice(0, 4_096)
+
+    if title == "" do
+      state
+    else
+      message = if description == "", do: title, else: "#{title}\n\n#{description}"
+      native = "session-notice:#{state.turn.ids.run}:#{map_size(state.items)}"
+
+      state
+      |> flush()
+      |> ensure_item(native, :notice, %{"title" => title, "message" => message})
+      |> finish_item(native, "completed", & &1)
+    end
+  end
+
   # A warning the agent itself announces for the thread (a HAL-C2 update, which
   # the Cursor agent sends when its sandbox cannot run): a system notice.
   defp update(%{"sessionUpdate" => "notice", "message" => message}, state)
@@ -4108,6 +4181,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> next_segment(id)
       |> flush()
       |> ensure_item(id, kind, fields)
+      |> place_edit(call)
       |> note_asks(id, call)
       |> note_read(id, call)
 
@@ -4126,6 +4200,63 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       true ->
         state
+    end
+  end
+
+  # An edit Antigravity asks about before it announces it shows from the asking on, under
+  # the request it asked with: `refuse_edit/4` ends one that is not allowed.
+  defp announce_edit(state, rpc_id, %{"toolCallId" => id} = call) do
+    with true <- antigravity_turn?(state) and not Map.has_key?(state.items, id),
+         {:file, fields} <- tool_shape(call, state) do
+      state = state |> next_segment(id) |> flush() |> ensure_item(id, :file, fields)
+      %{state | items: Map.update!(state.items, id, &Map.put(&1, :asked, rpc_id))}
+    else
+      _ -> state
+    end
+  end
+
+  defp announce_edit(state, _rpc_id, _call), do: state
+
+  # Antigravity may never name an edit it did not announce and was not allowed: it does not
+  # stay running. One the user accepted is not allowed either when Antigravity offered no
+  # option that says so, and is told "cancelled".
+  defp refuse_edit(state, rpc_id, decision, answer) do
+    refused? =
+      decision not in ~w(accept acceptForSession acceptAlways) or
+        match?(%{"outcome" => %{"outcome" => "cancelled"}}, answer)
+
+    case refused? && Enum.find(state.items, &match?({_, %{asked: ^rpc_id}}, &1)) do
+      {id, _} -> finish_item(state, id, "cancelled", & &1)
+      _ -> state
+    end
+  end
+
+  # An edit Antigravity makes itself shows as a diff from before it runs, while the file
+  # still says where the edit goes (`EditDiff`). The first one placed stands.
+  defp place_edit(state, %{"toolCallId" => id} = call) do
+    with true <- antigravity_turn?(state) and not contained?(state.turn),
+         true <- call["status"] in [nil, "pending"],
+         %{kind: :file, id: item_id} = item when not is_map_key(item, :diff) <- state.items[id],
+         %{} = fields <- EditDiff.fields(call, state.turn.cwd) do
+      commit(state, fn stream ->
+        [Orchestration.upsert(stream, "turn-item", item_id, &Map.merge(&1, fields))]
+      end)
+
+      %{state | items: Map.put(state.items, id, Map.put(item, :diff, fields["diffStr"]))}
+    else
+      _ -> state
+    end
+  end
+
+  defp place_edit(state, _call), do: state
+
+  # The diff an edit's approval carries. The change itself keeps one that is longer.
+  @max_asked_diff 8_000
+
+  defp asked_diff(state, call) do
+    case state.items[call["toolCallId"]] do
+      %{diff: diff} when byte_size(diff) <= @max_asked_diff -> %{"diff" => diff}
+      _ -> %{}
     end
   end
 
@@ -4224,7 +4355,7 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = state |> note_asks(id, call) |> note_read(id, call)
+    state = state |> place_edit(call) |> note_asks(id, call) |> note_read(id, call)
 
     cond do
       Reads.served?(state, id) ->
@@ -5167,6 +5298,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     do: grok_output(state, task, &Map.put(&1, "output", bounded_output(text)))
 
   defp grok_change({:ended, task, status, info}, state) do
+    ended = for item <- [grok_item(state, task)], item, do: {task, item}
+    state = %{state | ended_tasks: Enum.take(ended ++ state.ended_tasks, @ended_tasks)}
+
     end_task(state, task, status, fn item ->
       cond do
         info[:said] -> appended(item, info.said)
@@ -5176,7 +5310,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  defp grok_change({:wait, task, ms}, state), do: grok_wait(state, {:waited, task}, ms)
+  defp grok_change({:wait, task, what, ms}, state),
+    do: grok_wait(state, {:waited, task, what}, ms)
+
   defp grok_change({:quiet, n, ms}, state), do: grok_wait(state, {:quiet, n}, ms)
   defp grok_change(:settle, state), do: complete_turn(state)
 
@@ -5186,15 +5322,23 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok_output(state, task, fun) do
-    item =
-      case state.tasks[task] do
-        id when is_binary(id) -> state.items[id][:id]
-        %{id: id} -> id
-        _ -> nil
-      end
+    # A rewind may have removed the item.
+    fun = fn item -> item && fun.(item) end
 
-    if item, do: commit(state, &[Orchestration.upsert(&1, "turn-item", item, fun)])
+    if item = grok_item(state, task),
+      do: commit(state, &[Orchestration.upsert(&1, "turn-item", item, fun)])
+
     state
+  end
+
+  # The turn item of a task that runs, or of one that ended.
+  defp grok_item(state, task) do
+    case state.tasks[task] do
+      id when is_binary(id) -> state.items[id][:id]
+      %{id: id} -> id
+      {:roster, _, _} -> nil
+      nil -> with {_, item} <- List.keyfind(state.ended_tasks, task, 0), do: item
+    end
   end
 
   defp appended(item, text) do
@@ -5288,7 +5432,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     events =
       case grok?(state) && (state.items[id][:asks] || GrokWork.asks(call)) do
         {:kills, ids} ->
-          for task <- GrokWork.killed(call, ids), do: {:ended, task, "cancelled", %{}}
+          for task <- GrokWork.killed(call, ids), do: {:killed, task, "cancelled", %{}}
 
         {:checks, ids} ->
           GrokWork.checked(call, ids)
@@ -6006,7 +6150,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         :file ->
           entity
-          |> Map.put("diffStr", output || entity["diffStr"] || "")
+          |> Map.put("diffStr", state.items[id][:diff] || output || entity["diffStr"] || "")
           # A file named only once the call completes (a generated image's path).
           |> then(fn entity ->
             case call do
@@ -6100,6 +6244,21 @@ defmodule HalC2.Acp.ThreadRuntime do
        do: commands
 
   defp available_commands(_update), do: nil
+
+  # An update HAL-C2 cannot use is left out of the turn, which goes on. The log says what
+  # was wrong with it, once for each agent process, and never what the agent sent.
+  defp dropped_update(state, flaw) do
+    if flaw in state.warned do
+      state
+    else
+      Logger.warning(
+        ~s(#{state.agent} sent an update that was dropped: #{flaw} for ) <>
+          ~s(method "session/update")
+      )
+
+      %{state | warned: [flaw | state.warned]}
+    end
+  end
 
   defp offer(state, commands) do
     HalC2.Acp.put_commands(state.agent, commands)
@@ -6232,6 +6391,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp permission_ask(conn, id, params, state, options, call) do
+    state = state |> announce_edit(id, call) |> place_edit(call)
     announced = announced_ask(state, call)
 
     {kind, prompt} =
@@ -6249,7 +6409,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       {conn, id, options},
       call,
       {kind, prompt},
-      &open_request(&1, "#{id}", kind, prompt, choices),
+      &open_request(&1, "#{id}", kind, prompt, choices, asked_diff(state, call)),
       ClientPolicy.covers(announced || call)
     )
   end
@@ -6259,8 +6419,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # client (`HalC2.Acp.ClientAccess`).
   defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
     if goes_ahead?(state, call, tool, covers) do
-      Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
-      state
+      answer = decided(state, options, "accept")
+      Connection.respond(conn, id, {:ok, answer})
+      refuse_edit(state, id, "accept", answer)
     else
       {state, request_id} = state |> flush() |> open.()
       request = {:permission, id, options, tool}
@@ -6732,7 +6893,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     cond do
       Antigravity.antigravity?(turn.ids.driver) ->
-        case HalC2.Acp.Antigravity.attachment_blocks(attachments) do
+        video? = get_in(capabilities || %{}, ["promptCapabilities", "video"]) == true
+
+        case HalC2.Acp.Antigravity.attachment_blocks(attachments, video?) do
           {:ok, blocks} -> {:ok, text ++ blocks}
           {:error, _} = error -> error
         end
@@ -6782,21 +6945,33 @@ defmodule HalC2.Acp.ThreadRuntime do
   # An OpenCode instance of any id: its driver, never the id, says it is OpenCode.
   defp opencode?(state), do: HalC2.Acp.driver(state.agent) == "opencode"
 
-  # Grok reports at start-up that it takes no images, but it does.
+  # Grok reports at start-up that it takes no images, but it does. ACP has no word for
+  # video: whether Antigravity takes one is known from its release and model.
   defp prompt_capabilities(state) do
-    if grok?(state) do
-      capabilities = state.capabilities || %{}
-      prompt = Map.put(capabilities["promptCapabilities"] || %{}, "image", true)
-      Map.put(capabilities, "promptCapabilities", prompt)
-    else
-      state.capabilities
+    cond do
+      grok?(state) ->
+        prompt_capability(state.capabilities, "image", true)
+
+      antigravity_turn?(state) ->
+        video? = HalC2.Acp.Antigravity.takes_video?(state[:release], state.model, state.options)
+        prompt_capability(state.capabilities, "video", video?)
+
+      true ->
+        state.capabilities
     end
+  end
+
+  defp prompt_capability(capabilities, name, value) do
+    capabilities = capabilities || %{}
+    prompt = Map.put(capabilities["promptCapabilities"] || %{}, name, value)
+    Map.put(capabilities, "promptCapabilities", prompt)
   end
 
   # Sends the turn's prompt; its answer ends the turn (`answer/3`). It is in the
   # connection's mailbox before this returns, and a steer or a cancel this process sends
   # the same connection later lands behind it, so the agent reads the prompt first.
   defp prompt(state, turn) do
+    turn = if grok?(state), do: grok_skill(turn), else: turn
     state = %{titled(state) | leaf: leaf(state)} |> watch_wire()
     current = instruction_state(state, turn)
     slash? = String.starts_with?(String.trim_leading(turn.text || ""), "/")
@@ -6849,6 +7024,14 @@ defmodule HalC2.Acp.ThreadRuntime do
         end_turn(never_got(state), "failed", message)
     end
   end
+
+  # A Grok message that starts by naming a skill, as Grok's own command for it.
+  defp grok_skill(%{text: text} = turn) when is_binary(text) do
+    instance = HalC2.Orchestration.Entities.instance(turn.ids)
+    %{turn | text: GrokSkills.command(text, instance, turn.cwd, turn[:project_id])}
+  end
+
+  defp grok_skill(turn), do: turn
 
   # Where Antigravity's record of the session stands before the prompt (`TurnRecord`).
   defp recorded_from(state) do

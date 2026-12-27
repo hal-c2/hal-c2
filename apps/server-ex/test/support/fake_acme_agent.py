@@ -289,6 +289,7 @@ def filled(value):
 #   {"permit": {...}, "options": [...], "bare": bool, "as": NAME}  announces the tool call and
 #                        asks permission for it, "bare" by its id alone
 #   {"update": {...}}    a session update
+#   {"notify": METHOD, "params": {...}}  a notification by any other method
 #   {"hear": PIPE}       waits until a command writes a line to the pipe
 #   {"tell": PIPE}       writes a line to the pipe
 #   {"exit": CODE}       the agent's process ends
@@ -316,6 +317,8 @@ def run_script():
                              "toolCall": {"toolCallId": call["toolCallId"]} if step.get("bare") else call}})
         elif "update" in step:
             update(sid, filled(step["update"]))
+        elif "notify" in step:
+            send({"method": step["notify"], "params": step.get("params", {})})
         elif "hear" in step:
             open(step["hear"]).readline()
         elif "tell" in step:
@@ -602,12 +605,34 @@ def initialize_result():
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
+# "cues": a pipe that directs a "wait" turn while it runs. Each line is a list of session
+# updates, sent as given, or the string "end", which ends the turn.
+def take_cues():
+    global held
+    while True:
+        with open(CONTROL["cues"]) as pipe:
+            for cue in map(json.loads, pipe):
+                pid, sid = held
+                if cue == "end":
+                    held = None
+                    finish(pid, sid, "")
+                else:
+                    for u in cue:
+                        update(sid, u)
+
+if "cues" in CONTROL:
+    threading.Thread(target=take_cues, daemon=True).start()
+
 formed = {}
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
-         "params": params, "result": msg.get("result"), "error": msg.get("error")})
+         "params": params, "result": msg.get("result"), "error": msg.get("error"), "hasId": "id" in msg})
+
+    # "maxId": the largest request id it can read; a request with a larger one is lost on it.
+    if isinstance(mid, int) and mid > CONTROL.get("maxId", mid):
+        continue
 
     # "tells": {method: pipe}, a line written to the pipe as the request comes; the pipe is
     # held open, so who reads it also learns when this agent ends.

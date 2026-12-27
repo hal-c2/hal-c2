@@ -277,6 +277,13 @@ defmodule HalC2.Orchestration.NativeSubagent do
   """
   def run(entity), do: entity["resumedRunId"] || entity["runId"]
 
+  @doc "Whether the provider ran a subagent of its own in run `run` of thread `state`."
+  def ran?(state, run) do
+    state
+    |> StreamState.list("subagent")
+    |> Enum.any?(&(&1["origin"] == "provider_native" and run(&1) == run))
+  end
+
   @doc "The `{kind, id}`s of provider subagent `id` in its parent thread: it, its node and item."
   def keys(id), do: [{"subagent", id}, {"node", id}, {"turn-item", "turn-item:subagent:#{id}"}]
 
