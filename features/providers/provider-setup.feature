@@ -74,7 +74,6 @@ Feature: Provider setup, updates and sign-in
     Then no sign-in or installation is started
 
   # Upstream #18851: disabled providers skip periodic health checks; manual refresh and enabling still check them.
-  @backlog
   Scenario: A disabled provider is not checked on a schedule
     Given Grok is disabled and a client is watching provider status
     When the periodic provider check runs
@@ -456,7 +455,7 @@ Feature: Provider setup, updates and sign-in
     Then the user is told "Provider setup is already in progress."
     And the first sign-in keeps running
 
-  @backlog @mc
+  @mc
   Scenario: Instances that share a login are told when it changed
     Given two instances of a provider share one login
     When the login of one of them changes
@@ -650,7 +649,6 @@ Feature: Provider setup, updates and sign-in
     Then "me@example.com" is shown
 
   # Upstream #15416: a provider no package manager is proven for falls back to its own updater
-  @backlog
   Scenario: A provider installed by its own installer is updated by its own updater
     Given a provider whose package manager cannot be proven
     When the user updates it
@@ -750,7 +748,7 @@ Feature: Provider setup, updates and sign-in
     And updates target the installation the shim actually runs
 
   # Upstream #36392: provider sign-in opens only HTTP and HTTPS addresses.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Provider sign-in opens only HTTP and HTTPS addresses
     Given an environment supplies a sign-in address with a script scheme
     When the user tries to open it

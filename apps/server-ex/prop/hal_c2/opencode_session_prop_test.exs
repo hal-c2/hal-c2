@@ -419,7 +419,7 @@ defmodule HalC2.OpencodeSessionPropTest do
     {:ok, _} =
       HalC2.Settings.put(
         %{"providers" => %{"opencode" => %{"enabled" => true, "binaryPath" => bin}}},
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     # Read once while it works: a later read of its models would be one more start.

@@ -48,6 +48,10 @@ mod TURNS is
   ops begin await retry again gaveup : -> Ph [ctor] .
   op disp : Rid Ph -> Item [ctor] .
 
+  --- A start the effects worker had, waiting or running, when it crashed: TurnWatch has
+  --- yet to act on it. Its call may be in the runtime's mailbox, or under way there.
+  op lost : Rid -> Item [ctor] .
+
   --- The task a run's end starts (finished/4): start_next/1.
   op next : -> Item [ctor] .
 
@@ -260,6 +264,7 @@ mod TURNS is
   eq wipe(icall(Y) C) = wipe(C) .
   eq wipe(claim(R) C) = wipe(C) .
   eq wipe(down(R) C) = wipe(C) .
+  eq wipe(lost(R) C) = wipe(C) .
   eq wipe(next C) = wipe(C) .
   eq wipe(stopper(B) C) = wipe(C) .
   eq wipe(archiving C) = wipe(C) .
@@ -382,6 +387,13 @@ mod TURNS is
   --- handle_info({:DOWN, ...}) for a crash: a task abandons the run.
   rl [abandon] : { down(R) C } => { abandon(R, failed, C) } .
 
+  --- handle_info({:DOWN, ...}) for the effects worker (`starting/2`): a task ends the run
+  --- as failed if no runtime started it (`unstarted: true`).
+  rl [start-lost] : { lost(R) C } => { endUnstarted(R, C) } .
+  op endUnstarted : Rid Conf -> Conf .
+  eq endUnstarted(R, run(R, starting, H, G) C) = abandon(R, failed, run(R, starting, H, G) C) .
+  eq endUnstarted(R, C) = C [owise] .
+
   --- end_abandoned/0: a running run with no runtime process and no live claim fails.
   crl [end-abandoned] :
     { timer(ready) rt(none) run(R, running, H, G) C }
@@ -425,6 +437,9 @@ mod TURNS is
   --- start_turn/2's call to the runtime times out (60 s).
   rl [time-out] : disp(R, await) faults(s F) => disp(R, gaveup) faults(F) .
   rl [time-out] : disp(R, again) faults(s F) => disp(R, gaveup) faults(F) .
+
+  --- The effects worker crashes with the start, however far it came.
+  rl [lose-start] : disp(R, P) faults(s F) => lost(R) faults(F) .
 
   --- The provider refuses the turn: the runtime finishes it as failed and replies.
   rl [refused] :
@@ -482,6 +497,7 @@ mod TURNS is
   eq settled({ icall(Y) C }) = false .
   eq settled({ next C }) = false .
   eq settled({ down(R) C }) = false .
+  eq settled({ lost(R) C }) = false .
   eq settled({ stopper(B) C }) = false .
   eq settled({ archiving C }) = false .
   eq settled({ releasing C }) = false .

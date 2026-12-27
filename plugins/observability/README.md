@@ -8,7 +8,8 @@ HAL-C2 sends no product telemetry to its maintainers, and this plugin sends
 data only where you point it: the OTLP endpoints in its settings. An endpoint
 left empty exports nothing, and with the plugin off or absent the MC sends
 nothing anywhere (it still records spans in its local trace file for
-Diagnostics, which stays in core).
+Diagnostics, which stays in core). `OTEL_SDK_DISABLED=true` in the MC's
+environment turns the export off too.
 
 Only traces have a producer today (the spans clients post to the MC). The
 metrics and logs endpoints are kept in the settings and shown as configured

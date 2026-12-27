@@ -356,6 +356,65 @@ defmodule HalC2.ProviderInstancesTest do
     end
   end
 
+  test "the periodic check starts no Codex or Claude that is off, unless a project has it on",
+       %{tmp_dir: dir} do
+    starts = Path.join(dir, "starts")
+
+    for {id, driver, fake} <- [
+          {"work", "codex", @fake_codex},
+          {"home", "claudeAgent", @fake_claude}
+        ] do
+      path = Path.join(dir, id)
+
+      File.write!(path, """
+      #!/bin/sh
+      if [ "$1" = "--version" ]; then echo "codex-cli 9.0.0"; exit 0; fi
+      echo #{sh(id)} >> #{sh(starts)}
+      exec python3 -u #{sh(fake)} "$@"
+      """)
+
+      File.chmod!(path, 0o755)
+      entry = %{"driver" => driver, "enabled" => false, "config" => %{"binaryPath" => path}}
+      {:ok, _} = Settings.update(&put_in(&1, [Access.key("providerInstances", %{}), id], entry))
+    end
+
+    test = self()
+    handler = "periodic-check-#{inspect(test)}"
+    event = [:hal_c2, :model_refresh, :read]
+    :telemetry.attach(handler, event, fn _, _, read, _ -> send(test, {:read, read}) end, nil)
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    pid =
+      start_supervised!(
+        {ModelRefresh, interval: 900_000, retry: 900_000, sign_ins: fn -> :ok end}
+      )
+
+    check = fn ->
+      :sys.replace_state(pid, &%{&1 | full_at: System.monotonic_time(:millisecond)})
+      send(pid, :tick)
+      assert_receive {:read, %{action: :full}}, 60_000
+
+      with {:ok, log} <- File.read(starts),
+           do: log |> String.split() |> Enum.uniq() |> Enum.sort()
+    end
+
+    Provider.load("work")
+    File.rm!(starts)
+    assert check.() == {:error, :enoent}
+
+    # It was checked before the check passed it over, which says nothing by now.
+    on = %{
+      "p" => %{
+        "providerInstances" => %{"work" => %{"enabled" => true}, "home" => %{"enabled" => true}}
+      }
+    }
+
+    put(%{"projectSettingsOverrides" => on})
+    assert "work" in Provider.outdated()
+    assert check.() == ["home", "work"]
+    refute "work" in Provider.outdated()
+  end
+
   describe "a variable that is there twice" do
     @secret %{"name" => "FOO", "value" => "secret-value", "sensitive" => true}
     @empty %{"name" => "FOO", "value" => "", "sensitive" => true}

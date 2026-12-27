@@ -55,7 +55,9 @@ defmodule HalC2.AcpAuthMethodsTest do
       "other" => instance.("beta")
     }
 
-    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+    {:ok, _} =
+      HalC2.Settings.put(%{"providerInstances" => instances}, elem(HalC2.Settings.get(), 1))
+
     %{dir: dir, command: fake}
   end
 

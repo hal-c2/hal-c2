@@ -1685,12 +1685,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   # `~` the user typed.
   step ~r/^OpenCode's binary path is set to "(?<path>~[^"]*)", a wrapper in a home folder with spaces in its name$/,
        %{args: [path]} = context do
-    home = HalC2.Test.Mc.Host.path(context, "/home/sam smith")
-    File.mkdir_p!(home)
-    previous = System.get_env("HOME")
-    System.put_env("HOME", home)
-    ExUnit.Callbacks.on_exit(fn -> System.put_env("HOME", previous) end)
-
+    home = HalC2.Test.Mc.Host.home(context, "/home/sam smith")
     "~" <> rest = path
 
     context =
@@ -2310,11 +2305,12 @@ defmodule HalC2.Steps.Providers.Opencode do
   end
 
   step "the turn is shown as interrupted", context do
-    World.await_runs(context, @thread, ["interrupted"])
+    title = if context[:provider] == "acme", do: context.thread, else: @thread
+    World.await_runs(context, title, ["interrupted"])
 
     refute Enum.any?(
              StreamState.list(
-               HalC2.Streams.state(World.thread_id(context, @thread)),
+               HalC2.Streams.state(World.thread_id(context, title)),
                "turn-item"
              ),
              &(&1["type"] == "error")
@@ -2976,8 +2972,15 @@ defmodule HalC2.Steps.Providers.Opencode do
     external_with(context, [entry])
   end
 
-  # Another provider's Given names its instance in `context.picker_instance`.
+  # Another provider's Given names its instance in `context.picker_instance`. One about the
+  # model manifest published it where the MC looks, which an opened picker has it do.
   step "the user opens the model picker", context do
+    if context[:manifest_file],
+      do: HalC2.Steps.Providers.ModelsManifest.open_picker(context),
+      else: await_picker_models(context)
+  end
+
+  defp await_picker_models(context) do
     instance = context[:picker_instance] || "opencode"
 
     {providers, context} =

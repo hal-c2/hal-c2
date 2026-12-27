@@ -959,6 +959,135 @@ defmodule HalC2.PullRequestsTest do
     end
   end
 
+  # Upstream #25947: the comparison fails beside the rest of the answer.
+  test "a pull request without its head ref opens, its base comparison unknown", %{dir: dir} do
+    pull = ["data", "repository", "pullRequest"]
+    gone = put_in(core_rule("WRITE")["stdout"], pull ++ ["baseRef"], %{"compare" => nil})
+
+    answer = fn path, type ->
+      errors = [%{"type" => type, "path" => path, "message" => "Could not resolve to a Ref"}]
+      rule = Map.put(core_rule("WRITE"), "stdout", Map.put(gone, "errors", errors))
+      rules!(dir, [viewer_rule(), Map.put(rule, "exit", 1)])
+      {:ok, nil} = PullRequests.invalidate(%{})
+      PullRequests.detail(@ref)
+    end
+
+    assert {:ok, detail} = answer.(~w(repository pullRequest baseRef compare), "NOT_FOUND")
+    assert detail["baseComparison"] == "unknown"
+    assert "merge" in detail["viewerPermissions"]["actions"]
+    assert "update-branch" in detail["viewerPermissions"]["actions"]
+
+    # A pull request that is itself not found still is not.
+    assert {:error, _} = answer.(~w(repository pullRequest), "NOT_FOUND")
+    assert {:error, _} = answer.(~w(repository pullRequest baseRef compare), "FORBIDDEN")
+  end
+
+  # Upstream #30857.
+  test "references are searched by number and title in one read", %{dir: dir} do
+    item = &%{"__typename" => &1, "number" => &2, "title" => &3, "state" => &4}
+
+    suggested = fn query, data, extra ->
+      answer = Map.merge(%{"stdout" => Map.merge(%{"data" => data}, extra)}, %{"exit" => 0})
+      answer = if extra == %{}, do: answer, else: Map.put(answer, "exit", 1)
+      rules!(dir, [Map.merge(%{"args" => ["api graphql"]}, answer)])
+
+      with {:ok, %{"candidates" => found}} <-
+             PullRequests.reference_candidates(Map.put(@ref, "query", query)) do
+        sent = dir |> calls("api graphql") |> List.last() |> Map.fetch!("stdin") |> JSON.decode!()
+        {for(c <- found, do: {c["reference"], c["kind"], c["state"]}), sent["variables"]}
+      end
+    end
+
+    recent = %{
+      "nodes" => [
+        item.("PullRequest", 120, "Tax fix", "MERGED"),
+        item.("Issue", 5, "Fix 12 regressions", "OPEN")
+      ]
+    }
+
+    titled = %{"nodes" => [item.("Issue", 5, "Fix 12 regressions", "OPEN")]}
+
+    # A number the repository has not given yet leaves the rest of the answer standing.
+    missing = [%{"type" => "NOT_FOUND", "path" => ["repository", "issueOrPullRequest"]}]
+
+    data = %{
+      "repository" => %{"issueOrPullRequest" => nil},
+      "recent" => recent,
+      "titled" => titled
+    }
+
+    assert {[{"#120", "change-request", "merged"}, {"#5", "issue", "open"}], sent} =
+             suggested.("12", data, %{"errors" => missing})
+
+    assert %{"number" => 12, "exact" => true, "typed" => true} = sent
+
+    # A repository that is itself missing is an error.
+    assert {:error, _} =
+             suggested.("12", %{"repository" => nil}, %{
+               "errors" => [%{"type" => "NOT_FOUND", "path" => ["repository"]}]
+             })
+
+    # Words match titles alone, and cannot add to the search.
+    assert {[{"#5", _, _}], sent} =
+             suggested.("fix\" repo:other/one \\", %{"recent" => recent, "titled" => titled}, %{})
+
+    assert %{"exact" => false, "titled" => search} = sent
+    assert length(String.split(search, ~s("))) == 3
+    refute String.contains?(search, "\\")
+
+    # Nothing typed yet: what was updated last.
+    assert {[{"#120", _, _}, {"#5", _, _}], %{"exact" => false, "typed" => false}} =
+             suggested.("", %{"recent" => recent}, %{})
+  end
+
+  # Upstream #33134: `gh pr view` lists hidden reviews without saying they are.
+  test "a hidden review does not decide a summary's verdict", %{dir: dir} do
+    view = fn decision ->
+      %{
+        "args" => ["pr view 5"],
+        "stdout" =>
+          pr(5, "2026-01-02T00:00:00Z", %{
+            "reviewDecision" => decision,
+            "latestReviews" => [
+              %{"state" => "CHANGES_REQUESTED", "author" => %{"login" => "spam"}}
+            ]
+          })
+      }
+    end
+
+    latest = fn nodes ->
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestLatestReviews"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{"pullRequest" => %{"latestReviews" => %{"nodes" => nodes}}}
+          }
+        }
+      }
+    end
+
+    decision = fn rules ->
+      rules!(dir, [viewer_rule() | rules])
+      {:ok, nil} = PullRequests.invalidate(%{})
+      assert {:ok, summary} = PullRequests.summary(@ref)
+      summary["reviewDecision"]
+    end
+
+    hidden = %{"isMinimized" => true, "state" => "CHANGES_REQUESTED"}
+    shown = %{hidden | "isMinimized" => false}
+
+    assert decision.([view.(""), latest.([hidden])]) == nil
+    assert decision.([view.(""), latest.([hidden, shown])]) == "changes-requested"
+    # Unread, the reviews stand as listed.
+    assert decision.([view.("")]) == "changes-requested"
+
+    # A decision of GitHub's own costs no second read.
+    before = length(calls(dir, "api graphql"))
+    assert decision.([view.("CHANGES_REQUESTED"), latest.([hidden])]) == "changes-requested"
+    assert length(calls(dir, "api graphql")) == before
+  end
+
   test "a permission GitHub does not report is not write access, and is said to be missing",
        %{dir: dir} do
     rules!(dir, [permissions_rule(nil), core_rule(nil), viewer_rule()])

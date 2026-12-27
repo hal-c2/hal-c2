@@ -78,7 +78,8 @@ defmodule HalC2.Projection do
 
     optional =
       for field <-
-            ~w(repositoryIdentity defaultThreadEnvMode autoPull faviconPath projectIcon deletedAt),
+            ~w(repositoryIdentity defaultThreadEnvMode autoPull faviconPath projectIcon
+               pinnedAt archivedAt deletedAt),
           (value = JS.get(project, field)) != nil,
           into: %{},
           do: {field, JS.json(value)}

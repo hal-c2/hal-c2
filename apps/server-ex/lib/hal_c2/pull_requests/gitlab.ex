@@ -70,7 +70,10 @@ defmodule HalC2.PullRequests.GitLab do
   @file_stats_query """
   query($fullPath: ID!, $iid: String!) {
     project(fullPath: $fullPath) {
-      mergeRequest(iid: $iid) { diffStats { path additions deletions } }
+      mergeRequest(iid: $iid) {
+        diffStats { path additions deletions }
+        diffStatsSummary { additions deletions }
+      }
     }
   }
   """
@@ -694,15 +697,28 @@ defmodule HalC2.PullRequests.GitLab do
   end
 
   defp file_counts(project, number) do
-    with {:ok, %{} = answer} <- graphql(project, @file_stats_query, number),
-         stats when is_list(stats) <-
-           get_in(answer, ["data", "project", "mergeRequest", "diffStats"]) do
-      for %{"path" => path, "additions" => added, "deletions" => deleted}
-          when is_integer(added) and is_integer(deleted) <- stats,
-          into: %{},
-          do: {path, {added, deleted}}
-    else
+    case file_lines(project, number) do
+      {:ok, files, _total} -> Map.new(files, fn {path, a, d} -> {path, {a, d}} end)
       _ -> %{}
+    end
+  end
+
+  @doc "The lines each changed file adds and removes, as `HalC2.PullRequests.GitHub.file_lines/1`."
+  def file_lines(project, number) do
+    with {:ok, answer} <- graphql(project, @file_stats_query, number) do
+      case get_in(answer, ["data", "project", "mergeRequest"]) do
+        %{"diffStats" => stats} = read when is_list(stats) ->
+          files =
+            for %{"path" => path, "additions" => added, "deletions" => deleted}
+                when is_integer(added) and is_integer(deleted) <- stats,
+                do: {path, added, deleted}
+
+          total = read["diffStatsSummary"] || %{}
+          {:ok, files, {total["additions"], total["deletions"]}}
+
+        _ ->
+          unexpected()
+      end
     end
   end
 

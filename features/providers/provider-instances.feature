@@ -555,20 +555,20 @@ Feature: Provider instances
     Then the MC does not look for the binary of "codex_work" or check it for updates
 
   # Upstream #16772: disabled providers stop checking for CLI updates
-  @backlog @mc @plugin-antigravity @priority-low
+  @mc @plugin-antigravity @priority-low
   Scenario: A disabled Antigravity records no account changes
     Given the Antigravity instance is disabled
     When the user signs in or out of Antigravity elsewhere
     Then the Antigravity instance shows no account and no model list
 
   # Upstream #19525: an escaped quote in launch arguments stays a literal character.
-  @backlog @priority-low
+  @priority-low
   Scenario: An escaped quote in launch arguments is kept as written
     Given a provider's launch arguments are `--name it\'s --verbose`
     When the provider starts
     Then it is given "--name", "it's" and "--verbose" as three arguments
   # Upstream #25204: words after a lone "--" were read as flags, so "--effort low -- --effort high" ran at high.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Launch arguments after a lone "--" are not read as settings
     Given Claude's launch arguments are `--effort low -- --effort high`
     When HAL-C2 reads the settings Claude was launched with

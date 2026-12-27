@@ -247,7 +247,7 @@ Feature: Models
     Then the new model is offered with the current models, not under legacy
     And only models the manifest marks as legacy are labelled legacy
 
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: The model picker says which CLI update unlocks a new model
     Given the manifest lists a current Codex model that needs Codex "0.140.0" or newer
     And the installed Codex is older and does not offer it
@@ -401,7 +401,7 @@ Feature: Models
     And the alias "fable" picks "Fable 5.2"
 
   # Upstream #33511: a model shipped after the MC's hourly manifest fetch stayed hidden for up to an hour.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Opening the model picker checks for new models
     Given the MC fetched its model manifest more than five minutes ago
     And a new model has been published since
@@ -410,7 +410,7 @@ Feature: Models
     And the open picker lists the new model without being reopened
 
   # Upstream #33511: providers are probed again only when the manifest changed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Opening the model picker soon after a check does not fetch again
     Given the MC fetched its model manifest two minutes ago
     When the user opens the model picker
@@ -418,14 +418,14 @@ Feature: Models
     And no provider is probed
 
   # Upstream #33511: the check follows the provider update setting.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Opening the model picker does not check while provider update checks are off
     Given provider update checks are off
     When the user opens the model picker
     Then the MC does not fetch the manifest
 
   # Upstream #33515: a new model showed before the provider update that runs it.
-  @backlog @mc
+  @mc
   Scenario: A new model shows together with the provider update that supports it
     Given the MC remembers that Claude's newest version is the one installed
     When opening the model picker finds a changed manifest

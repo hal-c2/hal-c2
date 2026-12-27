@@ -113,7 +113,7 @@ defmodule HalC2.Attachments.GitHubMedia do
   end
 
   defp produce(caller, ref, url, headers, token, base, max) do
-    case fetch(url, headers, token, 0, max) do
+    case fetch_media(url, headers, token, max) do
       {:stream, status, upstream, request, handler} ->
         case media_answer(status, upstream, url, base, :stream) do
           {:ok, status, response_headers, :stream} ->
@@ -220,6 +220,30 @@ defmodule HalC2.Attachments.GitHubMedia do
   end
 
   defp declared_length(_upstream, _body), do: []
+
+  # GitHub answers a repository's Git LFS file with its pointer, as plain text, or with 416
+  # for a range past that; the file itself is at the same path of the LFS address
+  # (upstream #35466).
+  defp fetch_media(url, headers, token, max) do
+    answer = fetch(url, headers, token, 0, max)
+
+    if String.starts_with?(url, "https://#{@raw}/") and pointer?(answer) do
+      with {:stream, _status, _upstream, request, _handler} <- answer,
+           do: :httpc.cancel_request(request)
+
+      "https://#{@raw}" <> path = url
+      fetch("https://#{@lfs}/media" <> path, headers, token, 0, max)
+    else
+      answer
+    end
+  end
+
+  defp pointer?(answer) when elem(answer, 0) in [:stream, :ok] do
+    type = String.downcase(elem(answer, 2)["content-type"] || "")
+    elem(answer, 1) in [200, 206, 416] and String.starts_with?(type, "text/plain")
+  end
+
+  defp pointer?(_failed), do: false
 
   # GitHub answers an asset with a redirect to a signed object URL, which needs no
   # credential.

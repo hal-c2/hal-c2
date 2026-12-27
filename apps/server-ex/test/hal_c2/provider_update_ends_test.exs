@@ -174,6 +174,62 @@ defmodule HalC2.ProviderUpdateEndsTest do
     refute ProviderUpdates.running?("codex")
   end
 
+  # An MC that stops leaves its update's process and what watches it no time to say so.
+  test "an update the MC stopped in the middle of is failed when it starts again, and not run again",
+       %{tmp_dir: dir} do
+    [up, runs] = for name <- ~w(up runs), do: Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [up])
+    npm_codex(dir, "echo run >> '#{runs}'\necho up > '#{up}'\nexec sleep 60")
+    update = Task.async(fn -> ProviderUpdates.update(%{"provider" => "codex"}) end)
+    assert written(up, update.ref) == "up\n"
+    %{"startedAt" => started} = shown()
+
+    # One this MC runs is not taken for one the MC before it left.
+    assert ProviderUpdates.start_cut_off() == :ignore
+    assert %{"status" => "running"} = shown()
+
+    owner = :persistent_term.get(@state).owner
+    {:parent, observer} = Process.info(owner, :parent)
+
+    for pid <- [observer, owner] do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    end
+
+    assert {:error, _} = Task.await(update)
+    assert shown()["status"] == "running"
+    :persistent_term.erase(@state)
+    assert ProviderUpdates.start_cut_off() == :ignore
+
+    assert %{
+             "status" => "failed",
+             "message" => "Update stopped before it finished.",
+             "startedAt" => ^started,
+             "finishedAt" => <<_::binary>>
+           } = shown()
+
+    refute ProviderUpdates.running?("codex")
+    assert File.read!(runs) == "run\n"
+
+    # It is said once: the MC after that knows of no update.
+    :persistent_term.erase(@state)
+    ProviderUpdates.start_cut_off()
+    assert shown() == nil
+  end
+
+  test "an update that ended is not taken for a cut off one, nor is a file that names none",
+       %{tmp_dir: dir} do
+    npm_codex(dir, "echo 'npm error' >&2\nexit 1")
+    assert {:error, %{"reason" => @npm_error}} = ProviderUpdates.update(%{"provider" => "codex"})
+    :persistent_term.erase(@state)
+    kept = Path.join(HalC2.Paths.state_dir(), "provider-updates")
+    File.write!(Path.join(kept, "half-written.json"), "{")
+    ProviderUpdates.start_cut_off()
+    assert shown() == nil
+    assert File.ls!(kept) == []
+  end
+
   # Regression: the refresh looked at the state's status again, not at whose it was.
   test "a refresh keeps how an update ended that ran while it read the providers",
        %{tmp_dir: dir} do

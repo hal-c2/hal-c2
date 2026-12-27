@@ -58,7 +58,7 @@ defmodule HalC2.Acp.OpencodeRelaunchTest do
     {:ok, _} =
       HalC2.Settings.put(
         %{"providers" => %{"opencode" => %{"enabled" => true, "binaryPath" => bin}}},
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     {:ok, _} =

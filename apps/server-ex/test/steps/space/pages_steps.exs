@@ -7,6 +7,8 @@ defmodule HalC2.Steps.Space.Pages do
   title, text and body in its stream.
   """
   use Cucumber.StepDefinition
+  # Step files compile one by one; the pull request's steps are in another one.
+  @compile {:no_warn_undefined, HalC2.Steps.SourceControl.PullRequestReview}
   import ExUnit.Assertions
 
   alias HalC2.{Space, StreamState, Streams}
@@ -247,7 +249,13 @@ defmodule HalC2.Steps.Space.Pages do
     request(context, "space.block.update", Map.put(block_ref(context, text), "text", next))
   end
 
-  step("the user ticks {string}", %{args: [text]} = context, do: tick(context, text, true))
+  # A pull request's description has tasks too.
+  step "the user ticks {string}", %{args: [text]} = context do
+    if context[:pr_number],
+      do: HalC2.Steps.SourceControl.PullRequestReview.tick(context, text),
+      else: tick(context, text, true)
+  end
+
   step("the user unticks {string}", %{args: [text]} = context, do: tick(context, text, false))
 
   step "{string} is ticked", %{args: [text]} = context do

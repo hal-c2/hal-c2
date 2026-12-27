@@ -920,6 +920,8 @@ defmodule HalC2.TextGenerationTest do
 
       assert args.("--profile --oss -c a=b --strict-config") == ~w(--oss -c a=b --strict-config)
       assert args.("-plocal -ca=b --strict-config") == ~w(-p local -c a=b --strict-config)
+      # Words after a lone `--` are no options.
+      assert args.("--oss -- --profile local -c a=b") == ~w(--oss)
     end
 
     # Left out, they would have the prompt go to another provider than theirs.

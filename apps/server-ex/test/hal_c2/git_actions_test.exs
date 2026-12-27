@@ -839,6 +839,36 @@ defmodule HalC2.GitActionsTest do
       assert File.read!(log) =~ "--head forker:main"
     end
 
+    # Upstream #35055: `gh` opens it in `upstream`, or where `gh repo set-default` says,
+    # so a branch on the fork's own `origin` needs its owner in front.
+    test "names the fork's owner in a checkout of the fork itself", %{repo: repo, origin: origin} do
+      log = fake_gh!(Path.dirname(repo), "[]")
+      fork_remotes!(repo, origin)
+      git!(repo, ~w(remote rename origin upstream))
+      git!(repo, ~w(remote rename fork origin))
+      git!(repo, ~w(checkout -q -b feature/tax))
+      git!(repo, ~w(config remote.pushDefault origin))
+      commit!(repo, "tax.txt", "tax")
+
+      heads = fn ->
+        File.rm(log)
+
+        assert {{:ok, %{"pr" => %{"status" => "created", "baseBranch" => "main"}}}, _} =
+                 run(%{"cwd" => repo, "action" => "create_pr"})
+
+        Regex.run(~r/pr create .*--head (\S+)/, File.read!(log)) |> Enum.at(1)
+      end
+
+      assert heads.() == "forker:feature/tax"
+
+      # Marked as its own base, the fork takes the branch as its own.
+      git!(repo, ~w(config remote.origin.gh-resolved base))
+      assert heads.() == "feature/tax"
+
+      git!(repo, ~w(config remote.origin.gh-resolved acme/shop))
+      assert heads.() == "forker:feature/tax"
+    end
+
     # A release train: the base branch has an open pull request into another one.
     test "goes ahead when the branch has a pull request into another one", %{
       repo: repo,

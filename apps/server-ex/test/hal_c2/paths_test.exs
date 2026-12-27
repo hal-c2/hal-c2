@@ -168,6 +168,32 @@ defmodule HalC2.PathsTest do
     end
   end
 
+  describe "on_disk/2" do
+    @mac {:unix, :darwin}
+
+    test "spells a path as macOS's disk lists it", %{tmp_dir: tmp} do
+      dir = Paths.canonical(tmp)
+      File.mkdir_p!(Path.join([dir, "Code", "eevee", "src"]))
+
+      assert Paths.on_disk(Path.join(dir, "code/EEVEE/src"), @mac) ==
+               Path.join(dir, "Code/eevee/src")
+
+      # A system whose disks tell case apart has no such folder.
+      assert Paths.on_disk(Path.join(dir, "code/EEVEE"), {:unix, :linux}) ==
+               Path.join(dir, "code/EEVEE")
+    end
+
+    test "keeps what is there as written, and what no one folder answers to", %{tmp_dir: tmp} do
+      dir = Paths.canonical(tmp)
+      for name <- ~w(shop Shop), do: File.mkdir_p!(Path.join(dir, name))
+
+      assert Paths.on_disk(Path.join(dir, "Shop"), @mac) == Path.join(dir, "Shop")
+      assert Paths.on_disk(Path.join(dir, "SHOP"), @mac) == Path.join(dir, "SHOP")
+      assert Paths.on_disk(Path.join(dir, "gone/x"), @mac) == Path.join(dir, "gone/x")
+      assert Paths.on_disk("/", @mac) == "/"
+    end
+  end
+
   describe "home_flags/1 and home_args/1" do
     # `--home-dir` is a root as HAL_C2_MC_HOME is, `--base-dir` one as HAL_C2_HOME is.
     test "read either flag, in either form, and give back the rest", %{tmp_dir: dir} do

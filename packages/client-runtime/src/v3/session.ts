@@ -265,6 +265,7 @@ const PULL_REQUEST_METHODS = [
   WS_METHODS.pullRequestsChecks,
   WS_METHODS.pullRequestsActivity,
   WS_METHODS.pullRequestsThreadComments,
+  WS_METHODS.pullRequestsChangeBreakdown,
   WS_METHODS.pullRequestsDiffFileContents,
   WS_METHODS.pullRequestsFilesViewed,
   WS_METHODS.pullRequestsSetFilesViewed,
@@ -280,6 +281,7 @@ const PULL_REQUEST_METHODS = [
   WS_METHODS.pullRequestsReviewerCandidates,
   WS_METHODS.pullRequestsRequestReviewers,
   WS_METHODS.pullRequestsLabelCandidates,
+  WS_METHODS.pullRequestsReferenceCandidates,
   WS_METHODS.pullRequestsSetLabels,
 ] as const;
 

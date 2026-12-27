@@ -14,6 +14,8 @@ defmodule HalC2.Acp do
 
   require Logger
 
+  import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
+
   alias HalC2.JsonRpc.Connection
 
   @agents %{
@@ -1325,15 +1327,26 @@ defmodule HalC2.Acp do
         Process.demonitor(ref, [:flush])
         result
 
-      {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", %{"mode" => "url"} = params}} ->
-        Task.start(fn ->
-          Connection.respond(conn, rpc_id, {:ok, HalC2.Acp.UrlAuth.request(id, params)})
-        end)
+      {:json_rpc, ^conn, {:request, rpc_id, method, params}} when is_request(method) ->
+        cond do
+          not HalC2.Acp.Elicitation.valid?(params) ->
+            Connection.respond(conn, rpc_id, HalC2.Acp.Elicitation.invalid(method))
+            serve(conn, id, task, until)
 
-        serve(conn, id, task, :infinity)
+          params["mode"] == "url" ->
+            Task.start(fn ->
+              Connection.respond(conn, rpc_id, {:ok, HalC2.Acp.UrlAuth.request(id, params)})
+            end)
 
-      {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", params}} ->
-        Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
+            serve(conn, id, task, :infinity)
+
+          true ->
+            Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
+            serve(conn, id, task, until)
+        end
+
+      {:json_rpc, ^conn, {:notification, method, params}} when is_end(method) ->
+        HalC2.Acp.UrlAuth.complete(id, params)
         serve(conn, id, task, until)
 
       {:json_rpc, ^conn, {:request, rpc_id, method, _params}} ->
@@ -1344,12 +1357,12 @@ defmodule HalC2.Acp do
         # A server still starting settles its model list with a config update
         # before the session answers; the read that asked takes the settled
         # options over the first, partial ones.
-        case get_in(params || %{}, ["update", "sessionUpdate"]) do
-          "config_option_update" ->
-            Process.put({__MODULE__, :settled, id}, params["update"]["configOptions"])
+        case params do
+          %{"update" => %{"sessionUpdate" => "config_option_update"} = update} ->
+            Process.put({__MODULE__, :settled, id}, update["configOptions"])
 
-          "available_commands_update" ->
-            Process.put({__MODULE__, :announced, id}, params["update"]["availableCommands"])
+          %{"update" => %{"sessionUpdate" => "available_commands_update"} = update} ->
+            Process.put({__MODULE__, :announced, id}, update["availableCommands"])
 
           _ ->
             :ok
@@ -2090,6 +2103,10 @@ defmodule HalC2.Acp do
     end
   end
 
+  @muse_unfinished "Muse Code has not finished installing. Run `muse --version` on this " <>
+                     "machine, then refresh its status."
+  @muse_broken "Muse Code CLI could not be run. Check the binary path in provider settings."
+
   # Any Muse that answers `muse --version` ("Muse Code 1.4.7 (...)") is tried.
   defp check_version(id, "muse", entry) do
     result =
@@ -2124,8 +2141,15 @@ defmodule HalC2.Acp do
       :missing ->
         {:error, "Muse Code was not found on this machine. Install it, or set its binary path."}
 
+      # Its installer leaves a launcher that fetches the rest when first run, which one
+      # run with MUSE_NO_AUTO_UPDATE refuses to do.
+      {:ok, {out, _status}} when is_binary(out) ->
+        if String.contains?(String.downcase(out), "installed binary is missing"),
+          do: {:error, @muse_unfinished},
+          else: {:error, @muse_broken}
+
       _ ->
-        {:error, "Muse Code CLI could not be run. Check the binary path in provider settings."}
+        {:error, @muse_broken}
     end
   end
 
@@ -2133,17 +2157,10 @@ defmodule HalC2.Acp do
   # seconds: a healthy CLI behind a shim or a virus scan can take eight.
   defp check_version(id, "grok", entry) do
     timeout = Application.get_env(:hal_c2, :grok_version_timeout_ms, 10_000)
-
-    env =
-      instance_env(id)
-      |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
-      |> put_env("GROK_DISABLE_AUTOUPDATER", "1")
+    {program, env} = grok_program(id, entry)
 
     result =
-      with path when is_binary(path) <-
-             System.find_executable(
-               HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok"))
-             ) do
+      with path when is_binary(path) <- System.find_executable(program) do
         grok_version(path, env, timeout)
       else
         _ -> :failed
@@ -2206,6 +2223,28 @@ defmodule HalC2.Acp do
         {:error,
          "HAL-C2 could not determine the Pi version. Pi #{@pi_minimum} or newer is required."}
     end
+  end
+
+  @doc """
+  The `grok` program of instance `id` and the variables it is asked things with, its own
+  updater off, or nil when a test's `:acp_commands` stands in for the agent.
+  """
+  @spec grok_program(String.t()) :: {String.t(), [{String.t(), String.t()}]} | nil
+  def grok_program(id) do
+    with false <- overridden?(id), {"grok", entry} <- instance(id) do
+      grok_program(id, entry)
+    else
+      _ -> nil
+    end
+  end
+
+  defp grok_program(id, entry) do
+    env =
+      instance_env(id)
+      |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
+      |> put_env("GROK_DISABLE_AUTOUPDATER", "1")
+
+    {HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok")), env}
   end
 
   # Runs `grok --version` under erlexec so a hang past the timeout kills the
@@ -2272,6 +2311,7 @@ defmodule HalC2.Acp do
       # Grok cannot rewind its own conversation.
       "supportsConversationRollback" => false,
       "slashCommands" => grok_commands(meta["availableCommands"]),
+      "workspaceSnapshots" => workspaces(id),
       "versionAdvisory" => HalC2.ProviderUpdates.advisory("grok", path, entry["version"], id)
     })
     |> Map.update!("models", &grok_reasoning(&1, get_in(meta, ["modelState", "availableModels"])))
@@ -2330,7 +2370,7 @@ defmodule HalC2.Acp do
       })
 
     entry =
-      case HalC2.Pi.workspaces(id) do
+      case workspaces(id) do
         [] -> entry
         snapshots -> Map.put(entry, "workspaceSnapshots", snapshots)
       end
@@ -2404,7 +2444,7 @@ defmodule HalC2.Acp do
     entry =
       entry
       |> Map.put("showInteractionModeToggle", true)
-      |> Map.put("workspaceSnapshots", HalC2.Acp.CursorSkills.workspaces(id))
+      |> Map.put("workspaceSnapshots", workspaces(id))
 
     account = :persistent_term.get({__MODULE__, id, :account}, nil)
 
@@ -2821,7 +2861,7 @@ defmodule HalC2.Acp do
 
       conn_opts =
         if last_words,
-          do: conn_opts ++ [program: program(id), stderr_tail: true],
+          do: conn_opts ++ [program: program(id), stderr_tail: true, strict: strict?(id)],
           else: conn_opts
 
       with {:ok, conn} <- Connection.start_link(conn_opts) do
@@ -2854,6 +2894,12 @@ defmodule HalC2.Acp do
   runtime does (`HalC2.JsonRpc.Connection`'s `:program`): a registry agent is "ACP".
   """
   def program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
+
+  @doc """
+  Whether a line that is not JSON ends a connection to instance `id`'s agent
+  (`HalC2.JsonRpc.Connection`'s `:strict`): a registry agent's.
+  """
+  def strict?(id), do: driver(id) == @registry
 
   # An agent that dies as it starts stops its connection before the call reaches it.
   defp initialize(conn, id, false, timeout),
@@ -2915,7 +2961,7 @@ defmodule HalC2.Acp do
   """
   def cursor_skill_mentions(text, instance, cwd, opts \\ []) do
     skills =
-      case Enum.find(HalC2.Acp.CursorSkills.workspaces(instance), &(&1["cwd"] == cwd)) do
+      case Enum.find(workspaces(instance), &(&1["cwd"] == cwd)) do
         %{"skills" => skills} ->
           skills
 
@@ -3035,7 +3081,7 @@ defmodule HalC2.Acp do
 
   @doc """
   Forgets what was read from an instance's agent, so it is probed again. Workspace
-  snapshots (`:workspaces`, kept by Pi, Cursor and OpenCode per folder) stay: they are what
+  snapshots (`:workspaces`, kept by Pi, Cursor, Grok and OpenCode per folder) stay: they are what
   the user already saw for a folder, and only the next workspace refresh replaces
   them. So do the values a running session set on its options (`put_option/4`): the
   next probe's options keep those they still offer. `drop/1` is for an instance that
@@ -3062,6 +3108,13 @@ defmodule HalC2.Acp do
     HalC2.Acp.SavedModels.delete(id)
     HalC2.Acp.SignIn.forget(id)
     HalC2.Acp.SignIn.forget_methods(id)
+  end
+
+  @doc "The instance's workspace snapshots read so far, each with its `cwd`."
+  @spec workspaces(String.t()) :: [map]
+  def workspaces(id) do
+    for {cwd, snapshot} <- :persistent_term.get({__MODULE__, id, :workspaces}, %{}),
+        do: Map.put(snapshot, "cwd", cwd)
   end
 
   @typedoc "A refresh of a workspace snapshot, as `workspace_read/1` started it."

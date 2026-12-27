@@ -63,6 +63,7 @@ import {
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
+import { organizeProjects } from "./projectCheckouts.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -204,7 +205,11 @@ export interface ComposerPage {
   /** Where an ask runs unless the user picks another project (null: nowhere yet). */
   readonly defaultProjectId: string | null;
   /** The projects an ask can run in: this MC's. */
-  readonly projects: () => ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly projects: () => ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly archived?: boolean;
+  }>;
   /** What "/" offers: the kinds of block, and "Visualize". */
   readonly kinds: ReadonlyArray<{ readonly label: string; readonly value: string }>;
   /** A kind was picked: what the prompt then starts with ("" for none), or null when the page asks itself. */
@@ -2347,14 +2352,14 @@ export function createComposer(options: ComposerOptions): Composer {
    */
   const openProjectPicker = () => {
     if (!newDraft || switchPending || toggles("choice")) return;
-    const list = projects();
+    const { pickable: list, pinned } = organizeProjects(projects());
     pick({
       title: "project",
       searchable: true,
       noMatchText: "No matching projects.",
       options: list.map((project) => ({
         label: project.title,
-        description: project.workspaceRoot,
+        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
         value: project.id,
       })),
       ...(options.addProject
@@ -2441,15 +2446,16 @@ export function createComposer(options: ComposerOptions): Composer {
   const openProjectScopePicker = () => {
     if (toggles("project-scope")) return;
     const current = store.getState();
+    const { pickable, pinned } = organizeProjects(projects());
     const options: SelectOption[] = [
       {
         label: "All projects",
         description: "Show threads from every project.",
         value: ALL_PROJECTS,
       },
-      ...(current.shell?.projects ?? []).map((project) => ({
+      ...pickable.map((project) => ({
         label: projectLabel(project),
-        description: project.workspaceRoot,
+        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
         value: project.id as string,
       })),
     ];
@@ -2469,7 +2475,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Where a page's ask runs: this MC's projects. */
   const openPageProjectPicker = (page: ComposerPage) => {
-    const list = page.projects();
+    const list = page.projects().filter((project) => !project.archived);
     if (list.length === 0) {
       store.setStatus("This machine has no project for an agent to run in.", "info");
       return;
@@ -3020,7 +3026,9 @@ export function createComposer(options: ComposerOptions): Composer {
         : selection?.kind === "project"
           ? selection.id
           : (thread?.projectId ?? current.projectScopeId);
-    const list = projects();
+    // An archived project still takes a thread the user starts in it, never by default.
+    const { pickable, archived } = organizeProjects(projects());
+    const list = [...pickable, ...archived.filter(({ id }) => id === selectedProjectId)];
     const target = list.find((candidate) => candidate.id === selectedProjectId);
     // Null means inherit: the project's own default, then the server's, then
     // the checkout's hal-c2.json (read below), then local.
