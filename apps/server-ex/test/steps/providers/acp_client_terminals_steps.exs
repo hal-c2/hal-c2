@@ -376,8 +376,11 @@ defmodule HalC2.Steps.Providers.AcpClientTerminals do
     ])
   end
 
+  # "/w" is the thread's workspace.
   step "{string} is answered {string}", %{args: [_agent, message]} = context do
-    assert error(context, "asked")["message"] == message
+    assert error(context, "asked")["message"] ==
+             String.replace(message, "/w/", root(context) <> "/")
+
     context
   end
 

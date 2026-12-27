@@ -129,7 +129,28 @@ while sys.argv[2] == "stay":
 
 writing = threading.RLock()  # `keep_replaying` writes beside the main loop; a signal handler in it
 
+# "generation": 2 is an agent of the protocol's second generation: it names itself under
+# `info`, says its options' ids as `configId`, takes only that generation's methods,
+# acknowledges a prompt at once and ends it by saying its session is idle. The rest of this
+# file is written as the first generation: `newer` and the main loop translate.
+SECOND = CONTROL.get("generation", 1) == 2
+running = {}  # the second generation's prompts under way: request id -> session
+NAMES = {"auth/login": "authenticate", "auth/logout": "logout"}
+
+def newer(msg):
+    if "method" not in msg and msg.get("id") in running:
+        end = msg["result"] if "result" in msg else {"stopReason": "error", "error": msg["error"]}
+        end = dict(end, sessionUpdate="state_update", state="idle")
+        return {"method": "session/update", "params": {"sessionId": running.pop(msg["id"]), "update": end}}
+    holder = msg.get("result") if "result" in msg else (msg.get("params") or {}).get("update")
+    if isinstance(holder, dict) and "configOptions" in holder:
+        holder["configOptions"] = [dict({k: v for k, v in o.items() if k != "id"}, configId=o["id"])
+                                   for o in holder["configOptions"]]
+    return msg
+
 def send(msg):
+    if SECOND:
+        msg = newer(msg)
     msg["jsonrpc"] = "2.0"
     with writing:
         sys.stdout.write(json.dumps(msg) + "\n")
@@ -311,7 +332,7 @@ def filled(value):
 #   {"permit": {...}, "options": [...], "bare": bool, "as": NAME}  announces the tool call and
 #                        asks permission for it, "bare" by its id alone
 #   {"update": {...}}    a session update
-#   {"notify": METHOD, "params": {...}}  a notification by any other method
+#   {"notify": METHOD, "params": {...}}  a notification by any other method, of the session
 #   {"hear": PIPE}       waits until a command writes a line to the pipe
 #   {"tell": PIPE}       writes a line to the pipe
 #   {"exit": CODE}       the agent's process ends
@@ -341,7 +362,7 @@ def run_script():
         elif "update" in step:
             update(sid, filled(step["update"]))
         elif "notify" in step:
-            send({"method": step["notify"], "params": step.get("params", {})})
+            send({"method": step["notify"], "params": dict({"sessionId": sid}, **step.get("params", {}))})
         elif "hear" in step:
             open(step["hear"]).readline()
         elif "tell" in step:
@@ -619,7 +640,7 @@ def prompt(pid, sid, text):
     finish(pid, sid, "Hello from %s" % NAME)
 
 # "reopen": false, an agent that can neither resume nor load a session it made; "resume":
-# false, one that can only load it.
+# false, one that can only load it; "delete": false, one that does not say it can delete one.
 def initialize_result():
     if CONTROL.get("reopen", True):
         caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}}}
@@ -627,6 +648,8 @@ def initialize_result():
         caps = {"sessionCapabilities": {"list": {}, "delete": {}}}
     if not CONTROL.get("resume", True):
         caps["sessionCapabilities"].pop("resume", None)
+    if not CONTROL.get("delete", True):
+        caps["sessionCapabilities"].pop("delete")
     if CONTROL.get("providerConfig", True):
         caps["providers"] = {}
     if CONTROL.get("logout", True):
@@ -636,6 +659,13 @@ def initialize_result():
     # "mcpHttp": it takes MCP servers over HTTP.
     if CONTROL.get("mcpHttp"):
         caps["mcpCapabilities"] = {"http": True}
+    if SECOND:
+        session = {"delete": {}} if CONTROL.get("delete", True) else {}
+        newer_caps = dict({"session": session}, **{k: caps[k] for k in ("providers",) if k in caps})
+        return {"protocolVersion": CONTROL.get("protocolVersion", 2),
+                "info": {"name": NAME, "version": CONTROL.get("version", "1.2.3")}, "capabilities": newer_caps,
+                "authMethods": [dict({k: v for k, v in m.items() if k != "id"}, methodId=m["id"],
+                                     type=m.get("type", "agent")) for m in CONTROL.get("methods", [])]}
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
@@ -663,6 +693,12 @@ for line in sys.stdin:
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
          "params": params, "result": msg.get("result"), "error": msg.get("error"), "hasId": "id" in msg})
+
+    if SECOND:
+        if method in ("authenticate", "logout", "session/load", "session/set_model"):
+            send({"id": mid, "error": {"code": -32601, "message": "Method not found: " + method}})
+            continue
+        method = "session/load" if "replayFrom" in params else NAMES.get(method, method)
 
     # "maxId": the largest request id it can read; a request with a larger one is lost on it.
     if isinstance(mid, int) and mid > CONTROL.get("maxId", mid):
@@ -903,6 +939,9 @@ for line in sys.stdin:
             send({"id": mid, "result": {}})
     elif method == "session/prompt":
         prompted.set()
+        if SECOND:
+            send({"id": mid, "result": {}})
+            running[mid] = params["sessionId"]
         text = "\n".join(b.get("text", "") for b in params["prompt"])
         # HAL-C2's instructions ride a session's first prompts in a wrapper; only the
         # user's own request picks the script, never words like "approve" in them.

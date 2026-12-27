@@ -266,14 +266,6 @@ defmodule HalC2.Steps.Plugins.Office do
     |> ask(context.thread)
   end
 
-  step "the user approves it", context do
-    title = context.thread
-
-    World.put_entity(context, title, "runtime-request", context.request, %{
-      "s" => %{"status" => "resolved", "resolvedAt" => now()}
-    })
-  end
-
   # Waited for at work first, so the idle office that follows is the turn's end, not
   # the thread as it was made.
   step "its agent finishes a turn", context do
@@ -580,7 +572,11 @@ defmodule HalC2.Steps.Plugins.Office do
         "createdAt" => now()
       }
     })
-    |> Map.put(:request, request)
+    |> Map.put(:approve, fn context ->
+      World.put_entity(context, title, "runtime-request", request, %{
+        "s" => %{"status" => "resolved", "resolvedAt" => now()}
+      })
+    end)
   end
 
   # A thread the office has seen idle `ms` ago, as if that long had passed since: its

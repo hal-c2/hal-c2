@@ -47,11 +47,17 @@ defmodule HalC2.JsonRpc.Connection do
   names `{method, tag}`. A request the subprocess made and the handler had not answered
   is still open: `unanswered/1` of the snapshot's channel names those.
 
+  With `:generations` the subprocess is an ACP agent of either protocol generation, which
+  its callers need not know (`HalC2.Acp.Generation`): a call the agent's generation has no
+  method for fails without being sent. An adopted program goes on in the generation of
+  its checkpoint.
+
   The state is versioned so a hot upgrade can migrate it in `code_change/3`.
   """
 
   use GenServer
 
+  alias HalC2.Acp.Generation
   alias HalC2.{JsonRpc, Subprocess}
   alias HalC2.Orchestration.UserFacingErrors
 
@@ -78,6 +84,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:eof_grace, non_neg_integer | nil}
           | {:max_message, pos_integer | nil}
           | {:strict, boolean}
+          | {:generations, boolean}
           | {:program, String.t() | nil}
           | {:durable, String.t() | nil}
           | {:adopt, %{dir: String.t(), offset: non_neg_integer, channel: map}}
@@ -257,6 +264,11 @@ defmodule HalC2.JsonRpc.Connection do
            stderr_tail: Keyword.get(opts, :stderr_tail, false),
            eof_grace: Keyword.get(opts, :eof_grace),
            strict: Keyword.get(opts, :strict, false),
+           generation:
+             if(adopt,
+               do: Map.get(adopt.channel, :generation),
+               else: if(opts[:generations], do: Generation.new())
+             ),
            input_ended: false,
            exit_status: nil,
            oom: false,
@@ -297,8 +309,29 @@ defmodule HalC2.JsonRpc.Connection do
   def handle_call({:call, method, params}, from, state) do
     id = free_id(state.next_id, state)
 
-    line = JsonRpc.request(state.dialect, id, method_name(method), params)
+    case translated(state.generation, id, method_name(method), params) do
+      {:ok, name, params, generation} ->
+        line = JsonRpc.request(state.dialect, id, name, params)
+        write_call(line, id, method, from, state, generation)
 
+      {:error, refusal} ->
+        {:reply, {:error, refusal}, state}
+    end
+  end
+
+  def handle_call({:deliver, method, params}, _from, state) do
+    reply = Subprocess.write_line(state.sub, JsonRpc.notification(state.dialect, method, params))
+    {:reply, reply, state |> Map.put(:last_sent, nil) |> checkpoint()}
+  end
+
+  def handle_call(:os_pid, _from, state), do: {:reply, Subprocess.os_pid(state.sub), state}
+
+  defp translated(nil, _id, method, params), do: {:ok, method, params, nil}
+
+  defp translated(generation, id, method, params),
+    do: Generation.call(generation, id, method, params)
+
+  defp write_call(line, id, method, from, state, generation) do
     case Subprocess.write_line(state.sub, line) do
       :ok ->
         {:noreply,
@@ -306,7 +339,8 @@ defmodule HalC2.JsonRpc.Connection do
            state
            | next_id: id + 1,
              pending: Map.put(state.pending, id, from),
-             methods: Map.put(state.methods, id, method)
+             methods: Map.put(state.methods, id, method),
+             generation: generation
          }
          |> Map.put(:last_sent, id)
          |> checkpoint()}
@@ -324,13 +358,6 @@ defmodule HalC2.JsonRpc.Connection do
         {:noreply, %{state | pending: Map.put(state.pending, {:unwritten, id}, from)}}
     end
   end
-
-  def handle_call({:deliver, method, params}, _from, state) do
-    reply = Subprocess.write_line(state.sub, JsonRpc.notification(state.dialect, method, params))
-    {:reply, reply, state |> Map.put(:last_sent, nil) |> checkpoint()}
-  end
-
-  def handle_call(:os_pid, _from, state), do: {:reply, Subprocess.os_pid(state.sub), state}
 
   @impl true
   # A call whose reply goes to the handler as a message. Ahead of the broken guard: on
@@ -607,6 +634,7 @@ defmodule HalC2.JsonRpc.Connection do
       |> Map.put_new(:stderr, "")
       |> Map.put_new(:eof_grace, nil)
       |> Map.put_new(:strict, false)
+      |> Map.put_new(:generation, nil)
       |> Map.put_new(:input_ended, false)
       |> Map.put_new(:methods, %{})
       |> Map.put_new(:earlier, %{})
@@ -630,7 +658,8 @@ defmodule HalC2.JsonRpc.Connection do
       channel: %{
         next_id: state.next_id,
         methods: Map.merge(state.earlier, state.methods),
-        asked: state.asked
+        asked: state.asked,
+        generation: state.generation
       }
     }
 
@@ -654,14 +683,7 @@ defmodule HalC2.JsonRpc.Connection do
 
     case JsonRpc.decode(line, state.dialect) do
       {:response, id, reply} ->
-        {from, pending} = Map.pop(state.pending, id)
-        if from, do: reply(state, from, reply)
-        {method, earlier} = Map.pop(state.earlier, id)
-
-        if method,
-          do: send(state.handler, {:json_rpc, self(), {:response_after_restart, method, reply}})
-
-        %{state | pending: pending, earlier: earlier, methods: Map.delete(state.methods, id)}
+        answered(id, reply, state)
 
       # A program that dies as it writes leaves half a line, or a last word that is no
       # message: its exit, which says more, gets `@grace_ms` to arrive first.
@@ -670,13 +692,46 @@ defmodule HalC2.JsonRpc.Connection do
         state
 
       {:request, id, method, _params} = message ->
-        send(state.handler, {:json_rpc, self(), message})
-        %{state | asked: Map.put(state.asked, id, method)}
+        heard(message, %{state | asked: Map.put(state.asked, id, method)})
 
       message ->
-        send(state.handler, {:json_rpc, self(), message})
-        state
+        heard(message, state)
     end
+  end
+
+  defp heard(message, %{generation: nil} = state) do
+    send(state.handler, {:json_rpc, self(), message})
+    state
+  end
+
+  defp heard(message, state) do
+    {messages, ended, generation} = Generation.heard(state.generation, message)
+    for message <- messages, do: send(state.handler, {:json_rpc, self(), message})
+    state = %{state | generation: generation}
+
+    with {id, reply} <- ended, do: settle(id, reply, state), else: (nil -> state)
+  end
+
+  defp answered(id, reply, %{generation: nil} = state), do: settle(id, reply, state)
+
+  defp answered(id, reply, state) do
+    method = method_name(state.methods[id] || state.earlier[id])
+
+    case Generation.reply(state.generation, id, method, reply) do
+      {:ok, reply, generation} -> settle(id, reply, %{state | generation: generation})
+      {:hold, generation} -> %{state | generation: generation}
+    end
+  end
+
+  defp settle(id, reply, state) do
+    {from, pending} = Map.pop(state.pending, id)
+    if from, do: reply(state, from, reply)
+    {method, earlier} = Map.pop(state.earlier, id)
+
+    if method,
+      do: send(state.handler, {:json_rpc, self(), {:response_after_restart, method, reply}})
+
+    %{state | pending: pending, earlier: earlier, methods: Map.delete(state.methods, id)}
   end
 
   defp reply(state, {:handler, tag}, reply),
