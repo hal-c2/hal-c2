@@ -1652,11 +1652,6 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     list(context, %{"involvement" => "reviewing"})
   end
 
-  step "pull request 1 is listed", context do
-    assert Enum.any?(entries(context), &(&1["number"] == 1))
-    context
-  end
-
   # --- the other hosts (`HalC2.PullRequests.Hosts`) ---------------------------------
   #
   # One fixture item (title, state, draft, author, reviewers, labels, pipeline)
@@ -3281,9 +3276,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   end
 
   step "pull request {int} is listed", %{args: [number]} = context do
-    assert Enum.map(entries(context), &{&1["repository"], &1["number"]}) ==
-             [{"acme/shop", number}]
-
+    assert Enum.any?(entries(context), &(&1["number"] == number))
     Map.put(context, :pr_number, number)
   end
 
@@ -3296,7 +3289,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
     assert search["query"] =~ "PullRequestListSearch"
     assert {:ok, %{"errors" => []}} = context.reply
-    assert {"acme/shop", context.pr_number} in listed(context)
+    assert [%{"repository" => "acme/shop", "number" => number}] = entries(context)
+    assert number == context.pr_number
     context
   end
 
