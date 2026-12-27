@@ -96,6 +96,8 @@ defmodule HalC2.AcpContainedFilesPropTest do
 
     receive do
       {:"$gen_cast", {:respond, 1, reply}} -> reply
+    after
+      10_000 -> :unanswered
     end
   end
 
