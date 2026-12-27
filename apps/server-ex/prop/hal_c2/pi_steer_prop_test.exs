@@ -472,6 +472,7 @@ defmodule HalC2.PiSteerPropTest do
       {4, show_status()},
       {6, {:call, __MODULE__, :let_go, []}},
       {4, report_members()},
+      {4, {:call, __MODULE__, :leave_members, [id(next)]}},
       {5,
        {:call, __MODULE__, :send,
         [id(next), oneof([:joins, :ends, :pair, :aborts, :shows, :delegates])]}},
@@ -590,6 +591,9 @@ defmodule HalC2.PiSteerPropTest do
   def precondition(state, {:call, _, :let_go, _}),
     do: state.turn == nil and state.abandoned == :none
 
+  def precondition(state, {:call, _, :leave_members, _}),
+    do: state.turn == nil and state.abandoned == :none
+
   # Pi's compaction events are dropped while an abandoned one is out, so a
   # prompt it rejects would wait on that one's (never sent) answer.
   def precondition(state, {:call, _, :send, [_, how]})
@@ -681,6 +685,11 @@ defmodule HalC2.PiSteerPropTest do
   def next_state(state, _result, {:call, _, call, _})
       when call in [:show_status, :let_go, :launch_members, :report_members],
       do: state
+
+  # Its turn is stopped, and then its Pi let go: `members?/0` knows what shows.
+  def next_state(state, _result, {:call, _, :leave_members, [msg]}) do
+    %{state | next: state.next + 1, runs: state.runs ++ [{msg, "interrupted"}]}
+  end
 
   # Pi aborts this turn itself: it ends interrupted at once.
   def next_state(state, _result, {:call, _, :send, [msg, :aborts]}) do
@@ -2628,6 +2637,16 @@ defmodule HalC2.PiSteerPropTest do
     end
 
     reply({:ok, %{}}, [])
+  end
+
+  # A turn's members still work as it is stopped and its Pi, idle then, is let go: they
+  # end with the Pi that ran them.
+  def leave_members(msg) do
+    {sent, _} = __MODULE__.send(msg, :joins)
+    {:ok, _} = launch_members()
+    {stopped, _} = interrupt()
+    {let_go, projection} = let_go()
+    {sent |> both(stopped) |> both(let_go), projection}
   end
 
   # The last run launched is reported again, its members at work or ended, itself still
