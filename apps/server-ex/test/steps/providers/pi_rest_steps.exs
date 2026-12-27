@@ -769,4 +769,73 @@ defmodule HalC2.Steps.Providers.PiRest do
 
     context
   end
+
+  # --- members of a background run ---
+
+  @group_kinds ~w(workflow chain parallel)
+
+  # Reported before the tool that launched it ends, as `pi-subagents` does.
+  step "Pi starts a background workflow, chain or parallel group", context do
+    steps =
+      Enum.flat_map(@group_kinds, fn kind ->
+        call = %{"toolCallId" => "call-#{kind}", "toolName" => "subagent"}
+
+        result = %{
+          "content" => [%{"type" => "text", "text" => "Started #{kind}"}],
+          "details" => %{"mode" => kind, "asyncId" => "run-#{kind}", "results" => []}
+        }
+
+        [
+          %{"event" => Map.merge(call, %{"type" => "tool_execution_start", "args" => %{}})},
+          background_report(kind, "running", ["running", "queued"]),
+          %{"event" => Map.merge(call, %{"type" => "tool_execution_end", "result" => result})}
+        ]
+      end)
+
+    context
+    |> with_turns([%{"match" => "fan it out", "steps" => steps ++ [%{"text" => "Started."}]}])
+    |> FakeAcp.thread()
+    |> turn("fan it out")
+  end
+
+  # The turn that launched them has ended, and they are at work.
+  step "the thread shows each member as a subagent", context do
+    entries =
+      for %{"type" => "subagent"} = item <- StreamState.list(stream(context), "turn-item"),
+          do: item
+
+    assert entries |> Enum.map(&{&1["title"], &1["model"], &1["status"]}) |> Enum.sort() ==
+             Enum.sort(
+               for kind <- @group_kinds, {n, status} <- [{1, "running"}, {2, "pending"}] do
+                 {"#{kind}-scout-#{n}", "fake/one", status}
+               end
+             )
+
+    assert Enum.all?(entries, &(&1["origin"] == "provider_native" and &1["completedAt"] == nil))
+    context
+  end
+
+  defp background_report(kind, state, members) do
+    children =
+      for {status, n} <- Enum.with_index(members, 1) do
+        %{
+          "id" => "#{kind}-#{n}",
+          "kind" => "step",
+          "state" => status,
+          "agent" => "#{kind}-scout-#{n}",
+          "model" => "fake/one"
+        }
+      end
+
+    run = %{"id" => "run-#{kind}", "kind" => kind, "state" => state, "children" => children}
+    json = JSON.encode!(%{"version" => 1, "runs" => [run]})
+
+    %{
+      "uiEmit" => %{
+        "method" => "setWidget",
+        "widgetKey" => "subagent-async",
+        "widgetLines" => ["PI_SUBAGENT_ASYNC_JSON:" <> json]
+      }
+    }
+  end
 end

@@ -61,7 +61,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, UnreadSteers}
-  alias HalC2.Pi.ExtensionStatus
+  alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
 
   @state_version 15
   # Extension failures queued between turns: only the newest are kept, so an
@@ -330,7 +330,12 @@ defmodule HalC2.Pi.ThreadRuntime do
        # The statuses Pi's extensions set since the last write of them, oldest first, and
        # whether a write is due (`@status_ms`): `ExtensionStatus`.
        statuses: [],
-       status_due: false
+       status_due: false,
+       # The background runs Pi's subagents have (`AsyncSubagents`): those a turn launched
+       # and that have not ended, by id, as `%{ids, native, members}` (the turn's ids, its
+       # tool call, and each member shown, by id); and the runs of the latest snapshot.
+       async_runs: %{},
+       async_latest: %{}
      }}
   end
 
@@ -742,6 +747,19 @@ defmodule HalC2.Pi.ThreadRuntime do
     {:noreply, write_statuses(%{state | statuses: [], status_due: false}, due)}
   end
 
+  # Neither does a widget: it only says how the background runs of Pi's subagents go. Any
+  # other dresses Pi's own terminal.
+  def handle_info(
+        {:json_rpc, conn,
+         {:notification, "extension_ui_request", %{"method" => "setWidget"} = event}},
+        %{conn: conn} = state
+      ) do
+    case AsyncSubagents.snapshot(event) do
+      nil -> {:noreply, state}
+      runs -> {:noreply, async_snapshot(state, runs)}
+    end
+  end
+
   def handle_info({:json_rpc, conn, {:notification, type, event}}, %{conn: conn} = state) do
     event = if type == "extension_ui_request", do: put_expiry(event), else: event
 
@@ -866,7 +884,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         else: %{state | steers: unanswered(state.steers, "failed")}
 
     if state.compact_steer, do: GenServer.reply(state.compact_steer, {:error, "Pi exited"})
-    state = drop_statuses(state)
+    state = left_session(state)
 
     {:noreply,
      %{
@@ -1073,13 +1091,13 @@ defmodule HalC2.Pi.ThreadRuntime do
   def terminate(_reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
     if state.conn, do: Connection.stop(state.conn)
-    if state.conn, do: drop_last_statuses(state)
+    if state.conn, do: left_for_good(state)
     :ok
   end
 
-  # The thread's stream can be gone already; a new Pi drops them as it starts.
-  defp drop_last_statuses(state) do
-    drop_statuses(state)
+  # The thread's stream can be gone already; a new Pi drops the statuses as it starts.
+  defp left_for_good(state) do
+    left_session(state)
   catch
     :exit, _ -> state
   end
@@ -1118,7 +1136,16 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp migrate(%{v: 12} = state), do: state |> Map.merge(%{v: 13, wake: nil}) |> migrate()
   # A Pi launched before workspace trust was launched trusted.
   defp migrate(%{v: 14} = state),
-    do: state |> Map.merge(%{v: 15, statuses: [], status_due: false}) |> migrate()
+    do:
+      state
+      |> Map.merge(%{
+        v: 15,
+        statuses: [],
+        status_due: false,
+        async_runs: %{},
+        async_latest: %{}
+      })
+      |> migrate()
 
   defp migrate(%{v: 13} = state), do: state |> Map.merge(%{v: 14, trusted: true}) |> migrate()
 
@@ -1190,7 +1217,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # Stops the session's Pi process, leaving the runtime to open a fresh one.
   defp stop_session(state) do
     if state.conn, do: Connection.stop(state.conn)
-    state = drop_statuses(state)
+    state = left_session(state)
 
     %{
       forget_late(state)
@@ -1231,6 +1258,32 @@ defmodule HalC2.Pi.ThreadRuntime do
       do: :ok = ExtensionStatus.clear(state.thread_id)
 
     %{state | statuses: []}
+  end
+
+  # The session Pi had open ended, and what its extensions showed and ran with it.
+  defp left_session(state), do: state |> drop_statuses() |> end_async()
+
+  # An MC on its way down leaves the runs' members to the next one, as `drop_statuses/1`.
+  defp end_async(state) do
+    open =
+      for {_id, run} <- state.async_runs, {_id, %{open: true} = member} <- run.members, do: member
+
+    if open != [] and not HalC2.Orchestration.Recovery.stopping?() do
+      for member <- open,
+          do:
+            end_item(
+              state,
+              member.item,
+              member.node,
+              "interrupted",
+              &Orchestration.Recovery.cut_off/1
+            )
+
+      # A turn's own end tells what waits on the thread.
+      if state.turn == nil, do: Orchestration.Delegation.work_ended(state.thread_id)
+    end
+
+    %{state | async_runs: %{}, async_latest: %{}}
   end
 
   # The thread's title becomes the Pi session's name, so Pi's own session list
@@ -1395,7 +1448,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp launch(state, turn, trusted, attached) do
     if state.conn, do: Connection.stop(state.conn)
     # Those of a Pi an MC that crashed left are here too.
-    state = drop_statuses(state)
+    state = left_session(state)
 
     state = %{
       state
@@ -1512,7 +1565,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     with {:ok, pi} <- opened(state, file, attached),
          # What the session switched to sets is still on its way here.
-         state = if(before, do: drop_statuses(state), else: state),
+         state = if(before, do: left_session(state), else: state),
          :ok <- persisted(pi),
          {:ok, entries} <- open_call(state, "get_entries", %{}),
          :ok <- if(new?, do: distinct(entries), else: :ok) do
@@ -2606,8 +2659,10 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp event("tool_execution_end", %{"toolCallId" => id, "toolName" => "subagent"} = event, state) do
-    state = tool_end(state, id, event)
-    subagents(state, id, event["result"], true)
+    state
+    |> tool_end(id, event)
+    |> subagents(id, event["result"], true)
+    |> async_launched(id, AsyncSubagents.launched(event))
   end
 
   defp event("tool_execution_end", %{"toolCallId" => id} = event, state),
@@ -2935,6 +2990,95 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp subagent(state, _call, _task, _n, _ended?), do: state
+
+  # The members of a run a turn's tool launched in the background, as the extension
+  # reports them, also once that turn has ended. Its first report comes before the tool
+  # ends (`AsyncSubagents`).
+  defp async_launched(state, _call, nil), do: state
+
+  defp async_launched(state, call, id) do
+    run = %{ids: state.turn.ids, native: tool_native(state, call), members: %{}}
+
+    state
+    |> Map.update!(:async_runs, &Map.put_new(&1, id, run))
+    |> async_run(id, state.async_latest[id])
+  end
+
+  defp async_snapshot(state, runs) do
+    state = %{state | async_latest: runs}
+    Enum.reduce(runs, state, fn {id, run}, state -> async_run(state, id, run) end)
+  end
+
+  defp async_run(state, id, reported)
+       when reported == nil or not is_map_key(state.async_runs, id),
+       do: state
+
+  defp async_run(state, id, reported) do
+    run = state.async_runs[id]
+
+    members =
+      Enum.reduce(reported.members, run.members, fn member, members ->
+        Map.put(members, member.id, async_member(state, run, members[member.id], member))
+      end)
+
+    if reported.ended do
+      # One it never got to, or gave no ending of its own, ends with it.
+      for {_id, %{open: true} = member} <- members,
+          do: end_item(state, member.item, member.node, "interrupted")
+
+      %{state | async_runs: Map.delete(state.async_runs, id)}
+    else
+      put_in(state.async_runs[id].members, members)
+    end
+  end
+
+  # Written only as it changes: a run reports all its members each time.
+  defp async_member(_state, _run, %{shown: member} = shown, member), do: shown
+
+  defp async_member(state, run, nil, member) do
+    native = "#{run.native}:subagent:#{member.id}"
+    # The launching turn's entry, whichever turn runs now, and none that turn's end closes.
+    launching = %{state | turn: %{ids: run.ids}, items: %{}}
+
+    fields = %{
+      "origin" => "provider_native",
+      "driver" => "pi",
+      "providerInstanceId" => Entities.instance(run.ids),
+      "childThreadId" => nil,
+      "title" => member.agent,
+      "prompt" => "",
+      "model" => member.model,
+      "result" => nil
+    }
+
+    %{items: %{^native => %{id: item, node: node}}} =
+      ensure_item(launching, native, :subagent, fields, confirms: false)
+
+    async_member(state, run, %{item: item, node: node, open: true, shown: nil}, member)
+  end
+
+  defp async_member(state, _run, %{item: item, node: node} = shown, member) do
+    fields = %{"subagentId" => node, "title" => member.agent, "model" => member.model}
+    open? = AsyncSubagents.open?(member.status)
+
+    if open? do
+      commit(state, fn stream ->
+        at = Entities.now()
+        # One started again has not completed.
+        open = %{"status" => member.status, "completedAt" => nil}
+        fields = fields |> Map.merge(open) |> Map.put("updatedAt", at)
+
+        [
+          Orchestration.upsert(stream, "turn-item", item, &Map.merge(&1, fields)),
+          Orchestration.upsert(stream, "node", node, &Map.merge(&1, open))
+        ]
+      end)
+    else
+      end_item(state, item, node, member.status, &Map.merge(&1, fields))
+    end
+
+    %{shown | open: open?, shown: member}
+  end
 
   defp subagent_status(%{"stopReason" => "aborted"}), do: "interrupted"
   defp subagent_status(%{"stopReason" => "error"}), do: "failed"
@@ -3590,7 +3734,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
 
     state =
-      case Connection.call(state.conn, "get_session_stats", %{}, @stats_ms) do
+      case session_stats(state.conn) do
         {:ok, %{"contextUsage" => %{"tokens" => used, "contextWindow" => window}} = stats}
         when is_integer(used) and is_integer(window) and window > 0 ->
           totals = stats["tokens"] || %{}
@@ -3625,6 +3769,14 @@ defmodule HalC2.Pi.ThreadRuntime do
         state.interrupted -> end_turn(state, "failed", "Pi process was stopped.")
         true -> end_turn(state, "failed", "Pi process exited unexpectedly.")
       end
+  end
+
+  # Pi can be too busy to answer in time, a session's compaction right after the turn say:
+  # the turn then ends as it did, without its usage.
+  defp session_stats(conn) do
+    Connection.call(conn, "get_session_stats", %{}, @stats_ms)
+  catch
+    :exit, {:timeout, _} -> :timeout
   end
 
   # A turn that ends while its prompt still waits on a compaction ends without Pi having

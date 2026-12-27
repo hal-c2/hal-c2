@@ -1419,7 +1419,7 @@ Feature: Pi
     Then Pi works in that worktree
 
   # Upstream #36599: async pi-subagents workflow, chain and parallel members show as subagents.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Pi exposes members of asynchronous workflows
     When Pi starts a background workflow, chain or parallel group
     Then the thread shows each member as a subagent

@@ -70,7 +70,10 @@ defmodule HalC2.PiSteerPropTest do
   its turn, and that a wake the runtime keeps work for waits only on deliveries still
   pending (none once a command has run; the wake commands also check as they go), and
   that the statuses shown are those set in the Pi that still serves the thread, whatever
-  its turns came to and also once a new MC adopted it, and none once that Pi is gone.
+  its turns came to and also once a new MC adopted it, and none once that Pi is gone, and
+  that each member of a run Pi's subagents work on in the background reads as last
+  reported for as long as that Pi serves the thread, and one still at work as
+  interrupted once it is gone.
   Messages resent on their own
   at once may run in either order, so runs and replies compare as sets. After each command the test
   waits on the thread's stream until the runs it ended have ended and a running turn
@@ -390,6 +393,7 @@ defmodule HalC2.PiSteerPropTest do
               )
 
             Process.delete(:statuses)
+            Process.delete(:members)
             create(work)
             Application.put_env(:hal_c2, :pi_prop_fake_dir, Path.join(home, "fake-pi"))
             :ok = HalC2.Streams.subscribe(@tid, self(), nil)
@@ -466,7 +470,8 @@ defmodule HalC2.PiSteerPropTest do
   def command(%{turn: nil, next: next}) do
     frequency([
       {4, show_status()},
-      {3, {:call, __MODULE__, :let_go, []}},
+      {6, {:call, __MODULE__, :let_go, []}},
+      {4, report_members()},
       {5,
        {:call, __MODULE__, :send,
         [id(next), oneof([:joins, :ends, :pair, :aborts, :shows, :delegates])]}},
@@ -541,6 +546,8 @@ defmodule HalC2.PiSteerPropTest do
   def command(%{next: next}) do
     frequency([
       {3, show_status()},
+      {4, {:call, __MODULE__, :launch_members, []}},
+      {2, report_members()},
       {3, {:call, __MODULE__, :steer, [id(next), :taken]}},
       {1, {:call, __MODULE__, :steer, [id(next), :refused]}},
       {1, {:call, __MODULE__, :steer, [id(next), :declined]}},
@@ -563,10 +570,21 @@ defmodule HalC2.PiSteerPropTest do
      [oneof(["plan", "lint"]), oneof(["step 1", "step 2", "step 2 of 3", nil])]}
   end
 
+  defp report_members do
+    states = oneof(~w(queued running paused complete failed stopped))
+    {:call, __MODULE__, :report_members, [states, states]}
+  end
+
   # Padded, so the fake takes two steers sent at once in the order they were made.
   defp id(n), do: "m" <> String.pad_leading(Integer.to_string(n), 3, "0")
 
   def precondition(state, {:call, _, :show_status, _}),
+    do: state.how in [nil, :joins, :ends] and state.abandoned == :none
+
+  def precondition(state, {:call, _, :launch_members, _}),
+    do: state.how in [:joins, :ends] and state.abandoned == :none
+
+  def precondition(state, {:call, _, :report_members, _}),
     do: state.how in [nil, :joins, :ends] and state.abandoned == :none
 
   def precondition(state, {:call, _, :let_go, _}),
@@ -660,8 +678,9 @@ defmodule HalC2.PiSteerPropTest do
   defp taken?(_call), do: false
 
   # No turn comes of a status, and none ends by one: `statuses?/0` knows what shows.
-  def next_state(state, _result, {:call, _, call, _}) when call in [:show_status, :let_go],
-    do: state
+  def next_state(state, _result, {:call, _, call, _})
+      when call in [:show_status, :let_go, :launch_members, :report_members],
+      do: state
 
   # Pi aborts this turn itself: it ends interrupted at once.
   def next_state(state, _result, {:call, _, :send, [msg, :aborts]}) do
@@ -1029,7 +1048,7 @@ defmodule HalC2.PiSteerPropTest do
       end
 
     held? =
-      replied? and wakes_ok?(model.pending) and statuses?() and
+      replied? and wakes_ok?(model.pending) and statuses?() and members?() and
         Enum.sort(projection.runs) == Enum.sort(model.runs) and
         Enum.sort(projection.replies) == Enum.sort(model.replies) and
         projection.compactions == model.compactions and
@@ -1049,6 +1068,7 @@ defmodule HalC2.PiSteerPropTest do
         do: IO.puts("#{run["userMessageId"]} failed: #{inspect(run["failure"])}")
 
     IO.puts("shown: #{inspect(shown_statuses())}, set: #{inspect(Process.get(:statuses))}")
+    IO.puts("members: #{inspect(shown_members())}, reported: #{inspect(Process.get(:members))}")
   end
 
   defp subagents(model) do
@@ -2588,6 +2608,104 @@ defmodule HalC2.PiSteerPropTest do
     reply({:ok, %{}}, [])
   end
 
+  # The running turn's tool hands two members a run that works on in the background,
+  # reported before the tool ends. A Pi that already has one running reports on that.
+  def launch_members do
+    launched = Process.get(:members, [])
+
+    with {conn, runtime} <- serving() do
+      n = length(launched) + 1
+      call = %{"toolCallId" => "call-members-#{n}", "toolName" => "subagent", "args" => %{}}
+      details = %{"asyncId" => "run-#{n}", "results" => []}
+      ended = Map.put(call, "result", %{"content" => [], "details" => details})
+      run = {n, pi_starts(), ["running", "queued"]}
+
+      Kernel.send(runtime, {:json_rpc, conn, {:notification, "tool_execution_start", call}})
+      Kernel.send(runtime, {:json_rpc, conn, members_report([run])})
+      Kernel.send(runtime, {:json_rpc, conn, {:notification, "tool_execution_end", ended}})
+      Process.put(:members, launched ++ [run])
+      :sys.get_state(runtime)
+    end
+
+    reply({:ok, %{}}, [])
+  end
+
+  # The last run launched is reported again, its members at work or ended, itself still
+  # going: one that ended may start again. Without that Pi nothing can report it.
+  def report_members(first, second) do
+    pi = pi_starts()
+
+    with {conn, runtime} <- serving(),
+         [{n, ^pi, _} | launched] <- Enum.reverse(Process.get(:members, [])) do
+      run = {n, pi, [first, second]}
+      Kernel.send(runtime, {:json_rpc, conn, members_report([run])})
+      Process.put(:members, Enum.reverse(launched, [run]))
+      :sys.get_state(runtime)
+    end
+
+    reply({:ok, %{}}, [])
+  end
+
+  defp members_report(runs) do
+    runs =
+      for {n, _pi, states} <- runs do
+        children =
+          for {state, m} <- Enum.with_index(states, 1),
+              do: %{
+                "id" => "#{m}",
+                "kind" => "step",
+                "state" => state,
+                "agent" => "member-#{n}-#{m}"
+              }
+
+        %{"id" => "run-#{n}", "state" => "running", "children" => children}
+      end
+
+    {:notification, "extension_ui_request",
+     %{
+       "method" => "setWidget",
+       "widgetKey" => "subagent-async",
+       "widgetLines" => ["PI_SUBAGENT_ASYNC_JSON:" <> JSON.encode!(%{"runs" => runs})]
+     }}
+  end
+
+  @member_statuses %{
+    "queued" => "pending",
+    "running" => "running",
+    "paused" => "waiting",
+    "complete" => "completed",
+    "failed" => "failed",
+    "stopped" => "interrupted"
+  }
+
+  # Read again if the Pi ended in between, as `statuses?/0` is.
+  defp members? do
+    before = serving()
+    shown = shown_members()
+
+    if serving() != before do
+      members?()
+    else
+      live = if before, do: pi_starts()
+
+      reported =
+        for {n, pi, states} <- Process.get(:members, []),
+            {state, m} <- Enum.with_index(states, 1) do
+          status = @member_statuses[state]
+          open? = status in ~w(pending running waiting)
+          {"member-#{n}-#{m}", if(open? and pi != live, do: "interrupted", else: status)}
+        end
+
+      Enum.sort(shown) == Enum.sort(reported)
+    end
+  end
+
+  defp shown_members do
+    for %{"type" => "subagent", "title" => "member-" <> _ = title, "status" => status} <-
+          StreamState.list(current(), "turn-item"),
+        do: {title, status}
+  end
+
   defp set(kept, key, nil), do: List.keydelete(kept, key, 0)
   defp set(kept, key, text), do: List.keystore(kept, key, 0, {key, text})
 
@@ -2885,6 +3003,7 @@ defmodule HalC2.PiSteerPropTest do
         for(
           item <- StreamState.list(state, "turn-item"),
           item["type"] == "subagent",
+          not String.starts_with?(item["title"], "member-"),
           run <- runs(state),
           run["id"] == item["runId"],
           do: {run["userMessageId"], item["status"]}
