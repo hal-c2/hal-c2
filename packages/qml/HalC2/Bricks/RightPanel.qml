@@ -38,6 +38,8 @@ Rectangle {
     // Over the thread it is a dialog.
     Accessible.role: resizable ? Accessible.Pane : Accessible.Dialog
     Accessible.name: qsTr("Workspace panel")
+    // Closed with its toggle elsewhere it has no width: nothing to read out.
+    Accessible.ignored: shownWidth <= 0
     readonly property color foreground: Theme.palette.color("ink", "#f2f3f5")
     readonly property color muted: Theme.palette.color("inkTertiary", "#8b919e")
     // The tab strip's controls, and the width of the closed panel's toggle.

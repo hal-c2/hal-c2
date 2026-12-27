@@ -150,7 +150,7 @@ fn press_update(world: &mut World) -> Outcome {
 
 pub fn register(steps: &mut Steps) {
     steps.step(
-        &format!("the user enters an instance id of ([0-9]+) letters and continues"),
+        "the user enters an instance id of ([0-9]+) letters and continues",
         |world, c, _| {
             choose(world, "Codex")?;
             page(world)?.click(world, "next")?;
