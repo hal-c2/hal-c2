@@ -166,6 +166,20 @@ fn rule_breakers(problem: &str) -> Outcome<Vec<Value>> {
         "has a variant that repeats the base appearance" => {
             vec![with("variants", json!({"dark": {"canvas": "#000000"}}))]
         }
+        // On its own, beside colours the app has, and in the other appearance.
+        "names a color the app does not have" => vec![
+            with("colors", json!({"background": "#000000"})),
+            with(
+                "colors",
+                json!({"canvas": "#000000", "background": "#000000"}),
+            ),
+            with("variants", json!({"light": {"background": "#ffffff"}})),
+        ],
+        "uses a color that is not a literal CSS color" => vec![
+            with("colors", json!({"accent": "var(--accent)"})),
+            with("colors", json!({"canvas": "#000000", "accent": "nonsense"})),
+            with("variants", json!({"light": {"accent": 7}})),
+        ],
         other => fail!("no theme file that {other}"),
     })
 }
@@ -422,7 +436,7 @@ fn editor_steps(steps: &mut Steps) {
 
 fn file_steps(steps: &mut Steps) {
     steps.step(
-        "the user imports a theme file that (is not a JSON object|has a different version than the app reads|has no name or one over 48 characters|has an appearance other than light or dark|has no colors|has an id with capitals or spaces|takes the id of the standard theme|has a variant that repeats the base appearance)",
+        "the user imports a theme file that (is not a JSON object|has a different version than the app reads|has no name or one over 48 characters|has an appearance other than light or dark|has no colors|has an id with capitals or spaces|takes the id of the standard theme|has a variant that repeats the base appearance|names a color the app does not have|uses a color that is not a literal CSS color)",
         |world, c, _| {
             for file in rule_breakers(&c[0])? {
                 import_one(world, "aurora.json", &file)?;
@@ -438,7 +452,7 @@ fn file_steps(steps: &mut Steps) {
     );
     // The messages that quote a word, which `the user is told "…"` cannot take.
     steps.step(
-        "the user is told \"(Theme files need an appearance of .*|The theme id .*|Theme variants must not .*)\"",
+        "the user is told \"(Theme files need an appearance of .*|The theme id .*|Theme variants must not .*|\"background\" is not .*|The color for .*)\"",
         |world, c, _| is_told(world, &c[0]),
     );
     steps.step("the user is told '(.*)'", |world, c, _| {
@@ -464,6 +478,10 @@ fn file_steps(steps: &mut Steps) {
             "#abcd" => "#aabbccdd",
             "oklch(62% 0.2 280deg / 50%)" => "#7370fa80",
             "rebeccapurple" => "#663399",
+            "rgb(10 20 30 / 50%)" => "#0a141e80",
+            "hsl(350 80% 50%)" => "#e6193c",
+            "color(display-p3 0.8 0.2 0.3)" => "#de1849",
+            "transparent" => "#00000000",
             other => fail!("no colour is known for {other}"),
         };
         let theme = added(world)?;

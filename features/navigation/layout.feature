@@ -544,15 +544,20 @@ Feature: Layout: sidebar, header, right panel and drawer
 
     # The timeline's floor is the layout's (LayoutController's
     # contentMinimumWidth), the room the thread list leaves it too.
-    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread), not yet by a step (hal-c2/hal-c2#213).
-    @desktop @backlog-desktop
+    # The thread details do not stay beside the sheet: under 1400 pixels only one side column is
+    # open, so opening the right panel puts them away (hal-c2/hal-c2#1015, hal-c2/hal-c2#2783).
+    # That leaves a 1200 pixel window room for a narrowed panel beside the thread; the sheet is
+    # for a window without even that.
+    @desktop
     Scenario: A right panel that would leave the thread under 480 pixels opens over it
       Given the window is 1200 pixels wide
       And the thread details are open beside the thread
       When the user opens the right panel
-      Then it is shown as a sheet over the thread, under the header
+      Then the thread details panel is hidden
       And the thread keeps at least 480 pixels
-      And the thread details stay beside it, uncovered and usable
+      When the window is resized to 1000 pixels
+      Then the right panel slides over the thread
+      And the thread keeps at least 480 pixels
       When the user clicks the thread beside the right panel
       Then the right panel is closed
 

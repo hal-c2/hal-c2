@@ -177,8 +177,9 @@ Rectangle {
                 boundsBehavior: Flickable.StopAtBounds
                 // Scrolled by its buttons and the wheel: a drag moves a tab.
                 interactive: false
-                // Builds every tab: the view cannot bring one into view that
-                // it has not built, and a panel only has a handful.
+                // Builds every tab, of which a panel only has a handful: asked
+                // for a new tab as it arrives, the view stays where it was if
+                // it has not built that tab (hal-c2/ljos-ui#2238).
                 cacheBuffer: 100000
                 model: panel.docked
 

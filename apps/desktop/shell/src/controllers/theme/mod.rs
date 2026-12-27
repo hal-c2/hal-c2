@@ -1147,7 +1147,7 @@ impl View {
             "colors": canonical_colors(&object_of(theme.get("colors"))),
         });
         match index_of(&saved, &id) {
-            Some(at) => saved[at] = entry,
+            Some(at) => saved[at] = edited_over(&saved[at], entry),
             None => saved.push(entry),
         }
         device.insert(CUSTOM_THEMES.into(), Json::Array(saved));
@@ -1740,6 +1740,28 @@ fn as_copy(mut draft: Map<String, Json>) -> Map<String, Json> {
     draft.insert("id".into(), json!(""));
     draft.insert("label".into(), json!(format!("{label} copy")));
     draft
+}
+
+/// What `stored` becomes once `edited` is saved over it. The editor holds one
+/// appearance, so the theme's other one and the family it was installed with
+/// stay as they are.
+fn edited_over(stored: &Json, mut edited: Json) -> Json {
+    let appearance = appearance_of(edited.get("appearance"));
+    let own = appearance_of(stored.get("appearance"));
+    let variants = object_of(stored.get("variants"));
+    if appearance != own && variants.contains_key(appearance) {
+        let mut kept = stored.clone();
+        kept["label"] = edited["label"].take();
+        kept["variants"][appearance] = edited["colors"].take();
+        return kept;
+    }
+    if appearance == own && !variants.is_empty() {
+        edited["variants"] = Json::Object(variants);
+    }
+    if let Some(collection) = stored.get("collection") {
+        edited["collection"] = collection.clone();
+    }
+    edited
 }
 
 /// `device[key] = map`, or no `key` when the map is empty.

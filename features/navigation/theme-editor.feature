@@ -671,12 +671,12 @@ Feature: Custom themes
         | has an id with capitals or spaces             | Theme ids may only contain lowercase letters, numbers, and hyphens.  |
         | takes the id of the standard theme            | The theme id "hal-c2" is reserved.                                   |
         | has a variant that repeats the base appearance | Theme variants must not repeat the base appearance "dark".           |
+        | names a color the app does not have           | "background" is not a supported theme color role.                    |
+        | uses a color that is not a literal CSS color  | The color for "accent" must be a literal CSS color such as oklch(0.62 0.2 280). |
 
       @backlog
       Examples:
         | problem                                       | message                                                              |
-        | names a color the app does not have           | "background" is not a supported theme color role.                    |
-        | uses a color that is not a literal CSS color  | The color for "accent" must be a literal CSS color such as oklch(0.62 0.2 280). |
         | takes the id of a built-in theme              | The theme id "default" is reserved.                                  |
 
     @desktop
@@ -689,10 +689,6 @@ Feature: Custom themes
         | #abcd                          |
         | oklch(62% 0.2 280deg / 50%)    |
         | rebeccapurple                  |
-
-      @backlog
-      Examples:
-        | notation                       |
         | rgb(10 20 30 / 50%)            |
         | hsl(350 80% 50%)               |
         | color(display-p3 0.8 0.2 0.3)  |

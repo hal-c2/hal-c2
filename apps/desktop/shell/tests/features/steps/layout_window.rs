@@ -5,7 +5,7 @@
 
 use hal_c2_shell::controllers::panel::RightPanel;
 use ljos::item::{Modifiers, MouseButtons, PointerEvent};
-use ljos::prelude::ObjectId;
+use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
 use super::panel::{active_id, describe_panel, docked_tabs, stage_tabs, tab_id_titled, tab_titles};
@@ -159,9 +159,19 @@ fn lies_over_thread(world: &World, brick: Brick, name: &str, width: f64) -> bool
         && same(over.top, header.bottom)
 }
 
+/// The window's width now, which a scenario may have changed since it was drawn.
+fn shown_width(world: &World, brick: Brick) -> Outcome<f64> {
+    let root = brick.root(world).ok_or("the window did not load")?;
+    match brick.read(world, root, "width") {
+        Value::Real(width) => Ok(width),
+        Value::Int(width) => Ok(f64::from(width)),
+        other => fail!("the window's width is {other:?}"),
+    }
+}
+
 fn wait_over_thread(world: &mut World, name: &'static str) -> Outcome {
     let brick = brick::shown(world)?;
-    let width = world.part::<Window>().width;
+    let width = shown_width(world, brick)?;
     world.wait_for_with(
         move |w| lies_over_thread(w, brick, name, width),
         move |w| {
@@ -175,7 +185,7 @@ fn wait_over_thread(world: &mut World, name: &'static str) -> Outcome {
 
 fn wait_full_width(world: &mut World) -> Outcome {
     let brick = brick::shown(world)?;
-    let width = world.part::<Window>().width;
+    let width = shown_width(world, brick)?;
     world.wait_for_with(
         move |w| thread_has_full_width(w, brick, width),
         move |w| {
@@ -407,6 +417,32 @@ fn register_columns(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        "the thread details are open beside the thread",
+        |world, _, _| {
+            open_details(world)?;
+            let brick = brick::shown(world)?;
+            world.wait_for_with(
+                move |w| {
+                    let of = |name: &str| bounds_of(w, brick, name).unwrap_or_default();
+                    let (thread, details) = (of("threadArea"), of("threadDetailsPanel"));
+                    details_open(w)
+                        && thread.width() > 0.0
+                        && details.width() > 0.0
+                        && thread.right <= details.left + 1.0
+                },
+                move |w| describe_columns(w, brick),
+            )
+        },
+    );
+    steps.step(r"the thread keeps at least (\d+) pixels", |world, c, _| {
+        let least: f64 = c[0].parse().unwrap_or(0.0);
+        let brick = brick::shown(world)?;
+        world.wait_for_with(
+            move |w| bounds_of(w, brick, "threadArea").is_ok_and(|thread| thread.width() >= least),
+            move |w| describe_columns(w, brick),
+        )
+    });
     steps.step(
         r"the thread is at least (\d+) pixels wide",
         |world, c, _| {

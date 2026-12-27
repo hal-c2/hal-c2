@@ -35,9 +35,9 @@ composer/context-references.feature: A removed terminal excerpt is not sent
 composer/context-references.feature: A send the MC rejects gives its terminal excerpt back
 composer/context-references.feature: A skill is found by its description as well as its name
 composer/context-references.feature: A skill offered among the slash commands is named as a skill
-composer/context-references.feature: A skill without a display name is named from its id [lint-fix, Lint Fix]
-composer/context-references.feature: A skill without a display name is named from its id [pdf_reader, Pdf Reader]
-composer/context-references.feature: A skill without a display name is named from its id [plugin:review, Plugin Review]
+composer/context-references.feature: A skill without a display name is shown by its own name [frontend-design:frontend-design, frontend-design:frontend-design]
+composer/context-references.feature: A skill without a display name is shown by its own name [lint-fix, lint-fix]
+composer/context-references.feature: A skill without a display name is shown by its own name [pdf_reader, pdf_reader]
 composer/context-references.feature: A slash after leading spaces is still the start of the message
 composer/context-references.feature: A slash typed after other text keeps its menu open while it heads for a name [Please use /]
 composer/context-references.feature: A slash typed after other text keeps its menu open while it heads for a name [Please use /mo]
@@ -1512,6 +1512,7 @@ navigation/layout.feature: A hidden sidebar stays hidden in a narrow window
 navigation/layout.feature: A middle click closes a right panel tab
 navigation/layout.feature: A monospace interface font widens the sidebar
 navigation/layout.feature: A narrow window shows the right panel over the thread
+navigation/layout.feature: A right panel that would leave the thread under 480 pixels opens over it
 navigation/layout.feature: A saved right panel whose tab kinds no longer exist opens without them
 navigation/layout.feature: A shell layout change applies without restarting
 navigation/layout.feature: A tab kind that the thread cannot show is not offered
@@ -1657,7 +1658,9 @@ navigation/theme-editor.feature: Importing a theme file that breaks the rules ex
 navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has no colors, Add at least one color role to the theme file.]
 navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has no name or one over 48 characters, Theme files need a name (48 characters or fewer).]
 navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [is not a JSON object, Theme files must contain a JSON object.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [names a color the app does not have, "background" is not a supported theme color role.]
 navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [takes the id of the standard theme, The theme id "hal-c2" is reserved.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [uses a color that is not a literal CSS color, The color for "accent" must be a literal CSS color such as oklch(0.62 0.2 280).]
 navigation/theme-editor.feature: Importing a theme that is already installed [Cancel, nothing changes]
 navigation/theme-editor.feature: Importing a theme that is already installed [Keep both, a copy named "Nord (2)" is added]
 navigation/theme-editor.feature: Importing a theme that is already installed [Update existing, the installed "Nord" is replaced]
@@ -1684,8 +1687,12 @@ navigation/theme-editor.feature: The theme editor shortcut toggles it
 navigation/theme-editor.feature: The theme editor survives navigation
 navigation/theme-editor.feature: The theme import dialog takes the keyboard
 navigation/theme-editor.feature: Theme files accept the usual CSS color notations [#abcd]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [color(display-p3 0.8 0.2 0.3)]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [hsl(350 80% 50%)]
 navigation/theme-editor.feature: Theme files accept the usual CSS color notations [oklch(62% 0.2 280deg / 50%)]
 navigation/theme-editor.feature: Theme files accept the usual CSS color notations [rebeccapurple]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [rgb(10 20 30 / 50%)]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [transparent]
 navigation/theme-editor.feature: Themes named without Latin letters stay apart
 navigation/theme-editor.feature: Two colors are enough to make a theme
 navigation/theme-editor.feature: Updating an installed theme keeps it in its collection

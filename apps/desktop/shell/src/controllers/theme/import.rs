@@ -71,6 +71,23 @@ pub fn overlay(mut base: Map<String, Json>, colors: &Map<String, Json>) -> Map<S
     base
 }
 
+/// Refuses colours [`overlay`] would leave out: a theme of only those would
+/// be saved and never offered.
+fn drawable(colors: &Map<String, Json>) -> Result<(), String> {
+    let roles = &built_ins().roles;
+    for (role, value) in colors {
+        if !roles.contains(role) {
+            return Err(format!("\"{role}\" is not a supported theme color role."));
+        }
+        if canonical_color(string_of(value)).is_none() {
+            return Err(format!(
+                "The color for \"{role}\" must be a literal CSS color such as oklch(0.62 0.2 280)."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with('-')
@@ -134,6 +151,7 @@ pub fn parse_file(text: &[u8]) -> Result<Map<String, Json>, String> {
     {
         return Err(format!("The theme id \"{id}\" is reserved."));
     }
+    drawable(colors)?;
     let mut theme = Map::new();
     theme.insert("id".into(), json!(id));
     theme.insert("label".into(), json!(name));
@@ -150,7 +168,9 @@ pub fn parse_file(text: &[u8]) -> Result<Map<String, Json>, String> {
                 "Theme variants must not repeat the base appearance \"{appearance}\"."
             ));
         }
-        let colors = overlay(Map::new(), &object_of(Some(&value)));
+        let colors = object_of(Some(&value));
+        drawable(&colors)?;
+        let colors = overlay(Map::new(), &colors);
         variants.insert(key, Json::Object(colors));
     }
     if !variants.is_empty() {
