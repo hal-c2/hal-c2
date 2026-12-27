@@ -121,11 +121,17 @@ defmodule HalC2.Acp.UrlAuthTest do
             %{"mode" => "form"},
             %{@page | "url" => nil},
             Map.put(@form, "message", %{})
-          ] do
-        ask_session(%{agent: "opencode", turn: nil}, params)
+          ],
+          method <- @names do
+        ask_session(%{agent: "opencode", turn: nil}, params, method)
 
         assert_received {:"$gen_cast", {:respond, 7, {:error, error}}}
-        assert error == elem(HalC2.Acp.Elicitation.invalid(), 1)
+
+        assert error == %{
+                 "code" => -32602,
+                 "message" => "Invalid payload for ACP extension method '#{method}'."
+               }
+
         assert UrlAuth.action("opencode") == nil
       end
     end
@@ -146,7 +152,7 @@ defmodule HalC2.Acp.UrlAuthTest do
 
         assert error == %{
                  "code" => -32601,
-                 "message" => "Method not found: elicitation/create"
+                 "message" => "Method not found: #{method}"
                }
 
         assert UrlAuth.action("opencode") == nil

@@ -1330,7 +1330,7 @@ defmodule HalC2.Acp do
       {:json_rpc, ^conn, {:request, rpc_id, method, params}} when is_request(method) ->
         cond do
           not HalC2.Acp.Elicitation.valid?(params) ->
-            Connection.respond(conn, rpc_id, HalC2.Acp.Elicitation.invalid())
+            Connection.respond(conn, rpc_id, HalC2.Acp.Elicitation.invalid(method))
             serve(conn, id, task, until)
 
           params["mode"] == "url" ->

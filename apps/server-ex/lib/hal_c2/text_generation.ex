@@ -1397,7 +1397,7 @@ defmodule HalC2.TextGeneration do
 
         refusal =
           if is_request(method),
-            do: HalC2.Acp.Elicitation.unserved(),
+            do: HalC2.Acp.Elicitation.unserved(method),
             else: {:error, %{"code" => -32601, "message" => disabled}}
 
         Connection.respond(conn, id, refusal)

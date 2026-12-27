@@ -25,15 +25,15 @@ defmodule HalC2.Acp.Elicitation do
   def valid?(%{"mode" => mode}), do: is_binary(mode)
   def valid?(_params), do: false
 
-  @doc "The answer to a request that is not `valid?/1`."
-  @spec invalid() :: {:error, map}
-  def invalid do
-    message = "Invalid payload for ACP extension method 'elicitation/create'."
+  @doc "The answer to a request that is not `valid?/1`, by the `method` it came under."
+  @spec invalid(String.t()) :: {:error, map}
+  def invalid(method) do
+    message = "Invalid payload for ACP extension method '#{method}'."
     {:error, %{"code" => -32602, "message" => message}}
   end
 
   @doc "The answer where nothing can ask the user: in a sandboxed review or text generation."
-  @spec unserved() :: {:error, map}
-  def unserved,
-    do: {:error, %{"code" => -32601, "message" => "Method not found: elicitation/create"}}
+  @spec unserved(String.t()) :: {:error, map}
+  def unserved(method),
+    do: {:error, %{"code" => -32601, "message" => "Method not found: #{method}"}}
 end

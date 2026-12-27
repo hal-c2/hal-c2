@@ -369,7 +369,7 @@ defmodule HalC2.Acp.Auth do
       {:json_rpc, ^conn, {:request, id, method, params}} when is_request(method) ->
         answer =
           cond do
-            not Elicitation.valid?(params) -> Elicitation.invalid()
+            not Elicitation.valid?(params) -> Elicitation.invalid(method)
             params["mode"] == "url" -> {:ok, elicit(params, conn, server, flow_id)}
             true -> HalC2.Acp.UrlAuth.unadvertised(params)
           end

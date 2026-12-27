@@ -900,11 +900,11 @@ defmodule HalC2.Acp.ThreadRuntime do
       # on every client as the provider's own: a sandboxed review is advertised none
       # (`launch/4`) and refused all.
       state[:review] == true ->
-        Connection.respond(conn, id, Elicitation.unserved())
+        Connection.respond(conn, id, Elicitation.unserved(method))
         {:noreply, state}
 
       not Elicitation.valid?(params) ->
-        Connection.respond(conn, id, Elicitation.invalid())
+        Connection.respond(conn, id, Elicitation.invalid(method))
         {:noreply, state}
 
       # Answered off this process: the user may take minutes to open the page.
