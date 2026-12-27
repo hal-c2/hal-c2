@@ -2176,7 +2176,7 @@ defmodule HalC2.Plugins do
   # `sync/1` would crash on it: it is made here and filled from the versions loaded once
   # the host resumes. One from before its tables had an heir hands them to it now.
   #
-  # `sync/1` cannot run in here: it asks the settings, the plugins' supervisors and the
+  # `sync/1` cannot run in here: it asks the provider plugins' supervisors and the
   # flows' streams, which the release handler may hold suspended until every server has
   # taken its new code, so the upgrade would wait on them until it timed out.
   @impl true
