@@ -4706,7 +4706,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the user added {string} as a custom model", %{args: [slug]} = context do
-    add_custom_model(context, slug)
+    ctx = if context[:auth_instance], do: context, else: acme(context)
+    add_custom_model(ctx, slug)
   end
 
   step "the user sends a message with {string}", %{args: [model]} = context do

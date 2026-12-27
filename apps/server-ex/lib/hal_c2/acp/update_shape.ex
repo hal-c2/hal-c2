@@ -15,7 +15,8 @@ defmodule HalC2.Acp.UpdateShape do
     "available_commands_update" => {"availableCommands", :list},
     "current_mode_update" => {"currentModeId", :text},
     "config_option_update" => {"configOptions", :list},
-    "usage_update" => {"used", :integer}
+    "usage_update" => {"used", :integer},
+    "state_update" => {"state", :text}
   }
 
   @doc """
