@@ -132,7 +132,11 @@ defmodule HalC2.Acp.CatalogTest do
       "config" => %{"agentId" => "fake-agent"}
     }
 
-    {:ok, 1} = HalC2.Settings.put(%{"providerInstances" => %{"acpRegistry_fake" => instance}}, 0)
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"providerInstances" => %{"acpRegistry_fake" => instance}},
+        elem(HalC2.Settings.get(), 1)
+      )
 
     assert HalC2.Acp.agent?("acpRegistry_fake")
     assert {:ok, [exe, "--acp"], env} = HalC2.Acp.command("acpRegistry_fake")
@@ -153,7 +157,7 @@ defmodule HalC2.Acp.CatalogTest do
     assert {:ok, %{"removed" => false}} =
              HalC2.Acp.Catalog.uninstall(%{"agentId" => "fake-agent"})
 
-    {:ok, 2} = HalC2.Settings.put(%{"providerInstances" => %{}}, 1)
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{}}, elem(HalC2.Settings.get(), 1))
     assert {:ok, %{"removed" => true}} = HalC2.Acp.Catalog.uninstall(%{"agentId" => "fake-agent"})
     refute File.exists?(Path.dirname(Path.dirname(Path.dirname(exe))))
   end
@@ -471,7 +475,13 @@ defmodule HalC2.Acp.CatalogTest do
       end)
 
       config = %{"driver" => "acpRegistry", "config" => %{"agentId" => "fake-agent"}}
-      {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{instance => config}}, 0)
+
+      {:ok, _} =
+        HalC2.Settings.put(
+          %{"providerInstances" => %{instance => config}},
+          elem(HalC2.Settings.get(), 1)
+        )
+
       holder = hold_install("fake-agent")
       HalC2.Test.CallTrace.calls({InstallLock, :run, 3}, [["fake-agent", :_, :_]])
 
@@ -682,7 +692,7 @@ defmodule HalC2.Acp.CatalogTest do
     {url, _log} = HalC2.Test.FakeHttp.start(%{"/provider" => {200, body}})
 
     settings = %{"providers" => %{"opencode" => %{"enabled" => true, "serverUrl" => url}}}
-    {:ok, 1} = HalC2.Settings.put(settings, 0)
+    {:ok, _} = HalC2.Settings.put(settings, elem(HalC2.Settings.get(), 1))
     :ok = HalC2.Settings.watch(self())
     on_exit(fn -> HalC2.Acp.forget("opencode") end)
     HalC2.Acp.reload("opencode")
@@ -774,7 +784,8 @@ defmodule HalC2.Acp.CatalogTest do
         {"my-" <> driver, %{"driver" => driver, "config" => config, "environment" => [variable]}}
       end)
 
-    {:ok, 1} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+    {:ok, _} =
+      HalC2.Settings.put(%{"providerInstances" => instances}, elem(HalC2.Settings.get(), 1))
 
     for driver <- drivers do
       id = "my-" <> driver

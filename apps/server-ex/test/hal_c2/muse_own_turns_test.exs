@@ -760,7 +760,7 @@ defmodule HalC2.MuseOwnTurnsTest do
     {:ok, _} =
       HalC2.Settings.put(
         %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     create_thread(@tid, context)

@@ -85,7 +85,9 @@ defmodule HalC2.ClusterServerTest do
     Application.put_env(:hal_c2, :fake_connected, [member, stranger])
 
     # A change here goes out at once, then with the rest of the gossip and on connect.
-    {:ok, 1} = HalC2.Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+    {:ok, version} =
+      HalC2.Settings.put(%{"defaultRuntimeMode" => "full-access"}, elem(HalC2.Settings.get(), 1))
+
     _ = :sys.get_state(Cluster)
     assert_received {:sent, ^member, {:settings, ^own, %{"defaultRuntimeMode" => %{"at" => at}}}}
 
@@ -100,12 +102,12 @@ defmodule HalC2.ClusterServerTest do
     GenServer.cast(Cluster, {:settings, "stranger", newer})
     _ = :sys.get_state(Cluster)
     _ = :sys.get_state(HalC2.Settings)
-    assert {%{"defaultRuntimeMode" => "full-access"}, 1} = HalC2.Settings.get()
+    assert HalC2.Settings.get() == {%{"defaultRuntimeMode" => "full-access"}, version}
 
     GenServer.cast(Cluster, {:settings, "m1", newer})
     _ = :sys.get_state(Cluster)
     _ = :sys.get_state(HalC2.Settings)
-    assert {%{"defaultRuntimeMode" => "auto"}, 2} = HalC2.Settings.get()
+    assert HalC2.Settings.settings() == %{"defaultRuntimeMode" => "auto"}
 
     # Removing it cuts it off, as it did the stranger.
     :ok = Cluster.remove("m1")
@@ -114,12 +116,18 @@ defmodule HalC2.ClusterServerTest do
 
     newest = %{"defaultRuntimeMode" => %{"at" => at + 2, "by" => "m1", "value" => "full-access"}}
     GenServer.cast(Cluster, {:settings, "m1", newest})
-    {:ok, _} = HalC2.Settings.put(%{"defaultRuntimeMode" => "approval-required"}, 2)
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"defaultRuntimeMode" => "approval-required"},
+        elem(HalC2.Settings.get(), 1)
+      )
+
     send(Cluster, :gossip)
     _ = :sys.get_state(Cluster)
     _ = :sys.get_state(HalC2.Settings)
 
-    assert {%{"defaultRuntimeMode" => "approval-required"}, 3} = HalC2.Settings.get()
+    assert HalC2.Settings.settings() == %{"defaultRuntimeMode" => "approval-required"}
     refute_received {:sent, _, {:settings, _, _}}
   end
 

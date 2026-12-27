@@ -116,7 +116,10 @@ defmodule HalC2.OpencodeSteerPropTest do
             HalC2.Acp.forget("opencode")
 
             {:ok, _} =
-              HalC2.Settings.put(%{"providers" => %{"opencode" => %{"binaryPath" => bin}}}, 0)
+              HalC2.Settings.put(
+                %{"providers" => %{"opencode" => %{"binaryPath" => bin}}},
+                elem(HalC2.Settings.get(), 1)
+              )
 
             create(work)
             :ok = HalC2.Streams.subscribe(@tid, self(), nil)

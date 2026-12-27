@@ -71,7 +71,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert {:ok, ["/opt/oc", "acp"], []} = HalC2.Acp.command("opencode")
@@ -197,7 +197,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert HalC2.Acp.agent?("pi")
@@ -241,7 +241,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert %{"enabled" => false, "status" => "disabled", "message" => message} =
@@ -266,7 +266,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert %{"version" => nil} = HalC2.Acp.entry("grok")
@@ -287,7 +287,7 @@ defmodule HalC2.AcpTest do
               }
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
     end
 
@@ -321,7 +321,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert %{"status" => "disabled", "installed" => true, "version" => nil} =
@@ -368,7 +368,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -411,7 +411,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -455,7 +455,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -555,7 +555,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -621,7 +621,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -702,7 +702,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     modes = %{
@@ -1004,7 +1004,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     reload = Task.async(fn -> HalC2.Acp.reload(instance) end)
@@ -1087,7 +1087,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     select = fn id, values, current ->
@@ -1205,7 +1205,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -1277,7 +1277,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     mode = fn ->
@@ -1342,7 +1342,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        1
+        elem(HalC2.Settings.get(), 1)
       )
 
     HalC2.Acp.load()

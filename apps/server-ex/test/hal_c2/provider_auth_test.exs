@@ -31,7 +31,7 @@ defmodule HalC2.ProviderAuthTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     start_supervised!({Registry, keys: :unique, name: HalC2.ProviderAuth.Registry})

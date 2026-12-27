@@ -210,7 +210,11 @@ defmodule HalC2.McpConnectorsTest do
   test "settings keep a connector's secret out of the document a client reads" do
     start_supervised!(HalC2.Settings)
 
-    assert {:ok, _} = HalC2.Settings.put(%{"mcpConnectors" => [connector()]}, 0)
+    assert {:ok, _} =
+             HalC2.Settings.put(
+               %{"mcpConnectors" => [connector()]},
+               elem(HalC2.Settings.get(), 1)
+             )
 
     {stored, _version} = HalC2.Settings.get()
     refute inspect(stored) =~ "s3cret"
@@ -402,7 +406,12 @@ defmodule HalC2.McpConnectorsTest do
 
   test "a save whose document cannot be written keeps the secrets the old one redacts" do
     start_supervised!(HalC2.Settings)
-    assert {:ok, version} = HalC2.Settings.put(%{"mcpConnectors" => [connector()]}, 0)
+
+    assert {:ok, version} =
+             HalC2.Settings.put(
+               %{"mcpConnectors" => [connector()]},
+               elem(HalC2.Settings.get(), 1)
+             )
 
     config = HalC2.Paths.config_dir()
     File.chmod!(config, 0o500)
@@ -432,7 +441,7 @@ defmodule HalC2.McpConnectorsTest do
                    "mcpConnectors" => [connector()],
                    "projectSettingsOverrides" => %{"p1" => %{"disabledMcpConnectors" => ["c1"]}}
                  },
-                 0
+                 elem(HalC2.Settings.get(), 1)
                )
 
       :ok
