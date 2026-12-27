@@ -651,6 +651,9 @@ defmodule HalC2.Acp.Antigravity do
     account = account(id)
     runtime = resolve(config["binaryPath"])
 
+    # Off on this MC and for every project.
+    off? = entry["status"] == "disabled"
+
     # What is on disk now, so a session that learned the version shows it at once.
     version = with {:ok, found} <- runtime, do: found.version, else: (_ -> nil)
 
@@ -666,13 +669,23 @@ defmodule HalC2.Acp.Antigravity do
 
     cond do
       not entry["enabled"] ->
-        Map.merge(entry, %{
-          # Disabled is not checked, but the runtime is either on this machine or it is not.
-          "installed" => match?({:ok, _}, runtime),
-          "status" => "disabled",
-          "models" => told_apart((account || %{})["models"] || []),
-          "message" => "Antigravity is disabled in HAL-C2 settings."
-        })
+        entry =
+          Map.merge(entry, %{
+            # Disabled is not checked, but the runtime is either on this machine or it is not.
+            "installed" => match?({:ok, _}, runtime),
+            "status" => "disabled",
+            "message" => "Antigravity is disabled in HAL-C2 settings."
+          })
+
+        # The saved sign-in may have changed since, and nothing checks it (upstream
+        # #16772). A project that turned Antigravity on still picks from its models.
+        if off?,
+          do:
+            Map.merge(entry, %{
+              "models" => [],
+              "auth" => Map.put(entry["auth"], "status", "unknown")
+            }),
+          else: Map.put(entry, "models", told_apart((account || %{})["models"] || []))
 
       match?({:error, _}, runtime) ->
         {:error, detail} = runtime

@@ -854,6 +854,9 @@ defmodule HalC2.Codex.Provider do
       when option in ~w(-c -p) and first != ?=,
       do: [option, <<first, value::binary>> | exec_args(rest)]
 
+  # Words after a lone `--` are no options (upstream #25204).
+  def exec_args(["--" | _words]), do: []
+
   def exec_args([arg | rest]) do
     if String.starts_with?(
          arg,

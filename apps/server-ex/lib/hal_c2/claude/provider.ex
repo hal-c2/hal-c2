@@ -601,7 +601,7 @@ defmodule HalC2.Claude.Provider do
   `--add-dir`, and `--add-dir=a`.
   """
   @spec add_dirs([String.t()]) :: [String.t()]
-  def add_dirs(args), do: add_dirs(args, [])
+  def add_dirs(args), do: args |> split_words() |> elem(0) |> add_dirs([])
 
   defp add_dirs([], dirs), do: Enum.reverse(dirs)
   defp add_dirs(["--add-dir=" <> dir | rest], dirs), do: add_dirs(rest, [dir | dirs])
@@ -1864,10 +1864,21 @@ defmodule HalC2.Claude.Provider do
       {:error, "the launch arguments in settings have a quote that is never closed"}
   end
 
+  @doc """
+  `args` as the options Claude reads and the plain words it does not: a lone `--` and
+  all after it, which are no settings whatever they look like (upstream #25204).
+  """
+  @spec split_words([String.t()]) :: {[String.t()], [String.t()]}
+  def split_words(args), do: Enum.split_while(args, &(&1 != "--"))
+
   defp apply_route_args(instance, args) when is_binary(instance) do
     case HalC2.Plugins.ProviderRoutes.get(instance) do
       %{route: route} ->
-        (route["prependLaunchArgs"] || []) ++ args ++ (route["appendLaunchArgs"] || [])
+        # The route's own are options, so they stay before the user's plain words.
+        {args, words} = split_words(args)
+
+        (route["prependLaunchArgs"] || []) ++
+          args ++ (route["appendLaunchArgs"] || []) ++ words
 
       nil ->
         args
