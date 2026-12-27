@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
   alias HalC2.Test.Mc.World
 
   @browser_access "enableAgentBrowserAccess"
+  @update_checks "enableProviderUpdateChecks"
 
   # --- a policy that stops the start --------------------------------------------------------
 
@@ -94,10 +95,14 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
 
   # --- locks --------------------------------------------------------------------------------
 
+  # And the check for provider updates, which an agent's settings tool can change.
   step "the policy locks the approval mode to {string}", %{args: ["Ask"]} = context do
     context
     |> World.create_project("Shop")
-    |> under_policy(%{"defaultRuntimeMode" => {"approval-required", true}})
+    |> under_policy(%{
+      "defaultRuntimeMode" => {"approval-required", true},
+      @update_checks => {false, true}
+    })
   end
 
   step "the user, for all projects sets it to something else", context do
@@ -115,8 +120,8 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
     Map.put(context, :refused, managed(reply))
   end
 
-  # The settings tool does not take the approval mode today, so it refuses an agent that may
-  # change other settings before the lock would; either refusal names the setting.
+  # The settings tool takes no approval mode, locked or not. What it does take, the policy
+  # refuses by who manages it, as it would the approval mode.
   step "an agent through MCP sets it to something else", context do
     tool = "hal_c2_environment_preferences_update"
 
@@ -128,9 +133,15 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
     unlocked = %{"newWorktreesStartFromOrigin" => false}
     assert {:ok, _} = World.mcp_tool(context, "agent", tool, unlocked)
 
-    locked = %{"defaultRuntimeMode" => "full-access"}
-    assert {:error, _, refusal} = World.mcp_tool(context, "agent", tool, locked)
-    Map.put(context, :refused, refusal =~ "defaultRuntimeMode")
+    assert {:error, _, _} =
+             World.mcp_tool(context, "agent", tool, %{"defaultRuntimeMode" => "full-access"})
+
+    assert {:error, _, refusal} =
+             World.mcp_tool(context, "agent", tool, %{@update_checks => true})
+
+    assert HalC2.Settings.settings()[@update_checks] == false
+    refute Map.has_key?(saved(), @update_checks)
+    Map.put(context, :refused, refusal =~ "#{@update_checks} is managed by Acme")
   end
 
   step "the change is refused", context do
