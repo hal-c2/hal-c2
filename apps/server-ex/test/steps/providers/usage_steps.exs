@@ -32,6 +32,14 @@ defmodule HalC2.Steps.Providers.Usage do
     "xai/grok-4" => %{"input_cost_per_token" => 2.0e-6, "output_cost_per_token" => 1.0e-5}
   }
 
+  # A model `@rates` leaves out, once its price is published.
+  @new_model %{
+    "anthropic/claude-new-1" => %{
+      "input_cost_per_token" => 1.0e-6,
+      "output_cost_per_token" => 1.0e-6
+    }
+  }
+
   # --- background -------------------------------------------------------------------------------
 
   step "a connected environment with Codex, Claude and Grok history", context do
@@ -301,26 +309,11 @@ defmodule HalC2.Steps.Providers.Usage do
   end
 
   step "a new model appeared with no cost", context do
-    claude(context.usage_dirs.claude, "new", [
-      claude_line("new-1", now() - 60_000, model: "claude-new-1", output: 10)
-    ])
-
-    # The MC's copy is from before the model existed; upstream knows it now.
-    context = snapshot(context, @rates, 2 * 60_000)
-
-    File.write!(
-      Path.join(context.mc.home, "rates.json"),
-      JSON.encode!(
-        Map.put(@rates, "anthropic/claude-new-1", %{
-          "input_cost_per_token" => 1.0e-6,
-          "output_cost_per_token" => 1.0e-6
-        })
-      )
-    )
-
-    context = summary(context)
+    # The source did not list it either when the MC looked, minutes ago.
+    context = context |> new_model_turn() |> snapshot(@rates, 2 * 3_600_000) |> summary()
     assert bucket(context.usage, "claude", "claude-new-1")["costSource"] == "unpriced"
-    context
+    age_rates(2 * 60_000)
+    rates(context, @new_model)
   end
 
   step "the user refreshes Usage", context do
@@ -338,10 +331,7 @@ defmodule HalC2.Steps.Providers.Usage do
   step "the new model is priced when the table knows it", context do
     context = summary(context)
 
-    assert %{"costSource" => "modelPriced", "costUsd" => cost} =
-             bucket(context.usage, "claude", "claude-new-1")
-
-    assert_in_delta cost, (10 + 10) * 1.0e-6, 1.0e-12
+    assert_new_model_priced(context.usage)
     context
   end
 
@@ -857,7 +847,7 @@ defmodule HalC2.Steps.Providers.Usage do
     context = summary(context)
     ExUnit.Callbacks.stop_supervised!(HalC2.Usage)
     saved = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
-    narrow = &Enum.map(&1, fn record -> Tuple.delete_at(record, 6) end)
+    narrow = &Enum.map(&1, fn record -> record |> Tuple.delete_at(7) |> Tuple.delete_at(6) end)
 
     files =
       Map.new(saved.files, fn {path, entry} ->
@@ -1139,15 +1129,7 @@ defmodule HalC2.Steps.Providers.Usage do
     assert pricing["status"] == "cached"
 
     # The source now knows another model; it would show if the table were fetched.
-    File.write!(
-      Path.join(context.mc.home, "rates.json"),
-      JSON.encode!(
-        Map.put(@rates, "anthropic/claude-new-1", %{
-          "input_cost_per_token" => 1.0e-6,
-          "output_cost_per_token" => 1.0e-6
-        })
-      )
-    )
+    rates(context, @new_model)
 
     Map.put(context, :pricing_before, pricing)
   end
@@ -1768,7 +1750,433 @@ defmodule HalC2.Steps.Providers.Usage do
     context
   end
 
+  # --- counted once ------------------------------------------------------------------------------
+
+  # A subagent's own transcript; the model tells its request from the Background's.
+  step "a Claude subagent transcript has two copies of one request", context do
+    dir = Path.join(context.usage_dirs.claude, "projects/main/main/subagents")
+    Map.put(context, :copies, Path.join(dir, "agent-1.jsonl"))
+  end
+
+  step "the first copy reports {int} output tokens and the second {int}",
+       %{args: [first, second]} = context do
+    copy = &claude_line("copied", now() - 60_000, model: "claude-sonnet", input: 10, output: &1)
+    File.mkdir_p!(Path.dirname(context.copies))
+    lines = Enum.map_join([copy.(first), copy.(second)], &(JSON.encode!(&1) <> "\n"))
+    File.write!(context.copies, lines)
+    context
+  end
+
+  step "that request counts {int} output tokens, once", %{args: [output]} = context do
+    assert %{"records" => 1, "totals" => totals, "costUsd" => cost} =
+             bucket(context.usage, "claude", "claude-sonnet")
+
+    assert %{"outputTokens" => ^output, "uncachedInputTokens" => 10} = totals
+    assert_in_delta cost, 10 * 1.0e-6 + output * 2.0e-6, 1.0e-12
+    context
+  end
+
+  # Upstream #35497's shape: the totals of a resumed process went back, and leave out what
+  # compacting used, which only the records say.
+  step "a Codex transcript contains identified per-request ledger records across a resume and compaction",
+       context do
+    at = now() - 60_000
+    compacting = codex_request(at + 3000, input: 90, output: 15, id: "compaction")
+
+    codex(context.usage_dirs.codex, "ledger", "gpt-ledger", [
+      codex_request(at, input: 100, output: 20, id: "response-1"),
+      codex_count(at, input: 100, output: 20, total: 200),
+      # Resumed: the totals start again.
+      codex_request(at + 1000, input: 80, output: 10, id: "response-2"),
+      codex_count(at + 1000, input: 80, output: 10, total: 10),
+      codex_count(at + 2000, input: 80, output: 10, total: 10),
+      compacting,
+      codex_count(at + 4000, input: 0, output: 0, total: 10),
+      codex_request(at + 5000, input: 30, output: 5, id: "response-3"),
+      codex_count(at + 5000, input: 30, output: 5, total: 15)
+    ])
+
+    # Resuming wrote the history into a rollout of its own as well.
+    resumed = [
+      codex_request(at + 5000, input: 30, output: 5, id: "response-3"),
+      codex_request(at + 6000, input: 60, output: 7, id: "response-4")
+    ]
+
+    codex(context.usage_dirs.codex, "resumed", "gpt-ledger", resumed, %{"id" => "codex-ledger"})
+
+    context
+  end
+
+  step "an older uncompressed transcript was later archived", context do
+    path =
+      codex(context.usage_dirs.codex, "old", "gpt-old", [
+        codex_request(now() - 120_000, input: 40, output: 400, id: "old-1")
+      ])
+
+    whole = File.read!(path)
+    # Read while it held a line that could not be understood.
+    File.write!(path, ~s({"type":"token_usage_record","payload"\n), [:append])
+    context = summary(context)
+
+    assert %{"status" => "partial", "malformedRecords" => 1} =
+             source(context.usage, "codex", Path.join(context.usage_dirs.codex, "sessions"))
+
+    File.rm!(path)
+    File.write!(path <> ".zst", IO.iodata_to_binary(:zstd.compress(whole)))
+    Map.put(context, :archived_rollout, path)
+  end
+
+  step "the MC scans Codex usage", context do
+    summary(context)
+  end
+
+  step "tokens are counted from the per-request ledger deduplicated by response ID with no dropped tokens",
+       context do
+    assert %{"records" => 5, "totals" => totals} = bucket(context.usage, "codex", "gpt-ledger")
+
+    assert %{"uncachedInputTokens" => 360, "outputTokens" => 57} = totals
+    context
+  end
+
+  step "once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning",
+       context do
+    path = context.archived_rollout
+
+    assert %{"records" => 1, "totals" => %{"outputTokens" => 400}} =
+             bucket(context.usage, "codex", "gpt-old")
+
+    assert %{"status" => "ok", "malformedRecords" => 0} =
+             source(context.usage, "codex", Path.join(context.usage_dirs.codex, "sessions"))
+
+    ExUnit.Callbacks.stop_supervised!(HalC2.Usage)
+    saved = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+
+    assert [path <> ".zst"] ==
+             for(
+               {file, _} <- saved.files,
+               String.starts_with?(Path.basename(file), Path.basename(path)),
+               do: file
+             )
+
+    context
+  end
+
+  step "Codex repeats an earlier cumulative total after newer usage records", context do
+    at = now() - 60_000
+    first = codex_count(at, input: 0, output: 20, total: 20)
+
+    # Upstream's shape: the newer records carry no totals, so the repeat is the first time
+    # its total is seen.
+    codex(context.usage_dirs.codex, "repeated", "gpt-repeated", [
+      first,
+      codex_count(at + 1000, input: 0, output: 4),
+      codex_count(at + 2000, input: 0, output: 6),
+      codex_count(at + 1000, input: 0, output: 4, total: 24),
+      first,
+      codex_count(at + 3000, input: 0, output: 8, total: 38)
+    ])
+
+    context
+  end
+
+  step "the user checks the usage report", context do
+    summary(context)
+  end
+
+  step "the repeated snapshot adds no tokens and later increases count only once", context do
+    assert %{"records" => 4, "totals" => %{"outputTokens" => 38}} =
+             bucket(context.usage, "codex", "gpt-repeated")
+
+    context
+  end
+
+  step "the provider's default home contains usage history", context do
+    at = now() - 60_000
+    [claude, codex, grok] = default_homes()
+    claude(claude, "default", [claude_line("default", at, model: "claude-default", output: 11)])
+    codex(codex, "default", "gpt-default", [codex_count(at, input: 5, output: 22)])
+    grok(grok, "default", [grok_completed("p1", at, "grok-default", input: 5, output: 33)])
+    context
+  end
+
+  # The Background's accounts are at other homes already; this moves the default Claude and
+  # Codex accounts again, as Settings does.
+  step "the user changes the default account to use another home", context do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    moved = &Path.join(context.mc.home, "moved-#{&1}")
+
+    settings =
+      settings
+      |> put_in(["providers", "claudeAgent", "homePath"], moved.("claude"))
+      |> put_in(["providers", "codex", "homePath"], moved.("codex"))
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    codex(moved.("codex"), "moved", "gpt-moved", [codex_count(now(), input: 5, output: 44)])
+    context
+  end
+
+  step "the usage report still includes the original home's history", context do
+    context = summary(context)
+
+    for {provider, model, output} <- [
+          {"claude", "claude-default", 11},
+          {"codex", "gpt-default", 22},
+          {"grok", "grok-default", 33},
+          {"codex", "gpt-moved", 44}
+        ] do
+      assert %{"records" => 1, "totals" => %{"outputTokens" => ^output}} =
+               bucket(context.usage, provider, model)
+    end
+
+    context
+  end
+
+  step "a Grok session ran turns, resumed in a new process, and ran additional turns whose prompt counter restarted",
+       context do
+    at = now() - 60_000
+
+    turn = fn prompt, seconds, output ->
+      grok_completed(prompt, at + seconds * 1000, "grok-resumed",
+        session: "resumed",
+        input: 10,
+        output: output
+      )
+    end
+
+    again = turn.("p1", 10, 400)
+    first = [turn.("p1", 0, 100), turn.("p2", 5, 200)]
+    grok(context.usage_dirs.grok, "resumed", first ++ [again, turn.("p2", 15, 800), again])
+    # The first process's events once more, in a copy of the session.
+    grok(context.usage_dirs.grok, "copied", first)
+    context
+  end
+
+  step "the MC aggregates Grok usage", context do
+    summary(context)
+  end
+
+  step "turns from both the original and resumed processes are counted while exact duplicate events are still deduplicated",
+       context do
+    assert %{"records" => 4, "totals" => %{"outputTokens" => 1500, "uncachedInputTokens" => 40}} =
+             bucket(context.usage, "grok", "grok-resumed")
+
+    context
+  end
+
+  # --- the price of a request ---------------------------------------------------------------------
+
+  # Bedrock's own id and its dearer regional ones, with the figures of upstream's test: the
+  # model has no other entry.
+  step "a thread's usage includes Mythos 5.2 tokens", context do
+    rate = fn times ->
+      %{
+        "input_cost_per_token" => 8.0e-6 * times,
+        "output_cost_per_token" => 4.0e-5 * times,
+        "cache_read_input_token_cost" => 2.0e-7 * times,
+        "cache_creation_input_token_cost" => 1.0e-5 * times
+      }
+    end
+
+    rates(context, %{
+      "anthropic.claude-mythos-5-2" => rate.(1),
+      "us.anthropic.claude-mythos-5-2" => rate.(1.1),
+      "bedrock/us-gov-west-1/anthropic.claude-mythos-5-2" => rate.(1.2)
+    })
+
+    usage = [model: "claude-mythos-5-2", input: 100, cached: 2000, created: 300, output: 40]
+    claude(context.usage_dirs.claude, "mythos", [claude_line("mythos", now() - 60_000, usage)])
+    summary(context)
+  end
+
+  step "their cost uses Mythos 5.2's Bedrock price", context do
+    assert %{"costSource" => "modelPriced", "costUsd" => cost, "unpricedRecords" => 0} =
+             bucket(context.usage, "claude", "claude-mythos-5-2")
+
+    assert_in_delta cost, 100 * 8.0e-6 + 2000 * 2.0e-7 + 300 * 1.0e-5 + 40 * 4.0e-5, 1.0e-12
+    context
+  end
+
+  step "the price table charges {string} more per token above 272,000 input tokens",
+       %{args: [model]} = context do
+    rates(context, %{
+      "openai/#{model}" => %{
+        "input_cost_per_token" => 2.0e-6,
+        "output_cost_per_token" => 1.0e-5,
+        "cache_read_input_token_cost" => 2.0e-7,
+        "input_cost_per_token_above_272k_tokens" => 4.0e-6,
+        "output_cost_per_token_above_272k_tokens" => 1.5e-5,
+        "cache_read_input_token_cost_above_272k_tokens" => 4.0e-7
+      }
+    })
+  end
+
+  step "a turn on {string} sends 300,000 input tokens", %{args: [model]} = context do
+    codex(context.usage_dirs.codex, "long", model, [
+      codex_count(now() - 60_000, input: 300_000, cached: 100_000, output: 1000)
+    ])
+
+    context |> summary() |> Map.put(:long_model, model)
+  end
+
+  step "that request is priced at the long-context rate", context do
+    assert %{"costSource" => "modelPriced", "costUsd" => cost} =
+             bucket(context.usage, "codex", context.long_model)
+
+    assert_in_delta cost, 200_000 * 4.0e-6 + 100_000 * 4.0e-7 + 1000 * 1.5e-5, 1.0e-9
+    context
+  end
+
+  # A turn that says its own cost, beside one that does not, of a model without a price.
+  step "a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens",
+       context do
+    turn = &claude_line(&1, now() - 60_000, [model: "claude-mystery-9"] ++ &2)
+
+    claude(context.usage_dirs.claude, "mixed", [
+      turn.("small", input: 60, output: 40, cost: 0.0005),
+      turn.("large", input: 900, cached: 8000, output: 1000)
+    ])
+
+    context
+  end
+
+  step "the user opens Usage and inspects that model's details", context do
+    context = summary(context)
+    Map.put(context, :inspected, bucket(context.usage, "claude", "claude-mystery-9"))
+  end
+
+  step "the unpriced token count is 9,900 rather than a record-share estimate", context do
+    assert %{"unpricedTokens" => 9900, "unpricedRecords" => 1, "records" => 2} = context.inspected
+    context
+  end
+
+  step "the cost per million tokens reflects only the 100 priced tokens", context do
+    %{"costUsd" => cost, "totals" => totals, "unpricedTokens" => unpriced} = context.inspected
+
+    # Reasoning is part of the output.
+    tokens = totals |> Map.delete("reasoningTokens") |> Map.values() |> Enum.sum()
+    assert tokens - unpriced == 100
+    assert_in_delta cost / (tokens - unpriced) * 1_000_000, 5.0, 1.0e-9
+    context
+  end
+
+  step "a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens",
+       context do
+    line =
+      claude_line("cached", now() - 60_000,
+        model: "claude-opus-4-5",
+        input: 0,
+        created: 1_000_000,
+        output: 0
+      )
+
+    split = %{"ephemeral_5m_input_tokens" => 400_000, "ephemeral_1h_input_tokens" => 600_000}
+    line = put_in(line, ["message", "usage", "cache_creation"], split)
+    claude(context.usage_dirs.claude, "cached", [line])
+    context
+  end
+
+  step "the model has a distinct 1-hour cache-write rate", context do
+    rates(context, %{
+      "anthropic/claude-opus-4-5" => %{
+        "input_cost_per_token" => 5.0e-6,
+        "output_cost_per_token" => 2.5e-5,
+        "cache_creation_input_token_cost" => 6.25e-6,
+        "cache_creation_input_token_cost_above_1hr" => 1.0e-5
+      }
+    })
+  end
+
+  step "the user views Claude Code usage cost", context do
+    summary(context)
+  end
+
+  step "the 600,000 one-hour cache-write tokens are billed at the 1-hour rate and the 400,000 at the 5-minute rate",
+       context do
+    assert %{"costUsd" => cost, "totals" => %{"cacheCreationTokens" => 1_000_000}} =
+             bucket(context.usage, "claude", "claude-opus-4-5")
+
+    assert_in_delta cost, 600_000 * 1.0e-5 + 400_000 * 6.25e-6, 1.0e-9
+    context
+  end
+
+  step "the cached daily rates omit a model that now has a published price", context do
+    context |> snapshot(@rates, 2 * 3_600_000) |> rates(@new_model)
+  end
+
+  step "the MC scans usage of that model", context do
+    context |> new_model_turn() |> summary()
+  end
+
+  step "the same scan uses the newly fetched price", context do
+    assert_new_model_priced(context.usage)
+    assert context.usage["pricing"]["status"] == "fresh"
+    context
+  end
+
+  step "the MC refreshed prices for a missing model and still found no rate", context do
+    fetches = :counters.new(1, [])
+
+    World.put_app_env(:usage_rates_fetch, fn ->
+      :counters.add(fetches, 1, 1)
+      {:ok, @rates}
+    end)
+
+    context = context |> snapshot(@rates, 2 * 3_600_000) |> new_model_turn() |> summary()
+    assert :counters.get(fetches, 1) == 1
+    assert bucket(context.usage, "claude", "claude-new-1")["costSource"] == "unpriced"
+    Map.put(context, :price_fetches, fetches)
+  end
+
+  step "another scan finds the same model before the next daily refresh", context do
+    age_rates(23 * 3_600_000)
+
+    claude(context.usage_dirs.claude, "newer", [
+      claude_line("new-2", now() - 30_000, model: "claude-new-1", output: 10)
+    ])
+
+    summary(context)
+  end
+
+  step "it reuses the table without requesting it again", context do
+    assert %{"records" => 2, "costSource" => "unpriced"} =
+             bucket(context.usage, "claude", "claude-new-1")
+
+    assert :counters.get(context.price_fetches, 1) == 1
+    context
+  end
+
   # --- helpers ----------------------------------------------------------------------------------
+
+  defp new_model_turn(context) do
+    claude(context.usage_dirs.claude, "new", [
+      claude_line("new-1", now() - 60_000, model: "claude-new-1", output: 10)
+    ])
+
+    context
+  end
+
+  defp assert_new_model_priced(usage) do
+    assert %{"costSource" => "modelPriced", "costUsd" => cost} =
+             bucket(usage, "claude", "claude-new-1")
+
+    assert_in_delta cost, (10 + 10) * 1.0e-6, 1.0e-12
+  end
+
+  # The prices the running MC holds, as if fetched `ms` earlier.
+  defp age_rates(ms) do
+    :sys.replace_state(HalC2.Usage, fn state ->
+      update_in(state.rates.fetched_at_ms, &(&1 - ms))
+    end)
+  end
+
+  # Where Claude, Codex and Grok keep their history unless an account says otherwise: the
+  # scenario's own `~` (`HalC2.Test.Mc.provider_homes/1`).
+  defp default_homes,
+    do: for(name <- ~w(CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME), do: System.fetch_env!(name))
 
   defp assert_advisor_counted(usage) do
     assert %{"records" => 1, "costSource" => "modelPriced", "costUsd" => cost} =
@@ -1990,7 +2398,7 @@ defmodule HalC2.Steps.Providers.Usage do
     {at, meta} = Map.pop(meta, "timestamp")
 
     meta =
-      %{"type" => "session_meta", "payload" => Map.put(meta, "id", "codex-#{name}")}
+      %{"type" => "session_meta", "payload" => Map.put_new(meta, "id", "codex-#{name}")}
       |> then(&if at, do: Map.put(&1, "timestamp", at), else: &1)
 
     turn = %{"type" => "turn_context", "payload" => %{"model" => model}}
@@ -2019,12 +2427,13 @@ defmodule HalC2.Steps.Providers.Usage do
     }
   end
 
-  # A request Codex finished but wrote only as its own record (no `token_count`).
+  # A request's own record: with `id:` its response's id, and without one a request Codex
+  # finished but wrote no `token_count` for.
   defp codex_request(at, opts) do
     %{
       "type" => "token_usage_record",
       "timestamp" => iso(at),
-      "payload" => %{"usage" => codex_usage(opts)}
+      "payload" => %{"response_id" => opts[:id], "usage" => codex_usage(opts)}
     }
   end
 
@@ -2055,7 +2464,7 @@ defmodule HalC2.Steps.Providers.Usage do
 
     %{
       "params" => %{
-        "sessionId" => "grok-#{prompt}-#{at}",
+        "sessionId" => opts[:session] || "grok-#{prompt}-#{at}",
         "update" => %{
           "sessionUpdate" => "turn_completed",
           "prompt_id" => prompt,

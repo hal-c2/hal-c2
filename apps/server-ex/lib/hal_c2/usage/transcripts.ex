@@ -5,12 +5,13 @@ defmodule HalC2.Usage.Transcripts do
   `sessions/**/updates.jsonl`) for `HalC2.Usage`.
 
   A record is `{timestamp_ms, model, session_id, totals, reported_cost_usd, dedupe_key,
-  speed}` with `totals` as `{uncached_input, cached_input, cache_creation, output,
+  speed, one_hour}` with `totals` as `{uncached_input, cached_input, cache_creation, output,
   reasoning}`; `reasoning` is a subset of `output`. `speed` is the tier that served the
   request ("standard", "fast" or "ultrafast"), nil when unknown, or `{:asked, turn_id}`
-  for a Codex turn whose rollout recorded no tier. Files stream line by line, and `read/3` reports
-  the byte position it stopped at so a later read of a file that only grew resumes
-  there and parses just the appended lines.
+  for a Codex turn whose rollout recorded no tier. `one_hour` is the part of
+  `cache_creation` written to last an hour, which costs more. Files stream line by line,
+  and `read/3` reports the byte position it stopped at so a later read of a file that only
+  grew resumes there and parses just the appended lines.
   """
 
   @guard_length 64
@@ -331,7 +332,8 @@ defmodule HalC2.Usage.Transcripts do
        ]) do
       case decode(line) do
         nil ->
-          {acc, codex, if(String.contains?(line, ~s("token_count")), do: 1, else: 0)}
+          usage? = String.contains?(line, [~s("token_count"), ~s("token_usage_record")])
+          {acc, codex, if(usage?, do: 1, else: 0)}
 
         value ->
           {records, codex} = codex(value, codex)
@@ -351,7 +353,8 @@ defmodule HalC2.Usage.Transcripts do
 
   @doc """
   The records of one Claude Code transcript line. Every content block of a message
-  repeats the message's full usage, so records share a `message:request` dedupe key.
+  repeats the message's usage as it was then, so records share a `message:request` dedupe
+  key and the fullest counts (`HalC2.Usage.Aggregator.merge/2`).
 
   The top-level usage is the executor's alone: an advisor the executor consulted runs
   on another model and appears only in `usage.iterations`, so each advisor call is a
@@ -374,11 +377,11 @@ defmodule HalC2.Usage.Transcripts do
             is_binary(advisor) and advisor != "" and advisor != "<synthetic>",
             do:
               {ts, :binary.copy(advisor), session, claude_tokens(call), nil,
-               if(key, do: "#{key}:advisor:#{index}"), claude_speed(call)}
+               if(key, do: "#{key}:advisor:#{index}"), claude_speed(call), one_hour(call)}
 
       [
         {ts, :binary.copy(model), session, claude_tokens(usage), if(is_number(cost), do: cost),
-         key, claude_speed(usage)}
+         key, claude_speed(usage), one_hour(usage)}
         | advisors
       ]
     else
@@ -397,6 +400,11 @@ defmodule HalC2.Usage.Transcripts do
       {int(usage["input_tokens"]), int(usage["cache_read_input_tokens"]),
        int(usage["cache_creation_input_tokens"]), int(usage["output_tokens"]), 0}
 
+  defp one_hour(%{"cache_creation" => %{"ephemeral_1h_input_tokens" => written}} = usage),
+    do: min(int(written), int(usage["cache_creation_input_tokens"]))
+
+  defp one_hour(_usage), do: 0
+
   @doc "A fresh Codex reducer state (`codex/2`)."
   def codex_state,
     do: %{
@@ -407,6 +415,9 @@ defmodule HalC2.Usage.Transcripts do
       forked: false,
       anchor: 0,
       total: nil,
+      total_at: nil,
+      assumed: false,
+      ledger: false,
       pending: [],
       seen: %{},
       tier: nil,
@@ -441,10 +452,18 @@ defmodule HalC2.Usage.Transcripts do
   record is counted once a total takes it in, going on from the total read before it or
   from zero, and not when the counter goes back in some other way first.
 
+  A `token_usage_record` with a response id is counted as it is read, under a key made of
+  the session and that id, since the totals leave out what compacting used and go back
+  when a session is resumed. Until the next turn, or the next record without an id, the
+  totals after it count nothing and only say where the next request starts from.
+
   With no running total yet, the first one's request is all that is new, so totals a
-  fork inherited are not counted. Without totals, unchanged consecutive events are
-  re-emissions. A forked rollout's leading burst of copied parent history only sets the
-  baseline (the parent's own file counts it).
+  fork inherited are not counted. The requests counted before it are added up as if from
+  zero (`assumed`), only to know the same total or an older one when it is written again.
+  A lower total is an old event written again, not a counter that went back, unless it is
+  later than the last total (`total_at`) or is its own request alone. Without totals,
+  unchanged consecutive events are re-emissions. A forked rollout's leading burst of
+  copied parent history only sets the baseline (the parent's own file counts it).
   """
   def codex(%{"type" => "session_meta", "payload" => %{} = payload} = line, %{meta: false} = s) do
     s = %{s | meta: true}
@@ -458,6 +477,7 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   def codex(%{"type" => "turn_context", "payload" => %{} = payload}, state) do
+    state = %{state | ledger: false}
     state = if turn = string(payload["turn_id"]), do: %{state | turn: copy(turn)}, else: state
 
     if model = string(payload["model"]),
@@ -475,19 +495,31 @@ defmodule HalC2.Usage.Transcripts do
       ),
       do: {[], %{state | tier: tier(settings["service_tier"])}}
 
-  # A request's own record; ones that carry a response id are not read (the totals
-  # cover them).
+  # A request's own record.
   def codex(
         %{"type" => "token_usage_record", "payload" => %{"usage" => %{} = usage} = payload} =
           line,
         state
-      )
-      when not is_map_key(payload, "response_id") do
+      ) do
     with ts when is_integer(ts) <- timestamp(line["timestamp"]),
          true <- state.model != "",
          {false, state} <- fork_copy(state, ts) do
       # The tier in force now, which a later total that takes this request in keeps.
-      {[], %{state | pending: state.pending ++ [{ts, state.model, counts(usage), speed(state)}]}}
+      request = {ts, state.model, counts(usage), speed(state)}
+
+      case string(payload["response_id"]) do
+        id when id in [nil, ""] ->
+          {[], %{state | ledger: false, pending: state.pending ++ [request]}}
+
+        id ->
+          key = "codex:#{state.session}:#{id}"
+          identified = for record <- records([request], state), do: put_elem(record, 5, key)
+
+          moved = Enum.reduce(state.pending ++ [request], state, &added(&2, elem(&1, 2)))
+
+          {records(state.pending, state) ++ identified,
+           dated(%{moved | ledger: true, pending: []}, ts)}
+      end
     else
       {true, state} -> {[], state}
       _ -> {[], state}
@@ -506,14 +538,28 @@ defmodule HalC2.Usage.Transcripts do
       running = if is_map(info["total_token_usage"]), do: counts(info["total_token_usage"])
       {copy?, state} = fork_copy(state, ts)
 
-      if running && ts in Map.get(state.seen, total_key(running), []) do
-        {[], state}
-      else
-        {records, counted} = count(state, ts, last, running, signature, copy?)
-        # A total that did not move took in none of the requests waiting for one.
-        pending = if running && running == state.total, do: state.pending, else: []
-        seen = if running, do: seen(state.seen, ts, running), else: state.seen
-        {records, %{counted | pending: pending, seen: seen}}
+      cond do
+        running && ts in Map.get(state.seen, total_key(running), []) ->
+          {[], state}
+
+        state.ledger and not copy? ->
+          # The request counted when its own record was read.
+          state = if running, do: dated(%{state | total: running, pending: []}, ts), else: state
+          {[], if(running, do: noted(state, ts, running), else: state)}
+
+        not copy? and written_again?(state, ts, last, running) ->
+          {[], state}
+
+        true ->
+          {records, counted} = count(state, ts, last, running, signature, copy?)
+          # A total that did not move took in none of the requests waiting for one.
+          same? = running != nil and running == state.total
+          counted = %{counted | pending: if(same?, do: state.pending, else: [])}
+
+          counted =
+            if same? or counted.total != state.total, do: dated(counted, ts), else: counted
+
+          {records, if(running, do: noted(counted, ts, running), else: counted)}
       end
     else
       _ -> {[], state}
@@ -522,15 +568,40 @@ defmodule HalC2.Usage.Transcripts do
 
   def codex(_line, state), do: {[], state}
 
-  # When each running total was read. A rollout has thousands, and every rollout's are
-  # kept between scans, so a total is kept as a hash.
-  defp seen(seen, ts, running), do: Map.update(seen, total_key(running), [ts], &[ts | &1])
+  # `state` once `running` was read at `ts`. A rollout has thousands of totals, and every
+  # rollout's are kept between scans, so a total is kept as a hash.
+  defp noted(state, ts, running),
+    do: %{
+      state
+      | seen: Map.update(state.seen, total_key(running), [ts], &[ts | &1]),
+        assumed: state.assumed and state.total != running
+    }
+
   defp total_key(running), do: :erlang.phash2(running, 4_294_967_296)
 
-  defp count(state, _ts, last, running, signature, true),
+  defp dated(state, ts), do: %{state | total_at: max(state.total_at || ts, ts)}
+
+  # The total after a request that came without one.
+  defp added(state, tokens),
+    do: %{
+      state
+      | total: plus(state.total || zero(), tokens),
+        assumed: state.assumed or state.total == nil
+    }
+
+  # An old total written again, by an event no later than the last one.
+  defp written_again?(_state, _ts, {0, _, _, 0, _}, _running), do: false
+
+  defp written_again?(state, ts, last, running),
     do:
-      {[],
-       %{state | total: running || (state.total && plus(state.total, last)), signature: signature}}
+      running != nil and state.total != nil and running != last and ts <= state.total_at and
+        lower?(running, state.total)
+
+  defp count(state, _ts, last, nil, signature, true),
+    do: {[], %{added(state, last) | signature: signature}}
+
+  defp count(state, _ts, _last, running, signature, true),
+    do: {[], %{state | total: running, signature: signature}}
 
   # Codex reports the context's size with an empty request (also after compacting). An
   # interrupted turn's requests its total took in are counted: no later one will. A total
@@ -549,7 +620,7 @@ defmodule HalC2.Usage.Transcripts do
       do: {[], state},
       else:
         {records([{ts, state.model, last, speed(state)}], state),
-         %{state | signature: signature, total: state.total && plus(state.total, last)}}
+         %{added(state, last) | signature: signature}}
   end
 
   # The same total written again.
@@ -594,8 +665,8 @@ defmodule HalC2.Usage.Transcripts do
     running in [plus(previous, sum), sum]
   end
 
-  defp previous(state, running, last),
-    do: state.total || baseline(running, last, state.pending)
+  defp previous(%{total: total, assumed: false}, _running, _last) when total != nil, do: total
+  defp previous(state, running, last), do: baseline(running, last, state.pending)
 
   # The total before the first one seen: the requests recorded since, the last of
   # which is this event's own, are what it added.
@@ -645,7 +716,7 @@ defmodule HalC2.Usage.Transcripts do
         totals =
           {max(0, input - cached - creation), cached, creation, output, min(output, reasoning)},
         total(totals) > 0,
-        do: {ts, model, state.session, totals, nil, nil, speed}
+        do: {ts, model, state.session, totals, nil, nil, speed, 0}
   end
 
   # The speed a request made now ran at: the tier the rollout recorded, else the one
@@ -691,7 +762,9 @@ defmodule HalC2.Usage.Transcripts do
         _ -> nil
       end
 
-    key = fn model -> if prompt, do: "#{session}:#{prompt}:#{model}" end
+    # A process that resumes a session counts its prompts from the start again, so the
+    # time tells those turns apart; the same event copied has the same time.
+    key = fn model -> if prompt, do: "#{session}:#{prompt}:#{ts}:#{model}" end
 
     entries =
       for {model, %{} = raw} <- map(usage["modelUsage"]),
@@ -709,7 +782,7 @@ defmodule HalC2.Usage.Transcripts do
 
         if total(totals) > 0,
           do: [
-            {ts, "grok", session, totals, grok_cost(usage["costUsdTicks"]), key.("grok"), nil}
+            {ts, "grok", session, totals, grok_cost(usage["costUsdTicks"]), key.("grok"), nil, 0}
           ],
           else: []
 
@@ -728,7 +801,7 @@ defmodule HalC2.Usage.Transcripts do
               true -> nil
             end
 
-          {ts, model, session, totals, cost, key.(model), nil}
+          {ts, model, session, totals, cost, key.(model), nil, 0}
         end
     end
   rescue
