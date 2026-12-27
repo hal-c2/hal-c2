@@ -56,10 +56,11 @@ defmodule HalC2.CodexTurnEndPropTest do
   past a store refusing the thread's writes or a run ended outside the runtime.
 
   Codex may also write the turn a plan and send it anew as it goes, but no last update as
-  the turn ends. A completed turn completes the plan and the step it was on; any other
-  end leaves the plan open and that step not done, once the store takes that end. Steps
-  never started stay pending, and the plans of earlier turns stay as they ended (upstream
-  #22617). Plans are not followed past a run ended outside the runtime.
+  the turn ends. A plan whose steps are all completed is complete. A completed turn
+  completes the plan and the step it was on; any other end leaves the plan open and that
+  step not done, once the store takes that end. Steps never started stay pending, and the
+  plans of earlier turns stay as they ended (upstream #22617). Plans are not followed past
+  a run ended outside the runtime.
 
   Its app-server may send a message past the longest the MC takes, which ends it as its
   death does (upstream #19733).
@@ -114,7 +115,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   @tid "codex-thread"
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
-  @wait_ms 10_000
+  @wait_ms HalC2.Test.Wait.ms()
   @hook_reason "Save a checkpoint first"
 
   # What the thread shows for how a subagent's own turn ended.
@@ -789,7 +790,8 @@ defmodule HalC2.CodexTurnEndPropTest do
     do: %{state | searches: state.searches ++ [if(finished, do: "completed", else: "running")]}
 
   def next_state(state, _result, {:call, _, :plan, [steps]}) do
-    plan = {"active", Enum.map(steps, &if(&1 == "inProgress", do: "running", else: &1))}
+    done = if Enum.all?(steps, &(&1 == "completed")), do: "completed", else: "active"
+    plan = {done, Enum.map(steps, &if(&1 == "inProgress", do: "running", else: &1))}
     earlier = if state.planned, do: Enum.drop(state.plans, -1), else: state.plans
     %{state | plans: earlier ++ [plan], planned: true}
   end
@@ -1091,8 +1093,8 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   # The running turn's plan as its run ends `status`; earlier turns' already ended.
   defp planned(%{planned: true, plans: [_ | _] = plans}, status) do
-    List.update_at(plans, -1, fn {_, steps} ->
-      {done, now} = if status == "completed", do: {status, status}, else: {"active", "pending"}
+    List.update_at(plans, -1, fn {before, steps} ->
+      {done, now} = if status == "completed", do: {status, status}, else: {before, "pending"}
       {done, Enum.map(steps, &if(&1 == "running", do: now, else: &1))}
     end)
   end
