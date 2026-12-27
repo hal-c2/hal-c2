@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +36,12 @@ class ScenarioGroups(unittest.TestCase):
         tracked = run("git", "ls-files", "features/*.feature").splitlines()
         self.assertGreater(len(tracked), 0)
         self.assertEqual(sorted(ran), sorted(f.removeprefix("features/") for f in tracked))
+
+    def test_every_feature_file_reaches_the_runner_under_its_own_name(self):
+        # ci.yml joins the names with commas, and the runner reads each as a glob and
+        # passes over one that matches nothing: another character could lose the file.
+        tracked = run("git", "ls-files", "features/*.feature").splitlines()
+        self.assertEqual([f for f in tracked if not re.fullmatch(r"[A-Za-z0-9._/-]+", f)], [])
 
     def test_a_group_no_file_is_in_fails(self):
         run_ = subprocess.run([SCRIPT, "files", "gone"], env=ENV, capture_output=True, text=True)
