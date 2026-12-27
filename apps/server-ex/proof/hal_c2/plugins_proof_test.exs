@@ -111,6 +111,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.settings_now/2" =>
         "reads a plugin's saved settings, as its feed starts and as it is asked to shape",
       "HalC2.Plugins.turn_finished/3" => "tells the plugins of a finished turn, in a task",
+      "HalC2.Plugins.tell_owner/3" =>
+        "tells the plugin that started a thread that a turn there ended, in a task",
       "HalC2.Plugins.failure_event/1" => "words a turn's failure; starts and stops nothing",
       "HalC2.Plugins.alert/1" =>
         "hands an alert the core decided to the running notification channels, in the caller's process; starts and stops nothing",

@@ -493,7 +493,9 @@ defmodule HalC2.Plugins.Extension do
     * `handle_event(event, context)`: a turn finished in a thread the plugin started,
       `%{"type" => "turn.finished", "threadId", "status", "plugin" => mark}`, plus
       `"errorClass"`, `"error"` and `"resetAt"` when the turn failed (a usage limit
-      has class `"usage_limit"` and the time it resets); with
+      has class `"usage_limit"` and the time it resets), and `"started" => false` when it
+      ended before its agent started (its worktree could not be set up, or the user stopped
+      it first); with
       `slack:read`, what happens in the MC's Slack (`HalC2.Slack.Bot`):
       `%{"type" => "slack.mention", "channel", "user", "userName", "text", "ts",
       "threadTs"}`, `slack.reply` (the same, in the thread of a message the bot posted,
