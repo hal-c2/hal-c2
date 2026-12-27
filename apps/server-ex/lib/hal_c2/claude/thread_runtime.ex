@@ -48,10 +48,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     UserFacingErrors
   }
 
+  alias HalC2.Projection.BackgroundWork
   alias HalC2.ProviderEnding
   alias HalC2.StreamState
 
-  @state_version 16
+  @state_version 17
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -463,6 +464,12 @@ defmodule HalC2.Claude.ThreadRuntime do
        # of this runtime's. And the task tool calls still to report back, by tool use id.
        task_list: nil,
        task_calls: %{},
+       # The title the session was last given (`name_session/1`), and the one Claude says
+       # it has, until the `/rename` that set it is confirmed (`renamed/2`).
+       title: nil,
+       session_title: nil,
+       # The wakeup Claude scheduled for itself (`wakeup/2`): `%{at: ms, firing: nil | :early | :due}`.
+       wakeup: nil,
        # What a sandboxed review's CLI spent (#1412), a `Budget`; nil outside a sandbox.
        sandbox_spent: nil
      }}
@@ -749,7 +756,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # with the process that runs it; the next turn resumes the conversation. A subagent ends
   # cancelled, as Claude reports a task it stopped; a command ends interrupted.
   def handle_call(:interrupt, _from, %{turn: nil, session: session} = state)
-      when session != nil and state.work != %{} do
+      when session != nil and (state.work != %{} or state.wakeup != nil) do
     ended =
       state
       |> end_each(&match?(%{sub: %{}}, &1), "cancelled", cut_off: true)
@@ -1627,6 +1634,9 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:goal_checked, false)
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
+       |> Map.put_new(:title, nil)
+       |> Map.put_new(:session_title, nil)
+       |> Map.put_new(:wakeup, nil)
        |> Map.put_new(:sandbox_spent, nil)
        |> Map.put_new(:elicit_grants, nil)
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
@@ -2538,7 +2548,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
         end
 
-        {:ok, %{state | permission_mode: mode}}
+        {:ok, name_session(%{state | permission_mode: mode})}
 
       {:failed, state} ->
         if background?(state),
@@ -2726,6 +2736,33 @@ defmodule HalC2.Claude.ThreadRuntime do
     :exit, reason -> {:error, reason}
   end
 
+  # A thread renamed since the session was named: Claude lists the session under the new
+  # title (upstream #34775). A rename that fails costs the turn nothing, and the next
+  # one sends it again.
+  defp name_session(state) do
+    case title(state.thread_id) do
+      title when title in [nil, state.title] ->
+        state
+
+      title ->
+        timeout = Application.get_env(:hal_c2, :claude_reattach_timeout_ms, 10_000)
+        params = %{"title" => title, "source" => "host"}
+
+        case Session.control(state.session, "rename_session", params, timeout) do
+          {:error, reason} ->
+            Logger.warning("claude session not renamed: #{inspect(reason)}")
+            state
+
+          _ ->
+            %{state | title: title}
+        end
+    end
+  catch
+    :exit, _ ->
+      Logger.warning("claude session not renamed: no answer")
+      state
+  end
+
   # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
   # A sandboxed review's transcripts are in its sandbox, so nothing here is read for it.
   defp saved_session(%{fork: %{}}), do: :new
@@ -2838,6 +2875,8 @@ defmodule HalC2.Claude.ThreadRuntime do
            activity: nil,
            permission_mode: permission_mode(turn),
            launch: launch,
+           title: opts[:title],
+           session_title: nil,
            sandbox_spent: spent
        }
        # Which `claude` it is, for what its end says of it. A runtime adopted from before
@@ -3607,8 +3646,115 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Every message of Claude's the thread handles, between turns or in one: what it says
   # of the goal (`goal/2`), then the rest.
-  defp message(message, state),
-    do: claude_message(message, state |> goal(message) |> task_tools(message))
+  defp message(message, state) do
+    state = state |> goal(message) |> task_tools(message) |> renamed(message) |> wakeup(message)
+    claude_message(message, state)
+  end
+
+  # The user's `/rename` titles the thread as Claude titled the session (upstream #36879).
+  # The session has that title already, so the next turn does not send it back
+  # (`name_session/1`).
+  defp renamed(
+         state,
+         %{"type" => "system", "subtype" => "session_title_changed", "title" => title}
+       )
+       when is_binary(title),
+       do: %{state | session_title: non_empty(title, nil)}
+
+  defp renamed(
+         %{session_title: title} = state,
+         %{"type" => "result", "subtype" => "success", "local_command" => "rename"} = result
+       )
+       when is_binary(title) do
+    if result["is_error"] == true do
+      state
+    else
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(stream, "thread", state.thread_id, fn
+            %{"title" => ^title} = thread ->
+              thread
+
+            thread ->
+              Map.merge(thread, %{
+                "title" => title,
+                "titleRegeneration" => nil,
+                "updatedAt" => Entities.now()
+              })
+          end)
+        ]
+      end)
+
+      %{state | title: title, session_title: nil}
+    end
+  end
+
+  defp renamed(state, _message), do: state
+
+  # `ScheduleWakeup` starts no background task: its result is the only sign that Claude
+  # will start a turn by itself, and Claude keeps one wakeup per session, which a later
+  # call replaces and `stop: true` ends (`scheduledFor` 0). Until then the thread is
+  # Working (upstream #23648). The turn it starts holds the thread itself, so the wakeup
+  # goes with that turn's result.
+  #
+  # Claude fires one up to a minute early, before the time it rounded to the minute; the
+  # rest of the margin is slack. A turn Claude starts by itself within it is the wakeup's
+  # unless its result says a task's end started it.
+  @wakeup_margin_ms 120_000
+
+  defp wakeup(state, %{
+         "type" => "user",
+         "parent_tool_use_id" => parent,
+         "tool_use_result" => %{"scheduledFor" => _}
+       })
+       when is_binary(parent),
+       do: state
+
+  defp wakeup(state, %{"type" => "user", "tool_use_result" => %{"scheduledFor" => at}})
+       when is_number(at),
+       do: put_wakeup(state, if(at > 0, do: %{at: at, firing: nil}))
+
+  defp wakeup(%{wakeup: %{at: at}} = state, %{"type" => "system", "subtype" => "init"}) do
+    now = now_s() * 1000
+    own? = state.turn == nil or Map.get(state.turn, :wake) == true
+
+    firing =
+      cond do
+        now >= at -> :due
+        own? and now >= at - @wakeup_margin_ms -> :early
+        true -> nil
+      end
+
+    put_in(state.wakeup.firing, firing)
+  end
+
+  defp wakeup(%{wakeup: %{firing: firing}} = state, %{"type" => "result"} = result)
+       when firing != nil do
+    if firing == :early and notice_turn?(result),
+      do: put_in(state.wakeup.firing, nil),
+      else: put_wakeup(state, nil)
+  end
+
+  defp wakeup(state, _message), do: state
+
+  defp put_wakeup(state, wakeup) do
+    ids = (state.turn && state.turn.ids) || state.last_ids
+
+    if ids != nil and state[:wakeup] == nil != (wakeup == nil) do
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(
+            stream,
+            "provider-thread",
+            ids.provider_thread,
+            &BackgroundWork.put_wakeup(&1, wakeup != nil)
+          )
+        ]
+      end)
+    end
+
+    Map.put(state, :wakeup, wakeup)
+  end
 
   defp claude_message(%{"type" => type, "parent_tool_use_id" => parent} = message, state)
        when type in @sidechain and is_binary(parent),
@@ -6480,10 +6626,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Ends all work with `status`, cut off with the process or the turn that ran it, and
-  # clears queued wake origins.
+  # clears queued wake origins and the wakeup Claude scheduled, which goes with its process.
   defp end_work(state, status) when is_binary(status) do
     state
     |> end_each(fn _ -> true end, status, cut_off: true)
+    |> put_wakeup(nil)
     |> Map.put(:wake_origins, [])
   end
 

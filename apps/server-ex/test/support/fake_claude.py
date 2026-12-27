@@ -158,7 +158,7 @@ if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
 # numbers its own from agent-1 and m1c.
 process_ids = f"{os.getpid()}-" if os.environ.get("FAKE_CLAUDE_PROCESS_IDS") else ""
 turn = 0
-session_title = None  # what the host named the session (initialize)
+session_title = None  # what the session is named: by the host, or with "/rename"
 session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
 asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its permission answer
@@ -168,6 +168,12 @@ goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
 stop_hook = None  # the callback id of the host's Stop hook (initialize)
 stopping = None  # (request id, result) of a turn whose end waits on the Stop hook's answer
 unmet = True  # whether the goal's own check, run at the turn's end, finds it unmet
+
+# Lists the session under `title` in the file FAKE_CLAUDE_NAMES names, if any.
+def log_name(title, asked):
+    if os.environ.get("FAKE_CLAUDE_NAMES"):
+        with open(os.environ["FAKE_CLAUDE_NAMES"], "a") as f:
+            f.write(json.dumps({"session": session, "title": title, "asked": asked}) + "\n")
 
 # A turn of a goal "with a delegated task" ends as Claude Code's does: the Stop hooks run
 # first. The host's own is asked over the control protocol (hook_callback, as the Agent
@@ -598,6 +604,16 @@ for line in sys.stdin:
                       "message": {"role": "user", "content": f"<local-command-stdout>Set model to {model}</local-command-stdout>"}})
             if model:
                 running = model
+        # The host renames the session, which FAKE_CLAUDE_NAMES then lists under that title.
+        # FAKE_CLAUDE_RENAME_FAIL names a file: while it exists the next rename fails, once.
+        if sub == "rename_session":
+            fail = os.environ.get("FAKE_CLAUDE_RENAME_FAIL")
+            if fail and os.path.exists(fail):
+                os.remove(fail)
+                send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not rename the session"}})
+                continue
+            session_title = msg["request"]["title"]
+            log_name(session_title, False)
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
             session_title = msg["request"].get("title")
@@ -748,9 +764,8 @@ for line in sys.stdin:
             f.write(json.dumps({"text": text}) + "\n")
     # FAKE_CLAUDE_NAMES names a file a new session's name is appended to, as a JSON line, at
     # its first message: the host's title or, without one, what Claude asks the model for.
-    if os.environ.get("FAKE_CLAUDE_NAMES") and turn == 1:
-        with open(os.environ["FAKE_CLAUDE_NAMES"], "a") as f:
-            f.write(json.dumps({"session": session, "title": session_title or "Named by Claude", "asked": session_title is None}) + "\n")
+    if turn == 1:
+        log_name(session_title or "Named by Claude", session_title is None)
     # FAKE_CLAUDE_INPUT_LOG names a file each user message's text is appended to, as JSON.
     if os.environ.get("FAKE_CLAUDE_INPUT_LOG"):
         with open(os.environ["FAKE_CLAUDE_INPUT_LOG"], "a") as f:
@@ -857,6 +872,31 @@ for line in sys.stdin:
         if gated:
             send({"type": "system", "subtype": "ui_invalidate", "event": "ui.render", "session_id": session, "uuid": str(uuid.uuid4())})
             continue
+    # "/rename X": Claude titles the session itself and says so, then answers the command.
+    # "/rename" alone is refused.
+    if command == "/rename" or command.startswith("/rename "):
+        title = command.removeprefix("/rename").strip()
+        refused = title == ""
+        lifecycle("started")
+        if not refused:
+            session_title = title
+            send({"type": "system", "subtype": "session_title_changed", "title": title, "session_id": session, "uuid": f"title-{turn}"})
+        send({"type": "result", "subtype": "success", "is_error": refused, "num_turns": 0, "local_command": "rename", "session_id": session,
+              "result": "Could not rename the session" if refused else f"Session renamed to: {title}",
+              **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
+        lifecycle("completed")
+        continue
+    # "schedule a wakeup in N minutes": Claude asks to be woken then, and ends its turn.
+    # The test plays the turn the wakeup starts.
+    if text.startswith("schedule a wakeup in "):
+        minutes = int(text.split()[4])
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}w", "role": "assistant", "content": [
+            {"type": "tool_use", "id": f"wakeup-{turn}", "name": "ScheduleWakeup",
+             "input": {"delaySeconds": minutes * 60, "prompt": "check the build", "reason": "the build"}}]}})
+        send({"type": "user", "session_id": session, "tool_use_result": {"scheduledFor": int(time.time() * 1000) + minutes * 60000, "clampedDelaySeconds": minutes * 60, "wasClamped": False},
+              "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"wakeup-{turn}", "content": "Scheduled."}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "I will look again", "session_id": session})
+        continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
     # With FAKE_CLAUDE_HOLD_COMPACT it starts compacting and stays at it: the test plays

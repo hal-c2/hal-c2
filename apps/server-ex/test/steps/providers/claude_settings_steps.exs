@@ -2,7 +2,8 @@ defmodule HalC2.Steps.Providers.ClaudeSettings do
   @moduledoc """
   Steps for `features/providers/claude.feature`: what Claude Code's own settings and
   files decide (its effort cap, the settings file of a launch argument, managed skills),
-  and the thinking switch of a model nobody lists.
+  the thinking switch of a model nobody lists, the title a session shares with its
+  thread, and the wakeup Claude schedules for itself.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -168,9 +169,125 @@ defmodule HalC2.Steps.Providers.ClaudeSettings do
     context
   end
 
+  # --- the session's title (upstream #34775, #36879) ------------------------------------
+
+  step "the user renamed a thread with an existing Claude session", context do
+    context = named(context)
+    World.await_runs(context, @thread, ["completed"])
+    retitle(context, "Fix the login form")
+    Map.put(context, :title, "Fix the login form")
+  end
+
+  step "the next turn starts", context do
+    World.post_message(context, @thread, "and now?")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "Claude lists that session under the new thread title", context do
+    assert [%{"session" => session, "title" => @thread}, listed] = names(context)
+    assert %{"session" => ^session, "title" => title} = listed
+    assert title == context.title
+    context
+  end
+
+  step "Claude confirms {string} in the current thread", %{args: [command]} = context do
+    context = named(context)
+    World.await_runs(context, @thread, ["completed"])
+    World.post_message(context, @thread, command)
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "the thread is titled {string}", %{args: [title]} = context do
+    id = World.thread_id(context, @thread)
+    World.await_row(id, &(&1["title"] == title))
+
+    # Claude has that title already, so the next turn does not send it back.
+    World.post_message(context, @thread, "and now?")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+    assert World.thread(context, @thread)["title"] == title
+
+    refute Enum.any?(inputs(context), &(&1["request"]["subtype"] == "rename_session"))
+    context
+  end
+
+  # --- a wakeup Claude scheduled (upstream #23648) ----------------------------------------
+
+  step "Claude scheduled a wakeup in ten minutes and ended its turn", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "schedule a wakeup in 10 minutes")
+
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the thread is still shown as working", context do
+    row = World.await_row(World.thread_id(context, @thread), &(&1["activeRunId"] == nil))
+    assert [%{"taskType" => "scheduled_wakeup"}] = row["pendingBackgroundTasks"]
+    context
+  end
+
+  step "it is shown as done once Claude ends a turn without a pending wakeup", context do
+    # Ten minutes on, Claude wakes itself, and schedules nothing more.
+    later = System.system_time(:second) + 601
+    World.put_app_env(:claude_clock, fn -> later end)
+
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    session = :sys.get_state(pid).session
+
+    for message <- [
+          %{"type" => "system", "subtype" => "init"},
+          %{
+            "type" => "assistant",
+            "message" => %{
+              "id" => "m-woken",
+              "content" => [%{"type" => "text", "text" => "The build passed"}]
+            }
+          },
+          %{"type" => "result", "subtype" => "success", "is_error" => false}
+        ],
+        do: send(pid, {:claude, session, {:message, message}})
+
+    World.await_runs(context, @thread, ["completed", "completed"])
+
+    World.await_row(
+      World.thread_id(context, @thread),
+      &(&1["pendingBackgroundTasks"] in [nil, []])
+    )
+
+    context
+  end
+
   # --- helpers --------------------------------------------------------------------------
 
   defp entry(providers), do: Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+
+  # A Claude thread whose first turn started, with what Claude lists its sessions as kept.
+  defp named(context) do
+    names = Path.join(context.mc.home, "claude-names.jsonl")
+    World.put_os_env("FAKE_CLAUDE_NAMES", names)
+
+    context
+    |> World.fake_providers()
+    |> World.launch_on(@thread, "claudeAgent", "hello")
+    |> Map.put(:claude_names, names)
+  end
+
+  defp names(context),
+    do: context.claude_names |> File.stream!() |> Enum.map(&JSON.decode!/1)
+
+  defp retitle(context, title) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-title-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread),
+        "title" => title
+      })
+  end
 
   # Claude's own folder for the scenario, never this machine's.
   defp config_dir(context) do
