@@ -10,7 +10,7 @@ defmodule HalC2.JsonRpc.Connection do
   name, as its user knows it) they fail with the exit instead, in the words that
   program's own client used (`"Codex App Server process exited with code 1"`, its code as
   `"exitCode"`), and the connection stops with that error as its reason,
-  `{:shutdown, {:ended, error}}`, for a call that comes too late (`gone/2`). With `:log` (a thread id), every
+  `{:shutdown, {:ended, error}}`, for a call that comes too late (`gone/2`). With `:log` (`t:HalC2.ProviderLog.log/0`), every
   line the subprocess sends also goes to `HalC2.ProviderLog`. With `:stderr_prefix`,
   stderr lines starting with it reach the handler as `{:invalid, line}`, like a
   non-JSON stdout line, and are not logged; the rest of stderr is discarded. With
@@ -72,7 +72,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:cd, String.t()}
           | {:env, [{String.t(), String.t()}]}
           | {:cli, HalC2.ProviderCli.start() | nil}
-          | {:log, String.t() | nil}
+          | {:log, HalC2.ProviderLog.log()}
           | {:stderr_prefix, String.t() | nil}
           | {:stderr_tail, boolean | :whole}
           | {:eof_grace, non_neg_integer | nil}
