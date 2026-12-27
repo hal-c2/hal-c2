@@ -793,7 +793,7 @@ Feature: Codex
     And screen readers announce the notice
 
   # Upstream #23361: ChatGPT Business usage limits offer a copyable admin request.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Copying the request for a workspace admin confirms it
     Given a turn stopped at a ChatGPT Business workspace limit
     When the user chooses "Copy request for admin"
@@ -2097,13 +2097,13 @@ Feature: Codex
     And the real OAuth callback still completes sign-in
 
   # Upstream #34771: Codex MCP servers that failed to start were silent unless the user checked logs.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex MCP server that fails to start shows a notice in the thread
     Given a Codex thread starts a turn with a configured MCP server that fails to start
     Then the thread shows a notice naming the failed MCP server and its error
 
   # Upstream #34862: Codex native subagent rows showed no live progress while the child ran tools.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A Codex subagent row shows the child's current command while running
     Given Codex spawned a native subagent that is running "cargo test"
     Then the subagent row shows the child's current command progress

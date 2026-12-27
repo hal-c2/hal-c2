@@ -4048,6 +4048,37 @@ defmodule HalC2.OrchestrationTest do
            }
   end
 
+  # A Codex subagent's row shows the command it runs, which ends with the session.
+  test "releasing a dead session leaves its Codex subagent showing no command" do
+    {thread_id, run_id} = recorded_run("completed")
+    :ok = HalC2.Shell.subscribe(self())
+
+    sub = %{
+      "runId" => run_id,
+      "origin" => "provider_native",
+      "driver" => "codex",
+      "status" => "running",
+      "progress" => "mix test"
+    }
+
+    row = Map.merge(sub, %{"id" => "row", "type" => "subagent", "nodeId" => "sub"})
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"subagent", "sub", %{"s" => Map.put(sub, "id", "sub")}},
+        {"turn-item", "row", %{"s" => row}}
+      ])
+
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 1))
+    assert :ok = Orchestration.release_session(thread_id)
+
+    for {kind, id} <- [{"subagent", "sub"}, {"turn-item", "row"}] do
+      ended = StreamState.get(current(thread_id), kind)[id]
+      assert ended["status"] == "interrupted"
+      refute Map.has_key?(ended, "progress")
+    end
+  end
+
   # The release ends the work, so boot has none left to tell the agent of: the release
   # keeps the note its next turn hears.
   test "releasing a dead session tells the next turn what background work ended" do

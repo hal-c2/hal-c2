@@ -160,6 +160,9 @@ step(
 
 // --- A ChatGPT plan limit ---------------------------------------------------------------------
 
+const ADMIN_REQUEST =
+  "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?";
+
 /** The code ChatGPT gives each plan's limit, and the MC's words for it (sharing_limit.ex). */
 const PLAN_LIMITS: Record<string, { code: string; message: string }> = {
   "a personal ChatGPT plan": {
@@ -181,31 +184,31 @@ step(
   },
 );
 
-step(
-  "a turn stops because the plan's limit for other apps is reached",
-  async (ctx: CodexTurnWorld) => {
-    const { code, message } = ctx.planLimit!;
-    if (!ctx.thread) await updateThread(ctx, () => ({}));
-    ctx.fake!.emitShell(
-      shell(
-        [
-          {
-            id: "t1",
-            projectId: "p1",
-            title: "Thread one",
-            updatedAt: "2026-07-13T00:00:00.000Z",
-            session: { status: "error", lastError: message },
-            latestTurn: null,
-            lastErrorClass: "usage_limit",
-            lastErrorCode: code,
-          },
-        ] as never,
-        [project] as never,
-      ),
-    );
-    await settle();
-  },
-);
+/** A turn of the open thread stops at the plan's limit. */
+async function stopAtLimit(ctx: CodexTurnWorld) {
+  const { code, message } = ctx.planLimit!;
+  if (!ctx.thread) await updateThread(ctx, () => ({}));
+  ctx.fake!.emitShell(
+    shell(
+      [
+        {
+          id: "t1",
+          projectId: "p1",
+          title: "Thread one",
+          updatedAt: "2026-07-13T00:00:00.000Z",
+          session: { status: "error", lastError: message },
+          latestTurn: null,
+          lastErrorClass: "usage_limit",
+          lastErrorCode: code,
+        },
+      ] as never,
+      [project] as never,
+    ),
+  );
+  await settle();
+}
+
+step("a turn stops because the plan's limit for other apps is reached", stopAtLimit);
 
 step(
   "the thread shows the ChatGPT limit with {string}",
@@ -217,12 +220,23 @@ step(
     expect(await snapshot(ctx)).toContain(action);
     await clickText(ctx, action);
     expect(ctx.clipboard?.at(-1)).toBe(
-      action === "Manage usage"
-        ? "https://chatgpt.com/codex/settings/usage"
-        : "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?",
+      action === "Manage usage" ? "https://chatgpt.com/codex/settings/usage" : ADMIN_REQUEST,
     );
   },
 );
+
+step("a turn stopped at a ChatGPT Business workspace limit", async (ctx: CodexTurnWorld) => {
+  ctx.planLimit = PLAN_LIMITS["a ChatGPT Business workspace"]!;
+  await stopAtLimit(ctx);
+});
+
+step("the user chooses {string}", async (ctx: CodexTurnWorld, action: string) => {
+  await clickText(ctx, action);
+});
+
+step("the request for the admin is copied", (ctx: CodexTurnWorld) => {
+  expect(ctx.clipboard).toEqual([ADMIN_REQUEST]);
+});
 
 // --- One patch, several files -------------------------------------------------------------------
 

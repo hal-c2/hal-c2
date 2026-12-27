@@ -633,6 +633,13 @@ for line in sys.stdin:
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
+        # FAKE_CODEX_MCP_FAILED="NAME: ERROR": the thread's MCP server NAME fails to start
+        # with ERROR, as Codex reports the startup of its MCP servers.
+        if os.environ.get("FAKE_CODEX_MCP_FAILED"):
+            name, _, error = os.environ["FAKE_CODEX_MCP_FAILED"].partition(": ")
+            for status, said in (("starting", None), ("failed", error)):
+                send({"method": "mcpServer/startupStatus/updated",
+                      "params": {"threadId": thread_id, "name": name, "status": status, "error": said}})
     elif method == "turn/start":
         # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each, and the file
         # beside it ending in ".whole" the same with the conversation given before the turn

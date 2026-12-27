@@ -2297,7 +2297,13 @@ defmodule HalC2.Orchestration do
       for %{"origin" => "provider_native"} = subagent <- StreamState.list(state, "subagent"),
           subagent["status"] in ~w(pending running waiting),
           kind <- ~w(subagent node),
-          do: upsert(state, kind, subagent["id"], &(&1 && Map.merge(&1, ended)))
+          do:
+            upsert(
+              state,
+              kind,
+              subagent["id"],
+              &(&1 && Map.merge(HalC2.Orchestration.NativeSubagent.drop_command(&1), ended))
+            )
 
     items =
       for %{"type" => type} = item <- StreamState.list(state, "turn-item"),
@@ -2310,6 +2316,7 @@ defmodule HalC2.Orchestration do
               "turn-item",
               item["id"],
               &(&1
+                |> HalC2.Orchestration.NativeSubagent.drop_command()
                 |> Map.merge(Map.put(ended, "streaming", false))
                 |> HalC2.Orchestration.Recovery.cut_off())
             )

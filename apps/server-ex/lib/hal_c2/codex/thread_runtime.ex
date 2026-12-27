@@ -1794,6 +1794,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       :ok ->
         state = state |> Map.put(:last_turn, native_turn) |> Map.put(:turn, turn)
         observe_started(state)
+        state = mcp_notices(state)
         # The model Codex opened the thread on, else the one `turn/start` named, which
         # Codex runs unless it reroutes the turn (`model/rerouted`).
         {opened, state} = Map.pop(state, :opened_model)
@@ -2035,6 +2036,32 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> ensure_item(native, :notice, fields)
       |> finish_item(native, "completed", & &1)
       |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
+    end
+  end
+
+  # A notice in the turn under way for each MCP server that failed to start and that no
+  # turn showed yet.
+  defp mcp_notices(%{turn: %{native_turn_id: turn}} = state) when is_binary(turn) do
+    for {name, %{shown: false, error: error}} <- Map.get(state, :mcp_failures, %{}),
+        reduce: state do
+      state ->
+        # An id of its own: a server tried again in the turn may fail again.
+        native = "mcp-startup-failed:#{HalC2.Environment.uuid4()}"
+        fields = %{"title" => "MCP server #{name} failed to start", "message" => error}
+
+        state
+        |> ensure_item(native, :notice, fields)
+        |> finish_item(native, "completed", & &1)
+        |> put_in([:mcp_failures, name, :shown], true)
+    end
+  end
+
+  defp mcp_notices(state), do: state
+
+  defp mcp_error(name, error) do
+    case is_binary(error) and String.trim(error) do
+      said when said in [false, ""] -> "MCP server #{name} failed to start."
+      said -> said
     end
   end
 
@@ -3552,6 +3579,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
         # The subagent's own work, in its child thread, as on the turn itself.
         {"item/started", %{"item" => %{"type" => "commandExecution", "id" => native} = item}} ->
+          entry = shows_command(entry, item["command"])
+
           %{
             entry
             | sub:
@@ -3631,7 +3660,7 @@ defmodule HalC2.Codex.ThreadRuntime do
             |> Map.get(:mcp_calls, %{})
             |> Map.put(native, mcp_call(item))
 
-          Map.put(entry, :mcp_calls, mcp_calls)
+          entry |> Map.put(:mcp_calls, mcp_calls) |> shows_command(item["tool"])
 
         {"item/completed", %{"item" => %{"type" => type, "id" => native} = item}}
         when type in ["mcpToolCall", "dynamicToolCall"] ->
@@ -3815,6 +3844,21 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     # Last, so a store that refuses the item's write replays this report before it.
     restore_compacted(%{state | compacted: true})
+  end
+
+  # An MCP server of the thread's that did not start, which Codex says as it opens the
+  # thread, mostly before the turn: the turn shows it. The server starting again (each
+  # app-server says so) clears it, so a failure is shown once per try.
+  defp notification("mcpServer/startupStatus/updated", %{"name" => name} = params, state)
+       when is_binary(name) do
+    failures = Map.get(state, :mcp_failures, %{})
+
+    failures =
+      if params["status"] == "failed",
+        do: Map.put_new(failures, name, %{error: mcp_error(name, params["error"]), shown: false}),
+        else: Map.delete(failures, name)
+
+    state |> Map.put(:mcp_failures, failures) |> mcp_notices()
   end
 
   # Between a goal's turns, Codex's reports of the turn that ended are not the next one's.
@@ -6362,6 +6406,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp settle_finished_subagents(state, _finished), do: state
+
+  # What a running subagent does now, on its row: the command or tool it started last.
+  defp shows_command(%{done: false} = entry, text) when is_binary(text) and text != "",
+    do: %{entry | sub: HalC2.Orchestration.NativeSubagent.progress(entry.sub, text)}
+
+  defp shows_command(entry, _text), do: entry
 
   # A tool call Codex started, as `claim_mcp_call/3` matches requests to it.
   defp mcp_call(item),

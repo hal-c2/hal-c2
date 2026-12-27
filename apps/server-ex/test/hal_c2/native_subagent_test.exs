@@ -297,6 +297,35 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
              StreamState.get(HalC2.Streams.state("c"), "turn-item")["turn-item:claudeAgent:cmd-1"]
   end
 
+  # A Codex subagent's progress is the command it runs now, which goes with it; Claude's
+  # sums up the work, all that is left of a subagent that ended without an answer.
+  for {driver, left} <- [{"codex", nil}, {"claudeAgent", "mix test"}] do
+    test "what a #{driver} subagent was doing, once its run ends under it" do
+      run = %{"id" => "r1", "threadId" => "p", "status" => "running", "ordinal" => 1}
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"thread", "p", %{"s" => %{"id" => "p", "title" => "p"}}},
+          {"run", "r1", %{"s" => run}}
+        ])
+
+      ids = %{
+        thread: "p",
+        run: "r1",
+        root_node: "node:root:r1",
+        provider_thread: "pt",
+        driver: unquote(driver)
+      }
+
+      sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Run the tests"})
+      NativeSubagent.progress(sub, "mix test")
+      assert progress(sub) == [{"running", "mix test"}, {"running", "mix test"}]
+
+      assert :ok = TurnWriter.abandon("p", "r1", "failed", "gone")
+      assert progress(sub) == [{"failed", unquote(left)}, {"failed", unquote(left)}]
+    end
+  end
+
   # Review of #1398 (Copilot): the try read which run drives the subagent, then settled
   # the work in its thread in a transaction of its own. The run that resumed it, and
   # the command it started in its thread, landed between the two, and the try failed
@@ -414,6 +443,14 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
 
     {:ok, _} =
       HalC2.Streams.commit("c", :thread, [{"turn-item", command["id"], %{"s" => command}}])
+  end
+
+  # The status and progress of a subagent and of its row.
+  defp progress(sub) do
+    for {kind, id} <- [{"subagent", sub.id}, {"turn-item", sub.item}] do
+      entity = StreamState.get(HalC2.Streams.state("p"), kind)[id]
+      {entity["status"], entity["progress"]}
+    end
   end
 
   # Whether stream `id`'s server runs: the registry forgets one a moment after it stops.
