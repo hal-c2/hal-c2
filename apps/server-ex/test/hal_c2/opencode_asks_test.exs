@@ -147,6 +147,16 @@ defmodule HalC2.Acp.OpencodeAsksTest do
     assert refused =~ "external_directory"
   end
 
+  # A server that is up but not ready: more failures in a row than upstream once gave up at.
+  test "an ask waits out a server that fails many times in a row", %{fake: fake} do
+    Env.put_app(:opencode_asks_pause_ms, 1)
+    failing = %{"session" => List.duplicate(503, 8)}
+    configure(fake, [child_ask(%{})], %{"asksFail" => failing})
+
+    assert ended(prompt("m1")) == "completed"
+    assert [%{"reply" => "reject"}] = replies(fake)
+  end
+
   test "a server that cannot be reached is told of while a subagent works", %{fake: fake} do
     # A wrapper that drops the flags the server is asked for with.
     program(fake, "exec python3 -u #{sh(@script)} acp")
@@ -372,9 +382,43 @@ defmodule HalC2.Acp.OpencodeAsksTest do
       assert reason == "OpenCode could not follow its events (HTTP 404)"
       assert_receive {:opencode_asks, ^conn, {:failed, _}}, 5_000
 
-      ref = Process.monitor(Process.get(:watcher))
+      watcher = Process.get(:watcher)
+      ref = Process.monitor(watcher)
+      # Its answer says the monitor is in place, which the agent's end could overtake.
+      assert Process.info(watcher, :status)
       Process.exit(conn, :kill)
       assert_receive {:DOWN, ^ref, _, _, :normal}, 5_000
+    end
+  end
+
+  # The steps alone, with the calls answered here.
+  describe "the pause before the next try" do
+    setup do
+      Env.put_app(:opencode_asks_pause_ms, 1_000)
+      {:call, _, state} = Asks.step(watcher(), :timeout)
+      {:ok, state: state}
+    end
+
+    test "doubles with each failure in a row, up to 30 seconds", %{state: state} do
+      {pauses, _state} = Enum.map_reduce(1..40, state, fn _, state -> failed(state) end)
+
+      assert Enum.take(pauses, 6) == [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
+      assert Enum.uniq(Enum.drop(pauses, 5)) == [30_000]
+    end
+
+    test "is the first again once the server said what works", %{state: state} do
+      {_pauses, state} = Enum.map_reduce(1..4, state, fn _, state -> failed(state) end)
+
+      for sessions <- [nil, %{}] do
+        {:receive, _, _, state} =
+          Asks.step(%{state | doing: {:working, 0}}, {:called, {:ok, sessions}})
+
+        assert {1_000, _} = failed(%{state | doing: :list})
+      end
+
+      # The list of asks alone does not say the server is well: what works comes after it.
+      {:receive, _, _, state} = Asks.step(%{state | doing: :list}, {:called, {:ok, []}})
+      assert {16_000, _} = failed(%{state | doing: {:working, 0}})
     end
   end
 
@@ -444,6 +488,30 @@ defmodule HalC2.Acp.OpencodeAsksTest do
         assert replies == Enum.map(asks, fn _ -> "reject" end)
       end
     end
+  end
+
+  # What a call that fails has the watcher do: how long it waits, and its next call's state.
+  defp failed(state) do
+    {:receive, %{DOWN: true}, pause, state} = Asks.step(state, {:called, {:error, "HTTP 503"}})
+    {:call, _, state} = Asks.step(state, :timeout)
+    {pause, state}
+  end
+
+  # A watcher's state, as the version before left it: it counted no failures.
+  defp watcher do
+    %{
+      runtime: self(),
+      conn: self(),
+      server: %{url: "http://127.0.0.1:1", password: "pw"},
+      session: "ses_own",
+      grants: false,
+      folder: "/srv/a",
+      stream: nil,
+      buffer: "",
+      todo: [],
+      doing: nil,
+      activity: %HalC2.Acp.OpenCode.Activity{}
+    }
   end
 
   # A watcher of a server with `routes`, of a connection that is only a process.

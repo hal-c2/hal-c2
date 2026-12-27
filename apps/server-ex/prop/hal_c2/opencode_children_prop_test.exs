@@ -1045,7 +1045,7 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
   end
 
   # Runs a turn of `steps`, with `stop` called once they are all taken if it is to be
-  # stopped, and reads what came of it; `{:timeout, _}` if the turn did not end.
+  # stopped, and reads what came of it; `{:timeout, _, _}` if the turn did not end.
   defp turn(steps, extra \\ %{}, decision \\ "accept", stop \\ nil) do
     lines = length(log())
     shown = MapSet.new(notices(), & &1["id"])
@@ -1083,8 +1083,14 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
         failed: for(m <- messages(shown), m =~ "keeps trying", do: m)
       }
     else
-      _ -> {:timeout, Enum.drop(log(), lines)}
+      _ -> {:timeout, doing(), Enum.drop(log(), lines)}
     end
+  end
+
+  # Where the thread's runtime is, for a turn that did not end.
+  defp doing do
+    with [{pid, _}] <- Registry.lookup(HalC2.Acp.Registry, @tid),
+         do: Process.info(pid, :current_stacktrace)
   end
 
   # The processes of the thread's runtime that watch its agent's connection.

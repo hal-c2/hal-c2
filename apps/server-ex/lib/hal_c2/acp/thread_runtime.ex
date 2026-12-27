@@ -387,7 +387,7 @@ defmodule HalC2.Acp.ThreadRuntime do
                  adopt: %{dir: dir, offset: snapshot.offset, channel: snapshot.channel},
                  handler: self(),
                  dialect: :v2,
-                 log: snapshot.state.thread_id,
+                 log: HalC2.ProviderLog.for_agent(snapshot.state.thread_id, snapshot.state.agent),
                  program: HalC2.Acp.label(snapshot.state.agent),
                  stderr_tail: true,
                  stderr_prefix: Antigravity.stderr_prefix(snapshot.state.agent)
@@ -2596,7 +2596,7 @@ defmodule HalC2.Acp.ThreadRuntime do
                   env: env,
                   cli: cli,
                   dialect: :v2,
-                  log: state.thread_id,
+                  log: HalC2.ProviderLog.for_agent(state.thread_id, instance),
                   durable: state.thread_id,
                   # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
                   contain: Map.get(context, :contain),
@@ -3254,7 +3254,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp opened(state, result, turn, new?, servers) do
     # The protocol log keeps how the run started (model, mode, the MCP
     # servers offered by name) — never a server's credential.
-    HalC2.ProviderLog.options(state.thread_id,
+    HalC2.ProviderLog.options(HalC2.ProviderLog.for_agent(state.thread_id, state.agent),
       model: turn.model,
       permission_mode: turn.runtime_mode,
       cd: turn.cwd,
