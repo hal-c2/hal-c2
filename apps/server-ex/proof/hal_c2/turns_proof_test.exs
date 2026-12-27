@@ -87,8 +87,9 @@ defmodule HalC2.TurnsProofTest do
       # interrupt step is simply never taken.
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" =>
         ~w(interrupted stale-pin no-turn stop-work),
-      # The deadline after an interrupt Codex never answered: the interrupted end
-      # of that same run, arriving without Codex acknowledging it.
+      # The deadline after an interrupt Codex did not act on: the interrupted end of
+      # that same run, without Codex ending its turn. After a user's stop it is never
+      # taken: that run waits for Codex, or for Force stop.
       "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "interrupted",
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
@@ -290,7 +291,8 @@ defmodule HalC2.TurnsProofTest do
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
         "opens an unloaded native thread again for an MCP app's request; no run changes",
-      # A turn held for a left-over one is between turns for what Codex asks meanwhile.
+      # A turn held for a left-over one, or stopped, is between turns for what Codex asks.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}} = _" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>
         @items,

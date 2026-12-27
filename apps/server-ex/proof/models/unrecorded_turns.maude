@@ -397,14 +397,22 @@ mod UNRECORDED-TURNS is
   rl [hand-over] : { rt(dry(R, T)) endmsg(R, S) pend(R, M, pending, B) C }
     => { rt(idle) heard(R, S) pend(R, M, S, B) C } .
 
-  --- {:interrupt_deadline, _}: Codex did not stop the turn; it ends as interrupted and
-  --- is left over. A dry runtime hands it over as still running.
+  --- {:interrupt_deadline, _}: Codex did not stop the turn. One nobody watches the stop
+  --- of (a retry past its window) ends as interrupted and is left over. A dry runtime
+  --- hands it over as still running.
   rl [deadline] : { late(R) store(true) clock(N) rt(drive(R)) run(R, active) ends(R, K) rpt(R, X) C }
     => { store(true) clock(N) rt(idle) lo(R) run(R, over(interrupted, N)) ends(R, s K)
          rpt(R, interrupted) C } .
   rl [deadline] : { late(R) rt(dry(R, T)) pend(R, M, pending, B) C }
     => { rt(idle) lo(R) pend(R, M, running, B) C } .
   crl [deadline] : { late(R) C } => { C } if not drives(C, R) and not holding(C) .
+
+  --- run.force-stop: a user's stop Codex ignores leaves its turn running past the
+  --- deadline, until Codex ends it or the user, offered Force stop, kills the runtime
+  --- and ends the run. The store refuses the command's mark first, so none is half done.
+  rl [force-stop] : { late(R) store(true) clock(N) rt(drive(R)) run(R, active) ends(R, K) rpt(R, X) C }
+    => { clock(N) rt(down) run(R, over(interrupted, N)) ends(R, s K)
+         rpt(R, (if X == running then interrupted else X fi)) killed(store(true) C) } .
 
   --- A left-over turn ending on its own reads as it ended; one the store refuses
   --- reads as running until a try records it (record_leftover_end/3), TurnWatch's.

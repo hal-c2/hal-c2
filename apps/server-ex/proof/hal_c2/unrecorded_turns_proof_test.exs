@@ -110,7 +110,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       # A provider retry out of budget interrupts as :interrupt does.
       "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" => "interrupt-driven",
-      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "deadline",
+      # A user's stop goes on waiting past the deadline, for Codex or for Force stop.
+      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => ~w(deadline force-stop),
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_deadline, _}" => "held-deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_ended, _, _}" => "leftover-retry",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:notification, _, _}}" =>
@@ -187,7 +188,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "notes that the user is stopping a background command, so its end wakes no one; records nothing",
       "HalC2.Codex.ThreadRuntime handle_call {:adopt, %{dir: _, snapshot: _}}" =>
         "programs here stop with the MC; a failed adoption settles as restart does",
-      # A turn held for a left-over one is between turns for what Codex asks meanwhile.
+      # A turn held for a left-over one, or stopped, is between turns for what Codex asks.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}} = _" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>
         @items,
