@@ -12,6 +12,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
   alias HalC2.PullRequests.Checkout
   alias HalC2.SourceControl.AzureDefaultBranch
   alias HalC2.Test.FakeHttp
+  alias HalC2.Vcs.CheckoutLock
 
   @moduletag :tmp_dir
   @fake Path.expand("../../support/fake_gh.py", __DIR__)
@@ -323,6 +324,99 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
              prepare(work, "42", "local")
 
     assert rev!(work, "HEAD") == head
+  end
+
+  # --- two at once, and a branch made meanwhile ----------------------------------------------
+
+  # Both heads are named `feature`, and no branch here is: whoever picks it has to have made
+  # and recorded it before the other looks, from another worktree of the repository too.
+  test "two pull requests opened at once onto one absent name are each put on their own head",
+       %{dir: dir, work: work, head: head} do
+    start_supervised!(CheckoutLock)
+    theirs = other!(dir, work)
+    link = other_pr!(dir, theirs)
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+    beside = Path.join(dir, "beside")
+    git!(work, ["worktree", "add", "-q", "--detach", beside])
+    release = held_fetch!(dir, work)
+
+    first = Task.async(fn -> prepare(work, "5", "worktree") end)
+    release.(:entered)
+
+    # The second is let go as far as it gets: to its turn in the queue, or all the way.
+    test = self()
+
+    second =
+      Task.async(fn ->
+        me = self()
+        id = "queued-#{inspect(me)}"
+
+        :ok =
+          :telemetry.attach(
+            id,
+            CheckoutLock.event(),
+            fn _, _, step, _ -> if step.pid == me, do: send(test, {:second, step.event}) end,
+            nil
+          )
+
+        result = prepare(beside, link, "worktree")
+        :telemetry.detach(id)
+        send(test, {:second, :done})
+        result
+      end)
+
+    receive do: ({:second, step} when step in [:queued, :done] -> :ok)
+    release.(:go)
+
+    assert {:ok, %{"branch" => "feature", "isOnPullRequestHead" => true} = mine} =
+             Task.await(first, :infinity)
+
+    assert {:ok, %{"branch" => "hal-c2/pr-5/feature", "isOnPullRequestHead" => true} = other} =
+             Task.await(second, :infinity)
+
+    assert rev!(mine["worktreePath"], "HEAD") == head
+    assert rev!(other["worktreePath"], "HEAD") == theirs
+    assert Checkout.checked_out?(work, "feature", gh_pr(head)["url"])
+    assert Checkout.checked_out?(work, "hal-c2/pr-5/feature", link)
+  end
+
+  # The user's own git takes no turn: here it makes the branch while the head is fetched.
+  test "a branch made while the pull request is fetched keeps its commits",
+       %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+    git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+    git!(work, ~w(checkout -q -b mine))
+    mine = commit!(work, "mine.txt", "unpushed\n")
+    git!(work, ~w(checkout -q main))
+    release = held_fetch!(dir, work)
+
+    prepared = Task.async(fn -> prepare(work, "5", "worktree") end)
+    release.(:entered)
+    git!(work, ~w(branch -q --no-track feature mine))
+    release.(:go)
+
+    assert {:error, %{"detail" => _}} = Task.await(prepared, :infinity)
+    assert rev!(work, "refs/heads/feature") == mine
+
+    # Asked again, it is a branch that was here: its worktree, and not said to be the head.
+    assert {:ok, %{"worktreePath" => path, "isOnPullRequestHead" => false}} =
+             prepare(work, "5", "worktree")
+
+    assert rev!(path, "HEAD") == mine
+  end
+
+  test "a new branch past the pull request's head is not said to be on it",
+       %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+    # The host's own ref still names the head, and the branch has moved on.
+    git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+    later = commit!(seed, "later.txt", "l\n")
+    git!(seed, ["push", "-q", origin, "feature"])
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+
+    assert {:ok, %{"worktreePath" => path, "isOnPullRequestHead" => false}} =
+             prepare(work, "5", "worktree")
+
+    assert rev!(path, "HEAD") == later
   end
 
   # --- a remote's fetch rules -------------------------------------------------------------
@@ -854,6 +948,31 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     git!(work, ["remote", "set-url", "origin", remote])
     git!(work, ["config", "url.#{origin}.insteadOf", remote])
     rules!(dir, [%{"cmd" => "az", "args" => ["repos pr show"], "stdout" => pr}])
+  end
+
+  # The first fetch from the checkout's `origin` stops as the host is asked. The function
+  # returned waits until it is there (`:entered`), then lets it on (`:go`).
+  defp held_fetch!(dir, work) do
+    [entered, go] = for name <- ~w(entered go), do: Path.join(dir, name)
+    for fifo <- [entered, go], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(dir, "upload-pack")
+
+    File.write!(script, """
+    #!/bin/sh
+    if mkdir '#{dir}/held' 2>/dev/null; then
+      echo here > '#{entered}'
+      cat '#{go}' > /dev/null
+    fi
+    exec git upload-pack "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    git!(work, ["config", "remote.origin.uploadpack", script])
+
+    fn
+      :entered -> {"here\n", 0} = System.cmd("cat", [entered])
+      :go -> {_, 0} = System.cmd("sh", ["-c", ~S(echo go > "$1"), "sh", go])
+    end
   end
 
   # The checkout is acme/shop on GitHub, over HTTPS with a password in the remote, and

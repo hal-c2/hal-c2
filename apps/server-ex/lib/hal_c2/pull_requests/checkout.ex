@@ -44,6 +44,7 @@ defmodule HalC2.PullRequests.Checkout do
 
   alias HalC2.Orchestration.UserFacingErrors
   alias HalC2.SourceControl.{AzureDefaultBranch, Forgejo}
+  alias HalC2.Vcs.CheckoutLock
 
   @gh_fields "number,title,url,baseRefName,headRefName,state,isCrossRepository," <>
                "headRepository,headRepositoryOwner,headRefOid"
@@ -58,25 +59,32 @@ defmodule HalC2.PullRequests.Checkout do
 
   @doc "`git.preparePullRequestThread`."
   def prepare(%{"cwd" => cwd, "reference" => reference, "mode" => mode} = input) do
+    operation = "git.preparePullRequestThread"
+
+    # One at a time in the repository, from picking the branch to recording whose it is:
+    # until it is recorded, a pull request that picks the same name takes it for free and
+    # fetches its own head into it.
+    put = fn host, pr ->
+      with {:ok, host} <- host_remote(cwd, host),
+           {:ok, prepared} <-
+             if(mode == "local", do: local(cwd, host, pr), else: worktree(cwd, host, pr)) do
+        url = prepared["pullRequest"]["url"]
+        if is_binary(url), do: record(cwd, prepared["branch"], url, input["threadId"])
+        {:ok, prepared}
+      end
+    end
+
     prepare = fn ->
       host = host(cwd, reference)
 
       with {:ok, pr} <- read(cwd, host, reference, "preparePullRequestThread"),
            :ok <- if(mode == "local", do: clean(cwd, pr), else: :ok),
-           {:ok, host} <- host_remote(cwd, host) do
-        if mode == "local", do: local(cwd, host, pr), else: worktree(cwd, host, pr)
-      end
+           do: CheckoutLock.repository(cwd, operation, fn -> put.(host, pr) end)
     end
 
-    # Checked out in place, it waits for a git action running there, and the next for it.
+    # Checked out in place, it also waits for a git action running there, and the next for it.
     result =
-      if mode == "local",
-        do: HalC2.Vcs.CheckoutLock.run(cwd, "git.preparePullRequestThread", prepare),
-        else: prepare.()
-
-    with {:ok, %{"branch" => branch, "pullRequest" => %{"url" => url}}} when is_binary(url) <-
-           result,
-         do: record(cwd, branch, url, input["threadId"])
+      if mode == "local", do: CheckoutLock.run(cwd, operation, prepare), else: prepare.()
 
     HalC2.Vcs.Watch.refresh(cwd)
     result
@@ -906,7 +914,9 @@ defmodule HalC2.PullRequests.Checkout do
 
         # A branch of that name already here keeps its commits: it gets the worktree and
         # moves onto the head only by a fast-forward, whatever it followed before (an
-        # upstream it was not following the pull request on vouches for no reset).
+        # upstream it was not following the pull request on vouches for no reset). One made
+        # just now is looked at too: git may have been told to put another commit there
+        # meanwhile, and the head branch may be past the pull request's head.
         nil ->
           kept? = rev(cwd, "refs/heads/#{branch}") != nil
 
@@ -915,7 +925,13 @@ defmodule HalC2.PullRequests.Checkout do
                  HalC2.Vcs.create_worktree(%{"cwd" => cwd, "refName" => branch}),
                do:
                  {:ok,
-                  prepared(pr, branch, path, not kept? or reuse(path, host, pr, branch, false))}
+                  prepared(
+                    pr,
+                    branch,
+                    path,
+                    (not kept? and rev(path, "HEAD") == pr["headSha"]) or
+                      reuse(path, host, pr, branch, false)
+                  )}
       end
     else
       {:error, {_status, detail}} -> error("preparePullRequestThread", cwd, detail)
@@ -938,9 +954,10 @@ defmodule HalC2.PullRequests.Checkout do
       "isOnPullRequestHead" => on_head?
     }
 
-  # The head branch from the repository it lives in, following it, else the host's
-  # pull request ref; a pull request whose head repository is unknown goes straight to
-  # the ref. As `materializePullRequestHeadBranch`.
+  # The head branch from the repository it lives in, following it where git lets it, else
+  # the host's pull request ref; a pull request whose head repository is unknown goes
+  # straight to the ref. As `materializePullRequestHeadBranch`, but forcing nothing: a
+  # `branch` made here meanwhile keeps its commits.
   defp materialize(cwd, host, pr, branch) do
     head = pr["headRefName"]
 
@@ -951,9 +968,10 @@ defmodule HalC2.PullRequests.Checkout do
 
         {:ok, remote} ->
           with {:ok, _} <- fetch_branch(cwd, remote, head),
-               {:ok, _} <- Git.ok(cwd, ["branch", "--", branch, "#{remote}/#{head}"]),
-               {:ok, _} <- follow(cwd, remote, head, branch),
-               do: :ok
+               {:ok, _} <- Git.ok(cwd, ["branch", "--", branch, "#{remote}/#{head}"]) do
+            follow(cwd, remote, head, branch)
+            :ok
+          end
 
         failure ->
           failure
@@ -992,7 +1010,7 @@ defmodule HalC2.PullRequests.Checkout do
                  "--no-tags",
                  "--",
                  host.remote,
-                 "+#{ref}:refs/heads/#{branch}"
+                 "#{ref}:refs/heads/#{branch}"
                ]),
              do: :ok
     end
