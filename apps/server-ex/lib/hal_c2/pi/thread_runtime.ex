@@ -290,7 +290,9 @@ defmodule HalC2.Pi.ThreadRuntime do
        live_tokens: nil,
        # Open dialogs: request id -> {:confirm, ui id, key} | {:question, ui id, native}.
        requests: %{},
-       # Confirmations the user allowed for the session.
+       # When Pi stops waiting for those it gave a time limit: request id -> Unix ms.
+       expiries: %{},
+       # Confirmations the user allowed for the session (`grant_key/2`).
        allowed: MapSet.new(),
        # Steers Pi has not answered yet (`Connection.request/5`), labelled
        # `{caller, timer}` (`steer_timeout/2`), and whether Pi settled while one was out
@@ -342,6 +344,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       restored = stop_pi(%{restart_late(restored) | conn: conn})
 
       state = Durable.restored(restored, :conn, conn, snapshot)
+      for {request_id, at} <- state.expiries, do: expire_at(request_id, at)
       {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -588,11 +591,11 @@ defmodule HalC2.Pi.ThreadRuntime do
 
         with :ok <- deliver_ui(state, ui_id, reply) do
           allowed =
-            if decision in ["acceptForSession", "acceptAlways"],
+            if key != nil and decision in ["acceptForSession", "acceptAlways"],
               do: MapSet.put(state.allowed, key),
               else: state.allowed
 
-          state = %{state | requests: requests, allowed: allowed}
+          state = forget_expiry(%{state | requests: requests, allowed: allowed}, request_id)
           {:reply, :ok, resolve_request(state, request_id, decision)}
         else
           error -> {:reply, error, state}
@@ -607,7 +610,7 @@ defmodule HalC2.Pi.ThreadRuntime do
             else: {%{"value" => value}, "resolved"}
 
         with :ok <- deliver_ui(state, ui_id, reply) do
-          state = %{state | requests: requests}
+          state = forget_expiry(%{state | requests: requests}, request_id)
           {:reply, :ok, resolve_request(state, request_id, response, status)}
         else
           error -> {:reply, error, state}
@@ -678,6 +681,20 @@ defmodule HalC2.Pi.ThreadRuntime do
     {:noreply, cleared_late(state, queue)}
   end
 
+  # Pi went on without an answer to a dialog with a time limit, and says nothing of it.
+  def handle_info({:dialog_expired, request_id, at}, state) do
+    case state.expiries do
+      %{^request_id => ^at} when is_map_key(state.requests, request_id) ->
+        state = %{state | requests: Map.delete(state.requests, request_id)}
+
+        {:noreply,
+         state |> forget_expiry(request_id) |> resolve_request(request_id, nil, "expired")}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   # A `clear_queue` Pi has not answered in time: what the Stop held back is named
   # without it.
   def handle_info({:stop_unread_due, run}, %{turn: %{ids: %{run: run}}} = state),
@@ -693,6 +710,8 @@ defmodule HalC2.Pi.ThreadRuntime do
   def handle_info({:stop_deadline, _run}, state), do: {:noreply, state}
 
   def handle_info({:json_rpc, conn, {:notification, type, event}}, %{conn: conn} = state) do
+    event = if type == "extension_ui_request", do: put_expiry(event), else: event
+
     cond do
       # A compaction abandoned when its turn ended: Pi finishes it anyway,
       # and its events land in whatever turn runs then (or between turns).
@@ -1027,6 +1046,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       |> Map.put_new(:stopped, %{})
       |> Map.put_new(:restart_late, [])
       |> Map.put_new(:late_run, nil)
+      |> Map.put_new(:expiries, %{})
 
     if Map.has_key?(state, :last_run_id) do
       state
@@ -1273,6 +1293,8 @@ defmodule HalC2.Pi.ThreadRuntime do
            )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
+         # What the commands Pi runs know their thread by, as Codex's do.
+         env = env ++ [{"HAL_C2_THREAD_ID", state.thread_id}],
          # In an agent sandbox no other copy takes over.
          started =
            if(Map.get(turn, :contain) == nil,
@@ -2459,7 +2481,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp event("extension_error", event, state), do: extension_error(state, event)
 
   defp event("extension_ui_request", %{"id" => ui_id, "method" => method} = request, state) do
-    dialog(method, ui_id, request, state)
+    at = request["expiresAt"]
+    # Shown only as a wake is replayed, one may be past its limit already.
+    if at && at <= System.system_time(:millisecond),
+      do: state,
+      else: dialog(method, ui_id, request, state)
   end
 
   # The work a turn took over settled before Pi took the message: Pi runs the message
@@ -2868,9 +2894,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp dialog("confirm", ui_id, request, state) do
     title = request["title"] || ""
     message = request["message"]
-    key = "#{String.length(title)}:#{title}#{message}"
+    key = grant_key(title, message)
 
-    if MapSet.member?(state.allowed, key) do
+    if key != nil and MapSet.member?(state.allowed, key) do
       ui_reply(state, ui_id, %{"confirmed" => true})
       state
     else
@@ -2881,13 +2907,13 @@ defmodule HalC2.Pi.ThreadRuntime do
       {state, request_id} =
         open_request(flush(state), native, kind, prompt, nil, %{"title" => title})
 
-      %{state | requests: Map.put(state.requests, request_id, {:confirm, ui_id, key})}
+      await_answer(state, request_id, {:confirm, ui_id, key}, request)
     end
   end
 
   defp dialog(method, ui_id, request, state) when method in ["select", "input", "editor"] do
     native = "#{state.turn.ids.run}:ui:#{ui_id}"
-    title = nonblank(request["title"]) || "Pi"
+    title = nonblank(request["title"]) || "Question"
 
     options =
       case method do
@@ -2939,10 +2965,52 @@ defmodule HalC2.Pi.ThreadRuntime do
         else: question
 
     {state, request_id} = open_question(flush(state), native, [question])
-    %{state | requests: Map.put(state.requests, request_id, {:question, ui_id, native})}
+    await_answer(state, request_id, {:question, ui_id, native}, request)
   end
 
   defp dialog(_method, _ui_id, _request, state), do: state
+
+  # What a remembered "always allow" covers: a dialog with this title and message, to
+  # the last character, however much of it the card shows. HAL-C2's extension puts the
+  # tool in the title and names its whole input in the message. One from an earlier
+  # HAL-C2, in a Pi that outlived its MC, cut the message to 4,000 UTF-16 units instead:
+  # a message of that length may stand for many calls, so it is never remembered (nil).
+  defp grant_key(title, message) do
+    if is_binary(message) and utf16_length(message) == 4_000,
+      do: nil,
+      else: :crypto.hash(:sha256, :erlang.term_to_binary({title, message}))
+  end
+
+  defp utf16_length(text),
+    do: div(byte_size(:unicode.characters_to_binary(text, :utf8, :utf16)), 2)
+
+  defp await_answer(state, request_id, waiting, request) do
+    state = %{state | requests: Map.put(state.requests, request_id, waiting)}
+
+    case request["expiresAt"] do
+      nil ->
+        state
+
+      at ->
+        expire_at(request_id, at)
+        %{state | expiries: Map.put(state.expiries, request_id, at)}
+    end
+  end
+
+  # Pi answers a dialog with a `timeout` (ms) by itself once it is up. The longest is
+  # that of a JavaScript timer.
+  defp put_expiry(%{"timeout" => ms} = event) when ms in 1..2_147_483_647,
+    do: Map.put(event, "expiresAt", System.system_time(:millisecond) + ms)
+
+  defp put_expiry(event), do: Map.delete(event, "expiresAt")
+
+  defp expire_at(request_id, at) do
+    wait = max(at - System.system_time(:millisecond), 0)
+    Process.send_after(self(), {:dialog_expired, request_id, at}, wait)
+  end
+
+  defp forget_expiry(state, request_id),
+    do: %{state | expiries: Map.delete(state.expiries, request_id)}
 
   defp ui_reply(state, ui_id, reply),
     do: Connection.notify(state.conn, "extension_ui_response", Map.put(reply, "id", ui_id))
@@ -2961,7 +3029,8 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp answer(_value), do: nil
 
   defp cancel_requests(state) do
-    Enum.reduce(state.requests, %{state | requests: %{}}, fn {request_id, request}, state ->
+    Enum.reduce(state.requests, %{state | requests: %{}, expiries: %{}}, fn {request_id, request},
+                                                                            state ->
       ui_id = elem(request, 1)
       ui_reply(state, ui_id, %{"cancelled" => true})
       resolve_request(state, request_id, nil, "cancelled")

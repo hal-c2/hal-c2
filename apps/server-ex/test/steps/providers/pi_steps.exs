@@ -11,7 +11,7 @@ defmodule HalC2.Steps.Providers.Pi do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.FakeAcp
+  alias HalC2.Test.{FakeAcp, PiExtension}
   alias HalC2.Test.Mc.World
 
   defp install(context, config \\ %{}, opts \\ []),
@@ -5558,9 +5558,6 @@ defmodule HalC2.Steps.Providers.Pi do
     context
   end
 
-  # The extension HAL-C2 writes for Pi, run under bun with a stand-in Pi API.
-  @extension_harness Path.expand("../../support/pi_extension_harness.ts", __DIR__)
-
   # --- a folder Pi does not trust ---
 
   # HAL-C2's extension, run on the project's folder, says what Pi skipped there;
@@ -5571,9 +5568,9 @@ defmodule HalC2.Steps.Providers.Pi do
     File.write!(Path.join(root, ".pi/settings.json"), "{}")
     File.mkdir_p!(Path.join(root, ".agents/skills/review"))
 
-    event = JSON.encode!(%{"type" => "session_start", "reason" => "startup"})
+    event = %{"type" => "session_start", "reason" => "startup"}
     ctx = %{"cwd" => root, "trusted" => false}
-    {_, notices} = extension_event("session_start", event, ctx)
+    %{"notices" => notices} = PiExtension.run("session_start", event, ctx)
     assert [notice] = Enum.filter(notices, &(&1["message"] =~ "trust"))
     ui = %{"method" => "notify", "message" => notice["message"], "notifyType" => notice["type"]}
     context |> install(%{"startupUi" => [ui]}) |> FakeAcp.thread() |> Map.put(:untrusted, root)
@@ -5632,9 +5629,9 @@ defmodule HalC2.Steps.Providers.Pi do
   step ~r/^Pi asks the model for up to (?<asked>[\d,]+) output tokens$/,
        %{args: [asked]} = context do
     payload = %{"model" => "some/model", "max_tokens" => tokens(asked)}
-    event = JSON.encode!(%{"type" => "before_provider_request", "payload" => payload})
+    event = %{"type" => "before_provider_request", "payload" => payload}
     ctx = %{"model" => context.pi_model}
-    {sent, _notices} = extension_event("before_provider_request", event, ctx)
+    %{"result" => sent} = PiExtension.run("before_provider_request", event, ctx)
     Map.put(context, :sent, sent || payload)
   end
 
@@ -5642,19 +5639,6 @@ defmodule HalC2.Steps.Providers.Pi do
     assert context.sent["max_tokens"] == tokens(sent)
     assert context.sent["model"] == "some/model"
     context
-  end
-
-  # Runs the extension's handlers for one event (`event` JSON, `ctx` a map) under
-  # bun: their result and the notices they showed.
-  defp extension_event(name, event, ctx) do
-    args = [@extension_harness, HalC2.Pi.extension_path(), name, event, JSON.encode!(ctx)]
-    env = [{"HAL_C2_MCP_URL", nil}, {"HAL_C2_MCP_BEARER_TOKEN", nil}]
-    {out, 0} = System.cmd("bun", args, env: env, stderr_to_stdout: true)
-
-    %{"result" => result, "notices" => notices} =
-      out |> String.split("\n", trim: true) |> List.last() |> JSON.decode!()
-
-    {result, notices}
   end
 
   defp tokens(text), do: text |> String.replace(",", "") |> String.to_integer()
