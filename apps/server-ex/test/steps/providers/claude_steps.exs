@@ -1825,13 +1825,7 @@ defmodule HalC2.Steps.Providers.Claude do
           do: run["id"]
 
     if active == [] do
-      World.await_row(
-        id,
-        &match?(
-          [%{"taskId" => "mon-1", "taskType" => "dynamic_tool", "description" => "Monitor"}],
-          &1["runningBackgroundTasks"]
-        )
-      )
+      await_monitor(id)
     else
       assert [monitor] =
                for(
@@ -1849,19 +1843,24 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the user sends another message and its turn is running", context do
     # The monitor is background work before the next message lands.
-    World.await_row(
-      World.thread_id(context, @thread),
-      &match?(
-        [%{"taskId" => "mon-1", "taskType" => "dynamic_tool", "description" => "Monitor"}],
-        &1["runningBackgroundTasks"]
-      )
-    )
+    await_monitor(World.thread_id(context, @thread))
 
     # On the fakes the first turn started (`send_turn/3` would start the MC's MCP server
     # too, a new launch that ends the monitor with the CLI that runs it).
     context = World.post_message(context, @thread, "wait for me")
     World.await_running(context, @thread)
     context
+  end
+
+  # The row lists it as a monitor, named by what Claude says it watches.
+  defp await_monitor(thread_id) do
+    World.await_row(
+      thread_id,
+      &match?(
+        [%{"taskId" => "mon-1", "taskType" => "monitor", "description" => "Watch the dev log"}],
+        &1["runningBackgroundTasks"]
+      )
+    )
   end
 
   step "the monitor is not shown as a command", context do
