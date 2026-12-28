@@ -267,7 +267,7 @@ function toSidebarThread(
         : null,
     wokeAt: visibleWokeAt(thread, now),
     canSettle,
-    canSnooze: thread.childRequest === undefined && canSnooze(thread, { now }),
+    canSnooze: thread.childRequest?.kind !== "approval" && canSnooze(thread, { now }),
     section: row.section,
     ...(row.folder === undefined ? {} : { folder: projectKey(row.folder) }),
     projectName: row.projectTitle,

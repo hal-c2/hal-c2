@@ -11,6 +11,7 @@ import {
 } from "../agentStates.ts";
 import { clip, padClip } from "../format.ts";
 import type { TuiSubagent } from "../orchestrationV2Adapter.ts";
+import { workedMs } from "../subagents.ts";
 
 /** What a worker is doing, as the panel colours it. */
 export type AgentState =
@@ -273,10 +274,8 @@ export function buildTuiAgentsState(input: {
 
   const rows = shown.map(({ agent, block, state }, offset): TuiAgentRow => {
     const live = isLive(state);
-    const startedAt = ms(agent.startedAt);
-    const until = live ? input.nowMs : ended(agent);
-    const elapsed =
-      Number.isFinite(startedAt) && Number.isFinite(until) ? formatElapsed(until - startedAt) : "";
+    const worked = workedMs(agent, input.nowMs);
+    const elapsed = worked === null ? "" : formatElapsed(worked);
     const label = stateLabel(state, block);
     const meta = providerAndModel(agent.driver, agent.model);
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
@@ -335,7 +334,8 @@ export function buildTuiAgentsState(input: {
     above,
     below,
     selectedIndex,
-    live: ordered.some(({ state }) => isLive(state)),
+    // A queued worker has no time to move yet.
+    live: ordered.some(({ state }) => state !== "queued" && isLive(state)),
     blocked: count("blocked"),
     compact,
   };

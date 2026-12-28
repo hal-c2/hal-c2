@@ -1144,7 +1144,7 @@ export function headerState(
   const status = resolveThreadStatus({
     session,
     hasPendingApprovals: waits.approvalCount > 0 || waits.childRequest === "approval",
-    hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "input",
+    hasPendingUserInput: (waits.questionCount ?? 0) > 0,
     waitingOnBackground: waits.waitingOnBackground === true,
     ...(goalStatus ? { goalStatus } : {}),
     ...(latestTurn ? { latestTurn } : {}),
@@ -1470,6 +1470,9 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
           "timeline.fold.toggle",
           { id: row.id },
         ),
+        ...(row.compacted && !expanded
+          ? [line(styled(chunk(`  ${row.compacted}`, { fg: ctx.palette.dim })))]
+          : []),
       ],
       { marginTop: 1 },
     ),

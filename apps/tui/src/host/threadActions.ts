@@ -259,9 +259,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     ctx.setMode("contextMenu");
   };
 
-  /** The server's rule, and a subagent's question waits on the user as the thread's own does. */
+  /** The server's rule, and a subagent's approval waits on the user as the thread's own does. */
   const maySnooze = (thread: TuiThreadShell) =>
-    thread.childRequest === undefined && canSnooze(thread, { now: ctx.now() });
+    thread.childRequest?.kind !== "approval" && canSnooze(thread, { now: ctx.now() });
   const tracksVisits = () => ctx.visitedTrackingSupported?.() ?? false;
   const woke = (thread: TuiThreadShell) =>
     tracksVisits() && visibleWokeAt(thread, ctx.now()) !== null;

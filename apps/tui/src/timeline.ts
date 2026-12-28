@@ -50,6 +50,8 @@ export type TimelineRow =
       readonly createdAt: string;
       readonly label: string;
       readonly hiddenRows: ReadonlyArray<FoldableRow>;
+      /** The last context compaction folded away, which the folded turn still says, once. */
+      readonly compacted?: string;
     };
 
 type LatestTurn = OrchestrationThread["latestTurn"];
@@ -60,6 +62,13 @@ type LatestTurn = OrchestrationThread["latestTurn"];
  */
 export const isStandaloneNotice = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "system_notice" && entry.item.origin === "extension";
+
+/** A subagent still at work, whose card stays in view until it ends. */
+const isWorkingSubagent = (entry: WorkLogEntry | null): boolean =>
+  entry?.item?.type === "subagent" &&
+  (entry.item.status === "pending" ||
+    entry.item.status === "running" ||
+    entry.item.status === "waiting");
 
 /** A reply a steer cut off mid-way (the adapter marks it); it is folded, never the answer. */
 const isCutOff = (message: OrchestrationMessage | null): boolean =>
@@ -171,6 +180,7 @@ interface TurnFold {
   readonly label: string;
   readonly hiddenIds: ReadonlySet<string>;
   readonly hiddenRows: ReadonlyArray<FoldableRow>;
+  readonly compacted?: string;
 }
 
 /**
@@ -225,7 +235,8 @@ function deriveTurnFolds(
       (item) =>
         item.message?.id !== group.terminalId &&
         item.entry?.tone !== "error" &&
-        !isStandaloneNotice(item.entry),
+        !isStandaloneNotice(item.entry) &&
+        !isWorkingSubagent(item.entry),
     );
     if (hidden.length === 0) continue;
     const first = group.items[0];
@@ -266,11 +277,14 @@ function deriveTurnFolds(
             ? `Worked for ${duration}`
             : "Worked";
 
+    const compacted = hidden.findLast((item) => item.entry?.item?.type === "compaction")?.entry
+      ?.label;
     folds.set(first.id, {
       turnId,
       label,
       hiddenIds: new Set(hidden.map((item) => item.id)),
       hiddenRows: groupRows(hidden),
+      ...(compacted ? { compacted } : {}),
     });
   }
   return folds;
@@ -331,6 +345,7 @@ export function deriveTimelineEntries(
         createdAt: item.createdAt,
         label: fold.label,
         hiddenRows: fold.hiddenRows,
+        ...(fold.compacted ? { compacted: fold.compacted } : {}),
       });
     }
     if (collapsed.has(item.id)) {
