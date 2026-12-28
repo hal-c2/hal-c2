@@ -388,7 +388,7 @@ defmodule HalC2.Mcp.Tools.PullRequests do
         repository = String.downcase(repository)
         # The project's kind only describes its own host; another host gets
         # no URL guess and falls back to the `/pull/` shape.
-        own = project && host == project.host
+        own = project && (host == project.host or on_remote?(host, project.remote_url))
         url = url(own && project.kind, host, repository, number, own && project.remote_url)
 
         {:ok,
@@ -456,11 +456,11 @@ defmodule HalC2.Mcp.Tools.PullRequests do
 
   # The web URL a host writes for a change request; a kind this does not know
   # gets the `/pull/` shape.
-  defp url("gitlab", host, repository, number, _remote_url),
-    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/-/merge_requests/#{number}"
+  defp url("gitlab", host, repository, number, remote_url),
+    do: "#{web_origin(host, remote_url)}/#{repository}/-/merge_requests/#{number}"
 
   defp url("forgejo", host, repository, number, remote_url),
-    do: "#{forgejo_origin(host, remote_url)}/#{repository}/pulls/#{number}"
+    do: "#{web_origin(host, remote_url)}/#{repository}/pulls/#{number}"
 
   defp url("bitbucket", host, repository, number, _remote_url),
     do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pull-requests/#{number}"
@@ -471,19 +471,27 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   defp url(_kind, host, repository, number, _remote_url),
     do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pull/#{number}"
 
-  # A Forgejo server's web origin is its remote's, when the remote is on the
-  # host being linked: the scheme and port the clone URL carries are the
-  # server's own. SSH remotes name no web origin, so https on the host.
-  defp forgejo_origin(host, remote_url) do
+  # A GitLab or Forgejo server's web origin is its remote's, when the remote is on
+  # the host being linked: the scheme and port the clone URL carries are the
+  # server's own (upstream #29170). SSH remotes name no web origin, so https on the host.
+  defp web_origin(host, remote_url) do
+    if on_remote?(host, remote_url) do
+      uri = URI.parse(remote_url)
+      "#{uri.scheme}://#{RepositoryKey.url_host(authority(uri))}"
+    else
+      "https://#{RepositoryKey.url_host(host)}"
+    end
+  end
+
+  # Whether a host names the server an http(s) remote is on, with its port or without.
+  defp on_remote?(host, remote_url) do
     case remote_url && URI.new(remote_url) do
       {:ok, %URI{scheme: scheme, host: remote_host} = uri}
       when scheme in ["http", "https"] and is_binary(remote_host) ->
-        if RepositoryKey.host_name(remote_host) == host or authority(uri) == host,
-          do: "#{scheme}://#{RepositoryKey.url_host(authority(uri))}",
-          else: "https://#{RepositoryKey.url_host(host)}"
+        host in [RepositoryKey.host_name(remote_host), authority(uri)]
 
       _ ->
-        "https://#{RepositoryKey.url_host(host)}"
+        false
     end
   end
 

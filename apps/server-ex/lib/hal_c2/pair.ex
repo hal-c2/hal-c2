@@ -76,6 +76,21 @@ defmodule HalC2.Pair do
     end
   end
 
+  @doc """
+  Runs `fun` for output a script reads: log lines kept off standard output, and only
+  errors logged at all (upstream #30898).
+  """
+  def logging_errors_only(fun) do
+    level = Logger.level()
+    Logger.configure(level: :error)
+
+    try do
+      logging_to_stderr(fun)
+    after
+      Logger.configure(level: level)
+    end
+  end
+
   # A handler's output cannot be changed while it is installed.
   defp put_handler(handler) do
     :ok = :logger.remove_handler(:default)

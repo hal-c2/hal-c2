@@ -1206,6 +1206,64 @@ defmodule HalC2.SubprocessDurableTest do
     assert saved_with(conn, %{})
   end
 
+  # An ACP agent of the second protocol generation, whose turn ends at its idle report.
+  test "a prompt acknowledged before the MC went is answered by the end it comes to after" do
+    say = """
+    import json, sys
+    for line in sys.stdin:
+        print(json.dumps(json.loads(line)["params"].get("say", {"method": "read"})), flush=True)
+    """
+
+    opts = [
+      cmd: ["python3", "-u", "-c", say],
+      handler: self(),
+      durable: "thread-idle",
+      generations: true
+    ]
+
+    says = fn conn, message -> Connection.notify(conn, "say", %{"say" => message}) end
+    trap = Process.flag(:trap_exit, true)
+    {:ok, conn} = Connection.start_link(opts)
+    init = Task.async(fn -> Connection.call(conn, "initialize", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:notification, "read", _}}, 5_000
+    says.(conn, %{"id" => 1, "result" => %{"info" => %{}, "capabilities" => %{}}})
+    assert {:ok, %{"agentCapabilities" => _}} = Task.await(init)
+
+    Connection.ask(conn, {"session/prompt", "turn"}, %{"sessionId" => "s"}, :turn)
+    says.(conn, %{"id" => 2, "result" => %{}})
+    says.(conn, %{"method" => "acknowledged"})
+    assert_receive {:json_rpc, ^conn, {:notification, "acknowledged", _}}, 5_000
+
+    refute_received {:json_rpc, ^conn, {:reply, :turn, _}}
+    HalC2.Orchestration.Recovery.leaving(true)
+    Connection.stop(conn)
+    HalC2.Orchestration.Recovery.leaving(false)
+    adopt = conn |> last_saved(nil) |> Map.take([:dir, :offset, :channel])
+
+    {:ok, adopted} = Connection.start_link(opts ++ [adopt: adopt])
+    idle = %{"sessionUpdate" => "state_update", "state" => "idle", "stopReason" => "max_tokens"}
+    params = %{"sessionId" => "s", "update" => idle}
+    says.(adopted, %{"method" => "session/update", "params" => params})
+
+    assert_receive {:json_rpc, ^adopted,
+                    {:response_after_restart, {"session/prompt", "turn"},
+                     {:ok, %{"stopReason" => "max_tokens"}}}},
+                   5_000
+
+    Connection.close(adopted)
+    Process.flag(:trap_exit, trap)
+  after
+    HalC2.Orchestration.Recovery.leaving(false)
+  end
+
+  defp last_saved(conn, saved) do
+    receive do
+      {:json_rpc, ^conn, {:checkpoint, saved}} -> last_saved(conn, saved)
+    after
+      0 -> saved
+    end
+  end
+
   # The next snapshot whose unanswered requests are `asked`.
   defp saved_with(conn, asked) do
     assert_receive {:json_rpc, ^conn, {:checkpoint, saved}}, 5_000

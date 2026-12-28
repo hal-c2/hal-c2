@@ -161,12 +161,123 @@ defmodule HalC2.SourceControl.GlabTest do
     assert ChangeRequests.for_branch(dir, remote, "feat/a&b") == nil
 
     assert asked(dir) == [
-             "api projects/:fullpath/merge_requests?source_branch=feat%2Fa%26b&state=all&per_page=1 --include"
+             "api projects/:fullpath/merge_requests?source_branch=feat%2Fa%26b&state=all&per_page=100 --include"
            ]
 
     limit(dir, %{"Retry-After" => "120"})
     assert ChangeRequests.for_branch(dir, remote, "feat/a&b") == :unknown
     assert ChangeRequests.for_branch(dir, remote, "feat/a&b") == :unknown
     assert length(asked(dir)) == 1
+  end
+
+  # Upstream #29791: a fork's newer merge request from a branch of the same name hid it.
+  test "a branch's merge request is the one from the remote's own project", %{tmp_dir: dir} do
+    mr = fn number, source ->
+      %{
+        "iid" => number,
+        "title" => "Tax",
+        "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/#{number}",
+        "source_branch" => "tax",
+        "target_branch" => "main",
+        "source_project_id" => source,
+        "target_project_id" => 1,
+        "state" => "opened"
+      }
+    end
+
+    remote = %{kind: "gitlab", host: "gitlab.com", repository: "Acme/Shop"}
+    answer(dir, [mr.(9, 2), mr.(8, 3), mr.(5, 1), mr.(4, 1)])
+    assert %{"number" => 5} = ChangeRequests.for_branch(dir, remote, "tax")
+    assert length(asked(dir)) == 1
+
+    answer(dir, [mr.(9, 2)])
+    assert ChangeRequests.for_branch(dir, remote, "tax") == nil
+
+    # glab lists the parent's for a checkout of a fork.
+    glab(dir, [
+      %{"args" => ["api projects/kim%2Fshop --include"], "stdout" => %{"id" => 3}},
+      %{"args" => ["merge_requests?"], "stdout" => [mr.(9, 2), mr.(8, 3), mr.(5, 1)]}
+    ])
+
+    fork = %{remote | repository: "kim/shop"}
+    assert %{"number" => 8} = ChangeRequests.for_branch(dir, fork, "tax")
+  end
+
+  test "a branch pushed to a fork's remote has the merge request that comes from the fork",
+       %{tmp_dir: dir} do
+    work = Path.join(dir, "work")
+    git!(dir, ["init", "-q", "-b", "main", work])
+    git!(work, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m a))
+    git!(work, ~w(remote add origin git@gitlab.com:acme/shop.git))
+    git!(work, ~w(remote add me git@gitlab.com:kim/shop.git))
+    git!(work, ~w(update-ref refs/remotes/origin/main HEAD))
+    git!(work, ~w(update-ref refs/remotes/me/tax HEAD))
+    git!(work, ~w(branch -q --track tax me/tax))
+
+    mr = fn number, source ->
+      %{
+        "iid" => number,
+        "title" => "Tax",
+        "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/#{number}",
+        "source_branch" => "tax",
+        "target_branch" => "main",
+        "source_project_id" => source,
+        "target_project_id" => 1,
+        "state" => "opened"
+      }
+    end
+
+    glab(dir, [
+      %{"args" => ["api projects/kim%2Fshop --include"], "stdout" => %{"id" => 2}},
+      %{"args" => ["merge_requests?"], "stdout" => [mr.(10, 3), mr.(9, 2), mr.(5, 1)]}
+    ])
+
+    assert %{"number" => 9} = HalC2.Vcs.branch_pull_request(work, "tax")
+  end
+
+  # CodeRabbit on #4256: a pull request's checkout names its branch `hal-c2/pr-5/...` when
+  # the head's name is another's, and the host was asked for that.
+  test "a branch named otherwise here is asked for by its name on the host",
+       %{tmp_dir: dir} do
+    work = Path.join(dir, "work")
+    git!(dir, ["init", "-q", "-b", "main", work])
+    git!(work, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m a))
+    git!(work, ~w(remote add origin git@gitlab.com:acme/shop.git))
+    git!(work, ~w(update-ref refs/remotes/origin/main HEAD))
+    git!(work, ~w(update-ref refs/remotes/origin/feature HEAD))
+    git!(work, ~w(branch -q --track hal-c2/pr-5/feature origin/feature))
+
+    glab(dir, [
+      %{
+        "args" => ["merge_requests?source_branch=feature&"],
+        "stdout" => [
+          %{
+            "iid" => 5,
+            "title" => "Tax",
+            "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/5",
+            "source_branch" => "feature",
+            "target_branch" => "main",
+            "source_project_id" => 1,
+            "target_project_id" => 1,
+            "state" => "opened"
+          }
+        ]
+      },
+      %{"args" => ["merge_requests?"], "stdout" => []}
+    ])
+
+    assert %{"number" => 5, "headRef" => "feature"} =
+             HalC2.Vcs.branch_pull_request(work, "hal-c2/pr-5/feature")
+  end
+
+  defp git!(dir, args) do
+    {out, 0} =
+      System.cmd("git", args,
+        cd: dir,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}],
+        stderr_to_stdout: true
+      )
+
+    out
   end
 end

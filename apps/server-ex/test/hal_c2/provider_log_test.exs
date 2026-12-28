@@ -63,6 +63,65 @@ defmodule HalC2.ProviderLogTest do
       assert length(String.split(File.read!(path), "\n", trim: true)) == 1
     end
 
+    test "a shape-only log keeps what an event is and none of its content" do
+      log = {:shape, "thread-shape"}
+
+      update = %{
+        "sessionUpdate" => "tool_call",
+        "toolCallId" => "secret-id",
+        "status" => "not a status: secret",
+        "rawInput" => %{"command" => "secret"}
+      }
+
+      for event <- [
+            %{"method" => "session/update", "params" => %{"update" => update}},
+            %{"id" => 1, "method" => "secret method", "params" => ["secret"]},
+            %{"id" => 2, "result" => "secret"},
+            %{"id" => 3, "error" => %{"code" => 1, "message" => "secret"}}
+          ],
+          do: :ok = ProviderLog.native(log, JSON.encode!(event))
+
+      :ok = ProviderLog.native(log, "secret, not JSON")
+
+      :ok =
+        ProviderLog.made(log, [
+          {"turn-item", "i1",
+           %{"s" => %{"type" => "tool", "status" => "completed", "output" => "secret"}}},
+          {"turn-item", "i2", %{"d" => true}}
+        ])
+
+      text = File.read!(ProviderLog.path("thread-shape"))
+      refute text =~ "secret"
+
+      assert [
+               %{
+                 "messageKind" => "notification",
+                 "method" => "session/update",
+                 "update" => "tool_call",
+                 "status" => "unknown",
+                 "payload" => %{"valueType" => "object", "fieldCount" => 4}
+               },
+               %{"messageKind" => "request", "method" => "unknown"},
+               %{"messageKind" => "response", "payload" => %{"byteLength" => 6}},
+               %{"messageKind" => "error", "payload" => %{"fieldCount" => 2}},
+               %{"stage" => "decode_failed", "byteLength" => 16},
+               %{
+                 "patch" => %{
+                   "s" => %{
+                     "type" => "tool",
+                     "status" => "completed",
+                     "output" => %{"valueType" => "string", "byteLength" => 6}
+                   }
+                 }
+               },
+               %{"patch" => %{"d" => true}}
+             ] =
+               for(
+                 line <- String.split(text, "\n", trim: true),
+                 do: line |> String.replace(~r/^\[[^\]]+\] \w+: /, "") |> JSON.decode!()
+               )
+    end
+
     # #1035: provider logs hold terminal content and are their owner's alone.
     test "a new provider log is its owner's alone, and later lines append to it" do
       :ok = ProviderLog.native("thread-1", ~s({"type":"first"}))

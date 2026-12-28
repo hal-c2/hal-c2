@@ -42,7 +42,7 @@ defmodule HalC2.Mcp.Devices do
       {:ok,
        %{
          "hostStatuses" => Map.filter(state["hostStatuses"], fn {id, _} -> mine.(id) end),
-         "hosts" => Enum.filter(state["hosts"], &mine.(&1["id"])),
+         "hosts" => Enum.filter(hosts(state), &mine.(&1["id"])),
          "devices" => Enum.filter(state["devices"], &mine.(&1["hostId"])),
          "open" =>
            for(
@@ -58,9 +58,8 @@ defmodule HalC2.Mcp.Devices do
   defp run("device_open", args, caller) do
     with {:ok, state} <- listed(),
          {:ok, args} <- with_host(args, state),
-         {:ok, target} <- pick(state["devices"], args),
-         {:ok, _args, _command} <-
-           HalC2.Devices.agent_target(caller.thread_id, target["hostId"], target["id"]),
+         {:ok, target} <- pick(state, args, caller.thread_id),
+         :ok <- drivable(caller.thread_id, target),
          {:ok, session} <-
            HalC2.Devices.open(%{
              "threadId" => caller.thread_id,
@@ -73,7 +72,10 @@ defmodule HalC2.Mcp.Devices do
          {:ok, agent_args, command} <-
            HalC2.Devices.agent_target(caller.thread_id, session["hostId"], session["deviceId"]) do
       device =
-        Enum.find(HalC2.Devices.state()["devices"], &(&1["id"] == session["deviceId"])) || target
+        Enum.find(
+          HalC2.Devices.state()["devices"],
+          &(&1["hostId"] == session["hostId"] and &1["id"] == session["deviceId"])
+        ) || target
 
       target_args = target_args(device) ++ agent_args
 
@@ -114,6 +116,13 @@ defmodule HalC2.Mcp.Devices do
          do: {:ok, %{}}
   end
 
+  # A pool's device has no agent session until it is leased, which readies one.
+  defp drivable(thread, %{"hostId" => @local, "id" => id}) do
+    with {:ok, _args, _command} <- HalC2.Devices.agent_target(thread, @local, id), do: :ok
+  end
+
+  defp drivable(_thread, _target), do: :ok
+
   # The device named, or the one the thread opened last.
   defp screenshot_target(%{"deviceId" => id} = args, _sessions, _thread) when is_binary(id),
     do: {:ok, %{"hostId" => args["hostId"] || @local, "deviceId" => id}}
@@ -144,7 +153,7 @@ defmodule HalC2.Mcp.Devices do
   # `args` with its `hostId` as the id of one of the hosts `state` lists: that id, or the
   # one host labelled so, whatever the letter case.
   defp with_host(%{"hostId" => named} = args, state) when is_binary(named) do
-    hosts = state["hosts"]
+    hosts = hosts(state)
     label = &(&1 |> String.trim() |> String.downcase())
 
     with nil <- Enum.find(hosts, &(&1["id"] == named)),
@@ -167,6 +176,8 @@ defmodule HalC2.Mcp.Devices do
 
   defp with_host(args, _state), do: {:ok, args}
 
+  defp hosts(state), do: state["hosts"] ++ state["simlockHosts"]
+
   # Each host as `label (id)`.
   defp host_names(hosts) do
     names = Enum.map(hosts, &"#{cut(&1["label"])} (#{&1["id"]})")
@@ -187,7 +198,30 @@ defmodule HalC2.Mcp.Devices do
     end
   end
 
-  defp pick(devices, %{"deviceId" => id} = args) when is_binary(id) do
+  defp pick(state, args, thread) do
+    with {:error, _, _} = error <- pick_listed(offered(state, args, thread), args) do
+      # A pool that lists nothing says why: a token that cannot be read, for one.
+      case state["hostStatuses"][args["hostId"]] do
+        %{"status" => "failed", "detail" => reason} -> unavailable(reason)
+        _ -> error
+      end
+    end
+  end
+
+  # A device another thread leased from a pool is offered by its id alone: this thread is to
+  # lease one of its own.
+  defp offered(state, %{"deviceId" => id}, _thread) when is_binary(id), do: state["devices"]
+
+  defp offered(state, _args, thread) do
+    own = for %{"threadId" => ^thread} = s <- state["sessions"], do: {s["hostId"], s["deviceId"]}
+
+    Enum.reject(state["devices"], fn device ->
+      device["hostId"] != @local and device["booted"] and
+        {device["hostId"], device["id"]} not in own
+    end)
+  end
+
+  defp pick_listed(devices, %{"deviceId" => id} = args) when is_binary(id) do
     host = args["hostId"] || @local
 
     case Enum.find(devices, &(&1["hostId"] == host and &1["id"] == id)) do
@@ -196,7 +230,7 @@ defmodule HalC2.Mcp.Devices do
     end
   end
 
-  defp pick(devices, args) do
+  defp pick_listed(devices, args) do
     host = args["hostId"] || @local
     platform = args["platform"]
 
@@ -220,6 +254,8 @@ defmodule HalC2.Mcp.Devices do
     end
   end
 
+  # The session of a pool's device is of that device alone.
+  defp target_args(%{"hostId" => host}) when host != @local, do: []
   defp target_args(%{"platform" => "ios", "id" => id}), do: ["--platform", "ios", "--udid", id]
   defp target_args(%{"id" => id}), do: ["--platform", "android", "--serial", id]
 
@@ -229,6 +265,13 @@ defmodule HalC2.Mcp.Devices do
     executable = shell_word(command)
     target = Enum.map_join(target_args, " ", &shell_word/1)
 
+    shown =
+      if device["hostId"] == @local,
+        do: "The user is watching #{device["name"]} (#{device["version"]}) in the Device panel.",
+        else:
+          "#{device["name"]} (#{device["version"]}) is leased from a Simlock pool for this thread. " <>
+            "HAL-C2 cannot show it to the user. Call device_close when done: it is then wiped and returned."
+
     notes =
       if device["platform"] == "ios",
         do:
@@ -237,7 +280,7 @@ defmodule HalC2.Mcp.Devices do
 
     Enum.join(
       [
-        "The user is watching #{device["name"]} (#{device["version"]}) in the Device panel.",
+        shown,
         "Drive it with #{executable}. Use this exact executable path; login shells may reset PATH. Always pass #{target}.",
         "Typical loop:",
         "  #{executable} open <bundle-or-package-id> #{target}     # or: open <app> <deep-link-url>",

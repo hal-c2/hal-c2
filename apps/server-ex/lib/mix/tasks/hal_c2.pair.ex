@@ -15,7 +15,7 @@ defmodule Mix.Tasks.HalC2.Pair do
 
   @impl true
   def run(args) do
-    configure()
+    Mix.Tasks.HalC2.Home.configure()
 
     case HalC2.Pair.logging_to_stderr(fn -> HalC2.Pair.command(args) end) do
       {:ok, lines} ->
@@ -25,18 +25,6 @@ defmodule Mix.Tasks.HalC2.Pair do
 
       {:error, message} ->
         Mix.raise(message)
-    end
-  end
-
-  # What a compile says goes to standard error: standard output is the link's.
-  defp configure do
-    output = Process.group_leader()
-    Process.group_leader(self(), Process.whereis(:standard_error))
-
-    try do
-      Mix.Task.run("app.config")
-    after
-      Process.group_leader(self(), output)
     end
   end
 end

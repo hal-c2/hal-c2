@@ -124,7 +124,7 @@ defmodule HalC2.SourceControl.Publish do
   # Azure Repos have no visibility of their own: a repository is as visible as its
   # project, so none is asked. `project/name` names the project to create it in.
   defp ask("azure-devops", cwd, spec, _visibility) do
-    with {:ok, project, name} <- azure_repository(spec) do
+    with {:ok, project, name} <- SourceControl.azure_repository(spec) do
       project = if project, do: ["--project", project], else: []
 
       args =
@@ -218,22 +218,6 @@ defmodule HalC2.SourceControl.Publish do
       # Nothing was asked to be created yet, so no answer leaves no doubt here.
       {:error, {_reason, detail}} ->
         {:error, "GitLab could not find the group \"#{group}\": #{sentence(detail)}"}
-    end
-  end
-
-  # `name` or `project/name` (an organization before them is the checkout's). Every part is
-  # a value after an `az` option, so none may be empty or read as an option itself.
-  defp azure_repository(spec) do
-    parts = String.split(spec, "/", trim: true)
-
-    case Enum.split(parts, -1) do
-      {project, [name]} ->
-        if Enum.any?(parts, &String.starts_with?(&1, "-")),
-          do: {:error, "invalid repository name"},
-          else: {:ok, List.last(project), name}
-
-      _ ->
-        {:error, "invalid repository name"}
     end
   end
 

@@ -24,6 +24,9 @@ fail, check the URL, credentials, and OpenCode version, then refresh provider st
 The password is kept in the environment's secret store, not in the settings file;
 settings show only that one is saved. Clear the field to remove it.
 
+Updating OpenCode from HAL-C2 updates the CLI. A server you run on this machine keeps
+its old version until you restart it, and HAL-C2 says so when the update is done.
+
 After a lost connection, send another prompt to reconnect to the same OpenCode
 session.
 

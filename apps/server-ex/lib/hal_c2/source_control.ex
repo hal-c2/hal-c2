@@ -18,8 +18,8 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{Cli, EnvTokens, HostGate, HostTokens, Http, HttpsInstead}
-  alias HalC2.SourceControl.{Probe, Publish}
+  alias HalC2.SourceControl.{Cli, CloneAddress, EnvTokens, HostGate, HostTokens, Http}
+  alias HalC2.SourceControl.{HttpsInstead, Probe, Publish}
   alias HalC2.SourceControl.RecentTools
 
   @timeout 10_000
@@ -755,40 +755,34 @@ defmodule HalC2.SourceControl do
   # "github.com/acme/web"): `gh` reads HOST/OWNER/REPO as that host's
   # repository, where OWNER/REPO alone would name one on its default
   # host — GH_HOST's, or a sole Enterprise login's.
+  # What names no repository is "", which is refused: a name with a part missing
+  # ("me/", "/notes"), with too many, or with a space.
   defp github_repository_name(repository) when is_binary(repository) do
-    path =
-      repository
-      |> String.trim()
-      |> String.split(["?", "#"], parts: 2)
-      |> hd()
-      |> String.trim_trailing("/")
-      |> String.replace(~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}i, "")
+    given = repository |> String.trim() |> String.split(["?", "#"], parts: 2) |> hd()
+    path = String.replace(given, ~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}i, "")
+    url? = path != given
+    names = path |> String.trim_trailing("/") |> String.split("/", trim: url?)
+    host? = url? or String.contains?(hd(names ++ [""]), ".")
 
-    case String.split(path, "/", trim: true) do
-      [host, owner, repo | _] when is_binary(host) ->
-        if String.contains?(host, ".") do
-          repo = String.replace_suffix(repo, ".git", "")
-          "#{host}/#{owner}/#{repo}"
-        else
-          "#{host}/#{String.replace_suffix(owner, ".git", "")}"
-        end
-
-      [owner, repo | _] ->
-        "#{owner}/#{String.replace_suffix(repo, ".git", "")}"
-
+    cond do
+      "" in names or path =~ ~r/\s/ -> ""
+      match?([_, _, _ | _], names) and host? -> names |> Enum.take(3) |> joined()
+      match?([_, _], names) and not url? -> joined(names)
       # A bare name, which gh takes for the signed-in account's on its default host. What is
       # left of an address or of an odd host is no name.
-      [name] ->
-        if repository =~ ~r{://|[?#]},
-          do: repository,
-          else: String.replace_suffix(name, ".git", "")
-
-      [] ->
-        ""
+      names == [path] and repository =~ ~r{://|[?#]} -> repository
+      names == [path] -> joined(names)
+      true -> ""
     end
   end
 
   defp github_repository_name(repository), do: repository
+
+  defp joined(names) do
+    if List.last(names) == ".git",
+      do: "",
+      else: names |> Enum.join("/") |> String.replace_suffix(".git", "")
+  end
 
   # A pasted GitLab address (upstream #35209) is the project at its path, on its own host.
   defp gitlab_repository(given) when is_binary(given),
@@ -821,11 +815,13 @@ defmodule HalC2.SourceControl do
         end
 
       "azure-devops" ->
-        args =
-          ~w(repos show --detect true --repository) ++
-            [repository | ~w(--only-show-errors --output json)]
-
-        with {:ok, out, _} <- cli("az", args, cd: input["cwd"]),
+        # Without a project, `az` takes the one of the checkout in `cwd`.
+        with {:ok, project, name} <- azure_repository(repository),
+             project = if(project, do: ["--project", project], else: []),
+             args =
+               ~w(repos show --detect true --repository) ++
+                 [name | project] ++ ~w(--only-show-errors --output json),
+             {:ok, out, _} <- cli("az", args, cd: input["cwd"]),
              {:ok, info} <- JSON.decode(out),
              %{} = found <- repository("azure-devops", info) do
           {:ok, found}
@@ -878,6 +874,25 @@ defmodule HalC2.SourceControl do
       {:ok, workspace, "/repositories/#{encode.(workspace)}/#{encode.(slug)}"}
     else
       _ -> {:error, "Bitbucket repositories must be specified as workspace/repository."}
+    end
+  end
+
+  @doc """
+  An Azure DevOps `name` or `project/name` as `{:ok, project | nil, name}` (an organization
+  before them is the checkout's). Every part is a value after an `az` option, so none may be
+  empty or read as an option itself.
+  """
+  def azure_repository(spec) do
+    parts = String.split(spec, "/", trim: true)
+
+    case Enum.split(parts, -1) do
+      {project, [name]} ->
+        if Enum.any?(parts, &String.starts_with?(&1, "-")),
+          do: {:error, "invalid repository name"},
+          else: {:ok, List.last(project), name}
+
+      _ ->
+        {:error, "invalid repository name"}
     end
   end
 
@@ -936,11 +951,17 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  @doc "The URL to clone from, and the repository when it was looked up."
+  @doc """
+  The URL to clone from, and the repository when it was looked up. A `remoteUrl` is used
+  as it is, unless the user chose the protocol (`CloneAddress`).
+  """
   def remote(input) do
     cond do
       is_binary(input["remoteUrl"]) ->
-        {:ok, input["remoteUrl"], nil}
+        case CloneAddress.over(input["remoteUrl"], input["protocol"]) do
+          {:ok, url} -> {:ok, url, nil}
+          error -> repository_error(input["provider"] || "unknown", "cloneRepository", error)
+        end
 
       is_binary(input["repository"]) ->
         with {:ok, repository} <- lookup(Map.put_new(input, "provider", "github")) do

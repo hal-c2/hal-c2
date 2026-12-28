@@ -40,6 +40,31 @@ defmodule HalC2.SourceControl.ForgejoPullListTest do
     assert length(FakeHttp.requests(one_log)) == 1
   end
 
+  # The list holds every fork's pull requests, and a branch's own may be a fork's.
+  test "a branch's pull request is the one from the repository it is in", %{tmp_dir: tmp} do
+    from = fn number, repository ->
+      number
+      |> pull("feat/x")
+      |> put_in(["head", "repo"], %{"full_name" => repository})
+      |> put_in(["base", "repo"], %{"full_name" => "acme/shop"})
+    end
+
+    pulls = [from.(9, "eve/shop"), from.(8, "Kim/shop"), from.(5, "acme/shop")]
+    {base, _log} = FakeHttp.start(%{@list => {200, pulls}})
+    signed_in(tmp, [base])
+
+    asked = fn head ->
+      with %{"number" => number} <-
+             ChangeRequests.for_branch(nil, remote(base), "feat/x", head: head),
+           do: number
+    end
+
+    assert asked.(%{cross?: false, repository: "acme/shop"}) == 5
+    assert asked.(nil) == 5
+    assert asked.(%{cross?: true, repository: "kim/shop"}) == 8
+    assert asked.(%{cross?: true, repository: "lee/shop"}) == nil
+  end
+
   # Review on #3196: the list's key named the login the checkout resolves to, so every
   # read of a held list ran `tea login list` again before looking at what was held.
   test "a held list costs no login lookup, and a hand refresh looks again", %{tmp_dir: tmp} do

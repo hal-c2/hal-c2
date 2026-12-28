@@ -652,6 +652,13 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "device.testHost" ->
         {%{"id" => "hal-c2-host", "host" => "example.invalid"}, context}
 
+      # A typed token, so none of the machine's own is looked for; nothing listens there.
+      "device.easAccount" ->
+        {%{"accessToken" => "hal-c2-none"}, context}
+
+      "device.simlockIdentity" ->
+        {%{"gatewayUrl" => "http://127.0.0.1:9", "agentToken" => "hal-c2-none"}, context}
+
       "device.open" ->
         {%{"threadId" => f.thread, "deviceId" => "hal-c2-none", "platform" => "android"}, context}
 

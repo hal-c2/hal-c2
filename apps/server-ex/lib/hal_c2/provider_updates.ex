@@ -43,6 +43,7 @@ defmodule HalC2.ProviderUpdates do
 
   require Logger
 
+  alias HalC2.ProviderUpdates.Progress
   alias HalC2.ProviderUpdates.UnderWay
 
   @packages %{
@@ -80,6 +81,11 @@ defmodule HalC2.ProviderUpdates do
   end
 
   defp shown_command(_driver, _path, _instance, command, _latest), do: command
+
+  # What the user is told is running while it runs: the installer's own name and its
+  # arguments, without the folders the path to it names.
+  defp running_line([program | args]),
+    do: [Path.basename(program) | args] |> Enum.join(" ") |> String.slice(0, 200)
 
   # What mise calls each provider's tool when it is not configured by a backend name.
   @mise_tools %{
@@ -863,7 +869,7 @@ defmodule HalC2.ProviderUpdates do
   # sobelow_skip ["CI.System"]
   defp run(driver, instance, target) do
     started = HalC2.Orchestration.Entities.now()
-    put_state(instance, "running", started, "Updating provider.")
+    put_state(instance, "running", started, "Checking for the latest version")
     offered = :persistent_term.get({__MODULE__, instance, :offered}, nil)
     path = executable(driver, instance)
 
@@ -884,7 +890,7 @@ defmodule HalC2.ProviderUpdates do
 
       # Upstream #24763: a provider a fresh probe finds current needs no installer.
       target == nil and current?(driver, instance, path, latest) ->
-        put_state(instance, "succeeded", started, "Already up to date.")
+        put_state(instance, "succeeded", started, done(instance, "Already up to date."))
         {:ok, %{"providers" => HalC2.Environment.providers()}}
 
       true ->
@@ -893,9 +899,12 @@ defmodule HalC2.ProviderUpdates do
         # Asked of the pnpm on this machine, so with version checks off too.
         if match?(["pnpm" | _], command), do: read(pnpm_version(driver, instance))
         release = latest || latest_for(driver, path, command, instance)
+        shown = shown_command(driver, path, instance, argv, release)
+        progress(instance, self(), "Running " <> running_line(shown))
 
-        case command(shown_command(driver, path, instance, argv, release), env) do
+        case command(shown, env, {instance, self()}) do
           {0, output, _line} ->
+            progress(instance, self(), "Verifying the installed version")
             verify(driver, instance, started, output, target)
 
           {:timeout, output} ->
@@ -992,7 +1001,7 @@ defmodule HalC2.ProviderUpdates do
   # and answers its exit status (or `:timeout`) and what it printed: stderr then
   # stdout, each read up to 10,000 bytes, and of that the first 10,000 characters.
   # Its input is empty and closed: nobody is there to answer it.
-  defp command(argv, env) do
+  defp command(argv, env, progress) do
     [program | args] = resolve(argv, env)
 
     case HalC2.Command.run(program, args,
@@ -1000,7 +1009,8 @@ defmodule HalC2.ProviderUpdates do
            input: "",
            timeout: @update_minutes * minute(),
            max_bytes: 10_000,
-           output: :truncate
+           output: :truncate,
+           on_output: watching(progress)
          ) do
       {:ok, %{code: code, stdout: out, stderr: err}} ->
         {code, output(out, err), failure_line(out, err)}
@@ -1203,11 +1213,20 @@ defmodule HalC2.ProviderUpdates do
            "Update command completed, but HAL-C2 could not verify the new version: it did not list its models."}
 
         true ->
-          {"succeeded", "Provider updated."}
+          {"succeeded", done(instance, "Provider updated.")}
       end
 
     put_state(instance, status, started, message, output)
     {:ok, %{"providers" => HalC2.Environment.providers()}}
+  end
+
+  # The user's own OpenCode server on this machine keeps the version it was started with,
+  # and is theirs to restart.
+  defp done(instance, message) do
+    if HalC2.Acp.server_behind?(instance),
+      do:
+        "OpenCode CLI updated. Restart the configured local OpenCode server to use the new version.",
+      else: message
   end
 
   # Every account on the updated CLI reads its models from the new one (upstream #14319);
@@ -1268,9 +1287,60 @@ defmodule HalC2.ProviderUpdates do
       HalC2.PersistentTerm.put(key, state)
     end)
 
-    receipt = %{instance: instance, status: status}
+    receipt = %{instance: instance, status: status, message: message}
     :telemetry.execute([:hal_c2, :provider_updates, :state], %{}, receipt)
     HalC2.Settings.notify_providers()
+  end
+
+  # Hands on what the installer is drawing as it runs (`Progress`). It is called in the
+  # process reading the output, not the update's own, so the update's process is named
+  # with the instance: only that update's state is written.
+  defp watching({instance, owner}) do
+    interval = Application.get_env(:hal_c2, :provider_update_progress_ms, 1_000)
+
+    hand_on = fn state, stream, data ->
+      now = System.monotonic_time(:millisecond)
+
+      {line, state} =
+        if stream == :eof,
+          do: Progress.flush(state, now),
+          else: Progress.take(state, data, now)
+
+      if line, do: progress(instance, owner, line, now)
+      state
+    end
+
+    {hand_on, Progress.new(interval)}
+  end
+
+  # The message of the update `owner` is running for `instance`, changed where it
+  # stands. The update is the same one, so what is on disk (`UnderWay`) still holds and
+  # is not written again; an update that has ended, or another one's, is left alone.
+  defp progress(instance, owner, message, at \\ nil) do
+    key = {__MODULE__, instance, :state}
+
+    wrote? =
+      writing(instance, fn ->
+        case :persistent_term.get(key, nil) do
+          %{:owner => ^owner, "status" => "running"} = state ->
+            HalC2.PersistentTerm.put(key, %{state | "message" => message})
+            true
+
+          _ ->
+            false
+        end
+      end)
+
+    if wrote? do
+      # `at` is when the line was taken from the installer's output, which is what a
+      # scenario measures the interval between lines on.
+      at = at || System.monotonic_time(:millisecond)
+      receipt = %{instance: instance, message: message}
+      :telemetry.execute([:hal_c2, :provider_updates, :progress], %{at: at}, receipt)
+      HalC2.Settings.notify_providers()
+    end
+
+    :ok
   end
 
   defp error(driver, reason),

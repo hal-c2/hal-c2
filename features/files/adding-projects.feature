@@ -440,7 +440,7 @@ Feature: Adding projects
 
     # Upstream #26068: the whole "project/repository" was sent as the repository name, so Azure
     # never found it.
-    @backlog @mc
+    @mc
     Scenario: An Azure DevOps repository is looked up by its project and name
       Given the repository "app" exists in the Azure DevOps project "shop"
       When the user enters "shop/app" as an Azure DevOps repository
@@ -709,7 +709,7 @@ Feature: Adding projects
       And the project's remote is the HTTPS address
 
     # Upstream #23170: a clone that should stay on SSH, or HTTPS, is not retried over the other.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: A clone does not fall back to HTTPS when it should not
       Given <case>
       When the clone fails
@@ -731,7 +731,7 @@ Feature: Adding projects
       And it is not tried over HTTPS
 
     # Upstream #23170: a clone that fails over SSH and then HTTPS reports both reasons.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A clone that fails over SSH and then HTTPS gives both reasons
       Given the host refuses this machine's SSH key and its HTTPS credentials
       When the user clones "acme/shop" from GitLab
@@ -1026,7 +1026,7 @@ Feature: Adding projects
       When the user looks up the GitHub repository " notes.git "
       Then the repository "octocat/notes" is found on the host the user is signed in to
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: A malformed repository name is refused before GitHub is asked
       When the user looks up the GitHub repository "<name>"
       Then the lookup is refused without asking GitHub
@@ -1193,7 +1193,7 @@ Feature: Adding projects
       And ".env" is checked to copy while ".dev.vars" and "notes.txt" are offered unchecked
 
     # Upstream #24005: switching an Azure DevOps address between SSH and HTTPS kept the SSH host and path.
-    @backlog @desktop @mc
+    @backlog-desktop @desktop @mc
     Scenario Outline: An Azure DevOps address switched between SSH and HTTPS is one Azure accepts
       Given the checkout of "shop" on "laptop" has the remote <from>
       When the user adds "shop" to "server" and chooses <protocol>
@@ -1206,7 +1206,7 @@ Feature: Adding projects
 
     # Upstream #30798: an SSH address whose host is a bracketed IPv6 address turned into an
     # invalid HTTPS address, split at the first colon inside the brackets.
-    @backlog @desktop @mc @priority-low
+    @backlog-desktop @desktop @mc @priority-low
     Scenario Outline: An address whose host is an IPv6 address keeps it when switched between SSH and HTTPS
       Given the checkout of "shop" on "laptop" has the remote <from>
       When the user adds "shop" to "server" and chooses <protocol>
@@ -1294,7 +1294,7 @@ Feature: Adding projects
 
     # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
     # search, making ignored files sorting later unreachable.
-    @backlog @mc @desktop
+    @backlog-desktop @mc @desktop
     Scenario: Adding a project to another machine can search ignored files past the first 200
       Given the checkout of "shop" on "laptop" has more than 200 ignored files including "zz-config/.env.local"
       When the user opens "Add to another machine" and searches ignored files for "zz-config"
@@ -1310,8 +1310,10 @@ Feature: Adding projects
       Then SSH uses an "ssh://" URL that keeps the percent-encoded path intact
       And switching back to HTTPS restores the original repository URL without double-encoding it
 
-  # Upstream #26767: a No project thread's folder becomes a project where it is
-  @backlog
+  # Upstream #26767: a No project thread's folder becomes a project where it is.
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119):
+  # the MC has no threads without a project yet, so none of this can start.
+  @backlog @blocked
   Rule: Turning a No project thread into a project
 
     Background:

@@ -4,7 +4,7 @@ defmodule HalC2.Projection.Timeline do
 
   Build an `index/3` once per thread, then ask `visible?/2` of each item, or `hidden/2`
   for why one is not. Items of a rolled-back run are hidden, as are queued messages whose
-  run was cancelled and the unpaired interrupt result of a superseded attempt.
+  run was cancelled before it started and the unpaired interrupt result of a superseded attempt.
 
   `visible_items/2` is the transcript as the thread view numbers it: for a thread
   forked from a run, the source's items through that run and a fork marker come
@@ -26,7 +26,7 @@ defmodule HalC2.Projection.Timeline do
   @spec index([map], [map], [map]) :: index
   def index(runs, attempts, items) do
     %{
-      statuses: Map.new(runs, &{get(&1, "id"), get(&1, "status")}),
+      statuses: Map.new(runs, &{get(&1, "id"), status(&1)}),
       superseded:
         for(
           a <- attempts,
@@ -42,6 +42,12 @@ defmodule HalC2.Projection.Timeline do
           do: get(i, "runId")
         )
     }
+  end
+
+  # A run its agent cancelled had started: its message was sent, and stays shown.
+  defp status(run) do
+    status = get(run, "status")
+    if status == "cancelled" and get(run, "startedAt") != nil, do: "ended", else: status
   end
 
   @spec visible?(index, map) :: boolean

@@ -94,9 +94,23 @@ defmodule HalC2.TailscaleServe do
   def base_url(name, @default_port), do: "https://#{name}"
   def base_url(name, port), do: "https://#{name}:#{port}"
 
-  @doc "This machine's MagicDNS name, `{:ok, name}` or `{:error, message}`."
-  def magic_dns_name,
-    do: with({:ok, %{"Self" => self}} <- named_status(), do: {:ok, dns_name(self)})
+  @doc """
+  The MagicDNS name others reach this machine by, `{:ok, name}` or `{:error, message}`.
+  A stopped or signed-out Tailscale still says the name, which then leads nowhere; one too
+  old to say whether it runs is taken to.
+  """
+  def magic_dns_name do
+    case named_status() do
+      {:ok, %{"BackendState" => state}} when state != "Running" ->
+        {:error, "Tailscale is not running on this machine. Run `tailscale up`."}
+
+      {:ok, %{"Self" => self}} ->
+        {:ok, dns_name(self)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
 
   @doc """
   The longest `publish_free/1` takes, in milliseconds, for a caller that waits on it: the

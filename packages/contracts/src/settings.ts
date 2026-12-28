@@ -36,6 +36,7 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
+import { UsageModelFilter } from "./usage.ts";
 
 // ── Client Settings (local-only) ───────────────────────────────
 
@@ -951,6 +952,55 @@ export const SourceControlHostPatch = Schema.Struct({
 });
 export type SourceControlHostPatch = typeof SourceControlHostPatch.Type;
 
+/** A device host's token: said to be there, or the reference it is read through. */
+const DeviceHostToken = Schema.optionalKey(
+  Schema.Union([
+    Schema.Struct({ secret: SecretReference }),
+    Schema.Struct({ valueRedacted: Schema.Literal(true) }),
+  ]),
+);
+
+/**
+ * Cloud simulators of an Expo account. Sessions bill it until they stop, so each is
+ * bounded; the idle limit is under the session's. Without a token the MC uses EXPO_TOKEN,
+ * then its machine's `eas login` session.
+ */
+export const EasDeviceHostSettings = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  accessToken: DeviceHostToken,
+  /** The Expo project of a thread whose own app config names none. */
+  appId: Schema.optionalKey(TrimmedNonEmptyString),
+  maxSessionMinutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 115 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(30)),
+  ),
+  idleMinutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(10)),
+  ),
+  maxConcurrentSessions: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(2)),
+  ),
+});
+export type EasDeviceHostSettings = typeof EasDeviceHostSettings.Type;
+
+/**
+ * A pool of devices leased from a Simlock gateway of the user's own. A saved token is for
+ * the gateway it was saved with: moving the pool to another drops it. Without one the MC
+ * uses its machine's agent-device token, for the gateway that one is for only.
+ */
+export const SimlockDeviceHostSettings = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  gatewayUrl: TrimmedNonEmptyString,
+  agentToken: DeviceHostToken,
+  maxLeases: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(2)),
+  ),
+  /** A lease kept while its device is open ends this long after it started. */
+  maxLeaseMinutes: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 240 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(60)),
+  ),
+});
+export type SimlockDeviceHostSettings = typeof SimlockDeviceHostSettings.Type;
+
 export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
@@ -1220,6 +1270,18 @@ export const ServerSettings = Schema.Struct({
   usagePriceOverrides: Schema.Record(TrimmedNonEmptyString, UsageModelPriceOverride).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /**
+   * Model IDs whose usage counts as another model's, at that model's price, such as a
+   * preview's. Mappings chain; one that leads into a loop counts for nothing.
+   */
+  usageModelAliases: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /**
+   * Which models this environment's usage totals count. No client edits it: it is set in
+   * the settings file. One this build cannot read counts every model.
+   */
+  usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
   /** Where credential settings may read their secrets from (`SecretReference`). */
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1228,6 +1290,13 @@ export const ServerSettings = Schema.Struct({
   sourceControlHosts: Schema.Record(TrimmedNonEmptyString, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** EAS Simulator hosts and Simlock pools, by device host id. Absent on older MCs. */
+  easDeviceHosts: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, EasDeviceHostSettings)),
+  simlockDeviceHosts: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, SimlockDeviceHostSettings),
+  ),
+  /** Labs: whether Simlock pools can be used. */
+  simlockDeviceHostsEnabled: Schema.optionalKey(Schema.Boolean),
   /**
    * The environment's model favourites, shared by every client. `null` until a client
    * keeps one here; an empty list is the user's. Changed one model at a time with
@@ -1470,6 +1539,10 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Each entry replaces one model's rates; `null` restores automatic pricing. */
   usagePriceOverrides: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(UsageModelPriceOverride)),
+  ),
+  /** Each entry maps one model; `null` clears its mapping. */
+  usageModelAliases: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;

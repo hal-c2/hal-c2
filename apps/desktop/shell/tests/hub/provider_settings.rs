@@ -22,11 +22,11 @@ use crate::page::{
 
 const SECTION: &str = "/settings/providers";
 
-fn page(hub: &Hub) -> Json {
+pub(crate) fn page(hub: &Hub) -> Json {
     hub.published("providerSettings")
 }
 
-fn card(hub: &Hub, instance_id: &str) -> Json {
+pub(crate) fn card(hub: &Hub, instance_id: &str) -> Json {
     page(hub)["providers"]
         .as_array()
         .into_iter()
@@ -38,7 +38,7 @@ fn card(hub: &Hub, instance_id: &str) -> Json {
 
 /// A provider as the environment's `config` lists it: installed, enabled
 /// and signed out, signing in from HAL-C2.
-fn provider(instance_id: &str, driver: &str) -> Json {
+pub(crate) fn provider(instance_id: &str, driver: &str) -> Json {
     json!({
         "instanceId": instance_id,
         "driver": driver,
@@ -58,7 +58,11 @@ fn provider(instance_id: &str, driver: &str) -> Json {
 /// "Laptop" (this MC's env-1) and "Desk" (env-2, online or not) in a
 /// cluster, the Providers section open on Laptop with `providers` listed
 /// over `settings`.
-fn opened(settings: Json, providers: Vec<Json>, desk_online: bool) -> (Hub, tempfile::TempDir) {
+pub(crate) fn opened(
+    settings: Json,
+    providers: Vec<Json>,
+    desk_online: bool,
+) -> (Hub, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::with(Launch {
         mc_origin: Some("http://127.0.0.1:3773".into()),
@@ -99,6 +103,16 @@ fn codex_and_claude() -> (Hub, tempfile::TempDir) {
         ],
         true,
     )
+}
+
+/// The user agrees to the question asked under `title`.
+fn agree(hub: &Hub, title: &str) {
+    let question = hub.published("confirmation");
+    assert_eq!(question["title"], title);
+    hub.dispatch(
+        "confirmation.answer",
+        json!({"requestId": question["requestId"], "accepted": true}),
+    );
 }
 
 /// The shape followed for `kind` (`providerAuth`, `providerInstall`) of an
@@ -442,7 +456,7 @@ fn a_wizard_that_cannot_save_stays_open() {
     assert!(toasts(&hub).contains(&("Could not add provider instance".into(), "Refused".into())));
 }
 
-fn stale() -> McError {
+pub(crate) fn stale() -> McError {
     McError {
         message: "settings changed".into(),
         detail: json!({"_tag": "StaleSettings"}),
@@ -654,11 +668,15 @@ fn deleting_a_registry_instance_cleans_up_its_managed_binary() {
     // A built-in's own slot cannot be deleted.
     hub.dispatch("providerSettings.delete", json!({"instanceId": "codex"}));
     assert_eq!(writes(&hub), 0);
+    assert_eq!(hub.published("confirmation"), Json::Null);
 
     hub.dispatch(
         "providerSettings.delete",
         json!({"instanceId": "acpRegistry_goose"}),
     );
+    // Its saved settings go only once the user agrees.
+    assert_eq!(writes(&hub), 0);
+    agree(&hub, "Delete Goose?");
     assert_eq!(written(&hub)["providerInstances"], json!({}));
     accept_write(&hub, 2);
     assert_eq!(
@@ -971,6 +989,7 @@ fn renaming_and_an_accent_edit_the_instance() {
     accept_write(&hub, 4);
 
     hub.dispatch("providerSettings.reset", json!({"instanceId": "codex"}));
+    agree(&hub, "Reset Personal to its defaults?");
     let reset = written(&hub);
     assert_eq!(reset["providerInstances"], json!({}));
     assert_eq!(reset["providers"], json!({}));
@@ -1113,25 +1132,42 @@ fn custom_models_are_added_and_antigravity_takes_none() {
 #[test]
 fn hiding_and_moving_models_is_this_devices_own() {
     let (hub, _dir) = codex_and_claude();
-    hub.dispatch(
-        "providerSettings.modelHidden",
-        json!({"instanceId": "codex", "slug": "big-one", "hidden": true}),
-    );
-    let codex = card(&hub, "codex");
-    assert_eq!(codex["modelSummary"], "2 models · 1 hidden");
-    assert_eq!(writes(&hub), 0);
-
+    let slugs = || -> Vec<String> {
+        card(&hub, "codex")["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["slug"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = slugs();
+    let last = before.last().unwrap().clone();
     hub.dispatch(
         "providerSettings.modelMove",
-        json!({"instanceId": "codex", "slug": "big-one", "by": -1}),
+        json!({"instanceId": "codex", "slug": last, "by": -1}),
     );
-    let slugs: Vec<_> = card(&hub, "codex")["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["slug"].clone())
-        .collect();
-    assert_eq!(slugs, [json!("big-one"), json!("fast-one")]);
+    let moved = slugs();
+    assert_eq!(moved, [last.clone(), before[0].clone()]);
+
+    // A hidden model goes below the offered ones, and neither passes the other.
+    hub.dispatch(
+        "providerSettings.modelHidden",
+        json!({"instanceId": "codex", "slug": last, "hidden": true}),
+    );
+    assert_eq!(card(&hub, "codex")["modelSummary"], "2 models · 1 hidden");
+    assert_eq!(slugs(), before);
+    hub.dispatch(
+        "providerSettings.modelMove",
+        json!({"instanceId": "codex", "slug": last, "by": -1}),
+    );
+    assert_eq!(slugs(), before);
+    hub.dispatch(
+        "providerSettings.modelsHidden",
+        json!({"instanceId": "codex", "hidden": false}),
+    );
+    assert_eq!(card(&hub, "codex")["modelSummary"], "2 models");
+    assert_eq!(slugs(), moved);
+    assert_eq!(writes(&hub), 0);
 
     hub.dispatch(
         "providerSettings.filterModels",
@@ -1139,6 +1175,7 @@ fn hiding_and_moving_models_is_this_devices_own() {
     );
     let codex = card(&hub, "codex");
     assert_eq!(codex["modelFilter"], "fast");
+    assert_eq!(slugs(), ["fast-one"]);
 }
 
 // ---- Health and hubs -------------------------------------------------------
@@ -1376,6 +1413,162 @@ fn an_update_runs_on_the_environment() {
     );
     assert_eq!(card(&hub, "codex")["updating"], false);
     assert!(toasts(&hub).contains(&("Could not update codex".into(), "npm missing".into())));
+    // It stays where the user started the update, until the next one starts.
+    assert_eq!(card(&hub, "codex")["updateError"], "npm missing");
+    hub.dispatch("providerSettings.update", json!({"instanceId": "codex"}));
+    assert_eq!(card(&hub, "codex")["updateError"], "");
+}
+
+#[test]
+fn a_provider_says_why_the_environments_own_update_failed() {
+    let mut codex = provider("codex", "codex");
+    codex["updateState"] = json!({"status": "failed", "message": "npm exited with status 1"});
+    let (hub, _dir) = opened(json!({}), vec![codex], true);
+    assert_eq!(
+        card(&hub, "codex")["updateError"],
+        "npm exited with status 1"
+    );
+}
+
+/// Codex and Claude, each with an update to take.
+fn behind() -> Vec<Json> {
+    ["codex", "claudeAgent"]
+        .map(|id| {
+            let mut entry = provider(id, id);
+            entry["versionAdvisory"] = json!({"status": "behind_latest", "canUpdate": true,
+                "latestVersion": "1.3.0", "updateCommand": "npm install"});
+            entry
+        })
+        .into()
+}
+
+/// The user shows another environment and comes back.
+fn away_and_back(hub: &Hub) {
+    hub.dispatch("providerSettings.environment", json!({"id": "env-2"}));
+    hub.dispatch("providerSettings.environment", json!({"id": "env-1"}));
+    send_config(hub, json!({"settings": {}, "providers": behind()}), 1);
+}
+
+#[test]
+fn an_update_refused_after_the_user_moved_on_is_not_shown_on_the_next_one() {
+    let (hub, _dir) = opened(json!({}), behind(), true);
+    hub.dispatch("providerSettings.update", json!({"instanceId": "codex"}));
+    away_and_back(&hub);
+    hub.dispatch("providerSettings.update", json!({"instanceId": "codex"}));
+    answer(
+        &hub,
+        "env-1",
+        "server.updateProvider",
+        Err(failure("npm missing")),
+    );
+    // The first answer belongs to the earlier visit: the second still runs.
+    let codex = card(&hub, "codex");
+    assert_eq!(codex["updating"], true);
+    assert_eq!(codex["updateError"], "");
+}
+
+#[test]
+fn a_second_account_is_noted_only_for_a_provider_signed_in_here() {
+    let mut claude = provider("claudeAgent", "claudeAgent");
+    claude["auth"] = json!({"status": "authenticated"});
+    let mut cursor = provider("cursor", "cursor");
+    cursor["auth"] = json!({"status": "authenticated"});
+    let (hub, _dir) = opened(
+        json!({}),
+        vec![provider("codex", "codex"), claude, cursor],
+        true,
+    );
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    for (driver, note) in [
+        ("codex", ""),
+        (
+            "claudeAgent",
+            "Laptop already has a Claude account signed in. You can still add another.",
+        ),
+        ("cursor", ""),
+    ] {
+        hub.dispatch("providerSettings.wizardDriver", json!({"driver": driver}));
+        assert_eq!(page(&hub)["wizard"]["accountNote"], note, "{driver}");
+    }
+}
+
+#[derive(Clone, Debug)]
+enum UpdateStep {
+    Update(usize),
+    /// The oldest update sent is answered: done, or refused.
+    Answer(bool),
+    AwayAndBack,
+}
+
+fn update_step() -> impl Strategy<Value = UpdateStep> {
+    prop_oneof![
+        3 => (0..2usize).prop_map(UpdateStep::Update),
+        3 => any::<bool>().prop_map(UpdateStep::Answer),
+        1 => Just(UpdateStep::AwayAndBack),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Updates of two instances, answered in turn while the user moves
+    /// between environments: an instance is updating from the user's press to
+    /// its own answer, and says why the last one failed until the next.
+    #[test]
+    fn updates_answer_only_for_the_visit_they_started_in(
+        steps in proptest::collection::vec(update_step(), 1..24)
+    ) {
+        const IDS: [&str; 2] = ["codex", "claudeAgent"];
+        let (hub, _dir) = opened(json!({}), behind(), true);
+        let mut visit = 0;
+        let mut sent = std::collections::VecDeque::new();
+        let mut updating = [false; 2];
+        let mut errors = [String::new(), String::new()];
+        for (at, step) in steps.iter().enumerate() {
+            match step {
+                UpdateStep::Update(i) => {
+                    hub.dispatch("providerSettings.update", json!({"instanceId": IDS[*i]}));
+                    if !updating[*i] {
+                        updating[*i] = true;
+                        errors[*i].clear();
+                        sent.push_back((*i, visit));
+                    }
+                }
+                UpdateStep::Answer(done) => {
+                    let Some((i, started)) = sent.pop_front() else {
+                        continue;
+                    };
+                    let index = hub.mc.pending_on("env-1", "server.updateProvider").unwrap();
+                    let reason = format!("refused at {at}");
+                    let answer = if *done { Ok(json!({})) } else { Err(failure(&reason)) };
+                    hub.mc.reply(&hub.engine, index, answer);
+                    if started == visit {
+                        updating[i] = false;
+                        if !done {
+                            errors[i] = reason;
+                        }
+                    }
+                }
+                UpdateStep::AwayAndBack => {
+                    away_and_back(&hub);
+                    visit += 1;
+                    updating = [false; 2];
+                    errors = Default::default();
+                }
+            }
+            prop_assert_eq!(count(&hub, "server.updateProvider") - sent.len(), {
+                let calls = hub.mc.calls.borrow().len();
+                (0..calls)
+                    .filter(|&c| hub.mc.calls.borrow()[c].1 == "server.updateProvider" && !hub.mc.is_pending(c))
+                    .count()
+            });
+            for (i, id) in IDS.iter().enumerate() {
+                let card = card(&hub, id);
+                prop_assert_eq!(&card["updating"], &json!(updating[i]), "{} after {:?}", id, step);
+                prop_assert_eq!(&card["updateError"], &json!(errors[i]), "{} after {:?}", id, step);
+            }
+        }
+    }
 }
 
 #[test]

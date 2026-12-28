@@ -441,6 +441,51 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     branch_answer(context, "feature/#{thread}", 9, "OPEN", nil)
   end
 
+  # --- many idle branches ------------------------------------------------------------------
+
+  step "a workspace has many idle branches without an associated pull request that are all due for discovery",
+       context do
+    context =
+      context |> github() |> World.cli_rules(%{"args" => ["pr list"], "stdout" => []})
+
+    names = for n <- 1..45, do: "idle-#{n}"
+
+    context =
+      for name <- names, reduce: context do
+        context ->
+          context
+          |> worked(name, -2 * @hour)
+          |> World.patch_thread(name, %{"branch" => "feature/#{name}"})
+      end
+
+    Map.put(context, :idle_branches, MapSet.new(names, &"feature/#{&1}"))
+  end
+
+  step "an auto-settle sweep tick runs", context do
+    Mc.ensure({HalC2.PullRequests.Branches, []})
+    Mc.ensure({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    Map.put(context, :first_tick, asked_branches(context))
+  end
+
+  step "the sweep rechecks only a bounded batch of those idle branches per tick and leaves the rest for later ticks",
+       context do
+    all = context.idle_branches
+    assert length(context.first_tick) == 20
+    assert MapSet.subset?(MapSet.new(context.first_tick), all)
+
+    :ok = Settlement.sweep()
+    second = asked_branches(context) -- context.first_tick
+    assert length(second) == 20
+
+    # The answers of the first two ticks are still held, so what is new is the last five.
+    :ok = Settlement.sweep()
+    asked = asked_branches(context)
+    assert length(asked) == 45
+    assert MapSet.new(asked) == all
+    context
+  end
+
   # --- a merge the MC learns of ------------------------------------------------------------
 
   step "thread {string} belongs to pull request {int} and thread {string} to pull request {int}, both open",
@@ -877,6 +922,13 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   # The demo project as a GitHub checkout of "acme/app" with no open pull requests, with
   # branch lookups held fresh.
+  # The branch of each look-up of one branch's pull request so far.
+  defp asked_branches(context) do
+    for %{"args" => args} <- World.cli_calls(context, "pr list"),
+        ["--head", branch | _] <- [Enum.drop_while(args, &(&1 != "--head"))],
+        do: branch
+  end
+
   defp github(context) do
     if context[:gh_remote] do
       context

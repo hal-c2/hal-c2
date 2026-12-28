@@ -352,6 +352,22 @@ defmodule HalC2.PairTest do
       assert during == :standard_error
       assert {:ok, %{config: %{type: :standard_io}}} = :logger.get_handler_config(:default)
     end
+
+    # Upstream #30898.
+    test "only errors are logged beside output a script reads, and the level is put back" do
+      level = Logger.level()
+
+      assert {:error, :standard_error} =
+               HalC2.Pair.logging_errors_only(fn ->
+                 {:ok, handler} = :logger.get_handler_config(:default)
+                 {Logger.level(), handler.config.type}
+               end)
+
+      assert Logger.level() == level
+
+      assert catch_throw(HalC2.Pair.logging_errors_only(fn -> throw(:stopped) end)) == :stopped
+      assert Logger.level() == level
+    end
   end
 
   # The MC `dirs` belongs to, answering with `protocol`; its record gains `extra`.

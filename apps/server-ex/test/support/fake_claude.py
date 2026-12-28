@@ -37,6 +37,8 @@
 # for no input, and the turn goes on.
 import json, os, re, subprocess, sys, threading, time, uuid
 
+import fake_codex_images  # the image its tools return
+
 # With FAKE_CLAUDE_TRACE set, the argv and every message read are appended to it as JSON lines.
 TRACE = os.environ.get("FAKE_CLAUDE_TRACE")
 def trace(entry):
@@ -158,7 +160,7 @@ if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
 # numbers its own from agent-1 and m1c.
 process_ids = f"{os.getpid()}-" if os.environ.get("FAKE_CLAUDE_PROCESS_IDS") else ""
 turn = 0
-session_title = None  # what the host named the session (initialize)
+session_title = None  # what the session is named: by the host, or with "/rename"
 session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
 asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its permission answer
@@ -166,8 +168,15 @@ pending_tool = None  # the Bash call a "leave a tool pending" turn has not answe
 pending_kind = "cancelled"  # how Claude marks that call when a steer cuts it off
 goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
 stop_hook = None  # the callback id of the host's Stop hook (initialize)
+streaming = None  # the message a "stream halfway" turn has not reported complete yet
 stopping = None  # (request id, result) of a turn whose end waits on the Stop hook's answer
 unmet = True  # whether the goal's own check, run at the turn's end, finds it unmet
+
+# Lists the session under `title` in the file FAKE_CLAUDE_NAMES names, if any.
+def log_name(title, asked):
+    if os.environ.get("FAKE_CLAUDE_NAMES"):
+        with open(os.environ["FAKE_CLAUDE_NAMES"], "a") as f:
+            f.write(json.dumps({"session": session, "title": title, "asked": asked}) + "\n")
 
 # A turn of a goal "with a delegated task" ends as Claude Code's does: the Stop hooks run
 # first. The host's own is asked over the control protocol (hook_callback, as the Agent
@@ -387,8 +396,11 @@ if os.environ.get("FAKE_CLAUDE_MANAGED_MCP"):
     import fake_managed_mcp  # only here: a sandboxed test has this file alone
     fake_managed_mcp.start(os.environ["FAKE_CLAUDE_MANAGED_MCP"])
 # FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
-# stderr before it says anything, as Claude Code does (Upstream #34621).
+# stderr before it says anything, as Claude Code does (Upstream #34621). A value other than
+# "1" is what else it prints there first.
 if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
+    if os.environ["FAKE_CLAUDE_AS_ROOT"] != "1":
+        sys.stderr.write(os.environ["FAKE_CLAUDE_AS_ROOT"] + "\n")
     sys.stderr.write("--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n")
     sys.exit(1)
 # FAKE_CLAUDE_EXIT_AT_START: the CLI gives that reason on stderr and exits before it says
@@ -598,6 +610,16 @@ for line in sys.stdin:
                       "message": {"role": "user", "content": f"<local-command-stdout>Set model to {model}</local-command-stdout>"}})
             if model:
                 running = model
+        # The host renames the session, which FAKE_CLAUDE_NAMES then lists under that title.
+        # FAKE_CLAUDE_RENAME_FAIL names a file: while it exists the next rename fails, once.
+        if sub == "rename_session":
+            fail = os.environ.get("FAKE_CLAUDE_RENAME_FAIL")
+            if fail and os.path.exists(fail):
+                os.remove(fail)
+                send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not rename the session"}})
+                continue
+            session_title = msg["request"]["title"]
+            log_name(session_title, False)
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
             session_title = msg["request"].get("title")
@@ -653,6 +675,7 @@ for line in sys.stdin:
         if sub == "interrupt":
             pending_elicit = None
             pending_tool = None
+            streaming = None
             foreground = None
             stopping = None
             foreground_agent = None
@@ -719,6 +742,9 @@ for line in sys.stdin:
                   "tool_result_meta": [{"id": pending_tool, "non_execution_kind": pending_kind}]})
             pending_tool = None
         if "fold" not in steer_text:
+            if streaming:
+                send(streaming)
+                streaming = None
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
         part = spending(steer_text)
         # A steer saying "and keep going" leaves the turn running, for another to cut short.
@@ -748,9 +774,8 @@ for line in sys.stdin:
             f.write(json.dumps({"text": text}) + "\n")
     # FAKE_CLAUDE_NAMES names a file a new session's name is appended to, as a JSON line, at
     # its first message: the host's title or, without one, what Claude asks the model for.
-    if os.environ.get("FAKE_CLAUDE_NAMES") and turn == 1:
-        with open(os.environ["FAKE_CLAUDE_NAMES"], "a") as f:
-            f.write(json.dumps({"session": session, "title": session_title or "Named by Claude", "asked": session_title is None}) + "\n")
+    if turn == 1:
+        log_name(session_title or "Named by Claude", session_title is None)
     # FAKE_CLAUDE_INPUT_LOG names a file each user message's text is appended to, as JSON.
     if os.environ.get("FAKE_CLAUDE_INPUT_LOG"):
         with open(os.environ["FAKE_CLAUDE_INPUT_LOG"], "a") as f:
@@ -857,6 +882,31 @@ for line in sys.stdin:
         if gated:
             send({"type": "system", "subtype": "ui_invalidate", "event": "ui.render", "session_id": session, "uuid": str(uuid.uuid4())})
             continue
+    # "/rename X": Claude titles the session itself and says so, then answers the command.
+    # "/rename" alone is refused.
+    if command == "/rename" or command.startswith("/rename "):
+        title = command.removeprefix("/rename").strip()
+        refused = title == ""
+        lifecycle("started")
+        if not refused:
+            session_title = title
+            send({"type": "system", "subtype": "session_title_changed", "title": title, "session_id": session, "uuid": f"title-{turn}"})
+        send({"type": "result", "subtype": "success", "is_error": refused, "num_turns": 0, "local_command": "rename", "session_id": session,
+              "result": "Could not rename the session" if refused else f"Session renamed to: {title}",
+              **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
+        lifecycle("completed")
+        continue
+    # "schedule a wakeup in N minutes": Claude asks to be woken then, and ends its turn.
+    # The test plays the turn the wakeup starts.
+    if text.startswith("schedule a wakeup in "):
+        minutes = int(text.split()[4])
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}w", "role": "assistant", "content": [
+            {"type": "tool_use", "id": f"wakeup-{turn}", "name": "ScheduleWakeup",
+             "input": {"delaySeconds": minutes * 60, "prompt": "check the build", "reason": "the build"}}]}})
+        send({"type": "user", "session_id": session, "tool_use_result": {"scheduledFor": int(time.time() * 1000) + minutes * 60000, "clampedDelaySeconds": minutes * 60, "wasClamped": False},
+              "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"wakeup-{turn}", "content": "Scheduled."}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "I will look again", "session_id": session})
+        continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
     # With FAKE_CLAUDE_HOLD_COMPACT it starts compacting and stays at it: the test plays
@@ -981,6 +1031,31 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}rd", "role": "assistant", "content": [{"type": "text", "text": "The tests pass"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "The tests pass", "session_id": session})
         continue
+    # "have a subagent capture a page": an MCP tool returns a subagent text and an image.
+    if "have a subagent capture a page" in text.split("</conversation_history>")[-1]:
+        agent = f"agent-{turn}"
+        capture = f"capture-{turn}"
+        returned = lambda tool_id, content: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "is_error": False, "content": content}]}
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
+              "description": "Capture the page", "prompt": "Capture the page", "subagent_type": "general-purpose"}}]}})
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": agent, "message": {"id": f"s{turn}", "role": "assistant", "content": [{"type": "tool_use", "id": capture, "name": "mcp__browser__capture", "input": {}}]}})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": agent, "message": returned(capture, [
+              {"type": "text", "text": "The page."},
+              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": fake_codex_images.PNG_DATA}}])})
+        send({"type": "user", "session_id": session, "message": returned(agent, [{"type": "text", "text": "Took a screenshot"}])})
+        send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}sd", "role": "assistant", "content": [{"type": "text", "text": "Took a screenshot"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "Took a screenshot", "session_id": session})
+        continue
+    # "use a tool with an image": an MCP tool returns text and an image, as base64 data.
+    if "use a tool with an image" in text.split("</conversation_history>")[-1]:
+        tool_id = f"image-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "tool_use", "id": tool_id, "name": "mcp__browser__capture", "input": {}}]}})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "is_error": False, "content": [
+              {"type": "text", "text": "The page."},
+              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": fake_codex_images.PNG_DATA}}]}]}})
+        send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}id", "role": "assistant", "content": [{"type": "text", "text": "Took a screenshot"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "Took a screenshot", "session_id": session})
+        continue
     # "run the tests the working way": Claude runs the tests through
     # `python -m pytest` only, as one told the bare `pytest` is missing would.
     if "run the tests the working way" in text.split("</conversation_history>")[-1]:
@@ -996,6 +1071,25 @@ for line in sys.stdin:
     if "answer halfway" in text.split("</conversation_history>")[-1]:
         lifecycle("started")
         send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
+        continue
+    # "stream halfway": the answer's text has started streaming and stays open. A steer that
+    # cuts it off has Claude report the text it was at as a complete message first, unless
+    # the prompt says "unreported".
+    if "stream halfway" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        for event in ({"type": "message_start", "message": {"id": f"m{turn}h"}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Half an answer\n\nand the"}}):
+            send({"type": "stream_event", "session_id": session, "event": event})
+        if "unreported" not in text:
+            streaming = {"type": "assistant", "session_id": session, "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer\n\nand the"}]}}
+        continue
+    # "answer, then go on": Claude writes a whole answer, says why it stopped, and stays at
+    # the turn, as when a hook holds it.
+    if "answer, then go on" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        send({"type": "assistant", "session_id": session, "uuid": f"whole-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "A whole answer"}]}})
+        send({"type": "stream_event", "session_id": session, "event": {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}})
         continue
     # "stop halfway yourself": Claude writes part of its answer, then reports that the turn
     # was aborted, which no one asked of it.
@@ -1228,6 +1322,29 @@ for line in sys.stdin:
                   "content": f"Command running in background with ID: task-{tool}", "is_error": False}]}})
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "They are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
+        continue
+    # "print as it goes": a foreground Bash command (print-N, task task-print-N) that printed
+    # "Compiling\n" to its output file and still runs, holding the turn; "print in the
+    # background" runs it in the background and ends the turn. The file is where Claude Code
+    # keeps it, and its path is appended to the file FAKE_CLAUDE_OUTPUTS names.
+    if text in ("print as it goes", "print in the background"):
+        tool, background = f"print-{turn}", text == "print in the background"
+        temp = os.environ.get("CLAUDE_CODE_TMPDIR") or ("/tmp" if sys.platform == "darwin" else
+            os.environ.get("TMPDIR") or os.environ.get("TMP") or os.environ.get("TEMP") or "/tmp")
+        tasks = os.path.join(temp, f"claude-{os.getuid()}", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())[-80:], session, "tasks")
+        os.makedirs(tasks, exist_ok=True)
+        with open(os.path.join(tasks, f"task-{tool}.output"), "w") as f:
+            f.write("Compiling\n")
+        with open(os.environ["FAKE_CLAUDE_OUTPUTS"], "a") as f:
+            f.write(os.path.join(tasks, f"task-{tool}.output") + "\n")
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}{tool}", "role": "assistant", "content": [{"type": "tool_use", "id": tool, "name": "Bash", "input": {
+            "command": "make", "description": "Build", **({"run_in_background": True} if background else {})}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{tool}", "tool_use_id": tool,
+              "description": "Build", "task_type": "local_bash", "is_backgrounded": background})
+        if background:
+            send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
+                  "content": f"Command running in background with ID: task-{tool}", "is_error": False}]}})
+            send({"type": "result", "subtype": "success", "is_error": False, "result": "It is running", "session_id": session})
         continue
     # "leave a job in its own group": a background command that moved to a process group of
     # its own, as a shell with job control moves one; the answer is its pid.

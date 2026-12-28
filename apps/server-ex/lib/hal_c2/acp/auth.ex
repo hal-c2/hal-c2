@@ -330,6 +330,7 @@ defmodule HalC2.Acp.Auth do
       dialect: :v2,
       program: HalC2.Acp.program(instance),
       strict: HalC2.Acp.strict?(instance),
+      generations: HalC2.Acp.driver(instance) == "acpRegistry",
       stderr_tail: true
     )
   end
