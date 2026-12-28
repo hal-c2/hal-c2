@@ -1860,7 +1860,12 @@ export function createComposer(options: ComposerOptions): Composer {
             chunk(barGlyphs(effortBars.count).slice(effortBars.filled), { fg: palette.dim }),
             chunk(" ▾", { fg: palette.text }),
           )
-        : footerChip("effort", readout?.label ?? effort ?? "—", { muted: !effort, dropdown: true });
+        : footerChip(
+            "effort",
+            // "Max (capped to Extra High)" would push the permissions off a narrow footer.
+            (readout?.label ?? effort ?? "—").replace(/ \(capped to (.+)\)$/, " → $1"),
+            { muted: !effort, dropdown: true },
+          );
     const interactionMode: ProviderInteractionMode = newDraft
       ? newDraft.interactionMode
       : page
