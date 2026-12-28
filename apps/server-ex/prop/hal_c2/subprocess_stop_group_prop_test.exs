@@ -62,9 +62,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
 
   property "a stopped program's group is gone, and no other program's is touched",
     numtests: HalC2.Prop.numtests(20) do
-    forall {helpers, pick, how, macos?} <-
-             {resize(3, non_empty(list(helper()))), nat(),
-              oneof([:stop, :git, :clone, :login, :exits, :exited]), boolean()} do
+    forall {helpers, pick, how, macos?} <- frequency([{3, any_stop()}, {1, moved_on_macos()}]) do
       HalC2.Prop.scratch_home("stop-group")
       os = if macos?, do: [os_type: {:unix, :darwin}], else: []
       FakeSystemd.install!([probe: {:error, "no bus"}] ++ os)
@@ -137,6 +135,14 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   end
 
   defp helper, do: {boolean(), boolean(), boolean(), boolean()}
+
+  defp any_stop do
+    {resize(3, non_empty(list(helper()))), nat(),
+     oneof([:stop, :git, :clone, :login, :exits, :exited]), boolean()}
+  end
+
+  # What `any_stop/0` rarely draws: the one stop on macOS that ends a helper by its parent.
+  defp moved_on_macos, do: {[{boolean(), boolean(), boolean(), true}], 0, :stop, true}
 
   # Stops `sub` as `how` stops its program, and returns once its group is gone, but for
   # the helpers `kept`.
