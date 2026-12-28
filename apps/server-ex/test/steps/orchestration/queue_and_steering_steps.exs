@@ -2593,8 +2593,8 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     Map.put(context, :resumed, resumed["runId"])
   end
 
-  # The resumed request was taken: a Resume of its run once stopped has nothing unsent,
-  # so Codex goes on with its saved session and is given no input.
+  # The resumed request was taken: a Resume of its run once stopped has nothing unsent, so
+  # Codex goes on with its saved session, given nothing.
   step "later resumes do not resend accepted input", context do
     context = interrupt(context, "t1", context.resumed)
     World.await_runs(context, "t1", ["interrupted", "interrupted", "interrupted"])
@@ -2604,14 +2604,7 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
       World.dispatch_message(context, "t1", "", %{"manualContinuationOfRunId" => context.resumed})
 
     assert {:ok, _} = context.reply, "Resume failed: #{inspect(context.reply)}"
-
-    World.await_state(context, "t1", fn state ->
-      Enum.any?(
-        StreamState.list(state, "run"),
-        &(&1["ordinal"] == 4 and &1["status"] == "running")
-      )
-    end)
-
+    World.await_latest_run(context, "t1", "running")
     assert start_inputs(context) -- starts == [[]]
     context
   end

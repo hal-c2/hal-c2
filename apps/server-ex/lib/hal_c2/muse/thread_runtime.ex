@@ -41,7 +41,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, FileDiff, NativeSubagent, UnreadSteers}
 
-  @state_version 7
+  @state_version 8
   @registry HalC2.Muse.Registry
   # Muse's "overloaded" and "backpressured": the command may be sent again.
   @retryable [-32001, -32031]
@@ -212,8 +212,11 @@ defmodule HalC2.Muse.ThreadRuntime do
        # Whether Muse has started this run's turn (turn/started); before then, context
        # usage is still the last turn's.
        started: false,
-       # The provider turn of the run that ended last, for usage Muse reports after it.
+       # The ids of the run that ended last.
        last_ids: nil,
+       # Those of the last one Muse had started, for usage it reports after it: a run it
+       # refused to start has none.
+       usage_ids: nil,
        # Open prompts: request id -> {:approval, approval} | {:question, user input}, each
        # with the ids of the turn it was asked in (`:ids`).
        requests: %{}
@@ -619,6 +622,10 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state), do: state
+
+  # v8 keeps the last run Muse started apart from the last run.
+  defp migrate(%{v: 7} = state),
+    do: state |> Map.merge(%{v: 8, usage_ids: state[:last_ids]}) |> migrate()
 
   # v7 keeps the subagents and workflows that outlive their turn. A workflow the running
   # turn shows as a tool call stays one (`item/2`).
@@ -1262,7 +1269,7 @@ defmodule HalC2.Muse.ThreadRuntime do
     if state.turn, do: end_turn(state, "failed", lost), else: state
   end
 
-  # Muse may report the context after `turn/completed`; it goes to the turn just ended.
+  # Muse may report the context after `turn/completed`; it goes to the last turn it started.
   defp notification("session/contextUsage", %{"usedTokens" => used} = params, state)
        when is_integer(used) do
     usage = %{"usedTokens" => used}
@@ -1886,19 +1893,19 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   # Muse reports a turn's context usage after it completes, and the next run may have
   # started meanwhile: the usage stays with the turn it followed.
-  defp last_turn_usage(%{last_ids: nil} = state, _usage), do: state
+  defp last_turn_usage(%{usage_ids: nil} = state, _usage), do: state
 
   defp last_turn_usage(state, usage) do
     if is_integer(usage["usedTokens"]) do
       HalC2.ReviewSandbox.spent(
         state.thread_id,
-        state.last_ids.provider_turn || "main",
+        state.usage_ids.provider_turn || "main",
         usage["usedTokens"]
       )
     end
 
     usage = Map.put(usage, "updatedAt", Entities.now())
-    ids = state.last_ids
+    ids = state.usage_ids
 
     commit(state, fn stream ->
       [
@@ -1925,7 +1932,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp token_usage(state, usage) do
     usage = Map.merge(state.usage, Map.reject(usage, fn {_k, v} -> v == nil end))
     state = %{state | usage: usage}
-    ids = if state.turn, do: state.turn.ids, else: state.last_ids
+    ids = if state.turn, do: state.turn.ids, else: state.usage_ids
 
     if is_integer(usage["usedTokens"]) and ids do
       HalC2.ReviewSandbox.spent(state.thread_id, ids.provider_turn || "main", usage["usedTokens"])
@@ -1943,7 +1950,7 @@ defmodule HalC2.Muse.ThreadRuntime do
             stream,
             "provider-turn",
             ids.provider_turn,
-            &Map.put(&1, "tokenUsage", usage)
+            &Map.put(&1, "tokenUsage", Map.merge(&1["tokenUsage"] || %{}, usage))
           )
         ]
       end)
@@ -2338,6 +2345,7 @@ defmodule HalC2.Muse.ThreadRuntime do
       state
       | turn: nil,
         last_ids: state.turn.ids,
+        usage_ids: if(state.started, do: state.turn.ids, else: state.usage_ids),
         items: %{},
         muse: %{},
         joined: MapSet.new(),
