@@ -10,7 +10,7 @@
 // of the cluster and back. It records each stream `sub` so steps can check what
 // the client asked for and what it was sent. The real MC is covered by
 // `mix features` (mc/streams/*.feature).
-import type { Server, ServerWebSocket } from "bun";
+import type { ServerWebSocket } from "bun";
 
 import { applyPatch, type Patch } from "../../../../packages/client-runtime/src/v3/patch.ts";
 

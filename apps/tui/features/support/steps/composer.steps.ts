@@ -64,8 +64,8 @@ export interface ComposerWorld extends World {
   editorSaves?: string | null;
   localImages?: Map<string, Uint8Array>;
   localReads?: string[];
-  /** Images whose reading a step holds open, oldest first: call one to let it finish. */
-  heldImages?: Array<() => void>;
+  /** Images whose reading a step holds open, oldest first: `finish` one, then wait for `read`. */
+  heldImages?: Array<{ finish: () => void; read: Promise<unknown> }>;
   clipboardImage?: { bytes: Uint8Array; mimeType: string };
   textBeforePaste?: string;
   releaseSend?: () => void;
@@ -106,8 +106,12 @@ export function prepareHost(ctx: ComposerWorld): void {
       return bytes;
     },
     decodeImage: async (encoded) => {
-      if (ctx.heldImages) await new Promise<void>((done) => ctx.heldImages!.push(done));
-      return decodeImage(encoded, { maxWidth: 240, maxHeight: 160 });
+      const decode = () => decodeImage(encoded, { maxWidth: 240, maxHeight: 160 });
+      if (!ctx.heldImages) return decode();
+      const held = Promise.withResolvers<void>();
+      const read = held.promise.then(decode);
+      ctx.heldImages.push({ finish: held.resolve, read });
+      return read;
     },
     ...ctx.hostOptions,
   };
@@ -1222,7 +1226,10 @@ export function holdImages(ctx: ComposerWorld): void {
 
 /** Let the `at`th image still loading finish. */
 export async function finishImage(ctx: ComposerWorld, at = 0): Promise<void> {
-  ctx.heldImages!.splice(at, 1)[0]!();
+  const [image] = ctx.heldImages!.splice(at, 1);
+  image!.finish();
+  // Its own decoding, however long: `settle` waits for no other image while one is held.
+  await image!.read.catch(() => undefined);
   if (ctx.heldImages!.length === 0) {
     delete ctx.heldImages;
     ctx.held = ctx.held! - 1;
