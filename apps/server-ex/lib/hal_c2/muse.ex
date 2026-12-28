@@ -103,7 +103,7 @@ defmodule HalC2.Muse do
     env = project_env(opts[:project], env, argv)
     started = if opts[:contain] == nil, do: HalC2.ProviderCli.starting(instance, argv)
 
-    case open({argv, started}, env, cwd, opts) do
+    case open({argv, started}, instance, env, cwd, opts) do
       {:error, reason} = error ->
         if HalC2.ProviderCli.failover(started, reason) == :next,
           do: connect(instance, cwd, opts),
@@ -115,7 +115,7 @@ defmodule HalC2.Muse do
     end
   end
 
-  defp open({argv, started}, env, cwd, opts) do
+  defp open({argv, started}, instance, env, cwd, opts) do
     with {:ok, conn} <-
            Connection.start_link(
              cmd: argv,
@@ -130,7 +130,7 @@ defmodule HalC2.Muse do
              program: "Muse Code",
              stderr_tail: true
            ) do
-      case handshake(conn, opts[:read_only]) do
+      case handshake(conn, instance, opts[:read_only]) do
         {:ok, %{"schema" => %{"version" => @schema_version}} = init} ->
           Connection.notify(conn, "initialized", nil)
           {:ok, conn, init["grantedCapabilities"] || []}
@@ -166,8 +166,10 @@ defmodule HalC2.Muse do
     end)
   end
 
-  defp handshake(conn, read_only) do
-    Connection.call(conn, "initialize", initialize_params(read_only), 15_000)
+  # A read-only host is the check's (`discover/2`), whose deadline can be extended.
+  defp handshake(conn, instance, read_only) do
+    timeout = if read_only, do: HalC2.ProbeTimeout.ms("muse", instance, 15_000), else: 15_000
+    Connection.call(conn, "initialize", initialize_params(read_only), timeout)
   catch
     :exit, {:timeout, _} = reason -> {:error, {:initialize, reason}}
     :exit, reason -> Connection.gone(conn, reason)
@@ -230,7 +232,9 @@ defmodule HalC2.Muse do
   defp list_models(instance, cwd) do
     with {:ok, conn, _granted} <- connect(instance, cwd, read_only: true) do
       try do
-        case Connection.call(conn, "model/list", %{}, 15_000) do
+        timeout = HalC2.ProbeTimeout.ms("muse", instance, 15_000)
+
+        case Connection.call(conn, "model/list", %{}, timeout) do
           {:ok, catalog} -> models(catalog)
           {:error, %{"ended" => true}} -> {:error, "Muse Code could not list its models."}
           {:error, %{"message" => _} = reason} -> {:error, reason}

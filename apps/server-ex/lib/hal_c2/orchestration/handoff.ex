@@ -265,10 +265,11 @@ defmodule HalC2.Orchestration.Handoff do
           {history, nil}
       end
 
-    # A carried session has a fallback of its own. An OpenCode that cannot make the fork
-    # is handed the thread (`HalC2.Acp.ThreadRuntime`), as one that lost its session is.
+    # A carried session has a fallback of its own. A provider that no longer has the
+    # session a native fork copies is handed the thread, as one that lost its own is, and
+    # so is an OpenCode that cannot make the fork (`HalC2.Acp.ThreadRuntime`).
     fallback =
-      if conversation in [:resume, :resend] or match?(%{whole: _}, fork),
+      if conversation in [:resume, :resend] or native_fork?(fork),
         do: %{
           thread: ids.thread,
           ordinal: ordinal,
@@ -549,7 +550,9 @@ defmodule HalC2.Orchestration.Handoff do
   The token budget of a run sending `message` to `provider_thread`'s conversation:
   `%{window, reported, reserve, held, message, text}`, where `window` is the context
   window the provider last reported. When it never did, `reported` is false and `window`
-  is the one its session gave for the message's `model` (`modelWindows`), or 128,000;
+  is the one its session gave for the message's `model` (`modelWindows`), or 128,000.
+  A message that names the `window` its own model runs with (`HalC2.Acp.context_window/1`)
+  goes by that one, as the last report can be of another model or another window;
   an earlier run's answer then keeps the reserve of that run's own model's window.
   `reserve` what stays free for
   the agent's own work (a quarter of the window, at least 16,000 tokens or half of it),
@@ -572,7 +575,7 @@ defmodule HalC2.Orchestration.Handoff do
     turns = own_turns(state, provider_thread)
     {from, used, reported, later} = newest_report(provider_thread, turns)
     window_of = &(reported || model_window(provider_thread, &1) || @assumed_window)
-    window = window_of.(message[:model])
+    window = window(message[:window]) || window_of.(message[:model])
     answer = &reserve(window_of.(get_in(&1, ["modelSelection", "model"])))
 
     runs =

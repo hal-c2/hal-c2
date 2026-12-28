@@ -278,4 +278,29 @@ defmodule HalC2.Vcs.FetchesTest do
     assert started(b)
     assert phase(b) == :running
   end
+
+  describe "failure/1" do
+    test "names the cause, however git words it" do
+      for {said, sentence} <- [
+            {"fatal: could not read Username for 'https://x.test': terminal prompts disabled",
+             "Git could not authenticate"},
+            {"ssh: connect to host x.test port 22: Connection timed out",
+             "Git could not reach the remote."},
+            {"error: cannot lock ref 'refs/remotes/origin/a': Unable to create 'a.lock': File exists.",
+             "Git could not update a local reference."}
+          ] do
+        assert Fetches.failure(said) =~ sentence, said
+      end
+    end
+
+    test "carries none of git's output, known cause or not" do
+      url = "https://sam:s3cret@x.test/acme/shop.git"
+
+      for said <- ["fatal: Authentication failed for '#{url}'", "fatal: odd answer from #{url}"] do
+        refute Fetches.failure(said) =~ ~r/s3cret|x\.test|fatal/
+      end
+
+      assert Fetches.failure("fatal: odd answer") == "Git could not fetch from the remote."
+    end
+  end
 end

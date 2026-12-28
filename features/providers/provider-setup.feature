@@ -787,7 +787,7 @@ Feature: Provider setup, updates and sign-in
     Then the stale update error or unchanged notice clears from the provider row
 
   # Upstream #33275: provider readiness probes had hardcoded timeouts that could not be overridden per provider on slow machines.
-  @backlog @mc
+  @mc
   Scenario: Provider readiness probes honor valid per-provider timeout overrides
     Given a valid per-provider readiness timeout override is configured
     When the MC runs that provider's readiness probe and nested discovery checks

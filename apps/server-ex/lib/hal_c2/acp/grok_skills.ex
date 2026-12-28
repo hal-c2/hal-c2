@@ -67,11 +67,12 @@ defmodule HalC2.Acp.GrokSkills do
 
   defp probe({program, env}, id, cwd) do
     env = env ++ HalC2.Subprocess.Env.probe_vars()
+    timeout = HalC2.ProbeTimeout.ms("grok", id, @timeout_ms)
 
     with {:ok, contain} <- HalC2.AgentSandbox.outside_turn(id, cwd),
          {:ok, [program | args], env} <-
            HalC2.AgentSandbox.launch([program, "inspect", "--json"], env, contain) do
-      case HalC2.Command.run(program, args, cd: cwd, env: env, input: "", timeout: @timeout_ms) do
+      case HalC2.Command.run(program, args, cd: cwd, env: env, input: "", timeout: timeout) do
         {:ok, %{code: 0, stdout: out}} ->
           decode(out, cwd)
 
@@ -79,7 +80,7 @@ defmodule HalC2.Acp.GrokSkills do
           failed(cwd, "exited with code #{code}")
 
         {:error, {:timed_out, _}} ->
-          failed(cwd, "did not answer within #{div(@timeout_ms, 1000)} seconds")
+          failed(cwd, "did not answer within #{div(timeout, 1000)} seconds")
 
         {:error, {:output_limit, _}} ->
           failed(cwd, "wrote too much")

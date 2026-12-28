@@ -2764,6 +2764,102 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # --- a host whose plugin is off ----------------------------------------------------
+
+  # `features/plugins/git-hosts.feature`: "t1" is linked to pull request 42 and
+  # subscribed to its news, the real host packages gating both.
+  step ~r/^(?:a project whose repository is on GitHub|a thread linked to a pull request on GitHub)$/,
+       context do
+    context
+    |> HalC2.Steps.Plugins.GitHosts.github_project()
+    |> World.named_thread("t1", "shop")
+    |> watching("t1", "acme/shop#42")
+    |> subscribe("t1", url("acme/shop#42"), false)
+  end
+
+  step "its linked threads are not woken by pull request news", context do
+    context |> change("acme/shop#42", "its checks start failing") |> read() |> not_woken()
+  end
+
+  step "its linked pull requests and subscriptions are still there", context do
+    still_watched(context)
+  end
+
+  step "its link and subscription are still there", context do
+    still_watched(context)
+  end
+
+  # Read while its agent works, so the news waits for the turn's end.
+  step "the MC has read news of it the thread has not been told", context do
+    context = World.add_run(context, "t1", "running")
+    [run] = World.entities(context, "t1", "run")
+
+    context =
+      context
+      |> Map.put(:working, run["id"])
+      |> change("acme/shop#42", "its checks start failing")
+      |> read()
+
+    assert untold?(context, "t1", "acme/shop#42")
+    not_woken(context)
+  end
+
+  step "the thread becomes idle", context do
+    end_turn(context)
+  end
+
+  # Turning the plugin on is what tells it: nothing is read or swept for here, only what
+  # the plugin host sent the wakes is waited for.
+  step "the thread is woken with that news", context do
+    _ = :sys.get_state(HalC2.PullRequests.Wakes)
+    context = context |> await_turns() |> woken_once("t1", "acme/shop#42")
+    assert context.wake["text"] =~ "Checks are failing."
+    context
+  end
+
+  step "a thread and a pull request on GitHub", context do
+    context
+    |> HalC2.Steps.Plugins.GitHosts.github_project()
+    |> World.named_thread("t1", "shop")
+    |> hosted()
+    |> open("acme/shop#42")
+  end
+
+  step "the agent links the pull request to the thread and subscribes to its news", context do
+    assert links(context, "t1") == []
+
+    assert {:ok, _} =
+             World.mcp_tool(context, "t1", "link_pull_request", %{"url" => url("acme/shop#42")})
+
+    context |> subscribe("t1", url("acme/shop#42"), false) |> read()
+  end
+
+  step "the pull request is linked and its news wakes the thread", context do
+    context = still_watched(context)
+    assert wakes(context, "t1") == []
+    context = context |> change("acme/shop#42", "its checks start failing") |> read()
+    context = woken_once(context, "t1", "acme/shop#42")
+    assert context.wake["text"] =~ "Checks are failing."
+    context
+  end
+
+  @doc "No pull request has woken `t1` that the scenario has not counted."
+  def not_woken(context) do
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  # As the thread shows the link and as its agent is told what it watches.
+  defp still_watched(context) do
+    assert ["acme/shop#42"] = context |> links("t1") |> Links.visible() |> Enum.map(&name/1)
+
+    assert {:ok, %{"subscriptions" => [%{"url" => url}]}} =
+             World.mcp_tool(context, "t1", "list_pull_request_subscriptions")
+
+    assert url == url("acme/shop#42")
+    context
+  end
+
   # Thread `thread` of the background's project watches `pr`, which the MC has read once.
   defp watching(context, thread, pr) do
     context = hosted(context)

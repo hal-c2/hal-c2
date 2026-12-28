@@ -1,9 +1,10 @@
 defmodule HalC2.WorktreeReattachPropTest do
   @moduledoc """
   A worktree folder left without its checkout gets one again
-  (`HalC2.Vcs.reattach_worktree/3`): whatever files are in it, whatever became of its
+  (`HalC2.Vcs.reattach_worktree/4`): whatever files are in it, whatever became of its
   branch, whether an MC stopped halfway through this before, and whichever git command
-  fails. No file in the folder changes either way. It ends as the branch's only worktree,
+  fails. No file in the folder changes either way, and asked to fill it, for a turn, the
+  branch's files it lacks are checked out into it. It ends as the branch's only worktree,
   with the files as changes to it, or as it was: no `.git`, nothing left beside it, no
   worktree registered and the branches as they were, so that the next try can work.
   """
@@ -16,19 +17,21 @@ defmodule HalC2.WorktreeReattachPropTest do
   @tracked %{"a.txt" => "a\n", "src/b.txt" => "b\n"}
 
   defp folder do
-    let {files, branch, stopped, fails} <-
+    let {files, branch, stopped, fails, fill} <-
           {list({oneof(~w(a.txt src/b.txt new.txt) ++ ["src/þ ð.txt"]), oneof(~w(a b c))}),
            oneof([:kept, :kept, :gone, :taken, :blocked]), boolean(),
-           oneof([nil, nil, "worktree add", "reset -q", "worktree repair"])} do
+           oneof([nil, nil, "worktree add", "reset -q", "worktree repair", "checkout-index"]),
+           boolean()} do
       # The one that stopped held the branch, so nothing else came of it.
       {Map.new(files, fn {name, text} -> {name, text <> "\n"} end), branch,
-       stopped and branch == :kept, fails}
+       stopped and branch == :kept,
+       if(not fill and fails == "checkout-index", do: nil, else: fails), fill}
     end
   end
 
   property "a folder without its checkout gets one, or stays as it was",
     numtests: HalC2.Prop.numtests(100) do
-    forall {files, branch, stopped, fails} = generated <- folder() do
+    forall {files, branch, stopped, fails, fill} = generated <- folder() do
       dir = HalC2.Prop.scratch_home("worktree-reattach")
       [root, path] = for name <- ["repo", "worktrees/left"], do: Path.join(dir, name)
       git = &git!(root, &1)
@@ -54,16 +57,19 @@ defmodule HalC2.WorktreeReattachPropTest do
       end
 
       HalC2.Prop.put_env(:git_command, failing(dir, fails))
-      first = Vcs.reattach_worktree(root, "left", path)
+      # A folder that lacks nothing is not filled.
+      fails = if fails == "checkout-index" and lacks(files) == [], do: nil, else: fails
+      whole = if fill, do: Map.merge(@tracked, files), else: files
+      first = Vcs.reattach_worktree(root, "left", path, fill: fill)
       seen = {branches(root), worktrees(root)}
-      kept? = read(path) == files and Path.wildcard(path <> ".*") == []
+      kept? = read(path) in [files, whole] and Path.wildcard(path <> ".*") == []
       HalC2.Prop.put_env(:git_command, "git")
 
       possible? = branch in [:kept, :gone]
 
       right? =
         if possible? and fails == nil do
-          match?({:ok, _}, first) and attached?(root, path, files)
+          match?({:ok, _}, first) and attached?(root, path, whole)
         else
           match?({:error, _}, first) and seen == before and
             not File.exists?(Path.join(path, ".git"))
@@ -72,8 +78,8 @@ defmodule HalC2.WorktreeReattachPropTest do
       # A failure does not stand in the way of the next try.
       again? =
         fails == nil or not possible? or
-          (match?({:ok, _}, Vcs.reattach_worktree(root, "left", path)) and
-             attached?(root, path, files))
+          (match?({:ok, _}, Vcs.reattach_worktree(root, "left", path, fill: fill)) and
+             attached?(root, path, whole))
 
       File.rm_rf!(dir)
 
@@ -83,9 +89,11 @@ defmodule HalC2.WorktreeReattachPropTest do
           label: "folder, answer, before, after, files kept, right, again"
         )
       )
-      |> aggregate([{branch, fails}])
+      |> aggregate([{branch, fails, fill}])
     end
   end
+
+  defp lacks(files), do: Map.keys(@tracked) -- Map.keys(files)
 
   defp attached?(root, path, files) do
     changed = for {name, text} <- @tracked, files[name] != text, do: name

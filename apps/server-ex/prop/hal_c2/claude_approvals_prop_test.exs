@@ -6,8 +6,10 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   - The pending-approval lifecycle, for a command's approval, for one Claude's
     safety check raised and forbade remembering (`suppress_always_allow_rule`), for
-    an ask of a kind this MC does not know, and for an MCP tool's elicitation.
-    Claude asks ("approve", "approve once", "approve future", "mcp confirm"), and
+    an ask of a kind this MC does not know, for a delete Claude sends again unchanged
+    after its check named a safer spelling, and for an MCP tool's elicitation.
+    Claude asks ("approve", "approve once", "approve future", "approve stubborn",
+    "mcp confirm"), and
     then, in any order: the user switches the thread's access (to Full access,
     which approves an open command approval but never a safety check, an unknown
     kind of ask (#1536) or an elicitation, or back to Supervised), the user
@@ -26,7 +28,9 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     declined, so no session rule skips the next ask (Upstream #22546). An
     elicitation's "acceptForSession" lets the server's later requests in the session
     through unasked (Upstream #33707). A request keeps the feedback it was declined
-    with only until it closes again (Claude reuses its id).
+    with only until it closes again (Claude reuses its id). A delete whose check
+    names a safer spelling ("approve rewrite") goes back to Claude the first time a
+    turn sends it, so it opens no request and its turn runs on.
   - The resume head a turn records (its provider turn's `nativeTurnRef`, where a
     rollback to that turn resumes). A `/compact` turn has no assistant message,
     so its compact boundary is its head (a thread's first `/compact` has no
@@ -50,6 +54,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     permission: {"runtime-request:claudeAgent:perm-1", "perm-1"},
     once: {"runtime-request:claudeAgent:perm-once", "perm-once"},
     future: {"runtime-request:claudeAgent:perm-future", "perm-future"},
+    rewrite: {"runtime-request:claudeAgent:perm-rewrite", "perm-rewrite"},
+    stubborn: {"runtime-request:claudeAgent:perm-rm", "perm-rm"},
     elicitation: {"runtime-request:claudeAgent:mcp-elicitation:elicit-1", "elicit-1"}
   }
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
@@ -165,7 +171,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     %{
       phase: :idle,
       kind: :permission,
-      reqs: %{permission: unasked, once: unasked, future: unasked, elicitation: unasked},
+      reqs: Map.new(@requests, fn {kind, _ids} -> {kind, unasked} end),
       msgs: 0,
       n: 1,
       head: nil,
@@ -175,13 +181,13 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     }
   end
 
-  @control_ids ["perm-1", "perm-once", "perm-future", "elicit-1", "perm-nope"]
+  @control_ids ["perm-1", "perm-once", "perm-future", "perm-rm", "elicit-1", "perm-nope"]
   @modes ["full-access", "approval-required"]
   @upgrades [:current, :earlier]
 
   def command(%{phase: :idle, n: n, kind: kind}) do
     frequency([
-      {3, {:call, __MODULE__, :ask, [n, oneof([:permission, :once, :future, :elicitation])]}},
+      {4, {:call, __MODULE__, :ask, [n, oneof(Map.keys(@requests))]}},
       {2, {:call, __MODULE__, :plain, [n]}},
       {2, {:call, __MODULE__, :compact_only, [n]}},
       {2, {:call, __MODULE__, :grow, [n]}},
@@ -198,7 +204,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     # a safety check's card does not offer it, so answering with it must write none.
     # An elicitation's allows its server for the session.
     offered =
-      if kind in [:permission, :future],
+      if kind in [:permission, :future, :stubborn],
         do: ["accept", "decline"],
         else: ["accept", "decline", "acceptForSession"]
 
@@ -258,6 +264,9 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   # unasked: the turn finishes and the request stays as it was.
   def next_state(%{granted: true} = state, _result, {:call, _, :ask, [_n, :elicitation]}),
     do: sent(state)
+
+  # Handed back to Claude, whose turn then finishes.
+  def next_state(state, _result, {:call, _, :ask, [_n, :rewrite]}), do: sent(state)
 
   def next_state(state, _result, {:call, _, :ask, [_n, kind]}),
     do: %{
@@ -321,7 +330,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   # Withdrawing the open request closes it as cancelled; the turn runs on.
   def next_state(%{phase: :pending, kind: kind} = state, _result, {:call, _, :withdraw, [id]})
-      when id in ["perm-1", "perm-once", "perm-future", "elicit-1"] do
+      when id in ["perm-1", "perm-once", "perm-future", "perm-rm", "elicit-1"] do
     if id == control_id(kind),
       do: %{close(state, kind, "cancelled", "cancel") | phase: :withdrawn},
       else: state
@@ -395,6 +404,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   defp ended_ok?(%{granted: true}, :ask, %{asked: :elicitation} = seen),
     do: seen[:ended] == "completed"
 
+  defp ended_ok?(_state, :ask, %{asked: :rewrite} = seen), do: seen[:ended] == "completed"
+
   defp ended_ok?(_state, :ask, seen), do: seen[:ended] == nil
 
   defp ended_ok?(_state, _fun, _seen), do: true
@@ -418,6 +429,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
         :permission -> "approve run: touch x"
         :once -> "approve once"
         :future -> "approve future"
+        :rewrite -> "approve rewrite"
+        :stubborn -> "approve stubborn"
         :elicitation -> "mcp confirm"
       end
 

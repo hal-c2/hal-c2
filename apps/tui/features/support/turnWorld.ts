@@ -38,6 +38,8 @@ interface Fixture {
 
 export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
+  /** What "the user opens it" clicks, when it is not the file the reply links to. */
+  toOpen?: string;
   /** What the MC keeps of each file change's diff, by its item. */
   fileDiffs?: Record<string, string>;
 }
@@ -426,6 +428,8 @@ export interface ShownItem {
   readonly kind: string;
   readonly align: string;
   readonly boxed: boolean;
+  readonly marginTop: number;
+  readonly marginBottom: number;
   readonly lines: ReadonlyArray<ShownLine>;
   /** The rows a collapsed message is cut to; null when it shows in full. */
   readonly clip: { readonly rows: number } | null;

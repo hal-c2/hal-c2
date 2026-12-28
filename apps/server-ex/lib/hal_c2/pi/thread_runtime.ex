@@ -416,6 +416,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     turn = state.turn
 
     with {:ok, state} <- ensure_session(state, turn),
+         {state, turn} = HalC2.Orchestration.Handoff.fresh_start(state, turn),
          {:ok, state} <- select_model(state, turn.model),
          {:ok, state} <- select_thinking(state, option(turn, "thinking")) do
       state = AppliedModel.record(state, state.model)
@@ -1308,6 +1309,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp ensure_session(state, turn) do
     turn = Map.merge(turn, %{instance: Entities.instance(turn.ids), thread_id: state.thread_id})
+    {state, turn} = without_source(state, turn)
 
     # Read once: it opens the session's file.
     moved = moved?(turn)
@@ -1318,6 +1320,17 @@ defmodule HalC2.Pi.ThreadRuntime do
       {:ok, state}
     end
   end
+
+  # A fork whose source's session file is gone starts a new session, handed the thread
+  # (`HalC2.Orchestration.Handoff.fresh_start/2`). A sandboxed review's files are in its
+  # sandbox, so nothing here is looked for.
+  defp without_source(state, %{fork: %{thread: source}} = turn) when is_binary(source) do
+    if sandboxed?(turn) or File.exists?(source),
+      do: {state, turn},
+      else: {Map.put(state, :fresh_start, true), %{turn | fork: nil, native_thread_id: nil}}
+  end
+
+  defp without_source(state, turn), do: {state, turn}
 
   # A forked thread's first turn starts from a copy of the source's session, cut
   # before the turn after the fork point, made by a short-lived Pi of its own.
@@ -1346,7 +1359,16 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp moved?(_turn), do: false
 
   # A copy of the session `source`, made in the turn's folder and cut where `fork` says.
+  # A Pi that ends as it makes one is started once more.
   defp copy_session(state, turn, source, fork) do
+    with {:error, reason, state} <- copied_session(state, turn, source, fork) do
+      if ended?({:error, reason}) and not HalC2.Subprocess.Priority.not_started?(reason),
+        do: copied_session(state, turn, source, fork),
+        else: {:error, reason, state}
+    end
+  end
+
+  defp copied_session(state, turn, source, fork) do
     with {:ok, argv, env} <-
            HalC2.Pi.launch(turn.instance,
              bare: true,

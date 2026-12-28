@@ -127,13 +127,14 @@ step("the user reads the message in the parent thread", async (ctx: TurnWorld) =
 
 step("it says which thread it came from", async (ctx: TurnWorld) => {
   const bubble = shownItems(ctx).find((item) => item.kind === "message")!;
-  expect(linesOf(bubble)).toEqual([`↩ from ${CHILD.title}`, "12 tests added"]);
-  expect(plain(bubble.lines[0]!.text)).toBe(`↩ from ${CHILD.title}`);
-  expect(await snapshot(ctx)).toContain(`↩ from ${CHILD.title}`);
+  // One line, as every message another agent sent.
+  expect(linesOf(bubble)).toEqual([`▸ ${CHILD.title} · 12 tests added`]);
+  expect(await snapshot(ctx)).toContain(`▸ ${CHILD.title} · 12 tests added`);
 });
 
 step("the user can open that thread", async (ctx: TurnWorld) => {
-  await clickText(ctx, `↩ from ${CHILD.title}`);
+  await clickText(ctx, `▸ ${CHILD.title}`);
+  await clickText(ctx, "Open thread");
   await settle();
   expect(openThreadId(ctx)).toBe(CHILD.id);
   expect(hostState(ctx, "page").title).toBe(CHILD.title);
