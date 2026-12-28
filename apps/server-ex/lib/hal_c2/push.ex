@@ -218,6 +218,9 @@ defmodule HalC2.Push do
       finished: load_finished(),
       # Thread rows the shell sent that are not evaluated yet.
       pending: [],
+      # Subagents that ask the user while the thread that started them is on no MC whose
+      # rows are here, as `%{id => mc}`: told once it is.
+      unplaced: %{},
       timer: nil,
       scheduled: false
     }
@@ -228,9 +231,26 @@ defmodule HalC2.Push do
     {:ok, %{state | seen: seen}, :hibernate}
   end
 
-  # Before finished turns waited, the state had none of them.
+  # Before finished turns waited, the state had none of them; before subagents were told
+  # of, every view was remembered by its thread's own id, and a thread by what it was last
+  # told of alone.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :finished, %{})}
+  def code_change(_old, state, _extra) do
+    pending =
+      for view <- state[:pending] || [] do
+        open = if view[:attention], do: [{view.attention, view.attention_at}], else: []
+        view |> Map.put_new(:seen_as, view.thread_id) |> Map.put_new(:open, open)
+      end
+
+    seen =
+      Map.new(state.seen, fn {id, entry} ->
+        {last, entry} = Map.pop(entry, :attention)
+        {id, Map.put_new(entry, :told, List.wrap(last))}
+      end)
+
+    state = state |> Map.put_new(:finished, %{}) |> Map.put_new(:unplaced, %{})
+    {:ok, %{state | seen: seen} |> Map.put(:pending, pending)}
+  end
 
   defp load_finished do
     if Process.whereis(HalC2.Store) do
@@ -366,23 +386,53 @@ defmodule HalC2.Push do
   # An MC's first rows are what it had when it joined: remembered, not news.
   defp put_rows(state, mc, rows) do
     threads = thread_rows(mc, rows)
+    unplaced = unplaced(mc, rows)
 
     state =
-      if MapSet.member?(state.known, mc),
-        do: state,
-        else: %{
+      if MapSet.member?(state.known, mc) do
+        waiting = Map.new(unplaced, &{&1["id"], mc})
+        ids = for {id, _} <- rows, do: id
+        %{state | unplaced: state.unplaced |> Map.drop(ids) |> Map.merge(waiting)}
+      else
+        asked = Enum.map(unplaced, &Alerts.asking(%{archived: false}, &1))
+
+        %{
           state
-          | seen: Alerts.baseline(state.seen, threads),
+          | seen: Alerts.baseline(state.seen, threads ++ asked),
             known: MapSet.put(state.known, mc)
         }
+      end
 
     # A deleted thread has nothing to open: its finished turn is no longer told.
     deleted = for {id, {"thread", %{"deletedAt" => at}}} <- rows, at != nil, do: id
-    pending = Enum.reject(state.pending, &(&1.thread_id in deleted)) ++ threads
+    gone? = &(&1.thread_id in deleted or &1.seen_as in deleted)
+    pending = Enum.reject(state.pending, gone?) ++ threads
     put_finished(%{state | pending: pending}, Map.drop(state.finished, deleted))
   end
 
+  # The rows of subagents that ask with no thread here to tell it of.
+  defp unplaced(mc, rows) do
+    for {_id, {"thread", row}} <- rows,
+        Alerts.subagent?(row) and Alerts.asks_user?(row),
+        starter(mc, row) == nil,
+        do: row
+  end
+
+  # The unplaced whose starters came join what is evaluated; those still without wait on.
+  defp place(state) do
+    rows = for {id, mc} <- state.unplaced, row = HalC2.Shell.row(mc, id), do: {mc, {id, row}}
+
+    unplaced =
+      for {mc, row} <- rows, %{"id" => id} <- unplaced(mc, [row]), into: %{}, do: {id, mc}
+
+    placed =
+      for {mc, {id, _} = row} <- rows, not is_map_key(unplaced, id), do: thread_rows(mc, [row])
+
+    %{state | unplaced: unplaced, pending: state.pending ++ Enum.concat(placed)}
+  end
+
   defp evaluate_rows(state) do
+    state = place(state)
     {seen, due} = Alerts.observe(state.seen, state.pending, state.started_at)
     due = Enum.map(due, &due_json/1)
     {due, finished, seen} = Alerts.settled(state.finished, due, seen, state.clock.())
@@ -439,19 +489,54 @@ defmodule HalC2.Push do
 
   # --- evaluation -------------------------------------------------------------------
 
-  defp thread_rows(mc, rows) do
-    environment = environment_id(mc)
+  defp thread_rows(mc, rows),
+    do: for({_id, {"thread", row}} <- rows, thread = view(mc, row), do: thread)
 
-    for {_id, {"thread", row}} <- rows,
-        thread = Alerts.thread(environment, row, project_title(mc, row["projectId"])),
-        do: thread
+  defp threads(rows),
+    do: for({{mc, _id}, {"thread", row}} <- rows, thread = view(mc, row), do: thread)
+
+  # A thread's view, or for a subagent that asks the user its starter's. Nil when there is
+  # nothing to tell of it.
+  defp view(mc, row) do
+    cond do
+      not Alerts.subagent?(row) ->
+        Alerts.thread(environment_id(mc), row, project_title(mc, row["projectId"]))
+
+      Alerts.asks_user?(row) ->
+        with {mc, starter} <- starter(mc, row),
+             %{} = thread <- view(mc, starter),
+             do: Alerts.asking(thread, row)
+
+      true ->
+        nil
+    end
   end
 
-  defp threads(rows) do
-    for {{mc, _id}, {"thread", row}} <- rows,
-        thread = Alerts.thread(environment_id(mc), row, project_title(mc, row["projectId"])),
-        do: thread
+  # The nearest thread above the subagent of `row` that is not a subagent itself, on
+  # whichever MC it is now: `{mc, row}`.
+  defp starter(mc, row, depth \\ 0)
+  defp starter(_mc, _row, 16), do: nil
+
+  defp starter(mc, row, depth) do
+    id = row["lineage"]["parentThreadId"]
+
+    case is_binary(id) && held(mc, id) do
+      {mc, parent} ->
+        if Alerts.subagent?(parent), do: starter(mc, parent, depth + 1), else: {mc, parent}
+
+      _ ->
+        nil
+    end
   end
+
+  # Thread `id`'s row and its MC: `mc`'s own, or another's when it moved there.
+  defp held(mc, id) do
+    here = live({{mc, id}, HalC2.Shell.row(mc, id)})
+    here || Enum.find_value(HalC2.Shell.query(id: id, kind: "thread"), &live/1)
+  end
+
+  defp live({{mc, _id}, {"thread", row}}), do: if(row["movedTo"] == nil, do: {mc, row})
+  defp live(_none), do: nil
 
   defp environment_id(mc) do
     environments = if Process.whereis(HalC2.Shell), do: HalC2.Shell.environments(), else: []

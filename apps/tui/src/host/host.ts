@@ -48,8 +48,10 @@ import {
   COLOUR_THEME_CHOICES,
   currentColourTheme,
   setColourTheme,
+  THEME,
   type ColourThemeId,
 } from "../theme.ts";
+import { terminalColours, type OuterColours } from "../terminalColours.ts";
 import { memoryColourTheme, type ColourThemeStore } from "./colourThemeSetting.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import { createAddProjectController } from "./addProjectState.ts";
@@ -198,6 +200,8 @@ export interface HostOptions {
   readonly origin?: string;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: (text: string) => boolean;
+  /** The colours of the user's own terminal, for what the theme leaves to it. */
+  readonly outerColours?: () => OuterColours;
   /** `VISUAL` / `EDITOR` for Ctrl+G (default: the process environment). */
   readonly env?: { readonly VISUAL?: string | undefined; readonly EDITOR?: string | undefined };
   /** Expands `~` in pasted image paths (default: the user's home). */
@@ -1084,7 +1088,8 @@ export function createHost(options: HostOptions): Host {
       cwd: worktreePath ?? workspaceRoot,
       worktreePath,
       projectId: projectId ?? null,
-      env: projectScriptRuntimeEnv({ project: { cwd: workspaceRoot }, worktreePath }),
+      env: (worktreePath) =>
+        projectScriptRuntimeEnv({ project: { cwd: workspaceRoot }, worktreePath }),
     };
   };
   /** The machine a project is on; undefined without a cluster, or for one no longer listed. */
@@ -1158,6 +1163,7 @@ export function createHost(options: HostOptions): Host {
       else if (mode === "terminal") setMode(restingMode());
     },
     copyToClipboard: options.copyToClipboard ?? (() => false),
+    colours: () => terminalColours(THEME, options.outerColours?.() ?? null),
     publish: (next) => state.set("terminal", next),
   });
   /** The MC that has `project` keeps its pin and archive: without that, neither is offered. */
@@ -1268,6 +1274,8 @@ export function createHost(options: HostOptions): Host {
     ask: (spec) => ask.ask(spec),
     menu: (spec) => composer!.pick(spec),
     copy: (text) => options.copyToClipboard?.(text) === true,
+    drawsImages: (options.inlineImages ?? null) !== null,
+    cellPixels: () => options.cellPixels?.() ?? null,
     ...(options.origin ? { origin: options.origin } : {}),
     readLocalText:
       options.readLocalText ??
@@ -1350,8 +1358,6 @@ export function createHost(options: HostOptions): Host {
             : soleProjectScope(current);
       return current.shell?.projects.find((project) => project.id === projectId) ?? null;
     },
-    // Pending the settings key: new paths start in the home folder.
-    baseDirectory: () => null,
     foldsCase: () => environmentOs === "windows" || environmentOs === "darwin",
     viewport: () => {
       const { width, maxRows } = popoverViewport();
@@ -2400,6 +2406,7 @@ export function createHost(options: HostOptions): Host {
       citations: () => composer!.citations(),
       commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
+      onActionRun: (listener) => terminal.onActionRun(listener),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),
       settingsChanged: () => publishSettings(),

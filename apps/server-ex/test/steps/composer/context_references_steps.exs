@@ -3,6 +3,7 @@ defmodule HalC2.Steps.Composer.ContextReferences do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   step "a message {string} references the file README.md", %{args: [text]} = context do
@@ -118,6 +119,113 @@ defmodule HalC2.Steps.Composer.ContextReferences do
     assert text =~ ~s("text":"Cache keys include the tenant.")
     assert text =~ ~s("comment":"Too slow?")
     context
+  end
+
+  # --- paths with square brackets (upstream #34479) --------------------------------------
+
+  step "the project contains {string}", %{args: [file]} = context do
+    write(Path.join(World.project(context).root, file), "export {};\n")
+    write(Path.join(World.project(context).root, "src/app/games/i/index.tsx"), "export {};\n")
+    context
+  end
+
+  # The client sends what follows the "@", the "@" with it or not.
+  step "the user types {string} or {string} in the composer", %{args: typed} = context do
+    Mc.ensure(HalC2.Workspace)
+
+    {found, context} =
+      Enum.map_reduce(typed, context, fn query, context ->
+        {{:ok, %{"entries" => entries}}, context} =
+          World.call(context, "projects.searchEntries", %{
+            "cwd" => World.project(context).root,
+            "query" => query,
+            "limit" => 20
+          })
+
+        {Enum.map(entries, & &1["path"]), context}
+      end)
+
+    Map.put(context, :suggested, found)
+  end
+
+  step "{string} appears in the suggestions", %{args: [file]} = context do
+    for suggested <- context.suggested do
+      assert file in suggested
+      # The brackets are characters of the name, not a pattern that "i" would match.
+      refute "src/app/games/i/index.tsx" in suggested
+    end
+
+    context
+  end
+
+  # --- plugins from a variable (upstream #33341) -----------------------------------------
+
+  step "Claude's environment or settings.json sets CLAUDE_CODE_PLUGIN_DIRS to a plugin folder with skills",
+       context do
+    context = World.fake_providers(context)
+    config = Mc.tmp_dir(context.mc, "claude-config")
+    World.put_os_env("CLAUDE_CONFIG_DIR", config)
+
+    [from_env, from_settings] =
+      for name <- ["acme", "tools"] do
+        dir = Path.join(Mc.tmp_dir(context.mc, "claude-plugins"), name)
+        write(Path.join(dir, ".claude-plugin/plugin.json"), JSON.encode!(%{"name" => name}))
+        write(Path.join(dir, "skills/qa/SKILL.md"), "---\ndescription: #{name} QA\n---\nTest.\n")
+        dir
+      end
+
+    World.put_os_env("CLAUDE_CODE_PLUGIN_DIRS", from_env)
+    settings = JSON.encode!(%{"env" => %{"CLAUDE_CODE_PLUGIN_DIRS" => from_settings}})
+    Map.put(context, :claude_settings, {Path.join(config, "settings.json"), settings})
+  end
+
+  step "the user opens the slash menu mid-prompt or types a \"$\" skill mention in a Claude thread",
+       context do
+    {from_env, context} = offered_skills(context)
+    {path, settings} = context.claude_settings
+    write(path, settings)
+    {from_settings, context} = offered_skills(context)
+
+    context = World.launch_on(context, "Claude work", "claudeAgent", "Please $tools:qa this")
+    World.await_runs(context, "Claude work", ["completed"])
+    Map.put(context, :offered_skills, {from_env, from_settings})
+  end
+
+  step "the skills from that plugin folder are listed and can be invoked", context do
+    {from_env, from_settings} = context.offered_skills
+    assert %{"description" => "acme QA", "enabled" => true} = from_env["acme:qa"]
+    # Claude's settings file wins over its environment.
+    assert %{"description" => "tools QA", "enabled" => true} = from_settings["tools:qa"]
+    refute from_settings["acme:qa"]
+
+    # Claude runs a skill from a message that opens with its slash command.
+    assert Enum.any?(World.provider_log(context, "claude"), fn
+             %{"in" => %{"type" => "user", "message" => %{"content" => content}}} ->
+               JSON.encode!(content) =~ ~s("/tools:qa this)
+
+             _ ->
+               false
+           end)
+
+    context
+  end
+
+  # The skills Claude's entry offers in the project, by name.
+  defp offered_skills(context) do
+    cwd = World.project(context).root
+
+    {:ok, _} =
+      HalC2.Environment.refresh_providers(%{"instanceId" => "claudeAgent", "cwd" => cwd})
+
+    {providers, context} = World.provider_list(context)
+    claude = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+    skills = Enum.find(claude["workspaceSnapshots"], &(&1["cwd"] == cwd))["skills"]
+    {Map.new(skills, &{&1["name"], &1}), context}
+  end
+
+  defp write(path, contents) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, contents)
   end
 
   # The draft sent as a new turn; the text the fake Codex's turn started with.

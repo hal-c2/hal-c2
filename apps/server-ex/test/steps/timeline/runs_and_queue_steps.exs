@@ -329,7 +329,83 @@ defmodule HalC2.Steps.Timeline.RunsAndQueue do
     context
   end
 
+  # --- a turn that waits on another thread (upstream #21499) --------------------------
+
+  step "a thread's agent waits for the thread {string} to finish",
+       %{args: [other]} = context do
+    title = "Fix checkout"
+
+    context
+    |> World.running_turn(title)
+    |> World.named_thread(other)
+    |> Map.put(:thread, title)
+    |> call("call-wait", %{
+      "type" => "mcpToolCall",
+      "server" => "hal-c2",
+      "tool" => "hal_c2_thread_wait",
+      "arguments" => %{"threadIds" => [other]}
+    })
+  end
+
+  step "nothing else in the turn is running", context do
+    context
+    |> call("call-build", %{"type" => "commandExecution", "command" => "npm run build"})
+    |> call(
+      "call-build",
+      %{"type" => "commandExecution", "command" => "npm run build", "exitCode" => 0},
+      "completed"
+    )
+  end
+
+  step("the agent also runs a command", context,
+    do: call(context, "call-build", %{"type" => "commandExecution", "command" => "npm run build"})
+  )
+
+  step "the thread shows it is waiting on another thread, not working", context do
+    assert %{status: "waiting"} = published(context)
+    # What every client's row reads it from: the call the turn is blocked in.
+    assert [%{"awaited" => true, "taskId" => _}] =
+             context |> row() |> Map.get("pendingBackgroundTasks")
+
+    context
+  end
+
+  step "the thread shows it is working", context do
+    assert %{status: "working"} = published(context)
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------
+
+  # A call of the running Codex turn, as its app-server reports it, in the thread's record.
+  defp call(context, id, item, status \\ "inProgress") do
+    method = if status == "completed", do: "item/completed", else: "item/started"
+
+    context =
+      World.codex_notify(context, context.thread, method, %{
+        "threadId" => "native-thread-1",
+        "turnId" => "native-turn-1",
+        "item" => Map.merge(item, %{"id" => id, "status" => status})
+      })
+
+    expected = if status == "completed", do: "completed", else: "running"
+
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["turn-item"]["turn-item:codex:#{id}"]["status"] == expected)
+    )
+
+    context
+  end
+
+  defp row(context) do
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, context.thread))
+    World.row(context, context.thread)
+  end
+
+  # The status the MC publishes for the thread: its phone alerts and activity card read it.
+  defp published(context), do: HalC2.Push.Alerts.thread("env", row(context), "shop")
 
   defp sorted_runs(state),
     do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])

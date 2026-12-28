@@ -18,6 +18,8 @@ defmodule HalC2.Devices.Proxy do
 
   import Plug.Conn
 
+  alias HalC2.Devices.Png
+
   @allowed [
     ~r"^/api/devices$",
     ~r"^/vendor/serve-sim/api$",
@@ -98,12 +100,15 @@ defmodule HalC2.Devices.Proxy do
 
       receive do
         {:device_hub, ^relay, {:response, status, headers}} ->
-          conn
-          |> merge_resp_headers(headers)
-          # Long-lived MJPEG and AVCC responses must not be buffered or compressed.
-          |> put_resp_header("cache-control", "no-store, no-transform")
-          |> send_chunked(status)
-          |> __MODULE__.stream(relay, ref)
+          conn =
+            conn
+            |> merge_resp_headers(headers)
+            # Long-lived MJPEG and AVCC responses must not be buffered or compressed.
+            |> put_resp_header("cache-control", "no-store, no-transform")
+
+          if status == 200 and capture?(conn, path),
+            do: send_picture(conn, collect(relay, ref, [], 0)),
+            else: conn |> send_chunked(status) |> __MODULE__.stream(relay, ref)
 
         {:device_hub, ^relay, {:error, _}} ->
           send_resp(conn, 502, "The device hub did not answer.")
@@ -111,7 +116,7 @@ defmodule HalC2.Devices.Proxy do
         {:DOWN, ^ref, _, _, _} ->
           send_resp(conn, 502, "The device hub did not answer.")
       after
-        Application.get_env(:hal_c2, :device_hub_answer_timeout, 30_000) ->
+        answer_timeout() ->
           send(relay, :stop)
           send_resp(conn, 504, "The device hub did not answer in time.")
       end
@@ -119,6 +124,56 @@ defmodule HalC2.Devices.Proxy do
       {:error, :not_running} -> send_resp(conn, 503, "Device hub is not running")
       {:error, :too_large} -> send_resp(conn, 413, "Request Entity Too Large")
       _ -> send_resp(conn, 502, @unavailable)
+    end
+  end
+
+  # serve-emu hands on whatever adb printed (`HalC2.Devices.Png`), so an Android picture is
+  # read whole and checked first. Its base64 form, which no client asks for, is not.
+  defp capture?(conn, path) do
+    uri = URI.parse(path)
+
+    conn.method != "HEAD" and uri.path == "/vendor/serve-emu/api/screenshot" and
+      URI.decode_query(uri.query || "")["format"] != "base64"
+  end
+
+  defp send_picture(conn, output) do
+    with {:ok, output} <- output, {:ok, png} <- Png.extract(output) do
+      conn |> put_resp_header("content-type", "image/png") |> send_resp(200, png)
+    else
+      {:error, why} ->
+        conn
+        |> put_resp_header("content-type", "text/plain; charset=utf-8")
+        |> send_resp(502, "The device's screen could not be captured: #{why}.")
+    end
+  end
+
+  defp collect(relay, ref, output, size) do
+    receive do
+      {:device_hub, ^relay, {:data, data}} ->
+        size = size + IO.iodata_length(data)
+
+        # One byte over is enough for `Png.extract/1` to refuse it.
+        if size > Png.max_bytes() do
+          send(relay, :stop)
+          {:ok, IO.iodata_to_binary([output, data])}
+        else
+          send(relay, :ack)
+          collect(relay, ref, [output, data], size)
+        end
+
+      {:device_hub, ^relay, :done} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, IO.iodata_to_binary(output)}
+
+      {:device_hub, ^relay, {:error, _}} ->
+        {:error, "the device hub stopped answering"}
+
+      {:DOWN, ^ref, _, _, _} ->
+        {:error, "the device hub stopped answering"}
+    after
+      answer_timeout() ->
+        send(relay, :stop)
+        {:error, "the device hub did not finish in time"}
     end
   end
 
@@ -150,6 +205,8 @@ defmodule HalC2.Devices.Proxy do
         conn
     end
   end
+
+  defp answer_timeout, do: Application.get_env(:hal_c2, :device_hub_answer_timeout, 30_000)
 
   defp request_body(%{method: method} = conn) when method in ~w(GET HEAD), do: {:ok, nil, conn}
 

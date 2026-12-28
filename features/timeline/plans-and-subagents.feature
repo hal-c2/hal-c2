@@ -501,6 +501,26 @@ Feature: Plans and subagents
       | for approval        | approval |
       | the user a question | question |
 
+  # Sources: #4359
+  # Each message sent to a subagent is a task with an item of its own.
+  @mc
+  Scenario: A follow-up sent to a finished subagent says what the follow-up waits on
+    Given the agent delegated a task and chose to carry on
+    And the subagent finishes with "Done"
+    When the agent sends the finished subagent a follow-up
+    And the subagent asks the user a question
+    Then the parent's timeline shows the subagent waiting on question
+    And the first task still shows as finished
+
+  # Sources: #4359
+  @mc
+  Scenario: A subagent answered just before an MC restart no longer shows as waiting
+    Given threads go on after the MC restarts
+    And the agent delegated a task and chose to carry on
+    And the subagent asks the user a question
+    When the MC restarts just as the user answers the subagent
+    Then the parent's timeline shows the subagent working again
+
   # Sources: #3039, #3038
   # Worded as the Agents panel words a blocked agent.
   @shared
@@ -630,7 +650,7 @@ Feature: Plans and subagents
 
   # Upstream #17723: the continuation after a restart showed as the user's own bubble,
   # "Sent by another agent". The text the agent receives is unchanged.
-  @backlog @mc @shared @mobile
+  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: The prompt that resumes a turn after a restart is a HAL-C2 notice
     Given <work> was cut off when the MC stopped and continuing after restarts is on
     When the MC starts again and resumes the thread
@@ -753,7 +773,7 @@ Feature: Plans and subagents
       | the context is compacted               | Context compacted |
 
   # Upstream #28995: changing model or effort with the same provider left no trace in the thread.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A change of model or effort is marked above the message it took effect on
     Given the thread's last message was sent with Opus 5.5 at High effort
     When the user sends the next message with <next>
@@ -1394,7 +1414,7 @@ Feature: Plans and subagents
     Then it shows the subagent's card with the outcome at that time (finished, failed, stopped or updated)
     And selecting it opens the child thread
 
-  @backlog @mc
+  @mc
   Scenario: A subagent's model shows once its provider reports it
     Given a subagent started without a known model
     When its provider later reports the model it runs on
@@ -1575,7 +1595,7 @@ Feature: Plans and subagents
     Then the members still waiting show as queued, with no running timer
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Finished delegated tasks retain reasoning effort
     Given a delegated task finished before the user opened the thread
     When the user inspects the subagent's lineage

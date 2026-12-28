@@ -135,6 +135,52 @@ defmodule HalC2.Steps.Mobile.Notifications do
     context |> ensure_thread(title) |> request(title, "user_input")
   end
 
+  step "the agent in {string} delegated a task to a subagent", %{args: [title]} = context do
+    context =
+      context
+      |> Map.put_new_lazy(:phone, fn -> PushPhone.start("/#{context.distributor}/up-phone") end)
+      |> register()
+      |> ensure_thread(title)
+      |> World.running_turn(title)
+
+    input = %{"task" => "wait for it", "mode" => "async"}
+    {:ok, %{"childThreadId" => child}} = World.mcp_tool(context, title, "delegate_task", input)
+    context = put_in(context, [:threads, "the subagent"], child)
+    World.await_latest_run(context, "the subagent", "running")
+    :ok = drain()
+    assert PushPhone.alerts(context.phone) == []
+    context
+  end
+
+  step "the subagent stops to ask for an approval", context do
+    asked = %{"command" => "ls", "reason" => "list it"}
+    World.codex_ask(context, "the subagent", "item/commandExecution/requestApproval", asked)
+    context
+  end
+
+  step "the phone is alerted {string} for {string}", %{args: [body, title]} = context do
+    :ok = drain()
+    link = "hal-c2://thread/#{context.mc.environment}/#{World.thread_id(context, title)}"
+
+    assert [%{"body" => ^body, "title" => ^title, "link" => ^link}] =
+             PushPhone.alerts(context.phone)
+
+    context
+  end
+
+  step "the alert is not repeated while that same request waits", context do
+    # Both threads' rows change meanwhile, and time passes.
+    for title <- ["the subagent", "Fix checkout"] do
+      World.patch_thread(context, title, %{"updatedAt" => World.iso_from_now(1_000)})
+      :ok = drain()
+    end
+
+    PushPhone.pass(:timer.minutes(1))
+    :ok = drain()
+    assert [_] = PushPhone.alerts(context.phone)
+    context
+  end
+
   step "an agent finishes its turn at 23:00", context do
     context = ensure_thread(context, "Fix checkout")
     PushPhone.set_clock(today(23, 0))

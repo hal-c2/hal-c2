@@ -820,6 +820,37 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     })
   end
 
+  # --- macOS (hal-c2/hal-c2#1483) ----------------------------------------------------
+
+  # The agent is a real process of the test's own and `ps` reads this machine; only the
+  # system's name stands in for macOS (`:os_type`), so no scope or mark is used.
+  step "the agent of {string} started a dev server in the background",
+       %{args: [thread]} = context do
+    context = context |> World.providers() |> World.create_thread(thread)
+    dir = Mc.tmp_dir(context.mc, "mac-jobs")
+    pid_file = Path.join(dir, "dev-server.pid")
+    wrapper = Path.join(dir, "codex-with-dev-server")
+    fake = Enum.map_join(Application.get_env(:hal_c2, :codex_command), " ", &sh/1)
+    write_detached_helper_wrapper!(wrapper, pid_file, ~s(exec #{fake} "$@"))
+    World.put_app_env(:codex_command, [wrapper])
+
+    context =
+      HalC2.Steps.Orchestration.Runs.completed_run(context, thread, "Start the dev server")
+
+    server = await_pid_file!(pid_file, 200)
+    ExUnit.Callbacks.on_exit(fn -> Exile.Process.Nif.nif_kill(server, :sigkill) end)
+    refute Orphans.gone?(server)
+    [%{pid: agent}] = HalC2.Subprocess.programs(World.thread_id(context, thread))
+    Map.merge(context, %{dev_server: server, agent: agent})
+  end
+
+  step "the dev server ends with the agent of {string}", %{args: [thread]} = context do
+    assert {:ok, _} = context.reply
+    assert await_gone(context.agent, 500), "the agent of #{thread} still runs"
+    assert await_gone(context.dev_server, 500), "the dev server outlived the agent of #{thread}"
+    context
+  end
+
   # Wraps a fake provider binary so its first real session launch (not `--version` probes
   # and not a subsequent restart) spawns a `setsid` detached helper inside the agent's
   # transient scope before `exec`ing the fake provider CLI.

@@ -1130,8 +1130,10 @@ defmodule HalC2.Subprocess.Durable do
   """
   def stop(dir, timeout \\ 2_000) do
     meta = meta(dir)
+    running? = meta && running?(dir)
+    started = if running?, do: Orphans.started_by(meta["pid"]), else: []
 
-    if meta && running?(dir) do
+    if running? do
       signal("-TERM", meta["group"])
       await_gone(dir, div(timeout, 10))
       if running?(dir), do: signal("-KILL", meta["group"])
@@ -1145,6 +1147,7 @@ defmodule HalC2.Subprocess.Durable do
       if meta && !meta["scope"],
         do: Orphans.ask_moved(meta["group"], meta["mark"], meta["started"])
 
+      Orphans.end_started(started)
       remove(dir)
     else
       forget(dir)
@@ -1221,7 +1224,13 @@ defmodule HalC2.Subprocess.Durable do
   def kill_dir(dir) do
     if meta = meta(dir) do
       scope = stop_recorded_scope(dir, :kill)
-      if running?(dir), do: signal("-KILL", meta["group"])
+
+      if running?(dir) do
+        started = Orphans.started_by(meta["pid"])
+        signal("-KILL", meta["group"])
+        Orphans.end_started(started, :sigkill)
+      end
+
       if scope == :ok, do: remove(dir), else: forget(dir)
       scope
     else

@@ -320,6 +320,62 @@ defmodule HalC2.SubprocessScopesTest do
       end
     end
 
+    # hal-c2/hal-c2#1483: no mark can be read there, so what the agent started is found
+    # through its parents, a job without the mark too. `:os_type` stands in for macOS.
+    @tag skip: is_nil(System.find_executable("ps"))
+    test "on macOS, a job that left the agent's group is asked, then ends with the agent",
+         %{home: home} do
+      FakeSystemd.install!(os_type: {:unix, :darwin})
+      start_orphans!()
+
+      for {opts, name} <- [{[], "owned"}, {[durable: "t1"], "durable"}],
+          {on_term, how} <- [{"exit", ""}, {":", "-deaf"}] do
+        asked = Path.join(home, name <> how)
+
+        {sub, job} = start_moved(opts, "env -u HAL_C2_PROGRAM_ID " <> asking_job(asked, on_term))
+        Subprocess.stop(sub)
+        assert File.exists?(asked)
+        assert Orphans.gone?(job)
+      end
+    end
+
+    @tag skip: is_nil(System.find_executable("ps"))
+    test "on macOS, Force stop ends a job that left the agent's group" do
+      FakeSystemd.install!(os_type: {:unix, :darwin})
+      start_orphans!()
+
+      for opts <- [[], [durable: "t1"]] do
+        {sub, job} = start_moved(opts)
+        owned = if opts == [], do: [%{pid: Subprocess.os_pid(sub), scope: nil}], else: []
+        programs = Subprocess.with_started(owned)
+        # Its owner's end may end the agent first, after which no parent names the job.
+        for %{pid: pid} <- owned do
+          Exile.Process.kill(sub.proc, :sigkill)
+          assert Subprocess.group_gone?(pid, System.monotonic_time(:millisecond) + 5_000)
+        end
+
+        Subprocess.kill_thread("t1", programs)
+        assert Subprocess.group_gone?(job, System.monotonic_time(:millisecond) + 5_000)
+        assert Orphans.gone?(job)
+      end
+    end
+
+    @tag skip: is_nil(System.find_executable("ps"))
+    test "on macOS, a job of a program that is no agent stays once it leaves its group" do
+      FakeSystemd.install!(os_type: {:unix, :darwin})
+      start_orphans!()
+      {sub, job} = start_moved(scope: false)
+      Subprocess.stop(sub)
+      refute Orphans.gone?(job)
+    end
+
+    @tag skip: is_nil(System.find_executable("ps"))
+    test "a pid that is another process by now is not ended with an agent" do
+      {_sub, job} = start_moved(scope: false)
+      Orphans.end_started([{job, "Mon Dec 21 10:00:00 2026"}], :sigkill)
+      refute Orphans.gone?(job)
+    end
+
     # As `@moved_job`, a job that notes a SIGTERM in `file`, then runs `on_term`.
     defp asking_job(file, on_term) do
       trap = ~s(trap 'touch "$0"; #{on_term}' TERM; echo $$; exec >/dev/null 2>&1 </dev/null; )
