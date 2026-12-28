@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
+  type ProviderInteractionMode,
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
@@ -959,7 +960,18 @@ export interface TuiQueuedMessage {
   readonly compacting?: boolean;
   /** The provider can neither take it into the running turn nor be stopped for it. */
   readonly mustWait?: boolean;
+  /** The mode it was sent in and runs in, when the thread is in another. */
+  readonly mode?: ProviderInteractionMode;
 }
+
+/** The mode a queued run names, when its thread is in another. */
+const otherMode = (
+  run: Pick<OrchestrationV2ThreadProjection["runs"][number], "interactionMode">,
+  thread: Pick<OrchestrationV2ThreadProjection["thread"], "interactionMode">,
+): Pick<TuiQueuedMessage, "mode"> =>
+  run.interactionMode === undefined || run.interactionMode === thread.interactionMode
+    ? {}
+    : { mode: run.interactionMode };
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
 export type TuiMessageIntent = "queued_turn" | "steer" | "promoted_queued_to_steer";
@@ -1420,6 +1432,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               held: queuedRuns.get(message.runId)!.queueHeld === true,
               ...(compacting ? { compacting } : {}),
               ...(mustWait ? { mustWait } : {}),
+              ...otherMode(queuedRuns.get(message.runId)!, thread),
             } satisfies TuiQueuedMessage,
           }
         : {}),

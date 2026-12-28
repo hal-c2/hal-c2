@@ -295,10 +295,7 @@ describe("what a message that waits was sent with", () => {
     ctx.host!.dispatch("composer.model.select", { instanceId: "codex", model });
     await settle(ctx);
   };
-  /**
-   * What the MC was asked, in its order. A message names no mode: its turn runs in the
-   * one the thread was last given.
-   */
+  /** What the MC was asked, in its order; each message with the mode it names. */
   const asked = (ctx: UploadWorld) =>
     ctx.fake!.calls.flatMap(({ method, args }): unknown[] => {
       if (method === "sendReply") {
@@ -322,9 +319,9 @@ describe("what a message that waits was sent with", () => {
     await send(ctx, "review this");
     await mode(ctx, "default");
     expect(composer(ctx).interactionModeLabel).toBe("Build");
-    expect(asked(ctx)).toEqual([]);
+    expect(asked(ctx)).toEqual(["mode default"]);
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
+    expect(asked(ctx)).toEqual(["mode default", ["review this", "plan", null]]);
     expect(composer(ctx).interactionModeLabel).toBe("Build");
     expect(kept(ctx)[0]).toBe("default");
   });
@@ -340,14 +337,14 @@ describe("what a message that waits was sent with", () => {
     await endUpload(ctx, done("pending-a"));
     await mode(ctx, "default");
     await pick(ctx, "gpt-5-codex");
-    expect(asked(ctx)).toEqual([["review this", "plan", null]]);
+    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
     ctx.fake!.override("sendReply", async () => undefined);
     await reconnect(ctx, 0);
     expect(asked(ctx)).toEqual([
       ["review this", "plan", null],
+      "mode default",
       ["review this", "plan", null],
       "model gpt-5-codex",
-      "mode default",
     ]);
     expect(composer(ctx).interactionModeLabel).toBe("Build");
     expect(kept(ctx)).toEqual(["default", "gpt-5-codex"]);
@@ -362,10 +359,10 @@ describe("what a message that waits was sent with", () => {
     await mode(ctx, "plan");
     await endUpload(ctx, done("pending-a"));
     expect(asked(ctx)).toEqual([
-      ["plan it", "plan", null],
       "mode default",
-      ["build it", "default", null],
       "mode plan",
+      ["plan it", "plan", null],
+      ["build it", "default", null],
     ]);
     expect([composer(ctx).interactionModeLabel, kept(ctx)[0]]).toEqual(["Plan", "plan"]);
   });
@@ -377,7 +374,7 @@ describe("what a message that waits was sent with", () => {
     await mode(ctx, "default");
     await open(ctx, "t2");
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
+    expect(asked(ctx)).toEqual(["mode default", ["review this", "plan", null]]);
     expect(callsTo(ctx, "setInteractionMode").map(({ args }) => args[0])).toEqual(["t1"]);
     await open(ctx, "t1");
     expect(composer(ctx).interactionModeLabel).toBe("Build");
@@ -394,17 +391,13 @@ describe("what a message that waits was sent with", () => {
     expect([composer(ctx).interactionModeLabel, kept(ctx)[0]]).toEqual(["Build", "default"]);
   });
 
-  it("comes back when the thread was switched to Build elsewhere", async () => {
+  it("goes in Plan when the thread was switched to Build elsewhere", async () => {
     const ctx = await start(planned());
     await attachByPath(ctx, "design.pdf");
     await send(ctx, "review this");
     await updateThread(ctx, (now) => withSelection(now, { interactionMode: "default" }));
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual([]);
-    expect(composer(ctx).text).toBe("review this");
-    expect(composer(ctx).notice).toBe(
-      "Not sent: This thread is in Build mode now. Check it and send again.",
-    );
+    expect(asked(ctx)).toEqual([["review this", "plan", null]]);
     expect(composer(ctx).interactionModeLabel).toBe("Build");
   });
 
@@ -454,7 +447,7 @@ describe("what a message that waits was sent with", () => {
     await send(ctx, "review this");
     ctx.host!.dispatch("composer.runtimeMode.set", { mode: "approval-required" });
     await settle(ctx);
-    // Lowered at once, not after the message as a mode or a model is.
+    // Lowered at once, not after the message as a model is.
     expect(asked(ctx)).toEqual(["access approval-required"]);
     await open(ctx, "t2");
     await endUpload(ctx, done("pending-a"));
