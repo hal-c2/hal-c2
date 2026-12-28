@@ -1058,7 +1058,7 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     ]
   }
 
-  step ~r/^an Antigravity thread in (?<mode>auto-accept edits|auto|full access)$/,
+  step ~r/^an? Antigravity thread in (?<mode>auto-accept edits|auto|full access)$/,
        %{args: [mode]} = context do
     antigravity_thread(context, mode)
   end

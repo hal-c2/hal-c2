@@ -36,9 +36,9 @@ defmodule HalC2.CodexAllowancesPropTest do
   end
 
   property "a request is accepted unasked exactly when the user always allowed its kind",
-    numtests: HalC2.Prop.numtests(15),
+    numtests: HalC2.Prop.numtests(25),
     max_size: 25 do
-    forall cmds <- commands(__MODULE__) do
+    forall cmds <- more_commands(2, commands(__MODULE__)) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -107,16 +107,20 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   # n: the commands run so far, which number turns and requests. mode: the thread's access
   # mode. turn: the running turn's, or nil. given_in: the mode of the latest turn, which
-  # `allowed` was given in. open: the requests waiting on the user.
+  # `allowed` was given in. open: the requests waiting on the user. once: every request whose
+  # kind was ever allowed, which are asked again the most: an allowance that outlives its
+  # end shows on no other.
   def initial_state,
-    do: %{n: 0, mode: hd(@modes), turn: nil, given_in: nil, allowed: [], open: []}
+    do: %{n: 0, mode: hd(@modes), turn: nil, given_in: nil, allowed: [], open: [], once: []}
 
   def command(%{turn: nil} = state) do
     n = state.n + 1
 
     frequency([
       {6, {:call, __MODULE__, :turn, [n, oneof([state.mode, elements(@modes)])]}},
-      {1, {:call, __MODULE__, :end_session, [n, oneof([:released, :exited])]}}
+      # A session's end shows only on what it ends.
+      {if(state.allowed == [], do: 1, else: 6),
+       {:call, __MODULE__, :end_session, [n, oneof([:released, :exited])]}}
     ])
   end
 
@@ -129,10 +133,21 @@ defmodule HalC2.CodexAllowancesPropTest do
         {1, {:call, __MODULE__, :move, [n, elements(@modes)]}},
         {2, {:call, __MODULE__, :stop, [n]}}
       ] ++
-        for {id, _kind} <- state.open do
+        for(
+          {ask, from} <- state.once,
+          do: {6, {:call, __MODULE__, :ask, [n, ask, from]}}
+        ) ++
+        for {id, _kind, _ask} <- state.open do
           {4,
            {:call, __MODULE__, :answer,
-            [n, id, elements(~w(acceptForSession acceptAlways accept decline))]}}
+            [
+              n,
+              id,
+              frequency([
+                {4, oneof(~w(acceptForSession acceptAlways))},
+                {1, oneof(~w(accept decline))}
+              ])
+            ]}}
         end
     )
   end
@@ -160,15 +175,23 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   defp moved(state, :ask, n, [ask, from]) do
     kind = kind(ask, from)
-    if kind in state.allowed, do: state, else: %{state | open: [{n, kind} | state.open]}
+
+    if kind in state.allowed,
+      do: state,
+      else: %{state | open: [{n, kind, {ask, from}} | state.open]}
   end
 
   defp moved(state, :answer, _n, [id, decision]) do
-    {{_, kind}, open} = List.keytake(state.open, id, 0)
+    {{_, kind, ask}, open} = List.keytake(state.open, id, 0)
     always? = decision in ~w(acceptForSession acceptAlways) and kind != nil
 
     if always? and state.mode == state.turn,
-      do: %{state | open: open, allowed: [kind | state.allowed]},
+      do: %{
+        state
+        | open: open,
+          allowed: [kind | state.allowed],
+          once: Enum.uniq([ask | state.once])
+      },
       else: %{state | open: open}
   end
 
