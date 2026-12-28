@@ -1451,18 +1451,17 @@ defmodule HalC2.PullRequests do
       ref,
       "checks",
       fn
-        %{kind: "gitlab"} = project, ctx ->
+        %{kind: kind} = project, ctx when kind in ["gitlab", "bitbucket"] ->
+          host = if kind == "gitlab", do: GitLab, else: Bitbucket
+
           answer(
             remembered(project, ctx.number, :checks, @detail_ttl, ref, fn ->
-              GitLab.checks(project, ctx.number)
+              host.checks(project, ctx.number)
             end)
           )
 
         %{kind: "azure-devops"} = project, ctx ->
           Azure.checks(project, ctx.number)
-
-        %{kind: "bitbucket"} = project, ctx ->
-          Bitbucket.checks(project, ctx.number)
 
         %{kind: "forgejo"}, ctx ->
           Forgejo.checks(ctx)

@@ -1985,6 +1985,50 @@ defmodule HalC2.PullRequestsTest do
       assert calls(dir, "pr view") == []
     end
 
+    test "a Bitbucket pull request is kept until something is done to it", %{dir: dir} do
+      alias HalC2.Test.FakeBitbucketPull
+      fake = FakeBitbucketPull.start()
+      names = ~w(HAL_C2_BITBUCKET_API_BASE_URL HAL_C2_BITBUCKET_ACCESS_TOKEN)
+      saved = for name <- names, do: {name, System.get_env(name)}
+      for {name, value} <- Enum.zip(names, [fake.base, "token"]), do: System.put_env(name, value)
+
+      on_exit(fn ->
+        for {name, value} <- saved,
+            do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
+      end)
+
+      project!(dir, "shop", "https://bitbucket.org/acme/shop.git")
+      ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
+      asked = fn -> length(HalC2.Test.FakeHttp.requests(fake.log)) end
+
+      assert {:ok, %{"provider" => "bitbucket", "title" => "Cart totals"}} =
+               PullRequests.detail(ref)
+
+      assert {:ok, %{"checks" => [%{"name" => "Build"}]}} = PullRequests.checks(ref)
+      reads = asked.()
+      assert {:ok, _} = PullRequests.detail(ref)
+      assert {:ok, %{"checks" => [%{"name" => "Build"}]}} = PullRequests.checks(ref)
+      assert asked.() == reads
+
+      review = Map.merge(ref, %{"verdict" => "approve", "body" => "", "comments" => []})
+      on_a_line = %{"path" => "a", "line" => 1, "side" => "RIGHT", "body" => "Why?"}
+
+      assert {:error, %{"reason" => "provider-unsupported"}} =
+               PullRequests.submit_review(%{review | "comments" => [on_a_line]})
+
+      assert {:error, _} = PullRequests.submit_review(%{review | "verdict" => "comment"})
+      assert {:error, _} = PullRequests.submit_review(Map.put(review, "commitId", "abc"))
+
+      assert {:error, _} =
+               PullRequests.run_action(%{ref | "number" => "7/x"} |> Map.put("action", "close"))
+
+      assert FakeBitbucketPull.posts(fake) == []
+
+      close = Map.put(ref, "action", "close")
+      assert {:ok, _} = PullRequests.run_action(close)
+      assert {:ok, %{"state" => "closed"}} = PullRequests.detail(ref)
+    end
+
     test "a refresh of review marks alone leaves the other reads", %{dir: dir} do
       alias HalC2.PullRequests.Reads
       rules!(dir, [viewer_rule(), detail_rule("Widgets")])
