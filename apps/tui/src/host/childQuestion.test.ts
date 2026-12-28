@@ -137,6 +137,33 @@ describe("a subagent's question on its parent", () => {
     expect(recorded(ctx, "respondUserInput")).toEqual([[CHILD, "r1", { colour: "Teal" }]]);
   });
 
+  it("is no longer read once the user goes straight to another thread", async () => {
+    const ctx = await waiting();
+    // The other thread is in the client's cache, so it opens without a moment of no thread at all.
+    ctx.fake!.emitThread({ ...thread(), id: "t2", title: "Checkout" } as never);
+    const shell = ctx.fake!.latestShell();
+    const [parent] = shell.threads;
+    ctx.fake!.emitShell({
+      ...shell,
+      threads: [
+        ...shell.threads,
+        { ...parent, id: "t2", title: "Checkout", childRequest: undefined },
+      ],
+    } as never);
+    await settle();
+    expect(ctx.fake!.followedThreadIds()).toEqual(["t1", CHILD]);
+
+    ctx.host!.dispatch("thread.open", { key: "t2" });
+    await settle();
+    expect(ctx.fake!.followedThreadIds()).toEqual(["t2"]);
+
+    // Back on the parent, its subagent still waits for the answer.
+    ctx.host!.dispatch("thread.open", { key: "t1" });
+    await settle();
+    expect(ctx.fake!.followedThreadIds()).toEqual(["t1", CHILD]);
+    expect(row(ctx)).toBe("Tax tests asks: Which colour?");
+  });
+
   it("waits behind the thread's own question", async () => {
     const ctx = await waiting();
     ctx.fake!.emitThread({

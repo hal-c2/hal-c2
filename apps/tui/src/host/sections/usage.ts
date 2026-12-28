@@ -1,11 +1,13 @@
 import {
+  PROVIDER_DISPLAY_NAMES,
   USAGE_CONTRACT_VERSION,
   USAGE_MERGE_COMPATIBLE_SINCE,
+  type UsageBucket,
   type UsageSource,
   type UsageSourceAccount,
   type UsageSummary,
 } from "@hal-c2/contracts";
-import { formatTokens, formatUsd } from "@hal-c2/shared/usageFormat";
+import { formatPercent, formatTokens, formatUsd } from "@hal-c2/shared/usageFormat";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import {
@@ -15,6 +17,7 @@ import {
   type UsageViewStore,
 } from "../usageViewSetting.ts";
 import { environmentOf, errorText, plural, type Machine } from "./shared.ts";
+import { bars, usageSteps } from "./usageBars.ts";
 
 const WINDOW_LABELS: Readonly<Record<UsageView["days"], string>> = {
   1: "past 24 hours",
@@ -29,7 +32,34 @@ type Answer =
   | { readonly status: "failed"; readonly message: string }
   | { readonly status: "ready"; readonly summary: UsageSummary };
 
-const PROVIDERS: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok" };
+/** One window's answers by machine: figures of different windows are never added up. */
+interface Period {
+  readonly days: UsageView["days"];
+  readonly input: ReturnType<typeof windowInput>;
+  readonly answers: Map<string, Answer>;
+}
+
+/** The id usage counts a provider's driver under. */
+export const usageProviderOf = (driver: string): string =>
+  driver === "claudeAgent" ? "claude" : driver;
+
+const PROVIDERS: ReadonlyMap<string, string> = new Map(
+  Object.entries(PROVIDER_DISPLAY_NAMES).map(([driver, name]) => [
+    usageProviderOf(driver),
+    name ?? driver,
+  ]),
+);
+
+/** The view with a provider hidden from usage, or shown again. */
+export const toggleProvider = (view: UsageView, provider: string): UsageView => {
+  const hidden = view.hidden ?? [];
+  return {
+    ...view,
+    hidden: hidden.includes(provider)
+      ? hidden.filter((id) => id !== provider)
+      : [...hidden, provider],
+  };
+};
 
 const day = (ms: number, timeZone: string): string =>
   new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" }).format(new Date(ms));
@@ -41,11 +71,18 @@ interface ProviderTotal {
   readonly inTotals: boolean;
   /** What each account the source pools used, most tokens first, as the MC sums them. */
   readonly accounts: readonly UsageSourceAccount[];
+  /** What each model used. */
+  readonly models: Map<string, { tokens: number; costUsd: number; unpriced: boolean }>;
+  /** Whether a source of it is still being read again: its figures are the last saved ones. */
+  readonly refreshing: boolean;
+  readonly sessions: number;
   requests: number;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
   unpricedRecords: number;
+  /** The tokens `costUsd` leaves out because their model has no known price. */
+  unpricedTokens: number;
 }
 
 /** One environment's answer for the totals, and the label its notices name it by. */
@@ -63,7 +100,23 @@ export interface MergedUsage {
   readonly skippedRecords: number;
   /** `<label>: <directory>` for each source a newer read of another environment counts. */
   readonly duplicates: readonly string[];
+  /** Every provider with usage by name, the hidden ones too. */
+  readonly providers: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  /** Whether usage of a provider this app does not know was left out. */
+  readonly leftOut: boolean;
+  /** What `totals` adds up, but for the plugin sources other sources already count. */
+  readonly counted: readonly UsageBucket[];
 }
+
+const tokensIn = ({ totals }: UsageBucket): number =>
+  totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens;
+
+/** A bucket's tokens without a price; an older server gives only its count of records. */
+const unpricedTokensOf = (bucket: UsageBucket): number =>
+  bucket.unpricedTokens ??
+  (bucket.records > 0
+    ? ((tokensIn(bucket) + bucket.totals.outputTokens) * bucket.unpricedRecords) / bucket.records
+    : 0);
 
 /** The transcript directory a source read, as the desktop keys it. */
 const fingerprintOf = (source: UsageSource): string => {
@@ -81,11 +134,31 @@ const readAt = (summary: UsageSummary): number => {
  * (the lower id on a tie) owns each transcript directory, so a directory two
  * environments read counts once, and an environment keeps only the providers
  * whose directories it owns. A provider an answer names no source for is kept.
+ * The `hidden` providers, and those this app does not know and no plugin names,
+ * are taken out before anything is added up.
  */
-export function mergeUsage(contributions: readonly UsageContribution[]): MergedUsage {
-  const newest = contributions.toSorted(
+export function mergeUsage(
+  contributions: readonly UsageContribution[],
+  hidden: readonly string[] = [],
+): MergedUsage {
+  const sorted = contributions.toSorted(
     (a, b) => readAt(b.summary) - readAt(a.summary) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
+  const labels = new Map(PROVIDERS);
+  for (const source of sorted.toReversed().flatMap(({ summary }) => summary.sources))
+    if (source.label !== undefined) labels.set(source.fingerprint.provider, source.label);
+  const used = new Set(
+    sorted.flatMap(({ summary }) => summary.buckets.map((bucket) => bucket.provider)),
+  );
+  const counts = (provider: string) => labels.has(provider) && !hidden.includes(provider);
+  const newest = sorted.map((contribution) => ({
+    ...contribution,
+    summary: {
+      ...contribution.summary,
+      sources: contribution.summary.sources.filter((each) => counts(each.fingerprint.provider)),
+      buckets: contribution.summary.buckets.filter((each) => counts(each.provider)),
+    },
+  }));
   const owners = new Map<string, string>();
   const duplicates: string[] = [];
   for (const contribution of newest) {
@@ -100,8 +173,10 @@ export function mergeUsage(contributions: readonly UsageContribution[]): MergedU
     }
   }
 
-  const labels = new Map<string, string>();
   const aside = new Set<string>();
+  const refreshing = new Set<string>();
+  const sessions = new Map<string, number>();
+  const added: UsageBucket[] = [];
   const accounts = new Map<string, Map<string, UsageSourceAccount>>();
   const totals = new Map<string, ProviderTotal>();
   let skippedRecords = 0;
@@ -115,7 +190,8 @@ export function mergeUsage(contributions: readonly UsageContribution[]): MergedU
     for (const source of owned) {
       const provider = source.fingerprint.provider;
       skippedRecords += source.malformedRecords ?? 0;
-      if (source.label !== undefined && !labels.has(provider)) labels.set(provider, source.label);
+      sessions.set(provider, (sessions.get(provider) ?? 0) + (source.distinctSessions ?? 0));
+      if (source.refreshing) refreshing.add(provider);
       if (source.countsInTotals === false) aside.add(provider);
       const named = accounts.get(provider) ?? new Map<string, UsageSourceAccount>();
       for (const account of source.accounts ?? []) {
@@ -141,28 +217,38 @@ export function mergeUsage(contributions: readonly UsageContribution[]): MergedU
         label: bucket.provider,
         inTotals: true,
         accounts: [],
+        models: new Map(),
+        refreshing: false,
+        sessions: 0,
         requests: 0,
         inputTokens: 0,
         outputTokens: 0,
         costUsd: 0,
         unpricedRecords: 0,
+        unpricedTokens: 0,
       };
-      total.inputTokens +=
-        bucket.totals.uncachedInputTokens +
-        bucket.totals.cachedInputTokens +
-        bucket.totals.cacheCreationTokens;
+      added.push(bucket);
+      const model = total.models.get(bucket.model) ?? { tokens: 0, costUsd: 0, unpriced: true };
+      model.tokens += tokensIn(bucket) + bucket.totals.outputTokens;
+      model.costUsd += bucket.costUsd;
+      model.unpriced &&= bucket.unpricedRecords >= bucket.records;
+      total.models.set(bucket.model, model);
+      total.inputTokens += tokensIn(bucket);
       // Reasoning is part of output already.
       total.outputTokens += bucket.totals.outputTokens;
       total.costUsd += bucket.costUsd;
       total.unpricedRecords += bucket.unpricedRecords;
+      total.unpricedTokens += unpricedTokensOf(bucket);
       total.requests += bucket.records;
       totals.set(bucket.provider, total);
     }
   }
   const listed = [...totals.values()].map((total): ProviderTotal => ({
     ...total,
-    label: labels.get(total.provider) ?? PROVIDERS[total.provider] ?? total.provider,
+    label: labels.get(total.provider) ?? total.provider,
     inTotals: !aside.has(total.provider),
+    refreshing: refreshing.has(total.provider),
+    sessions: sessions.get(total.provider) ?? 0,
     accounts: [...(accounts.get(total.provider)?.values() ?? [])].toSorted(
       (a, b) => b.totalTokens - a.totalTokens,
     ),
@@ -173,6 +259,11 @@ export function mergeUsage(contributions: readonly UsageContribution[]): MergedU
     ),
     skippedRecords,
     duplicates,
+    providers: [...used]
+      .flatMap((id) => (labels.has(id) ? [{ id, label: labels.get(id)! }] : []))
+      .toSorted((a, b) => a.label.localeCompare(b.label)),
+    leftOut: [...used].some((id) => !labels.has(id)),
+    counted: added.filter((bucket) => !aside.has(bucket.provider)),
   };
 }
 
@@ -212,6 +303,10 @@ const fit = (summary: UsageSummary): "older" | "newer" | "ok" => {
   return version > USAGE_CONTRACT_VERSION ? "newer" : "ok";
 };
 
+/** A share in percent; one too small to show as a figure is not shown as none. */
+const shareText = (share: number): string =>
+  share < 0.0005 ? "less than 0.1%" : formatPercent(share);
+
 const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
   choices[(choices.indexOf(current) + 1) % choices.length]!;
 
@@ -222,15 +317,21 @@ const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
  * subscription bills. The metric and the window (past 24 hours to 90 days)
  * are the user's to choose and are kept on this device. Every machine the MC
  * reaches is read and added up, each answering as it finishes; one machine
- * can be chosen alone.
+ * can be chosen alone, and providers can be hidden from every figure.
+ *
+ * A window not held yet is asked for with what the MC last saved of it, shown
+ * dimmed and marked as refreshing until the exact totals land. The window shown
+ * before stays, dimmed under its own name, until the new one has figures.
  */
 export function usageSection(host: SectionHost, views: UsageViewStore): SettingsSection {
   let view = views.load();
   let machines: Machine[] = [];
   /** The machine chosen alone; null adds them all up. */
   let scope: string | null = null;
-  let answers = new Map<string, Answer>();
-  let input: ReturnType<typeof windowInput> | null = null;
+  /** The window on the page. */
+  let shown: Period | null = null;
+  /** A window asked for that has no figures yet, while `shown` still has some. */
+  let coming: Period | null = null;
   let generation = 0;
 
   const targets = () =>
@@ -256,42 +357,213 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
         if (scope !== null && !found.some((machine) => machine.id === scope)) scope = null;
         const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
         const asking = windowInput(view.days, host.now(), timeZone);
-        input = asking;
-        const previous = answers;
-        answers = new Map();
+        const chosen = targets();
+        const held = shown?.days === view.days ? shown.answers : null;
+        const period: Period = { days: view.days, input: asking, answers: new Map() };
+        const { answers } = period;
+        const statuses = () => chosen.map((machine) => answers.get(machine.id)?.status);
+        const waits =
+          held === null &&
+          chosen.some((machine) => shown?.answers.get(machine.id)?.status === "ready");
+        if (!waits) shown = period;
+        coming = waits ? period : null;
+        /** Puts the new window on the page once it has figures, or none are to come. */
+        const arrive = () => {
+          if (
+            coming === period &&
+            (statuses().includes("ready") || !statuses().includes("scanning"))
+          ) {
+            shown = period;
+            coming = null;
+          }
+          host.refresh();
+        };
+        const land = (machine: Machine, answer: Answer) => {
+          if (asked !== generation) return;
+          answers.set(machine.id, answer);
+          arrive();
+        };
         const reads: Promise<unknown>[] = [];
-        for (const machine of targets()) {
+        for (const machine of chosen) {
           if (!machine.online) {
             answers.set(machine.id, { status: "failed", message: "offline" });
             continue;
           }
           // The last numbers stay until the new ones land.
-          const before = previous.get(machine.id);
-          answers.set(machine.id, before?.status === "ready" ? before : { status: "scanning" });
+          const last = held?.get(machine.id);
+          const before = last?.status === "ready" ? last : null;
+          answers.set(machine.id, before ?? { status: "scanning" });
           const environment = environmentOf(machine);
+          const ask = (extra: object) =>
+            host.client.mcRead<UsageSummary>(
+              "server.getUsageSummary",
+              { ...asking, ...extra },
+              environment,
+            );
           const prices = refresh
             ? host.client.mcCall("server.refreshUsageRates", {}, environment).catch(() => undefined)
             : Promise.resolve();
           reads.push(
             prices
-              .then(() =>
-                host.client.mcRead<UsageSummary>("server.getUsageSummary", asking, environment),
-              )
+              .then(() => ask(before === null ? { provisional: true } : {}))
+              .then((summary) => {
+                const saved = summary.sources.some((source) => source.refreshing);
+                if (before !== null || !saved || asked !== generation) return summary;
+                land(machine, { status: "ready", summary });
+                return ask({});
+              })
               .then(
                 (summary): Answer => ({ status: "ready", summary }),
                 (cause: unknown): Answer => ({ status: "failed", message: errorText(cause) }),
               )
-              .then((answer) => {
-                if (asked !== generation) return;
-                answers.set(machine.id, answer);
-                host.refresh();
-              }),
+              .then((answer) => land(machine, answer)),
           );
         }
-        host.refresh();
+        arrive();
         return Promise.all(reads);
       }),
     );
+  };
+
+  /** The merged figures of a window: its label and bars, each provider, then the total. */
+  const figures = (merged: MergedUsage, period: Period, narrowed: boolean): SectionItem[] => {
+    const items: SectionItem[] = [];
+    const by = view.metric === "tokens";
+    const tokensOf = (total: ProviderTotal) => total.inputTokens + total.outputTokens;
+    const amountOf = (total: ProviderTotal) => (by ? tokensOf(total) : total.costUsd);
+    const written = (amount: number) => (by ? `${formatTokens(amount)} tokens` : formatUsd(amount));
+    const sum = (list: readonly ProviderTotal[], of: (total: ProviderTotal) => number) =>
+      list.reduce((all, total) => all + of(total), 0);
+    const all = merged.totals.toSorted(
+      (a, b) => Number(b.inTotals) - Number(a.inTotals) || amountOf(b) - amountOf(a),
+    );
+    const totals = all.filter((total) => total.inTotals);
+    /** Whether figures are the last ones while newer are read: these, or the whole window. */
+    const old = (list: readonly ProviderTotal[]) =>
+      coming !== null || list.some((total) => total.refreshing);
+    const tone = (list: readonly ProviderTotal[]) => (old(list) ? "dim" : "text");
+
+    if (merged.duplicates.length > 0)
+      items.push({
+        kind: "note",
+        text: `Counted once across environments sharing a transcript directory: ${merged.duplicates.join(", ")}`,
+      });
+    if (merged.skippedRecords > 0)
+      items.push({
+        kind: "note",
+        tone: "warning",
+        text: `Skipped ${plural(merged.skippedRecords, "session record")} that could not be read.`,
+      });
+    if (merged.leftOut)
+      items.push({
+        kind: "note",
+        tone: "warning",
+        text: "Usage of a provider this app does not know is left out. Update this app to show it.",
+      });
+    items.push({
+      kind: "note",
+      text: `${period.input.sinceDay} to ${period.input.untilDay} · ${WINDOW_LABELS[period.days]} · estimated at API prices`,
+    });
+    const unpriced = sum(totals, (total) => total.unpricedTokens);
+    if (unpriced > 0)
+      items.push({
+        kind: "note",
+        tone: "warning",
+        text: `The cost leaves out ${shareText(unpriced / sum(totals, tokensOf))} of the tokens: their models have no known price.`,
+      });
+    const steps = usageSteps(
+      { ...period.input, days: period.days },
+      merged.counted,
+      merged.counted.map((bucket) =>
+        by ? tokensIn(bucket) + bucket.totals.outputTokens : bucket.costUsd,
+      ),
+    );
+    if (steps !== null && steps.values.some((value) => value > 0))
+      items.push({
+        kind: "note",
+        tone: tone(totals),
+        text: `${steps.label} ${bars(steps.values)} most ${written(Math.max(...steps.values))}`,
+      });
+    if (all.length === 0)
+      items.push({
+        kind: "note",
+        text:
+          merged.providers.length > 0
+            ? "Every provider with usage in this window is hidden."
+            : "No usage in this window.",
+      });
+    const whole = sum(totals, amountOf);
+    for (const total of all) {
+      items.push({ kind: "blank" });
+      items.push({
+        kind: "heading",
+        ...(old([total]) ? { tone: "dim" as const } : {}),
+        text: [
+          total.inTotals ? total.label : `${total.label} (not in total)`,
+          narrowed && total.inTotals && whole > 0
+            ? `${shareText(amountOf(total) / whole)} of ${by ? "tokens" : "cost"}`
+            : null,
+          total.refreshing ? "refreshing" : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+      if (!total.inTotals) items.push({ kind: "note", text: plural(total.requests, "request") });
+      items.push({
+        kind: "note",
+        tone: tone([total]),
+        text: [
+          `${formatTokens(tokensOf(total))} tokens`,
+          `${formatTokens(total.inputTokens)} in`,
+          `${formatTokens(total.outputTokens)} out`,
+          total.sessions > 0 ? plural(total.sessions, "session") : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+      items.push({
+        kind: "note",
+        tone: tone([total]),
+        text: [
+          `${formatUsd(total.costUsd)} estimated`,
+          total.unpricedRecords > 0
+            ? `${plural(total.unpricedRecords, "response")} without a known price`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+      for (const [name, model] of [...total.models].toSorted(([, a], [, b]) =>
+        by ? b.tokens - a.tokens : b.costUsd - a.costUsd || b.tokens - a.tokens,
+      ))
+        items.push({
+          kind: "note",
+          indent: 2,
+          tone: tone([total]),
+          text: `${name} · ${formatTokens(model.tokens)} tokens · ${model.unpriced ? "no known price" : formatUsd(model.costUsd)}`,
+        });
+      for (const account of total.accounts)
+        items.push({
+          kind: "note",
+          tone: tone([total]),
+          text: `  ${account.account} · ${plural(account.requests, "request")} · ${formatTokens(account.totalTokens)} tokens · ${formatUsd(account.costUsd)}`,
+        });
+    }
+    if (totals.length > 1 || all.length > totals.length || (narrowed && totals.length > 0)) {
+      const sessions = sum(totals, (total) => total.sessions);
+      items.push({ kind: "blank" });
+      items.push({
+        kind: "note",
+        tone: tone(totals),
+        text: [
+          by ? `Total ${written(whole)}` : `Total ${written(whole)} estimated`,
+          sessions > 0 ? plural(sessions, "session") : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+    }
+    return items;
   };
 
   return {
@@ -310,8 +582,8 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
       view = views.load();
       machines = [];
       scope = null;
-      answers = new Map();
-      input = null;
+      shown = null;
+      coming = null;
       read();
     },
     close: () => {
@@ -350,17 +622,18 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
           },
         });
       }
-      items.push({ kind: "blank" });
 
       const chosen = targets();
+      const answerOf = (machine: Machine) => shown?.answers.get(machine.id);
       const spread = chosen.length > 1;
       const labelOf = (machine: Machine) => machine.label;
+      const notes: SectionItem[] = [];
       const ready: UsageContribution[] = [];
       for (const machine of chosen) {
-        const answer = answers.get(machine.id);
+        const answer = answerOf(machine);
         if (answer === undefined) continue;
         if (answer.status === "failed") {
-          items.push({
+          notes.push({
             kind: "note",
             tone: "error",
             text: spread
@@ -368,15 +641,15 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
               : `This environment could not report usage. ${answer.message}`,
           });
         } else if (answer.status === "scanning") {
-          if (spread) items.push({ kind: "note", text: `${labelOf(machine)} is still scanning.` });
+          if (spread) notes.push({ kind: "note", text: `${labelOf(machine)} is still scanning.` });
         } else if (fit(answer.summary) === "newer") {
-          items.push({
+          notes.push({
             kind: "note",
             tone: "warning",
             text: `${labelOf(machine)} reports usage in a newer format. Update this app to show it.`,
           });
         } else if (fit(answer.summary) === "older") {
-          items.push({
+          notes.push({
             kind: "note",
             tone: "warning",
             text: `${labelOf(machine)} runs an older server version and is excluded from totals.`,
@@ -385,78 +658,38 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
           ready.push({ id: machine.id, label: labelOf(machine), summary: answer.summary });
         }
       }
-      const reading = chosen.some((machine) => answers.get(machine.id)?.status === "scanning");
-      const failed = chosen.some((machine) => answers.get(machine.id)?.status === "failed");
-      if (ready.length === 0) {
-        if (reading && (!spread || !failed)) items.push({ kind: "note", text: "Reading usage…" });
-      } else {
-        const merged = mergeUsage(ready);
-        if (merged.duplicates.length > 0)
+      const hidden = view.hidden ?? [];
+      const merged = mergeUsage(ready, hidden);
+      const listed = [
+        ...merged.providers,
+        ...hidden
+          .filter((id) => !merged.providers.some((provider) => provider.id === id))
+          .map((id) => ({ id, label: PROVIDERS.get(id) ?? id })),
+      ];
+      const narrowed = listed.length > 1 || hidden.length > 0;
+      if (narrowed)
+        for (const { id, label } of listed)
           items.push({
-            kind: "note",
-            text: `Counted once across environments sharing a transcript directory: ${merged.duplicates.join(", ")}`,
+            kind: "row",
+            id: `provider-${id}`,
+            label,
+            value: hidden.includes(id) ? "hidden" : "shown",
+            run: () => choose(toggleProvider(view, id)),
           });
-        if (merged.skippedRecords > 0)
-          items.push({
-            kind: "note",
-            tone: "warning",
-            text: `Skipped ${plural(merged.skippedRecords, "session record")} that could not be read.`,
-          });
-        const by = view.metric === "tokens";
-        const tokensOf = (total: ProviderTotal) => total.inputTokens + total.outputTokens;
-        const all = merged.totals.toSorted(
-          (a, b) =>
-            Number(b.inTotals) - Number(a.inTotals) ||
-            (by ? tokensOf(b) - tokensOf(a) : b.costUsd - a.costUsd),
-        );
-        const totals = all.filter((total) => total.inTotals);
+      items.push({ kind: "blank" });
+      if (coming !== null && shown !== null)
         items.push({
           kind: "note",
-          text: `${input?.sinceDay ?? ""} to ${input?.untilDay ?? ""} · ${WINDOW_LABELS[view.days]} · estimated at API prices`,
+          text: `Reading the ${WINDOW_LABELS[coming.days]}… The ${WINDOW_LABELS[shown.days]} stay until then.`,
         });
-        if (all.length === 0) items.push({ kind: "note", text: "No usage in this window." });
-        for (const total of all) {
-          items.push({ kind: "blank" });
-          items.push({
-            kind: "heading",
-            text: total.inTotals ? total.label : `${total.label} (not in total)`,
-          });
-          if (!total.inTotals)
-            items.push({ kind: "note", text: plural(total.requests, "request") });
-          items.push({
-            kind: "note",
-            tone: "text",
-            text: `${formatTokens(total.inputTokens + total.outputTokens)} tokens · ${formatTokens(total.inputTokens)} in · ${formatTokens(total.outputTokens)} out`,
-          });
-          items.push({
-            kind: "note",
-            tone: "text",
-            text: [
-              `${formatUsd(total.costUsd)} estimated`,
-              total.unpricedRecords > 0
-                ? `${plural(total.unpricedRecords, "response")} without a known price`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          });
-          for (const account of total.accounts)
-            items.push({
-              kind: "note",
-              tone: "text",
-              text: `  ${account.account} · ${plural(account.requests, "request")} · ${formatTokens(account.totalTokens)} tokens · ${formatUsd(account.costUsd)}`,
-            });
-        }
-        if (totals.length > 1 || all.length > totals.length) {
-          items.push({ kind: "blank" });
-          items.push({
-            kind: "note",
-            tone: "text",
-            text: by
-              ? `Total ${formatTokens(totals.reduce((sum, total) => sum + tokensOf(total), 0))} tokens`
-              : `Total ${formatUsd(totals.reduce((sum, total) => sum + total.costUsd, 0))} estimated`,
-          });
-        }
+      items.push(...notes);
+
+      const reading = chosen.some((machine) => answerOf(machine)?.status === "scanning");
+      const failed = chosen.some((machine) => answerOf(machine)?.status === "failed");
+      if (ready.length === 0 || shown === null) {
+        if (reading && (!spread || !failed)) items.push({ kind: "note", text: "Reading usage…" });
+      } else {
+        items.push(...figures(merged, shown, narrowed));
       }
       items.push({ kind: "blank" });
       items.push({ kind: "row", id: "refresh", label: "Read usage again", run: () => read(true) });

@@ -415,7 +415,7 @@ Feature: Usage and limits
       And the usage of "server" is not counted
 
     # Upstream #10076: a provider this app does not know leaves the rest of the usage shown.
-    @shared @backlog @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: A provider this app does not know leaves the rest of usage shown
       Given "server" reports usage for a provider this app does not know, alongside Claude
       When the user views usage for all environments
@@ -423,7 +423,7 @@ Feature: Usage and limits
       And the unknown provider's usage is left out
 
     # Upstream #13991: a cost estimate says what share of its window has no price.
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A cost estimate says what share of its window has no price
       Given some usage in the past 90 days has no price
       When the user views cost for the past 90 days
@@ -465,7 +465,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #16970: the filter removes a provider before totals are made, not only its rows.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Usage can be narrowed to the providers the user picks
       Given usage has Codex and Claude sessions
       When the user filters usage to Claude only
@@ -473,7 +473,7 @@ Feature: Usage and limits
       And the shares are worked out again among what is shown
       And the choice is kept after usage is opened again
 
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A provider that appears after the user filtered usage is shown
       Given the user hid Codex from usage
       When OpenCode reports usage for the first time
@@ -487,7 +487,7 @@ Feature: Usage and limits
       Then usage answers at once with the Cursor figures last read, marked as refreshing
       And the fresh Cursor figures follow when they have been read
 
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: Only the figures still being read are dimmed
       Given Cursor's usage is refreshing and the other providers have answered
       When the user views usage
@@ -495,7 +495,7 @@ Feature: Usage and limits
       And the other providers' rows are not
       But a hidden provider that is refreshing dims nothing
 
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: Switching the period keeps the previous one on screen until the new one answers
       Given the user views cost for the past 7 days
       When the user switches to the past 30 days
@@ -586,7 +586,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #33993: opening the Usage page or switching periods blocked on a full transcript scan before showing any totals.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: The Usage page shows cached figures immediately while refreshing exact totals
       Given the MC has a completed usage scan saved from earlier
       When the user opens the Usage page or switches the time period
@@ -631,7 +631,7 @@ Feature: Usage and limits
       And the account that resets soonest comes first
 
     # Upstream #20349: accounts out of weekly allowance add no usable session quota to the pool.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: An account that spent its weekly allowance adds no session quota to the pool
       Given two Codex accounts with all their 5-hour quota left
       And one of them has spent its whole weekly allowance
@@ -676,7 +676,7 @@ Feature: Usage and limits
 
     # Upstream #25214: a pooled limit could show an older plan beside fresh quota, depending on the
     # order environments answered.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A pooled limit names the plan its freshest report gives
       Given "laptop" last reported the Claude account on the Team plan an hour ago
       And "server" reported the same account on the Max plan a minute ago
@@ -801,7 +801,7 @@ Feature: Usage and limits
         | 80%     | 30%  | under pace: headroom left for the rest of the window  |
 
     # Upstream #14477: pooled Limits bars lacked the even-pace mark single-account bars have.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A pooled limit marks where each account would be at an even pace
       Given two Codex accounts whose 5-hour windows are 25% and 75% through
       When the user views limits

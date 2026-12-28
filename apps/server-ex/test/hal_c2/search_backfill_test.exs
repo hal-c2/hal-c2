@@ -111,6 +111,36 @@ defmodule HalC2.SearchBackfillTest do
     assert Search.read?()
   end
 
+  # A thread imported from T3 Code has that prompt as the message's text.
+  test "the prompt an agent got for images without words is not indexed" do
+    prompt =
+      "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+
+    {"message", id, %{"s" => message}} = said("m1", nil, prompt)
+    images = Map.put(message, "attachments", [%{"id" => "a1", "type" => "image"}])
+
+    {:ok, _} =
+      Store.append([
+        {:thread, "th-images",
+         [
+           {"thread", "th-images", %{"s" => %{"id" => "th-images"}}},
+           {"message", id, %{"s" => images}},
+           said("m2", nil, "needle")
+         ]}
+      ])
+
+    :ok =
+      HalC2.StreamState.load_read(
+        Store.path(),
+        "th-images",
+        &Search.index_thread("th-images", &1)
+      )
+
+    _ = :sys.get_state(Store)
+    assert texts("needle") == ["needle"]
+    assert texts("attached files") == []
+  end
+
   # A rewind of a thread nobody has open, whose runs are on disk by then.
   test "what a rewind hides is not found, and is again once it is brought back" do
     {:ok, _} =

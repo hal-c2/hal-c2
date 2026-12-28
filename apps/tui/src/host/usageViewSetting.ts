@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 export interface UsageView {
   readonly metric: "cost" | "tokens";
   readonly days: 1 | 7 | 30 | 90;
+  /** The providers left out of every figure, so one that appears later is shown. */
+  readonly hidden?: readonly string[];
 }
 
 export const USAGE_METRICS: ReadonlyArray<UsageView["metric"]> = ["cost", "tokens"];
@@ -21,10 +23,14 @@ export interface UsageViewStore {
 
 /** A stored value read back; anything that is not a choice the page offers is the default. */
 export function parseUsageView(value: unknown): UsageView {
-  const kept = (value ?? {}) as { metric?: unknown; days?: unknown };
+  const kept = (value ?? {}) as { metric?: unknown; days?: unknown; hidden?: unknown };
+  const hidden = Array.isArray(kept.hidden)
+    ? kept.hidden.filter((id): id is string => typeof id === "string")
+    : [];
   return {
     metric: USAGE_METRICS.find((metric) => metric === kept.metric) ?? DEFAULT_USAGE_VIEW.metric,
     days: USAGE_WINDOWS.find((days) => days === kept.days) ?? DEFAULT_USAGE_VIEW.days,
+    ...(hidden.length > 0 ? { hidden } : {}),
   };
 }
 
