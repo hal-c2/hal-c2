@@ -1285,11 +1285,8 @@ pub fn register(steps: &mut Steps) {
             };
             let engine = world.engine();
             let raised = engine.children(background).into_iter().any(|face| {
-                let border = match engine.read_by_name(face, "border") {
-                    Value::Object(border) => real(world, border, "width"),
-                    _ => 0.0,
-                };
-                border > 0.0 && format!("{:?}", engine.read_by_name(face, "color")) != canvas
+                real(world, face, "border.width") > 0.0
+                    && format!("{:?}", engine.read_by_name(face, "color")) != canvas
             });
             expect!(raised, "\"{}\" does not stand out from the messages", c[0]);
             focus_conversation(world)?;
