@@ -163,13 +163,22 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
     target: Machine,
     change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
   ) => {
+    // A read still out may predate this change, so it does not land over it; the page
+    // reads again once the save is over, unless something newer has or the page closed.
+    const mine = ++generation;
+    const reread = () => {
+      if (mine === generation) load();
+    };
     host.refresh();
     void host.track(
       changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })).then(
-        () => host.status("Background activity saved.", "success"),
+        () => {
+          host.status("Background activity saved.", "success");
+          reread();
+        },
         (cause: unknown) => {
           host.status(`Could not save background activity: ${errorText(cause)}`, "error");
-          load();
+          reread();
         },
       ),
     );

@@ -289,9 +289,10 @@ export function providerEntries(options: EntriesOptions) {
           else send({ ...next, value, secret: null });
         },
       );
-    /** An empty field over a stored secret changes nothing: the page never shows what it holds. */
+    /** An empty field over a set secret changes nothing: the page never shows what it holds. */
+    const hidden = variable.redacted || (variable.sensitive && variable.value !== "");
     const typed = (value: string) => {
-      if (value === "" && variable.redacted) host.status(`${variable.name} was not changed.`);
+      if (value === "" && hidden) host.status(`${variable.name} was not changed.`);
       else send({ value, secret: null });
     };
     const items: SectionItem[] =

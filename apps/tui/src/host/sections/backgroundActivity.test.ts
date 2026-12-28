@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+
+import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { backgroundActivitySection } from "./backgroundActivity.ts";
+import type { SectionHost } from "../settingsSections.ts";
+
+const LOCAL = { id: "here", label: "Here", local: true, online: true };
+
+/** The page over a fake MC holding `settings`. */
+function pageOn(settings: Record<string, unknown>) {
+  const fake = fakeClient();
+  const document = { settings, version: 1 };
+  fake.settings.on("hal-c2.readSettings", () => ({ ...document }));
+  fake.settings.on("hal-c2.writeSettings", (payload) => {
+    document.settings = payload.settings;
+    document.version += 1;
+    return { version: document.version };
+  });
+  const calls = new Set<Promise<unknown>>();
+  const said: string[] = [];
+  const section = backgroundActivitySection({
+    client: fake.client,
+    machines: async () => [LOCAL],
+    refresh: () => {},
+    select: () => {},
+    status: (text: string) => said.push(text),
+    track: (call: Promise<unknown>) => {
+      calls.add(call);
+      void call.finally(() => calls.delete(call));
+      return call;
+    },
+  } as unknown as SectionHost);
+  const row = (id: string) => {
+    const item = section.page().items.find((each) => each.kind === "row" && each.id === id);
+    if (item?.kind !== "row") throw new Error(`no row ${id}`);
+    return item;
+  };
+  return {
+    fake,
+    document,
+    said,
+    section,
+    row,
+    settled: async () => {
+      while (calls.size > 0) await Promise.allSettled(calls);
+    },
+  };
+}
+
+test("a read asked before a change does not put the old value back over it", async () => {
+  const page = pageOn({ keepAwakeWhileAgentsWork: true });
+  page.section.open({});
+  await page.settled();
+  const read = page.fake.settings.hold("hal-c2.readSettings");
+  page.section.machinesChanged!();
+  await read.arrived;
+  page.row("keep-awake").run!();
+  read.release();
+  await page.settled();
+  expect(page.document.settings.keepAwakeWhileAgentsWork).toBe(false);
+  expect(page.row("keep-awake").value).toBe("off");
+});
+
+test("a save that fails shows what the machine still holds, and says so", async () => {
+  const page = pageOn({ keepAwakeWhileAgentsWork: true });
+  page.section.open({});
+  await page.settled();
+  const write = page.fake.settings.hold("hal-c2.writeSettings", () => true);
+  page.fake.settings.on("hal-c2.writeSettings", () => ({ version: 1 }));
+  page.row("keep-awake").run!();
+  expect(page.row("keep-awake").value).toBe("off");
+  await write.arrived;
+  write.release(new Error("disk full"));
+  await page.settled();
+  expect(page.row("keep-awake").value).toBe("on");
+  expect(page.said.join("\n")).toContain("disk full");
+});
