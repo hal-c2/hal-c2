@@ -232,7 +232,6 @@ Feature: Cursor
 
   # Upstream #17462: Cursor handoffs used a 128K fallback whatever window the model ran with; the
   # chosen window, or the catalog's default for the model, now sets the budget.
-  @backlog
   Scenario Outline: A handoff to Cursor is budgeted by the context window the model runs with
     Given "t1" is switched to a Cursor model whose catalog default context window is 1,000,000 tokens
     And <chosen>

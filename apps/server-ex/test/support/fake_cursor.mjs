@@ -262,7 +262,7 @@ const makeAgent = (options, resumed) => {
       runStore.settle(agentId, runId, "cancelled");
     },
     // The fill Cursor keeps on the agent's latest checkpoint: `control.contextFill`.
-    contextUsage: async () => control.contextFill,
+    contextUsage: async () => liveControl().contextFill,
     send: async (message, sendOptions) => {
       const settleRun = startRun();
       const images = typeof message === "string" ? [] : (message.images ?? []);

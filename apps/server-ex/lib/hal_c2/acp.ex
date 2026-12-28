@@ -3912,6 +3912,45 @@ defmodule HalC2.Acp do
     end)
   end
 
+  @doc """
+  The context window, in tokens, a Cursor model runs with under `selection`: the one the
+  user chose, else the catalog's default for the model. Nil when neither says (Cursor's
+  "auto" lists no window), and for every other driver.
+  """
+  @spec context_window(map | nil) :: pos_integer | nil
+  def context_window(%{"instanceId" => id, "model" => model} = selection) do
+    if driver(id) == "cursor" do
+      chosen =
+        for %{"id" => "contextWindow", "value" => value} <- List.wrap(selection["options"]),
+            do: value
+
+      listed =
+        for %{"slug" => ^model, "capabilities" => %{"optionDescriptors" => options}} <-
+              :persistent_term.get({__MODULE__, id, :models}, nil) || [],
+            %{"id" => "contextWindow"} = option <- options,
+            do: option["currentValue"]
+
+      Enum.find_value(chosen ++ listed, &window_tokens/1)
+    end
+  end
+
+  def context_window(_selection), do: nil
+
+  # Cursor names a window as "200k", "1m" or a plain count.
+  defp window_tokens(value) when is_binary(value) do
+    case Regex.run(~r/^(\d{1,9})([km]?)$/i, String.trim(value)) do
+      [_, count, unit] ->
+        scale = %{"" => 1, "k" => 1_000, "m" => 1_000_000}[String.downcase(unit)]
+        tokens = String.to_integer(count) * scale
+        if tokens > 0, do: tokens
+
+      nil ->
+        nil
+    end
+  end
+
+  defp window_tokens(_value), do: nil
+
   # The options a model offers, from the parameters the Cursor agent lists for it:
   # reasoning first, then
   # context size, fast mode and thinking; a true/false parameter is a switch. The

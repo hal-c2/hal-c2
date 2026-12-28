@@ -1420,6 +1420,96 @@ defmodule HalC2.Steps.Providers.Cursor do
     (error && get_in(error, ["failure", "message"])) || session["lastError"]
   end
 
+  # --- the handoff budget --------------------------------------------------------------
+
+  # The thread ran on a Cursor model with a window wider than either of the scenario's,
+  # which is what Cursor last reported of the conversation.
+  step ~r/^"(?<thread>[^"]+)" is switched to a Cursor model whose catalog default context window is 1,000,000 tokens$/,
+       %{args: [thread]} = context do
+    context = ready_cursor(context)
+
+    Acp.control(context, "cursor-cursor", %{
+      "parameters" => %{
+        "gpt-5" => [
+          %{"id" => "context", "values" => [%{"value" => "500k"}, %{"value" => "1m"}]}
+        ]
+      },
+      "variants" => %{
+        "gpt-5" => [%{"isDefault" => true, "params" => [%{"id" => "context", "value" => "1m"}]}]
+      }
+    })
+
+    assert Acp.check("cursor")["enabled"]
+
+    context
+    |> launch_cursor("hello", title: thread, model: "composer-2")
+    |> settled(1)
+    |> Map.put(:switched, %{"instanceId" => "cursor", "model" => "gpt-5"})
+    |> Map.put(:hand_over, &hand_over(&1, 10_000))
+  end
+
+  step "the user chose the 500,000 token window", context do
+    option = %{"id" => "contextWindow", "value" => "500k"}
+    put_in(context, [:switched, "options"], [option])
+  end
+
+  step("the user chose no window", context, do: context)
+
+  # A quarter of the window stays free, so a conversation just under three quarters full
+  # goes on with what it missed, and one just over them is replaced by the whole thread's.
+  step ~r/^the history is budgeted against (?<window>[\d,]+) tokens$/,
+       %{args: [window]} = context do
+    window = window |> String.replace(",", "") |> String.to_integer()
+    limit = div(window * 3, 4)
+    agent = context.handed["agentId"]
+
+    context = hand_over(context, limit - 2_000)
+    assert %{"agentId" => ^agent, "message" => missed} = context.handed
+    assert missed =~ "Work elsewhere"
+    refute missed =~ "hello"
+
+    context = hand_over(context, limit + 1)
+    assert %{"agentId" => fresh, "message" => whole} = context.handed
+    assert fresh != agent
+    assert whole =~ "Work elsewhere"
+    assert whole =~ "hello"
+    context
+  end
+
+  # A turn that leaves Cursor's conversation `held` tokens full, a turn of Codex's, and
+  # the message that hands Cursor what it missed: `handed` is what Cursor was sent.
+  defp hand_over(context, held) do
+    fill = %{"usedTokens" => held, "maxTokens" => 2_000_000}
+    Acp.control(context, "cursor-cursor", %{"contextFill" => fill})
+    earlier = %{"instanceId" => "cursor", "model" => "composer-2"}
+    codex = %{"instanceId" => "codex", "model" => "gpt-5.4"}
+
+    context =
+      context
+      |> next_turn("Fill the conversation", earlier)
+      |> next_turn("Work elsewhere", codex)
+      |> next_turn("Carry on", context.switched)
+
+    sent = log(context) |> Enum.filter(&(&1["event"] == "send")) |> List.last()
+    assert sent["model"]["id"] == "gpt-5"
+    assert sent["message"] =~ "Carry on"
+    Map.put(context, :handed, sent)
+  end
+
+  defp next_turn(context, text, selection) do
+    count = length(Acp.runs(context.threads[context.thread]))
+
+    context
+    |> Acp.follow_up(context.thread, text, %{"modelSelection" => selection})
+    |> settled(count + 1)
+  end
+
+  defp settled(context, count) do
+    runs = Acp.await_runs(context.threads[context.thread], count)
+    assert Enum.all?(runs, &(&1["status"] == "completed"))
+    context
+  end
+
   step "Cursor's catalog marks every variant of a model with a long context as Max Mode",
        context do
     sign_in("cursor")

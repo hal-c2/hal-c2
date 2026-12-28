@@ -549,7 +549,9 @@ defmodule HalC2.Orchestration.Handoff do
   The token budget of a run sending `message` to `provider_thread`'s conversation:
   `%{window, reported, reserve, held, message, text}`, where `window` is the context
   window the provider last reported. When it never did, `reported` is false and `window`
-  is the one its session gave for the message's `model` (`modelWindows`), or 128,000;
+  is the one its session gave for the message's `model` (`modelWindows`), or 128,000.
+  A message that names the `window` its own model runs with (`HalC2.Acp.context_window/1`)
+  goes by that one, as the last report can be of another model or another window;
   an earlier run's answer then keeps the reserve of that run's own model's window.
   `reserve` what stays free for
   the agent's own work (a quarter of the window, at least 16,000 tokens or half of it),
@@ -572,7 +574,7 @@ defmodule HalC2.Orchestration.Handoff do
     turns = own_turns(state, provider_thread)
     {from, used, reported, later} = newest_report(provider_thread, turns)
     window_of = &(reported || model_window(provider_thread, &1) || @assumed_window)
-    window = window_of.(message[:model])
+    window = window(message[:window]) || window_of.(message[:model])
     answer = &reserve(window_of.(get_in(&1, ["modelSelection", "model"])))
 
     runs =
