@@ -100,11 +100,12 @@ defmodule HalC2.Drives do
   @doc "Looks at the watched drives now, and returns once the threads to wake are being woken."
   @spec check() :: :ok
   def check do
-    {drives, silent} = read(GenServer.call(__MODULE__, :next))
+    asked = GenServer.call(__MODULE__, :next)
+    {drives, silent} = read(asked)
 
     GenServer.call(
       __MODULE__,
-      {:seen, drives, for({_, paths} <- silent, path <- paths, do: path)}
+      {:seen, asked, drives, for({_, paths} <- silent, path <- paths, do: path)}
     )
   end
 
@@ -162,11 +163,12 @@ defmodule HalC2.Drives do
     {:reply, asked, %{state | silent: Enum.reduce(resting, silent, rest)}}
   end
 
-  def handle_call({:seen, drives, unanswered}, _from, state) do
+  def handle_call({:seen, asked, drives, unanswered}, _from, state) do
     # One that has ended was sent, or was given up and is tried again.
     telling = Map.filter(state.telling, fn {_wake, pid} -> Process.alive?(pid) end)
     by_mount = Map.new(drives, &{&1.mount, &1})
-    silent = Map.drop(state.silent, Map.keys(by_mount))
+    # Any answer ends the wait, one that it is not mounted too.
+    silent = Map.drop(state.silent, asked -- unanswered)
 
     silent =
       for mount <- unanswered, into: silent do

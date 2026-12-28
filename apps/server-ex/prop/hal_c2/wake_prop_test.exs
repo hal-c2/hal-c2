@@ -21,6 +21,7 @@ defmodule HalC2.WakePropTest do
     refused; one of a subagent still at work, or put away, is no task;
   - deleting a subagent at work ends its task, failed for want of the run its wake asked
     for (`Delegation.child_gone/1`); deleting any other thread, or archiving, ends none;
+  - it says once how it ended, sent (`on_sent`) or dropped (`on_dropped`);
   - `drain/0` returns only once every wake on its way has been sent or dropped.
 
   `begin_work/3`, whose work may end as its wait does, answers with how the work ended or
@@ -320,7 +321,7 @@ defmodule HalC2.WakePropTest do
   defp kept?(state, {_n, thread, instance, refusals, origin, steer}, %{
          tries: tries,
          pauses: pauses,
-         dropped: dropped
+         ended: ended
        }) do
     # Its run is on the model of the latest run on the instance that woke, or of the
     # latest run when that instance has none.
@@ -341,16 +342,18 @@ defmodule HalC2.WakePropTest do
 
     cond do
       thread in state.away ->
-        tries == [] and dropped
+        tries == [] and ended == [:dropped]
 
       length(refusals) >= @tries ->
         length(tries) == @tries and one_wake?(tries, thread, selection) and
-          modes?(tries, refusals, steer) and carries?(tries, carried) and dropped and
+          modes?(tries, refusals, steer) and carries?(tries, carried) and
+          ended == [:dropped] and
           pauses == Enum.to_list(0..(@tries - 2))
 
       true ->
         length(tries) == length(refusals) + 1 and one_wake?(tries, thread, selection) and
-          modes?(tries, refusals, steer) and carries?(tries, carried) and not dropped and
+          modes?(tries, refusals, steer) and carries?(tries, carried) and
+          ended == [:sent] and
           pauses == Enum.to_list(0..(length(refusals) - 1)//1)
     end
   end
@@ -442,7 +445,8 @@ defmodule HalC2.WakePropTest do
         instance: instance,
         follow_up: thread == @child,
         origin_run_ids: origin && Enum.map(origin, &"run:#{&1}"),
-        on_dropped: fn -> send(parent, {:dropped, text}) end
+        on_sent: fn -> send(parent, {:ended, text, :sent}) end,
+        on_dropped: fn -> send(parent, {:ended, text, :dropped}) end
       )
     end
 
@@ -457,14 +461,18 @@ defmodule HalC2.WakePropTest do
           for({{:try, ^text}, command} <- :ets.lookup(__MODULE__, {:try, text}), do: command),
         pauses:
           for({{:pause, ^text}, attempt} <- :ets.lookup(__MODULE__, {:pause, text}), do: attempt),
-        dropped:
-          receive do
-            {:dropped, ^text} -> true
-          after
-            0 -> false
-          end,
+        ended: ended(text),
         tasks: added
       }
+    end
+  end
+
+  # Every ending the wake told of, so one told twice is seen too.
+  defp ended(text) do
+    receive do
+      {:ended, ^text, how} -> [how | ended(text)]
+    after
+      0 -> []
     end
   end
 

@@ -34,8 +34,8 @@ defmodule HalC2.DrivesPropTest do
   @table __MODULE__
 
   property "a thread is told once a fall, and the watches outlive all but their thread",
-    numtests: HalC2.Prop.numtests(150),
-    max_size: 45 do
+    numtests: HalC2.Prop.numtests(200),
+    max_size: 120 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.explain(
@@ -102,29 +102,50 @@ defmodule HalC2.DrivesPropTest do
       deleted: []
     }
 
-  def command(_state) do
+  def command(state) do
     frequency([
-      {5, {:call, __MODULE__, :watch, [oneof(@threads), oneof(@mounts), limit()]}},
-      {1, {:call, __MODULE__, :unwatch, [oneof(@threads), oneof(@mounts)]}},
-      {8, {:call, __MODULE__, :drive, [oneof(@mounts), space()]}},
-      {10, {:call, __MODULE__, :look, [ending()]}},
+      {4, {:call, __MODULE__, :watch, [oneof(@threads), mount(), limit()]}},
+      {1, {:call, __MODULE__, :unwatch, [oneof(@threads), mount()]}},
+      {8, let(m <- mount(state), do: {:call, __MODULE__, :drive, [m, space(state, m)]})},
+      {12, {:call, __MODULE__, :look, [ending()]}},
       {1, {:call, __MODULE__, :archive, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
-      {1, {:call, __MODULE__, :delete, [oneof(@threads)]}},
+      {if(state.away == [], do: 1, else: 8), {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
+      {1, {:call, __MODULE__, :delete, ["u"]}},
       {1, {:call, __MODULE__, :restart, [oneof([Drives, HalC2.Store])]}}
     ])
   end
 
-  defp limit, do: oneof([20, 50, 50, 90, 91])
+  # Mostly one, so that what happens to it adds up.
+  defp mount, do: frequency([{3, "/a"}, {1, "/b"}])
 
-  # Around the limits and a tenth above them: 22, 55 and 99 are recovered, one less is not.
-  defp space,
-    do:
-      frequency([
-        {8, oneof([10, 19, 20, 21, 22, 40, 49, 50, 54, 55, 80, 89, 90, 98, 99])},
-        {1, :unmounted},
-        {2, :hung}
-      ])
+  # Mostly one that is read, as nothing is told of another.
+  defp mount(state) do
+    read = for {{thread, mount}, _} <- state.watches, here?(state, thread), do: {6, mount}
+    frequency([{1, mount()} | read])
+  end
+
+  # A tenth above 92 is more than the drive holds. All are even: an odd number of GB is
+  # not a whole number of the blocks `df` counts in.
+  defp limit, do: frequency([{2, 20}, {4, 40}, {2, 80}, {1, 92}])
+
+  # Below a limit watched there, at it, just short of recovered, and recovered. One that
+  # hangs or is gone mostly goes on to the other of the two.
+  defp space(state, mount) do
+    limits = for {{_, ^mount}, watch} <- state.watches, uniq: true, do: watch.limit
+
+    now = state.drives[mount]
+    turns = fn to -> if(is_integer(now), do: 1, else: if(now == to, do: 0, else: 12)) end
+
+    frequency([
+      {9,
+       let limit <- oneof(if(limits == [], do: [40], else: limits)) do
+         recovered = div(limit * 11, 10)
+         oneof([10, limit - 2, limit, recovered - 2, recovered, recovered, 96])
+       end},
+      {turns.(:unmounted), :unmounted},
+      {2 * turns.(:hung), :hung}
+    ])
+  end
 
   defp ending do
     frequency([
@@ -132,8 +153,8 @@ defmodule HalC2.DrivesPropTest do
       {2, :refused},
       {2, :stopped},
       {1, {:look, []}},
-      {1, {:watch, [oneof(@threads), oneof(@mounts), limit()]}},
-      {1, {:unwatch, [oneof(@threads), oneof(@mounts)]}}
+      {1, {:watch, [oneof(@threads), mount(), limit()]}},
+      {1, {:unwatch, [oneof(@threads), mount()]}}
     ])
   end
 
@@ -309,6 +330,8 @@ defmodule HalC2.DrivesPropTest do
     end
 
     go_on()
+    # A wake says it was sent in a message, which a stop in the next step would lose.
+    _ = :sys.get_state(Drives)
     Map.put(seen(), :asked, asked)
   end
 

@@ -136,6 +136,19 @@ defmodule HalC2.DrivesTest do
     assert FakeDf.runs() == [["/build"]]
   end
 
+  test "a drive that answered, if only that it is not mounted, is asked at each look again" do
+    {:ok, _} = Drives.watch("t", "/build", @limit)
+
+    for drive <- [:hung, :unmounted, :hung] do
+      FakeDf.put("/build", drive)
+      look()
+    end
+
+    FakeDf.runs()
+    look()
+    assert FakeDf.runs() == [["/build"]]
+  end
+
   test "a folder whose drive is not mounted says nothing of the drive around it" do
     {:ok, _} = Drives.watch("t", "/build", @limit)
     FakeDf.put("/build", :unmounted)
