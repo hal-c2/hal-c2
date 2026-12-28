@@ -9,7 +9,7 @@ defmodule HalC2.Steps.Settings.Drives do
   import ExUnit.Assertions
 
   alias HalC2.Orchestration.Wake
-  alias HalC2.Test.{FakeDf, Mc}
+  alias HalC2.Test.{FakeDf, Mc, WsClient}
   alias HalC2.Test.Mc.World
 
   @thread "build"
@@ -17,6 +17,8 @@ defmodule HalC2.Steps.Settings.Drives do
   @gb 1_000_000_000
   @total 100 * @gb
   @limit 50 * @gb
+  # The client's subscription.
+  @config 87
 
   step "its agent lists the drives", context do
     drives(%{"/" => {10 * @gb, 20 * @gb}, context.outside => {80 * @gb, @total}})
@@ -62,6 +64,37 @@ defmodule HalC2.Steps.Settings.Drives do
     reads(context, [90, 20])
   end
 
+  step "a client that was told of no low drive", context do
+    client = Mc.sub(World.client(context), @config, %{"type" => "config", "mc" => "#{node()}"})
+    {frame, client} = Mc.await_config(client, @config)
+    assert frame["config"]["lowDrives"] == []
+    World.put_client(context, client)
+  end
+
+  step("the drive goes on to 30 GB free", context, do: reads(context, [30]))
+  step("the drive recovers to 90 GB free", context, do: reads(context, [90]))
+
+  step "the client is told the drive is low, with its 40 GB free and the limit", context do
+    {[drive], context} = told(context, &(&1 != []))
+    assert %{"mount" => @drive, "freeBytes" => 40_000_000_000, "totalBytes" => @total} = drive
+    assert %{"limitBytes" => @limit, "readAt" => _} = drive
+    context
+  end
+
+  step "the client is told nothing", context do
+    # What the look had the settings send is on the socket before the ping it answers.
+    :sys.get_state(HalC2.Settings)
+    client = WsClient.send_json(World.client(context), %{"t" => "ping"})
+    {_, skipped, client} = WsClient.recv_until(client, &(&1["t"] == "pong"))
+    assert Enum.filter(skipped, &(&1["t"] == "config")) == []
+    World.put_client(context, client)
+  end
+
+  step "the client is told that no drive is low", context do
+    {[], context} = told(context, &(&1 == []))
+    context
+  end
+
   step ~s("build" was woken once, told of the drive, its 40 GB free and the limit), context do
     assert [wake] = wakes(context, @thread)
     assert wake["text"] =~ "The drive at #{@drive} has 40 GB free of 100 GB"
@@ -79,6 +112,13 @@ defmodule HalC2.Steps.Settings.Drives do
   step ~r/^"(?<thread>build|other)" was not woken$/, %{args: [thread]} = context do
     assert wakes(context, thread) == []
     context
+  end
+
+  # The low drives of the next config the client is sent for which `as` holds.
+  defp told(context, as) do
+    config? = &(&1["t"] == "config" and &1["id"] == @config and as.(&1["config"]["lowDrives"]))
+    {frame, client} = Mc.await(World.client(context), config?)
+    {frame["config"]["lowDrives"], World.put_client(context, client)}
   end
 
   defp drives(drives) do

@@ -392,20 +392,20 @@ Feature: An agent in a page
       Then "Roadmap" says its agent cannot reach the page tools
 
   @mc @shared
-  Rule: Still to come
+  Rule: Waiting for the user, comments and decks
 
     # The TUI reads it off the agent's thread in the sidebar.
-    @backlog-mc @backlog-desktop @backlog-mobile
+    @backlog-desktop @backlog-mobile
     Scenario: The page says when its agent waits for the user
       Given the agent of "Roadmap" asks the user for an approval
       Then "Roadmap" says its agent is waiting for the user and links to the question
 
-    @backlog
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: The user asks an agent from a comment
       Given the comment "@agent reword this" on the block "Draft"
       Then an agent answers in the comment's thread and edits the block
 
-    @backlog
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: An agent edits a slide deck
       When the user asks "tighten these slides" on the slide deck "Launch"
       Then an agent edits the deck and its edits name its thread

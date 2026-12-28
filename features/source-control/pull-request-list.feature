@@ -485,7 +485,7 @@ Feature: Browsing pull requests
 
   # Upstream #24350: "acme/shop could not be read." did not say a token saved in Settings was
   # overriding the server's token and the gh login.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A private repository GitHub refuses names the credential it refused
     Given the pull requests of the private repository "acme/shop" are read with <credential>
     And GitHub says that credential cannot see "acme/shop"
@@ -804,7 +804,7 @@ Feature: Browsing pull requests
     Then the user is offered to start a thread on #7
 
   # Upstream #27941: a lone settled thread opened by itself, and settled threads were mixed in with live ones.
-  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Continuing a pull request keeps settled threads apart
     Given "Fix tax" and "Tax rounding" work on #12 and "Tax rounding" is settled
     When the user continues #12 from the pull requests page
@@ -813,7 +813,7 @@ Feature: Browsing pull requests
     And starting a new thread on #12 is still offered
 
   # Upstream #27941
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: A pull request whose only thread is settled asks before opening it
     Given only the settled thread "Tax rounding" works on #12
     When the user continues #12 from the pull requests page
@@ -2547,7 +2547,7 @@ Feature: Browsing pull requests
       | Forgejo                 | close, merge | close        | reopen |
       | Bitbucket               | close, merge | close        | none   |
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A pull request query refreshes only while a view reads it
     Given a pull request refresh signal arrives
     When no view shows a query that is only kept by its idle time
@@ -2580,7 +2580,7 @@ Feature: Browsing pull requests
     And when neither can read the host the list says why
   # Upstream #26992: a partial word matched pull requests until the host's search answered with
   # none, because the host matches whole words only.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Searching pull requests by part of a word keeps what it matches
     Given pull request 42 is titled "Completed toast"
     When the user searches pull requests for "toa"
@@ -2625,7 +2625,7 @@ Feature: Browsing pull requests
     Then only pull requests for "Tool.git" appear
 
   # Upstream #33692: a pull request whose title holds a numeric search ranks above description-only matches.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A numeric title match outranks a description match
     Given pull requests 24, 45 and 50 mention "24" in their number, title and description respectively
     When the user searches for "24"

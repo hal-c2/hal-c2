@@ -58,6 +58,7 @@ import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
+import { withFreshRefs } from "./freshRefs.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
 import type { LocalFile } from "./uploads.ts";
@@ -111,6 +112,7 @@ import { buildTuiSettingsState } from "./settingsState.ts";
 import { buildTuiSidebarState, idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { createSourceControl, SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 import { AGENTS_PANEL, createAgentsPanel } from "./agentsPanel.ts";
+import { createHeavyRuns } from "./heavyRuns.ts";
 import { buildStatusRow } from "./statusState.ts";
 import {
   createTerminalController,
@@ -425,7 +427,7 @@ const SHOWN_WITH_THE_THREADS = new Set([
 export function createHost(options: HostOptions): Host {
   const { log } = options;
   const client = forgettingDeletedThreads(
-    leavingOutRemovedProjects(options.client),
+    withFreshRefs(leavingOutRemovedProjects(options.client)),
     () => store.getState().shell?.threads ?? [],
     (threadId) => {
       composer?.forgetThread(threadId);
@@ -506,6 +508,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    heavyUse: null,
     reviewHeader: null,
     problems: { items: [] },
     connection: { state: "connecting" } satisfies TuiConnectionState,
@@ -657,6 +660,7 @@ export function createHost(options: HostOptions): Host {
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
+    handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
       composer?.giveBack(threadId, text, records, files),
@@ -904,6 +908,8 @@ export function createHost(options: HostOptions): Host {
     }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
+    if (!prev || prev.shell !== next.shell || prev.selection !== next.selection)
+      heavyRuns.publish();
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
       publishSettings();
     }
@@ -1052,6 +1058,15 @@ export function createHost(options: HostOptions): Host {
     },
     copyToClipboard: options.copyToClipboard,
   });
+  const mayOperate = async () => {
+    const scopes = await client.getSessionScopes?.();
+    return !scopes || effectiveScopes(scopes).has("orchestration:operate");
+  };
+  const track = (request: Promise<unknown>) => {
+    const done = () => void requests.delete(request);
+    requests.add(request);
+    request.then(done, done);
+  };
   const agents = createAgentsPanel({
     store,
     state,
@@ -1077,15 +1092,18 @@ export function createHost(options: HostOptions): Host {
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
-    mayOperate: async () => {
-      const scopes = await client.getSessionScopes?.();
-      return !scopes || effectiveScopes(scopes).has("orchestration:operate");
-    },
-    track: (request) => {
-      const done = () => void requests.delete(request);
-      requests.add(request);
-      request.then(done, done);
-    },
+    mayOperate,
+    track,
+  });
+  const heavyRuns = createHeavyRuns({
+    client,
+    store,
+    state,
+    menu: (spec) => composer!.pick(spec),
+    offline: () => offline(),
+    mayOperate,
+    track,
+    keyName,
   });
 
   /** The selected thread's terminal and file workspace: its worktree, else the project root. */
@@ -1679,6 +1697,7 @@ export function createHost(options: HostOptions): Host {
     // load-balancing entries.
     extraCommands: () => [
       ...threadActions.paletteCommands(),
+      ...heavyRuns.commands(),
       ...threadView.paletteCommands(),
       ...detailCommands({
         panelOpen: rightPanel === SOURCE_CONTROL_PANEL,
@@ -2347,6 +2366,7 @@ export function createHost(options: HostOptions): Host {
         if (threadView.dispatch(action, payload)) return true;
         if (sourceControl.dispatch(action, payload)) return true;
         if (agents.dispatch(action, payload)) return true;
+        if (heavyRuns.dispatch(action, payload)) return true;
         if (files.dispatch(action, payload) || addProject.dispatch(action, payload)) return true;
         if (space.dispatch(action, payload)) return true;
         if (cluster.dispatch(action, payload)) return true;
@@ -2390,6 +2410,7 @@ export function createHost(options: HostOptions): Host {
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
+    heavyStop: heavyRuns.offered,
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
     pinning,

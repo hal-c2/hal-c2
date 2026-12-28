@@ -60,6 +60,7 @@ Rectangle {
                 text: conversation.header ? conversation.header.right.text : ""
             }
         }
+        HeavyUse { visible: conversation.header !== null && use !== null }
         FindBar { visible: conversation.header !== null && find !== null }
         // The header of a plugin's thread, built by the host (`Shell.state.pluginExtras`).
         Item {

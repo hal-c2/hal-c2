@@ -63,7 +63,7 @@ defmodule HalC2.Test.Machines do
             name: String.to_atom(name),
             host: ~c"127.0.0.1",
             longnames: true,
-            args: args,
+            args: [~c"-setcookie", ~c"#{Node.get_cookie()}" | args],
             env: env
           }
 
@@ -514,6 +514,9 @@ defmodule HalC2.Test.Machines do
           name_domain: :longnames
         })
 
+      # A cookie of the run's own: a member started under another `HOME` would read or make
+      # another than this VM did.
+      Node.set_cookie(:"machines#{Base.encode16(:crypto.strong_rand_bytes(16))}")
       ExUnit.Callbacks.on_exit(fn -> :net_kernel.stop() end)
     end
 
