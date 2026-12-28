@@ -49,7 +49,8 @@ export class LaunchError extends Error {}
  * Why an environment cannot be used. `unreachable`: nothing answered;
  * `untrusted`: something answered but its secure connection failed; `spent`: the
  * link or code was refused; `revoked`: it no longer accepts the saved session;
- * `unpaired`: there is no session for it.
+ * `unpaired`: there is no session for it; `mismatched`: it says it is an
+ * environment other than the one the user is pairing with.
  */
 export type EnvironmentProblem =
   | "notALink"
@@ -60,7 +61,8 @@ export type EnvironmentProblem =
   | "refused"
   | "spent"
   | "revoked"
-  | "unpaired";
+  | "unpaired"
+  | "mismatched";
 
 /** A failure to reach or pair with an environment. Its message never holds what the user entered. */
 export class EnvironmentError extends LaunchError {
@@ -373,6 +375,11 @@ export function readSavedSessions(path: string): SavedSessions["sessions"] {
   return {};
 }
 
+const savedOrigins = (path: string) => (environmentId: string) =>
+  Object.entries(readSavedSessions(path)).flatMap(([origin, session]) =>
+    session.environmentId === environmentId ? [origin] : [],
+  );
+
 function writeSavedSessions(path: string, sessions: SavedSessions["sessions"]): void {
   const saved: SavedSessions = { version: 1, sessions };
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
@@ -478,9 +485,20 @@ export type PairingInput =
  * Pairs with an environment and saves the session. The link or code is only
  * sent to an MC this client can speak to, so any other outcome leaves it unspent.
  * A host typed without a scheme is asked over HTTPS, then over HTTP.
+ *
+ * An environment names its own id, so any server can claim a known one's and be
+ * used in its place. A link therefore pairs a known environment only at an address
+ * it is known at; another one joins it when the user pairs from that environment (`addTo`).
  */
 export async function pairWithEnvironment(
-  input: { readonly pair: PairingInput; readonly credentialsPath: string } & Io,
+  input: {
+    readonly pair: PairingInput;
+    readonly credentialsPath: string;
+    /** The id of the environment the user is adding an address to. */
+    readonly addTo?: string;
+    /** Where the client knows an environment to be; the saved sessions by default. */
+    readonly originsOf?: (environmentId: string) => ReadonlyArray<string>;
+  } & Io,
 ): Promise<McTarget> {
   const what = "pairingUrl" in input.pair ? "link" : "code";
   let pairing: ReturnType<typeof resolveRemotePairingTarget>;
@@ -500,6 +518,20 @@ export async function pairWithEnvironment(
     ),
     input,
   );
+  if (input.addTo === undefined) {
+    const origins = (input.originsOf ?? savedOrigins(input.credentialsPath))(mc.environmentId);
+    if (origins.length > 0 && !origins.includes(mc.origin)) {
+      throw new EnvironmentError(
+        "mismatched",
+        `${mc.origin} says it is an environment this terminal client already knows at ${origins.join(" and ")}, so it was not paired. If it is the same one, add this address to it in Settings → Environments.`,
+      );
+    }
+  } else if (mc.environmentId !== input.addTo) {
+    throw new EnvironmentError(
+      "mismatched",
+      `${mc.origin} is another environment, ${mc.label}. Pair with it as an environment of its own.`,
+    );
+  }
   const issued = await runHttp(
     bootstrapRemoteBearerSession({
       httpBaseUrl: mc.origin,

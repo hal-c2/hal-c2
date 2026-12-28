@@ -58,12 +58,13 @@ export interface TuiGitState extends Omit<ShellGitState, "progress"> {
   readonly changesLine: string;
   /**
    * Set while the panel asks for a commit message for this action. `seq` counts the
-   * prompts, and `hint` is the box's line of keys, with how many files will be committed.
+   * prompts, `message` is what each starts with (a failed commit's), and `hint` is the box's line of keys, with how many files will be committed.
    */
   readonly commitPrompt: {
     readonly action: GitStackedAction;
     readonly label: string;
     readonly seq: number;
+    readonly message: string;
     readonly hint: string;
   } | null;
   /** The running (or last) action's phases, hooks and hook output, clipped to the panel. */

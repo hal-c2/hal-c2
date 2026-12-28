@@ -94,7 +94,7 @@ defmodule HalC2.ReviewTest do
     end)
 
     assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
-    assert %{"truncated" => true} = dirty
+    assert %{"truncated" => true, "tooManyUntracked" => true} = dirty
     assert dirty["diff"] =~ "+two"
     refute dirty["diff"] =~ "untracked-"
     # Statistics without the untracked files would not cover every change.
@@ -105,6 +105,7 @@ defmodule HalC2.ReviewTest do
              Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
 
     assert %{"truncated" => false, "files" => [%{"path" => "a.txt"}]} = tracked
+    refute Map.has_key?(tracked, "tooManyUntracked")
   end
 
   # A listing gets git status's limit, not the minutes the diff itself may take.
@@ -127,6 +128,8 @@ defmodule HalC2.ReviewTest do
     assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
     assert %{"truncated" => true} = dirty
     assert dirty["diff"] =~ "+two"
+    # How many there are is not known, only that listing them took too long.
+    refute Map.has_key?(dirty, "tooManyUntracked")
   end
 
   # Upstream #28632: git 2.53 adds a nested repository with no commits and then fails the

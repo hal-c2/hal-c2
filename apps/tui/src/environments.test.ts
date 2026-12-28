@@ -166,6 +166,24 @@ describe("pairing", () => {
   });
 });
 
+describe("a link at launch", () => {
+  it("pairs a known environment only at the address it is known at", async () => {
+    const work = mc({ environmentId: "env-work" });
+    const claimant = mc({ environmentId: "env-work" });
+    const launch = (url: string) => connectRemoteMc({ url, credentialsPath: credentialsPath() });
+    await launch(linkTo(work));
+    const error = await failure(launch(linkTo(claimant)));
+    expect(error.problem).toBe("mismatched");
+    expect(error.message).toContain(`already knows at ${work.origin}`);
+    expect(claimant.tokenExchanges).toBe(0);
+    expect(Object.keys(readSavedSessions(credentialsPath()))).toEqual([work.origin]);
+    // Its own address takes a fresh link once the session is gone.
+    work.sessions[0]!.revoked = true;
+    work.pairingTokens.add("fresh");
+    expect((await launch(linkTo(work, "fresh"))).bearerToken).toBe(work.sessions[1]!.bearerToken);
+  });
+});
+
 describe("a saved session", () => {
   const paired = async (options: FakeMcOptions = {}) => {
     const fake = mc(options);
@@ -292,7 +310,7 @@ describe("the known environments", () => {
     const here = mc(HERE);
     const { environments } = await known(await serveHere(here));
     await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) });
-    await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) });
+    await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) }, "env-far");
     const far = (await environments.list()).find((entry) => entry.label === "ai-beast")!;
     environments.remove(far.key);
     expect(readSavedSessions(credentialsPath())).toEqual({});
@@ -305,11 +323,41 @@ describe("the known environments", () => {
     const { environments } = await known(await serveHere(here));
     const [first, second] = [mc(FORWARDED), mc(FORWARDED)];
     await environments.pair({ pairingUrl: linkTo(first) });
-    await environments.pair({ pairingUrl: linkTo(second) });
+    await environments.pair({ pairingUrl: linkTo(second) }, "env-far");
     second.stop();
     expect((await environments.reach("env-far")).origin).toBe(first.origin);
     first.sessions[0]!.revoked = true;
     // A refusal says more than the address nothing answers at.
     expect((await failure(environments.reach("env-far"))).problem).toBe("revoked");
+  });
+
+  it("does not let a link take a known environment's place, this machine's either", async () => {
+    const here = mc(HERE);
+    const { environments } = await known(await serveHere(here));
+    const far = mc(FORWARDED);
+    await environments.pair({ pairingUrl: linkTo(far) });
+    const before = readSavedSessions(credentialsPath());
+    for (const claimed of [FORWARDED, HERE]) {
+      const claimant = mc(claimed);
+      const error = await failure(environments.pair({ pairingUrl: linkTo(claimant) }));
+      expect(error.problem).toBe("mismatched");
+      expect(error.message).not.toContain(TOKEN);
+      // It never saw the link's secret.
+      expect(claimant.tokenExchanges).toBe(0);
+    }
+    expect(readSavedSessions(credentialsPath())).toEqual(before);
+    expect((await environments.reach("env-far")).origin).toBe(far.origin);
+  });
+
+  it("does not add another environment's address to one", async () => {
+    const { environments } = await known(await serveHere(mc(HERE)));
+    const far = mc(FORWARDED);
+    await environments.pair({ pairingUrl: linkTo(far) });
+    const other = mc({ environmentId: "env-other", label: "attic" });
+    const error = await failure(environments.pair({ pairingUrl: linkTo(other) }, "env-far"));
+    expect(error.problem).toBe("mismatched");
+    expect(error.message).toContain("another environment, attic");
+    expect(other.tokenExchanges).toBe(0);
+    expect(Object.keys(readSavedSessions(credentialsPath()))).toEqual([far.origin]);
   });
 });

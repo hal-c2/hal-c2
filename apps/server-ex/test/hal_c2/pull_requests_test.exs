@@ -836,10 +836,19 @@ defmodule HalC2.PullRequestsTest do
       }
     }
 
-    rules!(dir, [%{"cmd" => "glab", "args" => [path <> "/merge", "PUT"], "stdout" => %{}}, read])
+    project = %{
+      "cmd" => "glab",
+      "args" => ["api projects/acme%2Fshop?license=false"],
+      "stdout" => %{"merge_method" => "merge", "squash_option" => "default_off"}
+    }
+
+    merged = %{"cmd" => "glab", "args" => [path <> "/merge", "PUT"], "stdout" => %{}}
+    rules!(dir, [merged, project, read])
     ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
     assert {:ok, %{"number" => 7} = detail} = PullRequests.detail(ref)
-    assert detail["viewerPermissions"]["actions"] == ["merge"]
+    whoever = ~w(ready draft close reopen)
+    auto = ~w(enable-auto-merge disable-auto-merge)
+    assert detail["viewerPermissions"]["actions"] == ["merge", "update-branch"] ++ auto ++ whoever
 
     assert detail["mergeCapabilities"] == %{"merge" => true, "squash" => true, "rebase" => false}
 
@@ -854,8 +863,10 @@ defmodule HalC2.PullRequestsTest do
     # What GitLab cannot do here, or not by that method, is not asked of it.
     asked = length(calls(dir, "api "))
 
-    assert {:error, %{"_tag" => "PullRequestUnavailableError"}} =
-             PullRequests.run_action(Map.put(ref, "action", "close"))
+    assert {:error, %{"detail" => "This host cannot update a branch by merge."}} =
+             PullRequests.run_action(
+               Map.merge(ref, %{"action" => "update-branch", "updateMethod" => "merge"})
+             )
 
     assert {:error, %{"detail" => "This host cannot merge with the rebase strategy."}} =
              PullRequests.run_action(%{merge | "mergeMethod" => "rebase"})
@@ -864,10 +875,10 @@ defmodule HalC2.PullRequestsTest do
 
     # Who may not merge is not offered it, and neither is a merge request that is over.
     for change <- [%{"user" => %{"can_merge" => false}}, %{"state" => "merged"}] do
-      rules!(dir, [Map.update!(read, "stdout", &Map.merge(&1, change))])
+      rules!(dir, [project, Map.update!(read, "stdout", &Map.merge(&1, change))])
       PullRequests.invalidate(%{})
       assert {:ok, detail} = PullRequests.detail(ref)
-      assert detail["viewerPermissions"]["actions"] == []
+      assert %{"actions" => ^whoever, "updateMethods" => []} = detail["viewerPermissions"]
       assert %{"merge" => false, "squash" => false} = detail["mergeCapabilities"]
     end
   end
@@ -1972,6 +1983,50 @@ defmodule HalC2.PullRequestsTest do
       assert {:ok, %{"title" => "Gadgets", "observedAt" => 15_001}} = PullRequests.detail(@ref)
       assert detail_reads(dir) == 2
       assert calls(dir, "pr view") == []
+    end
+
+    test "a Bitbucket pull request is kept until something is done to it", %{dir: dir} do
+      alias HalC2.Test.FakeBitbucketPull
+      fake = FakeBitbucketPull.start()
+      names = ~w(HAL_C2_BITBUCKET_API_BASE_URL HAL_C2_BITBUCKET_ACCESS_TOKEN)
+      saved = for name <- names, do: {name, System.get_env(name)}
+      for {name, value} <- Enum.zip(names, [fake.base, "token"]), do: System.put_env(name, value)
+
+      on_exit(fn ->
+        for {name, value} <- saved,
+            do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
+      end)
+
+      project!(dir, "shop", "https://bitbucket.org/acme/shop.git")
+      ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
+      asked = fn -> length(HalC2.Test.FakeHttp.requests(fake.log)) end
+
+      assert {:ok, %{"provider" => "bitbucket", "title" => "Cart totals"}} =
+               PullRequests.detail(ref)
+
+      assert {:ok, %{"checks" => [%{"name" => "Build"}]}} = PullRequests.checks(ref)
+      reads = asked.()
+      assert {:ok, _} = PullRequests.detail(ref)
+      assert {:ok, %{"checks" => [%{"name" => "Build"}]}} = PullRequests.checks(ref)
+      assert asked.() == reads
+
+      review = Map.merge(ref, %{"verdict" => "approve", "body" => "", "comments" => []})
+      on_a_line = %{"path" => "a", "line" => 1, "side" => "RIGHT", "body" => "Why?"}
+
+      assert {:error, %{"reason" => "provider-unsupported"}} =
+               PullRequests.submit_review(%{review | "comments" => [on_a_line]})
+
+      assert {:error, _} = PullRequests.submit_review(%{review | "verdict" => "comment"})
+      assert {:error, _} = PullRequests.submit_review(Map.put(review, "commitId", "abc"))
+
+      assert {:error, _} =
+               PullRequests.run_action(%{ref | "number" => "7/x"} |> Map.put("action", "close"))
+
+      assert FakeBitbucketPull.posts(fake) == []
+
+      close = Map.put(ref, "action", "close")
+      assert {:ok, _} = PullRequests.run_action(close)
+      assert {:ok, %{"state" => "closed"}} = PullRequests.detail(ref)
     end
 
     test "a refresh of review marks alone leaves the other reads", %{dir: dir} do

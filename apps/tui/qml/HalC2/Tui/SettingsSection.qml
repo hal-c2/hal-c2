@@ -102,6 +102,7 @@ Rectangle {
                 height: 1
                 focus: page.input !== null
                 onVisibleChanged: if (visible && page.input !== null) forceActiveFocus()
+                masked: page.input !== null && page.input.secret === true
                 placeholderText: page.input ? page.input.placeholder : ""
                 placeholderColor: Theme.colors.dim
                 cursorColor: Theme.colors.accent

@@ -6,9 +6,11 @@ defmodule HalC2.Push.Alerts do
   channel's (`plugins/web-push`), not the core's.
 
   Alerts fire on transitions as the desktop's `AlertController` does: each thread is
-  remembered by its id as `%{attention, completion}`, and an alert is due when its
+  remembered by its id as `%{attention, completion, state}`, and an alert is due when its
   attention (a pending approval or question, a failed run) changes to something new, or
-  its latest run completes later than before. A thread keeps its id when it moves to
+  its latest run completes later than before. That last one is sent only once the thread
+  has stayed done for a few seconds (`settled/4`): a run that ends is often continued a
+  moment later (upstream pingdotgg/t3code#24769). A thread keeps its id when it moves to
   another MC, so what was seen of it moves too. A thread seen for the first time is a
   baseline, except for work that happened after `started_at` (upstream
   pingdotgg/t3code#13340): threads finished before the MC started produce nothing.
@@ -20,6 +22,8 @@ defmodule HalC2.Push.Alerts do
   # A card for work still running is sent again this long before it would expire.
   @refresh_ahead :timer.hours(1)
   @max_rows 5
+  # How long a thread stays done before its finished turn is alerted.
+  @stays_done :timer.seconds(5)
 
   @doc """
   A thread's view for alerts and activity from its sidebar `row`, or nil for a row that
@@ -140,7 +144,49 @@ defmodule HalC2.Push.Alerts do
 
   defp remember(seen, thread, prior) do
     completion = thread.completion || (prior && prior.completion)
-    Map.put(seen, thread.thread_id, %{attention: thread.attention, completion: completion})
+
+    state =
+      cond do
+        thread.archived -> :archived
+        thread.completion -> :done
+        true -> :going
+      end
+
+    entry = %{attention: thread.attention, completion: completion, state: state}
+    Map.put(seen, thread.thread_id, entry)
+  end
+
+  @doc """
+  Which of the alerts `due` go out at `now`, with those of finished turns that waited in
+  `held`: `{alerts, held, seen}`. Alerts are as `HalC2.Push` hands them out; `held` is
+  `%{thread id => %{"due" => alert, "until" => ms}}`, JSON either way.
+
+  A finished turn waits until its thread has stayed done for five seconds, by `seen`; a
+  thread that finishes again meanwhile waits anew, with the later alert. One that goes on
+  gets none, and should that come to nothing (the next run is taken back) its finished
+  turn is news again. The rest go out at once.
+  """
+  def settled(held, due, seen, now) do
+    {finished, at_once} = Enum.split_with(due, &(&1["kind"] == "completed"))
+
+    waiting =
+      for due <- finished,
+          into: held,
+          do: {due["threadId"], %{"due" => due, "until" => now + @stays_done}}
+
+    # A thread not seen since the MC started is on a machine whose rows are still to come.
+    {waiting, dropped} =
+      Map.split_with(waiting, fn {id, _} -> seen[id] == nil or seen[id].state == :done end)
+
+    {ripe, waiting} = Map.split_with(waiting, fn {_, %{"until" => until}} -> until <= now end)
+
+    seen =
+      for {id, _} <- dropped, seen[id].state == :going, reduce: seen do
+        seen -> put_in(seen[id].completion, nil)
+      end
+
+    ripe = Enum.sort_by(ripe, fn {id, %{"until" => until}} -> {until, id} end)
+    {at_once ++ for({_, %{"due" => due}} <- ripe, do: due), waiting, seen}
   end
 
   # First seen: only what happened after the MC started is news.

@@ -35,7 +35,7 @@ Feature: Drafts on the desktop
     And the desktop shell is connected to its MC
 
   # Upstream #36276: removing a checkout preserves its open draft.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Removing a checkout preserves its open draft
     Given a grouped project has a draft in one of two checkouts
     When the user removes that checkout from the project

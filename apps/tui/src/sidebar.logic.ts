@@ -91,7 +91,7 @@ function pinnedOrder(left: OrchestrationThreadShell, right: OrchestrationThreadS
   const [a, b] = [left.pinOrderKey, right.pinOrderKey];
   if (a != null && b != null && a !== b) return a < b ? -1 : 1;
   if ((a == null) !== (b == null)) return a == null ? 1 : -1;
-  return activeOrder(left, right);
+  return newestFirst(left, right);
 }
 
 /**
@@ -112,7 +112,15 @@ function workingOrder(left: OrchestrationThreadShell, right: OrchestrationThread
   return sent(right) - sent(left) || left.id.localeCompare(right.id);
 }
 
+/** The desktop's order of active threads: the new ones, then those the user placed by hand. */
 function activeOrder(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
+  const [a, b] = [left.activeOrderKey, right.activeOrderKey];
+  if (a != null && b != null && a !== b) return a < b ? -1 : 1;
+  if ((a == null) !== (b == null)) return a == null ? -1 : 1;
+  return newestFirst(left, right);
+}
+
+function newestFirst(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
   return (
     timestampMs(right.createdAt) - timestampMs(left.createdAt) || left.id.localeCompare(right.id)
   );

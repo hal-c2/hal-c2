@@ -45,6 +45,7 @@ export function registerSettingsSections(
   options: {
     /** The version this app shipped as; null when it was not told. */
     readonly appVersion: string | null;
+    readonly after: Parameters<typeof updatesSection>[1]["after"];
     /** Where the usage page keeps the metric, window and providers the user chose. */
     readonly usageView: UsageViewStore;
     /** A server was updated: whatever follows its version reads it again. */
@@ -110,6 +111,10 @@ export function registerSettingsSections(
   sections.register("usage", (host) => usageSection(host, options.usageView));
   sections.register("usageLimits", (host) => usageLimitsSection(host, options.usageView));
   sections.register("updates", (host) =>
-    updatesSection(host, { appVersion: options.appVersion, updated: options.serverUpdated }),
+    updatesSection(host, {
+      appVersion: options.appVersion,
+      updated: options.serverUpdated,
+      after: options.after,
+    }),
   );
 }

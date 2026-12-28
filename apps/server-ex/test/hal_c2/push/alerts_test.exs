@@ -124,6 +124,60 @@ defmodule HalC2.Push.AlertsTest do
   end
 
   describe "a thread's view" do
+    # The alerts, those waiting and `seen` after `rows` are observed at `now`.
+    defp settle({held, seen}, rows, now) do
+      {seen, due} = observe(seen, rows)
+      due = for d <- due, do: %{"id" => d.id, "kind" => d.kind, "threadId" => d.thread_id}
+      {due, held, seen} = Alerts.settled(held, due, seen, now)
+      {Enum.map(due, & &1["id"]), {held, seen}}
+    end
+
+    test "a finished turn waits for its thread to stay done, the rest does not" do
+      {seen, []} = observe(%{}, [row("a"), row("b")])
+      failed = Map.put(completed("b", @t0 + 1), "status", "failed")
+
+      {now, waiting} = settle({%{}, seen}, [completed("a", @t0 + 1), failed], @t0)
+      assert now == ["env:b:run:run-#{@t0 + 1}:failed"]
+      assert {[], waiting} = settle(waiting, [], @t0 + 4_999)
+      # It settles meanwhile, which changes nothing about it being done.
+      settled = completed("a", @t0 + 1, %{"settledAt" => iso(@t0 + 2)})
+      assert {[id], {held, _}} = settle(waiting, [settled], @t0 + 5_000)
+      assert id == "env:a:done:#{@t0 + 1}"
+      assert held == %{}
+    end
+
+    test "a thread that finishes again before that gets the later alert, once" do
+      {seen, []} = observe(%{}, [row("a")])
+      {[], waiting} = settle({%{}, seen}, [completed("a", @t0 + 1)], @t0)
+      {[], waiting} = settle(waiting, [completed("a", @t0 + 3_000)], @t0 + 3_000)
+      assert {[], waiting} = settle(waiting, [], @t0 + 5_000)
+      assert {[id], waiting} = settle(waiting, [], @t0 + 8_000)
+      assert id == "env:a:done:#{@t0 + 3_000}"
+      assert {[], _} = settle(waiting, [], @t0 + 60_000)
+    end
+
+    test "a next run that is taken back leaves the finished turn to be told" do
+      {seen, []} = observe(%{}, [row("a")])
+      queued = %{"latestRunId" => "run-2", "status" => "queued"}
+      {[], waiting} = settle({%{}, seen}, [completed("a", @t0 + 1)], @t0)
+      assert {[], {held, _} = waiting} = settle(waiting, [row("a", queued)], @t0 + 1_000)
+      assert held == %{}
+      {[], waiting} = settle(waiting, [completed("a", @t0 + 1)], @t0 + 2_000)
+      assert {["env:a:done:" <> _], waiting} = settle(waiting, [], @t0 + 7_000)
+
+      # Not one that was told, nor one archived while it waited.
+      {[], waiting} = settle(waiting, [row("a", queued)], @t0 + 8_000)
+      assert {[], {held, _}} = settle(waiting, [completed("a", @t0 + 1)], @t0 + 9_000)
+      assert held == %{}
+
+      archived = completed("b", @t0 + 1, %{"archivedAt" => iso(@t0 + 2)})
+      {seen, []} = observe(%{}, [row("b")])
+      {[], waiting} = settle({%{}, seen}, [completed("b", @t0 + 1)], @t0)
+      {[], waiting} = settle(waiting, [archived], @t0 + 1_000)
+      assert {[], {held, _}} = settle(waiting, [completed("b", @t0 + 1)], @t0 + 2_000)
+      assert held == %{}
+    end
+
     test "a long title is clipped" do
       long = String.duplicate("x", 300)
       assert String.length(thread(row("a", %{"title" => long})).title) == 120
