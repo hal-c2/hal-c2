@@ -116,7 +116,7 @@ impl Composer {
             // The running turn is a bare `/compact`: Send now skips it.
             "compacting": false,
         });
-        let (Some(_), Some(obj)) = (&thread, self.timeline) else {
+        let (Some(thread), Some(obj)) = (&thread, self.timeline) else {
             return state;
         };
         let (answer_files, answer_comments, replies) = kept::read(engine, |d| {
@@ -333,7 +333,7 @@ impl Composer {
             // step with its status and how long it took. Not shown while an
             // approval or a question waits above the composer.
             let mut tasks = Json::Null;
-            let active_run = thread.as_ref().and_then(|t| t.active_run_id.as_deref());
+            let active_run = thread.active_run_id.as_deref();
             if let Some(run_id) = active_run
                 && approvals.is_empty()
                 && questions.is_empty()
@@ -404,7 +404,8 @@ impl Composer {
                     let words = field(command, "text");
                     json!({"runId": "", "messageId": field(command, "messageId"),
                            "text": words, "shown": text::quoted_plainly(words),
-                           "attachments": attachments, "pending": true})
+                           "attachments": attachments, "pending": true,
+                           "interactionMode": field(command, "interactionMode")})
                 })
                 .collect();
             (
@@ -434,6 +435,17 @@ impl Composer {
                 }
             }
             queued.queue.extend(pending);
+            // The mode a message was sent in is worth saying only while the
+            // thread is in another.
+            let own = match thread.interaction_mode.as_str() {
+                "" => "default",
+                own => own,
+            };
+            for entry in &mut queued.queue {
+                if entry["interactionMode"] == own {
+                    entry["interactionMode"] = json!("");
+                }
+            }
             state["approvals"] = Json::Array(approvals);
             state["questions"] = Json::Array(questions);
             state["plan"] = plan;

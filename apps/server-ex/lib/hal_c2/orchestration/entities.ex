@@ -227,6 +227,12 @@ defmodule HalC2.Orchestration.Entities do
     }
   end
 
+  @doc """
+  `thread` (its entity or sidebar row) with the interaction mode `run` works in: the one
+  its message was sent in, else the thread's.
+  """
+  def in_run(thread, run), do: Map.merge(thread, Map.take(run || %{}, ["interactionMode"]))
+
   def run(ids, ordinal, model_selection, at) do
     %{
       "id" => ids.run,

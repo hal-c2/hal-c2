@@ -250,6 +250,23 @@ Feature: Follow-ups while the agent is working
     Given "check the logs" and "update the docs" are queued
     Then the composer lists the queued messages "check the logs" and "update the docs"
 
+  # A queued message runs in the mode it was sent in, not the one the thread is in as its turn
+  # comes (hal-c2#4315).
+  @desktop @mobile @tui
+  Scenario: A queued message says the mode it runs in while the thread is in another
+    Given "draft a plan" was queued in "plan" mode
+    When the user puts the thread in "default" mode
+    Then the queue says "draft a plan" runs in "plan" mode
+    When the user puts the thread in "plan" mode
+    Then the queue names no mode on "draft a plan"
+
+  @desktop @mobile @tui
+  Scenario: A message is sent in the mode the composer shows
+    Given the user puts the thread in "plan" mode
+    When the user sends "draft a plan" from the composer
+    And the user puts the thread in "default" mode
+    Then "draft a plan" was sent to run in "plan" mode
+
   # Upstream #18999: queued follow-ups that quote the agent show the quoted text, not the citation link.
   # Upstream #19007: the phone's queue sheet shows the quote as text too.
   @desktop @mobile

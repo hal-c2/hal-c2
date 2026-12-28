@@ -39,9 +39,9 @@ path on the machine the terminal runs on; the file is uploaded, so the environme
 another machine. A message that still waits for its files can be taken back into the prompt
 with **Take back**, and it comes back by itself, with everything it held, when an upload
 fails. It is sent in the mode and on the model you had chosen when you pressed Enter; what
-you switch to while it waits applies from the next message. If the thread's mode or model was
-changed from another client meanwhile, the message comes back for you to check. A change of
-access applies at once, also to a message that waits.
+you switch to while it waits applies from the next message. If the thread's model was changed
+from another client meanwhile, the message comes back for you to check. A change of access
+applies at once, also to a message that waits.
 
 See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
 
@@ -189,6 +189,10 @@ switch the button to a queue icon. Click while holding that key, or press `Cmd+E
 Queued messages appear above the composer. Rows show a thumbnail of any attached image alongside
 the text. Drag a row by its handle to reorder it, use the handle's arrow keys, promote the message
 to a steer, or remove it.
+
+A queued message runs in the mode it was sent in, Plan or Build, even if you switch the thread
+before its turn comes; its row names that mode while the thread is in the other. A change of
+access applies to queued messages at once.
 
 Stopping the agent holds the queue, and so does a server restart: saved queued messages keep
 their order and wait. Choose **Resume queue** above the composer on desktop or in the queue sheet

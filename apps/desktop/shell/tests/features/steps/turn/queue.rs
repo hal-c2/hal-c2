@@ -10,10 +10,11 @@ use serde_json::{Value, json};
 
 use super::{
     commands_of, finish_turn, last_command, listed, open_draft, question, queue_message,
-    requests_brick, submit, thread_b, thread_key, toasts, turn, type_into,
+    requests_brick, submit, thread_b, thread_key, toasts, turn, type_into, update_row,
 };
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::composer_brick::{press_in_composer, type_in_composer};
+use crate::steps::composer_picker::offer_named;
 use crate::steps::keybinding::press_key;
 use crate::steps::stream::{self, FakeStreams, THREAD};
 use crate::world::World;
@@ -165,6 +166,32 @@ fn edit_count(world: &mut World) -> Outcome<usize> {
 
 fn look(world: &mut World, key: &str) -> Outcome {
     stream::look(world, key, true)
+}
+
+/// The thread runs a model whose provider plans, with the plan mode setting
+/// on: the composer offers Build and Plan.
+fn offer_plan_mode(world: &mut World) -> Outcome {
+    if composer(world)["showInteractionModeToggle"] == json!(true) {
+        return Ok(());
+    }
+    let (instance, model) = offer_named(world, "Codex", "GPT-5.4")?;
+    update_row(
+        world,
+        json!({"modelSelection": {"instanceId": instance, "model": model}}),
+    )?;
+    let engine = world.engine().clone();
+    expect!(
+        Settings::of(&engine).write_device(&engine, "planModeEnabled", json!(true)),
+        "the plan mode setting could not be turned on"
+    );
+    world.wait_for_with(
+        |w| {
+            let shown = composer(w);
+            shown["showInteractionModeToggle"] == json!(true)
+                && shown["selectedModel"] == json!(model)
+        },
+        |w| format!("Build and Plan; the composer shows {}", show(&composer(w))),
+    )
 }
 
 pub fn register(steps: &mut Steps) {
@@ -406,6 +433,71 @@ pub fn register(steps: &mut Steps) {
                     && text(&command["targetRunId"]) == run,
                 "the MC has {}",
                 world.describe_commands()
+            );
+            Ok(())
+        },
+    );
+
+    // The mode a message was sent in, beside the thread's own (#4315).
+    steps.step(&format!("{Q} was queued in {Q} mode"), |world, c, _| {
+        queue_message(world, &c[0])?;
+        stream::set(
+            world,
+            "run",
+            &format!("run-queued-{}", c[0]),
+            json!({"interactionMode": c[1]}),
+        )
+    });
+    steps.step(
+        &format!("the user puts the thread in {Q} mode"),
+        |world, c, _| {
+            offer_plan_mode(world)?;
+            let mode = c[0].clone();
+            world.dispatch("composer.interactionMode.set", json!({"mode": mode}))?;
+            world.wait_for_with(
+                |w| {
+                    composer(w)["interactionMode"] == json!(mode)
+                        && w.mc.threads.get(THREAD).is_some_and(|row| {
+                            row["interactionMode"].as_str().unwrap_or("default") == mode
+                        })
+                },
+                |w| {
+                    format!(
+                        "the {mode} mode; the thread is {} and the composer shows {}",
+                        show(&json!(w.mc.threads.get(THREAD))),
+                        show(&composer(w))
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the queue says {Q} runs in {Q} mode"),
+        |world, c, _| {
+            let brick = requests_brick(world)?;
+            let item = row_part(world, "queueMode", &c[0])?;
+            let shown = brick.text_of(world, item, "text");
+            let wanted = if c[1] == "plan" { "Plan" } else { "Build" };
+            expect!(shown == wanted, "the row says \"{shown}\"");
+            Ok(())
+        },
+    );
+    steps.step(&format!("the queue names no mode on {Q}"), |world, c, _| {
+        row_part(world, "queueText", &c[0])?;
+        let brick = requests_brick(world)?;
+        let name = format!("queueMode-run-queued-{}", c[0]);
+        world.wait_for_with(
+            |w| matches!(brick.find(w, &name), Ok(Some(item)) if !brick.flag(w, item, "visible")),
+            |w| format!("no mode on the row; the turn is {}", show(&turn(w))),
+        )
+    });
+    steps.step(
+        &format!("{Q} was sent to run in {Q} mode"),
+        |world, c, _| {
+            let sent = last_command(world, "message.dispatch")?;
+            expect!(
+                text(&sent["text"]) == c[0] && text(&sent["interactionMode"]) == c[1],
+                "the MC was sent {sent}"
             );
             Ok(())
         },

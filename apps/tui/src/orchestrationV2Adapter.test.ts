@@ -815,6 +815,52 @@ describe("orchestration V2 TUI presentation", () => {
     expect(queuedOf("fix the bug")?.queued?.compacting).toBeUndefined();
   });
 
+  it("names a queued message's mode only while its thread is in another", () => {
+    const base = projection();
+    const modeOf = (inThread: string, sentIn?: string) => {
+      const { messages } = presentTuiThread({
+        ...base,
+        thread: { ...base.thread, interactionMode: inThread },
+        runs: [
+          {
+            id: RunId.make("run-q"),
+            threadId,
+            ordinal: 1,
+            requestedAt: now,
+            startedAt: null,
+            completedAt: null,
+            status: "queued",
+            queuePosition: 1,
+            ...(sentIn ? { interactionMode: sentIn } : {}),
+          },
+        ],
+        messages: [
+          {
+            id: "m-q",
+            threadId,
+            runId: RunId.make("run-q"),
+            nodeId: null,
+            role: "user",
+            text: "a",
+            attachments: [],
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+            createdBy: "user",
+            creationSource: "web",
+          },
+        ],
+      } as never);
+      return (messages[0] as { queued?: TuiQueuedMessage }).queued?.mode;
+    };
+
+    expect(modeOf("default", "plan")).toBe("plan");
+    expect(modeOf("plan", "default")).toBe("default");
+    expect(modeOf("plan", "plan")).toBeUndefined();
+    // Queued before messages named their mode.
+    expect(modeOf("plan")).toBeUndefined();
+  });
+
   it("starts a session at the message whose run started fresh, or that waits to", () => {
     const base = projection();
     const run = (id: string, fields: object) => ({
