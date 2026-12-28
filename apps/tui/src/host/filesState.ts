@@ -27,7 +27,15 @@ import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.t
 import { linkFromDocument, missingFile, outsideWorkspace, unreadableFile } from "./openedFile.ts";
 import { pathLine } from "../controlCharacters.ts";
 import { memoryPreferredEditor, type PreferredEditorStore } from "./preferredEditorSetting.ts";
-import { chunk, markdownBlockLines, plainText, styled, type StyledText } from "./styledText.ts";
+import {
+  chipFile,
+  chunk,
+  markdownBlockLines,
+  plainText,
+  styled,
+  type FileLink,
+  type StyledText,
+} from "./styledText.ts";
 import { reorderedRows, visualRows } from "./textDirection.ts";
 import { fileAt } from "./timelineRuns.ts";
 import { type CellPixels, FALLBACK_CELL_PIXELS } from "./timelineState.ts";
@@ -628,15 +636,52 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     return true;
   };
 
+  /** Where a link in the document at `path` leads. */
+  const linkTarget = (path: string, link: FileLink) =>
+    workspacePath(cwd, linkFromDocument(cwd, path, link.path));
+
+  const openLink = (path: string, line: number | null) => {
+    if (holdsEdit()) return;
+    selectedPath = path;
+    openFile(path, line ?? undefined, true);
+  };
+
   /** Open the file linked at `column` of the open document's drawn row `row`. */
   const followLink = (row: number, column: number) => {
     if (!viewer) return;
     const chunks = renderedLines()?.[viewer.top + row]?.chunks;
     const link = chunks ? fileAt(chunks, 0, column) : null;
-    if (!link || holdsEdit()) return;
-    const path = linkFromDocument(cwd, viewer.path, link.path);
-    selectedPath = workspacePath(cwd, path);
-    openFile(selectedPath, link.line ?? undefined, true);
+    if (link) openLink(linkTarget(viewer.path, link), link.line);
+  };
+
+  /** Pick one of the files the open document links to, in its order, and open that. */
+  const chooseLink = () => {
+    const lines = renderedLines();
+    if (!viewer || !lines) return;
+    const links = new Map<string, { path: string; line: number | null }>();
+    for (const part of lines.flatMap((line) => line.chunks)) {
+      const link = chipFile(part);
+      if (!link) continue;
+      const path = linkTarget(viewer.path, link);
+      links.set(link.line === null ? path : `${path}:${link.line}`, { path, line: link.line });
+    }
+    if (links.size === 0) {
+      options.status?.("This file links to no other file.", "warning");
+      return;
+    }
+    const token = viewGeneration;
+    options.menu?.({
+      title: "open a linked file",
+      options: [...links.keys()].map((value) => ({ value, label: pathLine(value) })),
+      searchable: true,
+      verbs: { enter: "open", escape: "cancel" },
+      returnMode: "files",
+      onChoose: (value) => {
+        const link = links.get(value);
+        // The links are those of the document they were listed from.
+        if (link && token === viewGeneration) openLink(link.path, link.line);
+      },
+    });
   };
 
   const scrollViewer = (delta: number) => {
@@ -931,7 +976,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     dispatch: (action, payload) => {
       switch (action) {
         case "files.open":
-          openBrowser(field(payload, "attach") === true);
+          if (!open || !holdsEdit()) openBrowser(field(payload, "attach") === true);
           return true;
         case "files.attach":
           openBrowser(true);
@@ -992,6 +1037,9 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
             followLink(row, column);
           return true;
         }
+        case "files.links":
+          if (open) chooseLink();
+          return true;
         case "files.editor.choose":
           if (open) chooseEditor();
           return true;
@@ -1070,9 +1118,11 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
               : []),
             ...(viewer && !viewer.edit
               ? [
-                  ...(projectName() === ""
-                    ? []
-                    : [{ title: "Show the project's files", action: "files.project" }]),
+                  // Also from a file outside the project, whose header names none.
+                  { title: "Show the project's files", action: "files.project" },
+                  ...(options.menu && renderedLines() !== null
+                    ? [{ title: "Open a link in this file…", action: "files.links" }]
+                    : []),
                   ...(renderedFileKind(viewer.path) === null
                     ? []
                     : [

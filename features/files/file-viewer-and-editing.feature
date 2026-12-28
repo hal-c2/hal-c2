@@ -307,13 +307,15 @@ Feature: Viewing and editing files
       Then each listing returns that folder's entries
       And a listing that climbs out of the folder it was given with ".." is refused
 
-    # Upstream #15045: folder crumbs list and open host folders outside the project
+    # Upstream #15045: folder crumbs list and open host folders outside the project. Upstream
+    # opens their files read-only; here they are edited where they are, as "A file on the host
+    # outside the project is written back by its full path" further down says.
     @shared @backlog @priority-low
     Scenario: A link to a folder outside the project opens that folder
       Given the agent linked "/home/sam/study"
       When the user opens the link
       Then the files panel shows a tree rooted at "/home/sam/study"
-      And its files open read-only
+      And its files are edited where they are
 
     # Upstream #22853: a "../" link that climbs out of the project was read as a project path,
     # which the MC refused, so it failed to open. Upstream opens such a file read-only; here
