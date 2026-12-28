@@ -75,7 +75,7 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
 
     # A message of an MC from before the notice has none.
     fail(3, message: "message:restart-continuation:old")
-    ContinuationRetry.sweep(due_in("t1", 3))
+    ContinuationRetry.sweep(due_in("t1", 1))
 
     assert %{"notification" => %{"summary" => "HAL-C2 restarted and resumed this turn"}} =
              entities("message")[continuation(3)]
