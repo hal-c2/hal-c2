@@ -352,6 +352,60 @@ defmodule HalC2.Steps.Orchestration.Commands do
     context
   end
 
+  # --- a message the MC's storage fails -------------------------------------------------
+
+  step ~r/^the MC's database (?<problem>cannot be opened|has run out of space|is read-only)$/,
+       %{args: [problem]} = context do
+    context = World.providers(context)
+
+    problem =
+      Map.fetch!(
+        %{
+          "cannot be opened" => :cannot_open,
+          "has run out of space" => :full,
+          "is read-only" => :read_only
+        },
+        problem
+      )
+
+    dir = Mc.tmp_dir(context.mc, "broken-disk")
+
+    said =
+      case HalC2.Test.BrokenDisk.error(problem, dir) do
+        {:error, :database_open_failed} -> "unable to open database file"
+        {:error, said} -> said
+      end
+
+    args = [World.thread_id(context, "t1"), problem, dir]
+    Application.put_env(:hal_c2, :store_hook, {HalC2.Test.BrokenDisk, :fail_append, args})
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :store_hook) end)
+    Map.merge(context, %{refused_message_to: "t1", database_said: said})
+  end
+
+  step ~r/^the user is told (?<guidance>to .+) on the machine running the MC$/,
+       %{args: ["to " <> guidance]} = context do
+    assert {:error, message, _detail} = context.reply
+    assert message =~ guidance
+    assert message =~ "On the machine running the MC"
+    context
+  end
+
+  step "the database's own error text is not shown", context do
+    {:error, message, _detail} = context.reply
+    refute message =~ context.database_said
+    refute message =~ "right hand side"
+    refute message =~ "database_open_failed"
+    context
+  end
+
+  step "the full explanation can be opened from the thread's error", context do
+    {:error, message, %{"explanation" => explanation}} = context.reply
+    assert explanation =~ message
+    assert explanation =~ context.database_said
+    assert explanation =~ HalC2.Store.home_path()
+    context
+  end
+
   # --- a side effect that keeps failing -----------------------------------------------
 
   step "a command was accepted and its side effect keeps failing", context do

@@ -94,7 +94,7 @@ defmodule HalC2.Orchestration do
 
   def handle("orchestration.launchThread", input) do
     case reserved_message_id(input["initialMessage"]) do
-      nil -> launch_thread(strip_internal_command_fields(input), check_checkout: true)
+      nil -> launch_rpc(strip_internal_command_fields(input))
       id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
     end
   end
@@ -290,10 +290,11 @@ defmodule HalC2.Orchestration do
                   else: Exception.format(kind, reason)
 
               {:error,
-               %{
-                 "message" => "Failed to dispatch orchestration command",
-                 "cause" => %{"message" => cause}
-               }}
+               HalC2.StoreFailure.told(reason) ||
+                 %{
+                   "message" => "Failed to dispatch orchestration command",
+                   "cause" => %{"message" => cause}
+                 }}
           end
         end
       )
@@ -304,12 +305,31 @@ defmodule HalC2.Orchestration do
       {:error, %{"code" => code} = error} when code in @coded ->
         {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
 
+      {:error, %{"explanation" => _}} = told ->
+        told
+
       {:error, error} ->
         {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
 
       other ->
         other
     end
+  end
+
+  # A new thread's first message that fails on the MC's storage says so as any other does.
+  defp launch_rpc(input) do
+    launch_thread(input, check_checkout: true)
+  catch
+    kind, reason ->
+      case HalC2.StoreFailure.told(reason) do
+        nil ->
+          :erlang.raise(kind, reason, __STACKTRACE__)
+
+        told ->
+          require Logger
+          Logger.error(Exception.format(kind, reason, __STACKTRACE__))
+          {:error, told}
+      end
   end
 
   # The id of a `message.dispatch` a client sends when it is one only the MC mints,

@@ -94,7 +94,8 @@ Feature: How the engine accepts commands
     And the same command can be dispatched again
 
   # Upstream #20748: a storage failure says what to check on the MC's machine.
-  @backlog @mc @shared
+  # The MC's half: a client opens the "explanation" its refusal carries.
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario Outline: A message that fails on the MC's storage says what to do
     Given the MC's database <problem>
     When the user sends a message
