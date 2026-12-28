@@ -213,7 +213,7 @@ defmodule HalC2.PullRequests.Reads do
         state = if current?, do: keep(state, key, entry), else: state
 
         case state.kept[key] do
-          {_, kept_at, kept} when current? and kept != body ->
+          {_, kept_at, kept} when current? and {kept_at, kept} != {at, body} ->
             answer(waiting, {:held, kept_at, kept})
             {:reply, {:held, kept_at, kept}, state}
 

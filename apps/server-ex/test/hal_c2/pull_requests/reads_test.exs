@@ -255,6 +255,16 @@ defmodule HalC2.PullRequests.ReadsTest do
     assert {:ok, :new, ^later} = Reads.last_good(key(:detail), later, 0)
   end
 
+  test "a late answer that says the same as the newer one is told with the newer time" do
+    slow = reader(key(:detail))
+    assert_receive {:reading, ^slow}
+    later = @now + 14_000
+    assert {:ok, 1, ^later} = Reads.fresh(key(:detail), later, says(1))
+
+    send(slow, {:answer, {:ok, 1}})
+    assert_receive {:answered, ^slow, {:ok, 1, ^later}}
+  end
+
   test "a clock set back does not keep an answer from being remembered again" do
     ahead = @now + 3_600_000
     assert {:ok, :ahead, ^ahead} = Reads.fetch(key(:detail), ahead, 15_000, says(:ahead))

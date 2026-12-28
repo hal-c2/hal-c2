@@ -120,6 +120,8 @@ defmodule HalC2.PullRequestReadsPropTest do
     let(ago <- oneof([0, 1_000, 15_000]), do: max(state.now - ago, 0))
   end
 
+  @updates for minute <- ~w(00 05 10), do: "2026-01-01T10:#{minute}:00Z"
+
   # Every answer differs by `n`; only a summary's `state` and `updatedAt` rank it.
   defp answer(state, {_, _, _, _, {:list, %{state: listed}}}) do
     let {one, two, both} <- {pull(), pull(), boolean()} do
@@ -137,7 +139,7 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   defp pull do
     let {state, updated} <-
-          {oneof(~w(open closed merged)), oneof(["10:00", "10:05", "10:10"])} do
+          {oneof(~w(open closed merged)), oneof(@updates)} do
       %{
         "state" => state,
         "updatedAt" => updated,
