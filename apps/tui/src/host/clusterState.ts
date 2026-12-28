@@ -25,6 +25,14 @@ export const NO_CLUSTER_STATE: TuiClusterState = {
   joining: false,
 };
 
+/** Connected members that run another version than this machine. */
+export const otherVersions = (status: TuiClusterState["status"]) =>
+  status?.clustered
+    ? status.members.filter(
+        (member) => member.connected && member.version && member.version !== status.version,
+      )
+    : [];
+
 /** What the loopback hint tells the user to do instead. */
 export const LOCAL_ONLY_HINT =
   "Only this machine can open it: the MC listens on loopback. Invite over Tailscale instead.";
@@ -132,14 +140,7 @@ export function createClusterController(ctx: {
   };
 
   const members = () => (current.status?.clustered ? current.status.members : []);
-  // Connected members that run another version than this machine.
-  const behind = () => {
-    const status = current.status;
-    if (!status?.clustered) return [];
-    return status.members.filter(
-      (member) => member.connected && member.version && member.version !== status.version,
-    );
-  };
+  const behind = () => otherVersions(current.status);
 
   // Members restart or load the version in place, so the cluster is read again after.
   const update = () => {

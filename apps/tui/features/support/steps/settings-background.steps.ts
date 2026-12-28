@@ -4,8 +4,9 @@
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
-import { CLIENT_ACTIVITY_TTL_MS } from "../../../src/host/clientActivity.ts";
+import { CLIENT_ACTIVITY_TTL_MS, REPORT_ANSWER_MS } from "../../../src/host/clientActivity.ts";
 import { effectivePolicy, readActivity } from "../../../src/host/sections/backgroundActivity.ts";
+import { manualInterval, type ManualInterval } from "../manualInterval.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
@@ -50,6 +51,136 @@ step(
     expect((reports(ctx)[1]!.payload as Record<string, any>).clientId).toBe(report.clientId);
   },
 );
+
+// --- Reports the MC does not get to answer (mc/platform/background-and-cleanup.feature) ----------
+
+interface ReportWorld extends SettingsWorld {
+  /** The host's waits for an answer, by the report each is for; the clock is the scenario's. */
+  waits?: Set<{ readonly at: number; readonly run: () => void }>;
+  /** When each report was sent, on that clock. */
+  sentAt?: number[];
+  clock?: number;
+  renewal?: ManualInterval;
+}
+
+const RENEWED_EVERY_MS = 30_000;
+
+/** Moves the scenario's clock on: what was due by then runs, in its order. */
+async function pass(ctx: ReportWorld, ms: number): Promise<void> {
+  const end = ctx.clock! + ms;
+  for (;;) {
+    const next = [...ctx.waits!].sort((a, b) => a.at - b.at)[0];
+    if (!next || next.at > end) break;
+    ctx.clock = next.at;
+    ctx.waits!.delete(next);
+    next.run();
+    await flushed(ctx);
+  }
+  ctx.clock = end;
+}
+
+/** Everything but the report nobody answers has landed. */
+const flushed = async (ctx: ReportWorld) => {
+  for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+  await settle(ctx);
+};
+
+const checkoutOf = (report: { payload: unknown } | undefined) =>
+  (report?.payload as { scopes: Array<{ type: string; cwd?: string }> }).scopes.find(
+    (scope) => scope.type === "vcs-status",
+  )?.cwd;
+
+step("a client in front reports it shows a checkout's status", async (ctx: ReportWorld) => {
+  ctx.clock = 0;
+  ctx.sentAt = [];
+  ctx.waits = new Set();
+  ctx.renewal = manualInterval(RENEWED_EVERY_MS);
+  ctx.cleanups.push(() => ctx.renewal!.restore());
+  ctx.later = (ms, run) => {
+    const wait = { at: ctx.clock! + ms, run };
+    // Only a wait for a report's answer is this long; the host's others are not looked at.
+    if (ms === REPORT_ANSWER_MS) ctx.waits!.add(wait);
+    return () => void ctx.waits!.delete(wait);
+  };
+  mc(ctx).on("server.reportClientActivity", () => {
+    ctx.sentAt!.push(ctx.clock!);
+    return null;
+  });
+  await connected(ctx);
+  expect(ctx.sentAt).toEqual([0]);
+  expect(checkoutOf(reports(ctx)[0])).toBe("/workspace/project-one");
+  // Answered: nobody waits for it.
+  await flushed(ctx);
+  expect(ctx.waits.size).toBe(0);
+});
+
+step("the MC never answers one report while the connection stays up", async (ctx: ReportWorld) => {
+  let unanswered = 1;
+  mc(ctx).on("server.reportClientActivity", () => {
+    ctx.sentAt!.push(ctx.clock!);
+    return unanswered-- > 0 ? new Promise(() => {}) : null;
+  });
+  await pass(ctx, RENEWED_EVERY_MS);
+  expect(ctx.renewal!.tick()).toBe(true);
+  await flushed(ctx);
+  expect(ctx.sentAt).toEqual([0, 30_000]);
+});
+
+step("the client gives up on it after {int} seconds", async (ctx: ReportWorld, seconds: number) => {
+  await pass(ctx, seconds * 1000 - 1);
+  expect(ctx.sentAt).toEqual([0, 30_000]);
+  expect(ctx.waits!.size).toBe(1);
+  await pass(ctx, 1);
+  // Its successor was answered, so no wait is left.
+  expect(ctx.waits!.size).toBe(0);
+});
+
+step("its next report reaches the MC before its leases run out", (ctx: ReportWorld) => {
+  // The MC may have had nothing of the unanswered one: the lease is the first report's.
+  expect(ctx.sentAt).toEqual([0, 30_000, 45_000]);
+  expect(45_000).toBeLessThan(CLIENT_ACTIVITY_TTL_MS);
+  expect(checkoutOf(reports(ctx).at(-1))).toBe("/workspace/project-one");
+});
+
+step("its connection is replaced while a report is on its way", async (ctx: ReportWorld) => {
+  const lost = Promise.withResolvers<null>();
+  mc(ctx).on("server.reportClientActivity", () => {
+    ctx.sentAt!.push(ctx.clock!);
+    return lost.promise;
+  });
+  expect(ctx.renewal!.tick()).toBe(true);
+  await flushed(ctx);
+  expect(ctx.sentAt).toHaveLength(2);
+  ctx.fake!.emitConnection("reconnecting");
+  lost.reject(new Error("connection closed"));
+  await flushed(ctx);
+  mc(ctx).on("server.reportClientActivity", () => {
+    ctx.sentAt!.push(ctx.clock!);
+    return null;
+  });
+  ctx.fake!.emitConnection("connected");
+  await flushed(ctx);
+});
+
+step("the client's next report still reaches the MC", async (ctx: ReportWorld) => {
+  // The new connection got one at once, and the renewals go on after it.
+  expect(ctx.sentAt).toHaveLength(3);
+  expect(ctx.renewal!.tick()).toBe(true);
+  await flushed(ctx);
+  expect(ctx.sentAt).toHaveLength(4);
+  expect(ctx.waits!.size).toBe(0);
+});
+
+// What it refreshes is what the reports name; the MC's own half is its @mc scenarios'.
+step("the MC keeps refreshing that checkout's git status", (ctx: ReportWorld) => {
+  const [first, ...later] = reports(ctx);
+  for (const report of later) {
+    expect(checkoutOf(report)).toBe("/workspace/project-one");
+    expect((report.payload as { clientId: string }).clientId).toBe(
+      (first!.payload as { clientId: string }).clientId,
+    );
+  }
+});
 
 step(
   "the user chooses advanced background activity for the environment",

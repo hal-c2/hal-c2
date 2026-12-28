@@ -1138,6 +1138,7 @@ export function createHost(options: HostOptions): Host {
       return workspace ? { threadId: workspace.threadId, cwd: workspace.cwd } : null;
     },
     now,
+    after: (ms, run) => after(ms, run),
   });
   const after =
     options.after ??
@@ -1646,7 +1647,15 @@ export function createHost(options: HostOptions): Host {
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
-    setMode: (next) => setMode(next === "compose" ? restingMode() : next),
+    // Closed over the settings page, the keys are that page's again.
+    setMode: (next) =>
+      setMode(
+        next !== "compose"
+          ? next
+          : settingsOpen && !sections?.isOpen()
+            ? "settings"
+            : restingMode(),
+      ),
     context: () => {
       const context = composer!.context();
       const detail = store.getState().detail;

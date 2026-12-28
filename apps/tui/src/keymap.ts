@@ -654,6 +654,7 @@ export const KEYMAP_LAYERS = {
     "up, pageup": "settings.scrollUp",
     "down, pagedown": "settings.scrollDown",
     "escape, ctrl+p": "settings.close",
+    "ctrl+k": "palette.open",
     r: "keymap.rebind.open",
     i: "settings.importSessions",
     e: "settings.environments",
