@@ -223,6 +223,28 @@ defmodule HalC2.GitHubTest do
       assert Limits.check(GitHub.account("ghe.test"), "core", now) == :ok
     end
 
+    # Upstream #33676: a proxy in front of GitHub sends `Retry-After` too.
+    test "a 403 with a time to retry and no word of a limit is a plain refusal", %{tmp_dir: dir} do
+      answer = fn said ->
+        File.write!(Path.join(dir, "gh"), """
+        #!/bin/sh
+        printf 'HTTP/2.0 403 Forbidden\\r\\nRetry-After: 120\\r\\n\\r\\n'
+        echo '#{said}' >&2
+        exit 1
+        """)
+      end
+
+      args = ~w(api graphql --include --hostname ghe.test)
+      answer.("gh: HTTP 403")
+      assert {:error, {:failed, "GitHub returned HTTP 403."}} = GitHub.gh(dir, args)
+      now = System.system_time(:millisecond)
+      assert Limits.check(GitHub.account("ghe.test"), "graphql", now) == :ok
+
+      answer.("gh: You have exceeded a secondary rate limit. (HTTP 403)")
+      assert {:error, {:rate_limited, _}} = GitHub.gh(dir, args)
+      assert {:paused, _} = Limits.check(GitHub.account("ghe.test"), "graphql", now)
+    end
+
     test "a failed read whose answer quotes a sign-in message is not signed out",
          %{tmp_dir: dir} do
       File.write!(Path.join(dir, "gh"), """

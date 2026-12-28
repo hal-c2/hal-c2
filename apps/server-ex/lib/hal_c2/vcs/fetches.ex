@@ -34,10 +34,10 @@ defmodule HalC2.Vcs.Fetches do
 
   @doc """
   Fetches `remote` for the checkout `cwd`, sharing a fetch already queued or running for
-  its repository: `:ok`, `{:error, reason}`, or `:running` when it has not finished
-  within `wait` ms (`:infinity` waits it out). The fetch goes on either way. With a
-  `:timeout`, the git that finds the repository runs within it, and one that fails or
-  runs past it is `{:error, reason}` with nothing fetched.
+  its repository: `:ok`, `{:error, reason}` (a sentence saying what to check), or
+  `:running` when it has not finished within `wait` ms (`:infinity` waits it out). The
+  fetch goes on either way. With a `:timeout`, the git that finds the repository runs
+  within it, and one that fails or runs past it is `{:error, reason}` with nothing fetched.
 
   `tick: {at, interval}` is a timed fetch, due at `at` (`HalC2.Vcs.now/0`) and each
   `interval` ms: `:held` with nothing fetched while the remote's failures are waited out.
@@ -130,9 +130,34 @@ defmodule HalC2.Vcs.Fetches do
 
     case Git.run(cwd, args, opts) do
       {:ok, %{status: 0}} -> :ok
-      {:ok, %{err: err}} -> {:error, String.trim(err)}
+      {:ok, %{err: err}} -> {:error, failure(err)}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  @failures [
+    {~r/cannot lock ref|Unable to create '[^']*\.lock'/i,
+     "Git could not update a local reference. Another Git operation or a stale lock may be " <>
+       "blocking the fetch; check the repository on the server, then retry."},
+    {~r/authentication failed|could not read (username|password)|unable to get password|permission denied \(publickey/i,
+     "Git could not authenticate with the remote. Check Git credentials or SSH access on " <>
+       "the server, then retry."},
+    {~r/could not resolve host|failed to connect to|ssh: connect to host .*(connection (timed out|refused)|network is unreachable|no route to host)/i,
+     "Git could not reach the remote. Check the server's network connection and remote " <>
+       "host, then retry."},
+    {~r/repository not found|repository .+ not found|does not appear to be a git repository/i,
+     "Git could not access the remote repository. Check the remote URL and repository " <>
+       "permissions on the server."}
+  ]
+
+  @doc """
+  What to check after a fetch that printed `err`, in one sentence or two of the MC's own:
+  git's words can hold the remote's address, with the credentials in it.
+  """
+  def failure(err) do
+    Enum.find_value(@failures, "Git could not fetch from the remote.", fn {pattern, sentence} ->
+      err =~ pattern && sentence
+    end)
   end
 
   # --- server ---------------------------------------------------------------------------

@@ -990,6 +990,27 @@ defmodule HalC2.McpTest do
              tool.("hal_c2_worktree_status", %{})
   end
 
+  # Upstream #29645: storage cleanup removes the folder and the thread still names it.
+  test "branches are the project's once the thread's worktree is gone, not while it is unreadable",
+       %{dir: dir} do
+    {thread_id, tool} = caller("wait for it")
+    folder = Path.join(dir, "worktree")
+    set = %{"worktreePath" => folder}
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"thread", thread_id, %{"s" => set}}])
+
+    # The tools read the sidebar row, which is put a moment after the commit.
+    assert_receive {:hal_c2_shell, {:rows, _, [{^thread_id, {_, %{"worktreePath" => ^folder}}}]}},
+                   HalC2.Test.Wait.ms()
+
+    assert {:ok, %{"isRepo" => true, "refs" => [_ | _]}} = tool.("hal_c2_worktree_list", %{})
+
+    File.mkdir_p!(folder)
+    on_exit(fn -> File.chmod(folder, 0o755) end)
+    File.chmod!(folder, 0o000)
+    assert {:error, text} = tool.("hal_c2_worktree_list", %{})
+    assert text =~ "Could not look at the thread's worktree folder: permission denied."
+  end
+
   describe "an agent's worktree cleanup" do
     setup do
       Application.put_env(:hal_c2, :storage_cleanup_first_ms, nil)

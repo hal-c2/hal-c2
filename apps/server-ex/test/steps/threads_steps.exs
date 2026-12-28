@@ -5798,17 +5798,28 @@ defmodule HalC2.Steps.Threads do
 
   # The fetch the setup starts with waits on a fifo that `origin`'s upload-pack reads
   # first, so the follow-up is queued before the worktree is made.
-  step "a follow-up is queued behind a worktree thread's setup", context do
+  step("a follow-up is queued behind a worktree thread's setup", context,
+    do: context |> gated_setup() |> send_follow_up() |> queued_follow_up()
+  )
+
+  defp gated_setup(context) do
     root = World.project(context).root
     dir = Mc.tmp_dir(context.mc, "origin")
     origin = Path.join(dir, "origin.git")
     World.git!(dir, ["init", "-q", "--bare", "-b", "main", origin])
     World.git!(root, ["remote", "add", "origin", origin])
     World.git!(root, ~w(push -q origin main))
-    gate = Path.join(dir, "gate")
-    {_, 0} = System.cmd("mkfifo", [gate])
+    [gate, reached] = for name <- ~w(gate reached), do: Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [gate, reached])
     pack = Path.join(dir, "upload-pack.sh")
-    File.write!(pack, "#!/bin/sh\nread _ < #{sh(gate)}\nexec git-upload-pack \"$@\"\n")
+
+    File.write!(pack, """
+    #!/bin/sh
+    echo reached > #{sh(reached)}
+    read _ < #{sh(gate)}
+    exec git-upload-pack "$@"
+    """)
+
     File.chmod!(pack, 0o755)
     World.git!(root, ["config", "remote.origin.uploadpack", pack])
 
@@ -5818,14 +5829,18 @@ defmodule HalC2.Steps.Threads do
       |> prepare()
       |> await_setup(&(statuses(&1)["fetch"] == "running"))
 
-    context
-    |> Map.put(:gate, gate)
-    |> send_follow_up()
-    |> queued_follow_up()
+    # The fetch is at the gate, so whoever opens it is not left waiting for a reader.
+    HalC2.Test.Fifo.read!(reached)
+    Map.put(context, :gate, gate)
   end
 
-  step ~r/^the setup (?<ends>is cancelled|fails) before the worktree exists$/,
-       %{args: [ends]} = context do
+  step(
+    ~r/^the setup (?<ends>is cancelled|fails) before the worktree exists$/,
+    %{args: [ends]} = context,
+    do: end_setup(context, ends)
+  )
+
+  defp end_setup(context, ends) do
     root = World.project(context).root
     gate = context.gate
 
@@ -5900,6 +5915,163 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # --- a message sent after the setup ended without a worktree -----------------------
+
+  # One thread whose setup failed, and one whose setup the user stopped.
+  step "a new worktree thread's setup was stopped or failed before the worktree was ready",
+       context do
+    context = context |> gated_setup() |> end_setup("fails")
+
+    {_, context} =
+      context
+      |> another_setup("Cart rounding")
+      |> put_in([:setup_script, "command"], "test -e .ready || sleep 60")
+      |> prepare()
+      |> await_setup(&(statuses(&1)["setup-script"] == "running"))
+
+    id = World.thread_id(context, "Cart rounding")
+    {reply, context} = World.call(context, "worktreeSetup.cancel", %{"threadId" => id})
+    assert {:ok, %{"cancelled" => true}} = reply
+    Map.put(context, :without_worktree, %{"Cart totals" => 2, "Cart rounding" => 1})
+  end
+
+  defp another_setup(context, title) do
+    context
+    |> put_in([:threads, title], "th-#{World.slug(title)}-#{System.unique_integer([:positive])}")
+    |> put_in([:setup, "startFromOrigin"], false)
+    |> Map.merge(%{current: title, snapshots: [], launched: false})
+  end
+
+  # --- a worktree folder that lost its checkout --------------------------------------
+
+  # What a removal cut short leaves: no `.git`, one of the branch's files gone, and what
+  # the user has there.
+  step "a worktree thread's folder on disk lost its {string} checkout metadata",
+       %{args: [".git"]} = context do
+    context = context |> World.providers() |> World.worktree_thread("Cart taxes")
+    context = context |> Map.put(:lost_checkout, context.worktree) |> lose_checkout()
+    File.rm!(Path.join(context.lost_checkout.path, "README.md"))
+    context
+  end
+
+  step "the user sends a turn in that thread", context do
+    World.finish_turn(context, "Cart taxes", "write tax.txt", 15_000)
+    context
+  end
+
+  step "the MC recreates the missing worktree checkout before running the turn", context do
+    %{path: path, branch: branch} = context.lost_checkout
+    assert [%{"status" => "completed"}] = World.runs(context, "Cart taxes")
+    # The folder is a checkout's top, not a folder inside another one.
+    assert World.git!(path, ~w(rev-parse --show-prefix)) == ""
+    assert World.git!(path, ~w(symbolic-ref --short HEAD)) == branch
+    assert [%{"cwd" => ^path}] = World.codex_requests(context, "thread/start")
+    # The turn found the branch's files there, and the user's own as they were.
+    assert File.exists?(Path.join(path, "README.md"))
+    assert File.read!(Path.join(path, "mine.txt")) == "unsaved\n"
+
+    ref =
+      HalC2.Checkpoint.ref(HalC2.Checkpoint.scope_id(World.thread_id(context, "Cart taxes")), 0)
+
+    assert World.git!(path, ["ls-tree", "--name-only", ref]) =~ "README.md"
+    context
+  end
+
+  # With the cleanup rules at their widest: the thread idle past them, and merged.
+  step "archiving a thread whose path is a non-git leftover folder does not delete that folder",
+       context do
+    context =
+      context
+      |> World.update_settings(%{
+        "storageCleanup" => %{"worktreeAfterDays" => 1, "worktreeKeepWhen" => "tracked-changes"}
+      })
+      |> World.worktree_thread("Cart leftovers")
+      |> World.patch_thread("Cart leftovers", %{"createdAt" => World.iso_from_now(-World.days(9))})
+
+    context = context |> Map.put(:lost_checkout, context.worktree) |> lose_checkout()
+    path = context.lost_checkout.path
+    before = path |> File.ls!() |> Enum.sort()
+    id = World.thread_id(context, "Cart leftovers")
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
+    World.await_row(id, &(&1["archivedAt"] != nil))
+
+    context = World.start_storage_cleanup(context)
+    :ok = HalC2.StorageCleanup.sweep()
+
+    assert %{"outcome" => "kept"} =
+             Enum.find(HalC2.StorageCleanup.report(), &(&1["path"] == path))
+
+    assert path |> File.ls!() |> Enum.sort() == before
+    assert File.read!(Path.join(path, "mine.txt")) == "unsaved\n"
+    context
+  end
+
+  defp lose_checkout(%{lost_checkout: %{path: path}} = context) do
+    File.write!(Path.join(path, "mine.txt"), "unsaved\n")
+    File.rm!(Path.join(path, ".git"))
+    context
+  end
+
+  step "the user sends a fresh message in that thread", context do
+    for {title, _} <- context.without_worktree, reduce: context do
+      context ->
+        context = World.command(context, World.message_command(context, title, "Show the tax"))
+        assert {:ok, _} = context.reply
+        context
+    end
+  end
+
+  step "the turn does not run in the project's main checkout", context do
+    for {title, _} <- context.without_worktree do
+      :ok = HalC2.Orchestration.start_next(World.thread_id(context, title))
+      assert %{"status" => "queued", "queueHeld" => true} = List.last(World.runs(context, title))
+    end
+
+    assert World.codex_requests(context, "thread/start") == []
+    assert World.codex_requests(context, "turn/start") == []
+    context
+  end
+
+  # Also across a restart of the MC, which keeps no setup. A failed setup's own message
+  # runs with the retry, the fresh one after it; a stopped setup's stays stopped.
+  step "the thread stays waiting until the user retries worktree setup", context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    # Lets the setup script end, in a worktree from "main" or from origin's.
+    root = World.project(context).root
+    File.write!(Path.join(root, ".ready"), "")
+    World.git!(root, ~w(add .ready))
+    World.git!(root, ~w(commit -q -m ready))
+    World.git!(root, ~w(push -q origin main))
+
+    for {title, turns} <- context.without_worktree, reduce: context do
+      context ->
+        id = World.thread_id(context, title)
+
+        assert %{"status" => "queued", "queueHeld" => true} =
+                 List.last(World.runs(context, title))
+
+        before = World.codex_requests(context, "turn/start")
+
+        assert %{"phase" => "failed", "error" => "This thread has no worktree yet" <> _} =
+                 HalC2.WorktreeSetup.subscribe(id, self())
+
+        {reply, context} = World.call(context, "worktreeSetup.retry", %{"threadId" => id})
+        assert {:ok, %{"retried" => true}} = reply
+
+        {%{"phase" => "done", "worktreePath" => path}, _} =
+          await_setup(%{context | current: title, snapshots: []}, &(&1["phase"] == "done"))
+
+        ran = List.duplicate("completed", turns)
+        stopped = List.duplicate("cancelled", 2 - turns)
+        World.await_runs(context, title, stopped ++ ran, 30_000)
+        turns_run = Enum.drop(World.codex_requests(context, "turn/start"), length(before))
+        assert length(turns_run) == turns
+        assert inspect(List.last(turns_run)) =~ "Show the tax"
+        assert List.last(World.codex_requests(context, "thread/start"))["cwd"] == path
+        context
+    end
+  end
+
   # --- cancelling while the branch is being named ------------------------------------
 
   # The writer model never answers, so the rename is still asking for a name while the
@@ -5940,6 +6112,154 @@ defmodule HalC2.Steps.Threads do
     assert thread["branch"] == nil
     root = World.project(context).root
     assert World.git!(root, ["branch", "--format=%(refname:short)"]) == "main"
+    context
+  end
+
+  # --- the agent waits for the branch's name -----------------------------------------
+
+  # The writer holds its answer until the setup script is done, so only the wait for the
+  # name can keep the agent from starting before it.
+  step "the user starts a new worktree thread whose generated branch name is {string}",
+       %{args: [branch]} = context do
+    [started, hold] = for name <- ~w(naming held), do: Path.join(context.mc.home, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    World.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{"branch" => branch}))
+    World.put_env("FAKE_TEXT_STARTED", started)
+    World.put_env("FAKE_TEXT_HOLD", hold)
+    context = prepare(context)
+    HalC2.Test.Fifo.read!(started)
+    Map.put(context, :naming_hold, hold)
+  end
+
+  step "workspace preparation runs", context do
+    {%{"branch" => temporary}, context} =
+      await_setup(context, &(statuses(&1)["setup-script"] == "done"))
+
+    assert HalC2.WorktreeSetup.temporary?(temporary)
+    {_, 0} = System.cmd("sh", ["-c", "echo go > \"$0\"", context.naming_hold])
+    {%{"phase" => "done"} = final, context} = await_setup(context, &(&1["phase"] != "running"))
+    Map.put(context, :worktree_path, final["worktreePath"])
+  end
+
+  step "the branch rename completes before the agent's first turn starts on {string}",
+       %{args: [branch]} = context do
+    title = World.current(context)
+    World.await_runs(context, title, ["completed"])
+    assert World.git!(context.worktree_path, ~w(branch --show-current)) == branch
+    assert [%{"cwd" => cwd}] = World.codex_requests(context, "thread/start")
+    assert cwd == context.worktree_path
+
+    # In the order the thread's stream took them: its new branch, then its run let go.
+    log =
+      HalC2.Store.reduce_stream(
+        HalC2.Store.path(),
+        World.thread_id(context, title),
+        0,
+        [],
+        fn event, acc -> [{event.kind, event.patch} | acc] end
+      )
+      |> Enum.reverse()
+
+    renamed = Enum.find_index(log, &match?({"thread", %{"s" => %{"branch" => ^branch}}}, &1))
+
+    let_go =
+      Enum.find_index(log, fn {kind, patch} ->
+        kind == "run" and patch["s"]["status"] not in [nil, "preparing"]
+      end)
+
+    assert is_integer(renamed) and is_integer(let_go)
+    assert renamed < let_go, "the run was let go before the branch had its name"
+    context
+  end
+
+  # --- a setup that ends before the agent starts -------------------------------------
+
+  # Git has made the branch and the worktree, and is in the checkout's hook, which passes
+  # or fails as the test says. The branch is the thread's own name for it.
+  step "the setup created a new branch for {string}", %{args: [title]} = context do
+    root = World.project(context).root
+    # A branch of the user's, at the commit the setup starts from.
+    World.git!(root, ~w(branch feature/tax))
+    [started, hold] = for name <- ~w(hook-started hook-hold), do: Path.join(context.mc.home, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    hook = Path.join(root, ".git/hooks/post-checkout")
+    File.mkdir_p!(Path.dirname(hook))
+
+    File.write!(hook, """
+    #!/bin/sh
+    pwd > #{sh(started)}
+    read _ < #{sh(hold)}
+    exit 1
+    """)
+
+    File.chmod!(hook, 0o755)
+    context = context |> put_in([:setup, "branch"], "cart-totals") |> prepare()
+    path = started |> HalC2.Test.Fifo.read!() |> String.trim()
+    assert World.current(context) == title
+    assert World.git!(root, ~w(branch --list cart-totals)) =~ "cart-totals"
+    Map.merge(context, %{worktree_path: path, hook: hook, hook_hold: hold})
+  end
+
+  step "the setup is {word} before the agent starts", %{args: [ended]} = context do
+    if ended == "cancelled" do
+      id = World.thread_id(context, World.current(context))
+      {reply, _} = World.call(context, "worktreeSetup.cancel", %{"threadId" => id})
+      assert {:ok, %{"cancelled" => true}} = reply
+    else
+      File.write!(context.hook_hold, "go\n")
+    end
+
+    {%{"phase" => ^ended}, context} = await_setup(context, &(&1["phase"] != "running"))
+    context
+  end
+
+  step "the worktree and the branch it created are both removed", context do
+    root = World.project(context).root
+    refute File.exists?(context.worktree_path)
+
+    assert World.git!(root, ~w(worktree list --porcelain))
+           |> String.split("worktree ")
+           |> length() == 2
+
+    assert World.git!(root, ~w(branch --list cart-totals)) == ""
+    assert World.codex_requests(context, "thread/start") == []
+    context
+  end
+
+  # Another setup, for a branch of the user's that points where the setup starts.
+  step "a branch the user already had is never deleted", context do
+    File.rm!(context.hook)
+    root = World.project(context).root
+    at = World.git!(root, ~w(rev-parse feature/tax))
+
+    {snapshot, context} =
+      context
+      |> another_setup("Cart taxes")
+      |> put_in([:setup, "branch"], "feature/tax")
+      |> prepare()
+      |> await_setup(&(&1["phase"] != "running"))
+
+    assert %{"phase" => "failed", "error" => error} = snapshot
+    assert error =~ "a branch named 'feature/tax' already exists"
+    assert World.git!(root, ~w(rev-parse feature/tax)) == at
+    context
+  end
+
+  # --- a base branch that is not there -----------------------------------------------
+
+  step "the user starts a new worktree thread from the missing branch {string}",
+       %{args: [base]} = context do
+    context |> put_in([:setup, "baseRef"], base) |> prepare()
+  end
+
+  step "the launch error says the base branch {string} was not found",
+       %{args: [base]} = context do
+    {%{"phase" => "failed", "error" => error}, context} =
+      await_setup(context, &(&1["phase"] != "running"))
+
+    assert error == "Could not create the worktree: the base branch \"#{base}\" was not found."
+    [run] = World.runs(context, World.current(context))
+    assert run["status"] == "failed"
     context
   end
 
