@@ -4,7 +4,6 @@
 // settings.feature, git.feature and timeline.feature.
 import { expect } from "bun:test";
 
-import type { TuiAddProjectState } from "../../../src/host/addProjectState.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import {
@@ -349,8 +348,6 @@ step(
 );
 
 // --- Adding a project ------------------------------------------------------------------
-
-const flow = (ctx: World) => ctx.host!.state.get("addProject") as TuiAddProjectState;
 
 step(
   /^the add-project box's first row (?:reads "([^"]*)" with|ends with) "([^"]*)"(?: at its right end)? in the (\w+) colour$/,

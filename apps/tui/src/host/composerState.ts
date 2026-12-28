@@ -59,7 +59,13 @@ import { formatAssistantCitationLink } from "../citation.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { type TuiQueuedMessage, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
-import { machinesOf, organizeProjects, projectScopes, scopeNames } from "./projectCheckouts.ts";
+import {
+  machinesOf,
+  organizeProjects,
+  projectScopes,
+  scopeNames,
+  type ProjectPinning,
+} from "./projectCheckouts.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -174,6 +180,8 @@ export interface ComposerOptions {
   readonly selectKey?: (action: string) => string | null;
   /** The keys as they are bound now, for the text that names one. */
   readonly keyName?: KeyNameOf;
+  /** Pins a project from its row in a picker. */
+  readonly pinning?: ProjectPinning;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => {
     readonly visibleOptions: number;
@@ -598,6 +606,8 @@ export interface PickRequest {
    * asker adds the rest with the menu's `PickUpdate`.
    */
   readonly onSearch?: (query: string) => void;
+  /** Each option's value is a project, which can be pinned from its row. */
+  readonly projects?: boolean;
   /** Listed last while the search field is empty, and never found by a search. */
   readonly trailing?: PickRequest["options"][number];
 }
@@ -1907,11 +1917,19 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
 
+  /** How to pin the project the highlighted row is, if it is one. */
+  const highlightedPin = (shown: Picker | null) => {
+    const value = shown?.options[shown.index]?.value;
+    if (value === undefined) return null;
+    if (shown?.kind === "project-scope") return options.pinning?.(scopeOf(value)[0] ?? "") ?? null;
+    return shown?.request?.projects ? (options.pinning?.(value) ?? null) : null;
+  };
   /**
    * The keys on SelectOverlay's title row, after "<title> ▸ ": the model picker's
    * favourite and hide chords too. The least needed go first when the row is narrow.
    */
   const pickerHint = (shown: Picker) => {
+    const pin = highlightedPin(shown);
     const room = (options.popover?.() ?? { width: 80 }).width - [...`${shown.title} ▸ `].length;
     const key = (action: string, what: string, rank: number) => {
       const chord = options.selectKey?.(action);
@@ -1928,6 +1946,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
           : []),
         ...(shown.kind === "project-scope" ? key("select.toggle", "add/remove", 3) : []),
+        ...(pin ? key("select.pin", pin.label.toLowerCase(), 4) : []),
         { text: `Esc ${shown.request?.verbs?.escape ?? "cancel"}`, rank: 1 },
       ],
       room,
@@ -2517,28 +2536,45 @@ export function createComposer(options: ComposerOptions): Composer {
    */
   const openProjectPicker = () => {
     if (!newDraft || switchPending || toggles("choice")) return;
-    const { pickable: list, pinned } = organizeProjects(projects());
-    pick({
+    const list = projectOptions();
+    relistProjects = pick({
       title: "project",
       searchable: true,
+      projects: true,
       noMatchText: "No matching projects.",
-      options: list.map((project) => ({
-        label: project.title,
-        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
-        value: project.id,
-      })),
+      options: list,
       ...(options.addProject
         ? { trailing: { label: "Add project", description: "", value: ADD_PROJECT } }
         : {}),
       index: Math.max(
         0,
-        list.findIndex((project) => project.id === newDraft?.projectId),
+        list.findIndex((project) => project.value === newDraft?.projectId),
       ),
       onChoose: (value) => {
         if (value === ADD_PROJECT) options.addProject?.();
         else setDraftProject(value);
       },
     });
+  };
+
+  /** Lists the projects anew in the picker `openProjectPicker` opened, while it is open. */
+  let relistProjects: PickUpdate = () => {};
+  const projectOptions = () => {
+    const { pickable, pinned } = organizeProjects(projects());
+    return pickable.map((project) => ({
+      label: project.title,
+      description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
+      value: project.id,
+    }));
+  };
+  /** The projects changed under an open picker of them: the highlight stays on its row. */
+  const projectsChanged = () => {
+    if (picker?.request?.projects) relistProjects({ options: projectOptions() });
+    if (picker?.kind !== "project-scope") return;
+    const under = picker.options[picker.index]?.value;
+    const listed = projectScopeOptions();
+    const kept = listed.findIndex((option) => option.value === under);
+    picker = { ...picker, options: listed, index: Math.max(0, kept) };
   };
 
   const setDraftProject = (projectId: string) => {
@@ -4473,6 +4509,7 @@ export function createComposer(options: ComposerOptions): Composer {
     settlePick(detail);
     endVanishedEdit(detail);
     settleFallbacks();
+    projectsChanged();
     publish();
   };
 
@@ -4753,6 +4790,11 @@ export function createComposer(options: ComposerOptions): Composer {
       // Declined in any other picker, so a search field still takes the space.
       case "select.toggle":
         return toggleProjectScope();
+      case "select.pin": {
+        const pin = highlightedPin(picker);
+        pin?.run();
+        return pin !== null;
+      }
       // Declined off a model row, so the chord reaches the focused field.
       case "select.favorite":
         return changeModelPreference("favorite");

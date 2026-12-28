@@ -12,10 +12,12 @@ import { addThread, change, env, projectNamed, ui, type EnvProject } from "../en
 import { listProjects, mark, projectsMc } from "../projectsWorld.ts";
 import { chooseRow, sectionState } from "../settingsWorld.ts";
 import { chooseCommand, listedTitles, palette, selectThread } from "../threadUi.ts";
-import { pressKey, settle, type World } from "../world.ts";
+import { pressKey, settle, snapshot, type World } from "../world.ts";
 import { addLocalFolder } from "./projects.steps.ts";
 
 interface PinsWorld extends World {
+  /** Where the scenario pins from, as its examples name it. */
+  place?: string;
   /** The project the scenario is about, as it was before the change. */
   before?: EnvProject;
 }
@@ -286,4 +288,99 @@ step("no pin or archive control is offered for them", async (ctx: World) => {
     titles.filter((title) => /^(Pin|Unpin|Archive|Unarchive) project web/.test(title)),
   ).toEqual([]);
   expect(titles.filter((title) => /^(Archive|Unarchive) project/.test(title))).toEqual([]);
+});
+
+type Verb = "Pin" | "Unpin";
+
+/** Pins or unpins the highlighted row of the open list, which stays open on that row. */
+async function pinHighlighted(ctx: World, verb: Verb): Promise<void> {
+  const back = verb === "Pin" ? "Unpin" : "Pin";
+  expect(await snapshot(ctx)).toMatch(new RegExp(`\\^⇧P ${verb.toLowerCase()}\\b`));
+  await pressKey(ctx, "Ctrl+Shift+P");
+  await settle(ctx);
+  expect(await snapshot(ctx)).toMatch(new RegExp(`\\^⇧P ${back.toLowerCase()}\\b`));
+}
+
+/** Moves the highlight to `title`'s row of the open picker and pins or unpins it there. */
+async function pinInPicker(ctx: World, title: string, verb: Verb): Promise<void> {
+  const row = () => select(ctx).options[select(ctx).index]!;
+  const { length } = select(ctx).options;
+  for (let i = 0; i < length && titleOf(row().label) !== title; i++) await pressKey(ctx, "Down");
+  expect(titleOf(row().label)).toBe(title);
+  await pinHighlighted(ctx, verb);
+  expect(titleOf(row().label)).toBe(title);
+  expect(row().description.startsWith("Pinned · ")).toBe(verb === "Pin");
+  await pressKey(ctx, "Esc");
+}
+
+/** The places a project is chosen, each opened as a user does, with the pin it has there. */
+const PLACES: Record<string, (ctx: World, title: string, verb: Verb) => Promise<void>> = {
+  "its row in a new thread's project choice": async (ctx, title, verb) => {
+    await chooseCommand(ctx, "New thread");
+    await settle(ctx);
+    await chooseCommand(ctx, "Change project");
+    await settle(ctx);
+    await pinInPicker(ctx, title, verb);
+    ctx.host!.dispatch("newThread.cancel");
+  },
+  "the new-thread project list, with mod+shift+p on the highlighted row": async (
+    ctx,
+    title,
+    verb,
+  ) => {
+    await chooseCommand(ctx, "New thread in...");
+    const { commands } = palette(ctx);
+    const row = () => palette(ctx).commands[palette(ctx).index]!;
+    const named = () => titleOf(row().title) === title;
+    for (let i = 0; i < commands.length && !named(); i++) await pressKey(ctx, "Down");
+    expect(named()).toBe(true);
+    await pinHighlighted(ctx, verb);
+    expect(named()).toBe(true);
+    expect(row().hint).toBe(verb === "Pin" ? "Pinned" : "");
+    await pressKey(ctx, "Esc");
+    await pressKey(ctx, "Esc");
+  },
+  "the command palette": async (ctx, title, verb) => {
+    await selectThread(ctx, "Fix login");
+    await chooseCommand(ctx, `${verb} project ${title}`);
+    await settle(ctx);
+  },
+  "the sidebar's project filter": async (ctx, title, verb) => {
+    ctx.host!.dispatch("sidebar.scopePicker.toggle");
+    await settle(ctx);
+    await pinInPicker(ctx, title, verb);
+  },
+  "Settings > Projects": async (ctx, title, verb) => {
+    await openProjects(ctx, title);
+    await chooseRow(ctx, verb);
+    ctx.host!.dispatch("section.close");
+  },
+};
+
+step(
+  /^the user pins "([^"]+)" from (.+)$/,
+  async (ctx: PinsWorld, title: string, place: string) => {
+    listProjects(ctx, "api", title);
+    change(ctx, () => void addThread(ctx, "Fix login", { projectId: projectNamed(ctx, title).id }));
+    await start(ctx);
+    ctx.place = place;
+    ctx.before = { ...projectNamed(ctx, title) };
+    await PLACES[place]!(ctx, title, "Pin");
+  },
+);
+
+step(/^"([^"]+)" is pinned$/, async (ctx: PinsWorld, title: string) => {
+  expect(projectsMc(ctx).mutations).toEqual([
+    { type: "project.update", projectId: ctx.before!.id, pinned: true },
+  ]);
+  expect(projectNamed(ctx, title).pinnedAt).toBeDefined();
+});
+
+step("the same place unpins it", async (ctx: PinsWorld) => {
+  const { id, title } = ctx.before!;
+  await PLACES[ctx.place!]!(ctx, title, "Unpin");
+  expect(projectsMc(ctx).mutations.slice(1)).toEqual([
+    { type: "project.update", projectId: id, pinned: false },
+  ]);
+  expect(projectNamed(ctx, title).pinnedAt).toBeFalsy();
 });

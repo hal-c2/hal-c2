@@ -321,7 +321,7 @@ Feature: Projects settings panel
       Then "web" has a folder above the other projects, with its new-thread button
       And the user can pin or unpin a folder from its menu
 
-    @backlog
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario Outline: A project is pinned and unpinned from where it is chosen
       When the user pins "web" from <where>
       Then "web" is pinned
