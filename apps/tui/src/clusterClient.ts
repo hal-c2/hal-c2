@@ -475,6 +475,8 @@ export function makeClusterClient(
     setThreadModel: (threadId, modelSelection, selectionBase) =>
       clientForThread(threadId).setThreadModel(threadId, modelSelection, selectionBase),
     renameThread: (threadId, title) => clientForThread(threadId).renameThread(threadId, title),
+    moveThreadToCheckout: (threadId, checkout) =>
+      clientForThread(threadId).moveThreadToCheckout(threadId, checkout),
     setLimitRecovery: (threadId, recovery) =>
       clientForThread(threadId).setLimitRecovery(threadId, recovery),
     archiveThread: (threadId) => clientForThread(threadId).archiveThread(threadId),

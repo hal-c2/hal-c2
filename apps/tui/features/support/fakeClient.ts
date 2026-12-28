@@ -227,6 +227,7 @@ export function fakeClient({
   approve = async () => {},
   setInteractionMode,
   renameThread = async () => {},
+  moveThreadToCheckout = async () => {},
   setLimitRecovery = async () => {},
   archiveThread = async () => {},
   unarchiveThread = async () => {},
@@ -312,6 +313,7 @@ export function fakeClient({
   readonly approve?: TuiClient["approve"];
   readonly setInteractionMode?: TuiClient["setInteractionMode"];
   readonly renameThread?: TuiClient["renameThread"];
+  readonly moveThreadToCheckout?: TuiClient["moveThreadToCheckout"];
   readonly setLimitRecovery?: TuiClient["setLimitRecovery"];
   readonly archiveThread?: TuiClient["archiveThread"];
   readonly unarchiveThread?: TuiClient["unarchiveThread"];
@@ -677,6 +679,7 @@ export function fakeClient({
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,
+    moveThreadToCheckout,
     setLimitRecovery,
     archiveThread,
     unarchiveThread,

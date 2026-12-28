@@ -952,6 +952,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /** Have the thread work in another checkout: a worktree, or (null) the project's own folder. */
+  readonly moveThreadToCheckout: (
+    threadId: ThreadId,
+    checkout: { readonly branch: string; readonly worktreePath: string | null },
+  ) => Promise<void>;
   /** Resume the thread when the usage limit of `runId` resets at `resetAt` (or stop doing so). */
   readonly setLimitRecovery: (
     threadId: ThreadId,
@@ -1722,6 +1727,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           Effect.asVoid,
         ),
       ),
+
+    moveThreadToCheckout: (threadId, checkout) =>
+      runtime.runPromise(updateThreadMetadata({ threadId, ...checkout }).pipe(Effect.asVoid)),
 
     setLimitRecovery: (threadId, recovery) =>
       runtime.runPromise(

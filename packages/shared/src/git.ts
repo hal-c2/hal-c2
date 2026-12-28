@@ -111,9 +111,14 @@ export function resolveBranchSelectionTarget(input: {
   const { activeProjectCwd, activeWorktreePath, refName } = input;
 
   if (refName.worktreePath) {
+    // A project may be a subfolder of its repository: the checkout around it is its own.
+    const holdsProject =
+      activeProjectCwd === refName.worktreePath ||
+      (activeProjectCwd.startsWith(refName.worktreePath) &&
+        /[\\/]/.test(activeProjectCwd.charAt(refName.worktreePath.length)));
     return {
-      checkoutCwd: refName.worktreePath,
-      nextWorktreePath: refName.worktreePath === activeProjectCwd ? null : refName.worktreePath,
+      checkoutCwd: holdsProject ? activeProjectCwd : refName.worktreePath,
+      nextWorktreePath: holdsProject ? null : refName.worktreePath,
       reuseExistingWorktree: true,
     };
   }
