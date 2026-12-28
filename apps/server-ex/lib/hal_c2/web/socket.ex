@@ -3239,5 +3239,9 @@ defmodule HalC2.Web.Socket do
   # The settled threads of each project an MC's rows sent whole left out, for a client
   # that asked for a settled limit.
   defp put_left_out(frame, nil), do: frame
-  defp put_left_out(frame, left_out), do: Map.put(frame, "settledLeftOut", left_out)
+
+  defp put_left_out(frame, left_out) do
+    {threads, plugins} = HalC2.Shell.Settled.by_starter(left_out)
+    Map.merge(frame, %{"settledLeftOut" => threads, "settledPluginLeftOut" => plugins})
+  end
 end

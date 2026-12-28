@@ -76,6 +76,19 @@ defmodule HalC2.ShellSettledTest do
       assert Settled.trim(rows, 1, @now) == {rows, %{}}
     end
 
+    test "threads plugins started are a shelf of their own" do
+      plugin = %{"plugin" => %{"id" => "code-review"}}
+
+      rows =
+        for(n <- 1..3, do: settled("review#{n}", "shop", n, plugin)) ++
+          for(n <- 4..6, do: settled("mine#{n}", "shop", n))
+
+      {kept, left_out} = Settled.trim(rows, 1, @now)
+      assert ids(kept) == ~w(mine4 review1)
+      assert left_out == %{"shop" => 2, {:plugin, "shop"} => 2}
+      assert Settled.by_starter(left_out) == {%{"shop" => 2}, %{"shop" => 2}}
+    end
+
     test "settledAt ties go by id, and undated threads count as the oldest" do
       rows = [
         settled("b", "shop", 1),
@@ -84,6 +97,26 @@ defmodule HalC2.ShellSettledTest do
       ]
 
       assert {[{"b", _}], %{"shop" => 2}} = Settled.trim(rows, 1, @now)
+    end
+  end
+
+  describe "page/4" do
+    test "gives the newest past where the client stands on each shelf, and counts the rest" do
+      rows =
+        for(n <- 1..5, do: settled("a#{n}", "shop", n)) ++
+          for(n <- 1..5, do: settled("b#{n}", "docs", n * 2)) ++
+          [
+            settled("pinned", "shop", 3, %{"pinnedAt" => iso(@now)}),
+            settled("other", "elsewhere", 1),
+            settled("review", "shop", 1, %{"plugin" => %{"id" => "code-review"}})
+          ]
+
+      shelves = %{"shop" => {iso(@now - 2 * 60_000), "a2"}, "docs" => nil}
+
+      assert {page, %{"shop" => 1, "docs" => 3}} = Settled.page(rows, shelves, 4, @now)
+      assert Enum.map(page, &elem(&1, 0)) == ~w(b1 a3 b2 a4)
+
+      assert {[{"review", _}], %{}} = Settled.page(rows, %{{:plugin, "shop"} => nil}, 4, @now)
     end
   end
 
@@ -139,6 +172,54 @@ defmodule HalC2.ShellSettledTest do
       Shell.put_row(id, {kind, Map.put(row, "title", "renamed")})
       assert_receive {:hal_c2_shell, {:rows, _, [{"th-3", _}], %{reset: false} = version}}
       refute Map.has_key?(version, :settled_left_out)
+    end
+
+    test "what a limit left out is read by page, search and id, with families" do
+      Shell.put_row("child", {"thread", Map.put(subagent("completed"), "title", "A child")})
+      at = iso(System.os_time(:millisecond) - 3 * 60_000)
+      old = %{"title" => "Old Billing fix", "settledAt" => at}
+      live = %{"title" => "billing", "settledOverride" => nil}
+
+      for {id, kind_row} <- [settled("th-3", "shop", 3, old), settled("live", "shop", 3, live)],
+          do: Shell.put_row(id, kind_row)
+
+      :ok = Shell.sync()
+      ids = fn {rows, left_out} -> {Enum.map(rows, &elem(&1, 1)), left_out} end
+
+      assert ids.(Shell.settled({:page, %{"shop" => nil}, 2})) ==
+               {~w(th-1 th-2), %{"shop" => 2}}
+
+      assert ids.(Shell.settled({:search, " billing "})) == {["th-3"], %{}}
+      assert ids.(Shell.settled({:threads, ~w(th-1 child gone)})) == {~w(th-1 child), %{}}
+    end
+
+    test "hal-c2.settledThreads answers with rows and both counts" do
+      plugin = %{
+        "plugin" => %{"id" => "code-review"},
+        "settledAt" => iso(@now - 86_400_000 * 900)
+      }
+
+      review = settled("review", "shop", 9, plugin)
+      Shell.put_row("review", elem(review, 1))
+      :ok = Shell.sync()
+      mc = Atom.to_string(node())
+
+      assert {:ok,
+              %{
+                "rows" => [[^mc, "th-1", "thread", %{"id" => "th-1"} = first]],
+                "settledLeftOut" => %{"shop" => 3},
+                "settledPluginLeftOut" => %{"shop" => 1}
+              }} =
+               HalC2.Rpc.handle("hal-c2.settledThreads", %{
+                 "shelves" => [["shop", false, nil, nil], ["shop", true, nil, nil]],
+                 "limit" => 1
+               })
+
+      assert {:ok, %{"rows" => [[_, "th-2", _, _]], "settledLeftOut" => %{"shop" => 2}}} =
+               HalC2.Rpc.handle("hal-c2.settledThreads", %{
+                 "shelves" => [["shop", false, first["settledAt"], "th-1"]],
+                 "limit" => 1
+               })
     end
 
     defp subagent(status) do

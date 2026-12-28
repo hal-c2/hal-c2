@@ -329,6 +329,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "hal-c2.threadFamily" ->
         {%{"threadId" => f.thread}, context}
 
+      "hal-c2.settledThreads" ->
+        {%{"threadIds" => [f.thread]}, context}
+
       "hal-c2.upsertKeybinding" ->
         {keybinding(), context}
 
