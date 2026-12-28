@@ -20,7 +20,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   alias HalC2.{AgentSandbox, ReviewSandbox, Subprocess}
   alias HalC2.Plugins.ProviderRoutes
   alias HalC2.Steps.SourceControl.AgentCodeReview, as: Review
-  alias HalC2.Test.{BuiltInReview, Dispatcher, FakeAcp, Mc, Wait}
+  alias HalC2.Test.{BuiltInReview, Dispatcher, FakeAcp, Machines, Mc, Wait}
   alias HalC2.Test.Mc.World
 
   @id "code-review"
@@ -56,6 +56,77 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     codex = codex(context, "agent")
     World.put_app_env(:codex_command, [codex])
     Map.put(context, :stand_in, Path.dirname(codex))
+  end
+
+  # --- on a Mac ----------------------------------------------------------------------------
+
+  @linux_key "the-linux-machines-key"
+
+  step "an MC on macOS", context do
+    World.put_app_env(:os_type, {:unix, :darwin})
+    context
+  end
+
+  step "no other machine of the cluster can open a review's sandbox", context do
+    context = peer(context, "laptop")
+    :ok = on_peer(context, Application, :put_env, [:hal_c2, :os_type, {:unix, :darwin}])
+    refute on_peer(context, ReviewSandbox, :ready?, ["os"])
+    context
+  end
+
+  step "a Linux machine of the cluster can open a review's sandbox", context do
+    context = peer(context, "linux")
+    assert on_peer(context, ReviewSandbox, :ready?, ["os"])
+    context
+  end
+
+  # The user's machine `label` in the cluster, its review sandbox and its agent as this
+  # one's, but a proxy with a key of its own.
+  defp peer(context, label) do
+    # Its egress proxy's sockets, as short a path as this machine's.
+    sockets = Application.fetch_env!(:hal_c2, :agent_sandbox_socket_dir) <> "p"
+    File.mkdir_p!(sockets)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(sockets) end)
+    World.put_os_env("XDG_RUNTIME_DIR", sockets)
+
+    settings = %{
+      "repositories" => [context.repository],
+      "activation" => "selective",
+      "sandbox" => "os"
+    }
+
+    context = Review.join(context, label, settings)
+
+    for {key, value} <- [
+          codex_command: [Path.join(context.stand_in, "codex")],
+          review_sandbox_storage: @roomy,
+          review_sandbox_proxy: %{context.proxy | key: @linux_key}
+        ],
+        do: :ok = on_peer(context, Application, :put_env, [:hal_c2, key, value])
+
+    context
+  end
+
+  defp on_peer(context, mod, fun, args),
+    do: Machines.on(context, context.peer, mod, fun, args)
+
+  step "{string} reviews \#{int}", %{args: [@id, number]} = context do
+    context |> Review.open(number) |> Review.start(number)
+  end
+
+  step "the Linux machine reviews \#{int}", %{args: [number]} = context do
+    running = &(&1["status"] == "running" && &1["checkout"])
+    {review, context} = Review.await_peer(context, number, running)
+    {_pid, %{body: %{"found" => found}} = call} = first_call()
+    assert found["in_sandbox"]
+    # Through that machine's gateway, for the lease it holds.
+    assert call.authorization == ["Bearer #{@linux_key}"]
+    assert %{tier: "os"} = on_peer(context, ReviewSandbox, :binding, [review["threadId"]])
+
+    there = &match?(%{"machine" => "linux", "claimed" => true}, &1["elsewhere"])
+    {here, context} = Review.await_review(context, number, there)
+    assert here["threadId"] == nil and here["checkout"] == nil, inspect(here)
+    context
   end
 
   # Every file and variable an agent or a tool keeps a sign-in or its settings in, on this
