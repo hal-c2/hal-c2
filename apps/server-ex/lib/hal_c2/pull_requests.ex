@@ -1027,6 +1027,7 @@ defmodule HalC2.PullRequests do
     |> put_present("headSha", item["headSha"])
     |> put_present("reviewDecision", item["reviewDecision"])
     |> put_present("checksState", item["checksState"])
+    |> put_present("autoMergeEnabled", item["autoMergeEnabled"])
     |> put_present("stack", item["stack"])
     # Carried only until `listed/1` sorts the merged page; dropped there.
     |> put_present("cursorAt", item["cursorAt"])
@@ -1353,7 +1354,14 @@ defmodule HalC2.PullRequests do
   # Keeps what a wider read said of a GitHub pull request as its summary (`summary/1`).
   defp observed(project, number, read, at, token) do
     key = reads_key(project, number, :summary)
-    if key, do: Reads.put(key, at, Map.take(read, GitHub.summary_fields()), token)
+    # A detail says that auto-merge is off; a summary says nothing then.
+    summary =
+      for {name, value} <- Map.take(read, GitHub.summary_fields()),
+          {name, value} != {"autoMergeEnabled", false},
+          into: %{},
+          do: {name, value}
+
+    if key, do: Reads.put(key, at, summary, token)
   end
 
   @doc """
@@ -2016,8 +2024,20 @@ defmodule HalC2.PullRequests do
       true ->
         run_action_on(kind, input, nil)
     end
-    # Linked threads show what the action did without waiting for the next sweep.
-    |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
+    # Linked threads show what the action did without waiting for the next sweep, from the
+    # host's reply when it said so.
+    |> case do
+      {:ok, {:replied, reply, asked_at}} ->
+        HalC2.PullRequests.Sync.follow(input, reply, asked_at)
+        {:ok, nil}
+
+      {:ok, _} = done ->
+        HalC2.PullRequests.Sync.request(input)
+        done
+
+      refused ->
+        refused
+    end
   end
 
   # `seen` is the commit a merge is of, nil for any.
@@ -2197,7 +2217,8 @@ defmodule HalC2.PullRequests do
               SeenCommit.refuse(action)
 
             true ->
-              GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"], seen)
+              {merge, update} = {input["mergeMethod"], input["updateMethod"]}
+              GitHub.act(ctx, action, merge, update, seen, viewer[:pull])
           end
         end
     end
@@ -3461,14 +3482,28 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  # A change forgets what is held of the pull request, whether or not the host took it.
+  # A change forgets what is held of the pull request, whether or not the host took it;
+  # what the host's reply to it says of the pull request (`{:replied, reply}`) is kept.
   defp change(ref, operation, fun, kinds \\ ["github"]) do
+    asked_at = now()
+
     forgetting = fn project, ctx ->
       try do
         fun.(project, ctx)
+      else
+        {:replied, reply} ->
+          Reads.follow(project.host, project.repository, ctx.number, reply, asked_at)
+          {:ok, {:replied, reply, asked_at}}
+
+        answer ->
+          Reads.forget(project.host, project.repository, ctx.number)
+          answer
+      catch
+        kind, reason ->
+          Reads.forget(project.host, project.repository, ctx.number)
+          :erlang.raise(kind, reason, __STACKTRACE__)
       after
         Held.forget(project.host, project.repository, ctx.number)
-        Reads.forget(project.host, project.repository, ctx.number)
         Branches.forget_pull_request(project.repository, ctx.number)
       end
     end

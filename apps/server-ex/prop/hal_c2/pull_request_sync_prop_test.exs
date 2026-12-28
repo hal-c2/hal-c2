@@ -36,6 +36,10 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a read fetches the text of the newest GitHub comment (the quote a wake carries) only
     when no link to the pull request holds that comment yet, in one batch, and a read
     whose comments did not change fetches none;
+  - GitHub's reply to an action (`follow/3`) shows on the links that are older, with no
+    read; it changes none that was updated later or shows a merge the reply does not, and
+    has the pull request read when a link was never read or is marked refused, or was
+    read while the action was under way and shows another state of the same update;
   - an answer that arrives once its link was removed and the pull request linked again
     changes nothing on the new link, which is read at once for itself, while the links
     that stayed take both answers (hal-c2#3225);
@@ -98,6 +102,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   @pipelines [:none, :failing, :failing, :pending, :passing]
   # GitHub's `mergeable`; it is unknown again each time the base branch moves.
   @mergeable ~w(MERGEABLE CONFLICTING UNKNOWN UNKNOWN)
+  # When the hosts say each pull request was updated; a reply may say before or after.
+  @updated "2030-01-01T00:00:00.000Z"
+  @updates ["2029-01-01T00:00:00.000Z", @updated, "2031-01-01T00:00:00.000Z"]
 
   property "a sweep reads exactly the pull requests that are due",
     numtests: HalC2.Prop.numtests(40),
@@ -166,7 +173,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   # mergeable: %{number => GitHub's `mergeable` now}; merges: %{{thread, number} => the
   # mergeability its link was last written with}; busy: the pull request the busy thread's
   # row leaves out, nil before it has links; missed: the ones of @left_out a request found
-  # no link to; absent: the numbers the host last said it does not have.
+  # no link to; absent: the numbers the host last said it does not have; updates:
+  # %{{thread, number} => when a reply its link follows says it was updated}.
   def initial_state,
     do: %{
       linked: %{},
@@ -187,7 +195,8 @@ defmodule HalC2.PullRequestSyncPropTest do
       busy: nil,
       missed: MapSet.new(),
       absent: MapSet.new(),
-      told: MapSet.new()
+      told: MapSet.new(),
+      updates: %{}
     }
 
   # An open pull request whose mergeability GitHub had worked out goes unknown often:
@@ -226,6 +235,14 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
           {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
           {3, {:call, __MODULE__, :told, [oneof(@numbers), oneof(~w(open merged closed))]}},
+          {6,
+           {:call, __MODULE__, :follow,
+            [
+              oneof(@github),
+              oneof([:open, :closed, :merged]),
+              oneof(@updates),
+              oneof([:before, :meanwhile])
+            ]}},
           {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
           {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
           {4, {:call, __MODULE__, :mergeable_says, [oneof(@github), oneof(@mergeable)]}},
@@ -464,6 +481,16 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :seen, [n, seen]}),
     do: if(seen_differs?(state, n, seen), do: request_read(state, n), else: state)
 
+  def next_state(state, _result, {:call, _, :follow, [n | _] = args} = call) do
+    state =
+      for thread <- active(state, n), link = {thread, n}, reduce: state do
+        state ->
+          if follows(state, link, args) == :follows, do: followed(state, link, args), else: state
+      end
+
+    if reads(state, call) == [], do: state, else: request_read(state, n)
+  end
+
   def next_state(state, _result, {:call, _, :told, [n, seen]}) do
     if told_news?(state, n, seen),
       do: request_read(%{state | told: MapSet.put(state.told, {n, seen})}, n),
@@ -542,6 +569,32 @@ defmodule HalC2.PullRequestSyncPropTest do
     }
   end
 
+  # What a reply makes of a link: whether it takes it (`:follows`), keeps what it shows
+  # (`:stands`) or has to be read (`:unsure`). `read` is when the link was last read, or
+  # last followed a reply: before the action was asked for, or meanwhile.
+  defp follows(state, link, [_n, says, updated, read]) do
+    shown = state.shown[link]
+    was = {shown in [:merged, :merged_untimed], Map.get(state.updates, link, @updated)}
+    now = {says == :merged, updated}
+
+    cond do
+      shown == nil or link in state.ended -> :unsure
+      was > now or (was == now and {shown, says} == {:open, :open}) -> :stands
+      was == now and read == :meanwhile -> :unsure
+      true -> :follows
+    end
+  end
+
+  # The reply says nothing of the mergeability, which only an open pull request has.
+  defp followed(state, link, [_n, says, updated, _read]) do
+    %{
+      state
+      | shown: Map.put(state.shown, link, says),
+        updates: Map.put(state.updates, link, updated),
+        merges: if(says == :open, do: state.merges, else: Map.put(state.merges, link, "unknown"))
+    }
+  end
+
   defp says(state, n, answer), do: %{state | host: Map.put(state.host, n, answer)}
 
   # The link is another one, which shows nothing yet.
@@ -554,6 +607,7 @@ defmodule HalC2.PullRequestSyncPropTest do
         shown: Map.delete(state.shown, link),
         held: Map.delete(state.held, link),
         merges: Map.delete(state.merges, link),
+        updates: Map.delete(state.updates, link),
         refusals: Map.delete(state.refusals, link),
         ended: MapSet.delete(state.ended, link),
         checks: if(n == @gitlab, do: Map.delete(state.checks, thread), else: state.checks)
@@ -666,6 +720,13 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp reads(state, {:call, _, :seen, [n, seen]}),
     do: if(active(state, n) != [] and seen_differs?(state, n, seen), do: [n], else: [])
 
+  defp reads(state, {:call, _, :follow, [n | _] = args}),
+    do:
+      if(Enum.any?(active(state, n), &(follows(state, {&1, n}, args) == :unsure)),
+        do: [n],
+        else: []
+      )
+
   defp reads(state, {:call, _, :told, [n, seen]}),
     do: if(active(state, n) != [] and told_news?(state, n, seen), do: [n], else: [])
 
@@ -754,9 +815,14 @@ defmodule HalC2.PullRequestSyncPropTest do
 
             cond do
               n not in @github or unmerges?(state.shown[link], state.host[n]) -> merges
-              says == "UNKNOWN" and {state.shown[link], state.host[n]} == {:open, :open} -> merges
+              says == "UNKNOWN" and unchanged?(state, link) -> merges
               true -> Map.put(merges, link, String.downcase(says))
             end
+          end),
+        updates:
+          Map.reject(state.updates, fn {{thread, number} = link, _updated} ->
+            number == n and thread not in state.archived and
+              not unmerges?(state.shown[link], state.host[n])
           end),
         held:
           Enum.reduce(active(state, n), state.held, fn thread, held ->
@@ -775,6 +841,12 @@ defmodule HalC2.PullRequestSyncPropTest do
         requested: MapSet.delete(state.requested, n),
         absent: MapSet.delete(state.absent, n)
     }
+
+  # Whether an open link shows the update the host answers now.
+  defp unchanged?(state, {_thread, n} = link),
+    do:
+      {state.shown[link], state.host[n]} == {:open, :open} and
+        Map.get(state.updates, link, @updated) == @updated
 
   # A link's `{checksState, failedChecks}` once written with `pipeline`.
   defp checks_shown(:none), do: {nil, nil}
@@ -1058,6 +1130,31 @@ defmodule HalC2.PullRequestSyncPropTest do
     quietly(fn ->
       HalC2.PullRequests.Sync.seen([Map.put(spelled(n), "state", seen)])
 
+      flush_sync()
+    end)
+  end
+
+  # GitHub's reply to an action, asked for after every read and reply so far or before
+  # them all.
+  def follow(n, says, updated, read) do
+    settle()
+    last = Process.get({__MODULE__, :asked}, 0)
+    now = max(System.system_time(:millisecond), last) + 1
+    Process.put({__MODULE__, :asked}, now)
+    ended = iso(now - 3_500_000)
+
+    reply = %{
+      "state" => Atom.to_string(says),
+      "isDraft" => false,
+      "updatedAt" => updated,
+      "mergedAt" => if(says == :merged, do: ended),
+      "closedAt" => if(says != :open, do: ended),
+      "headSha" => nil,
+      "autoMergeEnabled" => false
+    }
+
+    quietly(fn ->
+      HalC2.PullRequests.Sync.follow(spelled(n), reply, if(read == :before, do: now, else: 0))
       flush_sync()
     end)
   end

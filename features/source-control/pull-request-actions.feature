@@ -43,6 +43,7 @@
 #   apps/server/src/pullRequest/GitLabPullRequestProvider.ts, GitLabPullRequestCli.ts
 #   apps/server/src/pullRequest/BitbucketPullRequestProvider.ts, BitbucketPullRequestApi.ts
 #   https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/, https://developer.atlassian.com/cloud/bitbucket/rest/api-group-repositories/
+#   https://docs.github.com/en/graphql/reference/mutations
 #   https://docs.gitlab.com/api/merge_requests/, https://docs.gitlab.com/api/projects/, https://docs.gitlab.com/user/project/merge_requests/drafts/
 #   apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts, AzureDevOpsPullRequestCli.ts
 #   apps/server/src/pullRequest/ForgejoPullRequestProvider.ts
@@ -153,7 +154,7 @@ Feature: Acting on a pull request
 
   # Upstream #25761: after an action, clients waited for fresh reads although the host's reply
   # already said what changed.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A pull request action shows the host's reply at once
     When the user <action> pull request 42 on GitHub
     Then the pull request, its row in the list and its thread's card show it <state> from the host's reply

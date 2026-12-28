@@ -28,6 +28,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestSeenCommit do
   end
 
   defp act(context, action, commit) do
+    # GitHub takes auto-merge only while something is waited for.
+    Pull.waits(action == "enable-auto-merge")
     input = %{"action" => action, "mergeMethod" => "squash", "expectedHeadSha" => commit}
     ref = Pull.ref(context.seen.host)
     {reply, context} = World.call(context, "pullRequests.runAction", Map.merge(ref, input))

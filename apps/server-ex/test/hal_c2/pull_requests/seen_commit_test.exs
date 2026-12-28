@@ -147,6 +147,7 @@ defmodule HalC2.PullRequests.SeenCommitTest do
   for host <- ["github", "azure-devops"] do
     test "auto-merge on #{host} is arranged for the commit the user was shown alone" do
       host = unquote(host)
+      Pull.waits(true)
       Pull.push()
       assert refusal(run(host, "enable-auto-merge", Pull.commit(1))) =~ @moved
       assert %{auto: nil} = Pull.state()
@@ -167,8 +168,10 @@ defmodule HalC2.PullRequests.SeenCommitTest do
     end
   end
 
-  for host <- @merging do
-    test "a merge #{host} made but answered with an error is made" do
+  # GitHub's merge is left to `gh` while the base branch waits for something.
+  for {host, waits?} <- [{"github", true} | Enum.map(@merging, &{&1, false})] do
+    test "a merge #{host} made but answered with an error is made, waiting: #{waits?}" do
+      Pull.waits(unquote(waits?))
       Pull.fail(:lost)
       assert {:ok, nil} = run(unquote(host), "merge", Pull.commit(1))
       assert %{merged: {1, :user}} = Pull.state()
@@ -176,8 +179,7 @@ defmodule HalC2.PullRequests.SeenCommitTest do
   end
 
   test "a commit the action does not read is not looked at" do
-    assert {:error, %{"detail" => detail}} = run("github", "close", "not a commit")
-    refute detail =~ "commit id"
+    assert {:ok, nil} = run("github", "close", "not a commit")
   end
 
   @tag :undeletable

@@ -595,6 +595,8 @@ export const PullRequestListEntry = Schema.Struct({
   reviewDecision: Schema.optional(PullRequestReviewDecision),
   /** Absent where the host reports no check rollup, or the change request has no checks. */
   checksState: Schema.optional(PullRequestChecksState),
+  /** True while the host merges it on its own once it can; absent otherwise. */
+  autoMergeEnabled: Schema.optional(Schema.Boolean),
 });
 export type PullRequestListEntry = typeof PullRequestListEntry.Type;
 
@@ -823,6 +825,8 @@ export const PullRequestSummary = Schema.Struct({
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
   mergeability: Schema.optional(PullRequestMergeability),
+  /** True while the host merges it on its own once it can; absent otherwise. */
+  autoMergeEnabled: Schema.optional(Schema.Boolean),
 });
 export type PullRequestSummary = typeof PullRequestSummary.Type;
 

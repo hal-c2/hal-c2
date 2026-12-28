@@ -185,6 +185,51 @@ defmodule HalC2.PullRequests.ReadsTest do
     assert held.() == merged
   end
 
+  @open %{
+    "state" => "open",
+    "headSha" => "one",
+    "mergeability" => "mergeable",
+    "updatedAt" => "2026-01-01T10:00:00Z"
+  }
+  @merged %{"state" => "merged", "headSha" => "one", "updatedAt" => "2026-01-01T10:05:00Z"}
+
+  defp listing!(state, token) do
+    key = key({:list, %{state: state, query: nil, cursor: nil}}, number: nil)
+    Reads.put(key, @now, %{items: [%{"number" => 41}, Map.put(@open, "number", 42)]}, token)
+    key
+  end
+
+  test "a host's reply brings up to date what is kept, and the rest is read again" do
+    others = [key({:diff, nil}), key({:list, %{state: "open", query: "tax", cursor: nil}})]
+    token = Reads.token()
+    for key <- others, do: Reads.put(key, @now, 1, token)
+    Reads.put(key(:detail), @now, @open, token)
+    [open, all] = for state <- ["open", "all"], do: listing!(state, token)
+
+    Reads.follow("GitHub.com", "Acme/Shop", 42, @merged, @now + 1)
+    assert {:ok, %{"state" => "merged"}, at} = Reads.last_good(key(:detail), @now + 1, 0)
+    assert at == @now + 1
+    assert {:ok, %{items: [%{"number" => 41}]}, @now} = Reads.last_good(open, @now, 0)
+    assert {:ok, %{items: [_, %{"state" => "merged"}]}, @now} = Reads.last_good(all, @now, 0)
+    for key <- others, do: assert(Reads.last_good(key, @now, 60_000) == nil)
+  end
+
+  test "a host's reply never replaces what was read since, nor lets an older read in" do
+    slow = reader(key(:detail))
+    assert_receive {:reading, ^slow}
+    newer = %{@open | "updatedAt" => "2026-01-01T10:06:00Z"}
+    Reads.put(key(:summary), @now + 5, newer, Reads.token())
+
+    closed = %{@merged | "state" => "closed"}
+    Reads.follow("github.com", "acme/shop", 42, closed, @now + 1)
+    assert {:ok, ^newer, _} = Reads.last_good(key(:summary), @now + 5, 60_000)
+
+    # Begun before the action, answered after it.
+    send(slow, {:answer, {:ok, @open}})
+    assert_receive {:answered, ^slow, _}
+    assert Reads.last_good(key(:detail), @now + 5, 60_000) == nil
+  end
+
   test "what is kept is bounded, in answers and bytes, the oldest going first" do
     for n <- 1..501, do: Reads.fetch(key(:detail, number: n), @now + n, 0, says(n))
     assert {500, _} = Reads.size()
