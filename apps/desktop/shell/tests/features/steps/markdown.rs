@@ -384,9 +384,9 @@ fn follow_no_file(world: &mut World, needle: &str) -> Outcome {
             json!({"url": link, "x": point.0, "y": point.1}),
         )?;
         world.wait_for("the link's menu to open", |w| {
-            at(&w.state("menu"), "items.0").is_object()
+            w.state("menu")["items"][0].is_object()
         })?;
-        let first = text(at(&world.state("menu"), "items.0.label"));
+        let first = text(&world.state("menu")["items"][0]["label"]);
         expect!(first == "Open link", "\"{link}\"'s menu offers \"{first}\"");
     }
     world.sync()?;

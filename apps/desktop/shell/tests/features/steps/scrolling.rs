@@ -611,6 +611,91 @@ fn note_view(world: &mut World) -> Outcome {
     Ok(())
 }
 
+/// What the agent wrote in a thread while the user was elsewhere.
+const WRITTEN_AWAY: &str = "Written while you were away.";
+
+/// The agent adds `more` to the reply of the thread `id`, whoever follows it.
+fn write_in(world: &mut World, id: &str, more: &str) -> Outcome {
+    on_thread(world, id, |world| {
+        change(world, "turn-item", "reply", json!({"a": {"text": more}}))
+    })?;
+    world.sync()
+}
+
+/// A long reply comes in quickly: paragraph after paragraph, with no time
+/// for the view to settle between them.
+fn write_quickly(world: &mut World, id: &str) -> Outcome {
+    for n in 0..12 {
+        on_thread(world, id, |world| {
+            change(
+                world,
+                "turn-item",
+                "reply",
+                json!({"a": {"text": format!(
+                    "\n\nFast paragraph {n}, with enough words in it to take a line or two of the view it is read in."
+                )}}),
+            )
+        })?;
+    }
+    world.pump()
+}
+
+/// The thread `id` is on screen at its end, and the last of its reply says
+/// `said`.
+fn wait_latest(world: &mut World, id: &str, said: &'static str) -> Outcome {
+    let key = key_of(world, id);
+    expect!(
+        hal_c2_shell::controllers::threads::active(world.engine()) == key,
+        "the thread on screen is not {key}"
+    );
+    world.wait_for_with(
+        move |w| {
+            (0..row_count(w).unwrap_or(0)).any(|row| text(&role(w, row, "text")).ends_with(said))
+        },
+        |w| format!("the reply as the agent left it; {}", describe(w)),
+    )?;
+    wait_at_end(world)?;
+    let (list, brick) = (rows(world)?, timeline_brick(world)?);
+    world.wait_for_with(
+        move |w| reply_end_in_view(w, brick, list),
+        move |w| format!("the reply's end in view; {}", describe_list(w, list)),
+    )
+}
+
+/// The view, at the end and following, keeps the end as the agent writes.
+fn follows_new_output(world: &mut World) -> Outcome {
+    let (list, brick) = (rows(world)?, timeline_brick(world)?);
+    expect!(
+        flag(world, list, "following"),
+        "the view is not following; {}",
+        describe_list(world, list)
+    );
+    let before = real(world, list, "contentHeight");
+    grow(world)?;
+    world.wait_for_with(
+        move |w| {
+            real(w, list, "contentHeight") > before
+                && at_end(w, list)
+                && reply_end_in_view(w, brick, list)
+        },
+        move |w| format!("the view to follow new output; {}", describe_list(w, list)),
+    )
+}
+
+/// The table of the reply being written that is wider than the view.
+fn wide_table(world: &mut World) -> Outcome<ObjectId> {
+    let brick = timeline_brick(world)?;
+    for nth in 0.. {
+        let Some(table) = brick.find_visible_nth(world, "tableScroll", nth)? else {
+            break;
+        };
+        if real(world, table, "contentWidth") > real(world, table, "width") + 100.0 {
+            return Ok(table);
+        }
+    }
+    fail!("no table drawn is wider than the view")
+}
+
 pub fn register(steps: &mut Steps) {
     // Following the end.
     steps.step("the user is at the end of the thread", |world, _, _| {
@@ -1228,4 +1313,109 @@ pub fn register(steps: &mut Steps) {
             })
         },
     );
+
+    // Coming back to a thread that was followed.
+    steps.step(
+        &format!("the user left the thread {Q} at its end"),
+        |world, c, _| {
+            let id = thread_titled(world, &c[0])?;
+            show_conversation(world, &id)?;
+            let other = thread_titled(world, "Second thread")?;
+            seed(world, &other)?;
+            open_thread(world, &other, true)?;
+            wait_at_end(world)
+        },
+    );
+    steps.step(
+        &format!("the user comes back to {Q} after the agent wrote more"),
+        |world, c, _| {
+            let id = thread_titled(world, &c[0])?;
+            write_quickly(world, &id)?;
+            write_in(world, &id, &format!("\n\n{WRITTEN_AWAY}"))?;
+            open_thread(world, &id, true)
+        },
+    );
+    steps.step("the view shows the latest output", |world, _, _| {
+        let id = world.mc.part::<FakeStreams>().thread.clone();
+        wait_latest(world, &id, WRITTEN_AWAY)
+    });
+    steps.step("the view follows new output", |world, _, _| {
+        follows_new_output(world)
+    });
+    // The whole window: Settings takes the thread's place in it.
+    steps.step(
+        &format!("the agent is writing a long reply quickly in {Q} and the view is following it"),
+        |world, c, _| {
+            let id = thread_titled(world, &c[0])?;
+            seed(world, &id)?;
+            forget_thread(world, &id)?;
+            open_thread(world, &id, true)?;
+            super::stage::shell_window(world, "default")?;
+            wait_at_end(world)?;
+            write_quickly(world, &id)
+        },
+    );
+    steps.step(
+        &format!("the user (opens Settings|switches to another thread) and comes back to {Q}"),
+        |world, c, _| {
+            let id = thread_titled(world, &c[1])?;
+            let list = rows(world)?;
+            expect!(
+                flag(world, list, "following"),
+                "the view stopped following a fast reply; {}",
+                describe_list(world, list)
+            );
+            if c[0] == "opens Settings" {
+                let settings = Route::Settings("general".into());
+                world.with::<Navigation, _>(|n, engine| n.open(engine, settings))?;
+            } else {
+                let other = thread_titled(world, "Second thread")?;
+                seed(world, &other)?;
+                open_thread(world, &other, true)?;
+            }
+            world.sync()?;
+            write_quickly(world, &id)?;
+            write_in(world, &id, &format!("\n\n{WRITTEN_AWAY}"))?;
+            open_thread(world, &id, true)
+        },
+    );
+
+    // Sideways over a wide table.
+    steps.step(
+        "the timeline is following a streaming reply",
+        |world, _, _| {
+            seed_long(world)?;
+            let row = |cell: &str| {
+                let cells: Vec<String> = (1..=14).map(|n| format!("{cell}-{n:02}")).collect();
+                format!("| {} |\n", cells.join(" | "))
+            };
+            let mut table = format!("\n\n{}", row("Measurement"));
+            table += &format!("|{}\n", "---|".repeat(14));
+            for _ in 0..6 {
+                table += &row("unbroken_value");
+            }
+            write_in(world, THREAD, &table)?;
+            wait_at_end(world)?;
+            wide_table(world).map(drop)
+        },
+    );
+    steps.step(
+        "the user scrolls horizontally across a table with a slight upward drift",
+        |world, _, _| {
+            let table = wide_table(world)?;
+            let (x, y) = timeline_brick(world)?.at(world, table, 0.5, 0.5)?;
+            world.hover_at(x, y)?;
+            for _ in 0..10 {
+                world.wheel_sideways(x, y, -24.0, 2.0)?;
+                world.advance(16)?;
+            }
+            wait_still(world)?;
+            let moved = real(world, table, "contentX");
+            expect!(moved > 100.0, "the table scrolled sideways by {moved}");
+            Ok(())
+        },
+    );
+    steps.step("the timeline keeps following new text", |world, _, _| {
+        follows_new_output(world)
+    });
 }
