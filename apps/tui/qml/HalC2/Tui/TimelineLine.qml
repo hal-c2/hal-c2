@@ -28,6 +28,10 @@ Item {
         if (part && part.action) Qt.callLater(row.activate, part.action, part.payload)
     }
 
+    function copy(text) {
+        Shell.dispatch("timeline.copy", { text, key: "selection", label: "Selection" })
+    }
+
     TimelineText {
         id: body
         visible: row.image === null && row.tiles === null
@@ -37,7 +41,8 @@ Item {
         flexBasis: 0
         wrapMode: "word"
         run: row.run
-        onMouseDown: (mouse) => row.click(body.at(mouse))
+        // Dragging over text copies it, and is no click on what it began on.
+        onMouseDown: (mouse) => body.press(mouse, row.click, row.copy)
         // Over a row of an unwrapped code block, the horizontal wheel (or Shift with the vertical
         // one) pans the block. The timeline takes the wheel from there (Timeline.qml's column).
         onMouseScroll: (mouse) => {

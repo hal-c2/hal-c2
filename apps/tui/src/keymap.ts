@@ -594,7 +594,7 @@ export const KEYMAP_LAYERS = {
   join: { escape: "cluster.join.cancel" },
   ask: { escape: "ask.cancel" },
   leader: LEADER_LAYER,
-  imagePreview: { escape: "image.close" },
+  imagePreview: { escape: "image.close", left: "image.previous", right: "image.next" },
   confirmDelete: { y: "thread.delete.confirm", "n, escape": "overlay.cancel" },
   diff: {
     up: "diff.previous",

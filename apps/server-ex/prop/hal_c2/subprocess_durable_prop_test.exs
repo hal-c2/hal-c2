@@ -190,8 +190,11 @@ defmodule HalC2.SubprocessDurablePropTest do
       Application.put_env(:hal_c2, :durable_programs, true)
       Application.put_env(:hal_c2, :home, home)
 
+      # The shell writes to its own stderr as well: dash says "Terminated" there when the
+      # stop ends the `sleep` it waits for. Only what `say` writes is to be counted.
       program = ~S"""
-      say() { for n in $1; do printf "%${n}s" "" >&2; done; }
+      exec 3>&2 2>/dev/null
+      say() { for n in $1; do printf "%${n}s" "" >&3; done; }
       trap 'say "$2"; exit 0' TERM
       say "$1"
       echo ready

@@ -63,6 +63,14 @@ from HAL-C2. **Never** keeps the full history and continues without asking. A Cl
 instance's own **Compact idle threads** choice, under Providers, overrides the global one;
 leave it on **Use the global setting** to follow Settings › General.
 
+## PDF attachments
+
+Claude reads an attached PDF directly, layout and figures included, while the conversation has
+room: 100 pages of PDF in all, and 28 MiB of files and text as Claude's API counts them, which
+is about 21 MiB of files on disk. Any other PDF, and one that is encrypted, reaches Claude as
+the path HAL-C2 saved it at, to open with its own tools. Compacting the conversation makes room
+again.
+
 ## Usage limits
 
 If your Claude subscription runs out of usage mid-turn, the thread shows which

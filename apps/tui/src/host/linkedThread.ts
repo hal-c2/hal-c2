@@ -1,10 +1,15 @@
 // What a thread link in a message points at, and what it reads: the thread's title now.
 import { clip, oneLine, plainLines } from "../format.ts";
-import type { TuiShellSnapshot, TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import type {
+  TuiProjectShell,
+  TuiShellSnapshot,
+  TuiThreadShell,
+} from "../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../threadLinks.ts";
 
-/** The most cells a title takes in a link's place. */
+/** The most cells a title takes in a link's place, and its project's icon. */
 const TITLE_CELLS = 60;
+const ICON_CELLS = 4;
 export const UNREACHABLE_LINK = "Thread on another machine";
 export const GONE_LINK = "Thread no longer available";
 
@@ -42,10 +47,19 @@ export function linkedThreads(
   };
 }
 
+const cleaned = (text: string, cells: number) => clip(oneLine(plainLines(text)).trim(), cells);
+
+/** The icon the user gave a project, as a terminal can write it: its emoji or its letters. */
+function projectMark(project: TuiProjectShell | undefined): string {
+  const icon = project?.projectIcon;
+  if (icon?.kind === "emoji") return cleaned(icon.emoji, ICON_CELLS);
+  return icon?.kind === "monogram" ? `[${cleaned(icon.text, ICON_CELLS)}]` : "";
+}
+
 /**
  * What the thread links of one drawing read, by address; null keeps the label as written.
  * A title comes from another machine or an agent, so it is cleaned to one line of plain
- * text and cut to fit. A link naming an environment whose list is held, and no thread in
+ * text and cut to fit; its project's icon stands before it. A link naming an environment whose list is held, and no thread in
  * it, is one that was deleted, unless the list left settled threads out; a link without an
  * environment cannot say so.
  */
@@ -69,7 +83,10 @@ export function threadLinkLabels(
     if (!link || !shell) return null;
     const found = find(link);
     if (found.kind === "listed") {
-      return clip(oneLine(plainLines(found.thread.title)).trim(), TITLE_CELLS) || null;
+      const { title, projectId } = found.thread;
+      const words = cleaned(title, TITLE_CELLS);
+      const mark = projectMark(shell.projects.find((project) => project.id === projectId));
+      return words && mark ? `${mark} ${words}` : words || null;
     }
     if (found.kind !== "unlisted") return UNREACHABLE_LINK;
     return held(link.environmentId) && whole(link.environmentId) ? GONE_LINK : null;

@@ -59,6 +59,13 @@ describe("extractTerminalLinks addresses", () => {
     expect(urls(`see https://example.com/${word}/x。`)).toEqual([`https://example.com/${word}/x`]);
   });
 
+  it("leaves out the Arabic punctuation after an address", () => {
+    for (const mark of ["،", "؛", "؟", "۔"])
+      expect(extractTerminalLinks(`see https://example.com/a${mark} then`)[0]?.text).toBe(
+        "https://example.com/a",
+      );
+  });
+
   it("leaves out closing brackets the address did not open", () => {
     expect(urls("(https://example.com/a_(b))).")).toEqual(["https://example.com/a_(b)"]);
     expect(urls("[https://example.com/a]")).toEqual(["https://example.com/a"]);

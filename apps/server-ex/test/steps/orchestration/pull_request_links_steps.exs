@@ -1306,6 +1306,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
     flush(context)
     :ok = HalC2.PullRequests.Sync.sweep()
+    # The links' rows had it read them too, which may come after the sweep asked for here.
+    :sys.get_state(HalC2.PullRequests.Sync)
     for thread <- [t1, t2], do: assert(link_state(context, thread, pr) == "open")
     Map.put(context, :sync_pr, pr)
   end

@@ -94,6 +94,35 @@ defmodule HalC2.MuseOwnTurnsTest do
     assert ["Reply to and now? after [start the tests]"] = texts(state, List.last(runs(state)))
   end
 
+  # The Muse property: Muse sends a turn's usage as it starts the next one, and one it
+  # refused to start came between.
+  test "usage Muse sends late stays with its turn, though the next one was refused", context do
+    context_after = %{"usedTokens" => 4321, "windowTokens" => 200_000}
+
+    steps = [
+      %{"text" => "Started."},
+      %{"contextAfter" => context_after, "late" => true}
+    ]
+
+    start_thread(context, steps)
+    send_message("m1", "start the tests")
+    await_runs(["completed"])
+
+    path = Path.join(context.fake, "config.json")
+    config = File.read!(path)
+    refusing = Map.put(JSON.decode!(config), "refuseStart", %{"message" => "Busy."})
+    File.write!(path, JSON.encode!(refusing))
+    send_message("m2", "and now?")
+    await_runs(["completed", "failed"])
+
+    File.write!(path, config)
+    send_message("m3", "try again")
+    state = await_runs(["completed", "failed", "completed"])
+    assert [first, refused, _last] = runs(state)
+    assert usage(state, first)["usedTokens"] == 4321
+    refute usage(state, refused)["usedTokens"]
+  end
+
   test "a turn of Muse's own is at work until Muse ends it, and ends as Muse ended it",
        context do
     own = [%{"text" => "Reading the results."}, %{"waitInterrupt" => true}]

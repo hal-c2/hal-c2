@@ -679,10 +679,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:reply, :ok, %{state | turn: nil, leftover: Map.delete(leftover, :hold)}}
   end
 
-  def handle_call(:interrupt, _from, %{turn: %{native_turn_id: turn_id}} = state)
+  def handle_call(:interrupt, from, %{turn: %{native_turn_id: turn_id}} = state)
       when is_binary(turn_id) do
     # Stopping a goal's turn pauses the goal first: Codex would start the next one.
-    state = pause_goal(state)
+    {state, goal} = ask_goal_paused(state)
 
     # Asked, not awaited: an app-server that does not answer (frozen, throttled by the
     # kernel) must not hold this runtime or the thread's later actions behind the stop
@@ -706,9 +706,17 @@ defmodule HalC2.Codex.ThreadRuntime do
       )
     end
 
+    # Answered before anything is written: a write the store holds must not have a stop
+    # Codex was asked for read as one that could not be delivered (hal-c2#4348). The
+    # runtime's own stops (`nil`) wait for no answer.
+    if from, do: GenServer.reply(from, :ok)
+
     # Codex may never end the turn, and a stopped one's questions are not the user's to
     # answer (upstream #30695).
-    {:reply, :ok, cancel_requests(%{state | interrupting: turn_id, stopped: true})}
+    state =
+      %{state | interrupting: turn_id, stopped: true} |> put_goal(goal) |> cancel_requests()
+
+    if from, do: {:noreply, state}, else: {:reply, :ok, state}
   end
 
   # Between turns, stopping the thread stops the commands it left running.
@@ -5695,21 +5703,27 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Pauses an active goal, so Codex starts no more turns for it; one it starts
   # before it hears of the pause is stopped (`goal_stop`).
-  defp pause_goal(%{goal: %{"status" => "active"}, conn: conn} = state) when conn != nil do
+  defp pause_goal(state) do
+    {state, goal} = ask_goal_paused(state)
+    put_goal(state, goal)
+  end
+
+  # Has Codex pause an active goal, and returns the goal as it then is, for `put_goal/2`.
+  defp ask_goal_paused(%{goal: %{"status" => "active"}, conn: conn} = state) when conn != nil do
     state = %{state | goal_stop: true}
     params = %{"threadId" => state.native_thread_id, "status" => "paused"}
 
     case safe_call(conn, "thread/goal/set", params) do
       {:ok, %{"goal" => goal}} ->
-        put_goal(state, Goals.from_codex(goal))
+        {state, Goals.from_codex(goal)}
 
       other ->
         Logger.warning("codex goal not paused: #{inspect(other)}")
-        state
+        {state, state.goal}
     end
   end
 
-  defp pause_goal(state), do: state
+  defp ask_goal_paused(state), do: {state, state.goal}
 
   defp safe_call(conn, method, params) do
     Connection.call(conn, method, params, 10_000)

@@ -35,7 +35,7 @@
 # yourself" are fake_servers.py's. "mod pane run: CMD" is a mod that holds the Bash call
 # behind its terminal pane, which nobody answers; "mod pane shown" is one whose pane asks
 # for no input, and the turn goes on.
-import json, os, re, subprocess, sys, threading, time, uuid
+import base64, hashlib, json, os, re, subprocess, sys, threading, time, uuid
 
 import fake_codex_images  # the image its tools return
 
@@ -715,6 +715,17 @@ for line in sys.stdin:
         with open(os.environ["FAKE_CLAUDE_PROMPT_LOG"], "a") as prompt_log:
             content = msg["message"]["content"]
             prompt_log.write(json.dumps(content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))) + "\n")
+    # $FAKE_CLAUDE_BLOCK_LOG records every user message as a JSON line: the session it came
+    # in and its blocks, a file by its kind, type and digest instead of its bytes.
+    if os.environ.get("FAKE_CLAUDE_BLOCK_LOG"):
+        content = msg["message"]["content"]
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else [
+            {"type": b["type"], "text": b["text"]} if b["type"] == "text" else
+            {"type": b["type"], "media_type": b["source"]["media_type"],
+             "sha256": hashlib.sha256(base64.b64decode(b["source"]["data"], validate=True)).hexdigest()}
+            for b in content]
+        with open(os.environ["FAKE_CLAUDE_BLOCK_LOG"], "a") as block_log:
+            block_log.write(json.dumps({"session": session, "blocks": blocks}) + "\n")
     # A steer while a foreground command runs waits for the command to end: Claude queues
     # it, and a stop before then drops it unread (Upstream #23807).
     if msg.get("priority") in ("now", "next") and foreground:
@@ -971,7 +982,8 @@ for line in sys.stdin:
         lifecycle("completed")
         continue
     # "compact, then wait": Claude starts compacting the conversation and stays at it.
-    if text.endswith("compact, then wait"):
+    # Files may come with it, which the message says after the user's text.
+    if re.sub(r"\s*\[Attached [^\]]*\]", "", text).endswith("compact, then wait"):
         lifecycle("started")
         compacting = True
         send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})

@@ -634,6 +634,7 @@ export function fakeClient({
     }),
     createThread,
     listEntries,
+    searchFiles: async () => ({ paths: [], truncated: false }),
     // Searches what `listEntries` gives now, so a step says once what the workspace holds.
     searchEntries: async (cwd: string, query: string, limit: number) => {
       const entries = await (impls.listEntries as TuiClient["listEntries"])(cwd);

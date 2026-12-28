@@ -108,9 +108,23 @@ defmodule HalC2.Steps.Orchestration.RunsResume do
 
   # --- Resume on a stopped run (Upstream #36526) --------------------------------------
 
-  # A turn the provider took (its provider turn began), then stopped.
+  # A turn the provider took (its provider turn began), then stopped. Grok's: Claude, Codex
+  # and OpenCode 1 go on with theirs (`HalC2.Orchestration.Entities.resumes?/2`).
   step "a stopped thread has no unsent request and its provider lacks native resume", context do
-    context = World.running_turn(context, "t1")
+    # The scripted agent, not the plain fake this feature's MC gives Grok.
+    commands = Application.get_env(:hal_c2, :acp_commands, %{})
+    World.put_app_env(:acp_commands, Map.delete(commands, "grok"))
+    turns = [%{"match" => @request, "steps" => [%{"waitCancel" => true}]}]
+
+    context =
+      context
+      |> HalC2.Test.FakeAcp.install("grok", %{"turns" => turns}, enabled: true)
+      |> World.dispatch_message("t1", @request, %{
+        "modelSelection" => %{"instanceId" => "grok", "model" => "fake/one"}
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_runs(context, "t1", ["running"])
     context = stop(context)
     assert [%{"status" => "interrupted"}] = World.entities(context, "t1", "run")
     assert [_] = World.entities(context, "t1", "provider-turn")
