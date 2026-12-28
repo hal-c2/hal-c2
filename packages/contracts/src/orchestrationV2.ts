@@ -3375,6 +3375,17 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
+/**
+ * The run at the start of a bounded window, when the window starts inside it: it is
+ * known, and `missingItems` of its turn items come with the earlier history. Absent
+ * when every run the window holds is whole.
+ */
+export const OrchestrationV2PartialRun = Schema.Struct({
+  runId: RunId,
+  missingItems: NonNegativeInt,
+});
+export type OrchestrationV2PartialRun = typeof OrchestrationV2PartialRun.Type;
+
 export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   projection: OrchestrationV2ThreadProjection,
@@ -3385,6 +3396,7 @@ export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
    */
   historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+  partialRun: Schema.optionalKey(OrchestrationV2PartialRun),
   /**
    * Max local turn ordinal from the authoritative full projection at snapshot
    * time. Optional for backward-compatible warm cache entries.
@@ -3407,6 +3419,7 @@ export const OrchestrationV2ThreadStreamItem = Schema.Union([
      */
     historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
     hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+    partialRun: Schema.optionalKey(OrchestrationV2PartialRun),
     latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
     payloadBudgetExceeded: Schema.optionalKey(Schema.Boolean),
   }),

@@ -255,7 +255,7 @@ describe("ClusterSocket", () => {
       expect(subscription.more(200)).toBe(false);
       sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(sockets[0]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: null, window: { items: 200 } },
+        { t: "sub", id: 1, shape, offset: null, window: { items: 200, partial: true } },
       ]);
 
       expect(subscription.more(200)).toBe(true);
@@ -292,7 +292,7 @@ describe("ClusterSocket", () => {
       sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
       // The events after the page are not asked for again: the offset only ever moves forward.
       expect(sockets[1]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: 42, window: { floor: 5 }, handle: "h1" },
+        { t: "sub", id: 1, shape, offset: 42, window: { floor: 5, partial: true }, handle: "h1" },
       ]);
       expect(frames.map((frame) => frame.t)).toEqual([
         "snapshot",
@@ -357,9 +357,47 @@ describe("ClusterSocket", () => {
       second.socket.subscribeWindow(shape, 200, () => {}, undefined, point!);
       second.sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(second.sockets[0]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: 12, window: { floor: 3 }, handle: "log-1" },
+        {
+          t: "sub",
+          id: 1,
+          shape,
+          offset: 12,
+          window: { floor: 3, partial: true },
+          handle: "log-1",
+        },
       ]);
       second.socket.close();
+    });
+
+    it("resumes a run held in part by the MC's cut, until a page brings the rest of it", () => {
+      const { socket, sockets } = setup();
+      const cut = { run: "run-3", from: 20, keep: ["item-1"], items: 450 };
+      const subscription = socket.subscribeWindow(shape, 150, () => {});
+      const mc = sockets[0]!;
+      mc.serve({ t: "hello", mc: "hal_c2@a" });
+      mc.serve({ t: "snapshot", id: 1, done: true, offset: 40, floor: 3, cut, handle: "log-1" });
+      mc.serve({ t: "live", id: 1, offset: 40 });
+      expect(subscription.resumePoint()).toEqual({ offset: 40, floor: 3, cut, handle: "log-1" });
+      mc.serve({ t: "resync", id: 1, offset: 40 });
+      // The cut counts events of one log, so it goes out with that log's handle.
+      expect(mc.sent.at(-1)).toEqual({
+        t: "sub",
+        id: 1,
+        shape,
+        offset: 40,
+        window: { floor: 3, cut, partial: true },
+        handle: "log-1",
+      });
+
+      // An unfinished page leaves it be; the last part says the run is whole.
+      mc.serve({ t: "page", id: 1, rows: [], done: false, offset: 41, floor: 3 });
+      expect(subscription.resumePoint()).toMatchObject({ cut });
+      mc.serve({ t: "page", id: 1, rows: [], done: true, offset: 41, floor: 3 });
+      expect(subscription.resumePoint()).toEqual({ offset: 41, floor: 3, handle: "log-1" });
+      mc.serve({ t: "resync", id: 1, offset: 42 });
+      expect(mc.sent.at(-1)).toMatchObject({ offset: 42, window: { floor: 3, partial: true } });
+      expect(mc.sent.at(-1)).not.toHaveProperty("window.cut");
+      socket.close();
     });
 
     it("asks again for a stream refused while its MC was out of the cluster", () => {
@@ -378,7 +416,14 @@ describe("ClusterSocket", () => {
       expect(sockets[0]!.sent).toEqual([]);
       sockets[0]!.serve({ t: "shell.mc", id: 1, mc: shape.mc, online: true });
       expect(sockets[0]!.sent).toEqual([
-        { t: "sub", id: 2, shape, offset: 9, window: { floor: null }, handle: "log-1" },
+        {
+          t: "sub",
+          id: 2,
+          shape,
+          offset: 9,
+          window: { floor: null, partial: true },
+          handle: "log-1",
+        },
       ]);
       sockets[0]!.serve({ t: "shell.mc", id: 1, mc: shape.mc, online: true });
       expect(sockets[0]!.sent).toHaveLength(1);
@@ -392,8 +437,8 @@ describe("ClusterSocket", () => {
       socket.subscribeWindow(shape, 200, () => {}, null);
       sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(sockets[0]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: null, window: { floor: 5 } },
-        { t: "sub", id: 2, shape, offset: null, window: { floor: null } },
+        { t: "sub", id: 1, shape, offset: null, window: { floor: 5, partial: true } },
+        { t: "sub", id: 2, shape, offset: null, window: { floor: null, partial: true } },
       ]);
       socket.close();
     });

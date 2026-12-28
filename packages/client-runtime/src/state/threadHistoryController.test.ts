@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import {
   ThreadHistoryController,
   threadHistoryControllerLayer,
+  type ThreadHistoryGoal,
   type ThreadHistoryHandler,
   type ThreadHistoryLoadEarlierResult,
 } from "./threadHistoryController.ts";
@@ -52,6 +53,23 @@ describe("ThreadHistoryController", () => {
       yield* controller.unregister(newerRegistration);
       expect(yield* controller.loadEarlier(ENV, THREAD)).toEqual({ _tag: "noop" });
     }).pipe(Effect.provide(threadHistoryControllerLayer)),
+  );
+
+  it.effect("asks for earlier turns unless it is told to stop at the run", () =>
+    Effect.gen(function* () {
+      const controller = yield* ThreadHistoryController;
+      const goals: Array<ThreadHistoryGoal> = [];
+      yield* controller.register(ENV, THREAD, {
+        loadEarlier: (goal) => {
+          goals.push(goal);
+          return Effect.succeed({ _tag: "requested" });
+        },
+      });
+
+      yield* controller.loadEarlier(ENV, THREAD);
+      yield* controller.loadEarlier(ENV, THREAD, "run");
+      expect(goals).toEqual(["turns", "run"]);
+    }).pipe(Effect.provide(Layer.fresh(threadHistoryControllerLayer))),
   );
 
   it.effect("unregister removes only its own matching registration", () =>

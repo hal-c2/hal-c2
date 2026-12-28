@@ -17,8 +17,15 @@ export type ThreadHistoryLoadEarlierResult =
   | { readonly _tag: "busy" }
   | { readonly _tag: "error"; readonly message: string };
 
+/**
+ * How far one request goes, a bounded page after another: to the start of the `run` the
+ * loaded history starts inside, or past it to earlier `turns`. Either way it stops only
+ * where a run starts, never partway through one.
+ */
+export type ThreadHistoryGoal = "run" | "turns";
+
 export type ThreadHistoryHandler = {
-  readonly loadEarlier: () => Effect.Effect<ThreadHistoryLoadEarlierResult>;
+  readonly loadEarlier: (goal: ThreadHistoryGoal) => Effect.Effect<ThreadHistoryLoadEarlierResult>;
 };
 
 /**
@@ -47,6 +54,7 @@ export class ThreadHistoryController extends Context.Service<
     readonly loadEarlier: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
+      goal?: ThreadHistoryGoal,
     ) => Effect.Effect<ThreadHistoryLoadEarlierResult>;
   }
 >()("@hal-c2/client-runtime/state/threadHistoryController") {}
@@ -83,14 +91,14 @@ export const threadHistoryControllerLayer: Layer.Layer<ThreadHistoryController> 
           next.delete(key);
           return next;
         }),
-      loadEarlier: (environmentId, threadId) =>
+      loadEarlier: (environmentId, threadId, goal = "turns") =>
         Ref.get(handlers).pipe(
           Effect.flatMap((current) => {
             const handler = current.get(threadKey({ environmentId, threadId }));
             if (handler === undefined) {
               return Effect.succeed({ _tag: "noop" } satisfies ThreadHistoryLoadEarlierResult);
             }
-            return handler.loadEarlier();
+            return handler.loadEarlier(goal);
           }),
         ),
     });

@@ -1,6 +1,10 @@
+import type { OrchestrationV2PartialRun } from "@hal-c2/contracts";
+
 export type ThreadHistoryMeta = {
   readonly historyCursor: string | null;
   readonly hasMoreHistory: boolean;
+  /** The run the loaded history starts inside; null when it starts with a whole one. */
+  readonly partialRun: OrchestrationV2PartialRun | null;
   readonly loading: boolean;
   readonly error: string | null;
   /** True after at least one older page was merged; skip monolithic cache growth. */
@@ -15,6 +19,7 @@ export type ThreadHistoryMeta = {
 export const EMPTY_THREAD_HISTORY_META: ThreadHistoryMeta = {
   historyCursor: null,
   hasMoreHistory: false,
+  partialRun: null,
   loading: false,
   error: null,
   expanded: false,
