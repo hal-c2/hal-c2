@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
 import { fakeClient, project, shell, thread } from "../../../features/support/fakeClient.ts";
-import { questionRequest } from "../../../features/support/threadWorld.ts";
+import { message, questionRequest } from "../../../features/support/threadWorld.ts";
 import type { Environments, KnownEnvironment } from "../../environments.ts";
 import { EnvironmentError, type McTarget, type PairingInput } from "../../mcDiscovery.ts";
 import { createHost, type HostOptions } from "../host.ts";
@@ -370,6 +370,47 @@ describe("what the user has not sent", () => {
     expect(t.get("status").text).toContain("still being sent");
     t.host.destroy();
   });
+
+  it("holds it here offline too, as the MC could not be asked about it again", async () => {
+    const t = await sending();
+    t.emitConnection("reconnecting");
+    await t.open();
+    await t.choose("environment-beast");
+    expect(t.opened).toEqual([]);
+    expect(t.get("status").text).toContain("still being sent");
+    t.host.destroy();
+  });
+
+  for (const connection of ["connected", "reconnecting"] as const) {
+    it(`holds the client here while an edited queued message is saved, ${connection}`, async () => {
+      const queued = {
+        ...message("queued-a", "user", "fix typo", 5),
+        queued: { runId: "run-a", position: 1, held: false },
+      };
+      const t = boot(undefined, {}, { detail: { ...thread(), messages: [queued] } as never });
+      let refuse = (_error: Error) => {};
+      t.override("editQueued", () => new Promise((_, no) => (refuse = no)));
+      t.host.dispatch("composer.queue.edit", { runId: "run-a" });
+      t.host.dispatch("composer.text.set", { text: "fix all typos" });
+      t.host.dispatch("composer.submit");
+      await t.settle();
+      if (connection !== "connected") t.emitConnection(connection);
+      await t.open();
+      await t.choose("environment-beast");
+      expect(t.opened).toEqual([]);
+      expect(t.get("status").text).toContain("still being sent");
+
+      // Turned down, the edit is back in the prompt, and goes along with the drafts.
+      refuse(new Error("no room"));
+      await t.settle();
+      expect(t.get("composer").text).toBe("fix all typos");
+      await t.choose("environment-beast");
+      t.asked[0]!.answer(target("beast"));
+      await t.settle();
+      expect(t.opened).toEqual(["beast"]);
+      t.host.destroy();
+    });
+  }
 
   it("includes a first message that was turned down after its draft closed", async () => {
     const first = await sending();

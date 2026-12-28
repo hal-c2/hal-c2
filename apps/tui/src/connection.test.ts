@@ -1,13 +1,28 @@
 import { describe, expect, it } from "bun:test";
 
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import {
   buildThreadReplyTurn,
   buildThreadCreationBootstrap,
+  buildTuiRuntime,
+  connectionWasLost,
   makeTuiClient,
   type TuiCreateThreadInput,
   type TuiRuntime,
 } from "./connection.ts";
-import { MessageId, ProviderInstanceId, type ThreadId } from "@hal-c2/contracts";
+import { startFakeClusterMc } from "../features/support/fakeClusterMc.ts";
+import { clientOver } from "../features/support/launchClient.ts";
+import { manualClock, onClock } from "../features/support/manualClock.ts";
+import {
+  AttachmentUploadSigningKeyError,
+  MessageId,
+  ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  type ThreadId,
+  WS_METHODS,
+} from "@hal-c2/contracts";
 
 // A fake runtime that just counts runFork calls. Each cold warm-thread scope does
 // one runFork(Effect.scoped(...)); reuse does none; eviction does one more
@@ -54,6 +69,65 @@ describe("makeTuiClient warm thread registry", () => {
     const client = makeTuiClient(f.runtime);
     client.subscribeThread(tid("A"), () => {});
     expect(client.peekThread(tid("A"))).toBeNull();
+  });
+});
+
+describe("findThread", () => {
+  // Waits of the client's cache, which are not retries.
+  const CACHE_WAITS = [500, 10_000];
+
+  const lookUp = (signal?: AbortSignal) => {
+    const mc = startFakeClusterMc([
+      {
+        mc: "home@fake",
+        environmentId: "env-home",
+        label: "home",
+        threads: [{ id: "t1", title: "One" }],
+      },
+    ]);
+    mc.breakThread("t1", true);
+    const clock = manualClock(() => 0.2, CACHE_WAITS);
+    const runtime = buildTuiRuntime({
+      origin: mc.origin,
+      bearerToken: "x",
+      mintSocketUrl: () => mc.mintSocketUrl(),
+      logPath: NodePath.join(process.env.TMPDIR ?? NodeOS.tmpdir(), "tui-find-thread.log"),
+      environmentId: "env-home",
+      orchestrationProtocolVersion: 3,
+    });
+    const client = makeTuiClient(onClock(runtime, clock), mc.origin);
+    const close = async () => {
+      await client.dispose();
+      mc.stop();
+    };
+    return { mc, clock, found: client.findThread(tid("t1"), "", signal), close };
+  };
+
+  it("Given the thread cannot be read at first, when it reads again, then the look-up is answered", async () => {
+    const { mc, clock, found, close } = lookUp();
+    try {
+      await clock.waited(1);
+      mc.breakThread("t1", false);
+      clock.advance(30_000);
+      expect(await found).toBe("open");
+    } finally {
+      await close();
+    }
+  });
+
+  it("Given the thread cannot be read, when the look-up is given up, then nothing asks for it again", async () => {
+    const stop = new AbortController();
+    const { clock, found, close } = lookUp(stop.signal);
+    try {
+      await clock.waited(1);
+      stop.abort(new Error("given up"));
+      await expect(found).rejects.toThrow("given up");
+      // The retry is interrupted in the runtime's own turn.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(clock.sleeping()).toBe(0);
+    } finally {
+      await close();
+    }
   });
 });
 
@@ -189,5 +263,165 @@ describe("a file the MC could not read", () => {
   it("Given its machine cannot be reached, when read, then it says so", async () => {
     const reason = "MC unavailable: noconnection";
     await expect(readRefusedWith(new Error(reason))).rejects.toThrow(reason);
+  });
+});
+
+describe("a file uploaded to the MC", () => {
+  const file = { name: "design.pdf", mimeType: "application/pdf", sizeBytes: 3 };
+
+  /** An MC that signs an address of its own and takes what is posted there with `status`. */
+  async function upload(status: number, sign?: () => never, said: string | null = null) {
+    const asked: unknown[] = [];
+    const posted: unknown[] = [];
+    await using server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        posted.push([
+          request.method,
+          new URL(request.url).pathname,
+          request.headers.get("content-type"),
+          [...(await request.bytes())],
+        ]);
+        return new Response(said, { status });
+      },
+    });
+    let reads = 0;
+    let lost = false;
+    const client = clientOver(
+      {
+        [WS_METHODS.attachmentsCreateUploadUrl]: (input: unknown) => {
+          asked.push(input);
+          sign?.();
+          return { attachmentId: "pending-1", relativeUrl: "/uploads/signed", expiresAt: 0 };
+        },
+      },
+      server.url.origin,
+    );
+    const result = await client
+      .uploadFile(null, file, () => {
+        reads += 1;
+        return Promise.resolve(new Uint8Array([1, 2, 3]));
+      })
+      .catch((error: Error) => {
+        lost = connectionWasLost(error);
+        return error.message;
+      });
+    return { asked, posted, reads, result, lost };
+  }
+
+  it("Given the MC takes it, then its bytes go to the address the MC signed and its id is told", async () => {
+    expect(await upload(204)).toEqual({
+      asked: [{ type: "file", ...file }],
+      posted: [["POST", "/uploads/signed", "application/pdf", [1, 2, 3]]],
+      reads: 1,
+      result: "pending-1",
+      lost: false,
+    });
+  });
+
+  it("Given the MC refuses its size, then it says why and the file is not read", async () => {
+    const refused = await upload(204, () => {
+      throw new AttachmentUploadSigningKeyError({ cause: "The file is larger than 50 MB." });
+    });
+    expect(refused).toMatchObject({
+      posted: [],
+      reads: 0,
+      result: "The file is larger than 50 MB.",
+      lost: false,
+    });
+  });
+
+  it.each(["disconnected", "not connected"])(
+    "Given the connection was lost under it (%s), then that is known",
+    async (cause) => {
+      const refused = await upload(204, () => {
+        throw new AttachmentUploadSigningKeyError({ cause });
+      });
+      expect(refused).toMatchObject({ posted: [], reads: 0, result: cause, lost: true });
+    },
+  );
+
+  it("Given the MC refuses its bytes, then the upload has failed", async () => {
+    expect((await upload(413)).result).toBe("The MC refused the upload (413).");
+    const refused = await upload(403, undefined, "The link is invalid or expired.");
+    expect(refused).toMatchObject({ result: "The link is invalid or expired.", lost: false });
+  });
+
+  it("Given an answer with files, when it is sent, then each file is named under its question", async () => {
+    const commands: unknown[] = [];
+    const client = clientOver({
+      [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: unknown) => {
+        commands.push(command);
+        return {};
+      },
+    });
+    const attached = { q1: [{ type: "file", id: "pending-1", ...file }] } as never;
+    await client.respondUserInput(tid("t1"), "r1", { q1: "see the file" }, undefined, attached);
+    expect(commands).toMatchObject([
+      {
+        type: "runtime-request.respond",
+        requestId: "r1",
+        answers: { q1: "see the file" },
+        attachmentsByQuestionId: attached,
+      },
+    ]);
+  });
+});
+
+describe("sendReply", () => {
+  // The turn runs with the thread's own access and mode: a message that waited for its
+  // files cannot bring back what the thread had when it was written.
+  it("Given a thread as it was once, when a reply is sent, then it names no access or mode", async () => {
+    const commands: Record<string, unknown>[] = [];
+    const client = clientOver(
+      {
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: Record<string, unknown>) => {
+          commands.push(command);
+          return {};
+        },
+      },
+      undefined,
+      { serverResolvedCommandContext: true },
+    );
+    await client.sendReply(
+      { id: tid("t1"), runtimeMode: "full-access", interactionMode: "plan" },
+      "review this",
+      [],
+    );
+    expect(commands).toMatchObject([
+      { type: "message.dispatch", threadId: "t1", text: "review this" },
+    ]);
+    expect(Object.keys(commands[0]!)).not.toContain("runtimeMode");
+    expect(Object.keys(commands[0]!)).not.toContain("interactionMode");
+  });
+});
+
+describe("connectionWasLost", () => {
+  const unavailable = Object.assign(new Error("laptop is not connected."), {
+    name: "EnvironmentRpcUnavailableError",
+  });
+
+  it.each([
+    ["there was no connection to ask over", unavailable, true],
+    ["it went away under the request", new Error("disconnected"), true],
+    [
+      "a client says so in its own error",
+      new Error("Sending failed", { cause: unavailable }),
+      true,
+    ],
+    [
+      "it went away under the request for an upload address",
+      new AttachmentUploadSigningKeyError({ cause: "disconnected" }),
+      true,
+    ],
+    [
+      "the MC refused an upload address",
+      new AttachmentUploadSigningKeyError({ cause: "The file is larger than 50 MB." }),
+      false,
+    ],
+    ["the MC refused", new Error("The thread is archived."), false],
+    ["something else was thrown", "disconnected", false],
+  ])("Given %s", (_name, error, lost) => {
+    expect(connectionWasLost(error)).toBe(lost);
   });
 });

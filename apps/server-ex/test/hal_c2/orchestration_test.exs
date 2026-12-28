@@ -5713,6 +5713,28 @@ defmodule HalC2.OrchestrationTest do
              )
     end
 
+    test "a file alone answers a question" do
+      thread_id = launch("ask me")
+      request = await_request(thread_id)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "runtime-request.respond",
+          "threadId" => thread_id,
+          "requestId" => request["id"],
+          "answers" => %{"color" => ""},
+          "attachmentsByQuestionId" => %{"color" => [pending_upload()]}
+        })
+
+      state = await_run(thread_id, "completed")
+      assert [%{"status" => "resolved"}] = StreamState.list(state, "runtime-request")
+
+      assert Enum.any?(
+               StreamState.list(state, "turn-item"),
+               &String.contains?(&1["text"] || "", ~s(Attached image \\"a.png\\": ))
+             )
+    end
+
     test "an answer to a request the agent no longer has gives its copies back" do
       thread_id = launch("ask me")
       _ = await_request(thread_id)
@@ -8476,6 +8498,194 @@ defmodule HalC2.OrchestrationTest do
 
     assert %{"answers" => %{"0" => ^text}, "context" => ^context} =
              StreamState.get(state, "turn-item")["turn-item:q1"]["questionAnswer"]
+  end
+
+  describe "a question answered with a message, with files" do
+    setup do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+      ask_by_message(thread_id, [{"b", "Which button?"}, {"a", "Which page?"}])
+      %{thread_id: thread_id}
+    end
+
+    test "sends them with the message, in the order asked, once", %{thread_id: thread_id} do
+      [first, second] = [pending_upload(), pending_document_upload()]
+      before = length(attachment_files())
+
+      answer = fn ->
+        answer_by_message(thread_id, %{"b" => "Pay", "a" => "Checkout"}, %{
+          "a" => [second],
+          "b" => [first]
+        })
+      end
+
+      assert {:ok, _} = answer.()
+      state = current(thread_id)
+
+      assert %{"text" => text, "attachments" => [one, two] = files} =
+               StreamState.get(state, "message")["async-answer:q1"]
+
+      assert text ==
+               "Which button?\nPay\nAttached: a.png\n\nWhich page?\nCheckout\nAttached: plan.docx"
+
+      assert [%{"name" => "a.png"}, %{"name" => "plan.docx"}] = files
+      # The thread's own copies, which the recorded answer names too.
+      assert one["id"] != first["id"]
+      assert Enum.all?(files, &File.exists?(HalC2.Attachments.path(&1)))
+
+      assert %{"attachmentsByQuestionId" => %{"b" => [^one], "a" => [^two]}} =
+               StreamState.get(state, "turn-item")["turn-item:q1"]["questionAnswer"]
+
+      stored = length(attachment_files())
+      assert stored > before
+
+      # The same answer again finds it sent.
+      assert {:ok, _} = answer.()
+      assert length(attachment_files()) == stored
+
+      assert StreamState.get(current(thread_id), "message")["async-answer:q1"]["attachments"] ==
+               files
+
+      assert [_, %{"userMessageId" => "async-answer:q1"}] = runs(current(thread_id))
+    end
+
+    test "takes a file alone as an answer", %{thread_id: thread_id} do
+      upload = pending_upload()
+
+      assert {:error, "Answer each question before sending."} =
+               answer_by_message(thread_id, %{"b" => ""}, %{"b" => [upload]})
+
+      assert {:ok, _} =
+               answer_by_message(thread_id, %{"b" => "", "a" => []}, %{
+                 "b" => [upload],
+                 "a" => [pending_document_upload()]
+               })
+
+      assert %{"text" => text, "attachments" => [_, _]} =
+               StreamState.get(current(thread_id), "message")["async-answer:q1"]
+
+      assert text == "Which button?\nAttached: a.png\n\nWhich page?\nAttached: plan.docx"
+    end
+
+    test "leaves the question open when a file cannot be taken", %{thread_id: thread_id} do
+      upload = pending_upload()
+      never = %{upload | "id" => "pending-00000000-0000-0000-0000-000000000000"}
+      before = attachment_files()
+      answers = %{"b" => "Pay", "a" => "Checkout"}
+
+      assert {:error, "Attachment 'a.png' was not uploaded." <> _} =
+               answer_by_message(thread_id, answers, %{"b" => [upload], "a" => [never]})
+
+      many = for n <- 1..51, do: %{upload | "id" => "#{upload["id"]}-#{n}"}
+
+      assert {:error, "You can attach up to 100 files" <> _} =
+               answer_by_message(thread_id, answers, %{"b" => many, "a" => many})
+
+      state = current(thread_id)
+      assert StreamState.get(state, "runtime-request")["q1"]["status"] == "pending"
+      assert StreamState.get(state, "turn-item")["turn-item:q1"]["status"] == "waiting"
+      refute StreamState.get(state, "message")["async-answer:q1"]
+      # No copies stay, and the upload that was good is still there to send again.
+      assert attachment_files() == before
+
+      assert {:ok, _} = answer_by_message(thread_id, answers, %{"b" => [upload]})
+      message = StreamState.get(current(thread_id), "message")["async-answer:q1"]
+      assert [%{"name" => "a.png"}] = message["attachments"]
+    end
+
+    test "sent twice at once, is one message with one set of files", %{thread_id: thread_id} do
+      upload = pending_upload()
+      before = length(attachment_files())
+
+      answers =
+        for _ <- 1..2 do
+          Task.async(fn ->
+            answer_by_message(thread_id, %{"b" => "Pay", "a" => "Checkout"}, %{"b" => [upload]})
+          end)
+        end
+
+      assert [{:ok, _}, {:ok, _}] = Task.await_many(answers)
+      state = current(thread_id)
+      assert [_] = StreamState.get(state, "message")["async-answer:q1"]["attachments"]
+      assert length(attachment_files()) == before + 1
+      assert [_, _] = runs(state)
+    end
+
+    test "is refused once the question was dismissed", %{thread_id: thread_id} do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.user-input.dismiss",
+          "threadId" => thread_id,
+          "requestId" => "q1"
+        })
+
+      upload = pending_upload()
+      before = attachment_files()
+
+      assert {:error, "This question has already been answered."} =
+               answer_by_message(thread_id, %{"b" => "Pay", "a" => "x"}, %{"b" => [upload]})
+
+      assert attachment_files() == before
+    end
+  end
+
+  # The provider can refuse the message it is handed mid-turn, once the question is
+  # closed: the answer waits for the next turn instead of being lost.
+  test "an answer the running turn does not take waits behind it, with its files" do
+    thread_id = launch("wait for it")
+    _ = await_run(thread_id, "running")
+    ask_by_message(thread_id, [{"b", "Which button?"}])
+    stand_in(HalC2.Codex.Registry, thread_id, :steer)
+
+    assert {:ok, _} =
+             answer_by_message(thread_id, %{"b" => "Pay"}, %{"b" => [pending_upload()]})
+
+    state = current(thread_id)
+
+    assert [%{"status" => "running"}, %{"status" => "queued"} = queued] = runs(state)
+    assert queued["userMessageId"] == "async-answer:q1"
+
+    assert %{"attachments" => [file]} = StreamState.get(state, "message")["async-answer:q1"]
+    assert File.exists?(HalC2.Attachments.path(file))
+    assert StreamState.get(state, "runtime-request")["q1"]["status"] == "resolved"
+  end
+
+  # A question asked in the background: the user answers it with a message.
+  defp ask_by_message(thread_id, questions) do
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"runtime-request", "q1",
+         %{
+           "s" => %{
+             "id" => "q1",
+             "status" => "pending",
+             "kind" => "user-input",
+             "nodeId" => "node:q1",
+             "createdAt" => HalC2.Orchestration.Entities.now(),
+             "responseCapability" => %{"type" => "message"}
+           }
+         }},
+        {"turn-item", "turn-item:q1",
+         %{
+           "s" => %{
+             "id" => "turn-item:q1",
+             "type" => "user_input_request",
+             "status" => "waiting",
+             "ordinal" => 100,
+             "questions" => for({id, text} <- questions, do: %{"id" => id, "question" => text})
+           }
+         }}
+      ])
+  end
+
+  defp answer_by_message(thread_id, answers, files) do
+    Orchestration.dispatch(%{
+      "type" => "runtime-request.respond",
+      "threadId" => thread_id,
+      "requestId" => "q1",
+      "answers" => answers,
+      "attachmentsByQuestionId" => files
+    })
   end
 
   # A run whose turn start cannot read the thread's state on any try fails before its
