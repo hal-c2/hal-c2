@@ -47,6 +47,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     dir = Path.join([context.mc.home, "plugins", @id])
     File.mkdir_p!(Path.dirname(dir))
     File.cp_r!(@package, dir)
+    Fixtures.compile_once()
 
     context =
       context
@@ -4251,6 +4252,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     dir = Path.join([Machines.home(context, label), "plugins", @id])
     File.mkdir_p!(Path.dirname(dir))
     File.cp_r!(@package, dir)
+    Fixtures.compile_once(context, label)
     {:ok, _} = Machines.on(context, label, HalC2.Plugins, :handle, ["rescan", %{}])
     accepted = Enum.map(Fixtures.entry(@id)["permissions"], & &1["id"])
     enable = %{"id" => @id, "acceptPermissions" => accepted}

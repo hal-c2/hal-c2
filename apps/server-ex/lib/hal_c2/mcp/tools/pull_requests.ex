@@ -531,18 +531,21 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     }
   end
 
-  # How linked pull requests stack, bottom to top (`resolveThreadPullRequestChains` in
-  # the shared package): host-native stacks first, then chains derived from each pull
-  # request's base branch being another's head branch.
+  # How linked pull requests stack, bottom to top: host-native stacks first, then chains
+  # derived from each pull request's base branch being another's head branch. The links of
+  # one stack can each hold it as of another read; the list with the most layers orders
+  # them, since a shorter one does not say where the others go (upstream #20388).
   defp chains(links) do
     native =
       links
       |> Enum.filter(& &1["stack"])
       |> Enum.group_by(&"#{repository_key(&1)}#stack:#{&1["stack"]["id"]}")
       |> Map.values()
-      |> Enum.map(fn [first | _] = members ->
+      |> Enum.map(fn members ->
         order =
-          (first["stack"]["layers"] || [])
+          members
+          |> Enum.map(&(&1["stack"]["layers"] || []))
+          |> Enum.max_by(&length/1)
           |> Enum.with_index()
           |> Map.new(fn {layer, index} -> {layer["number"], index} end)
 

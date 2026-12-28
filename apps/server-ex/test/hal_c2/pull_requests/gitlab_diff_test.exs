@@ -99,6 +99,122 @@ defmodule HalC2.PullRequests.GitLabDiffTest do
     )
   end
 
+  # Raw files: https://docs.gitlab.com/api/repository_files/
+  describe "both sides of a file" do
+    @files "api projects/acme%2Fshop/repository/files"
+    @refs %{"base_sha" => "base", "start_sha" => "start", "head_sha" => "head"}
+
+    defp expand(project, type, old, new, commit \\ nil),
+      do:
+        GitLab.file_contents(project, 5, %{
+          "changeType" => type,
+          "oldPath" => old,
+          "newPath" => new,
+          "commit" => commit
+        })
+
+    defp merge_request(files, refs \\ @refs),
+      do: [
+        answer("#{@mr}/diffs?per_page=100&page=1", files),
+        answer("#{@mr} ", %{"iid" => 5, "diff_refs" => refs})
+      ]
+
+    defp commit(files, parents),
+      do: [
+        answer("#{@mr}/commits?per_page=100&page=1", [%{"id" => @sha}]),
+        answer("#{@commits}/#{@sha}/diff?per_page=100&page=1", files),
+        answer("#{@commits}/#{@sha} ", %{"id" => @sha, "parent_ids" => parents})
+      ]
+
+    defp raw(path, ref, text), do: answer("#{@files}/#{path}/raw?ref=#{ref} ", text)
+
+    test "are read where the merge request's diff is drawn from", %{project: project} do
+      rules!(
+        project,
+        merge_request([file("cart.ts", :renamed)]) ++
+          [raw("old%2Fcart.ts", "base", "a\nb\n"), raw("cart.ts", "head", "a\nc\n")]
+      )
+
+      assert expand(project, "rename-changed", "old/cart.ts", "cart.ts") ==
+               {:ok, %{"oldContents" => "a\nb\n", "newContents" => "a\nc\n"}}
+    end
+
+    test "leave out the one an added or deleted file does not have", %{project: project} do
+      rules!(
+        project,
+        merge_request([file("new.ts", :new), file("gone.ts", :deleted)]) ++
+          [raw("new.ts", "head", "n\n"), raw("gone.ts", "base", "g\n")]
+      )
+
+      assert expand(project, "new", "new.ts", "new.ts") ==
+               {:ok, %{"oldContents" => "", "newContents" => "n\n"}}
+
+      assert expand(project, "deleted", "gone.ts", "gone.ts") ==
+               {:ok, %{"oldContents" => "g\n", "newContents" => ""}}
+
+      assert length(calls(project, "/repository/files/")) == 2
+    end
+
+    test "are read at a commit and its parent", %{project: project} do
+      rules!(
+        project,
+        commit([file("cart.ts", :changed)], ["parent", "other"]) ++
+          [raw("cart.ts", "parent", "a\n"), raw("cart.ts", @sha, "b\n")]
+      )
+
+      assert expand(project, "change", "cart.ts", "cart.ts", @sha) ==
+               {:ok, %{"oldContents" => "a\n", "newContents" => "b\n"}}
+    end
+
+    test "are only the new one in a commit with no parent", %{project: project} do
+      files = [file("new.ts", :new), file("cart.ts", :changed)]
+      rules!(project, commit(files, []) ++ [raw("new.ts", @sha, "n\n")])
+
+      assert expand(project, "new", "new.ts", "new.ts", @sha) ==
+               {:ok, %{"oldContents" => "", "newContents" => "n\n"}}
+
+      assert {:error, {:failed, "Commit " <> _}} =
+               expand(project, "change", "cart.ts", "cart.ts", @sha)
+    end
+
+    test "are not read of a file or commit that is not the merge request's", %{project: project} do
+      rules!(project, merge_request([file("cart.ts", :renamed)]) ++ commit([], ["parent"]))
+
+      assert {:error, {:not_found, _}} = expand(project, "change", "secrets", "secrets")
+      # A renamed file is read under both of its names, not the new one twice.
+      assert {:error, {:not_found, _}} = expand(project, "change", "cart.ts", "cart.ts")
+
+      stranger = String.duplicate("cd", 20)
+      assert {:error, {:failed, told}} = expand(project, "new", "x", "x", stranger)
+      assert told =~ "not one of this merge request's"
+
+      assert {:error, {:failed, _}} = expand(project, "new", "x", "x", "../../users")
+      assert calls(project, "users") == []
+      assert calls(project, "/repository/files/") == []
+    end
+
+    test "say why they cannot be shown", %{project: project} do
+      files = [file("logo.png", :new), file("seed.sql", :new)]
+      large = String.duplicate("x", 1_100_000)
+
+      rules!(
+        project,
+        merge_request(files) ++
+          [raw("logo.png", "head", "PNG\0"), raw("seed.sql", "head", large)]
+      )
+
+      assert {:error, {:failed, "The diff file 'logo.png' is binary."}} =
+               expand(project, "new", "logo.png", "logo.png")
+
+      assert {:error, {:failed, "The diff file 'seed.sql' exceeds the 1 MB expansion limit."}} =
+               expand(project, "new", "seed.sql", "seed.sql")
+
+      rules!(project, merge_request(files, nil))
+      assert {:error, {:failed, told}} = expand(project, "new", "logo.png", "logo.png")
+      assert told =~ "no usable base and head"
+    end
+  end
+
   test "the lines per file come with the merge request's own totals", %{project: project} do
     stats = [%{"path" => "a.ts", "additions" => 4, "deletions" => 1}]
     mr = %{"diffStats" => stats, "diffStatsSummary" => %{"additions" => 9, "deletions" => 1}}

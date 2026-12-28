@@ -1230,6 +1230,41 @@ defmodule HalC2.McpTest do
     assert {:ok, %{"alreadyLinked" => true}} = tool.("link_pull_request", %{"url" => url})
   end
 
+  # Upstream #20388: each layer's link keeps the stack as its own last read saw it.
+  test "a stack is listed in the order of the longest layer list its links hold" do
+    {caller, tool} = caller("wait for it")
+
+    for {number, layers} <- [{3, [1, 3]}, {2, [2, 1]}, {1, [1, 2, 3]}] do
+      ref = %{
+        "threadId" => caller,
+        "host" => "github.com",
+        "repository" => "acme/app",
+        "number" => number
+      }
+
+      {:ok, _} =
+        tool.("link_pull_request", %{"url" => "https://github.com/acme/app/pull/#{number}"})
+
+      stack = %{
+        "kind" => "native",
+        "id" => "9",
+        "layers" => for(n <- layers, do: %{"number" => n})
+      }
+
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(ref, %{
+            "type" => "thread.pull-request-link.sync",
+            "snapshot" => %{"state" => "open", "title" => "PR #{number}"},
+            "stack" => stack
+          })
+        )
+    end
+
+    assert {:ok, %{"chains" => [%{"kind" => "native", "numbers" => [1, 2, 3]}]}} =
+             tool.("list_thread_pull_requests", %{})
+  end
+
   test "several pull requests are linked and unlinked in one call each, and the work log says how many" do
     {caller, tool} = caller("wait for it")
     url = &"https://github.com/acme/app/pull/#{&1}"

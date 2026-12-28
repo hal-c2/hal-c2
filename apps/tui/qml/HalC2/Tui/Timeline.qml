@@ -38,10 +38,16 @@ ScrollView {
         if (!seeking) return
         const reveal = scrollRequest.reveal
         const item = rowItem(reveal.key)
-        if (!item || item.layoutHeight <= reveal.line) return
+        if (!item || item.layoutHeight <= (reveal.through ?? reveal.line)) return
         if (item.y === 0 && timeline.items[0]?.key !== reveal.key) return
         seeking = false
         const row = item.y + reveal.line
+        if (reveal.through !== undefined) {
+            // An opened call: down to its output's last row, as far as its own row stays in view.
+            const below = item.y + reveal.through + 1 - contentY - layoutHeight
+            if (row >= contentY && below > 0) scrollBy(Math.min(below, row - contentY))
+            return
+        }
         if (row < contentY || row >= contentY + layoutHeight) scrollBy(row - 1 - contentY)
     }
 

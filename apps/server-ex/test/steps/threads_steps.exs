@@ -2815,6 +2815,81 @@ defmodule HalC2.Steps.Threads do
     open_pull_request(context, branch, 7)
   end
 
+  step "the project's remote is on Codeberg", context do
+    {base, _log} =
+      HalC2.Test.FakeHttp.start(%{
+        "/api/v1/user" => {200, %{"login" => "octocat"}},
+        "/api/v1/repos/team/shop/pulls" => fn _ -> {200, forgejo_pulls(context)} end
+      })
+
+    World.put_os_env("HAL_C2_FORGEJO_API_BASE_URL", base)
+
+    context
+    |> forgejo_remote("https://codeberg.org/team/shop.git")
+    |> forgejo_logins(%{"codeberg.org" => %{"type" => "Application", "token" => "fj-token"}})
+    |> World.cli_rules([%{"cmd" => "fj", "args" => ["whoami"], "stdout" => "octocat\n"}])
+  end
+
+  # fj keeps no login for a server under a path (`HalC2.SourceControl.Forgejo`); tea does.
+  step "the project's remote is on a Forgejo served from a port and path", context do
+    server = "http://code.example:3000/forgejo"
+
+    context
+    |> forgejo_remote("#{server}/team/shop.git")
+    |> forgejo_logins(%{})
+    |> World.cli_rules([
+      %{
+        "cmd" => "tea",
+        "args" => ["login list"],
+        "stdout" => [
+          %{"name" => "code", "url" => server, "user" => "octocat", "default" => "true"}
+        ]
+      }
+    ])
+  end
+
+  # The repository's list as Forgejo documents it (`GET /repos/{owner}/{repo}/pulls`,
+  # https://codeberg.org/api/swagger#/repository/repoListPullRequests), beside a fork's
+  # pull request from a branch of the same name. A server gives its `html_url` without
+  # `/files`; the scenario's address has it.
+  step "a pull request is opened for {string} at {string}", %{args: [branch, url]} = context do
+    [_, repository, number] = Regex.run(~r{^https?://[^/]+/(.+)/pulls/(\d+)}, url)
+    number = String.to_integer(number)
+
+    pull = fn number, url, from ->
+      %{
+        "number" => number,
+        "title" => "Cart totals",
+        "html_url" => url,
+        "state" => "open",
+        "merged" => false,
+        "merged_at" => nil,
+        "closed_at" => nil,
+        "updated_at" => "2030-01-01T09:00:00Z",
+        "head" => %{"ref" => branch, "sha" => "abc123", "repo" => %{"full_name" => from}},
+        "base" => %{"ref" => "main", "repo" => %{"full_name" => "team/shop"}}
+      }
+    end
+
+    pulls = [
+      pull.(number + 1, String.replace(url, "#{number}", "#{number + 1}"), "someone/shop"),
+      pull.(number, url, "team/shop")
+    ]
+
+    File.write!(forgejo_pulls_file(context), JSON.encode!(pulls))
+
+    context
+    |> World.cli_rules([
+      %{
+        "cmd" => "tea",
+        "args" => ["api", "http://code.example:3000/forgejo/api/v1/repos/team/shop/pulls?"],
+        "stderr" => "HTTP/1.1 200 OK\nX-Total-Count: 2\n",
+        "stdout" => pulls
+      }
+    ])
+    |> Map.merge(%{branch_pr: number, branch_pr_at: {repository, url}})
+  end
+
   # With every client gone, so the MC finds it on its own.
   step "the environment looks for pull requests", context do
     for {_, client} <- context[:clients] || %{}, do: Mint.HTTP.close(client.conn)
@@ -2823,8 +2898,12 @@ defmodule HalC2.Steps.Threads do
 
   step "{string} is linked to that pull request", %{args: [thread]} = context do
     number = context.branch_pr
+    {repository, url} = context[:branch_pr_at] || {"acme/shop", pr_url(number)}
     row = World.await_row(World.thread_id(context, thread), &(&1["branchPullRequest"] != nil))
-    assert %{"number" => ^number, "repository" => "acme/shop"} = row["branchPullRequest"]
+
+    assert %{"number" => ^number, "repository" => ^repository, "url" => ^url} =
+             row["branchPullRequest"]
+
     context
   end
 
@@ -3036,6 +3115,95 @@ defmodule HalC2.Steps.Threads do
        %{args: [thread, number]} = context do
     assert pull_request_numbers(World.thread(context, thread)) == [context.branch_pr, number]
     context
+  end
+
+  # On the first of two MCs, each with a client that follows its sidebar.
+  step "{string} is linked to pull request {int}, a draft",
+       %{args: [thread, number]} = context do
+    {mc, peer} = Mc.cluster(context.mc)
+    peer_mc = %{port: :erpc.call(peer.name, HalC2.Web, :port, [])}
+    token = :erpc.call(peer.name, HalC2.Web, :token, [])
+    context = Map.merge(context, %{mc: mc, peer: peer, clients: %{}})
+
+    host_answers(%{
+      "state" => "open",
+      "isDraft" => true,
+      "updatedAt" => "2030-01-01T00:00:00Z"
+    })
+
+    context = gh(context, [%{"args" => ["stacks?pull_request="], "stdout" => []}])
+    context = link(context, thread, number)
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    :ok = HalC2.PullRequests.Sync.sweep()
+
+    sidebars =
+      for {name, client} <- [
+            this: Mc.connect(mc),
+            other: Mc.connect(peer_mc, "token=#{token}")
+          ],
+          do: {name, sidebar(client)}
+
+    context = Map.merge(context, %{sidebars: Map.new(sidebars), drafted: {thread, number}})
+
+    Enum.reduce([:this, :other], context, fn name, context ->
+      {snapshot, context} = sidebar_link(context, name, thread, number, & &1["isDraft"])
+      assert snapshot["state"] == "open"
+      context
+    end)
+  end
+
+  # Nothing else about it changes, not even when it was last updated.
+  step "pull request {int} is marked ready for review", context do
+    host_answers(%{
+      "state" => "open",
+      "isDraft" => false,
+      "updatedAt" => "2030-01-01T00:00:00Z"
+    })
+
+    :ok = HalC2.PullRequests.Sync.sweep()
+    context
+  end
+
+  step "the sidebar shows pull request {int} as open rather than draft",
+       %{args: [number]} = context do
+    assert {_thread, ^number} = context.drafted
+    shown_ready(context, :this)
+  end
+
+  step "so does a client connected to another machine of the cluster", context do
+    shown_ready(context, :other)
+  end
+
+  defp shown_ready(context, name) do
+    {thread, number} = context.drafted
+    {snapshot, context} = sidebar_link(context, name, thread, number, &(&1["isDraft"] == false))
+
+    assert %{"state" => "open", "title" => "PR " <> _} = snapshot
+    context
+  end
+
+  # A client with the sidebar's rows so far, by MC and id.
+  defp sidebar(client) do
+    client = Mc.sub(client, 93, %{"type" => "shell"})
+    {snapshot, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 93))
+    {client, for([mc, id, _kind, row] <- snapshot["rows"], into: %{}, do: {{mc, id}, row})}
+  end
+
+  # What the sidebar client `name` was last sent of `thread`'s link to pull request
+  # `number`, once that satisfies `fun`.
+  defp sidebar_link(context, name, thread, number, fun) do
+    {client, rows} = context.sidebars[name]
+    row = rows[{Atom.to_string(node()), World.thread_id(context, thread)}]
+    link = Enum.find((row && row["pullRequests"]) || [], &(&1["number"] == number))
+
+    if link && link["snapshot"] && fun.(link["snapshot"]) do
+      {link["snapshot"], context}
+    else
+      {frame, client} = Mc.await(client, &(&1["t"] == "shell.rows"))
+      new = for [id, _kind, row] <- frame["rows"], into: %{}, do: {{frame["mc"], id}, row}
+      context = put_in(context.sidebars[name], {client, Map.merge(rows, new)})
+      sidebar_link(context, name, thread, number, fun)
+    end
   end
 
   # A setup, unless a step just linked it: then it is what the scenario expects.
@@ -7549,6 +7717,24 @@ defmodule HalC2.Steps.Threads do
 
     context |> gh(rules ++ context.gh) |> Map.put(:branch_pr, number)
   end
+
+  defp forgejo_remote(context, url) do
+    World.git!(World.project(context, "shop").root, ["remote", "set-url", "origin", url])
+    context
+  end
+
+  # The servers `fj` is signed in to, with a fake `tea` beside it: neither reads this machine's.
+  defp forgejo_logins(context, hosts) do
+    keys = Path.join(context.mc.home, "fj-keys.json")
+    File.write!(keys, JSON.encode!(%{"hosts" => hosts, "aliases" => %{}}))
+    World.put_app_env(:fj_keys_paths, [keys])
+    World.fake_cli(context, ["fj", "tea"])
+  end
+
+  defp forgejo_pulls_file(context), do: Path.join(context.mc.home, "forgejo-pulls.json")
+
+  defp forgejo_pulls(context),
+    do: context |> forgejo_pulls_file() |> File.read!() |> JSON.decode!()
 
   defp discover(context) do
     HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
