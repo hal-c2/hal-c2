@@ -335,6 +335,12 @@ Feature: Searching threads
     When the user finds "ab" in the thread
     Then all 200000 matches can be visited in order
 
+  @tui @priority-high
+  Scenario: Find reaches a match far from the view in a very long message
+    Given only line 12000 of a message of 20000 lines contains "needle"
+    When the user finds "needle" in the thread
+    Then the line with the match is on screen
+
   # Upstream #36768: pressing Escape while renaming a thread title in the header also closed the
   # open in-thread find bar underneath.
   @backlog @desktop @priority-low
