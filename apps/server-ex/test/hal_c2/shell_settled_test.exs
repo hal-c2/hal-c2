@@ -70,6 +70,7 @@ defmodule HalC2.ShellSettledTest do
         settled("archived", "shop", 2, %{"archivedAt" => iso(@now)}),
         settled("deleted", "shop", 3, %{"deletedAt" => iso(@now)}),
         settled("agent", "shop", 4, %{"lineage" => %{"relationshipToParent" => "subagent"}}),
+        settled("moved", "shop", 4, %{"movedTo" => %{"mc" => "hal_c2@other"}}),
         settled("loose", nil, 5)
       ]
 

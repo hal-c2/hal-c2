@@ -114,6 +114,8 @@ export const projectLabel = (project: {
 export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "projects"> & {
   readonly projects: ReadonlyArray<TuiProjectShell>;
   readonly threads: ReadonlyArray<TuiThreadShell>;
+  /** Older settled threads `threads` lacks (`TuiClient.readSettledThreads`), counted by project. */
+  readonly settledLeftOut?: OrchestrationV2ShellSnapshot["settledLeftOut"];
   /** The cluster's machines, this one first; absent while this machine is alone. */
   readonly machines?: ReadonlyArray<TuiMachine>;
   /**
@@ -399,6 +401,7 @@ export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShel
     projects: snapshot.projects,
     threads: withChildRequests(sourceThreads.map(presentTuiThreadShell)),
     updatedAt,
+    ...(snapshot.settledLeftOut ? { settledLeftOut: snapshot.settledLeftOut } : {}),
   };
 }
 

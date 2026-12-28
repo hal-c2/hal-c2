@@ -115,6 +115,8 @@ import { inferProjectTitleFromPath } from "@hal-c2/client-runtime/state/projects
 import {
   mcMembers,
   mcRequest,
+  readSettledThreads,
+  type SettledAsk,
   remoteHttpClientLayer,
   request,
   resendOnDrop,
@@ -806,7 +808,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
   ) => () => void;
   /**
-   * What the MC has under a thread id the list does not show: "missing" when it has no
+   * Reads settled threads the shell left out (`TuiShellSnapshot.settledLeftOut`) into it: the
+   * next older ones of some projects, those whose title has the query, or threads by id.
+   */
+  readonly readSettledThreads: (ask: SettledAsk) => Promise<void>;
+  /**
+   * What the MC has under a thread id the list does not show, and lists it if it is an
+   * older settled one the shell left out: "missing" when it has no
    * such thread or it was deleted. `environmentId` is the machine a link names ("" for none).
    * Offline, nothing answers until the MC is back: abort `signal` to stop waiting, which
    * rejects and stops following the thread.
@@ -1424,6 +1432,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }
       }),
 
+    readSettledThreads: (ask) => runtime.runPromise(readSettledThreads(ask)),
+
     findThread: (threadId, _environmentId, signal) =>
       new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(signal.reason);
@@ -1433,7 +1443,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           if (!missing && state.status !== "live") return;
           stop();
           const thread = Option.getOrNull(state.data)?.thread;
-          resolve(missing ? "missing" : thread?.archivedAt ? "archived" : "open");
+          if (missing || thread?.archivedAt) return resolve(missing ? "missing" : "archived");
+          // It opens without its row too, so a failure to read that is no reason not to.
+          const open = () => resolve("open");
+          runtime.runPromise(readSettledThreads({ threadIds: [threadId] })).then(open, open);
         });
         const giveUp = () => {
           stop();

@@ -57,6 +57,7 @@ import {
   rowPosition,
   runCommand,
   selectThread,
+  scrollListToEnd,
   sidebar,
   statusText,
   threadRows,
@@ -1966,13 +1967,8 @@ step(
 step("the list ends with {string} in the dim colour", async (ctx: World, text: string) => {
   await ui(ctx);
   expect(sidebar(ctx).rows.at(-1)?.kind).toBe("more");
-  // Scroll the list to its end, as the user does with the wheel.
+  await scrollListToEnd(ctx);
   const list = rectOf(ctx, "sidebarList");
-  for (let i = 0; i < sidebar(ctx).rows.length * 4; i += 1) {
-    await ctx.app!.mockMouse.scroll(list.x + 2, list.y + 1, "down");
-    await flush(ctx);
-  }
-  await flush(ctx);
   const rows = await regionRows(ctx, list);
   const last = rows.map((row) => row.trim()).findLast((row) => row !== "");
   expect(last).toBe(text);

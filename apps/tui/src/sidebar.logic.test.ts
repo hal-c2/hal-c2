@@ -292,6 +292,39 @@ describe("Sidebar V2 row model", () => {
   });
 });
 
+describe("settled threads the shell left out", () => {
+  const leftOut = [
+    { projectId: "p1", plugin: false, count: 30 },
+    { projectId: "p1", plugin: true, count: 400 },
+    { projectId: "p2", plugin: false, count: 5 },
+  ];
+  const snapshot = {
+    ...shell([thread("s1", "p1", { settledOverride: "settled", settledAt: NOW })]),
+    settledLeftOut: leftOut,
+  } as unknown as OrchestrationShellSnapshot;
+  const shelf = (input: Parameters<typeof build>[1], from = snapshot) => {
+    const rows = build(from, input);
+    const header = rows.find((row) => row.kind === "section" && row.section === "settled");
+    const more = rows.at(-1);
+    return [
+      header?.kind === "section" ? header.count : 0,
+      more?.kind === "more" ? more.hiddenCount : 0,
+    ];
+  };
+
+  it("are counted, and offered, with those listed", () => {
+    expect(shelf({})).toEqual([36, 35]);
+    expect(shelf({ projects: ["p2"] })).toEqual([5, 5]);
+    expect(shelf({ showPlugins: true })).toEqual([436, 435]);
+    expect(shelf({}, { ...snapshot, threads: [] })).toEqual([35, 35]);
+  });
+
+  it("count under a filter only when it names their project", () => {
+    expect(shelf({ filter: "alpha" })).toEqual([431, 430]);
+    expect(shelf({ filter: "nothing like it" })).toEqual([0, 0]);
+  });
+});
+
 describe("selection and row heights", () => {
   const activeRow = (id: string): Extract<Row, { kind: "thread" }> => ({
     kind: "thread",

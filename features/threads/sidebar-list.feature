@@ -186,7 +186,7 @@ Feature: The thread list
     And it is told how many settled threads of "shop" were left out
 
   # Upstream #24723: the settled shelf's label counts the threads a connect left out, and they load a page at a time.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The settled section counts and pages the threads a connect left out
     Given a client was sent 25 of the 900 settled threads of "shop"
     Then the settled section counts 900 threads
@@ -194,14 +194,14 @@ Feature: The thread list
     Then the next 25 older settled threads are read from the MC and listed below the others
 
   # Upstream #24723: a search that matches an older settled thread brings it in with its family.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Search finds settled threads a connect left out
     Given a client was not sent the older settled thread "Old billing fix"
     When the user searches threads for "billing"
     Then "Old billing fix" is among the results
 
   # Upstream #24723: opening an old thread (link, notification, search) brings in that thread's family.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A link to a settled thread a connect left out opens it
     Given a client was not sent the older settled thread "Old billing fix"
     When the user opens a link to "Old billing fix"

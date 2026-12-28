@@ -8,8 +8,8 @@ defmodule HalC2.Shell.Settled do
   (ties by id) and every older one that is pinned or snoozed, and counts the rest.
   Threads a plugin started (code reviews) are a shelf of their own, trimmed and counted
   apart: there are far more of them, and clients keep them out of the user's list.
-  Only shelved rows are trimmed: a settled thread that is not a subagent, archived or
-  deleted, and that names its project. Every other row is kept.
+  Only shelved rows are trimmed: a settled thread that is not a subagent, archived,
+  deleted or moved to another machine, and that names its project. Every other row is kept.
 
   The rows are one MC's: an MC's rows are sent whole on their own (`reset`), so a
   project here is `{mc, projectId}`. Project ids belong to the environment that owns
@@ -108,7 +108,7 @@ defmodule HalC2.Shell.Settled do
 
   defp shelved?({_id, {"thread", row}}) do
     row["settledOverride"] == "settled" and is_binary(row["projectId"]) and
-      row["archivedAt"] == nil and row["deletedAt"] == nil and
+      row["archivedAt"] == nil and row["deletedAt"] == nil and row["movedTo"] == nil and
       get_in(row, ["lineage", "relationshipToParent"]) != "subagent"
   end
 

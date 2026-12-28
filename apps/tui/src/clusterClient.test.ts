@@ -68,6 +68,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       if (signal?.aborted) return Promise.reject(signal.reason);
       return Promise.resolve("open");
     },
+    readSettledThreads: (ask: unknown) => {
+      calls.push(`readSettled ${JSON.stringify(ask)}`);
+      return local.answers;
+    },
     interrupt: (threadId: string) => {
       calls.push(`interrupt ${threadId}`);
       return Promise.resolve();
@@ -508,6 +512,41 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["interrupt beta", "searchThread beta cart"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
+  });
+
+  it("Given two machines that left settled threads out, when they are read, then each reads its own", async () => {
+    const { laptop, desktop, client, last } = await clustered();
+    type Ask = Parameters<TuiClient["readSettledThreads"]>[0];
+    const leaving = (count: number) => {
+      const settledLeftOut = count > 0 ? [{ projectId: "p1", plugin: false, count }] : [];
+      return Object.assign(shell([{ id: "p1" }], []), { settledLeftOut });
+    };
+    laptop.pushShell(leaving(3));
+    desktop.pushShell(leaving(4));
+    expect(last().settledLeftOut as unknown).toEqual([
+      { projectId: "p1", plugin: false, count: 3 },
+      { projectId: "env-desktop:p1", plugin: false, count: 4 },
+    ]);
+
+    const page = { plugin: false, limit: 25 };
+    await client.readSettledThreads({ projectIds: ["env-desktop:p1"], ...page });
+    expect(laptop.calls).toEqual([]);
+    expect(desktop.calls).toEqual([
+      `readSettled ${JSON.stringify({ projectIds: ["p1"], ...page })}`,
+    ]);
+
+    // A machine that holds all of its threads has nothing to look for.
+    laptop.pushShell(leaving(0));
+    const search: Ask = { query: "bill" };
+    await client.readSettledThreads(search);
+    expect(laptop.calls).toEqual([]);
+    expect(desktop.calls).toHaveLength(2);
+
+    // One that fails says so, once the others have answered.
+    laptop.pushShell(leaving(3));
+    laptop.local.answers = Promise.reject(new Error("no answer"));
+    await expect(client.readSettledThreads(search)).rejects.toThrow("no answer");
+    expect(desktop.calls).toHaveLength(3);
   });
 
   it("Given a link to a thread no machine lists yet, when it is found on the one the link names, then that machine is asked from then on", async () => {

@@ -439,6 +439,16 @@ describe("applyShellStreamEvent", () => {
     expect(next.snapshotSequence).toBe(5);
   });
 
+  it("holds how many settled threads the shell lacks, as last said", () => {
+    const leftOut = [{ projectId: ProjectId.make("shop"), plugin: false, count: 875 }];
+    const next = applyShellStreamEvent(v2ShellSnapshot, {
+      kind: "settled.leftOut",
+      sequence: 6,
+      leftOut,
+    });
+    expect(next).toEqual({ ...v2ShellSnapshot, settledLeftOut: leftOut, snapshotSequence: 6 });
+  });
+
   it("leaves unknown future events unchanged", () => {
     const next = applyShellStreamEvent(v2ShellSnapshot, {
       kind: "future.event",

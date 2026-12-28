@@ -174,6 +174,30 @@ describe("ClusterSocket", () => {
     socket.close();
   });
 
+  it("a shell sub names its settled limit on every socket", () => {
+    vi.useFakeTimers();
+    const { socket, sockets } = setup();
+    socket.subscribeShell(
+      () => {},
+      () => ({}),
+      25,
+    );
+    sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
+    sockets[0]!.close();
+    vi.advanceTimersByTime(10);
+    sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
+    const sub = {
+      t: "sub",
+      id: 1,
+      shape: { type: "shell" },
+      offset: null,
+      have: {},
+      settledLimit: 25,
+    };
+    expect(sockets.map(({ sent }) => sent)).toEqual([[sub], [sub]]);
+    socket.close();
+  });
+
   it("reconnects and resumes each stream from the last offset it saw", () => {
     vi.useFakeTimers();
     const { socket, sockets } = setup();
