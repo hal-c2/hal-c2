@@ -310,11 +310,11 @@ Item {
                     width: 14
                     marginRight: 1
                     flexDirection: "column"
-                    onMouseDown: Shell.dispatch("composer.attachment.remove", { id: modelData.id })
+                    onMouseDown: modelData.failed ? Shell.dispatch("composer.attachment.retry", { id: modelData.id }) : Shell.dispatch("composer.attachment.remove", { id: modelData.id })
                     Item {
                         flexDirection: "row"
                         height: 1
-                        Text { text: "× "; color: Theme.colors.accent }
+                        Text { text: modelData.failed ? "↻ " : "× "; color: modelData.failed ? Theme.colors.warning : Theme.colors.accent }
                         Text { text: modelData.label; color: Theme.colors.text }
                     }
                     Image {

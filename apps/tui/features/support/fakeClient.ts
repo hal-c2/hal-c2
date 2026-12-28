@@ -475,6 +475,7 @@ export function fakeClient({
       for (const subscriber of vcsSubscribers) subscriber(status);
     },
   });
+  let uploaded = 0;
   const client = {
     ...feature.client,
     ...settings.client,
@@ -587,6 +588,9 @@ export function fakeClient({
       };
     },
     sendReply,
+    // Each upload is its own pending attachment, as the MC names them.
+    uploadFile: async () => `pending-${(uploaded += 1)}`,
+    discardUpload: async () => {},
     respondUserInput,
     implementPlan,
     revertCheckpoint,

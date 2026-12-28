@@ -50,6 +50,10 @@ export interface Uploads {
   readonly connectionBack: () => void;
 }
 
+/** The desktop's words for what cannot be undone, asked for before its files are there. */
+export const WAIT_FOR_UPLOADS =
+  "Wait for attachments to finish uploading, or remove failed uploads.";
+
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Runs the outbox (`outbox.ts`): uploads what is held and sends what waits for it. */
@@ -85,7 +89,7 @@ export function createUploads(options: {
     const file = files.get(id)!;
     try {
       const local = await options.open(file.path).catch(() => {
-        throw new Error(`${file.name} could not be read.`);
+        throw new Error("it could not be read.");
       });
       const { sizeBytes } = local;
       const attachmentId = await client.uploadFile(
@@ -100,7 +104,7 @@ export function createUploads(options: {
         type: "failed",
         file: id,
         attempt,
-        reason: errorText(error),
+        reason: `${file.name} was not uploaded: ${errorText(error)}`,
         lost: connectionWasLost(error),
       });
     }
