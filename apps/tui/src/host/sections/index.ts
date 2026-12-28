@@ -48,6 +48,8 @@ export function registerSettingsSections(
     readonly after: Parameters<typeof updatesSection>[1]["after"];
     /** Where the usage page keeps the metric, window and providers the user chose. */
     readonly usageView: UsageViewStore;
+    /** Whether the client is connected to its MC. */
+    readonly connected: () => boolean;
     /** A server was updated: whatever follows its version reads it again. */
     readonly serverUpdated: () => void;
     /** Run a project action in the open thread's terminal; false when it cannot. */
@@ -108,7 +110,7 @@ export function registerSettingsSections(
   sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
   sections.register("slack", slackSection);
-  sections.register("usage", (host) => usageSection(host, options.usageView));
+  sections.register("usage", (host) => usageSection(host, options.usageView, options.connected));
   sections.register("usageLimits", (host) => usageLimitsSection(host, options.usageView));
   sections.register("updates", (host) =>
     updatesSection(host, {

@@ -188,18 +188,21 @@ export const readSettings = (client: TuiClient, machine: Machine): Promise<Setti
 /**
  * Change a machine's settings: read them, apply `change`, and write them back
  * naming the version read. Another client's write in between sends it round again.
+ * A `change` that returns null has nothing to write.
  */
 export async function changeSettings(
   client: TuiClient,
   machine: Machine,
-  change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
+  change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown> | null,
 ): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     const current = await readSettings(client, machine);
+    const settings = change(current.settings);
+    if (settings === null) return;
     try {
       await client.mcCall(
         "hal-c2.writeSettings",
-        { settings: change(current.settings), version: current.version },
+        { settings, version: current.version },
         environmentOf(machine),
       );
       return;
