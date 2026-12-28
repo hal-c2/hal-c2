@@ -1051,7 +1051,12 @@ defmodule HalC2.OrchestrationPropTest do
       # One no one could answer is dismissed as it is asked.
       request =
         if kind == :unanswerable or nobody_there?(tid, thread, run),
-          do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
+          do: %{
+            kind: if(kind == :message, do: kind, else: :live),
+            status: "cancelled",
+            run: run.msg,
+            seen: seen
+          },
           else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
 
       put_in(thread.requests[rid], request)
@@ -1137,11 +1142,12 @@ defmodule HalC2.OrchestrationPropTest do
   # Its provider never had it, so it closes none of the questions its start would have
   # (`close_written_over/2`), as a start Codex refuses closes none (#2801).
   defp step(state, result, {:call, m, :send_unreadable, [tid, msg, instance]}) do
-    asked = state.threads[tid] && state.threads[tid].requests
+    # It fails before Codex is told anything: no question asked, and no mode.
+    before = Map.take(state.threads[tid] || %{}, [:requests, :ran])
     state = step(state, result, {:call, m, :send, [tid, msg, :queue, instance]})
 
     if match?(%{msg: ^msg}, state.threads[tid] && running(state.threads[tid])),
-      do: update(state, tid, &(%{&1 | requests: asked} |> end_running(:failed) |> start_next())),
+      do: update(state, tid, &(&1 |> Map.merge(before) |> end_running(:failed) |> start_next())),
       else: state
   end
 
