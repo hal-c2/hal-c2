@@ -125,6 +125,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
   /** The profile list is open (its own page). */
   let choosing = false;
   let generation = 0;
+  /** Each machine's last save, by its id: the next one waits for it. */
+  const saves = new Map<string, Promise<void>>();
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -170,8 +172,12 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       if (mine === generation) load();
     };
     host.refresh();
-    void host.track(
-      changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })).then(
+    // One behind the other, so the machine ends up on what the user chose last.
+    const saved = (saves.get(target.id) ?? Promise.resolve())
+      .then(() =>
+        changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })),
+      )
+      .then(
         () => {
           host.status("Background activity saved.", "success");
           reread();
@@ -180,8 +186,9 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
           host.status(`Could not save background activity: ${errorText(cause)}`, "error");
           reread();
         },
-      ),
-    );
+      );
+    saves.set(target.id, saved);
+    void host.track(saved);
   };
 
   /** `change` is applied to the activity as the machine holds it when the save lands. */

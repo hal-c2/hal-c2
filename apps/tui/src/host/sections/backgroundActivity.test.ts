@@ -82,3 +82,20 @@ test("a save that fails shows what the machine still holds, and says so", async 
   expect(page.row("keep-awake").value).toBe("on");
   expect(page.said.join("\n")).toContain("disk full");
 });
+
+test("two quick presses of a row end on the last one", async () => {
+  const page = pageOn({ keepAwakeWhileAgentsWork: true });
+  page.section.open({});
+  await page.settled();
+  // The first save is still reading the settings when the second is pressed.
+  const first = page.fake.settings.hold("hal-c2.readSettings");
+  page.row("keep-awake").run!();
+  page.row("keep-awake").run!();
+  await first.arrived;
+  // Time for the second to overtake the first, if it did not wait.
+  await new Promise((done) => setTimeout(done, 0));
+  first.release();
+  await page.settled();
+  expect(page.document.settings.keepAwakeWhileAgentsWork).toBe(true);
+  expect(page.row("keep-awake").value).toBe("on");
+});
