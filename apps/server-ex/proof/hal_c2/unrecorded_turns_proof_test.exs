@@ -15,6 +15,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
   # complete while its run goes on (`goal_hold`); it keeps how it ended however the run
   # ends after.
   #
+  # A stop is the user's, on record before the runtime hears of it, or the runtime's own
+  # once the provider retried past the turn's window. Codex may ignore either: the
+  # deadline then ends the runtime's own, and leaves the user's to Codex or Force stop.
+  #
   # What the store wrote is the truth here: no side file. An MC that restarts while
   # TurnWatch holds an end loses it, and boot recovery ends the run as interrupted at
   # boot, so the properties that a failure reads as failed, and its provider turn as
@@ -41,9 +45,13 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       {:exports, HalC2.Orchestration.Unrecorded},
       {:exports, HalC2.Orchestration.TurnWatch},
       {:messages, HalC2.Orchestration.TurnWatch},
-      {:messages, HalC2.Codex.ThreadRuntime}
+      {:messages, HalC2.Codex.ThreadRuntime},
+      {:commands, HalC2.Orchestration, ~w(run.interrupt run.force-stop)}
     ],
     covers: %{
+      "HalC2.Orchestration dispatch run.interrupt" =>
+        ~w(interrupt-driven interrupt-undriven interrupt-dry),
+      "HalC2.Orchestration dispatch run.force-stop" => "force-stop",
       # Every message of a runtime goes through it: one whose write fails while a turn
       # runs fails the run and stops the turn, and from then on the runtime is dry
       # until the turn's end is handed over.
@@ -105,13 +113,15 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       # replaces Codex: nothing changed, and its start comes again after the update.
       "HalC2.Codex.ThreadRuntime handle_call {:start_turn, _}" => ~w(take hold refuse-start),
       "HalC2.Codex.ThreadRuntime handle_call {:take_turn, _}" => ~w(take hold refuse-start),
-      "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupt-driven unrecorded),
+      "HalC2.Codex.ThreadRuntime handle_call :interrupt" =>
+        ~w(interrupt-driven unrecorded retry-out),
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _}" => "interrupt-driven",
-      # A provider retry out of budget interrupts as :interrupt does.
-      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupt-driven",
+      # A provider retry out of budget: the runtime's own stop, with none on record.
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "retry-out",
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" => "interrupt-driven",
-      # A user's stop goes on waiting past the deadline, for Codex or for Force stop.
-      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => ~w(deadline force-stop),
+      # It ends a turn the runtime stopped itself, handing over one whose end the store
+      # refuses; one the user asked to stop goes on, for Codex or for Force stop.
+      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => ~w(deadline unrecorded),
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_deadline, _}" => "held-deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_ended, _, _}" => "leftover-retry",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:notification, _, _}}" =>
@@ -206,7 +216,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
     environment: %{
       "fail" => "the store refuses writes (a full disk)",
       "recover" => "the store takes writes again",
-      "own-end" => "the provider ends its turn on its own, completed or failed",
+      "own-end" =>
+        "the provider ends its turn on its own, completed or failed, a stop it ignored included",
       "stop" => "the provider stops its turn when asked",
       "ignore" => "the provider ignores a stop until the runtime's deadline is out",
       "crash" => "the runtime's process crashes, its app-server with it",
@@ -220,6 +231,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
     scenarios: %{
       "mc/orchestration/runs.feature" => [
         "A run whose events cannot be recorded stops its provider turn",
+        "A turn stuck retrying fails once the provider has been silent too long",
+        "Force stop ends the turn and kills the thread's own agent",
         "A run failure that could not be recorded is recorded once storage recovers",
         "A run failure that could not be recorded outlives a crash of the watch that holds it",
         "A follow-up first stops a provider turn an earlier failed run left running",
@@ -231,17 +244,19 @@ defmodule HalC2.UnrecordedTurnsProofTest do
     }
 
   # Every path is finite: the store fails, the runtime or TurnWatch crashes and the MC
-  # restarts at most `faults` times, and each provider turn ends once. A depth of 40 is past the
+  # restarts at most `faults` times, and each provider turn ends once. A depth of 50 is past the
   # longest path at four faults, so each bounded search sees every state.
-  @depth 40
+  @depth 50
   @faults ~w(fail crash watch-crash restart)
 
-  # init(faults, a user's stop of r1, parts of the fix switched off).
+  # init(faults, a user's stop of r1, parts of the fix switched off, a goal, or a retry
+  # past its window).
   @inits [
     "init(3, false, empty)",
     "init(3, true, empty)",
     "init(4, true, empty)",
-    "init(3, true, goals)"
+    "init(3, true, goals)",
+    "init(2, true, overdue(r1))"
   ]
 
   for init <- @inits do
@@ -264,7 +279,9 @@ defmodule HalC2.UnrecordedTurnsProofTest do
 
   # With every path finite, a path that ends does so in a state the deadlock search
   # vouches for; this says the same of the runs themselves, along every path.
-  for init <- ["init(3, false, empty)", "init(3, true, empty)"] do
+  # An ignored stop of the user's ends with Codex ending the turn or with Force stop, one
+  # of which every path takes; turns.maude has the run whose Codex does neither.
+  for init <- ["init(3, false, empty)", "init(3, true, empty)", "init(2, true, overdue(r1))"] do
     test "no run stays active for ever, from #{init}", %{proof: proof} do
       formula =
         "[] (failing(r1) -> <> ~ unended(r1)) /\\ <> [] (~ unended(r1) /\\ ~ unended(r2))"
@@ -290,6 +307,7 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         {"noLeftoverWatch", "stale", "TurnWatch holding a left-over turn's end past its runtime"},
         {"noKeep", "orphan", "TurnWatch keeping the ends it holds past its own crash"},
         {"noRewatch", "orphan", "TurnWatch watching the runtimes again after its own crash"},
+        {"noStopCheck", "cut", "the deadline leaving a turn the user asked to stop"},
         # TurnWatch watching a left-over turn backs these three up: each is shown with
         # that watch off.
         {"noWatchHeld off(noLeftoverWatch)", "stale",
