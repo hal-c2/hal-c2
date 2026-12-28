@@ -1528,7 +1528,7 @@ export function createComposer(options: ComposerOptions): Composer {
         id: image.relativePath,
         name: image.upload.name,
         label: clip(image.upload.name, ATTACHMENT_CHIP_WIDTH - 2),
-        image: options.inlineImages ? { source: image.preview.source } : null,
+        image: options.inlineImages && image.preview ? { source: image.preview.source } : null,
       })),
     ];
     const visibleCount = Math.max(

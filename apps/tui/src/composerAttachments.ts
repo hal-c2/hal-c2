@@ -32,7 +32,8 @@ export type ImageDecoder = (encoded: Uint8Array) => Promise<ImagePreview>;
 export interface ComposerImageAttachment {
   readonly relativePath: string;
   readonly upload: UploadChatImageAttachment;
-  readonly preview: ImagePreview;
+  /** Null for an SVG that cannot be drawn: its file is attached all the same. */
+  readonly preview: ImagePreview | null;
 }
 
 export function imageMimeTypeForPath(relativePath: string): string | null {
@@ -313,8 +314,12 @@ export async function prepareComposerImageBytes(
   const name = relativePath.split(/[\\/]/).at(-1)?.trim() ?? "";
   if (name.length === 0 || name.length > 255) throw new Error("Image filename is invalid.");
 
-  const preview = await decoder(encoded);
   const canonicalMimeType = CHAT_IMAGE_MIME_BY_EXTENSION[extension] ?? mimeType;
+  // The agent reads an SVG as a file, so one no picture can be made of is still worth sending.
+  const preview = await decoder(encoded).catch((error: unknown) => {
+    if (canonicalMimeType === "image/svg+xml") return null;
+    throw error;
+  });
   const base64 = NodeBuffer.Buffer.from(
     encoded.buffer,
     encoded.byteOffset,

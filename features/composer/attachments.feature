@@ -312,8 +312,8 @@ Feature: Attaching images and files to a message
   # Upstream #21355: an SVG was refused as an unsupported image. The MC takes it as an image
   # attachment, so a client draws its picture, and hands the agent its saved path rather than
   # the drawing inline, since no model reads an SVG as a picture. Choosing, pasting and
-  # dropping reach the MC as the same upload; no client runner has the three gestures yet.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  # dropping reach the MC as the same upload; the Ljós runners have no steps for the three yet.
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: An SVG is attached as a file the agent reads by its path
     When the user <adds> "diagram.svg" to attach
     Then "diagram.svg" is attached as a file showing a picture of the drawing
@@ -336,7 +336,7 @@ Feature: Attaching images and files to a message
     Then the script does not run
 
   # Upstream #21355
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An SVG whose picture cannot be drawn shows as a file
     Given the picture of the attached "broken.svg" cannot be drawn
     Then "broken.svg" shows as a file that still opens
