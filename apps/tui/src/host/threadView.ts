@@ -2387,7 +2387,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** Reads the subagent that waits for the user's answer, for what it asks. */
   const followChild = () => {
     const request = childRequest();
-    const asking = request?.kind === "input" ? request.threadId : null;
+    const asking = request && request.kind !== "approval" ? request.threadId : null;
     // The open thread can change without a moment of none: one in the client's cache opens at once.
     if (child && (child.parent !== detail?.id || (asking !== null && asking !== child.threadId))) {
       child.stop();

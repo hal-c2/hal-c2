@@ -499,6 +499,7 @@ export function makeClusterClient(
     setLabels: (input) => askOwner(input, (client, theirs) => client.setLabels(theirs)),
     interrupt: (threadId, runId) => clientForThread(threadId).interrupt(threadId, runId),
     stopWithoutRun: (threadId) => clientForThread(threadId).stopWithoutRun(threadId),
+    stopSubagent: (threadId, ...rest) => clientForThread(threadId).stopSubagent(threadId, ...rest),
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     forceStop: (threadId, runId) => clientForThread(threadId).forceStop(threadId, runId),
     allowSandboxHost: (threadId, itemId) =>
