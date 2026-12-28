@@ -388,6 +388,7 @@ Feature: Formatted messages
       | address               | punctuation |
       | https://example.com/a | .           |
       | https://example.com/a | ...         |
+      | https://example.com   | 。          |
       | http://localhost:3000 | ,           |
 
   @shared @backlog-mobile
