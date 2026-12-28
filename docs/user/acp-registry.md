@@ -27,7 +27,7 @@ work through the same generic integration.
 ## Add an agent
 
 1. Open **Settings › Providers**.
-2. Select **Add provider** and search the ACP Registry.
+2. Select **Add provider**, then **Show more**, and search the ACP Registry.
 3. Search for the agent and select **Add** on its result.
 4. Confirm the name and instance ID, then complete the agent's sign-in step.
 

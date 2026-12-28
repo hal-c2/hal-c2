@@ -260,11 +260,14 @@ pub fn register(steps: &mut Steps) {
                 300.0,
             )?;
             world.part::<Shown>().0 = Some(brick);
+            let switch = format!("modelHidden-{}", c[0].to_lowercase());
+            let item = brick.item(world, &switch)?;
             expect!(
-                brick.shows(world, "Show")?,
-                "the card does not offer to show a model"
+                !brick.flag(world, item, "checked"),
+                "the card does not show {} as hidden",
+                c[0]
             );
-            brick.click(world, &format!("modelHidden-{}", c[0].to_lowercase()))
+            brick.click(world, &switch)
         },
     );
     steps.step(

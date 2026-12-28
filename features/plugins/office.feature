@@ -8,7 +8,7 @@
 #   plugins/office/ljos-play/qml/LjosPlay/World.qml, plugins/office/ljos-play/qml/LjosPlay/Actor.qml (the clock, camera, tiles and walking)
 #   plugins/office/bundle.mjs (writes plugins/office/ui/OfficePage.qml, the file clients fetch, from src/)
 #   packages/qml/HalC2/Bricks/ProjectIcon.qml (the sidebar's project icon a desk mirrors)
-#   apps/desktop-qt/src/native/IdentityController.cpp (projectIcons: the icons the page reads)
+#   apps/desktop/shell/src/controllers/identity.rs (projectIcons: the icons the page reads)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (threads/1 and watch_threads/1 for plugins)
 #   docs/user/office.md
 #
@@ -154,11 +154,30 @@ Feature: Office
       And an idle thread "Idle", a working thread "Busy" and an asking thread "Asks"
       Then the office has "Asks" and "Busy" and not "Idle"
 
+    # A `maxPeople` under one would leave an empty office.
+    @mc
+    Scenario: Seating nobody is refused, and the office seats whom it did
+      Given the office plugin seats at most 2 people
+      And an idle thread "Idle", a working thread "Busy" and an asking thread "Asks"
+      When the office plugin is asked to seat at most 0 people
+      Then the office plugin refuses the save saying "maxPeople: give a whole number, 1 or more."
+      And the office has "Asks" and "Busy" and not "Idle"
+
     @mc
     Scenario: A thread idle for longer than the office keeps idle threads has left
       Given the office plugin keeps idle threads for 1 hour
       And a thread "Old" idle for 2 hours and a thread "Recent" idle for a minute
       Then the office has "Recent" and not "Old"
+
+    # The floor takes only the settings the plugin accepts: an `idleHours` of none would
+    # forget every idle thread at once, with nothing on the page to say why.
+    @mc
+    Scenario: Keeping idle threads for no time at all is refused, and the office keeps them as it did
+      Given the office plugin keeps idle threads for 1 hour
+      And a thread "Old" idle for 2 hours and a thread "Recent" idle for a minute
+      When the office plugin is asked to keep idle threads for 0 hours
+      Then the office plugin refuses the save saying "idleHours: give a number of hours above 0, at most 8760."
+      And the office has "Recent" and not "Old"
 
     @mc
     Scenario: A thread idle for longer than the office keeps idle threads has left, even if its row changed since

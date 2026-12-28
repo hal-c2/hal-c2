@@ -1,5 +1,6 @@
 import { NodeId, RunId } from "@hal-c2/contracts";
 import { describe, expect, it } from "bun:test";
+import * as DateTime from "effect/DateTime";
 
 import {
   createOrchestrationV2TurnItemVisibility,
@@ -76,6 +77,23 @@ describe.each([
         items: [{ type: "user_message", inputIntent: "queued_turn", runId, nodeId }],
       }),
     ).toBe(false);
+  });
+
+  it("keeps the queued user message of a started run its agent cancelled", () => {
+    expect(
+      isVisible({
+        item: { type: "user_message", inputIntent: "queued_turn", runId, nodeId },
+        runs: [
+          {
+            id: runId,
+            status: "cancelled",
+            startedAt: DateTime.makeUnsafe("2026-12-27T10:00:00.000Z"),
+          },
+        ],
+        attempts: [],
+        items: [{ type: "user_message", inputIntent: "queued_turn", runId, nodeId }],
+      }),
+    ).toBe(true);
   });
 
   it("keeps queued user messages while their run is queued", () => {

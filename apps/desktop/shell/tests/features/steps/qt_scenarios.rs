@@ -24,7 +24,7 @@ use crate::{expect, fail};
 const PROJECT: &str = "project";
 
 /// The thread list as the window draws it, taking the scenario's keys.
-fn show_sidebar(world: &mut World) -> Outcome<Brick> {
+pub(super) fn show_sidebar(world: &mut World) -> Outcome<Brick> {
     world.sync()?;
     Brick::show(
         world,
@@ -65,7 +65,7 @@ fn thread_titled(world: &mut World, title: &str, fields: Value) -> Outcome<Strin
 }
 
 /// The list's row for the thread `key`, once it is laid out.
-fn row_of(world: &mut World, brick: Brick, key: &str) -> Outcome<ObjectId> {
+pub(super) fn row_of(world: &mut World, brick: Brick, key: &str) -> Outcome<ObjectId> {
     let name = format!("threadRow:{key}");
     world.wait_for(&format!("the thread list to draw {key}"), |w| {
         brick.find(w, &name).is_ok_and(|row| row.is_some())
@@ -98,7 +98,7 @@ fn click_item(world: &mut World, brick: Brick, item: ObjectId) -> Outcome {
 
 /// The list, focused as Tab or a click would focus it, with its keyboard
 /// cursor on a row.
-fn focus_list(world: &mut World, brick: Brick) -> Outcome<ObjectId> {
+pub(super) fn focus_list(world: &mut World, brick: Brick) -> Outcome<ObjectId> {
     let list = brick.item(world, "list")?;
     let _ = world.engine().invoke_by_name(list, "forceActiveFocus", &[]);
     world.pump()?;

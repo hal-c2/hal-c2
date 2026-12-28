@@ -59,7 +59,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, UnreadSteers}
+  alias HalC2.Orchestration.{AppliedModel, Entities, ToolImages, UnreadSteers}
 
   @state_version 14
   # Extension failures queued between turns: only the newest are kept, so an
@@ -2527,7 +2527,11 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     %{kind: kind} = state.items[native]
     output = result_text(event["result"])
-    images = if kind == :tool, do: tool_images(state.thread_id, event["result"]), else: []
+
+    images =
+      if kind == :tool,
+        do: ToolImages.store(%{}, result_content(event["result"]), state.thread_id),
+        else: %{}
 
     # A Stop aborts in-flight tools, and Pi reports those as error ends: they
     # read as interrupted, matching the run, rather than failed.
@@ -2556,7 +2560,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         _ ->
           entity
           |> Map.put("output", output)
-          |> then(&if(images == [], do: &1, else: Map.put(&1, "attachments", images)))
+          |> Map.merge(images)
           |> then(&put_details(&1, get_in(event, ["result", "details"])))
       end
     end)
@@ -2739,24 +2743,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp result_text(_result), do: ""
 
-  # Images a tool returned are stored with the thread like pasted ones, so the item
-  # carries their ids, not their bytes. One that is not a valid image is left out.
-  defp tool_images(thread_id, %{"content" => content}) when is_list(content) do
-    for {%{"type" => "image", "data" => data, "mimeType" => mime}, n} <-
-          Enum.with_index(content, 1),
-        is_binary(data) and is_binary(mime),
-        image = %{
-          "name" => "tool-image-#{n}",
-          "mimeType" => mime,
-          "dataUrl" => "data:#{mime};base64,#{data}"
-        },
-        {:ok, %{"attachments" => stored}} <-
-          [HalC2.Attachments.persist(%{"threadId" => thread_id, "attachments" => [image]})],
-        attachment <- stored,
-        do: attachment
-  end
-
-  defp tool_images(_thread_id, _result), do: []
+  defp result_content(%{"content" => content}), do: content
+  defp result_content(_result), do: nil
 
   # A tool's structured results, kept unless they are empty or too large to send
   # with the thread.
