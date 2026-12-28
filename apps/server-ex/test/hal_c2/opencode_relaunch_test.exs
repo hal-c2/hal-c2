@@ -119,6 +119,26 @@ defmodule HalC2.Acp.OpencodeRelaunchTest do
     assert is_binary(at)
   end
 
+  # hal-c2#4285: what a subagent streams is gathered between flushes, and the next turn
+  # lets go of one that ended.
+  test "what an ended subagent still said is in its thread once the next turn starts", %{
+    fake: fake
+  } do
+    configure(fake, subagent("call-1"))
+    prompt("m1", "go")
+    report(@child, "completed")
+
+    # The flush timer never comes: only the next turn can write what was gathered.
+    {pid, _} = runtime()
+    :sys.replace_state(pid, &%{&1 | flush_timer: make_ref()})
+    for text <- ["One ", "two ", "three"], do: child_says(text)
+    assert said("call-1") == ["One "]
+
+    configure(fake, [])
+    prompt("m2", "go on")
+    assert said("call-1") == ["One two three"]
+  end
+
   # The `subagent` tool as `opencode acp` 2.2 sends it: opened with no input, the
   # input streamed after, and the child's session in `rawOutput.metadata`.
   defp subagent(call) do
@@ -199,22 +219,44 @@ defmodule HalC2.Acp.OpencodeRelaunchTest do
 
   # OpenCode's live report that the child's run ended, as its connection delivers it.
   defp report(child, status) do
-    [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
-    %{conn: conn, session_id: root} = :sys.get_state(pid)
+    notify(child, %{"type" => "status", "status" => status})
+    await(fn -> call("call-1")["status"] != "running" end)
+  end
 
-    params = %{
-      "rootSessionId" => root,
-      "childSessionId" => child,
-      "parentSessionId" => root,
-      "depth" => 1,
-      "title" => "Explore",
-      "type" => "status",
-      "status" => status
-    }
+  # A chunk of what the child says, as it streams it.
+  defp child_says(text) do
+    notify(@child, %{
+      "type" => "update",
+      "update" => %{
+        "sessionUpdate" => "agent_message_chunk",
+        "messageId" => "msg-1",
+        "content" => %{"type" => "text", "text" => text}
+      }
+    })
+  end
+
+  defp notify(child, fields) do
+    {pid, %{conn: conn, session_id: root}} = runtime()
+
+    params =
+      Map.merge(fields, %{
+        "rootSessionId" => root,
+        "childSessionId" => child,
+        "parentSessionId" => root,
+        "depth" => 1,
+        "title" => "Explore"
+      })
 
     send(pid, {:json_rpc, conn, {:notification, "opencode/session/child_update", params}})
     :sys.get_state(pid)
-    await(fn -> call("call-1")["status"] != "running" end)
+  end
+
+  # The messages in the child thread of the call `id`.
+  defp said(id) do
+    HalC2.Streams.state(call(id)["childThreadId"])
+    |> StreamState.list("turn-item")
+    |> Enum.filter(&(&1["type"] == "assistant_message"))
+    |> Enum.map(& &1["text"])
   end
 
   defp call(id) do

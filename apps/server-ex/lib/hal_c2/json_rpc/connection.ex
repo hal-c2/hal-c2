@@ -551,9 +551,10 @@ defmodule HalC2.JsonRpc.Connection do
       is_map_key(state.pending, Map.get(state, :last_sent)) and
         Subprocess.undelivered?(state.sub)
 
-    # Before the stop, which removes a durable program's dir and its stderr with it, and
-    # before the tail, whose reader is done once it has handed that over.
-    written = if Map.get(state, :stderr_label), do: Subprocess.stderr_written(state.sub)
+    # Before the tail, whose reader is done once it has handed that over.
+    written =
+      if Map.get(state, :stderr_label),
+        do: kept_stderr(state) || Subprocess.stderr_written(state.sub)
 
     stderr =
       case state.stderr_tail do
@@ -596,16 +597,21 @@ defmodule HalC2.JsonRpc.Connection do
     log_stderr(state, written)
   end
 
-  # What a program the MC keeps wrote so far, whose stop removes it.
+  # Tells what a program the MC keeps wrote, once it is stopped. Its stop removes the file
+  # that went to, and a program may write as it stops, so the file is opened before.
   defp kept_stderr(state) do
     if Map.get(state, :stderr_label) && durable?(state),
-      do: Subprocess.stderr_written(state.sub)
+      do: Subprocess.Durable.stderr_counter(state.sub.durable.dir)
   end
 
   # How much the program wrote to stderr, and none of it.
   defp log_stderr(state, written) do
     if label = Map.get(state, :stderr_label) do
-      written = written || Subprocess.stderr_written(state.sub)
+      written =
+        if is_function(written),
+          do: written.(),
+          else: written || Subprocess.stderr_written(state.sub)
+
       if written > 0, do: Logger.info("#{label}: wrote #{written} bytes to its error output")
     end
   end

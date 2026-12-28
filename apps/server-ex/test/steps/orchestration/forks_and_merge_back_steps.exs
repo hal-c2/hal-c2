@@ -321,7 +321,9 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
 
   step "{string} was merged back into {string} once already", %{args: [fork, parent]} = context do
     context = merged(context, fork, parent)
-    context = finish(context, parent, "Continue")
+    # Codex says how full its conversation is, so the next run goes on in it: a new one is
+    # handed the thread's history, and what was merged into it.
+    context = finish(context, parent, "Continue, and report usage 1000")
     assert [%{"status" => "consumed"}] = merge_backs(context, parent)
     context
   end
@@ -1413,6 +1415,35 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     assert %{"strategy" => "fork_delta_summary"} =
              StreamState.get(World.state(context, "t1"), "context-handoff")[handoff]
 
+    context
+  end
+
+  step "the user rewound {string} past the work it was merged back for",
+       %{args: [fork]} = context do
+    last = length(World.runs(context, fork))
+    context = World.rollback(context, fork, last - 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    World.await_state(context, fork, &(run(&1, last)["status"] == "rolled_back"), 10_000)
+    context
+  end
+
+  step "{string} says that {string} was not merged back", %{args: [thread, fork]} = context do
+    title = World.thread(context, fork)["title"]
+
+    assert [%{"title" => "Fork not merged back", "level" => "error"} = notice] =
+             context
+             |> World.state(thread)
+             |> StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "system_notice"))
+
+    assert notice["runId"] == World.latest_run(context, thread)["id"]
+    assert notice["message"] =~ ~s(The fork "#{title}" was rewound past the work waiting)
+    context
+  end
+
+  step "no merge-back waits for the next message of {string}", %{args: [thread]} = context do
+    assert [%{"status" => "failed"}] = merge_backs(context, thread)
+    assert HalC2.Orchestration.Handoff.merges_waiting(World.state(context, thread)) == []
     context
   end
 

@@ -56,7 +56,10 @@ defmodule HalC2.PiSteerPropTest do
   Pi goes on with after an abort, and have the store refuse one of its writes (a full
   disk, hal-c2#1285): the MC aborts the turn, Pi goes on, and once the time Pi has to
   end it runs out the turn ends, Pi with it, and its run fails. Have an extension set,
-  replace or clear a status, between turns and in them, and let an idle Pi go.
+  replace or clear a status, between turns and in them, and let an idle Pi go, or let one go
+  that is still stopping as the next turn's Pi sets a status of its own. Kill a Pi that
+  shows one, as another provider's runtime is live or after it refused a release, and
+  release the thread.
 
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
@@ -475,6 +478,8 @@ defmodule HalC2.PiSteerPropTest do
     frequency([
       {4, show_status()},
       {6, {:call, __MODULE__, :let_go, []}},
+      {8, {:call, __MODULE__, :let_go_slowly, [id(next)]}},
+      {12, {:call, __MODULE__, :let_go_dead, [oneof([:claude_live, :refused])]}},
       {4, report_members()},
       {4, {:call, __MODULE__, :leave_members, [id(next)]}},
       {5,
@@ -595,6 +600,12 @@ defmodule HalC2.PiSteerPropTest do
   def precondition(state, {:call, _, :let_go, _}),
     do: state.turn == nil and state.abandoned == :none
 
+  def precondition(state, {:call, _, :let_go_dead, _}),
+    do: state.turn == nil and state.abandoned == :none
+
+  def precondition(state, {:call, _, :let_go_slowly, _}),
+    do: state.turn == nil and state.abandoned == :none
+
   def precondition(state, {:call, _, :leave_members, _}),
     do: state.turn == nil and state.abandoned == :none
 
@@ -687,8 +698,14 @@ defmodule HalC2.PiSteerPropTest do
 
   # No turn comes of a status, and none ends by one: `statuses?/0` knows what shows.
   def next_state(state, _result, {:call, _, call, _})
-      when call in [:show_status, :let_go, :launch_members, :report_members],
+      when call in [:show_status, :let_go, :let_go_dead, :launch_members, :report_members],
       do: state
+
+  # The turn's Pi is a new one, and the turn works as any "joins" one.
+  def next_state(state, _result, {:call, _, :let_go_slowly, [msg]}) do
+    runs = state.runs ++ [{msg, "running"}]
+    %{state | next: state.next + 1, runs: runs, turn: msg, how: :joins}
+  end
 
   # Its turn is stopped, and then its Pi let go: `members?/0` knows what shows.
   def next_state(state, _result, {:call, _, :leave_members, [msg]}) do
@@ -2646,6 +2663,109 @@ defmodule HalC2.PiSteerPropTest do
     reply({:ok, %{}}, [])
   end
 
+  # A Pi let go is still stopping, its connection held up, as the next turn's Pi sets a
+  # status: that one stays once the old Pi is gone.
+  def let_go_slowly(msg) do
+    show_status("plan", "going")
+
+    with {conn, runtime} <- serving() do
+      ref = Process.monitor(runtime)
+      :erlang.suspend_process(conn)
+
+      try do
+        # The release goes on without Pi's answer, which it waits 2 seconds for, and
+        # answers once the old Pi is gone.
+        stopping(runtime, fn -> spawn(fn -> call_release(runtime) end) end)
+        [] = Registry.lookup(HalC2.Pi.Registry, @tid)
+        {sent, _} = __MODULE__.send(msg, :joins)
+        show_status("lint", "of the next Pi")
+        true = Process.alive?(runtime)
+        sent
+      after
+        :erlang.resume_process(conn)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          @wait_ms -> raise "the runtime let go never stopped"
+        end
+      end
+      |> then(&{&1, projection(current())})
+    else
+      nil -> __MODULE__.send(msg, :joins)
+    end
+  end
+
+  # Runs `release`, and returns once it has the runtime stopping, which it does when it
+  # has left the registry. A trace of its own tells of that, so nothing polls.
+  defp stopping(runtime, release) do
+    session = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      1 = :trace.function(session, {ThreadRuntime, :terminate, 2}, [{:_, [], []}], [:global])
+      :trace.process(session, runtime, true, [:call])
+      release.()
+
+      receive do
+        {:trace, ^runtime, :call, {ThreadRuntime, :terminate, _}} -> :ok
+      after
+        @wait_ms -> raise "Pi still serves the thread"
+      end
+    after
+      :trace.session_destroy(session)
+    end
+  end
+
+  # A Pi that shows a status is killed, which drops none, and the thread released: with a
+  # Claude runtime live beside it, or after a release Pi was too busy for.
+  def let_go_dead(how) do
+    show_status("plan", "going")
+
+    released =
+      with {_conn, runtime} <- serving() do
+        refused =
+          if how == :refused do
+            :sys.replace_state(runtime, &%{&1 | compacting: true})
+            Orchestration.release_session(@tid)
+          end
+
+        ref = Process.monitor(runtime)
+        Process.exit(runtime, :kill)
+        receive(do: ({:DOWN, ^ref, _, _, _} -> :ok), after: (@wait_ms -> raise("Pi lives on")))
+        if how == :claude_live, do: claude_runtime()
+        {refused, Orchestration.release_session(@tid)}
+      end
+
+    reply =
+      case {how, released} do
+        {_, nil} -> {:ok, %{}}
+        {:claude_live, {nil, :ok}} -> {:ok, %{}}
+        {:refused, {:busy, :ok}} -> {:ok, %{}}
+        _ -> {:error, "released: #{inspect(released)}"}
+      end
+
+    reply(reply, [])
+  end
+
+  # Stands in for a live, idle Claude runtime of the thread, which goes when it is let go.
+  defp claude_runtime do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        {:ok, _} = Registry.register(HalC2.Claude.Registry, @tid, nil)
+        Kernel.send(test, {:registered, self()})
+
+        receive do
+          {:"$gen_call", from, :release} -> GenServer.reply(from, :ok)
+        after
+          @wait_ms -> raise "never let go"
+        end
+      end)
+
+    receive(do: ({:registered, ^pid} -> :ok), after: (@wait_ms -> raise("never registered")))
+  end
+
   # The running turn's tool hands two members a run that works on in the background,
   # reported before the tool ends. A Pi that already has one running reports on that.
   def launch_members do
@@ -2791,8 +2911,17 @@ defmodule HalC2.PiSteerPropTest do
     end
   end
 
-  # How many Pis have started, which tells the one serving from those before it.
-  defp pi_starts, do: Enum.count(fake_log(), &match?({%{"start" => _}, _}, &1))
+  # How many Pis have started for the thread, which tells the one serving from those before
+  # it. One asked its version, or to write a title, starts whenever it does.
+  defp pi_starts do
+    Enum.count(fake_log(), fn
+      {%{"start" => %{"argv" => argv}}, _} ->
+        not Enum.any?(argv, &(&1 in ~w(--version --no-session)))
+
+      _ ->
+        false
+    end)
+  end
 
   defp shown_statuses do
     for session <- StreamState.list(current(), "provider-session"),
@@ -3072,7 +3201,7 @@ defmodule HalC2.PiSteerPropTest do
       # The steers marked as waiting for Pi to read them.
       waiting:
         for(
-          %{"steer" => "waiting"} = m <- StreamState.list(state, "message"),
+          %{"steerWaiting" => true} = m <- StreamState.list(state, "message"),
           do: m["id"]
         ),
       # Pi answers a steer it took in "steered: <text>", and one it ran on its own

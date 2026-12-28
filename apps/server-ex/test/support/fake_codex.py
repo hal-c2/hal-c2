@@ -455,6 +455,11 @@ for line in sys.stdin:
         asks = fake_codex_approvals.ask(send, params["id"], params["method"], params["params"], params.get("paths", []))
         send({"id": mid, "result": {"asked": asks}})
         continue
+    # "test/granted" says what extra access turn "turnId" has, and what every later turn has.
+    if method == "test/granted":
+        held = fake_codex_approvals.granted
+        send({"id": mid, "result": {"turn": held.get(params["turnId"], []), "session": held.get("session", [])}})
+        continue
     if method == "test/garbage":
         sys.stdout.write("this is not a protocol message\n")
         sys.stdout.flush()
@@ -541,7 +546,15 @@ for line in sys.stdin:
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
     if "result" in msg:
-        fake_codex_approvals.answered(mid, msg["result"])
+        access = fake_codex_approvals.answered(mid, msg["result"])
+        # A reply to "approve permissions": say what it granted, unless its turn was stopped.
+        if access is not None and mid == "approval-1":
+            if pending_ctx["turnId"] not in interrupted_turns:
+                item = {"type": "agentMessage", "id": f"msg-granted-{PROCESS_TOKEN}", "text": ""}
+                send({"method": "item/started", "params": {**pending_ctx, "item": item}})
+                send({"method": "item/completed", "params": {**pending_ctx, "item": {**item, "text": "granted " + json.dumps(access)}}})
+                send({"method": "turn/completed", "params": {**pending_ctx, "turn": {"id": pending_ctx["turnId"], "status": "completed"}}})
+            continue
     # A reply to our approval request: finish the command according to the decision.
     if "result" in msg and mid == "approval-1":
         decision = msg["result"]["decision"]
@@ -1120,7 +1133,8 @@ for line in sys.stdin:
             continue
         if "approve permissions" in text:
             pending_ctx = ctx
-            send({"id": "approval-1", "method": "item/permissions/requestApproval", "params": {**ctx, "itemId": "perm-1", "reason": "network access", "permissions": {"network": True}}})
+            wants = {"network": {"enabled": True}, "fileSystem": None}
+            fake_codex_approvals.ask(send, "approval-1", fake_codex_approvals.PERMISSIONS, {**ctx, "itemId": "perm-1", "environmentId": None, "startedAtMs": 1, "cwd": os.getcwd(), "reason": "network access", "permissions": wants})
             continue
         # In auto, Codex's own reviewer approves the command instead of asking the client.
         if "approve" in text and params.get("approvalsReviewer") == "auto_review":

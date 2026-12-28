@@ -1125,12 +1125,12 @@ defmodule HalC2.Orchestration.HandoffTest do
            fields
          )}
 
-    defp plan_run(state, ordinal) do
-      ids = %{driver: "claudeAgent", run: "run-#{ordinal}", thread: "t", provider_thread: "pt"}
+    defp plan_run(state, ordinal, owner \\ "pt") do
+      ids = %{driver: "claudeAgent", run: "run-#{ordinal}", thread: "t", provider_thread: owner}
 
       Handoff.plan(
         state,
-        HalC2.StreamState.get(state, "provider-thread")["pt"],
+        HalC2.StreamState.get(state, "provider-thread")[owner],
         ids,
         ordinal,
         "2026-10-01T10:09:00Z",
@@ -2611,6 +2611,214 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       plan = plan_run(plain, 2)
       assert times(plan, ["Fix the cart", "<imported_history>", "User: one"]) == [0, 0, 1]
+    end
+  end
+
+  test "work merged into a run is a step of its run in a history too long to give whole" do
+    run = fn ordinal, entries ->
+      %{ordinal: ordinal, provider: "codex", status: "completed", files: [], entries: entries}
+    end
+
+    work = "BEGIN " <> String.duplicate("w", 6_000) <> " END"
+
+    taken =
+      run.(1, [
+        {:user, "carry on"},
+        {:merged, work},
+        {:command, %{text: "ls", input: "ls", ended: "ok"}},
+        {:assistant, String.duplicate("a", 3_000)}
+      ])
+
+    runs = [taken, run.(2, [{:user, "next"}, {:assistant, "LAST"}])]
+    assert Handoff.history(runs, 20_000) =~ work
+
+    # The newest run keeps its newest steps, the merge its first and so the one cut.
+    newest = Handoff.history([taken], 6_000)
+    assert newest =~ "## Run 1 (codex): newest steps only"
+    assert newest =~ ~r/carry on.*BEGIN.*ls.*aaa/s
+    refute newest =~ work
+    assert String.length(newest) <= 6_000
+
+    # One before it is condensed.
+    condensed = Handoff.history(runs, 6_000)
+    assert condensed =~ "## Run 1 (codex): condensed"
+    assert condensed =~ "BEGIN"
+    assert condensed =~ "END"
+    refute condensed =~ work
+    assert condensed =~ "what was merged into it (its start and end)"
+  end
+
+  # hal-c2#4201.
+  describe "work merged back from a fork" do
+    setup %{tmp_dir: dir} do
+      streams(dir)
+      fork("fork", "what the fork did")
+    end
+
+    # A fork made at run 1 that then ran one turn of its own.
+    defp fork(id, answer) do
+      rows = [{"thread", %{"id" => id, "title" => "Fork #{id}"}}]
+      rows = rows ++ turn(1, "one", "answer 1") ++ turn(2, "ask the fork", answer)
+
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, for({k, e} <- rows, do: {k, e["id"], %{"s" => e}}))
+
+      :ok
+    end
+
+    defp merge_back(id, fork, fields \\ %{}) do
+      transfer = %{
+        "id" => id,
+        "type" => "merge_back",
+        "status" => "pending",
+        "sourceThreadId" => fork,
+        "targetThreadId" => "t",
+        "basePoint" => %{"type" => "run", "runId" => "run-1"},
+        "sourcePoint" => %{"type" => "run", "runId" => "run-2"}
+      }
+
+      {"context-transfer", Map.merge(transfer, fields)}
+    end
+
+    defp add(state, rows),
+      do: applied(state, for({kind, entity} <- rows, do: {kind, entity["id"], %{"s" => entity}}))
+
+    # A thread whose first run "pt" answered, with the fork's work waiting for its next one.
+    defp waiting do
+      state(
+        runs([{1, "pt", "completed", "one", %{}}]) ++
+          [provider_thread(%{"lastRunOrdinal" => 1}), merge_back("merge", "fork")]
+      )
+    end
+
+    # `state` once run `ordinal` was planned and ended as `spec` says.
+    defp ran(state, {ordinal, owner, _, _, _} = spec, plan) do
+      moved =
+        if owner == "pt", do: [provider_thread(%{"lastRunOrdinal" => ordinal})], else: []
+
+      state |> applied(plan.changes) |> add(runs([spec]) ++ moved)
+    end
+
+    defp brings(plan), do: hd(times(plan, ["what the fork did"]))
+
+    @lost %{
+      "stopped before its agent got it" => {"interrupted", @unsent},
+      "failed before its agent got it" => {"failed", @unsent},
+      "failed on a runtime that never started it" =>
+        {"failed", %{"startedAt" => nil, "driver" => "claudeAgent"}},
+      "asked again" => {"failed", Map.put(@unsent, "askedAgainByRunId", "run-3")},
+      "cancelled as it was prepared" => {"cancelled", %{"startedAt" => nil}}
+    }
+
+    for {how, {status, extra}} <- @lost do
+      @tag :tmp_dir
+      test "goes along with the next message when its run was #{how}, once" do
+        first = plan_run(waiting(), 2)
+        assert brings(first) == 1
+
+        lost = {2, "pt", unquote(status), "two", unquote(Macro.escape(extra))}
+        state = ran(waiting(), lost, first)
+        assert Handoff.fresh_refusal(state) =~ "Work merged"
+        second = plan_run(state, 3)
+        assert brings(second) == 1
+        # An agent new to the thread gets it from the run that lost it no second time.
+        assert brings(plan_run(state, 3, "po")) == 1
+
+        # Run 3 took it along: run 4 is not told again.
+        state = ran(state, {3, "pt", "completed", "three", @began}, second)
+        assert brings(plan_run(state, 4)) == 0
+        assert Handoff.fresh_refusal(state) == nil
+      end
+    end
+
+    @tag :tmp_dir
+    test "goes with its run when that is started again after a restart" do
+      first = plan_run(waiting(), 2)
+      again = ran(waiting(), {2, "pt", "queued", "two", %{"startedAt" => nil}}, first)
+      assert brings(plan_run(again, 2)) == 1
+    end
+
+    @tag :tmp_dir
+    test "goes to whichever agent the next message is for, once" do
+      state =
+        waiting() |> ran({2, "po", "failed", "two", @unsent}, plan_run(waiting(), 2, "po"))
+
+      assert brings(plan_run(state, 3)) == 1
+      assert brings(plan_run(state, 3, "px")) == 1
+    end
+
+    # A run that began may hold it, however it ended.
+    for {status, extra} <- [
+          {"completed", %{}},
+          {"failed", %{"startedAt" => "2026-10-01T10:02:00Z"}},
+          {"interrupted", %{"startedAt" => "2026-10-01T10:02:00Z"}}
+        ] do
+      @tag :tmp_dir
+      test "is not sent again to the agent that got it in a run that #{status}" do
+        run = {2, "pt", unquote(status), "two", unquote(Macro.escape(extra))}
+        state = ran(waiting(), run, plan_run(waiting(), 2))
+        plan = plan_run(state, 3)
+        refute plan.new_conversation
+        assert brings(plan) == 0
+        assert Handoff.merges_waiting(state) == []
+      end
+    end
+
+    @tag :tmp_dir
+    test "is part of the history a new conversation is handed" do
+      state =
+        waiting() |> ran({2, "pt", "completed", "two", @began}, plan_run(waiting(), 2))
+
+      taken_over = plan_run(state, 3, "po")
+      assert taken_over.context =~ "User: two"
+      assert brings(taken_over) == 1
+      assert taken_over.context =~ "Fork fork"
+
+      lost = add(state, [provider_thread(%{"nativeThreadRef" => nil, "lastRunOrdinal" => 2})])
+      assert brings(plan_run(lost, 3)) == 1
+
+      # A pull request's description is written from what was done here alone.
+      assert Handoff.transcript(state, 3) =~ "what the fork did"
+      refute Handoff.transcript(state, 3, 0, 60_000, captured: false) =~ "what the fork did"
+    end
+
+    @tag :tmp_dir
+    test "is brought as its lost run was to get it once the fork is gone" do
+      first = plan_run(waiting(), 2)
+
+      state =
+        waiting()
+        |> ran({2, "pt", "failed", "two", @unsent}, first)
+        |> then(fn state ->
+          [transfer] = HalC2.StreamState.list(state, "context-transfer")
+          add(state, [{"context-transfer", Map.put(transfer, "sourceThreadId", "gone")}])
+        end)
+
+      plan = plan_run(state, 3)
+      assert plan.context =~ "From the fork \"Fork fork\":"
+      assert brings(plan) == 1
+    end
+
+    @tag :tmp_dir
+    test "keeps to one limit, whichever run brings it and however many were lost" do
+      long = String.duplicate("much work ", 9_000)
+      :ok = fork("long", long)
+      :ok = fork("longer", long)
+      merges = [merge_back("merge", "long"), merge_back("merge-2", "longer")]
+      before = runs([{1, "pt", "completed", "one", %{}}]) ++ [provider_thread(%{})]
+
+      one = state(before ++ Enum.take(merges, 1))
+      first = plan_run(one, 2)
+      lost = plan_run(ran(one, {2, "pt", "failed", "two", @unsent}, first), 3)
+      both = plan_run(state(before ++ merges), 2)
+
+      for plan <- [lost, both] do
+        assert plan.context =~ "much work"
+        assert String.length(plan.context) <= String.length(first.context) + 1_000
+      end
+
+      assert both.context =~ "Fork long\""
+      assert both.context =~ "Fork longer\""
     end
   end
 

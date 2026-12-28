@@ -15,6 +15,10 @@ defmodule HalC2.CodexAllowancesPropTest do
   about again, in any mode, until its session ends. So it is told that only by the user, and
   only of a request the MC cannot remember the kind of; every other one is accepted once.
 
+  A request for extra permissions is always shown to the user. Accepted, however long for and
+  by whoever, it grants the access it asked for until the turn that asked ends; declined, it
+  grants none. No turn has access that was not granted in it.
+
   Turns run on the fake app-server in `test/support/fake_codex.py`, which keeps that memory
   (`fake_codex_approvals.py`): one saying "wait" stays open until stopped, and "test/ask" has
   it ask for an approval, or not when it remembers.
@@ -38,7 +42,7 @@ defmodule HalC2.CodexAllowancesPropTest do
   # Two of each command, file and host, so the same one comes again and so does another.
   @names ~w(a b)
   @wider [:network, :unknown_field, :terminal_input]
-  @asks [:command, :file_change, :old_command, :old_patch | @wider]
+  @asks [:command, :file_change, :old_command, :old_patch, :permissions | @wider]
   @parent "parent-thread"
 
   setup_all do
@@ -131,8 +135,19 @@ defmodule HalC2.CodexAllowancesPropTest do
   # with whether the mode was set since it was asked. codex: what Codex itself remembers.
   # once: every request ever answered for the session, by the user or an agent, which are
   # asked again the most: an allowance that outlives its end shows on no other.
-  def initial_state,
-    do: %{n: 0, mode: hd(@modes), turn: nil, allowed: [], open: [], codex: [], once: []}
+  # granted: the extra access given in the running turn, by who asked and for what.
+  def initial_state do
+    %{
+      n: 0,
+      mode: hd(@modes),
+      turn: nil,
+      allowed: [],
+      open: [],
+      codex: [],
+      once: [],
+      granted: []
+    }
+  end
 
   def command(%{turn: nil} = state) do
     n = state.n + 1
@@ -156,7 +171,9 @@ defmodule HalC2.CodexAllowancesPropTest do
           [n, {elements(@asks), elements([:thread, :subagent]), elements(@names)}]}},
         {if(state.allowed == [] and state.open == [], do: 1, else: 3),
          {:call, __MODULE__, :move, [n, moves(state)]}},
-        {2, {:call, __MODULE__, :stop, [n]}}
+        {2, {:call, __MODULE__, :stop, [n]}},
+        {if(:permissions in Enum.map(state.once, &elem(&1, 0)), do: 3, else: 1),
+         {:call, __MODULE__, :granted, [n]}}
       ] ++
         for(
           ask <- state.once,
@@ -197,7 +214,8 @@ defmodule HalC2.CodexAllowancesPropTest do
   def next_state(state, _result, {:call, _, name, [n | args]}),
     do: moved(%{state | n: n}, name, n, args)
 
-  defp moved(state, :turn, _n, []), do: %{state | turn: state.mode}
+  defp moved(state, :turn, _n, []), do: %{state | turn: state.mode, granted: []}
+  defp moved(state, :granted, _n, []), do: state
   defp moved(state, :end_session, _n, _), do: %{state | allowed: [], codex: []}
 
   defp moved(state, :move, _n, [modes]) do
@@ -218,6 +236,11 @@ defmodule HalC2.CodexAllowancesPropTest do
     state = %{state | open: open}
     kind = kind(ask)
 
+    state =
+      if match?({:permissions, _, _}, ask) and decision != "decline",
+        do: %{state | granted: Enum.uniq([ask | state.granted])},
+        else: state
+
     if decision in ~w(acceptForSession acceptAlways) do
       state = %{state | once: Enum.uniq([ask | state.once])}
 
@@ -232,12 +255,12 @@ defmodule HalC2.CodexAllowancesPropTest do
     end
   end
 
-  defp kind({ask, _from, _name}) when ask in @wider, do: nil
+  defp kind({ask, _from, _name}) when ask in [:permissions | @wider], do: nil
   defp kind({ask, from, _name}) when ask in [:command, :old_command], do: {from, :command}
   defp kind({ask, from, _name}) when ask in [:file_change, :old_patch], do: {from, :file_change}
 
   # What Codex would remember the request by, or nil for one it asks every time.
-  defp remembered({:terminal_input, _from, _name}), do: nil
+  defp remembered({ask, _from, _name}) when ask in [:permissions, :terminal_input], do: nil
   defp remembered(ask), do: ask
 
   def postcondition(state, {:call, _, :ask, [_n, ask]}, seen) do
@@ -253,10 +276,20 @@ defmodule HalC2.CodexAllowancesPropTest do
     seen == {told(ask, decision, by), "resolved"}
   end
 
+  def postcondition(state, {:call, _, :granted, [_n]}, seen) do
+    of = fn from -> for {_, ^from, name} <- state.granted, do: name end
+    seen == %{thread: Enum.sort(of.(:thread)), subagent: Enum.sort(of.(:subagent)), session: []}
+  end
+
   def postcondition(_state, _call, result), do: result == :ok
 
   # What Codex is told, in its words or an older one's: to remember only what the user allowed
   # and the MC cannot.
+  defp told({:permissions, _, _}, "decline", _by), do: %{"permissions" => %{}, "scope" => "turn"}
+
+  defp told({:permissions, _, name}, _accept, _by),
+    do: %{"permissions" => access(name), "scope" => "turn"}
+
   defp told(ask, "decline", _by), do: if(old?(ask), do: "denied", else: "decline")
   defp told(ask, "accept", _by), do: accept(ask)
 
@@ -331,6 +364,7 @@ defmodule HalC2.CodexAllowancesPropTest do
     %{conn: conn, native_thread_id: native} = :sys.get_state(runtime)
     thread = if from == :thread, do: native, else: "subagent"
     {method, params} = request(ask, thread, "item-#{n}", name)
+    params = if ask == :permissions, do: Map.put(params, "turnId", asking(from)), else: params
 
     {:ok, %{"asked" => asked?}} =
       Connection.call(
@@ -368,7 +402,40 @@ defmodule HalC2.CodexAllowancesPropTest do
     {told_codex(id), entity("runtime-request", request_id(id))["status"]}
   end
 
+  # The files the running turn has extra access to, the subagent's turn, and every later one.
+  def granted(_n) do
+    [{thread, session}, {subagent, session}] =
+      for from <- [:thread, :subagent] do
+        turn = %{"turnId" => asking(from)}
+
+        {:ok, held} =
+          Connection.call(:sys.get_state(runtime()).conn, "test/granted", turn, @wait_ms)
+
+        {names(held["turn"]), names(held["session"])}
+      end
+
+    %{thread: thread, subagent: subagent, session: session}
+  end
+
+  defp names(access),
+    do:
+      access
+      |> Enum.map(fn ["write", %{"path" => "/" <> name}] -> name end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
   # --- the real side ---------------------------------------------------------------
+
+  # The turn a request comes from: the thread's running one, or one of a subagent beside it.
+  defp asking(from) do
+    turn = :sys.get_state(runtime()).turn.native_turn_id
+    if from == :thread, do: turn, else: "subagent:" <> turn
+  end
+
+  defp access(name) do
+    path = %{"type" => "path", "path" => "/" <> name}
+    %{"fileSystem" => %{"entries" => [%{"access" => "write", "path" => path}]}}
+  end
 
   defp request(:command, thread, item, name),
     do:
@@ -388,6 +455,11 @@ defmodule HalC2.CodexAllowancesPropTest do
       {"applyPatchApproval",
        %{"conversationId" => thread, "callId" => item, "fileChanges" => %{name => %{}}}}
 
+  defp request(:permissions, thread, item, name),
+    do:
+      {"item/permissions/requestApproval",
+       %{"threadId" => thread, "itemId" => item, "permissions" => access(name)}}
+
   defp request(wider, thread, item, name) do
     {method, params} = request(:command, thread, item, name)
 
@@ -403,8 +475,9 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   defp request_id(n), do: "runtime-request:codex:item-#{n}"
 
-  # What Codex was told to its request `n`, or nil. The fake logs what it reads in order, so
-  # once it has answered a call sent after the reply, the reply's line is there.
+  # What Codex was told to its request `n`, or nil: the decision, or the answer that grants
+  # access. The fake logs what it reads in order, so once it has answered a call sent after
+  # the reply, the reply's line is there.
   defp told_codex(n) do
     {:ok, _} = Connection.call(:sys.get_state(runtime()).conn, "model/list", %{}, @wait_ms)
 
@@ -414,7 +487,7 @@ defmodule HalC2.CodexAllowancesPropTest do
     |> Enum.map(&JSON.decode!/1)
     |> Enum.find_value(fn entry ->
       if entry["method"] == "response" and entry["params"]["id"] == "ask-#{n}",
-        do: entry["params"]["result"]["decision"]
+        do: entry["params"]["result"]["decision"] || entry["params"]["result"]
     end)
   end
 
