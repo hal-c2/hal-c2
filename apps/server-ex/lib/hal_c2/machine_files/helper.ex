@@ -98,22 +98,19 @@ defmodule HalC2.MachineFiles.Helper do
 
   @doc "Whether the kernel lists a mount at `root` for this process."
   @spec mounted?(String.t()) :: boolean
-  def mounted?(root) do
-    root = Path.expand(root)
+  def mounted?(root), do: Path.expand(root) in mount_points()
 
+  @doc "Where the kernel lists a mount for this process; none on a system without `/proc`."
+  @spec mount_points() :: [String.t()]
+  def mount_points do
     case File.read("/proc/self/mountinfo") do
       {:ok, info} ->
-        info
-        |> String.split("\n", trim: true)
-        |> Enum.any?(fn line ->
-          case String.split(line, " ") do
-            [_id, _parent, _dev, _root, point | _] -> unescape(point) == root
-            _ -> false
-          end
-        end)
+        for line <- String.split(info, "\n", trim: true),
+            [_id, _parent, _dev, _root, point | _] <- [String.split(line, " ")],
+            do: unescape(point)
 
       {:error, _} ->
-        false
+        []
     end
   end
 

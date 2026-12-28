@@ -184,6 +184,8 @@ defmodule HalC2.TurnsProofTest do
         "makes a thread's missing worktree again before a turn runs in it: files on disk, no run changes",
       "HalC2.Orchestration.recreate_worktree/2" =>
         "restore_worktree/1 for a terminal, which holds the folder's lease: files on disk, no run changes",
+      "HalC2.Orchestration.restore_checkout/1" =>
+        "restore_worktree/1 for a rewind that restores files, for a folder without its checkout too: files on disk, no run changes",
       "HalC2.Orchestration.close_settled_terminals/2" =>
         "closes a settled thread's idle terminals: processes beside the thread, no run changes",
       "HalC2.Orchestration.release_prepared/2" => @preparing,
@@ -331,6 +333,8 @@ defmodule HalC2.TurnsProofTest do
         "stands in for :init stopping in a test; stopping?/0 is abstracted",
       "HalC2.Orchestration.Recovery.start_reattach/0" =>
         "connects to programs that outlive the MC, which here stop with it; Durable's own tests hold it",
+      "HalC2.Codex.ThreadRuntime handle_info :runtime_mode_set" =>
+        "ends what the user always allowed this session; no turn starts or ends",
       "HalC2.Codex.ThreadRuntime handle_info {:command_stop, _, _}" =>
         "notes that the user is stopping a background command, so its end wakes no one; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call {:adopt, %{dir: _, snapshot: _}}" =>
