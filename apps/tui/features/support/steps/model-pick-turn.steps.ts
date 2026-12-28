@@ -5,7 +5,11 @@
 // the thread (`thread.model-selection.set` against the revision it was picked on).
 import { expect } from "bun:test";
 
-import type { ModelSelection, ServerProvider } from "@hal-c2/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ModelSelection,
+  type ServerProvider,
+} from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import { PROVIDERS, thread } from "../fakeClient.ts";
@@ -30,18 +34,28 @@ const modelNamed = (model: string) => ({
   capabilities: null,
 });
 
-/** The fake MC's Codex account, with the two models the scenario names added. */
+/** A model of another account, which a message can name (composer/context-references.feature). */
+const OPUS_5_5 = {
+  slug: "claude-opus-5-5",
+  name: "Opus 5.5",
+  isCustom: false,
+  capabilities: null,
+};
+
+/** The fake MC's Codex account with the models the scenario names, beside Claude's. */
 const providersWith = (...models: string[]): ReadonlyArray<ServerProvider> =>
   PROVIDERS.map((provider) =>
     provider.instanceId === "codex"
       ? { ...provider, models: [...provider.models, ...models.map(modelNamed)] }
-      : provider,
+      : { ...provider, models: [...provider.models, OPUS_5_5] },
   ) as unknown as ReadonlyArray<ServerProvider>;
 
 step("the thread runs on {string}", async (ctx: TurnWorld, model: string) => {
+  const providers = providersWith("gpt-5.4", "gpt-5.5");
   await restartClient(ctx, {
     detail: { ...thread(), modelSelection: { instanceId: "codex", model } } as never,
-    providers: providersWith("gpt-5.4", "gpt-5.5"),
+    providers,
+    getServerConfig: async () => ({ settings: DEFAULT_SERVER_SETTINGS, providers }) as never,
   });
   expect(composer(ctx).selectedModel).toBe(model);
 });

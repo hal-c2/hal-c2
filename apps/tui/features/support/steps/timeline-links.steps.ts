@@ -326,7 +326,7 @@ step("the user follows the citation", (ctx: LinkWorld & CiteWorld) =>
 );
 
 /** The text drawn as the followed quote. */
-const highlighted = (ctx: LinkWorld) =>
+export const highlighted = (ctx: ThreadWorld) =>
   (hostState(ctx, "timeline").items as Array<{ lines: Array<{ text: any }> }>)
     .flatMap((item) => item.lines)
     .map((line) =>

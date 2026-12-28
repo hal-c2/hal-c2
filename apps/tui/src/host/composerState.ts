@@ -12,6 +12,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationThread,
+  ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -168,6 +169,7 @@ import {
   type DraftMessage,
 } from "./draft.ts";
 import { openMentionMenu } from "./mentionMenu.ts";
+import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -598,6 +600,9 @@ interface NewDraft {
   /** Sent: its thread is being made, which takes as long as its worktree does. */
   readonly sending?: boolean;
 }
+
+/** What opens a menu of what the prompt can name, typed at a word's start. */
+type Trigger = "/" | "$" | "@" | "#";
 
 interface SelectOption {
   readonly label: string;
@@ -1626,6 +1631,11 @@ export function createComposer(options: ComposerOptions): Composer {
     if (current.detail?.id === id) return current.detail.projectId;
     return current.shell?.threads.find((thread) => thread.id === id)?.projectId ?? null;
   };
+  /** The project the prompt is written in. */
+  const promptProjectId = (): string | null => {
+    const page = openPage();
+    return newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId();
+  };
   const pageModel = (page: ComposerPage): ModelSelection | null => {
     const chosen = pageChoices.get(page.key)?.modelSelection;
     if (chosen) return runnable(resolveModelSelection(modelOptions, chosen) ?? chosen);
@@ -2000,9 +2010,7 @@ export function createComposer(options: ComposerOptions): Composer {
         description: RUNTIME_MODE_META[mode].description,
       })),
       namesAccess: !!newDraft || !!page || !!detail,
-      ...sandboxIn(
-        newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId(),
-      ),
+      ...sandboxIn(promptProjectId()),
       compact,
       rows: rowsOverride ?? autoRows(draft.text),
       surfaceWidth,
@@ -5137,13 +5145,13 @@ export function createComposer(options: ComposerOptions): Composer {
       providers,
     );
 
-  /** The trigger just typed: "/" opening the prompt, "$" or "@" opening a word. */
-  const typedTrigger = (before: string, text: string): "/" | "$" | "@" | null => {
+  /** The trigger just typed: "/" opening the prompt, "$", "@" or "#" opening a word. */
+  const typedTrigger = (before: string, text: string): Trigger | null => {
     if (text.length !== before.length + 1 || !text.startsWith(before)) return null;
     const typed = text.at(-1);
     // A slash after other text still opens a menu, of skills (see `midLine`).
     if (typed === "/") return before === "" || /\s$/.test(before) ? "/" : null;
-    if (typed !== "$" && typed !== "@") return null;
+    if (typed !== "$" && typed !== "@" && typed !== "#") return null;
     return before === "" || /\s$/.test(before) ? typed : null;
   };
 
@@ -5158,10 +5166,21 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /**
-   * "/" lists the provider's commands, "$" its skills and "@" the workspace's
-   * files and the models, each in a searchable picker. Esc leaves the character as typed.
+   * "/" lists the provider's commands, "$" its skills, "@" the workspace's files and
+   * the models and "#" the project's open pull requests, each in a searchable picker.
+   * Esc leaves the character as typed.
    */
-  const openTriggerPicker = (trigger: "/" | "$" | "@") => {
+  const openTriggerPicker = (trigger: Trigger) => {
+    if (trigger === "#") {
+      const projectId = promptProjectId();
+      if (projectId === null) return;
+      openPullRequestMenu({
+        pick,
+        list: () => track(client.listPullRequests(ProjectId.make(projectId))),
+        onChoose: (link) => completeTrigger("#", link),
+      });
+      return;
+    }
     // A "/" after other text on the draft (not its start) searches skills by name.
     const midLine = trigger === "/" && draftFor(target()).text.trim() !== "/";
     const model = activeModel();

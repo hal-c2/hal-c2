@@ -1331,7 +1331,7 @@ Feature: Referencing files, skills, commands and context
   @backlog @shared @priority-low
   Scenario: Review suggestions keep pull requests from different Git hosts distinct
     Given two repositories on different Git hosts share the same owner, repository name, and pull request number
-    When the user types "@" to search review suggestions in the composer
+    When the user types "#" to search review suggestions in the composer
     Then both pull requests are offered as separate suggestions
 
   # Upstream #27851: typing a Windows-style path like /foo\bar opened the slash-command menu.
