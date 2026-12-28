@@ -3,6 +3,7 @@
 import { expect } from "bun:test";
 import { TextAttributes } from "@opentui/core";
 
+import type { TuiAddProjectState } from "../../../src/host/addProjectState.ts";
 import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/composerState.ts";
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
@@ -539,10 +540,13 @@ step("only {string} is listed", async (ctx: World, title: string) => {
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-/** A thread in the sidebar, or a row of the palette or the picker open over it (a branch). */
+/** A thread in the sidebar, or a row of the palette, folder browser or picker open over it. */
 step("{string} is listed", async (ctx: World, name: string) => {
   const picker = select(ctx);
-  if (palette(ctx).open) {
+  const folders = ctx.host!.state.get("addProject") as TuiAddProjectState;
+  if (folders.open) {
+    expect(folders.rows.map((row) => row.title)).toContain(name);
+  } else if (palette(ctx).open) {
     expect(palette(ctx).commands.map((command) => command.title)).toContain(name);
   } else if (picker.open) {
     expect(picker.options.map((option) => option.label)).toContain(name);

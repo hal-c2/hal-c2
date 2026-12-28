@@ -33,6 +33,7 @@ import {
   hasTrailingPathSeparator,
   inferProjectTitleFromPath,
 } from "@hal-c2/client-runtime/state/projects";
+import { resolvePastedPath } from "@hal-c2/shared/path";
 
 import type { ProjectAdder, TuiClient } from "../connection.ts";
 import { clip, wrapCells } from "../format.ts";
@@ -897,7 +898,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         case "project.add.input": {
           const text = field("text");
           if (flow && typeof text === "string" && text !== query) {
-            setQuery(text, isListStep() ? 0 : -1);
+            setQuery(isBrowseStep() ? resolvePastedPath(query, text) : text, isListStep() ? 0 : -1);
           }
           return true;
         }
