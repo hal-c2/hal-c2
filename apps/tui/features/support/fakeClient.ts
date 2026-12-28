@@ -234,6 +234,8 @@ export function fakeClient({
   setThreadAutoSettle = async () => {},
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
+  visitThread = async () => {},
+  markThreadUnread = async () => {},
   stopSession = async () => {},
   retryWorktreeSetup = async () => true,
   vcsStatus,
@@ -311,6 +313,8 @@ export function fakeClient({
   readonly setThreadAutoSettle?: TuiClient["setThreadAutoSettle"];
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
+  readonly visitThread?: TuiClient["visitThread"];
+  readonly markThreadUnread?: TuiClient["markThreadUnread"];
   readonly stopSession?: TuiClient["stopSession"];
   readonly retryWorktreeSetup?: TuiClient["retryWorktreeSetup"];
   readonly vcsStatus?: VcsStatusResult;
@@ -663,6 +667,8 @@ export function fakeClient({
     setThreadAutoSettle,
     snoozeThread,
     unsnoozeThread,
+    visitThread,
+    markThreadUnread,
     stopSession,
     retryWorktreeSetup,
     terminalClose,

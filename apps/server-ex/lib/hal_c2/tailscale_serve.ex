@@ -97,10 +97,10 @@ defmodule HalC2.TailscaleServe do
   @doc """
   The MagicDNS name others reach this machine by, `{:ok, name}` or `{:error, message}`.
   A stopped or signed-out Tailscale still says the name, which then leads nowhere; one too
-  old to say whether it runs is taken to.
+  old to say whether it runs is taken to. A caller that has read `status/0` passes it on.
   """
-  def magic_dns_name do
-    case named_status() do
+  def magic_dns_name(status \\ status()) do
+    case named_status(status) do
       {:ok, %{"BackendState" => state}} when state != "Running" ->
         {:error, "Tailscale is not running on this machine. Run `tailscale up`."}
 
@@ -127,7 +127,7 @@ defmodule HalC2.TailscaleServe do
   # which reaches Serve even where the machine does not use MagicDNS itself. `TUN` is false
   # under userspace networking; a daemon too old to say is asked to reach itself.
   defp machine do
-    with {:ok, %{"Self" => self} = status} <- named_status(),
+    with {:ok, %{"Self" => self} = status} <- named_status(status()),
          :ok <- https_on(self) do
       {:ok,
        %{
@@ -151,8 +151,8 @@ defmodule HalC2.TailscaleServe do
   defp dns_name(self), do: String.trim_trailing(self["DNSName"], ".")
 
   # The daemon's status, once it has this machine's name.
-  defp named_status do
-    case status() do
+  defp named_status(read) do
+    case read do
       {:ok, %{"Self" => %{"DNSName" => dns}} = status}
       when is_binary(dns) and dns not in ["", "."] ->
         {:ok, status}
@@ -179,6 +179,18 @@ defmodule HalC2.TailscaleServe do
   """
   @spec status() :: {:ok, term} | {:error, :timed_out | :too_large} | :error
   def status, do: run(["status", "--json"])
+
+  @doc """
+  Whether Tailscale answers SSH on this machine itself, with no SSH server. Its status does
+  not say, and `tailscale down` leaves the setting on.
+  """
+  @spec ssh?() :: boolean
+  def ssh? do
+    case run(["debug", "prefs"]) do
+      {:ok, %{"RunSSH" => true} = prefs} -> prefs["WantRunning"] != false
+      _ -> false
+    end
+  end
 
   defp timed_out(what),
     do:

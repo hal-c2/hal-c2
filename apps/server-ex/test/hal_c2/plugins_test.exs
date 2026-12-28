@@ -71,6 +71,45 @@ defmodule HalC2.PluginsTest do
     assert Process.alive?(Process.whereis(HalC2.UsageLimitSources))
   end
 
+  test "a limit's reset is the first plugin's that knows one, whatever the others do" do
+    for {id, body} <- [
+          {"limita", "raise \"no\""},
+          {"limitb", "{:ok, nil}"},
+          {"limitc", "{:ok, \"soon\"}"},
+          {"limitd", "{:ok, request[\"model\"] && \"2099-01-01T00:00:00Z\"}"}
+        ] do
+      code_package(id, "1", [
+        {"limit.ex",
+         """
+         defmodule HalC2PluginsTest.#{String.capitalize(id)} do
+           @behaviour HalC2.Plugins.Extension
+           @behaviour HalC2.Plugins.UsageLimitSource
+           use GenServer
+
+           def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
+           def init(settings), do: {:ok, settings}
+           def call(method, _input, _context), do: {:error, "no method " <> method}
+           def usage_limit_sources(_settings), do: {:ok, []}
+
+           def limit_reset(request, _settings) do
+             _ = request
+             #{body}
+           end
+         end
+         """}
+      ])
+    end
+
+    Plugins.handle("rescan", %{})
+
+    for id <- ~w(limita limitb limitc limitd),
+        do: assert({:ok, _} = Plugins.handle("enable", %{"id" => id, "acceptPermissions" => []}))
+
+    request = %{"driver" => "codex", "endpoint" => "http://hub.test", "model" => "gpt-5.4"}
+    assert Plugins.usage_limit_reset(request) == "2099-01-01T00:00:00.000Z"
+    assert Plugins.usage_limit_reset(%{request | "model" => nil}) == nil
+  end
+
   test "a usage source plugin's requests are summed in Usage as a source of its own", %{
     tmp_dir: dir
   } do

@@ -20,6 +20,10 @@ import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkp
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
+import {
+  holdingBackgroundWork,
+  type PendingBackgroundWorkTask,
+} from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
@@ -30,7 +34,14 @@ import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts"
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
 import { approvalTitle, describeApproval, type PendingApproval } from "../approvals.ts";
-import { ansi, type Palette, relativeTime, sessionStatusColor } from "../theme.ts";
+import {
+  ansi,
+  type Palette,
+  relativeTime,
+  resolveThreadStatus,
+  sessionStatusColor,
+  WOKE,
+} from "../theme.ts";
 import {
   changedFilesByMessage,
   deriveTimelineEntries,
@@ -282,6 +293,8 @@ export interface TimelineState {
   readonly queueHeld: { readonly text: StyledText; readonly hint: string } | null;
   /** The latest run was stopped and nothing runs: the way back in (`composer.run.resume`). */
   readonly stopped: { readonly text: StyledText; readonly hint: string } | null;
+  /** The thread woke from its snooze: the way to say it was seen (`thread.wokeDismiss`). */
+  readonly woke: { readonly text: StyledText; readonly hint: string } | null;
 }
 
 export interface TimelineInput {
@@ -300,6 +313,10 @@ export interface TimelineInput {
   readonly answeringApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
+  /** What a delegated subagent of this thread asks the user. */
+  readonly childRequest?: "approval" | "input" | null;
+  /** The thread came back from a snooze and nobody has said they saw it. */
+  readonly woke?: boolean;
   readonly view: TimelineView;
   /** Turns whose fold starts open: the ones the user stopped in this session. */
   readonly openTurns?: ReadonlySet<string>;
@@ -493,6 +510,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       plan: null,
       queueHeld: null,
       stopped: null,
+      woke: null,
     };
   }
 
@@ -605,7 +623,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     );
   }
 
-  // Work the provider still runs once the turn settled: named, and never a command row.
+  // Work the provider still runs besides the turn: named, and never a command row.
   const background = (detail as OrchestrationThread & TuiThreadExtras).pendingBackgroundTasks ?? [];
   if (showingLatest && background.length > 0) {
     items.push(
@@ -613,23 +631,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         "background",
         "background",
         width,
-        [
-          line(
-            styled(
-              chunk("◌ ", { fg: palette.accent }),
-              chunk(`Background work · ${background.length} running`, { fg: palette.dim }),
-            ),
-          ),
-          ...background.map((task) =>
-            line(
-              styled(
-                chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
-                task.description !== undefined &&
-                  chunk(` · ${task.description}`, { fg: palette.dim }),
-              ),
-            ),
-          ),
-        ],
+        isWorking(detail) ? listedWork(background, palette) : workLeftRunning(background, palette),
         { marginTop: 1 },
       ),
     );
@@ -833,7 +835,88 @@ function drawTimeline(input: TimelineInput): TimelineState {
             hint: needsMessage ? "" : (keyed(keyName("composer.run.resume"), "resume")[0] ?? ""),
           }
         : null,
+    woke:
+      showingLatest && input.woke === true
+        ? {
+            text: styled(
+              chunk(`${WOKE.glyph} Woke`, { fg: palette.warning, bold: true }),
+              chunk("  Back from its snooze.", { fg: palette.dim }),
+            ),
+            hint: "✕ dismiss",
+          }
+        : null,
   };
+}
+
+/** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
+const listedWork = (
+  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
+  palette: Palette,
+): TimelineLine[] => [
+  line(
+    styled(
+      chunk("◌ ", { fg: palette.accent }),
+      chunk(`Background work · ${tasks.length} running`, { fg: palette.dim }),
+    ),
+  ),
+  ...tasks.map((task) =>
+    line(
+      styled(
+        chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
+        task.description !== undefined && chunk(` · ${task.description}`, { fg: palette.dim }),
+      ),
+    ),
+  ),
+];
+
+const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
+
+/**
+ * What a finished turn left running, with the Stop that ends it: what the agent goes on from
+ * reads "Waiting on", a command it left behind "Running: <command>", and anything else (a
+ * monitor) is listed as background work, for it is no command.
+ */
+function workLeftRunning(
+  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
+  palette: Palette,
+): TimelineLine[] {
+  const awaited = holdingBackgroundWork(tasks);
+  const named = (task: PendingBackgroundWorkTask) =>
+    task.description ?? task.taskType ?? "background work";
+  const left = tasks.filter((task) => !awaited.includes(task));
+  const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+  const others = left.filter((task) => !isCommand(task));
+  const rows = [
+    ...(awaited.length === 0
+      ? []
+      : [
+          line(
+            styled(
+              chunk("◌ ", { fg: palette.accent }),
+              chunk(
+                awaited.length === 1
+                  ? "Waiting on background task"
+                  : `Waiting on ${awaited.length} background tasks`,
+                { fg: palette.text },
+              ),
+              chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
+            ),
+          ),
+        ]),
+    ...left
+      .filter(isCommand)
+      .map((task) => line(styled(chunk(`● Running: ${named(task)}`, { fg: palette.dim })))),
+    ...(others.length === 0 ? [] : listedWork(others, palette)),
+  ];
+  return rows.map((row, index) =>
+    index > 0
+      ? row
+      : line(row.text, null, null, {
+          action: "composer.interrupt",
+          payload: null,
+          text: styled(chunk("■ Stop", { fg: palette.error })),
+        }),
+  );
 }
 
 /**
@@ -876,32 +959,37 @@ export interface HeaderWaits {
   readonly questionCount?: number;
   /** Only awaited background work is left, as the thread list reads it. */
   readonly waitingOnBackground?: boolean;
+  /** What a delegated subagent asks the user, which the thread list shows on this thread. */
+  readonly childRequest?: "approval" | "input" | null;
 }
 
-/** The header's word for the thread and its colour, in the thread list's order. */
+/** The header's word for the thread and its colour: the thread list's own state, or at rest. */
 export function headerState(
   detail: Pick<OrchestrationThread, "session"> & TuiThreadExtras,
   waits: HeaderWaits,
 ): { readonly word: string; readonly color: string } {
-  if (waits.approvalCount > 0) return { word: AGENT_STATES.approval.word, color: "red" };
-  if (waits.questionCount) return { word: AGENT_STATES.input.word, color: "yellow" };
-  if (waits.waitingOnBackground) return { word: AGENT_STATES.waiting.word, color: "green" };
-  const status = detail.session?.status;
-  const color = sessionStatusColor(status);
-  switch (status) {
-    case "running":
-      return { word: AGENT_STATES.working.word, color };
-    case "starting":
-      return { word: AGENT_STATES[detail.startingAs ?? "starting"].word, color };
-    case "error":
-      return detail.usageLimited
-        ? { word: AGENT_STATES.limited.word, color: "yellow" }
-        : { word: AGENT_STATES.failed.word, color };
-    case "interrupted":
-    case "stopped":
-      return { word: AGENT_STATES.stopped.word, color };
+  const session = detail.session;
+  const status = resolveThreadStatus({
+    session,
+    hasPendingApprovals: waits.approvalCount > 0 || waits.childRequest === "approval",
+    hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "input",
+    waitingOnBackground: waits.waitingOnBackground === true,
+    ...(detail.startingAs ? { startingAs: detail.startingAs } : {}),
+    ...(detail.usageLimited ? { lastErrorClass: "usage_limit" as const } : {}),
+  });
+  switch (status.key) {
+    case "ready":
+    case "completed":
+    case "idle":
+      return {
+        word:
+          session?.status === "interrupted" || session?.status === "stopped"
+            ? AGENT_STATES.stopped.word
+            : AGENT_STATES.idle.word,
+        color: sessionStatusColor(session?.status),
+      };
     default:
-      return { word: AGENT_STATES.idle.word, color };
+      return { word: status.label, color: status.color };
   }
 }
 

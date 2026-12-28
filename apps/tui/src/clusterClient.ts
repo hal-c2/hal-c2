@@ -484,6 +484,9 @@ export function makeClusterClient(
     unsettleThread: (threadId) => clientForThread(threadId).unsettleThread(threadId),
     snoozeThread: (threadId, until) => clientForThread(threadId).snoozeThread(threadId, until),
     unsnoozeThread: (threadId) => clientForThread(threadId).unsnoozeThread(threadId),
+    visitThread: (threadId, visitedAt) =>
+      clientForThread(threadId).visitThread(threadId, visitedAt),
+    markThreadUnread: (threadId) => clientForThread(threadId).markThreadUnread(threadId),
     setThreadAutoSettle: (threadId, enabled) =>
       clientForThread(threadId).setThreadAutoSettle(threadId, enabled),
     stopSession: (threadId) => clientForThread(threadId).stopSession(threadId),

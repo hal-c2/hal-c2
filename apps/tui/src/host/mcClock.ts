@@ -16,6 +16,8 @@ export interface McClock {
   readonly follow: (next: Pick<StoreState, "detail" | "shell">) => void;
   /** Now, by the clock of the MC the open thread lives on. */
   readonly nowMs: () => number;
+  /** Now, by the clock of the MC the client is connected to: what the thread list counts with. */
+  readonly homeNowMs: () => number;
 }
 
 export function createMcClock(options: {
@@ -68,5 +70,6 @@ export function createMcClock(options: {
         .finally(() => asking.delete(of));
     },
     nowMs: () => options.nowMs() + (ahead.get(machine) ?? 0),
+    homeNowMs: () => options.nowMs() + (ahead.get(HOME) ?? 0),
   };
 }

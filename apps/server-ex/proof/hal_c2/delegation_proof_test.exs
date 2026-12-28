@@ -96,6 +96,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a provider advertises a model, and words the refusal; changes nothing",
       "HalC2.Orchestration.Delegation.working_task?/2" =>
         "reads whether a thread works on a task of the caller; changes nothing",
+      "HalC2.Orchestration.Delegation.open_child?/1" =>
+        "reads whether a thread is a child whose task has not ended, for its usage limit's reset; changes nothing",
       "HalC2.Orchestration.Delegation.settled?/1" =>
         "reads whether a thread is quiet, for a page asking after its agent; changes nothing",
       "HalC2.Orchestration.Delegation.wait_budget/1" =>
