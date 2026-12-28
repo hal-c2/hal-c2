@@ -468,6 +468,12 @@ defmodule HalC2.Rpc do
       else: {:error, "storage cleanup is not running on this MC"}
   end
 
+  def handle("hal-c2.threadDirectories", input) do
+    if Process.whereis(HalC2.DirectorySizes),
+      do: HalC2.DirectorySizes.read(input),
+      else: {:error, "directories are not measured on this MC"}
+  end
+
   # Restarts the MC, as an update does; its service starts it again.
   def handle("server.reclaimStoreSpace", _input) do
     if Process.whereis(HalC2.StoreSpace),
@@ -641,6 +647,7 @@ defmodule HalC2.Rpc do
     orchestration.searchThreads orchestration.searchThread orchestration.getArchivedShellSnapshot
     orchestration.getThreadProjection server.getSettings hal-c2.readSettings hal-c2.threadRows
     hal-c2.threadHistory hal-c2.threadFamily hal-c2.settledThreads
+    hal-c2.threadDirectories
     hal-c2.placeThread hal-c2.registerPush hal-c2.unregisterPush
     server.getConfig server.probe server.discoverSourceControl server.getTraceDiagnostics
     server.getProcessDiagnostics server.getOpenShellStatus server.getHostResources server.getProcessResourceHistory

@@ -1327,13 +1327,24 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * it is (`files.localPath`).
    */
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
-  /** The first branches of the folder, or of those `query` finds; `nextCursor` says there are more. */
-  readonly listRefs: (cwd: string, query?: string) => Promise<VcsListRefsResult>;
+  /**
+   * The first branches of the folder, or of those `query` finds; `nextCursor` says there are
+   * more. In a cluster `projectId` says whose checkout `cwd` is, here and in `followRefs`.
+   */
+  readonly listRefs: (
+    cwd: string,
+    query?: string,
+    projectId?: string,
+  ) => Promise<VcsListRefsResult>;
   /**
    * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
    * may have been made while the client was away. A read that fails is retried without a word.
    */
-  readonly followRefs: (cwd: string, onListed: (listed: VcsListRefsResult) => void) => () => void;
+  readonly followRefs: (
+    cwd: string,
+    onListed: (listed: VcsListRefsResult) => void,
+    projectId?: string,
+  ) => () => void;
   /** Switch the selected checkout to a ref before creating a thread in it. */
   readonly switchRef: (cwd: string, refName: string) => Promise<VcsSwitchRefResult>;
   readonly terminalWrite: (threadId: ThreadId, terminalId: string, data: string) => Promise<void>;
