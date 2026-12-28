@@ -242,7 +242,7 @@ Feature: Forking threads and merging work back
 
   # Upstream #29000: a deleted fork stayed in its parent's lineage as a bare id marked Queued. The
   # row now goes once the MC confirms the thread is gone; this replaces listing it last as unavailable.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @backlog-desktop @mobile @backlog-mobile
   Scenario: A deleted fork leaves its parent's relatives
     Given "Try Stripe" has the forks "Webhooks" and "Refunds"
     When the user deletes "Refunds" while "Try Stripe" is open
@@ -250,7 +250,7 @@ Feature: Forking threads and merging work back
     And "Webhooks", archived forks and finished subagents are still listed
 
   # Upstream #29000: a relative the client has not loaded is not taken for deleted.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @backlog-desktop @mobile @backlog-mobile
   Scenario: A relative the client has not loaded yet keeps its row
     Given a fork of "Try Stripe" has not reached this client yet
     When the user looks at the relatives of "Try Stripe"
