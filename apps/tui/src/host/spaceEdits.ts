@@ -147,7 +147,7 @@ export function createSpaceEdits(options: {
   const alike = (typed: SpaceTyped): string[] | undefined =>
     options
       .things(typed)
-      ?.filter((thing) => looksAdded(typed.field, typed.text, thing))
+      ?.filter((thing) => looksAdded(typed, thing))
       .map((thing) => thing.id);
   /** Whether what was sent as something new is there, though its answer never came. */
   const arrived = (draft: SpaceSaving): boolean => {

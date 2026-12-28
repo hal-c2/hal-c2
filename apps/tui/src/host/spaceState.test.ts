@@ -2230,8 +2230,19 @@ describe("a page's blocks", () => {
       { ...said, blockId: "one" },
       { ...said, blockId: null },
     ]);
-    t.reply("space.comment.add", {});
+    // Lost on its way back: it is looked for on the page, not on the block that is gone.
+    t.refuse("space.comment.add", new Error("The connection was lost."));
     await settle();
+    const comment = (at: number, id: string, blockId: string | null) =>
+      [
+        at,
+        "comment",
+        id,
+        { s: { ...said, id, blockId, author: { type: "user" }, resolvedAt: null } },
+      ] as const;
+    t.send("space:s1", events([...comment(12, "c1", "one")]));
+    expect(t.texts("draft")).toHaveLength(1);
+    t.send("space:s1", events([...comment(13, "c2", null)]));
     expect(t.texts("draft")).toEqual([]);
     // Nothing was typed, so there is nothing to keep.
     t.controller.dispatch("space.comment", {});

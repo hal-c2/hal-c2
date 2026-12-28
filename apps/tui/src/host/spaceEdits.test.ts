@@ -258,8 +258,12 @@ const ADDS: ReadonlyArray<{
   {
     name: "a comment",
     field: { type: "comment" },
-    made: (id) => ({ id, body: "Mine" }) as SpaceComment,
-    others: [block({ id: "o1", text: "Mine" }), { id: "o2", body: "Mine too" } as SpaceComment],
+    made: (id) => ({ id, body: "Mine", blockId: null }) as SpaceComment,
+    others: [
+      block({ id: "o1", text: "Mine" }),
+      { id: "o2", body: "Mine too", blockId: null } as SpaceComment,
+      { id: "o3", body: "Mine", blockId: "b2" } as SpaceComment,
+    ],
   },
 ];
 

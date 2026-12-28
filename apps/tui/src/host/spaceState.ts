@@ -3047,11 +3047,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if ((field.type === "title" || field.type === "body") && gone && id !== undefined) {
       edits.add(typed, () => placeSlide(typed, field.type));
     } else if (field.type === "comment") {
-      const at = { spaceId: typed.spaceId, pageId: typed.pageId, blockId: gone ? null : blockId };
+      // Said about the page once its block is gone, and looked for there from then on.
+      const saving =
+        gone && blockId !== null ? { ...typed, blockId: null, before: undefined } : typed;
+      const at = { spaceId: typed.spaceId, pageId: typed.pageId, blockId: saving.blockId };
       const add = () => call(WS_METHODS.spaceCommentAdd, { ...at, body: text });
       // The MC refuses a blank one, which is nothing to keep.
       if (text === "") add().catch((error) => options.status(refusalText(error), "error"));
-      else edits.add(typed, add);
+      else edits.add(saving, add);
     } else edits.save(typed, shown);
   };
 

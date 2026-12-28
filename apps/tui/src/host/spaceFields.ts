@@ -126,11 +126,11 @@ export function hasLanded(
 
 /**
  * Whether `thing` is what adding `text`, typed in `field`, makes. The MC stores the words of a
- * new block, slide or comment as they are sent, so they are compared as they are.
+ * new block, slide or comment as they are sent, so they are compared as they are. `blockId`
+ * is the block a comment is on, which tells it from the same words said elsewhere.
  */
 export function looksAdded(
-  field: SpaceField,
-  text: string,
+  { field, text, blockId }: { field: SpaceField; text: string; blockId: string | null },
   thing: SpaceBlock | SpaceSlide | SpaceComment,
 ): boolean {
   if ("deckId" in thing) {
@@ -143,5 +143,5 @@ export function looksAdded(
     const kind = field.type === "text" || field.type === "block" ? field.kind : null;
     return thing.kind === kind && thing.text === text;
   }
-  return field.type === "comment" && thing.body === text;
+  return field.type === "comment" && thing.body === text && thing.blockId === blockId;
 }
