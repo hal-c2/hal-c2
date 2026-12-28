@@ -5,7 +5,8 @@ defmodule HalC2.Vcs do
   `vcs.init`, `vcs.pull`, and worktrees (`vcs.createWorktree`,
   `vcs.removeWorktree`), in the shapes of `packages/contracts/src/git.ts`.
 
-  Every change to a checkout refreshes its watched status.
+  Every change to a checkout refreshes its watched status, a failed one too: git can
+  fail with files already changed (upstream #19686).
   """
 
   alias HalC2.Git
@@ -1179,11 +1180,12 @@ defmodule HalC2.Vcs do
   the switch: checking the remote ref out would detach HEAD.
   """
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
-    with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
-         {:ok, _} = switched <-
-           bounded(cwd, "vcs.switchRef", fn ->
-             CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
-           end) do
+    with :ok <- check_ref(cwd, ref, "vcs.switchRef") do
+      switched =
+        bounded(cwd, "vcs.switchRef", fn ->
+          CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
+        end)
+
       # Published before the reply, outside the lock a watcher's pull may wait on.
       HalC2.Vcs.Watch.switched(cwd)
       switched
@@ -1287,9 +1289,11 @@ defmodule HalC2.Vcs do
 
   @doc "`vcs.init`, with git status's time limit."
   def init(%{"cwd" => cwd}) do
-    case Git.run(cwd, ["init"], timeout: status_timeout()) do
+    initialized = Git.run(cwd, ["init"], timeout: status_timeout())
+    changed(cwd)
+
+    case initialized do
       {:ok, %{status: 0}} ->
-        changed(cwd)
         {:ok, nil}
 
       result ->
@@ -1513,6 +1517,11 @@ defmodule HalC2.Vcs do
       # A watch on a worktree that was at this path before starts afresh.
       changed(path)
       {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
+    else
+      error ->
+        # A checkout hook that fails leaves the worktree git made.
+        changed(path)
+        error
     end
   end
 
@@ -1990,16 +1999,21 @@ defmodule HalC2.Vcs do
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
 
-    cond do
-      kept = kept_for(path) ->
-        {:error, git_error(cwd, "vcs.removeWorktree", "'#{path}' holds #{kept}")}
+    removal =
+      cond do
+        kept = kept_for(path) ->
+          {:error, git_error(cwd, "vcs.removeWorktree", "'#{path}' holds #{kept}")}
 
-      match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
-        remove_on_windows(cwd, path, input["force"] == true)
+        match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
+          remove_on_windows(cwd, path, input["force"] == true)
 
-      true ->
-        git_remove_worktree(cwd, path, input["force"] == true)
-    end
+        true ->
+          git_remove_worktree(cwd, path, input["force"] == true)
+      end
+
+    # A removal that fails part-way has deleted some of the files.
+    with {:error, _} <- removal, do: Enum.each([cwd, path], &changed/1)
+    removal
   end
 
   # Whose files keep the worktree at `path` from being removed, nil for nobody's.

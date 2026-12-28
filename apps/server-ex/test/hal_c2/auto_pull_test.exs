@@ -130,8 +130,10 @@ defmodule HalC2.AutoPullTest do
     assert log =~ "automatic pull of #{repo} failed"
     assert head_message(repo) == "first"
 
-    assert_receive {:hal_c2_vcs, ^repo, %{"local" => %{"hasWorkingTreeChanges" => true} = local}},
-                   HalC2.Test.Wait.ms()
+    # The reads the pull asked for, and no wait: the watcher's timed fetch would read the
+    # checkout in the end whether or not the pull asked.
+    HalC2.Test.VcsWatch.settle(watch)
+    assert_received {:hal_c2_vcs, ^repo, %{"local" => %{"hasWorkingTreeChanges" => true} = local}}
 
     assert "second.txt" in Enum.map(local["workingTree"]["files"], & &1["path"])
   end
