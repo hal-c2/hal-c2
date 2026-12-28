@@ -1408,6 +1408,10 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     pane: () => ({ width: layout.chatWidth, rows: layout.panesRows }),
     copyToClipboard: options.copyToClipboard,
+    openThread: (threadId, projectId) => {
+      store.followProject(projectId);
+      dispatch("thread.open", { key: threadKey(threadId) });
+    },
     ...(options.origin ? { origin: options.origin } : {}),
     now: () => Date.parse(now()),
     publish: (next) => state.set("settingsSection", next),

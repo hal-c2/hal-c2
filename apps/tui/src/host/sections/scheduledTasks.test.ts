@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { ScheduledTask } from "@hal-c2/contracts";
 
-import { fakeClient, project, shell } from "../../../features/support/fakeClient.ts";
+import { fakeClient, project, projectTwo, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
@@ -78,6 +78,97 @@ describe("saving a task whose trigger has no form here", () => {
     const input = "input" in saved ? saved.input : {};
     expect(input.title).toBe("Triage pull requests");
     expect("schedule" in input).toBe(false);
+  });
+});
+
+describe("a saved task's editor", () => {
+  const hook = {
+    id: "t1",
+    title: "Triage",
+    prompt: "Triage it",
+    enabled: true,
+    schedule: { type: "webhook", signature: null, filters: [], dedupe: {} },
+    projectId: "p1",
+    threadId: null,
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "gpt-x" },
+    lastRunStatus: "never",
+    runCount: 0,
+    nextRunAt: null,
+  } as unknown as ScheduledTask;
+
+  /** The editor of a task, open on an MC whose sidebar lists `threads`. */
+  async function editorOf(task: ScheduledTask, threads: unknown[] = [], settled = 0) {
+    const fake = fakeClient();
+    const mc = { task };
+    fake.settings.on("scheduledTasks.list", () => ({ tasks: [mc.task] }));
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 60 },
+      log: () => {},
+    });
+    fake.connect();
+    const list = {
+      ...shell(threads as Parameters<typeof shell>[0], [project, projectTwo] as never),
+      ...(settled ? { settledLeftOut: [{ projectId: "p1", plugin: false, count: settled }] } : {}),
+    } as ReturnType<typeof shell>;
+    fake.emitShell(list);
+    const act = async (action: string, args: object = {}) => {
+      host.dispatch(action, args);
+      await host.settled();
+    };
+    await act("section.open", { id: "scheduledTasks" });
+    await act("section.activate", { id: "task-t1" });
+    const page = () => host.state.get("settingsSection") as TuiSettingsSectionState;
+    return { fake, mc, host, list, act, page, text: () => page().lines.join("\n") };
+  }
+
+  it("refuses a filter once another client put the task on a clock, and keeps what was typed", async () => {
+    const { fake, mc, host, act, text } = await editorOf(hook);
+    await act("section.activate", { id: "field-filter-add" });
+    await act("section.input.submit", { text: "body.action equals opened" });
+    mc.task = { ...hook, schedule: { type: "interval", everyMs: 3_600_000 } } as ScheduledTask;
+    fake.settings.emitScheduledTasks([mc.task]);
+    await act("section.activate", { id: "save" });
+    expect(fake.settings.callsTo("scheduledTasks.upsert")).toHaveLength(0);
+    expect(text()).toContain("no longer runs on a webhook");
+    expect(text()).toContain("body.action equals opened");
+    host.destroy();
+  });
+
+  const bound = { ...hook, threadId: "th", threadMode: "continue" } as unknown as ScheduledTask;
+  const thread = (id: string, projectId: string) => ({
+    id,
+    projectId,
+    title: `Thread ${id}`,
+    updatedAt: "2026-07-13T00:00:00.000Z",
+    session: { status: "idle" },
+    latestTurn: null,
+  });
+
+  it("opens the task's thread while the sidebar is filtered to another project, and stays on it", async () => {
+    const { fake, host, list, act } = await editorOf(bound, [
+      thread("th", "p1"),
+      thread("other", "p2"),
+    ]);
+    await act("sidebar.scope", { projectKeys: ["local:p2"] });
+    await act("section.activate", { id: "open-thread" });
+    fake.emitShell(list);
+    await host.settled();
+    expect(host.state.get("page")).toMatchObject({ kind: "thread", title: "Thread th" });
+    host.destroy();
+  });
+
+  it("offers the task's thread when the list left it out as settled", async () => {
+    const listed = await editorOf(bound, [thread("other", "p1")]);
+    // Nothing was left out, so the thread is gone.
+    expect(listed.page().rows.map((row) => row.id)).not.toContain("open-thread");
+    listed.host.destroy();
+    const { host, act, page } = await editorOf(bound, [thread("other", "p1")], 3);
+    expect(page().rows.map((row) => row.id)).toContain("open-thread");
+    await act("section.activate", { id: "open-thread" });
+    expect(host.state.get("page")).toMatchObject({ kind: "thread", threadId: "th" });
+    host.destroy();
   });
 });
 

@@ -9569,6 +9569,7 @@ defmodule HalC2.Orchestration do
               text: provider_text,
               attachments: attachments,
               model: selection["model"],
+              window: HalC2.Acp.context_window(selection),
               scheduled?: command["scheduledTaskId"] != nil
             }
           )

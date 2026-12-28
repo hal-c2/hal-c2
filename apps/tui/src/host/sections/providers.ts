@@ -1,5 +1,16 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { secretKindName, secretProvidersOf } from "./secrets.ts";
+import { providerEntries, referenceText, secretSourceRows } from "./providerEntries.ts";
+import {
+  hasInstance,
+  instanceOf,
+  type Json,
+  object,
+  secretReferenceOf,
+  secretSettingOf,
+  withInstance,
+  withoutInstance,
+  withoutSetting,
+} from "./providerInstance.ts";
 import { changeSettings, errorText, isWebLink, type Machine, readSettings } from "./shared.ts";
 
 // Settings → Providers: each provider instance this MC offers, and the form its
@@ -51,49 +62,7 @@ interface WireProvider {
   readonly availability?: string;
   readonly unavailableReason?: string;
   readonly instanceSettings?: ReadonlyArray<WireField>;
-}
-
-/** Where a secret value is read from: a secret provider's id and the reference in it. */
-interface SecretReference {
-  readonly provider: string;
-  readonly reference: string;
-}
-
-/** A stored value that points at a secret provider, or null for any other value. */
-export function secretReferenceOf(value: unknown): SecretReference | null {
-  const json = object(value);
-  return typeof json.provider === "string" && typeof json.reference === "string"
-    ? { provider: json.provider, reference: json.reference }
-    : null;
-}
-
-/** One of an instance's environment variables, as the settings hold it. */
-interface EnvironmentVariable {
-  readonly name: string;
-  readonly value: string;
-  /** A variable reading from a secret provider is sensitive whatever it says. */
-  readonly sensitive: boolean;
-  /** The MC holds a value it does not send. */
-  readonly redacted: boolean;
-  readonly secret: SecretReference | null;
-}
-
-export function environmentOf(instance: Record<string, unknown>): EnvironmentVariable[] {
-  const list = Array.isArray(instance.environment) ? instance.environment : [];
-  return list.flatMap((entry): EnvironmentVariable[] => {
-    const json = object(entry);
-    if (typeof json.name !== "string" || json.name === "") return [];
-    const secret = secretReferenceOf(json.secret);
-    return [
-      {
-        name: json.name,
-        value: typeof json.value === "string" ? json.value : "",
-        sensitive: secret !== null || json.sensitive === true,
-        redacted: json.valueRedacted === true,
-        secret,
-      },
-    ];
-  });
+  readonly models?: ReadonlyArray<{ readonly slug?: string; readonly isCustom?: boolean }>;
 }
 
 /** One row of an instance's form. */
@@ -150,35 +119,9 @@ export function manifestFields(provider: {
     }));
 }
 
-type Json = Record<string, unknown>;
-function object(value: unknown): Json {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Json)
-    : {};
-}
-
 /** The instance with its Codex login source set: HAL-C2's ChatGPT account, or the CLI's own. */
 function setupMode(instance: Json, mode: "managed" | "existing"): Json {
   return { ...instance, config: { ...object(instance.config), setupMode: mode } };
-}
-
-/** The instance as the MC reads it: its own entry, else a built-in's `providers.<driver>` slot. */
-function instanceOf(settings: Json, id: string, driver: string): Json {
-  const own = object(settings.providerInstances)[id];
-  if (own !== undefined) return { ...object(own) };
-  if (id !== driver) return { driver };
-  const { enabled, ...config } = object(object(settings.providers)[driver]);
-  return {
-    driver,
-    ...(enabled === undefined ? {} : { enabled }),
-    ...(Object.keys(config).length > 0 ? { config } : {}),
-  };
-}
-
-function withInstance(settings: Json, id: string, instance: Json): Json {
-  const instances = { ...object(settings.providerInstances) };
-  instances[id] = instance;
-  return { ...settings, providerInstances: instances };
 }
 
 /** What typed text saves as: a boolean or number for such a field, else the trimmed text. */
@@ -231,9 +174,10 @@ export function providersSection(host: SectionHost): SettingsSection {
   let generation = 0;
   // Whether the MC takes secret references (`capabilities.secretReferences`).
   let secretRefs = false;
-  // The open instance's value whose source is being chosen: a variable or a field.
-  let picker: { readonly kind: "variable" | "field"; readonly key: string } | null = null;
-  let stopProviders: (() => void) | null = null;
+  /** The open instance's field whose secret's source is being chosen. */
+  let picker: string | null = null;
+  let stopFollowing: (() => void) | null = null;
+  let saves: Promise<void> = Promise.resolve();
   // The page's own: the account email is hidden until asked for, and a sign-in
   // started here reports into `signIn` until the page leaves the provider.
   let revealed = false;
@@ -257,6 +201,7 @@ export function providersSection(host: SectionHost): SettingsSection {
     revealed = false;
     signIn = null;
     picker = null;
+    entries.close();
   };
 
   /**
@@ -451,7 +396,7 @@ export function providersSection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     loading = true;
-    void host.track(
+    return host.track(
       Promise.all([client.getServerConfig(), readSettings(client, LOCAL)]).then(
         ([config, document]) => {
           if (asked !== generation) return;
@@ -473,19 +418,47 @@ export function providersSection(host: SectionHost): SettingsSection {
     );
   };
 
+  /**
+   * Saves one change to the settings, behind the ones before it, and shows what they hold
+   * then. It is saved whether or not reading them back works, so that is not waited for.
+   */
+  const write = (change: (settings: Json) => Json): Promise<void> => {
+    const saved = saves
+      .then(() => changeSettings(client, LOCAL, change))
+      .then((written) => {
+        settings = written;
+        void load();
+      });
+    saves = saved.catch(() => {});
+    return saved;
+  };
+  const changeInstance = (
+    provider: Pick<WireProvider, "instanceId" | "driver">,
+    change: (instance: Json) => Json,
+  ) =>
+    write((current) =>
+      withInstance(
+        current,
+        provider.instanceId,
+        change(instanceOf(current, provider.instanceId, provider.driver)),
+      ),
+    );
+
   const edit = (provider: WireProvider, change: (instance: Json) => Json) => {
     void host.track(
-      changeSettings(client, LOCAL, (current) =>
-        withInstance(
-          current as Json,
-          provider.instanceId,
-          change(instanceOf(current as Json, provider.instanceId, provider.driver)),
-        ),
-      ).then(load, (cause) => {
+      changeInstance(provider, change).catch((cause) => {
         host.status(`Could not save ${provider.instanceId}: ${errorText(cause)}`, "error");
       }),
     );
   };
+
+  const entries = providerEntries({
+    host,
+    change: changeInstance,
+    instance: (owner) => instanceOf(settings, owner.instanceId, owner.driver),
+    settings: () => settings,
+    secretRefs: () => secretRefs,
+  });
 
   const save = (provider: WireProvider, field: ProviderField, text: string) =>
     edit(provider, (instance) => {
@@ -500,21 +473,48 @@ export function providersSection(host: SectionHost): SettingsSection {
       return Object.keys(config).length > 0 ? { ...rest, config } : rest;
     });
 
-  /** What a value read from a secret provider shows: the provider's name and the reference. */
-  const referenceText = (secret: SecretReference) => {
-    const from = secretProvidersOf(settings).find((known) => known.id === secret.provider);
-    return `from ${from?.label ?? secret.provider} · ${secret.reference}`;
+  /**
+   * Saves a secret the user typed. The page never shows what it holds, so an empty entry is
+   * no change to it: `removeSecretRow` clears one.
+   */
+  const saveSecret = (provider: WireProvider, field: ProviderField, text: string) => {
+    if (fieldValue(field, text) === "") host.status(`${field.label} was not changed.`);
+    else {
+      picker = null;
+      save(provider, field, text);
+    }
   };
 
-  /** Opens the choice of where a secret value comes from: typed in, or a secret provider. */
-  const choose = (kind: "variable" | "field", key: string, current: SecretReference | null) => {
-    picker = { kind, key };
-    host.refresh();
-    host.select(current === null ? "source-typed" : `source-${current.provider}`);
+  /** The row that forgets a secret setting, once the user agrees; none while it is not set. */
+  const removeSecretRow = (provider: WireProvider, field: ProviderField): SectionItem[] => {
+    const { instanceId, driver } = provider;
+    if (secretSettingOf(settings, instanceId, driver, field.key) === undefined) return [];
+    const remove = () => {
+      picker = null;
+      host.refresh();
+      host.select(`field-${field.key}`);
+      void host.track(
+        write((current) => withoutSetting(current, instanceId, driver, field.key)).catch((cause) =>
+          host.status(`Could not remove ${field.label}: ${errorText(cause)}`, "error"),
+        ),
+      );
+    };
+    return [
+      {
+        kind: "row",
+        id: `remove-field-${field.key}`,
+        label: `Remove ${field.label}`,
+        value: "",
+        run: () => host.confirm(`Remove ${field.label}? Its saved value is forgotten.`, remove),
+      },
+    ];
   };
 
   const fieldRow = (provider: WireProvider, field: ProviderField, config: Json): SectionItem => {
-    const stored = config[field.key];
+    const stored =
+      field.kind === "secret"
+        ? secretSettingOf(settings, provider.instanceId, provider.driver, field.key)
+        : config[field.key];
     const secret = field.kind === "secret" ? secretReferenceOf(stored) : null;
     const text =
       stored === undefined || stored === null || typeof stored === "object" ? "" : String(stored);
@@ -523,7 +523,7 @@ export function providersSection(host: SectionHost): SettingsSection {
     const option = field.options.find((candidate) => candidate.value === chosen);
     const shown =
       secret !== null
-        ? referenceText(secret)
+        ? referenceText(settings, secret)
         : field.kind === "secret"
           ? text === ""
             ? "not set"
@@ -531,7 +531,9 @@ export function providersSection(host: SectionHost): SettingsSection {
           : (option?.label ?? (text === "" ? "not set" : text));
     const run = () => {
       if (field.kind === "secret" && secretRefs) {
-        choose("field", field.key, secret);
+        picker = field.key;
+        host.refresh();
+        host.select(secret === null ? "source-typed" : `source-${secret.provider}`);
       } else if (field.kind === "choice" && field.options.length > 0) {
         const at = field.options.findIndex((candidate) => candidate.value === chosen);
         save(provider, field, field.options[(at + 1) % field.options.length]!.value);
@@ -543,139 +545,72 @@ export function providersSection(host: SectionHost): SettingsSection {
             placeholder: field.description,
             secret: field.kind === "secret",
           },
-          (typed) => save(provider, field, typed),
+          (typed) => (field.kind === "secret" ? saveSecret : save)(provider, field, typed),
         );
       }
     };
     return { kind: "row", id: `field-${field.key}`, label: field.label, value: shown, run };
   };
 
-  /** Saves one environment variable in place, leaving the others as the MC sent them. */
-  const saveVariable = (provider: WireProvider, name: string, next: Json) =>
-    edit(provider, (instance) => ({
-      ...instance,
-      environment: (Array.isArray(instance.environment) ? instance.environment : []).map(
-        (entry: unknown) => (object(entry).name === name ? next : entry),
+  /** Where the secret of the field `picker` names comes from: typed in, or a secret provider. */
+  const pickerPage = (provider: WireProvider, field: ProviderField): SectionItem[] => [
+    ...secretSourceRows(host, settings, {
+      name: field.label,
+      current: secretReferenceOf(
+        secretSettingOf(settings, provider.instanceId, provider.driver, field.key),
       ),
-    }));
-
-  const variableRow = (provider: WireProvider, variable: EnvironmentVariable): SectionItem => ({
-    kind: "row",
-    id: `env-${variable.name}`,
-    label: variable.name,
-    value:
-      variable.secret !== null
-        ? referenceText(variable.secret)
-        : variable.sensitive
-          ? variable.redacted || variable.value !== ""
-            ? "set"
-            : "not set"
-          : variable.value === ""
-            ? "empty"
-            : variable.value,
-    run: () => {
-      if (variable.sensitive && secretRefs) {
-        choose("variable", variable.name, variable.secret);
-        return;
-      }
-      host.ask(
-        {
-          label: variable.name,
-          value: variable.sensitive ? "" : variable.value,
-          trim: false,
-          secret: variable.sensitive,
-        },
-        (typed) =>
-          saveVariable(provider, variable.name, {
-            name: variable.name,
-            value: typed,
-            sensitive: variable.sensitive,
-          }),
-      );
-    },
-  });
-
-  /** Where the value `picker` names comes from: typed in, or read from a secret provider. */
-  const pickerPage = (
-    provider: WireProvider,
-    open: { readonly kind: "variable" | "field"; readonly key: string },
-    instance: Json,
-  ): SectionItem[] => {
-    const variable =
-      open.kind === "variable"
-        ? environmentOf(instance).find((known) => known.name === open.key)
-        : undefined;
-    const field =
-      open.kind === "field"
-        ? manifestFields(provider).find((known) => known.key === open.key)
-        : undefined;
-    const current =
-      variable?.secret ?? (field ? secretReferenceOf(object(instance.config)[field.key]) : null);
-    const name = variable?.name ?? field?.label ?? open.key;
-    // A typed value replaces the reference; the MC keeps a sensitive one to itself.
-    const saveTyped = (typed: string) => {
-      picker = null;
-      if (field) save(provider, field, typed);
-      else saveVariable(provider, open.key, { name: open.key, value: typed, sensitive: true });
-    };
-    const saveReference = (secret: SecretReference) => {
-      picker = null;
-      if (field) {
+      typed: (text) => saveSecret(provider, field, text),
+      reference: (secret) => {
+        picker = null;
         edit(provider, (current) => ({
           ...current,
           config: { ...object(current.config), [field.key]: secret },
         }));
-      } else {
-        // The settings keep only the provider and the reference: the value stored before is dropped.
-        saveVariable(provider, open.key, {
-          name: open.key,
-          value: "",
-          sensitive: true,
-          secret,
-        });
-      }
-    };
-    const items: SectionItem[] = [
-      { kind: "heading", text: `${name}: where its value comes from` },
-      {
-        kind: "row",
-        id: "source-typed",
-        label: "Type a value",
-        value: current === null ? "current" : "",
-        run: () => host.ask({ label: name, value: "", trim: false, secret: true }, saveTyped),
       },
-    ];
-    const sources = secretProvidersOf(settings);
-    for (const source of sources) {
-      const mine = current?.provider === source.id;
-      items.push({
-        kind: "row",
-        id: `source-${source.id}`,
-        label: `Read from ${source.label}`,
-        value: `${secretKindName(source.kind)}${mine ? ` · current: ${current!.reference}` : ""}`,
-        run: () =>
-          host.ask(
-            {
-              label: `Reference in ${source.label}`,
-              value: mine ? current!.reference : "",
-              placeholder: "op://vault/item/field",
-            },
-            (reference) => {
-              if (reference !== "") saveReference({ provider: source.id, reference });
-            },
-          ),
-      });
-    }
-    if (sources.length === 0) {
-      items.push({
-        kind: "note",
-        text: host.keyName("palette.open")
-          ? `No secret providers yet: add one on the Secrets page (${host.keyName("palette.open")}, "Secrets").`
-          : "No secret providers yet: add one on the Secrets page.",
-        tone: "dim",
-      });
-    }
-    return items;
+    }),
+    ...removeSecretRow(provider, field),
+  ];
+
+  /**
+   * Removes what the settings hold of an instance, once the user agrees: a built-in is back
+   * at its defaults, a custom one is gone.
+   */
+  const remove = (provider: WireProvider) => {
+    const { instanceId, driver } = provider;
+    const builtIn = instanceId === driver;
+    const name = provider.displayName ?? instanceId;
+    // The MC runs only Codex and Claude without being told to (`HalC2.Acp.enabled?/1`).
+    const turnsOff =
+      builtIn && provider.enabled !== false && driver !== "codex" && driver !== "claudeAgent"
+        ? ` ${name} is off by default, so it will be turned off.`
+        : "";
+    host.confirm(
+      `${builtIn ? `Reset ${name} to its defaults?` : `Delete ${name}?`} Its saved settings, including any custom binary path, will be removed.${turnsOff}`,
+      () => {
+        const config = object(instanceOf(settings, instanceId, driver).config);
+        const agentId = typeof config.agentId === "string" ? config.agentId.trim() : "";
+        const failed = (cause: unknown) =>
+          host.status(
+            `Could not ${builtIn ? "reset" : "delete"} ${name}: ${errorText(cause)}`,
+            "error",
+          );
+        void host.track(
+          write((current) => withoutInstance(current, instanceId, driver)).then(() => {
+            entries.forget(provider);
+            if (builtIn || driver !== "acpRegistry" || agentId === "") return;
+            // The MC decides from its own settings whether another instance still runs the agent.
+            return client.mcCall("server.uninstallAcpRegistryManagedBinary", { agentId }).then(
+              () => {},
+              (cause) =>
+                host.status(
+                  `Provider deleted, but managed files remain: ${errorText(cause)}`,
+                  "warning",
+                ),
+            );
+          }, failed),
+        );
+      },
+    );
   };
 
   /** Starts the instance afresh; the MC reads its secrets again only when asked to here. */
@@ -768,29 +703,35 @@ export function providersSection(host: SectionHost): SettingsSection {
     open: () => {
       leaveProvider();
       openId = null;
-      stopProviders?.();
-      // Availability changes as the MC reads secrets: follow it while the page is open.
-      stopProviders =
-        client.subscribeProviders?.((next) => {
-          providers = [...(next as unknown as WireProvider[])];
-          host.refresh();
-        }) ?? null;
-      load();
+      stopFollowing?.();
+      // Availability changes as the MC reads secrets, and the settings as other clients
+      // save theirs: follow both while the page is open.
+      const stopProviders = client.subscribeProviders?.((next) => {
+        providers = [...(next as unknown as WireProvider[])];
+        host.refresh();
+      });
+      const stopSettings = client.subscribeServerSettings?.(() => void load());
+      stopFollowing = () => {
+        stopProviders?.();
+        stopSettings?.();
+      };
+      void load();
     },
     close: () => {
       leaveProvider();
-      stopProviders?.();
-      stopProviders = null;
+      stopFollowing?.();
+      stopFollowing = null;
       generation += 1;
     },
     back: () => {
       if (picker !== null) {
-        const key = picker.kind === "variable" ? `env-${picker.key}` : `field-${picker.key}`;
+        const key = `field-${picker}`;
         picker = null;
         host.refresh();
         host.select(key);
         return true;
       }
+      if (entries.back()) return true;
       if (openId === null) return false;
       leaveProvider();
       openId = null;
@@ -830,11 +771,11 @@ export function providersSection(host: SectionHost): SettingsSection {
         return { title: "providers", items };
       }
       const instance = instanceOf(settings, provider.instanceId, provider.driver);
-      if (picker !== null) {
-        return { title: "providers", items: [...items, ...pickerPage(provider, picker, instance)] };
-      }
       const config = object(instance.config);
       const fields = manifestFields(provider);
+      const picked = fields.find((field) => field.key === picker);
+      const inner = picked ? pickerPage(provider, picked) : entries.page(provider);
+      if (inner !== null) return { title: "providers", items: [...items, ...inner] };
       items.push({ kind: "heading", text: provider.displayName ?? provider.instanceId });
       items.push({
         kind: "row",
@@ -883,12 +824,24 @@ export function providersSection(host: SectionHost): SettingsSection {
         if (field.description !== "") {
           items.push({ kind: "note", indent: 2, text: field.description, tone: "dim" });
         }
+        // Where secrets can be read from a secret provider, the field's own page has this row.
+        if (field.kind === "secret" && !secretRefs) {
+          items.push(...removeSecretRow(provider, field));
+        }
       }
-      const variables = environmentOf(instance);
-      if (variables.length > 0) {
-        items.push({ kind: "blank" });
-        items.push({ kind: "heading", text: "Environment" });
-        for (const variable of variables) items.push(variableRow(provider, variable));
+      items.push(...entries.rows(provider));
+      const builtIn = provider.instanceId === provider.driver;
+      if (!builtIn || hasInstance(settings, provider.instanceId)) {
+        items.push(
+          { kind: "blank" },
+          {
+            kind: "row",
+            id: "remove-instance",
+            label: builtIn ? "Reset to defaults" : "Delete this instance",
+            value: "",
+            run: () => remove(provider),
+          },
+        );
       }
       return { title: "providers", items };
     },

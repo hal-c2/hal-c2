@@ -61,7 +61,11 @@ function fakeSdk(updates: ReadonlyArray<InteractionUpdate>) {
         cancelled = () => resolve({ status: "cancelled" });
       });
       return {
-        wait: () => (message.includes("wait") ? stopped : Promise.resolve({ status: "finished" })),
+        // What the client asked last decides, not an interrupted request carried before it.
+        wait: () =>
+          !message.startsWith("/") && message.split("\n\n").at(-1)?.includes("wait")
+            ? stopped
+            : Promise.resolve({ status: "finished" }),
         cancel: async () => cancelled?.(),
       };
     },
@@ -391,6 +395,44 @@ describe("Cursor over ACP", () => {
     expect(out.find((m) => m.id === 100)).toMatchObject({ result: {} });
   });
 
+  it("gives a probe's model list the longer wait its checks are given", async () => {
+    const open = async (_meta: object) => {
+      const { sdk } = fakeSdk([]);
+      await sdk.store.save(credentials);
+      const answers: Array<() => void> = [];
+      const out: Array<Record<string, unknown>> = [];
+      const acp = makeCursorAcp({
+        host: { env: { HOME: "/nonexistent" } },
+        sdk: {
+          ...sdk,
+          listModels: async (key) => {
+            await new Promise<void>((resolve) => answers.push(resolve));
+            return sdk.listModels(key);
+          },
+        },
+        mode: "full-access",
+        catalogTimeoutMs: 1,
+        write: (m) => out.push(m as never),
+      });
+      const opening = acp.receive({
+        id: 1,
+        method: "session/new",
+        params: { cwd: "/work", _meta },
+      });
+      // Both of the short waits are over by now; the longer one is not.
+      // @effect-diagnostics-next-line globalTimers:off - a plain timer outlasts the agent's own.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (const answer of answers) answer();
+      await opening;
+      return (out.find((m) => m.id === 1) as { result?: any }).result._meta.catalogError;
+    };
+
+    expect(await open({ probe: true })).toBe("timeout");
+    expect(await open({ probe: true, catalogTimeoutMs: 60_000 })).toBeUndefined();
+    // A thread's own session never waits longer.
+    expect(await open({ catalogTimeoutMs: 60_000 })).toBe("timeout");
+  });
+
   it("asks for a model list that timed out once more, for a probe alone", async () => {
     // What each read does, in turn: hang, fail or (when none is left) answer.
     const open = async (reads: Array<"hang" | "fail">, params: object) => {
@@ -433,27 +475,29 @@ describe("Cursor over ACP", () => {
     expect(await open(["hang"], {})).toMatchObject({ asked: 1, error: "timeout" });
   });
 
-  it("sends only a bounded tail of a running shell's output per delta", () => {
-    const texts: Array<string> = [];
-    const updates = makeUpdateTranslator((update) => {
-      const content = (update as { content?: Array<{ content?: { text?: string } }> }).content;
-      const text = content?.[0]?.content?.text;
-      if (text !== undefined) texts.push(text);
-    });
+  it("passes on what a running shell prints as it prints it, and nothing twice", () => {
+    const seen: Array<unknown> = [];
+    const updates = makeUpdateTranslator((update) => seen.push(update));
     const push = (update: unknown) => updates(update as InteractionUpdate);
-    push({
-      type: "tool-call-started",
-      callId: "s1",
-      toolCall: { type: "shell", args: { command: "yes" } },
-    });
-    const big = "x".repeat(300 * 1024);
-    push({ type: "shell-output-delta", event: { text: big } });
-    push({ type: "shell-output-delta", event: { text: "tail-end" } });
+    const shell = { type: "shell", args: { command: "npm test" } };
+    push({ type: "shell-output-delta", event: { case: "stdout", value: { data: "too early" } } });
+    push({ type: "tool-call-started", callId: "s1", toolCall: shell });
+    seen.length = 0;
+    // The shapes the SDK sends: an empty chunk has no `data`.
+    push({ type: "shell-output-delta", event: { case: "start", value: {} } });
+    push({ type: "shell-output-delta", event: { case: "stdout", value: { data: "one\n" } } });
+    push({ type: "shell-output-delta", event: { case: "stdout", value: {} } });
+    push({ type: "shell-output-delta", event: { case: "stderr", value: { data: "two\n" } } });
+    push({ type: "shell-output-delta", event: { case: "exit", value: { code: 1 } } });
+    push({ type: "shell-output-delta", event: {} });
 
-    expect(texts[0]?.length).toBe(256 * 1024);
-    // The second delta carries the bounded tail, not everything again.
-    expect(texts[1]?.length).toBe(256 * 1024);
-    expect(texts[1]?.endsWith("tail-end")).toBe(true);
+    const printed = (outputDelta: string) => ({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "s1",
+      status: "in_progress",
+      _meta: { outputDelta },
+    });
+    expect(seen).toEqual([printed("one\n"), printed("two\n")]);
   });
 
   it("forwards Cursor's error code, and only rewrites a model the account does not offer", async () => {
@@ -727,6 +771,65 @@ describe("Cursor over ACP", () => {
     await running;
     expect(sent.map((s) => s.message)).toEqual(["wait here"]);
     expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+  });
+
+  // Upstream #32583: Cursor drops a cancelled run, its prompt too, from the agent's history.
+  describe("a prompt that was interrupted", () => {
+    const opened = async () => {
+      const { sdk, sent } = fakeSdk([]);
+      await sdk.store.save(credentials);
+      const { acp, call } = client(sdk);
+      await call("session/new", { cwd: "/work" });
+      const params = (text: string) => ({
+        sessionId: "agent-1",
+        prompt: [{ type: "text", text }],
+      });
+      const interrupt = async (text: string) => {
+        const running = call("session/prompt", params(text));
+        await settle();
+        await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
+        await running;
+      };
+      const say = (text: string) => call("session/prompt", params(text));
+      return { sent: () => sent.map((s) => s.message), interrupt, say, call };
+    };
+
+    it("goes with the next message, and with that one alone", async () => {
+      const { sent, interrupt, say } = await opened();
+      await interrupt("a story about a dog, wait");
+      await say("no, a pig");
+      await say("now a cow");
+      const [, steer, later] = sent();
+      expect(steer).toMatch(/was interrupted[\s\S]*a story about a dog, wait[\s\S]*\n\nno, a pig$/);
+      expect(later).toBe("now a cow");
+    });
+
+    it("is carried on by a steer that is interrupted too", async () => {
+      const { sent, interrupt, say } = await opened();
+      await interrupt("a story about a dog, wait");
+      await interrupt("a pig, wait");
+      await say("in verse");
+      expect(sent()[2]).toMatch(/a dog, wait[\s\S]*a pig, wait[\s\S]*\n\nin verse$/);
+      expect(String(sent()[2]).match(/was interrupted/g)).toHaveLength(1);
+    });
+
+    it("waits out a compaction, and follows a slash command", async () => {
+      const { sent, interrupt, say } = await opened();
+      await interrupt("a story about a dog, wait");
+      await say("/compact");
+      await say("/review");
+      await say("/review");
+      expect(sent()[1]).toBe("/compress");
+      expect(sent()[2]).toMatch(/^\/review\n\n[\s\S]*was interrupted[\s\S]*a dog, wait$/);
+    });
+
+    it("is still there once the client opened the session again", async () => {
+      const { sent, interrupt, say, call } = await opened();
+      await interrupt("a story about a dog, wait");
+      await call("session/load", { sessionId: "agent-1", cwd: "/work" });
+      await say("no, a pig");
+      expect(sent()[1]).toContain("a story about a dog, wait");
+    });
   });
 });
 

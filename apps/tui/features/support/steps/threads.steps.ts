@@ -542,7 +542,10 @@ step("only {string} is listed", async (ctx: World, title: string) => {
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-/** A thread in the sidebar, or a row of the palette, folder browser or picker open over it. */
+/**
+ * A thread in the sidebar, or a row of the palette, folder browser, picker (a branch) or settings
+ * page open over it.
+ */
 step("{string} is listed", async (ctx: World, name: string) => {
   const picker = select(ctx);
   const folders = ctx.host!.state.get("addProject") as TuiAddProjectState;
@@ -552,6 +555,10 @@ step("{string} is listed", async (ctx: World, name: string) => {
     expect(palette(ctx).commands.map((command) => command.title)).toContain(name);
   } else if (picker.open) {
     expect(picker.options.map((option) => option.label)).toContain(name);
+  } else if (sectionState(ctx).open) {
+    expect(sectionState(ctx).rows.some((row) => row.selectable && row.text.includes(name))).toBe(
+      true,
+    );
   } else return expectListed(ctx, name);
   expect(await snapshot(ctx)).toContain(name);
 });

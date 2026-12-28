@@ -198,6 +198,31 @@ instance can have its own environment variables, such as API keys or a custom
 base URL. Mark secret values as sensitive; after saving, HAL-C2 does not display
 their original values.
 
+### Give a slow provider longer to answer
+
+HAL-C2 checks each provider by starting it and waiting a set time for its version,
+account and models. On a slow or busy machine a working provider can miss that time and
+show as not responding. To wait longer, set the provider's variable to a number of
+milliseconds:
+
+| Provider            | Variable                               |
+| ------------------- | -------------------------------------- |
+| Codex               | `HAL_C2_CODEX_PROBE_TIMEOUT_MS`        |
+| Claude              | `HAL_C2_CLAUDE_PROBE_TIMEOUT_MS`       |
+| Cursor              | `HAL_C2_CURSOR_PROBE_TIMEOUT_MS`       |
+| Grok Build          | `HAL_C2_GROK_PROBE_TIMEOUT_MS`         |
+| OpenCode            | `HAL_C2_OPENCODE_PROBE_TIMEOUT_MS`     |
+| Antigravity         | `HAL_C2_ANTIGRAVITY_PROBE_TIMEOUT_MS`  |
+| Pi                  | `HAL_C2_PI_PROBE_TIMEOUT_MS`           |
+| Muse Code           | `HAL_C2_MUSE_PROBE_TIMEOUT_MS`         |
+| ACP Registry agents | `HAL_C2_ACP_REGISTRY_PROBE_TIMEOUT_MS` |
+
+Set it in the provider instance's environment variables, or for every instance in
+[the service's variables](./background-service.md#environment-variables-for-the-service),
+for example `HAL_C2_CODEX_PROBE_TIMEOUT_MS=60000`. It only makes a check wait longer: a
+value below the usual time, or one that is not a whole number of milliseconds, changes
+nothing. A provider that really is stuck then takes that much longer to show as such.
+
 For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 [Claude](./providers-claude.md), [OpenCode](./opencode.md),
 [Antigravity](./antigravity.md), [Pi](./pi.md), and

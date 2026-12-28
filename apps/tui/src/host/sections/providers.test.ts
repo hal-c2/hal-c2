@@ -104,7 +104,7 @@ describe("providers settings", () => {
   });
 
   /** A host on a fake MC whose one provider is grok, with `fields`, and the settings document it writes. */
-  function grokHost(settings: Record<string, unknown>, fields: unknown[]) {
+  function grokHost(settings: Record<string, unknown>, fields: unknown[], capabilities = {}) {
     const fake = fakeClient({
       getServerConfig: (async () => ({
         settings: {},
@@ -117,7 +117,7 @@ describe("providers settings", () => {
             instanceSettings: fields,
           },
         ],
-        environment: { environmentId: "here", label: "Here", capabilities: {} },
+        environment: { environmentId: "here", label: "Here", capabilities },
       })) as never,
     });
     const document = { settings, version: 1 };
@@ -133,7 +133,7 @@ describe("providers settings", () => {
       log: () => {},
     });
     fake.connect();
-    return { host, document };
+    return { host, document, fake };
   }
 
   /** Two Codex instances, neither signed in, whose sign-ins the test counts. */
@@ -476,5 +476,166 @@ describe("providers settings", () => {
     await host.settled();
     expect(document.settings.providerInstances).toEqual({ grok: { driver: "grok" } });
     host.destroy();
+  });
+
+  describe("a setting kept as a secret", () => {
+    const FIELDS = [
+      { key: "apiKey", label: "API key", type: "secret", clearWhenEmpty: "persist" },
+      { key: "binaryPath", label: "Binary path", type: "text" },
+    ];
+    // What the MC sends in place of a stored secret, and a reference to one it reads elsewhere.
+    const STORED = "••••••";
+    const REFERENCE = { provider: "work", reference: "op://vault/item/field" };
+    const ways = [
+      { way: "typed on the form", apiKey: STORED, secretReferences: false },
+      { way: "typed on its own page", apiKey: STORED, secretReferences: true },
+      { way: "read from a secret provider", apiKey: REFERENCE, secretReferences: true },
+    ];
+
+    async function openGrok(settings: Record<string, unknown>, secretReferences: boolean) {
+      const { host, document, fake } = grokHost(settings, FIELDS, { secretReferences });
+      const act = async (action: string, args: object = {}) => {
+        host.dispatch(action, args);
+        await host.settled();
+      };
+      const page = () => host.state.get("settingsSection") as TuiSettingsSectionState;
+      const rows = () => page().rows.map((row) => row.id);
+      await act("section.open", { id: "providers" });
+      await act("section.activate", { id: "provider-grok" });
+      return { host, document, fake, act, page, rows };
+    }
+
+    const held = (apiKey: unknown) => ({
+      secretProviders: { work: { kind: "one_password", label: "Work", config: {} } },
+      providerInstances: { grok: { driver: "grok", config: { apiKey, binaryPath: "/bin/grok" } } },
+    });
+
+    for (const { way, apiKey, secretReferences } of ways) {
+      it.each(["", "  "])(`keeps its value when "%s" is entered over it (${way})`, async (text) => {
+        const { host, document, act } = await openGrok(held(apiKey), secretReferences);
+        await act("section.activate", { id: "field-apiKey" });
+        if (secretReferences) await act("section.activate", { id: "source-typed" });
+        await act("section.input.submit", { text });
+        expect(document).toEqual({ settings: held(apiKey), version: 1 });
+        expect(JSON.stringify(host.state.get("status"))).toContain("API key was not changed.");
+        host.destroy();
+      });
+
+      it(`is removed once the user agrees (${way})`, async () => {
+        const { host, document, act, page, rows } = await openGrok(held(apiKey), secretReferences);
+        const remove = async () => {
+          if (secretReferences) await act("section.activate", { id: "field-apiKey" });
+          await act("section.activate", { id: "remove-field-apiKey" });
+        };
+        await remove();
+        expect(page().confirm?.lines.join(" ")).toContain("Remove API key?");
+        await act("section.confirm.no");
+        expect(document.version).toBe(1);
+        if (secretReferences) await act("section.back");
+        await remove();
+        await act("section.confirm.yes");
+        expect(document.settings.providerInstances).toEqual({
+          grok: { driver: "grok", config: { binaryPath: "/bin/grok" } },
+        });
+        // Back on the form, which has nothing left to remove.
+        expect(page().selectedId).toBe("field-apiKey");
+        expect(page().rows.find((row) => row.id === "field-apiKey")?.text).toContain("not set");
+        expect(rows()).not.toContain("remove-field-apiKey");
+        host.destroy();
+      });
+    }
+
+    it("is removed from a built-in's old slot too, which the MC falls back to", async () => {
+      const { host, document, act } = await openGrok(
+        {
+          providers: { grok: { apiKey: STORED, enabled: true }, codex: { enabled: true } },
+          providerInstances: { grok: { driver: "grok", config: { apiKey: STORED } } },
+        },
+        false,
+      );
+      await act("section.activate", { id: "remove-field-apiKey" });
+      await act("section.confirm.yes");
+      expect(document.settings).toEqual({
+        providers: { grok: { enabled: true }, codex: { enabled: true } },
+        providerInstances: { grok: { driver: "grok" } },
+      });
+      host.destroy();
+    });
+
+    // The MC falls back to the slot where the instance has none of its own, or a blank one.
+    for (const own of [{}, { config: { apiKey: " " } }]) {
+      for (const { way, apiKey, secretReferences } of ways) {
+        it(`is shown and removed from an old slot under ${JSON.stringify(own)} (${way})`, async () => {
+          const { host, document, act, page } = await openGrok(
+            {
+              providers: { grok: { apiKey } },
+              providerInstances: { grok: { driver: "grok", ...own } },
+            },
+            secretReferences,
+          );
+          const shown = () => page().rows.find((row) => row.id === "field-apiKey")?.text;
+          expect(shown()).toContain(apiKey === REFERENCE ? REFERENCE.reference : "set");
+          expect(shown()).not.toContain("not set");
+          if (secretReferences) await act("section.activate", { id: "field-apiKey" });
+          await act("section.activate", { id: "remove-field-apiKey" });
+          await act("section.confirm.yes");
+          expect(document.settings).toEqual({
+            providers: { grok: {} },
+            providerInstances: { grok: { driver: "grok" } },
+          });
+          expect(shown()).toContain("not set");
+          host.destroy();
+        });
+      }
+    }
+
+    it("a change that saved still shows when reading the settings back fails", async () => {
+      const { host, document, fake, act, page } = await openGrok(held(STORED), false);
+      const readBack = fake.settings.hold("hal-c2.writeSettings");
+      await Promise.all([
+        act("section.activate", { id: "add-variable" })
+          .then(() => act("section.input.submit", { text: "ENDPOINT" }))
+          .then(() => act("section.input.submit", { text: "https://example.test" })),
+        readBack.arrived.then(() => {
+          (fake.client as { getServerConfig: unknown }).getServerConfig = async () => {
+            throw new Error("connection lost");
+          };
+          readBack.release();
+        }),
+      ]);
+      const row = page().rows.find((each) => each.id === "env-ENDPOINT")?.text;
+      expect(row).toContain("https://example.test");
+      expect(row).not.toContain("saving");
+      expect(page().lines.join("\n")).toContain("connection lost");
+      expect(fake.settings.callsTo("hal-c2.writeSettings")).toHaveLength(1);
+      expect(document.version).toBe(2);
+      host.destroy();
+    });
+
+    it("resetting the provider forgets a secret that failed to save", async () => {
+      const { host, fake, act, page, rows } = await openGrok(held(STORED), false);
+      const failing = fake.settings.hold("hal-c2.writeSettings");
+      await Promise.all([
+        act("section.activate", { id: "add-secret-variable" })
+          .then(() => act("section.input.submit", { text: "TOKEN" }))
+          .then(() => act("section.input.submit", { text: "s3cret" })),
+        failing.arrived.then(() => failing.release(new Error("disk full"))),
+      ]);
+      expect(page().rows.find((row) => row.id === "env-TOKEN")?.text).toContain("disk full");
+      await act("section.activate", { id: "remove-instance" });
+      await act("section.confirm.yes");
+      expect(rows()).not.toContain("env-TOKEN");
+      host.destroy();
+    });
+
+    it("still clears a setting that is no secret when it is emptied", async () => {
+      const { host, document, act } = await openGrok(held(STORED), false);
+      await act("section.activate", { id: "field-binaryPath" });
+      await act("section.input.submit", { text: "" });
+      expect(document.settings.providerInstances).toEqual({
+        grok: { driver: "grok", config: { apiKey: STORED } },
+      });
+      host.destroy();
+    });
   });
 });

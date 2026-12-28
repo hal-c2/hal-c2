@@ -67,6 +67,12 @@ should use in the prompt itself. The marking does not stop the agent from
 following what the request says, so give a task that anyone can call only the
 access it needs.
 
+In the terminal, a webhook task's editor also takes filters, such as
+`body.action equals opened`: the task runs only for requests that match all of
+them. Put a value in quotes when spaces around it count, as in
+`body.text startsWith "deploy "`. Its **Duplicate request key**, such as `{{headers.x-github-delivery}}`,
+drops a request a sender repeats within seven days.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the
