@@ -100,6 +100,31 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert "grok" in drivers
   end
 
+  test "the providers follow each other in one order, each one's instances by name", %{
+    tmp_dir: dir
+  } do
+    agent = Path.join(dir, "agent")
+    File.write!(agent, "#!/bin/sh\nexit 1\n")
+    File.chmod!(agent, 0o755)
+    ids = ~w(cursor grok opencode antigravity)
+    Application.put_env(:hal_c2, :acp_commands, Map.new(ids ++ ["grok-b"], &{&1, [agent]}))
+    on_exit(fn -> Application.delete_env(:hal_c2, :acp_commands) end)
+
+    {:ok, _} =
+      HalC2.Settings.update(fn settings ->
+        Map.put(settings, "providerInstances", %{
+          "b" => %{"driver" => "codex"},
+          "a" => %{"driver" => "claudeAgent"},
+          "grok-b" => %{"driver" => "grok"}
+        })
+      end)
+
+    listed = Enum.map(HalC2.Environment.providers(), & &1["instanceId"])
+
+    assert listed -- ["pi", "muse"] ==
+             ~w(codex b claudeAgent a cursor grok grok-b opencode antigravity)
+  end
+
   # Cursor, not Grok: a fallback that still hard-coded Grok out would pass a Grok-absent test.
   test "without the plugin host, a provider is not offered when its bundled plugin is absent", %{
     tmp_dir: dir
