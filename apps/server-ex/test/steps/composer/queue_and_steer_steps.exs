@@ -241,6 +241,47 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     context
   end
 
+  # Codex refuses the message, so the MC puts it back first in the queue and asks the turn to
+  # stop. This Codex acknowledges the stop and works on, so the message stays queued.
+  step "the user sent {string} now from the queue and it went back to the queue",
+       %{args: [text]} = context do
+    title = "Returned message"
+    World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    World.put_app_env(:codex_interrupt_deadline_ms, 120_000)
+    reject = Path.join(context.mc.home, "reject-steer")
+    File.write!(reject, "")
+
+    context =
+      context
+      |> World.create_thread(title, nil, %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+      |> Map.put(:current, title)
+
+    {{:ok, _}, context} = World.send_message(context, title, "wait for it")
+    World.await_runs(context, title, ["running"])
+    context = queue_all(context, ["another", text])
+    context = context |> Map.put(:queued_run, queued_run(context, text)) |> promote()
+
+    World.await_runs(context, title, ["running", "queued", "queued"])
+    assert queue_texts(context) == [text, "another"]
+    assert shown(context, text) == 0
+    File.rm!(reject)
+    context
+  end
+
+  step "the user sends {string} now again", %{args: [text]} = context do
+    context = context |> Map.put(:queued_run, queued_run(context, text)) |> promote()
+    steered_into_working_run(context, text)
+  end
+
+  step "{string} is shown once in the conversation and no longer in the queue",
+       %{args: [text]} = context do
+    assert shown(context, text) == 1
+    refute text in queue_texts(context)
+    context
+  end
+
   step "{string} is still queued and not shown in the conversation", %{args: [text]} = context do
     assert text in queue_texts(context)
     assert shown(context, text) == 0
@@ -477,6 +518,110 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     context
   end
 
+  step "Claude is streaming a reply to a turn", context do
+    title = "Streaming reply"
+
+    context =
+      context
+      |> World.create_thread(title, nil, %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6"}
+      })
+      |> Map.put(:current, title)
+
+    {{:ok, _}, context} = World.send_message(context, title, "stream halfway")
+    World.await_thread(context, title, &(cut_reply(&1)["streaming"] == true))
+    Map.put(context, :working_run, running_run(context)["id"])
+  end
+
+  step "the user steers the running turn and cuts off that streaming reply", context do
+    {{:ok, _}, context} =
+      World.send_message(context, World.current(context), "stop there", %{
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    steered_into_working_run(context, "stop there")
+  end
+
+  # The turn goes on to its own answer, which is whole.
+  step "the cut-off Claude reply is marked as interrupted", context do
+    title = World.current(context)
+    World.await_runs(context, title, ["completed"])
+    state = World.stream(context, title)
+    assert %{"status" => "interrupted", "streaming" => false} = cut_reply(state)
+
+    assert %{"status" => "completed"} =
+             state
+             |> StreamState.list("turn-item")
+             |> Enum.find(&(&1["type"] == "assistant_message" and &1["text"] =~ "steered: "))
+
+    context
+  end
+
+  # A finished turn shows "shared.png", and a fork of it holds a copy of its own.
+  step "a queued message carries a unique attachment and another attachment also shown in thread history or a live fork",
+       context do
+    title = "Shared attachment"
+
+    context =
+      context
+      |> World.create_thread(title, nil, %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+      |> Map.put(:current, title)
+
+    {shared, context} = upload(context, "shared.png")
+
+    {{:ok, _}, context} =
+      World.send_message(context, title, "look at this", %{"attachments" => [shared]})
+
+    World.await_runs(context, title, ["completed"])
+    [shared] = attachments(context, context.last_message_id)
+    context = World.fork(context, title, 1, "Fork")
+    assert {:ok, _} = context.reply
+
+    {{:ok, _}, context} = World.send_message(context, title, "wait for it")
+    World.await_runs(context, title, ["completed", "running"])
+    {unique, context} = upload(context, "unique.png")
+
+    {{:ok, _}, context} =
+      World.send_message(context, title, "and these", %{"attachments" => [unique, shared]})
+
+    [unique, ^shared] = attachments(context, context.last_message_id)
+    assert File.exists?(HalC2.Attachments.path(unique))
+    Map.merge(context, %{unique: HalC2.Attachments.path(unique), shared: shared})
+  end
+
+  step "the user saves an edit that removes both attachments from the queued message", context do
+    context =
+      queue_command(context, "queued-run.edit", queued_run(context, "and these"), %{
+        "text" => "never mind these",
+        "attachments" => []
+      })
+
+    assert attachments(context, context.last_message_id) == []
+    context
+  end
+
+  step "the unique attachment file is scheduled for cleanup and removed", context do
+    refute File.exists?(context.unique)
+    context
+  end
+
+  step "the attachment still referenced by thread history or a live fork is kept", context do
+    forked =
+      for message <- StreamState.list(World.stream(context, "Fork"), "message"),
+          attachment <- message["attachments"] || [],
+          do: attachment
+
+    assert [%{"name" => "shared.png"}] = forked
+
+    for attachment <- [context.shared | forked],
+        do: assert(File.read!(HalC2.Attachments.path(attachment)) == "shared.png")
+
+    context
+  end
+
   # The follow-up setting is the client's: with it on steer, a message sent during a turn
   # goes out as the desktop's composer sends it (`deliveryIntent` steer), and the MC
   # decides whether the running turn can take it.
@@ -628,6 +773,38 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     |> World.stream(World.current(context))
     |> HalC2.Projection.Timeline.visible_items(resolve)
     |> Enum.count(&(&1["type"] == "user_message" and &1["text"] == text))
+  end
+
+  defp cut_reply(state) do
+    state
+    |> StreamState.list("turn-item")
+    |> Enum.find(&(&1["type"] == "assistant_message" and &1["text"] =~ "Half an answer"))
+  end
+
+  defp attachments(context, message_id) do
+    state = World.stream(context, World.current(context))
+    StreamState.get(state, "message")[message_id]["attachments"]
+  end
+
+  # An uploaded image whose bytes are its name.
+  defp upload(context, name) do
+    {%{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}, context} =
+      World.call!(context, "attachments.createUploadUrl", %{
+        "type" => "image",
+        "name" => name,
+        "mimeType" => "image/png",
+        "sizeBytes" => byte_size(name)
+      })
+
+    :ok = HalC2.Attachments.store(token, name)
+
+    {%{
+       "type" => "image",
+       "id" => id,
+       "name" => name,
+       "mimeType" => "image/png",
+       "sizeBytes" => byte_size(name)
+     }, context}
   end
 
   defp queue_command(context, type, run, fields) do

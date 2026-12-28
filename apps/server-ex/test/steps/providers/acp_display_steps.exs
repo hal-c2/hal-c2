@@ -626,6 +626,50 @@ defmodule HalC2.Steps.Providers.AcpDisplay do
     context
   end
 
+  # --- a turn's tokens ----------------------------------------------------------------------
+
+  @used %{"totalTokens" => 2_612, "inputTokens" => 2_432, "outputTokens" => 180}
+
+  step "the GLM agent from the registry reports the tokens each prompt used", context do
+    ctx = context |> Acp.ready() |> Acp.publish()
+    Acp.publish(ctx, [Acp.acme_agent(ctx, id: "glm-acp-agent")])
+    Acp.run_as(ctx, "glm", "glm")
+    Acp.control(ctx, "glm", %{"promptUsage" => @used})
+    Acp.add_registry_instance("glm", "glm-acp-agent")
+    ctx
+  end
+
+  step "a turn on it completes having used 2432 input and 180 output tokens", context do
+    ctx = Acp.launch(context, "Acme", "glm", "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the turn's token usage is 2432 input and 180 output tokens", context do
+    assert [%{"turnTokenUsage" => usage}] = entities(context, "provider-turn")
+
+    assert %{"usageStatus" => "complete", "inputTokens" => 2_432, "outputTokens" => 180} = usage
+    context
+  end
+
+  # It does report a usage, so recording that would be the guess.
+  step "{string} is not known to report the tokens each prompt used", context do
+    context |> acme() |> Acp.control("acme", %{"promptUsage" => @used})
+  end
+
+  step "a turn on {string} completes", context do
+    ctx = run(context, [])
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the turn's token usage is unavailable", context do
+    assert [%{"turnTokenUsage" => usage}] = entities(context, "provider-turn")
+    assert usage["usageStatus"] == "unavailable"
+    refute Map.has_key?(usage, "inputTokens")
+    context
+  end
+
   step "switching the thread to another provider is not refused for lack of context allowance",
        context do
     Acp.run_as(context, "other", "other")
@@ -638,6 +682,77 @@ defmodule HalC2.Steps.Providers.AcpDisplay do
       assert [_ | _] = Acp.requests(context, instance, "session/prompt")
     end
 
+    context
+  end
+
+  # --- output an agent replaces ----------------------------------------------------------------
+
+  step "a tool in the root session streamed partial output", context do
+    index = %{"title" => "Index", "kind" => "other", "status" => "in_progress"}
+
+    script = [
+      call("index", index),
+      change("index", %{"content" => printed("a partial line")})
+    ]
+
+    ctx = context |> acme() |> hold(script)
+    assert [%{"output" => "a partial line"}] = of_type(ctx, "dynamic_tool")
+    interrupt(ctx)
+    Map.put(ctx, :script, script)
+  end
+
+  step "the agent replaces its content with the final result", context do
+    final = change("index", %{"status" => "completed", "content" => printed("the result")})
+    run(context, context.script ++ [final])
+  end
+
+  step "only the final result appears as output", context do
+    assert %{"status" => "completed", "output" => "the result"} =
+             context |> of_type("dynamic_tool") |> List.last()
+
+    context
+  end
+
+  step "an ACP tool streams text followed by a patch", context do
+    patch = %{"type" => "diff", "path" => "notes.txt", "oldText" => "old\n", "newText" => "new\n"}
+    index = %{"title" => "Rewrite", "kind" => "other", "status" => "in_progress"}
+
+    context
+    |> acme()
+    |> run([
+      call("rewrite", index),
+      change("rewrite", %{"content" => printed("Rewriting notes")}),
+      change("rewrite", %{
+        "status" => "completed",
+        "content" => printed("Rewriting notes") ++ [patch]
+      })
+    ])
+  end
+
+  step "the output includes the text followed by the patch", context do
+    assert [%{"output" => output}] = of_type(context, "dynamic_tool")
+    assert output == "Rewriting notes\nnotes.txt\n--- before\nold\n\n+++ after\nnew\n"
+    context
+  end
+
+  step "an ACP v1 agent sends a null name while updating a named tool call", context do
+    named = %{"title" => "Look it up", "name" => "lookup", "kind" => "other"}
+    nameless = %{"name" => nil, "title" => nil, "status" => "completed"}
+
+    context
+    |> acme()
+    |> run([
+      call("kept", Map.put(named, "status", "completed")),
+      call("nulled", Map.put(named, "status", "in_progress")),
+      change("nulled", nameless)
+    ])
+  end
+
+  step "the call keeps its original name", context do
+    assert [kept, nulled] = of_type(context, "dynamic_tool")
+    assert is_binary(kept["toolName"])
+    fields = ~w(toolName title status)
+    assert Map.take(nulled, fields) == Map.take(kept, fields)
     context
   end
 end

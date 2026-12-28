@@ -30,6 +30,28 @@ defmodule HalC2.SecretProvidersTest do
              [{"ag", @ref}, {"claudeAgent", @ref}, {"opencode", @ref}]
   end
 
+  test "a reference given outside settings says why it cannot be read" do
+    settings = %{"secretProviders" => %{"work" => @work, "vault" => @vault}}
+
+    assert SecretProviders.reference_issue(settings, @ref) == nil
+
+    for {reference, reason} <- [
+          {%{"provider" => "gone", "reference" => "op://sesame/item/field"},
+           "No secret provider \"gone\""},
+          {%{"provider" => "work", "reference" => "sesame/item/field"},
+           "Use a 1Password reference"},
+          {%{"provider" => "vault", "reference" => "sesame/data/item"},
+           "is of a kind this MC cannot read"},
+          {%{"provider" => "work"}, "needs the provider to read it from"},
+          {"op://vault/item/field", "needs the provider to read it from"}
+        ] do
+      issue = SecretProviders.reference_issue(settings, reference)
+      assert issue =~ reason
+      # What a card was answered with is not repeated: a refusal is traced.
+      refute issue =~ "sesame"
+    end
+  end
+
   test "a plugin's references are its own, read while it is on" do
     settings = %{
       "plugins" => %{

@@ -44,7 +44,8 @@ defmodule HalC2.CliProxyApiPropTest do
   device sign-in transitions, the recent-request sanitization boundary, the hub ledger
   (its keys, its secret references, changes that could not be saved or were cut short)
   with what Limits reads from it beside the plugin's own proxy, and what a
-  picker lists of the models the proxy serves (`HalC2Plugins.CliProxyApi.Models`).
+  picker lists of the models the proxy serves (`HalC2Plugins.CliProxyApi.Models`), and
+  when a pool whose limit stopped a turn is back (`UsageLimits.pool_reset/3`).
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -63,6 +64,52 @@ defmodule HalC2.CliProxyApiPropTest do
   @wait_ms 10_000
   # The port the config names: the fake listens on nothing, so any port does.
   @port 18_317
+
+  # -- Pool resets ---------------------------------------------------------------
+
+  @now ~U[2026-12-27 12:00:00Z]
+
+  # A pool is back at the first hour at which some account has none of the windows it
+  # spent, whichever order they come in; and no hour is named for a pool that had an
+  # account to spare, or one with a spent window whose end is not known.
+  property "a pool is back the first hour one of its accounts is, and only a spent one is",
+    numtests: HalC2.Prop.numtests(300) do
+    forall pool <- resize(5, list(resize(4, list(window())))) do
+      accounts =
+        for windows <- pool do
+          %{
+            "usageLimits" => %{
+              "windows" =>
+                for {{spent?, hours}, n} <- Enum.with_index(windows) do
+                  %{
+                    "id" => "w#{n}",
+                    "usedPercent" => if(spent?, do: 100, else: 99),
+                    "resetsAt" => hours && hour(hours)
+                  }
+                end
+            }
+          }
+        end
+
+      spent = for windows <- pool, do: for({true, hours} <- windows, do: hours)
+
+      expected =
+        if pool != [] and Enum.all?(spent, &(&1 != [] and nil not in &1)),
+          do:
+            Enum.find(1..9, fn at -> Enum.any?(spent, fn w -> Enum.all?(w, &(&1 <= at)) end) end)
+
+      reset = UsageLimits.pool_reset(accounts, "gpt-5.4", @now)
+
+      (reset == (expected && hour(expected)))
+      |> when_fail(IO.puts("Pool: #{inspect(pool)}\nReset: #{inspect(reset)}"))
+    end
+  end
+
+  # Mostly spent with a known end: only a pool of several such accounts has an hour to name.
+  defp window,
+    do: {weighted_union([{6, true}, {1, false}]), weighted_union([{1, nil}, {12, integer(1, 9)}])}
+
+  defp hour(hours), do: @now |> DateTime.add(hours, :hour) |> DateTime.to_iso8601()
 
   # -- Models --------------------------------------------------------------------
 

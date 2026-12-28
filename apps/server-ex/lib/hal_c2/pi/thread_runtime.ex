@@ -879,6 +879,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         )
 
     failure = ProviderEnding.exited("Pi", reason) || "Pi process exited unexpectedly."
+    session_ended(state, :failed)
 
     state =
       if state.turn && not HalC2.Orchestration.Recovery.stopping?(),

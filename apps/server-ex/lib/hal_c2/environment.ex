@@ -585,6 +585,7 @@ defmodule HalC2.Environment do
       "providers" => providers(),
       "availableEditors" => found["availableEditors"],
       "remoteOpenTargets" => found["remoteOpenTargets"],
+      "directEndpoints" => HalC2.Web.direct_endpoints(),
       # Export is a plugin's job: what the running trace exporters say of
       # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>
@@ -856,7 +857,9 @@ defmodule HalC2.Environment do
     fallback =
       case driver do
         "codex" ->
-          Enum.find_value(models, &(is_map(&1["capabilities"]) && &1["capabilities"]))
+          models
+          |> Enum.find_value(&(is_map(&1["capabilities"]) && &1["capabilities"]))
+          |> without_cyber_access()
 
         "muse" ->
           HalC2.Muse.capabilities()
@@ -879,6 +882,17 @@ defmodule HalC2.Environment do
   end
 
   defp with_custom_models(entry), do: entry
+
+  # Only Codex's catalog says which models have cyber access programs, so a custom model
+  # borrows a catalog model's other options without them.
+  defp without_cyber_access(%{"optionDescriptors" => descriptors} = capabilities)
+       when is_list(descriptors),
+       do: %{
+         capabilities
+         | "optionDescriptors" => Enum.reject(descriptors, &(&1["id"] == "cyberAccessProgram"))
+       }
+
+  defp without_cyber_access(capabilities), do: capabilities
 
   # `model` under the name the user saved its id with, if any. The short name was the old one's.
   defp renamed(model, custom) do

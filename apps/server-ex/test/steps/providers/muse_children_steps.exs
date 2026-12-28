@@ -264,10 +264,77 @@ defmodule HalC2.Steps.Providers.MuseChildren do
     await_subagent(context, &(&1["status"] != "running"))
 
     World.await_stream(World.thread_id(context, context.thread), fn state ->
-      StreamState.fetch(state, "runtime-request", next)["status"] == "cancelled"
+      StreamState.fetch(state, "runtime-request", next)["status"] == "expired"
     end)
 
     assert await_background(context, &(&1 == [])) == []
+    context
+  end
+
+  # A session at a turn is not detached (`runs.feature`), and only a subagent's request
+  # outlives the turn: Muse Code's do.
+  step "the agent is waiting for the user to approve a command", context do
+    ask = %{"as" => "audit", "agentId" => "agent-1", "command" => "make", "then" => []}
+
+    context =
+      context
+      |> Map.put(:mode, "approval-required")
+      |> delegated([%{"item" => @workflow}], [[%{"childAsk" => ask}]])
+      |> go_on()
+
+    assert %{"kind" => "command", "status" => "pending"} =
+             request = FakeAcp.await_request(context)
+
+    assert World.await_row(
+             World.thread_id(context, context.thread),
+             &(&1["pendingRuntimeRequest"] != nil)
+           )
+
+    Map.put(context, :request, request)
+  end
+
+  step "the thread's provider session is detached", context do
+    [session] = StreamState.list(state(context), "provider-session")
+
+    context =
+      World.command(context, %{
+        "type" => "provider-session.detach",
+        "threadId" => World.thread_id(context, context.thread),
+        "providerSessionId" => session["id"]
+      })
+
+    assert {:ok, _} = context.reply, "provider-session.detach failed: #{inspect(context.reply)}"
+    context
+  end
+
+  step "the approval request is cancelled", context do
+    reason = "Provider session was closed before this runtime request was resolved."
+
+    assert %{
+             "status" => "cancelled",
+             "responseCapability" => %{"type" => "not_resumable", "reason" => ^reason}
+           } = request(context, context.request["id"])
+
+    context
+  end
+
+  step "no client still offers to answer it", context do
+    id = World.thread_id(context, context.thread)
+    assert World.await_row(id, &(&1["pendingRuntimeRequest"] == nil))
+
+    assert [%{"status" => "cancelled"}] = items(context, "approval_request")
+
+    # Nor does a client that still showed it have anywhere to send an answer.
+    context =
+      World.command(context, %{
+        "type" => "runtime-request.respond",
+        "threadId" => id,
+        "requestId" => context.request["id"],
+        "decision" => "accept"
+      })
+
+    assert {:error, "Provider session was closed before" <> _, _} = context.reply
+    assert received(context, "approval/decide") == []
     context
   end
 

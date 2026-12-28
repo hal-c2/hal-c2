@@ -796,12 +796,37 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
 
   # --- requests and the end of their turn or server ------------------------------------
 
-  step "the request is cancelled and marked not resumable", context do
-    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+  step "the provider session of {string} fails", %{args: ["t1"]} = context do
+    context |> HalC2.Steps.Orchestration.Runs.kill_app_server() |> await_closed()
+  end
 
-    assert %{"status" => "cancelled", "responseCapability" => %{"type" => "not_resumable"}} =
+  step "the provider session of {string} is stopped by the user", %{args: ["t1"]} = context do
+    context =
+      World.command(context, %{
+        "type" => "run.force-stop",
+        "threadId" => World.thread_id(context, "t1"),
+        "runId" => context.running
+      })
+
+    assert {:ok, _} = context.reply, "run.force-stop failed: #{inspect(context.reply)}"
+    await_closed(context)
+  end
+
+  step ~r/^the request is (?<status>expired|cancelled) and marked not resumable$/,
+       %{args: [status]} = context do
+    context =
+      if context[:down],
+        do: %{context | mc: Mc.restart(context.mc), clients: %{}, down: false},
+        else: context
+
+    assert %{"status" => ^status, "responseCapability" => %{"type" => "not_resumable"}} =
              request(context, "t1")
 
+    context
+  end
+
+  step "it says {string}", %{args: [reason]} = context do
+    assert request(context, "t1")["responseCapability"]["reason"] == reason
     context
   end
 
@@ -1126,6 +1151,19 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     id = answer_id(context)
 
     World.await_value(context, thread, &StreamState.fetch(&1, "message", id))
+  end
+
+  # Closed, and its run over: what closes it next to the run's end changes nothing.
+  defp await_closed(context) do
+    await_request(context, &(&1["status"] != "pending"))
+
+    World.await_state(
+      context,
+      "t1",
+      &(&1.entities["run"][context.running]["status"] not in ["running", "queued"])
+    )
+
+    context
   end
 
   defp end_turn(context, status) do

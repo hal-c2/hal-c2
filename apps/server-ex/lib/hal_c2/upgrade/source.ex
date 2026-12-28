@@ -31,7 +31,8 @@ defmodule HalC2.Upgrade.Source do
 
   Downloads are capped: a checksum or signature is at most 4 KiB, an
   archive at most 1 GiB, refused early on its Content-Length where there
-  is one and counted as it streams, peer pulls included.
+  is one and counted as it streams, peer pulls included. A release location whose
+  gateway says it is away for a moment is asked twice more.
 
   Bundles are per platform, since native libraries and ERTS are. HAL-C2's own code in
   one is not, and is all a version that changes nothing else is installed from, so
@@ -45,6 +46,8 @@ defmodule HalC2.Upgrade.Source do
   @link_ttl_ms :timer.minutes(10)
   @max_archive_bytes 1_073_741_824
   @max_small_bytes 4_096
+  # What a gateway answers while the release location behind it is out of reach.
+  @away [502, 503, 504]
 
   @doc """
   Whether `version` was built from a checkout (`<version>-local.…`, what
@@ -571,7 +574,7 @@ defmodule HalC2.Upgrade.Source do
   defp from_peer(peer, url, version, platform) do
     archive = archive_path(version, platform)
 
-    with {:error, reason} <- download(url, archive) do
+    with {failed, reason} when failed in [:error, :away] <- download(url, archive) do
       Logger.info("upgrade bundle over HTTP failed (#{reason}); taking it from #{peer} in pieces")
       pull(peer, version, platform, archive)
     end
@@ -623,11 +626,11 @@ defmodule HalC2.Upgrade.Source do
     # (for a published version) without a signature, fails before a
     # bundle-sized download. Both are checked against the downloaded
     # archive before it may stand in the cache — before any unpacking.
-    with {:ok, sum} <- fetch_small(url <> ".sha256", "checksum"),
+    with {:ok, sum} <- retried(fn -> fetch_small(url <> ".sha256", "checksum") end),
          sum = sum |> String.split() |> List.first(),
          true <- is_binary(sum) || {:error, "no checksum at #{url}.sha256"},
          {:ok, signature} <- fetch_signature(version, url),
-         :ok <- download(url, archive),
+         :ok <- retried(fn -> download(url, archive) end),
          true <- sha256(archive) == sum || {:error, "#{url} does not match its checksum"},
          :ok <- accept_signature(version, archive, signature) do
       File.write!(archive <> ".sha256", sum)
@@ -644,7 +647,25 @@ defmodule HalC2.Upgrade.Source do
   defp fetch_signature(version, url) do
     if local_version?(version),
       do: {:ok, nil},
-      else: fetch_small(url <> ".minisig", "signature")
+      else: retried(fn -> fetch_small(url <> ".minisig", "signature") end)
+  end
+
+  # A gateway in front of the release location that says it cannot reach it right now
+  # (`{:away, reason}`) is asked again after each of the waits; anything else, a file
+  # that is not there or a refusal, is the answer.
+  defp retried(request, waits \\ Application.get_env(:hal_c2, :upgrade_retry_ms, [1_000, 4_000])) do
+    case {request.(), waits} do
+      {{:away, reason}, [wait | waits]} ->
+        Logger.info("asking the release location again in #{wait} ms: #{reason}")
+        Process.sleep(wait)
+        retried(request, waits)
+
+      {{:away, reason}, []} ->
+        {:error, reason}
+
+      {answer, _waits} ->
+        answer
+    end
   end
 
   # An unpacked bundle is the archive's only while the stamp beside it holds the archive's
@@ -785,7 +806,8 @@ defmodule HalC2.Upgrade.Source do
         :ok
 
       {:http, {^ref, {{_, status, _}, _headers, _body}}} ->
-        {:error, "#{url} answered #{status}"}
+        reason = "#{url} answered #{status}"
+        if status in @away, do: {:away, reason}, else: {:error, reason}
 
       {:http, {^ref, {:error, reason}}} ->
         {:error, "#{url}: #{inspect(reason)}"}
@@ -826,6 +848,9 @@ defmodule HalC2.Upgrade.Source do
         else
           {:ok, body}
         end
+
+      {:ok, {{_, status, _}, _headers, _body}} when status in @away ->
+        {:away, "#{url} answered #{status}"}
 
       _ ->
         {:error, "no #{what} at #{url}"}
