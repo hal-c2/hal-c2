@@ -1709,7 +1709,8 @@ defmodule HalC2.Settings do
 
     case disk(state, file) do
       {:ok, disk} ->
-        state = save(%{state | stamp: text_stamp(file)}, settings.(disk), :save)
+        settings = HalC2.ProjectScripts.one_on_settle_in_settings(settings.(disk), state.settings)
+        state = save(%{state | stamp: text_stamp(file)}, settings, :save)
         {:reply, {:ok, state.version}, state}
 
       {:error, reason} ->

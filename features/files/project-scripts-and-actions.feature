@@ -160,7 +160,7 @@ Feature: Project actions
 
     # Upstream #16290: an opt-in action (a teardown such as "docker compose down") runs in
     # the thread's worktree when the thread settles, by hand or automatically.
-    @backlog @mc
+    @mc
     Scenario Outline: The settle action runs in the worktree of a thread that settles
       Given "Teardown" of "shop" runs in the thread's worktree when the thread settles
       And a thread in "shop" works on <checkout>
@@ -173,7 +173,7 @@ Feature: Project actions
         | a worktree    | automatically      | "Teardown" runs in the thread's worktree        |
         | the main checkout | by the user's hand | nothing runs                                |
 
-    @backlog @mc
+    @mc
     Scenario: Nothing runs when a thread settles unless an action opts in
       Given no action of "shop" runs when a thread settles
       When a thread in "shop" on a worktree settles
@@ -188,7 +188,7 @@ Feature: Project actions
 
     # Upstream #31857: a project action's dev server kept running after its thread settled; an
     # action can now opt in to having its terminal stopped then.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario Outline: An action that stops on settle has its terminal stopped when the thread settles
       Given "Dev" of "shop" is set to stop when its thread settles
       And the user ran "Dev" in a thread of "shop", and its dev server is running

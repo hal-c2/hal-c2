@@ -37,6 +37,16 @@ export const ProjectScript = Schema.Struct({
   runOnWorktreeCreate: Schema.Boolean,
   /** Start the agent while setup runs unless explicitly disabled. */
   async: Schema.optional(Schema.Boolean),
+  /**
+   * Run in the thread's own worktree each time the thread settles. The MC keeps it on one
+   * action of a project: the one that got it last.
+   */
+  runOnSettle: Schema.optional(Schema.Boolean),
+  /**
+   * Stop the action's terminal, with what it started, when its thread settles. A client
+   * says so as it opens that terminal (`TerminalOpenInput.stopOnSettle`).
+   */
+  stopOnSettle: Schema.optional(Schema.Boolean),
   previewUrl: Schema.optional(TrimmedNonEmptyString),
   autoOpenPreview: Schema.optional(Schema.Boolean),
 });

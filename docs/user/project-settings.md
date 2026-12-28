@@ -103,6 +103,11 @@ In a trusted project, a new worktree runs the saved action marked to run on work
 skips the script and explains why in the setup details. Import or save the setup action under
 **Settings › Project › Actions** to run it in later worktrees.
 
+An action marked `"runOnSettle": true` in `hal-c2.json` runs in a thread's worktree each time the
+thread settles, for a teardown such as `docker compose down`. One action of a project can have the
+mark, and it needs the same trust and import as a setup action. It runs only in a worktree no other
+open thread uses, never in the main checkout, and is stopped after 30 minutes.
+
 ### Workspace trust
 
 Projects added from a folder or cloned from a repository start **untrusted**. Projects that were

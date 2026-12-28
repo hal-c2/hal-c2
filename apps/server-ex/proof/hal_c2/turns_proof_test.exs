@@ -186,8 +186,8 @@ defmodule HalC2.TurnsProofTest do
         "restore_worktree/1 for a terminal, which holds the folder's lease: files on disk, no run changes",
       "HalC2.Orchestration.restore_checkout/1" =>
         "restore_worktree/1 for a rewind that restores files, for a folder without its checkout too: files on disk, no run changes",
-      "HalC2.Orchestration.close_settled_terminals/2" =>
-        "closes a settled thread's idle terminals: processes beside the thread, no run changes",
+      "HalC2.Orchestration.thread_settled/2" =>
+        "closes a settled thread's idle terminals and runs its project's settle action: processes beside the thread, no run changes",
       "HalC2.Orchestration.release_prepared/2" => @preparing,
       "HalC2.Orchestration.progress_prepared/3" => @preparing,
       "HalC2.Orchestration.fail_prepared/5" => @preparing,

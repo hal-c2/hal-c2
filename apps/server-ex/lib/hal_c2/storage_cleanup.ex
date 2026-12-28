@@ -921,7 +921,8 @@ defmodule HalC2.StorageCleanup do
         reason = local_changes(path, rules["worktreeKeepWhen"]) ->
           reason
 
-        settled_moments_ago?(group, look.settled_at, context.now) ->
+        settled_moments_ago?(group, look.settled_at, context.now) or
+            settle_action_due?(group, context.now) ->
           "Settled moments ago"
 
         true ->
@@ -956,6 +957,16 @@ defmodule HalC2.StorageCleanup do
         at = millis(thread["settledAt"])
         at != nil and now - max(at, activity_at(thread)) < @settle_grace_ms
       end)
+  end
+
+  # A thread that settles by itself counts as settled since its last activity, long before
+  # its action opens its terminal: that one gets its time from when the row was written.
+  defp settle_action_due?(group, now) do
+    Enum.any?(group, fn thread ->
+      thread["settledAt"] != nil and
+        now - (millis(thread["updatedAt"]) || 0) < @settle_grace_ms and
+        match?({:run, _, _}, HalC2.Orchestration.SettleAction.script(thread))
+    end)
   end
 
   # When `thread` counts as settled, in ms, or nil. A subagent's thread settles with the

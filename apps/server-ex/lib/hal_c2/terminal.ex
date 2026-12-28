@@ -89,6 +89,19 @@ defmodule HalC2.Terminal do
 
   def attach(input, subscriber), do: attach(input, subscriber, input)
 
+  @doc """
+  `attach/2` that opens a terminal of the MC's own, unless `wanted?` says no or its folder
+  is gone: `:unwanted`. Both are asked holding the folder's lease, as the shell is about to
+  start, and the thread's worktree is not made again for it.
+  """
+  def attach_if(%{"threadId" => _, "terminalId" => _, "cwd" => cwd} = input, subscriber, wanted?) do
+    HalC2.WorkspaceLease.with_lease(leased_folder(input, cwd), fn ->
+      if check_cwd(cwd) == :ok and wanted?.(),
+        do: start_session(input, {:attach, input, subscriber}),
+        else: :unwanted
+    end)
+  end
+
   # `asked` is the input as the client sent it, to attach with again.
   defp attach(%{"threadId" => thread_id, "terminalId" => terminal_id} = input, subscriber, asked) do
     case {lookup(thread_id, terminal_id), input["cwd"]} do
@@ -207,13 +220,35 @@ defmodule HalC2.Terminal do
   """
   @spec close_idle(String.t(), (-> boolean)) :: :ok
   def close_idle(thread_id, wanted?) do
-    pids =
-      if Process.whereis(@registry),
-        do: Registry.select(@registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}]),
-        else: []
-
+    pids = for {_id, pid} <- sessions(thread_id), do: pid
     if pids != [] and wanted?.(), do: Enum.each(pids, &send(&1, {:close_idle, wanted?}))
     :ok
+  end
+
+  @doc """
+  The thread's terminals opened for an action that stops when its thread settles
+  (`stopOnSettle` in the open that started the shell), each with that shell.
+  """
+  @spec stopping_on_settle(String.t()) :: [{String.t(), shell :: term}]
+  def stopping_on_settle(thread_id) do
+    for {id, pid} <- sessions(thread_id),
+        {:ok, shell} <- [ask(pid, :stopping_on_settle)],
+        do: {id, shell}
+  end
+
+  @doc "`close/1` for a terminal `stopping_on_settle/1` named, unless it has another shell by now."
+  def close_shell(%{"threadId" => thread_id, "terminalId" => terminal_id}, shell) do
+    if pid = lookup(thread_id, terminal_id), do: ask(pid, {:close_shell, shell})
+    :ok
+  end
+
+  defp sessions(thread_id) do
+    if Process.whereis(@registry),
+      do:
+        Registry.select(@registry, [
+          {{{thread_id, :"$1"}, :"$2", :_}, [], [{{:"$1", :"$2"}}]}
+        ]),
+      else: []
   end
 
   @doc "`terminal.close`: one terminal, or every terminal of the thread without a `terminalId`."
@@ -517,7 +552,9 @@ defmodule HalC2.Terminal do
        # run (`given_work/1`), and a mark that changes whenever someone uses the terminal.
        shell: nil,
        worked_at: nil,
-       used: nil
+       used: nil,
+       # A mark of the shell started for an action that stops when the thread settles.
+       stop_on_settle: nil
      }}
   end
 
@@ -625,6 +662,16 @@ defmodule HalC2.Terminal do
     persist(state)
     {:reply, :ok, %{state | persist_timer: nil}}
   end
+
+  def handle_call(:stopping_on_settle, _from, state) do
+    shell = Map.get(state, :stop_on_settle)
+    {:reply, if(shell, do: {:ok, shell}, else: :no), state}
+  end
+
+  def handle_call({:close_shell, shell}, _from, %{stop_on_settle: shell} = state),
+    do: {:stop, :normal, {:ok, nil}, state |> stop_shell() |> retire(false)}
+
+  def handle_call({:close_shell, _shell}, _from, state), do: {:reply, {:ok, nil}, state}
 
   def handle_call({:close, delete_history}, _from, state) do
     {:stop, :normal, {:ok, nil}, state |> stop_shell() |> retire(delete_history)}
@@ -739,6 +786,10 @@ defmodule HalC2.Terminal do
     end
   end
 
+  # `HalC2.Orchestration.SettleAction` stops it with what it left running.
+  def handle_info({:close_idle, _wanted?}, %{stop_on_settle: shell} = state) when shell != nil,
+    do: {:noreply, state}
+
   # Lines typed while the process list was read are in the mailbox by now. The second
   # message is behind them, so it is handled once they are, and finds `used` changed.
   def handle_info({:close_idle, wanted?}, %{os_pid: os_pid, shell: shell} = state)
@@ -758,13 +809,23 @@ defmodule HalC2.Terminal do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # A terminal from before the attach capture, the client sizes or `close_idle/2` has no
-  # field for them; without a `shell` the last leaves it open.
+  # A terminal from before the attach capture, the client sizes, `close_idle/2` or
+  # `stopOnSettle` has no field for them; without a `shell` the third leaves it open.
   @impl true
   def code_change(_old, state, _extra),
     do:
       {:ok,
-       Map.merge(%{attach_capture: nil, sizes: %{}, shell: nil, worked_at: nil, used: nil}, state)}
+       Map.merge(
+         %{
+           attach_capture: nil,
+           sizes: %{},
+           shell: nil,
+           worked_at: nil,
+           used: nil,
+           stop_on_settle: nil
+         },
+         state
+       )}
 
   @impl true
   def terminate(_reason, state) do
@@ -841,6 +902,10 @@ defmodule HalC2.Terminal do
         state.cwd == nil ->
           launch_context(state, input)
 
+        # Its shell goes on for something else than the action it was started for.
+        input["stopOnSettle"] == false ->
+          Map.put(state, :stop_on_settle, nil)
+
         true ->
           state
       end
@@ -870,6 +935,7 @@ defmodule HalC2.Terminal do
       | cwd: input["cwd"],
         worktree_path: Map.get(input, "worktreePath", state.worktree_path),
         env: env_input(input),
+        stop_on_settle: if(input["stopOnSettle"] == true, do: make_ref()),
         cols: cols,
         rows: rows
     }

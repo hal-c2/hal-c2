@@ -2377,15 +2377,16 @@ defmodule HalC2.Orchestration do
   # Settled means done with the thread: its live session stops, ending the background
   # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
   # with no runtime left has nothing to stop, only work a dead one left listed.
+  # The project's settle action runs after that, so it finds no agent at work.
   defp release_settled(thread_id) do
-    close_settled_terminals(thread_id)
-
     if runtime_pids(thread_id) != [] do
       release_session(thread_id, "Thread settled.")
     else
       drop_left_statuses(thread_id)
       if end_left_work(thread_id), do: HalC2.Orchestration.Delegation.work_ended(thread_id)
     end
+
+    thread_settled(thread_id)
   end
 
   # A Pi drops the statuses it shows as it lets the thread go, and one too busy to go
@@ -3495,7 +3496,7 @@ defmodule HalC2.Orchestration do
   @spec organize_plugin_thread(String.t(), String.t(), map) :: :ok | {:error, String.t()}
   def organize_plugin_thread(thread_id, plugin_id, changes) do
     with :ok <- organize_fields_of(thread_id, plugin_id, changes),
-         do: if(changes["settled"] == true, do: close_settled_terminals(thread_id), else: :ok)
+         do: if(changes["settled"] == true, do: thread_settled(thread_id), else: :ok)
   end
 
   defp organize_fields_of(thread_id, plugin_id, changes) do
@@ -6705,14 +6706,19 @@ defmodule HalC2.Orchestration do
   defp archive_lease(_type, _thread_id, fun), do: fun.()
 
   @doc """
-  Closes the idle terminals of a thread that is settled (`HalC2.Terminal.close_idle/2`),
-  whichever way it was; does nothing for one that is not. Unsettling it before they
-  close keeps them. With `at`, only if it was settled then: a turn that ends in a thread
-  settled before is no reason to close what the user opened in it since.
+  What follows a thread being settled, whichever way it was: its idle terminals close
+  (`HalC2.Terminal.close_idle/2`), and its project's actions for it stop and run
+  (`HalC2.Orchestration.SettleAction`). Does nothing for one that is not settled, and
+  unsettling it before they close keeps them. With `at`, only if it was settled then: a
+  turn that ends in a thread settled before is no reason to close what the user opened in
+  it since.
   """
-  @spec close_settled_terminals(String.t(), String.t() | nil) :: :ok
-  def close_settled_terminals(thread_id, at \\ nil),
-    do: HalC2.Terminal.close_idle(thread_id, fn -> settled?(thread_id, at) end)
+  @spec thread_settled(String.t(), String.t() | nil) :: :ok
+  def thread_settled(thread_id, at \\ nil) do
+    settled? = fn -> settled?(thread_id, at) end
+    HalC2.Terminal.close_idle(thread_id, settled?)
+    HalC2.Orchestration.SettleAction.run(thread_id, settled?)
+  end
 
   # A thread that can't be read is not known to be settled.
   defp settled?(thread_id, at) do

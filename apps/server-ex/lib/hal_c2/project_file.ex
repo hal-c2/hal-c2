@@ -9,7 +9,7 @@ defmodule HalC2.ProjectFile do
   @icons ~w(play test lint configure build debug)
   @max_scripts 50
   @max_path 512
-  @flags ~w(runOnWorktreeCreate async autoOpenPreview)
+  @flags ~w(runOnWorktreeCreate async autoOpenPreview runOnSettle stopOnSettle)
 
   @space_kinds ~w(page)
   @default_spaces [%{"path" => "**/*.md", "kind" => "page"}]

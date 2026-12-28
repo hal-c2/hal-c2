@@ -147,6 +147,16 @@ defmodule HalC2.SettingsTest do
   end
 
   # The secret goes from the store; the file the user edited or removed stays theirs.
+  test "a client that makes a second default action run on settle takes it from the first" do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => true}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a")]})
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a"), action.("b")]})
+    {settings, _} = Settings.get()
+
+    assert [false, true] =
+             for(script <- settings["defaultProjectScripts"], do: script["runOnSettle"])
+  end
+
   describe "secrets taken out by hand are forgotten, not written about," do
     setup %{tmp_dir: dir} do
       {:ok, _} =

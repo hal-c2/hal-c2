@@ -676,9 +676,9 @@ defmodule HalC2.OrchestrationSettleTest do
       assert_received {:close_idle, _}
       %{"settledAt" => settled_at} = thread(thread_id)
 
-      :ok = Orchestration.close_settled_terminals(thread_id, "2026-01-01T00:00:00.000Z")
+      :ok = Orchestration.thread_settled(thread_id, "2026-01-01T00:00:00.000Z")
       refute_received {:close_idle, _}
-      :ok = Orchestration.close_settled_terminals(thread_id, settled_at)
+      :ok = Orchestration.thread_settled(thread_id, settled_at)
       assert_received {:close_idle, _}
     end
   end
