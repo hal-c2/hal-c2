@@ -1425,14 +1425,14 @@ Feature: Plans and subagents
     And the parent hears the interrupted result like any other finished subagent
     And subagents the provider owns and settled subagents offer no stop
 
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: Stopping one Claude subagent leaves its owner and siblings running
     Given a Claude run has two of its own subagents running
     When the user stops one of them from the thread's lineage
     Then that subagent reads as stopped
     And the Claude run, the other subagent and the thread's queued work keep going
 
-  @backlog @mc @shared @plugin-claude @priority-low
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude @priority-low
   Scenario: A Claude subagent's details show the effort it really runs at
     Given a Claude thread runs at high effort
     When Claude starts a subagent on a model alias such as "opus"
@@ -1440,7 +1440,7 @@ Feature: Plans and subagents
     And the effort stays when the subagent later reports its model under another name
 
   # Upstream #18642: the phone's Agents sheet shows workflow phases and links to their members.
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: A Claude workflow shows its phases and members in the lineage
     Given Claude runs a workflow with two phases
     When the user opens the thread's lineage
@@ -1448,7 +1448,7 @@ Feature: Plans and subagents
     And a queued member stays pending and its timer starts only when it starts running
     And opening a member shows its original prompt and its final answer
   # Upstream #18642: the phone's agents list shows each workflow member's model, effort and speed, finished ones too.
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: A workflow member shows its model, effort and speed after it finishes
     Given Claude ran a workflow whose members have finished
     When the user opens the workflow's members
@@ -1466,7 +1466,7 @@ Feature: Plans and subagents
 
   # Upstream #20786: a running workflow member's thread shows the text it has answered so far,
   # read from its transcript, instead of only its prompt until it finishes.
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: A running Claude workflow member shows its answer so far
     Given Claude runs a workflow with a member still running
     When the member has written part of its answer
@@ -1474,21 +1474,21 @@ Feature: Plans and subagents
     And the answer so far grows as the member writes more
     And when the member finishes, its final answer takes the place of the answer so far
 
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: Stopping a whole Claude workflow
     Given Claude runs a workflow with members still running
     When the user stops the workflow from the thread's lineage
     Then every member and its thread read as stopped
     And a user who may not operate the thread sees the workflow's timers but no stop
 
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude workflow's members settle when the workflow ends early
     Given Claude runs a workflow with members still running
     When the workflow's coordinator fails, the Claude process exits or the MC restarts
     Then no member or member thread is left reading as running
 
   # Upstream #18142: Claude workflow members keep their real completion time; a retry clears the old one.
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: A Claude workflow member's time ends when it finished
     Given a Claude workflow member waited 2 minutes to start and then worked for 1 minute
     When the member finishes
@@ -1502,7 +1502,7 @@ Feature: Plans and subagents
     Then the subagent still reads as finished
     And a subagent Claude really resumes reads as running
 
-  @backlog @mc @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
   Scenario: Stopping a Claude subagent that already finished settles its card
     Given a Claude subagent finished without HAL-C2 hearing of it
     When the user stops it from the thread's lineage

@@ -17,7 +17,7 @@ defmodule HalC2.Orchestration do
   """
 
   alias HalC2.Orchestration.{ContinuationRetry, Entities, Handoff, IdleSessions, LiveSession}
-  alias HalC2.Orchestration.{Recovery, SecretRequests, Selection}
+  alias HalC2.Orchestration.{NativeSubagent, Recovery, SecretRequests, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -26,6 +26,8 @@ defmodule HalC2.Orchestration do
   # How long a restart waits for the run it interrupted to end (`await_restart/3`).
   @restart_end_ms 30_000
   @active_statuses ~w(preparing starting running waiting)
+  # A subagent's, until it ends.
+  @working_statuses ~w(pending running waiting)
   @not_interruptible "This run is not interruptible: it has already failed."
 
   # The built-in runtimes' registries, in the order a release visits them. One
@@ -801,6 +803,33 @@ defmodule HalC2.Orchestration do
       HalC2.Orchestration.Delegation.child_stopped(thread_id)
       {:ok, %{"sequence" => sequence(thread_id)}}
     end
+  end
+
+  # The user's Stop of one subagent Claude runs itself, or of a workflow with its agents
+  # (upstream's `subagent.stop`): its owner, the others and what is queued go on. It ends
+  # as Claude says it did; a stop Claude does not confirm leaves it as it was. A
+  # workflow's agent runs in no run of its own, and Claude has no way to stop just one.
+  def dispatch(%{"type" => "subagent.stop", "threadId" => thread_id, "runId" => run_id} = command) do
+    subagent = HalC2.Streams.get(thread_id, "subagent", command["subagentId"])
+
+    stopped =
+      case subagent do
+        %{
+          "origin" => "provider_native",
+          "driver" => "claudeAgent",
+          "nativeTaskRef" => %{},
+          "runId" => ^run_id
+        }
+        when is_binary(run_id) ->
+          if subagent["status"] in @working_statuses,
+            do: HalC2.Claude.ThreadRuntime.stop_subagent(thread_id, subagent["id"]),
+            else: :ok
+
+        _ ->
+          {:error, "The requested native subagent cannot be stopped on this run."}
+      end
+
+    with :ok <- stopped, do: {:ok, %{"sequence" => sequence(thread_id)}}
   end
 
   # Cancelling a delegated result's wake gives up waking the agent for its tasks: they
@@ -2363,12 +2392,13 @@ defmodule HalC2.Orchestration do
           subagent["status"] in ~w(pending running waiting),
           kind <- ~w(subagent node),
           do:
-            upsert(
-              state,
-              kind,
-              subagent["id"],
-              &(&1 && Map.merge(HalC2.Orchestration.NativeSubagent.drop_command(&1), ended))
-            )
+            upsert(state, kind, subagent["id"], fn entity ->
+              entity &&
+                entity
+                |> NativeSubagent.drop_command()
+                |> Map.merge(ended)
+                |> NativeSubagent.end_agents("interrupted", at)
+            end)
 
     items =
       for %{"type" => type} = item <- StreamState.list(state, "turn-item"),
@@ -7585,7 +7615,12 @@ defmodule HalC2.Orchestration do
           subagent["origin"] == "provider_native" and
             subagent["status"] not in ~w(completed failed interrupted cancelled),
           change <- [
-            upsert(state, "subagent", subagent["id"], done),
+            upsert(
+              state,
+              "subagent",
+              subagent["id"],
+              &(&1 |> done.() |> NativeSubagent.end_agents("cancelled", at))
+            ),
             upsert(state, "node", subagent["id"], done),
             upsert(state, "turn-item", "turn-item:subagent:#{subagent["id"]}", done)
           ],
