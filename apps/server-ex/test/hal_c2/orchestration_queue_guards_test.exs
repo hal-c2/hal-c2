@@ -140,6 +140,38 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert [%{"status" => "running"}] = runs(current(thread_id))
   end
 
+  # The queue stays held while an agent's or the MC's message runs. A message the user
+  # sent now from it stopped the turn that refused it, but stayed held itself.
+  test "a held message sent now that the turn refuses runs once the turn stops",
+       %{thread_id: thread_id, tmp_dir: dir} do
+    reject = Path.join(dir, "reject-steer")
+    File.touch!(reject)
+    command = ["env", "FAKE_CODEX_REJECT_STEER=#{reject}", "python3", "-u", @fake_codex]
+    Application.put_env(:hal_c2, :codex_command, command)
+
+    {:ok, _} = send_message(thread_id, "m1")
+    [running] = await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    {:ok, _} = send_message(thread_id, "m3")
+    [_, m2, m3] = await_statuses(thread_id, ["running", "queued", "queued"])
+
+    HalC2.Streams.transact(thread_id, :thread, fn _state ->
+      {for(run <- [m2, m3], do: {"run", run["id"], %{"s" => Map.put(run, "queueHeld", true)}}),
+       :ok}
+    end)
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "queued-message.promote-to-steer",
+               "threadId" => thread_id,
+               "queuedRunId" => m3["id"],
+               "targetRunId" => running["id"]
+             })
+
+    assert [_, %{"userMessageId" => "m3"}, %{"queueHeld" => true}] =
+             await_statuses(thread_id, ["interrupted", "running", "queued"])
+  end
+
   # Archived while idle: a running thread is not archived, but a message still runs on
   # an archived one.
   test "promoting on an archived thread is refused", %{thread_id: thread_id} do

@@ -62,6 +62,11 @@ defmodule HalC2.Orchestration.Settlement do
   # finished subagents: the rest wait for the next minutes'. Any of them may go first, so
   # ones refused each time do not keep the others waiting.
   @children_per_sweep 100
+  # Every idle thread with no known pull request has its branch asked about, a request to
+  # the host each once its held answer is over (upstream #36371): the rest wait for the
+  # next minutes', the longest unasked first. Up to 100 such threads are still each asked
+  # about as often as a held answer lasts, five minutes.
+  @branches_per_sweep 20
   @rule_keys ~w(sidebarAutoSettleOnMerge sidebarAutoSettleAfterDays sidebarAutoSettleKeepPullRequests)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
@@ -92,7 +97,8 @@ defmodule HalC2.Orchestration.Settlement do
        seen:
          for(row <- rows(), row["deletedAt"] == nil, into: %{}, do: {row["id"], watched(row)}),
        pending: MapSet.new(),
-       recheck: %{}
+       recheck: %{},
+       asked: %{}
      }}
   end
 
@@ -100,8 +106,11 @@ defmodule HalC2.Orchestration.Settlement do
   # as changed when it next does. The rows are not read here, as the shell may be
   # suspended in the same release upgrade.
   @impl true
-  def code_change(_old, %{recheck: _} = state, _extra), do: {:ok, state}
-  def code_change(_old, state, _extra), do: {:ok, Map.merge(state, %{seen: %{}, recheck: %{}})}
+  def code_change(_old, %{recheck: _} = state, _extra),
+    do: {:ok, Map.put_new(state, :asked, %{})}
+
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.merge(state, %{seen: %{}, recheck: %{}, asked: %{}})}
 
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil), :hibernate}
@@ -208,10 +217,10 @@ defmodule HalC2.Orchestration.Settlement do
     # A subagent's parent ending is no reason to check any other thread.
     threads = if only == nil, do: threads, else: Enum.filter(threads, &(&1["id"] in only))
 
-    refused =
+    {refused, asked} =
       if configured?(settings),
-        do: settle_threads(threads, settings, state.recheck, now),
-        else: []
+        do: settle_threads(threads, settings, state, only == nil, now),
+        else: {[], state.asked}
 
     checked = Enum.map(threads, & &1["id"]) -- refused
     refused = Map.take(state.seen, refused_children ++ refused)
@@ -220,6 +229,7 @@ defmodule HalC2.Orchestration.Settlement do
     %{
       state
       | recheck: Map.drop(state.recheck, checked),
+        asked: asked,
         seen:
           Map.merge(state.seen, Map.new(refused, fn {id, seen} -> {id, %{seen | row: nil}} end))
     }
@@ -229,8 +239,10 @@ defmodule HalC2.Orchestration.Settlement do
       state
   end
 
-  # Answers the ids of the threads that were due and refused (`auto_settle/2`).
-  defp settle_threads(candidates, settings, recheck, now) do
+  # Answers the ids of the threads that were due and refused (`auto_settle/2`), and when
+  # each thread with no known pull request last had its branch asked about. A sweep of
+  # `every?` thread asks about `@branches_per_sweep` of those branches.
+  defp settle_threads(candidates, settings, state, every?, now) do
     # The host plugin gates the wakes' holds read, once for the whole sweep.
     gates =
       if resolved(settings, nil, %{}).wakes,
@@ -245,8 +257,31 @@ defmodule HalC2.Orchestration.Settlement do
     lookups =
       for {row, nil} <- judged, Links.visible(row["pullRequests"] || []) == [], do: row
 
+    # A thread told to read its branch afresh (`recheck/1`) does not wait its turn.
+    {unknown, lookups} =
+      lookups
+      |> Enum.reject(&(summary_ref(&1) == nil and &1["branch"] == nil))
+      |> Enum.split_with(&(summary_ref(&1) == nil and state.recheck[&1["id"]] == nil))
+
+    unknown =
+      if every?,
+        do:
+          unknown
+          |> Enum.sort_by(&{state.asked[&1["id"]] || 0, &1["id"]})
+          |> Enum.take(@branches_per_sweep),
+        else: unknown
+
+    lookups = lookups ++ unknown
+    asked = for row <- lookups, summary_ref(row) == nil, into: state.asked, do: {row["id"], now}
+    # A sweep of them all forgets the threads that need no asking any more.
+    asked = if every?, do: Map.take(asked, for({row, nil} <- judged, do: row["id"])), else: asked
+
     refused = for {row, :refused} <- judged, do: row["id"]
-    if lookups == [], do: refused, else: refused ++ look_up(lookups, rules, recheck, now)
+
+    refused =
+      if lookups == [], do: refused, else: refused ++ look_up(lookups, rules, state.recheck, now)
+
+    {refused, asked}
   end
 
   # The thread that started the subagent of `row`, or nil for a thread that is none.
@@ -277,7 +312,7 @@ defmodule HalC2.Orchestration.Settlement do
   # Settles each of `rows` from its recorded pull request or its branch's. A failed
   # lookup holds back only the threads that needed it. Each project's remote is read
   # once a sweep, so a thread whose branch has no pull request costs only the cached
-  # branch answer. Answers the ids of the threads refused, as `settle_threads/4`.
+  # branch answer. Answers the ids of the threads refused, as `settle_threads/5`.
   defp look_up(rows, rules, recheck, now) do
     refs = for row <- rows, ref = summary_ref(row), uniq: true, do: ref
 

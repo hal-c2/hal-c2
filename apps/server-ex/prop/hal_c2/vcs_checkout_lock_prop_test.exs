@@ -4,7 +4,9 @@ defmodule HalC2.VcsCheckoutLockPropTest do
   each checkout's queue is first come first served, never two operations in it at once,
   and a commit action pushes the branch it committed on, however branch switches,
   finishes and crashes interleave. Two paths into one checkout share its queue. A
-  holder or waiter that dies leaves the queue.
+  holder or waiter that dies leaves the queue. What a repository's worktrees share has a
+  queue of its own (`CheckoutLock.repository/3`), one for all of them and apart from
+  each one's: an operation there waits for no operation in a checkout, nor the reverse.
 
   A restart forgets the queue: its waiters' calls exit, and its holders run on outside
   it (orphans). An operation that gets a checkout while an orphan still runs there may
@@ -23,8 +25,17 @@ defmodule HalC2.VcsCheckoutLockPropTest do
 
   @moduletag timeout: :infinity
 
-  # Two checkouts, one of them reached by two paths.
-  @paths %{"a" => "a", "a/src" => "a", "b" => "b"}
+  # Two checkouts, one of them reached by two paths and the other a worktree of its
+  # repository, and a repository beside them. A place is the lock asked for and the path it
+  # is asked at; its queue is the checkout's or, spelled `.git`, the repository's.
+  @places %{
+    {:run, "a"} => "a",
+    {:run, "a/src"} => "a",
+    {:run, "b"} => "b",
+    {:repository, "a/src"} => "a.git",
+    {:repository, "b"} => "a.git",
+    {:repository, "c"} => "c.git"
+  }
 
   property "operations in a checkout take turns, and an action pushes where it committed",
     numtests: HalC2.Prop.numtests(100),
@@ -64,52 +75,68 @@ defmodule HalC2.VcsCheckoutLockPropTest do
   defp checkouts(home) do
     for {{:pid, _} = key, _} <- Process.get(), do: Process.delete(key)
 
-    for checkout <- ["a", "b"] do
-      dir = Path.join(home, checkout)
+    git = fn dir, args -> {_, 0} = System.cmd("git", ["-C", dir | args]) end
+
+    for repository <- ["a", "c"] do
+      dir = Path.join(home, repository)
       File.mkdir_p!(Path.join(dir, "src"))
-      {_, 0} = System.cmd("git", ["init", "-q", dir])
-      Process.put({:key, CheckoutLock.key(dir)}, checkout)
+      git.(dir, ~w(init -q))
+      git.(dir, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m first))
     end
 
-    for path <- Map.keys(@paths), do: Process.put({:dir, path}, Path.join(home, path))
+    git.(Path.join(home, "a"), ["worktree", "add", "-q", "--detach", Path.join(home, "b")])
+
+    for {{lock, path} = place, queue} <- @places do
+      dir = Path.join(home, path)
+      Process.put({:dir, place}, dir)
+      Process.put({:key, key(lock, dir)}, queue)
+    end
+
     Process.put(:table, :ets.new(:checkouts, [:public]))
   end
 
+  defp key(:run, dir), do: CheckoutLock.key(dir)
+  defp key(:repository, dir), do: CheckoutLock.repository_key(dir)
+
   # --- the calls --------------------------------------------------------------------
 
-  # Operation `id` asks for the checkout at `path`, from a process of its own that stays
+  # Operation `id` asks for the checkout or repository at `place`, from a process of its own that stays
   # inside until told to go. Returns who got a checkout meanwhile, and the queues.
-  def request(id, path, kind, target) do
+  def request(id, {lock, _} = place, kind, target) do
     test = self()
     table = Process.get(:table)
-    dir = Process.get({:dir, path})
-    checkout = @paths[path]
-    pid = spawn(fn -> operation(test, table, id, dir, checkout, kind, target) end)
+    at = {lock, Process.get({:dir, place})}
+    checkout = @places[place]
+    pid = spawn(fn -> operation(test, table, id, at, checkout, kind, target) end)
     Process.put({:pid, id}, pid)
     receipt(:queued, id)
     settled()
   end
 
-  defp operation(test, table, id, dir, checkout, kind, target) do
+  defp operation(test, table, id, {lock, dir}, checkout, kind, target) do
     result =
-      CheckoutLock.run(dir, id, fn ->
-        inside = :ets.update_counter(table, {:inside, checkout}, 1, {{:inside, checkout}, 0})
-        :ets.insert(table, {{:in, id}, checkout})
-        if kind == :switch, do: :ets.insert(table, {{:branch, checkout}, target})
-        commit = branch(table, checkout)
-        send(test, {:running, id, inside})
+      apply(CheckoutLock, lock, [
+        dir,
+        id,
+        fn ->
+          inside = :ets.update_counter(table, {:inside, checkout}, 1, {{:inside, checkout}, 0})
+          :ets.insert(table, {{:in, id}, checkout})
+          if kind == :switch, do: :ets.insert(table, {{:branch, checkout}, target})
+          commit = branch(table, checkout)
+          send(test, {:running, id, inside})
 
-        receive do
-          :go -> :ok
-        after
-          600_000 -> :ok
+          receive do
+            :go -> :ok
+          after
+            600_000 -> :ok
+          end
+
+          push = branch(table, checkout)
+          :ets.update_counter(table, {:inside, checkout}, -1)
+          :ets.delete(table, {:in, id})
+          {kind, commit, push}
         end
-
-        push = branch(table, checkout)
-        :ets.update_counter(table, {:inside, checkout}, -1)
-        :ets.delete(table, {:in, id})
-        {kind, commit, push}
-      end)
+      ])
 
     send(test, {:done, id, result})
   end
@@ -241,7 +268,7 @@ defmodule HalC2.VcsCheckoutLockPropTest do
          {:call, __MODULE__, :request,
           [
             state.next,
-            elements(Map.keys(@paths)),
+            elements(Map.keys(@places)),
             elements([:switch, :action]),
             elements(["main", "feature/tax"])
           ]}},
@@ -269,8 +296,8 @@ defmodule HalC2.VcsCheckoutLockPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :request, [id, path, kind, _]}) do
-    checkout = @paths[path]
+  def next_state(state, _result, {:call, _, :request, [id, place, kind, _]}) do
+    checkout = @places[place]
     queue = Map.get(state.queues, checkout, [])
 
     %{

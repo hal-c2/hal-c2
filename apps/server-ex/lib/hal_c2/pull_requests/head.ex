@@ -75,7 +75,8 @@ defmodule HalC2.PullRequests.Head do
 
   defp head(cwd, name, remote) do
     url = remote && url(cwd, remote)
-    repository = url && repository(url)
+    parsed = url && HalC2.PullRequests.parse_remote(url)
+    repository = parsed && parsed.repository
     primary = Git.primary_remote(cwd)
     primary = if primary == remote, do: repository, else: primary && repository(url(cwd, primary))
 
@@ -84,6 +85,7 @@ defmodule HalC2.PullRequests.Head do
       head: name,
       remote: remote,
       repository: repository,
+      host: parsed && parsed.host,
       cross?:
         repository != nil and primary != nil and
           String.downcase(repository) != String.downcase(primary)

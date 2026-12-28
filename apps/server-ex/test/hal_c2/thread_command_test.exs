@@ -4,7 +4,7 @@ defmodule HalC2.ThreadCommandTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Test.Mc
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc.{Host, World}
 
   @moduletag :tmp_dir
 
@@ -60,6 +60,49 @@ defmodule HalC2.ThreadCommandTest do
     assert title.(eighty) == eighty
     assert title.(eighty <> "b") == String.duplicate("a", 79) <> "…"
     assert title.(String.duplicate("a", 78) <> "😀 more") == String.duplicate("a", 78) <> "…"
+  end
+
+  # Upstream #30721.
+  test "a thread starts in the project `--project` names, in the home folder with a ~", %{
+    ctx: ctx
+  } do
+    {:ok, _} = Application.ensure_all_started(:inets)
+    home = Host.home(ctx)
+    notes = Path.join(home, "My Notes")
+    File.mkdir_p!(notes)
+    ctx = World.create_project(ctx, "notes", %{"workspaceRoot" => notes})
+    shop = World.project(ctx, "shop")
+
+    started = fn folder, cwd ->
+      assert {:ok, [id], 0} =
+               HalC2.ThreadCommand.run(["start", "Tidy up", "--project", folder], cwd)
+
+      World.await_row(id, & &1["projectId"])["projectId"]
+    end
+
+    assert started.("~/My Notes", shop.root) == "notes"
+    assert started.(shop.root, notes) == shop.id
+    assert started.("../My Notes", Path.join(home, "elsewhere")) == "notes"
+  end
+
+  test "the listing for a folder holds the threads of the project there", %{ctx: ctx} do
+    home = Host.home(ctx)
+    link = Path.join(home, "My Shop")
+    # An earlier run of this test leaves its home folder, link and all.
+    File.rm(link)
+    File.ln_s!(World.project(ctx, "shop").root, link)
+    ctx = World.create_project(ctx, "notes")
+    ctx = ctx |> World.create_thread("sell", "shop") |> World.create_thread("write", "notes")
+
+    listed = fn args ->
+      for line <- Mc.run_task(Mix.Tasks.HalC2.Thread.List, args),
+          do: line |> String.split("\t") |> List.last()
+    end
+
+    assert Enum.sort(listed.([])) == ["sell", "write"]
+    assert listed.(["~/My Shop"]) == ["sell"]
+    assert listed.([World.project(ctx, "notes").root]) == ["write"]
+    assert listed.([home]) == ["No threads found."]
   end
 
   test "a launch in the project folder records the branch checked out there", %{ctx: ctx} do

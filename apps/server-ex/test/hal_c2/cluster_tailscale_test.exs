@@ -59,6 +59,27 @@ defmodule HalC2.Cluster.TailscaleTest do
     end
   end
 
+  # Upstream #35539: a stopped Tailscale still names the machine.
+  test "the MagicDNS name is only given while Tailscale runs, or cannot say", %{tmp_dir: dir} do
+    status = Path.join(dir, "status.json")
+    command = Path.join(dir, "tailscale")
+    File.write!(command, "#!/bin/sh\ncat \"$(dirname \"$0\")/status.json\"\n")
+    File.chmod!(command, 0o755)
+    put_env(:tailscale_command, [command])
+    self = %{"Self" => %{"DNSName" => "box.tail.ts.net."}}
+
+    for state <- ~w(Stopped NeedsLogin NoState Starting) do
+      File.write!(status, JSON.encode!(Map.put(self, "BackendState", state)))
+      assert {:error, message} = HalC2.TailscaleServe.magic_dns_name()
+      assert message =~ "not running"
+    end
+
+    for status_map <- [self, Map.put(self, "BackendState", "Running")] do
+      File.write!(status, JSON.encode!(status_map))
+      assert HalC2.TailscaleServe.magic_dns_name() == {:ok, "box.tail.ts.net"}
+    end
+  end
+
   describe "a Tailscale status larger than the output cap" do
     setup %{tmp_dir: dir} do
       state = Path.join(dir, "state.json")
