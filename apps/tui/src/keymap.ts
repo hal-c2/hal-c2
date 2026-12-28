@@ -608,6 +608,7 @@ export const KEYMAP_LAYERS = {
     o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
+    "ctrl+k": "palette.open",
     "escape, ctrl+p": "diff.close",
   },
   files: {

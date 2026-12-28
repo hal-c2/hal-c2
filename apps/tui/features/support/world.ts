@@ -11,7 +11,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { KeyEvent } from "@opentui/core";
 import type { QmlObject } from "opentui-qml";
-import { testQml, type QmlTestApp } from "opentui-qml/testing";
+import { testQml, type QmlTestApp, type TestQmlOptions } from "opentui-qml/testing";
 
 import { memoryWorkingSection } from "../../src/host/workingSectionSetting.ts";
 import { drawnTypes } from "../../src/host/drawnTypes.ts";
@@ -44,6 +44,8 @@ export interface BootOptions {
   context?: Record<string, unknown>;
   /** Extra singletons next to Shell and Theme. */
   singletons?: Record<string, unknown>;
+  /** Runs QML timers and `Qt.callLater` instead of the test app's own clock. */
+  scheduler?: NonNullable<TestQmlOptions["scheduler"]>;
 }
 
 export interface World extends StepContext {
