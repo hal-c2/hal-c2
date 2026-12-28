@@ -187,6 +187,6 @@ step(
     await opens(ctx, "Ran 2 commands");
     const labels = itemsOf(ctx, "work").flatMap((item) => linesOf(item));
     expect(labels.filter((row) => /^\$ +(?:✓|$)/.test(row))).toEqual([]);
-    expect(labels.some((row) => /^\$ Ran command/.test(row))).toBe(true);
+    expect(labels.some((row) => row.startsWith("$ Ran command"))).toBe(true);
   },
 );
