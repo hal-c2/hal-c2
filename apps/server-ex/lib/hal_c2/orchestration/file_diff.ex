@@ -139,6 +139,16 @@ defmodule HalC2.Orchestration.FileDiff do
   end
 
   @doc """
+  `item` with `fields` over it. A diff among them takes the item's counts with it, as they
+  counted the one it replaces, and it may have none itself.
+  """
+  @spec put(map, map) :: map
+  def put(item, %{"diffStr" => _} = fields),
+    do: item |> Map.drop(~w(additions deletions)) |> Map.merge(fields)
+
+  def put(item, fields), do: Map.merge(item, fields)
+
+  @doc """
   What a `file_change` item keeps of a call that ended with `status`: `diff` (`fields/1`),
   and what the tool said, as its `output` or, for one that failed, as the `failure` clients
   are sent. Without a `diff`, a text that is itself a patch of the file at `path` is one.

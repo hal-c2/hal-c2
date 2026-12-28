@@ -602,9 +602,12 @@ function itemPayload(
       return {
         title: itemSummary(item),
         // What went wrong, else how much changed; the lines themselves open in the diff viewer.
+        // A diff the MC did not count (one kept before it counted Codex's) says nothing here.
         detail:
           item.failure ??
-          (item.hasDiff ? `+${item.additions ?? 0} -${item.deletions ?? 0}` : undefined),
+          (item.hasDiff && item.additions !== undefined && item.deletions !== undefined
+            ? `+${item.additions} -${item.deletions}`
+            : undefined),
         itemType: item.type,
         status,
         data: { item: { path: item.fileName } },

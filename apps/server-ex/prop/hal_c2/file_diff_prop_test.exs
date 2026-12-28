@@ -7,7 +7,8 @@ defmodule HalC2.FileDiffPropTest do
   the text after, and its counts are the lines it adds and removes; whatever a path holds,
   the diff has one header, which names it; and the same change handed over as its hunks
   (`placed/3`) or as a patch without git's header (`patch/2`) is the same diff. The diffs of
-  a call's files, joined, are read back as those files, each once and in order.
+  a call's files, joined, are read back as those files, each once and in order. An item that is
+  told of its change again (`put/2`) never keeps the counts of a diff it no longer holds.
   """
 
   use ExUnit.Case, async: true
@@ -62,6 +63,30 @@ defmodule HalC2.FileDiffPropTest do
                 {a + added, r + removed}
               end)
       end
+    end
+  end
+
+  # An item is told of its change more than once: as it starts, and as it ends.
+  property "an item's counts are always those of the diff it holds",
+    numtests: HalC2.Prop.numtests(200) do
+    forall updates <- list({text(), text(), oneof([:counted, :uncounted, :no_diff])}) do
+      told =
+        for {{before, edited, how}, n} <- Enum.with_index(updates) do
+          fields = FileDiff.fields([FileDiff.change("f", before, edited)]) || %{}
+
+          case how do
+            :counted -> fields
+            :uncounted -> Map.take(fields, ["diffStr"])
+            :no_diff -> %{}
+          end
+          |> Map.put("status", n)
+        end
+
+      item = Enum.reduce(told, %{"id" => "i"}, &FileDiff.put(&2, &1))
+      last = told |> Enum.reverse() |> Enum.find(%{}, & &1["diffStr"])
+
+      Map.take(item, ~w(diffStr additions deletions)) == Map.delete(last, "status") and
+        item["id"] == "i" and item["status"] == if(told != [], do: length(told) - 1)
     end
   end
 

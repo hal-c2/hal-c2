@@ -67,6 +67,23 @@ it("says how much a call changed, and asks for the lines only once it is opened"
     expect(diff(ctx)).toMatchObject({ status: "ready", files: ["src/cart.ts"] });
   }));
 
+// Codex's changes were kept without counts before the MC counted them (hal-c2#4346).
+it("does not say how much a call changed when the MC did not count it, and still opens it", () =>
+  inTurn(async (ctx) => {
+    const uncounted = { additions: undefined, deletions: undefined };
+    await addFileChange(ctx, DIFF, { id: "call", fileName: "src/cart.ts", ...uncounted });
+    const row = callRows(ctx).at(-1)!;
+    expect(row.text).toContain("src/cart.ts");
+    expect(row.text).not.toMatch(/[+-]\d/);
+    expect(row.action).toBe("diff.item");
+
+    const replies = heldReplies(ctx);
+    open(ctx, "call");
+    replies.call!.resolve(DIFF);
+    await settle();
+    expect(diff(ctx)).toMatchObject({ status: "ready", files: ["src/cart.ts"] });
+  }));
+
 it("says why the MC could not give the diff", () =>
   inTurn(async (ctx) => {
     await addFileChange(ctx, DIFF, { id: "call", fileName: "src/cart.ts" });

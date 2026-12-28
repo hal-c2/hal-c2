@@ -5239,6 +5239,7 @@ Red"} <- StreamState.get(state, "message")[message],
   step "the change shows every file's diff", context do
     [edited, added, deleted, renamed] = context.file_change["changes"]
     diff = context.file_change["diffStr"]
+    assert %{"additions" => 4, "deletions" => 3} = context.file_change
 
     assert diff =~
              "diff --git a/#{edited["path"]} b/#{edited["path"]}\n" <>

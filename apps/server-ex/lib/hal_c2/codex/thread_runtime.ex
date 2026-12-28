@@ -32,6 +32,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     AppliedModel,
     ContinuationRetry,
     Entities,
+    FileDiff,
     TurnWatch,
     UnreadSteers,
     Unrecorded,
@@ -6233,7 +6234,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         else:
           state
           |> ensure_item(native, :file, fields)
-          |> finish_item(native, command_status(item), &Map.merge(&1, fields))
+          |> finish_item(native, command_status(item), &FileDiff.put(&1, fields))
 
     Map.put(
       state,
@@ -6377,7 +6378,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # A change's fields: every file it touches is listed on the item (a rename under its
   # new path, with where it came from), not only the first, and `diffStr` carries every
-  # file's diff, as the clients render that one string. None for a change with no files.
+  # file's diff, as the clients render that one string, counted when it reads as a patch.
+  # None for a change with no files.
   defp file_fields([]), do: %{}
 
   defp file_fields(changes) do
@@ -6396,7 +6398,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Enum.map(fn {change, detail} -> file_diff(change, detail) end)
       |> Enum.join()
 
-    %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+    fields = %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+
+    case FileDiff.patch(diff, nil) do
+      {_diff, added, removed} ->
+        Map.merge(fields, %{"additions" => added, "deletions" => removed})
+
+      nil ->
+        fields
+    end
   end
 
   # Codex sends each change's `diff` without file headers: bare `@@` hunks for
