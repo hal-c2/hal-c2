@@ -358,7 +358,7 @@ Feature: Archiving and deleting threads
     Then "Cart totals" opens
   # Upstream #34199: deleting threads skipped provider sessions that had failed, though such a
   # session can still hold a running provider and its MCP credentials.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread whose provider session failed lets go of the session
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
