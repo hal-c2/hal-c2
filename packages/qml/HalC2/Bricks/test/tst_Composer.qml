@@ -20,6 +20,15 @@ Item {
         width: parent.width
     }
 
+    // The one-control picker on its own, for what its button says after the model.
+    Component {
+        id: pickerComponent
+
+        ModelPicker {
+            docked: true
+        }
+    }
+
     TestCase {
         name: "Composer"
         when: windowShown
@@ -84,6 +93,29 @@ Item {
             mouseMove(picker, picker.width / 2, picker.height / 2);
             tryVerify(() => picker.hovered);
             compare(picker.parent.ToolTip.visible, false);
+        }
+
+        function test_the_model_button_caps_what_follows_the_model_data() {
+            return [
+                { tag: "short", says: "High", capped: false },
+                { tag: "long", says: "Extended thinking with a very long name", capped: true }
+            ];
+        }
+        // The effort and the context window take their own width up to a cap,
+        // then elide, and the model's name keeps exactly its own.
+        function test_the_model_button_caps_what_follows_the_model(data) {
+            const select = fields => Object.assign({ type: "select", label: "Option", value: "x", choices: [{ id: "x", label: data.says }] }, fields);
+            const picker = createTemporaryObject(pickerComponent, test, {
+                options: [select({ id: "effort", effort: true }), select({ id: "contextWindow" })]
+            });
+            for (const name of ["modelPickerEffort", "modelPickerContextWindow"]) {
+                const label = findChild(picker, name);
+                // The layout rounds a width up to whole pixels.
+                tryVerify(() => Math.abs(label.width - (data.capped ? Theme.control.md * 3 : label.implicitWidth)) < 1);
+                compare(label.truncated, data.capped, name);
+            }
+            const title = findChild(picker, "modelPickerTitle");
+            fuzzyCompare(title.width, title.implicitWidth, 1);
         }
     }
 }
