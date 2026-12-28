@@ -22,6 +22,31 @@ defmodule HalC2.Streams.View do
   one that stops being held is deleted for the client. A run that moves in or out
   of the window (rolled back, or leaving or rejoining the queue below the floor)
   takes every item of the run with it.
+
+  ## A run held in part
+
+  One turn can run hundreds of tool calls, so a window that only counts whole runs
+  sends all of them to show the last. A client that says it understands
+  (`partial?`) may hold the run at its floor from some way in, and the window then
+  has a `cut`: the `run`, the seq `from` which its rows are held, by when each was
+  created, the few older ones to `keep`, and how many turn `items` are left out.
+  Without a cut a window is what it always was.
+
+  What decides whether a row of the cut run is held never changes while the cut
+  stands: when it was created, its id, and that it is a user's message. A user's
+  message is held wherever it lies, also one that waited in the queue and was
+  steered into the run after the cut was chosen. So a commit costs no more than it
+  did, a row the client lacks stays one it lacks however often it changes, and what
+  is held now was held at the offset a client resumes from. `keep` names what the
+  client reads out of turn, chosen with the cut: rows still at work (a command in
+  the background, an approval that waits), subagents, errors, notices and plans,
+  which a folded turn shows on its own, and the messages, nodes and parents of the
+  items it holds.
+
+  `more` first brings the rows before the cut, a page at a time, and only a run held
+  whole again lets the floor move to earlier runs (`take/4`). The client keeps the
+  cut it was sent and names it when it resumes, so nothing is stored for it here. A
+  client's count of a run's rows is of the ones it holds: `items` is what it lacks.
   """
 
   alias HalC2.StreamState
@@ -31,15 +56,31 @@ defmodule HalC2.Streams.View do
   @tools ~w(command_execution file_change file_search web_search dynamic_tool)
   # The turn items whose earlier events in a commit the wire reads (`running_at/6`).
   @folded ~w(subagent dynamic_tool)
+  # The turn items a client shows or reads wherever they lie in a turn it holds in part.
+  @standing ~w(subagent error system_notice proposed_plan)
+  @active ~w(pending running waiting)
 
   @type kinds :: %{String.t() => %{String.t() => term}} | nil
-  @type window :: %{floor: integer | nil} | nil
+  @type cut :: %{
+          run: String.t(),
+          from: non_neg_integer,
+          keep: [String.t()],
+          items: non_neg_integer
+        }
+  @type window ::
+          %{required(:floor) => integer | nil, optional(:cut) => cut} | nil
   @type t :: %{kinds: kinds, window: window}
 
-  @doc "Whether the view holds this entity. A deleted entity (`nil`) passes by its kind."
-  @spec holds?(t, StreamState.t(), String.t(), map | nil) :: boolean
-  def holds?(view, stream, kind, entity),
-    do: kind?(view.kinds, kind, entity) and in_window?(view.window, stream, kind, entity)
+  @doc """
+  Whether the view holds this entity, one in memory. A deleted entity (`nil`) passes
+  by its kind.
+  """
+  @spec holds?(t, StreamState.t(), String.t(), String.t(), map | nil) :: boolean
+  def holds?(view, stream, kind, id, entity),
+    do: holds_row?(view, stream, {StreamState.created(stream, kind, id), kind, id, entity})
+
+  defp holds_row?(view, stream, {_created, kind, _id, entity} = row),
+    do: kind?(view.kinds, kind, entity) and in_window?(view.window, stream, row)
 
   defp kind?(nil, _kind, _entity), do: true
 
@@ -50,10 +91,10 @@ defmodule HalC2.Streams.View do
     end
   end
 
-  defp in_window?(nil, _stream, _kind, _entity), do: true
-  defp in_window?(_window, _stream, _kind, nil), do: true
+  defp in_window?(window, stream, {_created, kind, _id, entity} = row),
+    do: run_in_window?(window, stream, kind, entity) and not left_out?(window, row)
 
-  defp in_window?(%{floor: floor}, stream, kind, entity) when kind in @windowed do
+  defp run_in_window?(%{floor: floor}, stream, kind, %{} = entity) when kind in @windowed do
     case StreamState.get(stream, "run")[entity["runId"]] do
       nil -> true
       %{"status" => "rolled_back"} -> false
@@ -62,37 +103,51 @@ defmodule HalC2.Streams.View do
     end
   end
 
-  defp in_window?(_window, _stream, _kind, _entity), do: true
+  defp run_in_window?(_window, _stream, _kind, _entity), do: true
+
+  # Whether a row is of the run held in part, and before what is held of it.
+  defp left_out?(%{cut: %{run: run} = cut}, {created, kind, id, %{"runId" => run} = entity})
+       when kind in @windowed,
+       do: created < cut.from and not users?(kind, entity) and id not in cut.keep
+
+  defp left_out?(_window, _row), do: false
+
+  defp users?("message", entity), do: entity["role"] == "user"
+  defp users?("turn-item", entity), do: entity["type"] == "user_message"
+  defp users?(_kind, _entity), do: false
 
   @doc """
-  The floor of a window over the newest runs that together hold at least `items`
-  turn items: `nil` when that is every run.
+  What a window over the newest `items` turn items takes, or with a `window` the next
+  `items` before it: the runs whose rows are read, and the window once they are held.
+  Runs are taken whole, newest first, until they hold that many. For a client that
+  understands a run held in part, one with more than `items` of its own is cut down to
+  its newest. Of a run already cut the next ones are taken, and nothing before it.
   """
-  @spec tail(StreamState.t(), pos_integer) :: integer | nil
-  def tail(stream, items) do
-    {_taken, floor} = take_runs(stream, nil, items)
-    floor
+  @spec take(StreamState.t(), window, pos_integer, boolean) :: {MapSet.t(), window}
+  def take(stream, window, items, partial?)
+
+  def take(stream, %{floor: floor, cut: %{run: run} = cut} = window, items, partial?) do
+    if StreamState.get(stream, "run")[run]["status"] == "rolled_back" do
+      # Nothing of it is held any more.
+      take(stream, Map.delete(window, :cut), items, partial?)
+    else
+      window =
+        case cut(stream, run, items, cut) do
+          nil -> %{floor: if(runs_before(stream, floor) != [], do: floor)}
+          cut -> %{window | cut: cut}
+        end
+
+      {MapSet.new([run]), window}
+    end
   end
 
-  @doc """
-  The runs before `floor` that together hold at least `items` turn items, newest
-  first, as `{run_ids, floor}` with the floor a window has once it holds them too.
-  """
-  @spec take_runs(StreamState.t(), integer | nil, pos_integer) :: {MapSet.t(), integer | nil}
-  def take_runs(stream, before, items) do
+  def take(stream, window, items, partial?) do
     # The cold rows are counted only for a walk that reaches below the hot floor.
     hot = stream |> StreamState.get("turn-item") |> Enum.frequencies_by(&elem(&1, 1)["runId"])
     all = fn -> StreamState.item_counts(stream) end
+    runs = runs_before(stream, window && window.floor)
 
-    runs =
-      for {id, run} <- StreamState.get(stream, "run"),
-          run["status"] != "rolled_back",
-          before == nil or ordinal(run) < before,
-          do: {ordinal(run), id}
-
-    runs = Enum.sort(runs, :desc)
-
-    {taken, rest, _count, _counts} =
+    {taken, rest, count, _counts} =
       Enum.reduce_while(runs, {[], runs, 0, {:hot, hot}}, fn {ordinal, id} = run,
                                                              {taken, [_ | rest], count, counts} ->
         counts =
@@ -101,19 +156,94 @@ defmodule HalC2.Streams.View do
             all -> all
           end
 
-        count = count + Map.get(elem(counts, 1), id, 0)
-        acc = {[run | taken], rest, count, counts}
-        if count >= items, do: {:halt, acc}, else: {:cont, acc}
+        own = Map.get(elem(counts, 1), id, 0)
+        acc = {[run | taken], rest, count + own, counts}
+
+        cond do
+          partial? and own > items -> {:halt, {[run | taken], rest, {:cut, count}, counts}}
+          count + own >= items -> {:halt, acc}
+          true -> {:cont, acc}
+        end
       end)
 
-    floor =
-      case {taken, rest} do
-        {[], _} -> nil
-        {_, []} -> nil
-        {[{ordinal, _} | _], _} -> ordinal
+    cut =
+      with {:cut, held} <- count, [{_ordinal, id} | _] = taken, do: cut(stream, id, items - held)
+
+    window =
+      case {taken, rest, cut} do
+        {[{ordinal, _} | _], _, %{} = cut} -> %{floor: ordinal, cut: cut}
+        {[{ordinal, _} | _], [_ | _], _} -> %{floor: ordinal}
+        _ -> %{floor: nil}
       end
 
-    {MapSet.new(taken, &elem(&1, 1)), floor}
+    {MapSet.new(taken, &elem(&1, 1)), window}
+  end
+
+  defp runs_before(stream, before) do
+    runs =
+      for {id, run} <- StreamState.get(stream, "run"),
+          run["status"] != "rolled_back",
+          before == nil or ordinal(run) < before,
+          do: {ordinal(run), id}
+
+    Enum.sort(runs, :desc)
+  end
+
+  # Where a run is cut so that its newest `items` turn items are held, or the next ones
+  # before those `held` has; nil once nothing is left out.
+  defp cut(stream, run, items, held \\ nil) do
+    window = held && %{cut: held}
+
+    # Only what the choice reads: a cold run's rows are walked a page at a time.
+    rows =
+      for {created, kind, id, entity} = row <- StreamState.created_rows(stream, runs: [run]) do
+        points_to = for key <- ~w(messageId nodeId parentItemId), to = entity[key], do: to
+
+        choice =
+          cond do
+            users?(kind, entity) or (window != nil and not left_out?(window, row)) -> :held
+            kind != "turn-item" -> :follows
+            entity["type"] in @standing or entity["status"] in @active -> :keep
+            true -> :item
+          end
+
+        {created, id, choice, points_to}
+      end
+
+    behind = for {created, _id, choice, _} <- rows, choice in [:item, :keep], do: created
+
+    case behind |> Enum.reverse() |> Enum.drop(items - 1) do
+      [from | [_ | _]] -> cut_at(rows, run, from, held)
+      _ -> nil
+    end
+  end
+
+  defp cut_at(rows, run, from, held) do
+    {before, _} = Enum.split_while(rows, fn {created, _, _, _} -> created < from end)
+    points = Map.new(rows, fn {_, id, _, points_to} -> {id, points_to} end)
+    kept = if held, do: MapSet.new(held.keep), else: MapSet.new()
+
+    # The rows held whatever `from` is, and what every held row points to, in turn.
+    named =
+      for {created, id, choice, _} <- rows,
+          created >= from or choice in [:held, :keep],
+          reduce: kept,
+          do: (named -> name(named, id, points))
+
+    keep = for {_, id, choice, _} <- before, choice != :held or id in kept, id in named, do: id
+
+    case Enum.count(before, fn {_, id, choice, _} -> choice == :item and id not in named end) do
+      0 -> nil
+      left_out -> %{run: run, from: from, keep: Enum.uniq(keep), items: left_out}
+    end
+  end
+
+  defp name(named, id, points) do
+    if id in named do
+      named
+    else
+      points |> Map.get(id, []) |> Enum.reduce(MapSet.put(named, id), &name(&2, &1, points))
+    end
   end
 
   defp ordinal(run), do: run["ordinal"] || 0
@@ -130,17 +260,34 @@ defmodule HalC2.Streams.View do
     kinds = view.kinds && Map.keys(view.kinds)
 
     stream
-    |> StreamState.rows(kinds: kinds, cold_runs: cold_runs(view, stream))
-    |> Stream.filter(fn {kind, _id, entity} -> holds?(view, stream, kind, entity) end)
-    |> Stream.map(fn {kind, id, entity} -> {kind, id, Wire.entity(kind, entity)} end)
+    |> StreamState.created_rows(kinds: kinds, cold_runs: cold_runs(view, stream))
+    |> Stream.filter(&holds_row?(view, stream, &1))
+    |> Stream.map(&sent/1)
   end
 
-  @doc "The windowed rows of `runs` as they go to the client, in creation order."
-  @spec page(t, StreamState.t(), MapSet.t()) :: Enumerable.t({String.t(), String.t(), map})
-  def page(view, stream, runs) do
-    for {kind, id, entity} <- StreamState.run_rows(stream, runs),
-        kind?(view.kinds, kind, entity),
-        do: {kind, id, Wire.entity(kind, entity)}
+  defp sent({_created, kind, id, entity}), do: {kind, id, Wire.entity(kind, entity)}
+
+  @doc """
+  The windowed rows of `runs` that `view` holds as they go to the client, in creation
+  order: what a client whose window was `held` lacks. Of a run that was held in part,
+  those are the rows before its cut, with the few it has of them, so that it can tell
+  where each new one goes.
+  """
+  @spec page(t, window, StreamState.t(), MapSet.t()) ::
+          Enumerable.t({String.t(), String.t(), map})
+  def page(view, held, stream, runs) do
+    before =
+      case held do
+        %{cut: %{run: run, from: from}} -> if run in runs, do: from
+        _ -> nil
+      end
+
+    stream
+    |> StreamState.created_rows(runs: runs)
+    |> Stream.filter(fn {created, _, _, _} = row ->
+      (before == nil or created < before) and holds_row?(view, stream, row)
+    end)
+    |> Stream.map(&sent/1)
   end
 
   @doc """
@@ -156,8 +303,8 @@ defmodule HalC2.Streams.View do
         %{kind: kind, entity: id, patch: patch} = event
         was = StreamState.get(before, kind)[id]
         now = StreamState.get(stream, kind)[id]
-        held? = was != nil and holds?(view, before, kind, was)
-        holds? = now != nil and holds?(view, stream, kind, now)
+        held? = was != nil and holds?(view, before, kind, id, was)
+        holds? = now != nil and holds?(view, stream, kind, id, now)
 
         cond do
           StreamState.void?(event) or MapSet.member?(settled, {kind, id}) ->
@@ -286,11 +433,10 @@ defmodule HalC2.Streams.View do
     items = of_runs(stream, runs)
 
     for %{entity: run} = event <- runs,
-        {kind, id, entity} <- Map.get(items, run, []),
+        {_created, kind, id, entity} = row <- Map.get(items, run, []),
         not MapSet.member?(settled, {kind, id}),
         kind?(view.kinds, kind, entity),
-        move =
-          moving(view.window, before, stream, kind, was(before, stream, kind, id, entity), entity),
+        move = moving(view.window, before, stream, was(before, stream, kind, id, entity), row),
         move != :stays,
         do: %{event | kind: kind, entity: id, patch: moved(kind, entity, move == :joins)}
   end
@@ -307,10 +453,10 @@ defmodule HalC2.Streams.View do
 
   # Whether a commit's change to its run moves an entity into the window or out.
   # One made by the commit itself was not held before, whatever its run said.
-  defp moving(window, before, stream, kind, was, entity) do
-    held? = was != nil and in_window?(window, before, kind, was)
+  defp moving(window, before, stream, was, {created, kind, id, _entity} = row) do
+    held? = was != nil and in_window?(window, before, {created, kind, id, was})
 
-    case {held?, in_window?(window, stream, kind, entity)} do
+    case {held?, in_window?(window, stream, row)} do
       {false, true} when was != nil -> :joins
       {true, false} -> :leaves
       _ -> :stays
@@ -331,8 +477,8 @@ defmodule HalC2.Streams.View do
       %{}
     else
       stream
-      |> StreamState.run_rows(runs)
-      |> Enum.group_by(fn {_kind, _id, entity} -> entity["runId"] end)
+      |> StreamState.created_rows(runs: runs)
+      |> Enum.group_by(fn {_created, _kind, _id, entity} -> entity["runId"] end)
     end
   end
 
@@ -351,6 +497,7 @@ defmodule HalC2.Streams.View do
   @spec replayed(t, StreamState.t(), [HalC2.Store.event()]) :: [HalC2.Store.event()]
   def replayed(view, stream, events) do
     items = if view.window, do: of_runs(stream, events), else: %{}
+    left_out = left_out(view, stream)
     # What a run that settled since left in memory may have gone cold.
     entities = StreamState.lookup(stream, for(%{kind: k, entity: id} <- events, do: {k, id}))
 
@@ -361,7 +508,8 @@ defmodule HalC2.Streams.View do
 
       sent =
         if StreamState.void?(event) or MapSet.member?(settled, {kind, id}) or
-             not holds?(view, stream, kind, entity) do
+             MapSet.member?(left_out, {kind, id}) or
+             not holds_whole?(view, stream, kind, entity) do
           []
         else
           # `Wire.replay_patch/3` decides replacement against trimmed patch: the
@@ -384,13 +532,30 @@ defmodule HalC2.Streams.View do
        when window != nil do
     queued? = StreamState.get(stream, "run")[run]["status"] == "queued"
 
-    for {kind, id, entity} <- Map.get(items, run, []),
+    # What a cut leaves out of a run was never the client's, so it is not deleted.
+    for {_created, kind, id, entity} = row <- Map.get(items, run, []),
         kind?(view.kinds, kind, entity),
-        queued? or not in_window?(window, stream, kind, entity),
+        not left_out?(window, row),
+        queued? or not run_in_window?(window, stream, kind, entity),
         do: %{event | kind: kind, entity: id, patch: moved(kind, entity, queued?)}
   end
 
   defp rolled_since(_view, _stream, _items, _event), do: []
+
+  # The rows a cut leaves out, by key, from one pass over its run: a resume meets cold
+  # rows, whose entities do not say when they were created.
+  defp left_out(%{window: %{cut: %{run: run}} = window}, stream) do
+    for {_created, kind, id, _entity} = row <- StreamState.created_rows(stream, runs: [run]),
+        left_out?(window, row),
+        into: MapSet.new(),
+        do: {kind, id}
+  end
+
+  defp left_out(_view, _stream), do: MapSet.new()
+
+  # `holds?/5` but for the cut, which `left_out/2` answers.
+  defp holds_whole?(view, stream, kind, entity),
+    do: kind?(view.kinds, kind, entity) and run_in_window?(view.window, stream, kind, entity)
 
   @doc """
   What a copy of the view as of `offset` lacks, as events that replace each entity
@@ -402,6 +567,7 @@ defmodule HalC2.Streams.View do
   def changed_since(view, stream, offset) do
     with {upserts, deletes} <-
            StreamState.changed_since(stream, offset, cold_runs: cold_runs(view, stream)) do
+      left_out = left_out(view, stream)
       # When each one changed is not kept; clients only need a time to show.
       at = stream.updated_at || 0
 
@@ -420,13 +586,18 @@ defmodule HalC2.Streams.View do
       upserts =
         Stream.flat_map(upserts, fn {seq, kind, id, entity} ->
           event = %{seq: seq, kind: kind, entity: id, patch: replacement(kind, entity), at: at}
-          sent = if holds?(view, stream, kind, entity), do: [event], else: []
+
+          held? =
+            holds_whole?(view, stream, kind, entity) and
+              not MapSet.member?(left_out, {kind, id})
+
+          sent = if held?, do: [event], else: []
           # Whether or not the client holds runs: its items are what it is owed.
           sent ++ rolled_since(view, stream, items, event)
         end)
 
       deletes =
-        for {seq, kind, id} <- deletes, holds?(view, stream, kind, nil) do
+        for {seq, kind, id} <- deletes, kind?(view.kinds, kind, nil) do
           %{seq: seq, kind: kind, entity: id, patch: HalC2.Patch.delete(), at: at}
         end
 
