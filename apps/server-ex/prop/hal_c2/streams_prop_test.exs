@@ -1113,7 +1113,10 @@ defmodule HalC2.StreamsPropTest do
           into: MapSet.new(),
           do: to
 
-    tagged(:cut, held.cut == cut and held.floor == StreamState.get(st, "run")[cut.run]["ordinal"]) and
+    # A shrunk case can have lost the change that gave the run its ordinal.
+    ordinal = StreamState.get(st, "run")[cut.run]["ordinal"] || 0
+
+    tagged(:cut, held.cut == cut and held.floor == ordinal) and
       tagged(:cut_count, sub.kinds != nil or length(items) == cut.items) and
       tagged(
         :lacks_nothing_shown,
