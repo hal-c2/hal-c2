@@ -177,8 +177,25 @@ defmodule HalC2.UnattendedQuestionTest do
     params = %{"itemId" => "ask-1", "questions" => [question]}
     send(pid, {:json_rpc, runtime.conn, {:request, 991, "item/tool/requestUserInput", params}})
 
+    # A refused one is pending for a moment too: only one that is asked takes an answer.
+    request_id =
+      World.await_stream(id, fn state ->
+        with [%{"status" => "pending", "id" => request_id}] <-
+               StreamState.list(state, "runtime-request"),
+             do: request_id,
+             else: (_ -> nil)
+      end)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "runtime-request.respond",
+        "threadId" => id,
+        "requestId" => request_id,
+        "answers" => %{"color" => "Red"}
+      })
+
     World.await_stream(id, fn state ->
-      match?([%{"status" => "pending"}], StreamState.list(state, "runtime-request"))
+      match?([%{"status" => "resolved"}], StreamState.list(state, "runtime-request"))
     end)
   end
 
