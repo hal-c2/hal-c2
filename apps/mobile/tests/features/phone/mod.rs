@@ -53,7 +53,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hal_c2_mobile::pairing::Exchange;
-use ljos::item::{KeyEvent, PointerEvent, PointerId, PointerSource, key};
+use ljos::item::{PointerEvent, PointerId, PointerSource};
 use ljos::prelude::{Engine, ObjectId, Value};
 
 use crate::harness::{Failure, Outcome, Steps};
@@ -197,7 +197,7 @@ pub trait PhoneWorld {
         matches: impl Fn(&Engine, ObjectId) -> bool,
     ) -> Option<ObjectId>;
     fn texts(&self) -> Vec<String>;
-    fn back(&mut self) -> Outcome;
+    fn back(&mut self) -> Outcome<bool>;
     fn item(&self, object_name: &str) -> Outcome<ObjectId>;
     fn read(&self, item: ObjectId, name: &str) -> Value;
     fn text_of(&self, item: ObjectId, name: &str) -> String;
