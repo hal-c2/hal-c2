@@ -73,12 +73,22 @@ defmodule HalC2.WakeTest do
     Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :refuse_first, [self()]})
     Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :no_pause, []})
 
-    Wake.deliver(thread_id, %{"text" => "Background command completed"}, instance: "codex")
+    test = self()
+
+    Wake.deliver(thread_id, %{"text" => "Background command completed"},
+      instance: "codex",
+      on_sent: fn -> send(test, :sent) end,
+      on_dropped: fn -> send(test, :dropped) end
+    )
+
     :ok = Wake.drain()
 
     assert_received {:tried, %{"modelSelection" => ^codex}}
     assert_received {:tried, %{"modelSelection" => ^codex}}
     refute_received {:tried, _}
+    assert_received :sent
+    refute_received :sent
+    refute_received :dropped
   end
 
   # A follow-up of a subagent's is a task of its caller's (hal-c2#1413), but not once the
@@ -107,11 +117,13 @@ defmodule HalC2.WakeTest do
 
     Wake.deliver(id, %{"text" => "Background command completed"},
       follow_up: true,
+      on_sent: fn -> send(test, :sent) end,
       on_dropped: fn -> send(test, :dropped) end
     )
 
     :ok = Wake.drain()
     assert_received :dropped
+    refute_received :sent
     refute_received {:tried, _}
     assert [%{"id" => "task"}] = StreamState.list(HalC2.Streams.state(caller), "subagent")
   end

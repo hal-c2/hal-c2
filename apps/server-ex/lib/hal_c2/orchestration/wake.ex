@@ -28,9 +28,9 @@ defmodule HalC2.Orchestration.Wake do
   latest run when it has none. `opts[:message_id]` is the message's id, which is its
   run's (`turn.ids.message`), so the caller can tell that run apart; a new one by
   default. `opts[:origin_run_ids]` are the runs whose work it answers, oldest first
-  (`opts[:origin_run_id]` for one), the latest run when none. `opts[:on_dropped]`
-  runs, in that task, when no wake will be sent: the thread was put away, or every
-  try failed.
+  (`opts[:origin_run_id]` for one), the latest run when none. In that task,
+  `opts[:on_sent]` runs once the engine has taken the wake, and `opts[:on_dropped]`
+  when no wake will be sent: the thread was put away, or every try failed.
 
   `opts[:follow_up]` is for a provider that does not say what it left running, so a
   subagent's task may have ended before the wake: the wake's run is then a task of its
@@ -48,6 +48,7 @@ defmodule HalC2.Orchestration.Wake do
         (opts[:origin_run_ids] || [opts[:origin_run_id]])
         |> Enum.filter(&is_binary/1)
         |> Enum.uniq(),
+      on_sent: Keyword.get(opts, :on_sent, fn -> :ok end),
       on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end)
     }
 
@@ -211,7 +212,7 @@ defmodule HalC2.Orchestration.Wake do
         |> with_flow_origin(stream, origin_run_ids, thread_id)
 
       case dispatch(command) do
-        {:ok, _} = sent -> sent
+        {:ok, _} = sent -> tap(sent, fn _ -> wake.on_sent.() end)
         {:error, reason} -> retry(unsteered(wake), attempt, reason)
       end
     end

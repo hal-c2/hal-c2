@@ -2,17 +2,21 @@ defmodule HalC2.Mcp.Tools.Directories do
   @moduledoc """
   MCP tools that say what a thread keeps on disk and what may go (`HalC2.Mcp.Tools`): its
   worktree, its temporary folder and the directories it registered
-  (`HalC2.ThreadDirectories`). No tool here deletes anything.
+  (`HalC2.ThreadDirectories`), and the free space of the drives that hold them
+  (`HalC2.Drives`). No tool here deletes anything.
   """
 
   import HalC2.Mcp.Tools, only: [live: 1, named_thread: 3, unrestricted: 2]
 
-  alias HalC2.ThreadDirectories
+  alias HalC2.{Drives, ThreadDirectories}
 
-  @tools ~w(hal_c2_directory_register hal_c2_directory_unregister hal_c2_directory_list)
+  @tools ~w(hal_c2_directory_register hal_c2_directory_unregister hal_c2_directory_list
+            hal_c2_drive_list hal_c2_drive_watch)
   # The sizes one list measures share this long; what is left has none.
   @measure_ms 30_000
   @max_paths 50
+  # Less is a number meant in another unit than bytes.
+  @min_limit 100_000_000
 
   def tools, do: @tools
 
@@ -61,7 +65,53 @@ defmodule HalC2.Mcp.Tools.Directories do
     end
   end
 
+  def run("hal_c2_drive_list", _args, %{row: me}) do
+    limits = Drives.limits(me["id"])
+    {drives, silent} = Drives.list(me["id"])
+
+    {:ok,
+     %{
+       "drives" => for(drive <- drives, do: drive(drive, limits[drive.mount])),
+       "unread" => for(mount <- silent, do: %{"mount" => mount, "limitBytes" => limits[mount]})
+     }}
+  end
+
+  def run("hal_c2_drive_watch", %{"path" => path, "limitBytes" => limit}, %{row: me} = caller) do
+    with :ok <- live(caller),
+         {:path, true} <- {:path, absolute?(path)},
+         {:limit, true} <- {:limit, limit == nil or (is_integer(limit) and limit >= @min_limit)},
+         {:ok, answer} <- watch(me["id"], path, limit) do
+      {:ok, answer}
+    else
+      {:path, false} -> refused("path must be an absolute path.")
+      {:limit, false} -> refused("limitBytes must be at least #{@min_limit} bytes, or null.")
+      {:error, reason} -> refused("The watch of #{inspect(path)} is as it was: #{reason}.")
+      error -> error
+    end
+  end
+
+  def run("hal_c2_drive_watch", _args, _caller), do: refused("path and limitBytes are required.")
   def run(_name, _args, _caller), do: refused("path is required.")
+
+  defp watch(thread_id, path, nil) do
+    with {:ok, mount} <- Drives.unwatch(thread_id, path),
+         do: {:ok, %{"mount" => mount, "limitBytes" => nil}}
+  end
+
+  defp watch(thread_id, path, limit) do
+    with {:ok, drive} <- Drives.watch(thread_id, path, limit), do: {:ok, drive(drive, limit)}
+  end
+
+  defp drive(drive, limit) do
+    %{
+      "mount" => drive.mount,
+      "filesystem" => drive.filesystem,
+      "totalBytes" => drive.total,
+      "freeBytes" => drive.free,
+      "limitBytes" => limit,
+      "belowLimit" => limit != nil and drive.free < limit
+    }
+  end
 
   defp refused(message), do: {:error, "invalid_request", message}
 

@@ -126,5 +126,41 @@
       },
       "additionalProperties": true
     }
+  },
+  {
+    "name": "hal_c2_drive_list",
+    "description": "List the drives that hold threads' worktrees, temporary folders and registered directories, and those this thread watches (hal_c2_drive_watch), each with its size and free space in bytes, the limit this thread asked to be woken at (null when it does not watch the drive) and whether it is below it. Two mounts with the same filesystem are one drive. unread names the drives that did not answer.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_drive_watch",
+    "description": "Have this thread woken when a drive falls below a limit of free space: once for each fall, and again only after the drive has been a tenth above the limit. A new limit replaces this thread's last one for the drive. When the answer says belowLimit, the drive is below it already and the thread is woken at its next fall. Pass limitBytes null to stop.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "An absolute path on the drive, or its mount as hal_c2_drive_list gives it."
+        },
+        "limitBytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 100000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The free space to be woken below, in bytes: 50 GB is 50000000000. Null stops watching."
+        }
+      },
+      "required": ["path", "limitBytes"],
+      "additionalProperties": true
+    }
   }
 ]
