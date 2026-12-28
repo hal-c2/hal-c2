@@ -27,7 +27,13 @@ import {
   timelineText,
 } from "../../features/support/threadWorld.ts";
 import { chooseCommand } from "../../features/support/threadUi.ts";
-import { findObject, pressKey, settle, typeText } from "../../features/support/world.ts";
+import {
+  findObject,
+  pressKey,
+  settle,
+  typeText,
+  type World,
+} from "../../features/support/world.ts";
 import { CONTINUE_PROMPT } from "../limitedThread.ts";
 import { threadKey } from "./sidebarState.ts";
 
@@ -38,14 +44,25 @@ afterEach(async () => {
     for (const cleanup of ctx.cleanups.toReversed()) await cleanup();
 });
 
+const threads = () => {
+  const [first] = shell().threads;
+  return [first!, { ...first!, id: "t2" as never, title: "Thread two" }];
+};
+
 /** Thread t1 beside t2, with uploads that finish when a test says so. */
-async function start(detail = thread()): Promise<UploadWorld> {
+async function start(
+  detail = thread(),
+  options: World["hostOptions"] = {},
+  shellSnapshot = shell(threads()),
+  before = (_ctx: UploadWorld) => {},
+): Promise<UploadWorld> {
   const ctx = { tags: [], cleanups: [] } as unknown as UploadWorld;
   worlds.push(ctx);
-  const [first] = shell().threads;
-  await openOnThread(ctx, detail, {
-    shellSnapshot: shell([first!, { ...first!, id: "t2" as never, title: "Thread two" }]),
-  });
+  ctx.prepare = () => {
+    ctx.hostOptions = { ...ctx.hostOptions, ...options };
+    before(ctx);
+  };
+  await openOnThread(ctx, detail, { shellSnapshot });
   holdUploads(ctx);
   return ctx;
 }
@@ -160,6 +177,152 @@ describe("a message that waits for its file", () => {
     expect(second).toEqual(first);
     expect(more).toEqual([]);
     expect(callsTo(ctx, "uploadFile")).toHaveLength(1);
+  });
+
+  /** On its way when the connection drops: the MC may have it. */
+  const loseAnswer = async (ctx: UploadWorld, method: "sendReply" | "createThread") => {
+    ctx.fake!.override(method, async () => {
+      ctx.fake!.emitConnection("reconnecting");
+      throw disconnected();
+    });
+  };
+  const elsewhere = (ctx: UploadWorld) =>
+    updateThread(ctx, (now) =>
+      withSelection(now, {
+        interactionMode: "plan",
+        modelSelection: { ...now.modelSelection, model: "gpt-5-codex" },
+      }),
+    );
+
+  it("is settled by the MC when its answer was lost, whatever its thread was changed to", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await endUpload(ctx, done("pending-a"));
+    await loseAnswer(ctx, "sendReply");
+    await send(ctx, "review this");
+    await elsewhere(ctx);
+    ctx.fake!.override("sendReply", async () => undefined);
+    await reconnect(ctx, 0);
+    const [first, second, ...more] = callsTo(ctx, "sendReply").map(({ args }) => args);
+    expect(second).toEqual(first!);
+    expect(more).toEqual([]);
+    expect([composer(ctx).text, names(ctx)]).toEqual(["", []]);
+    expect(composer(ctx).notice).toBeFalsy();
+  });
+
+  it("comes back once when the MC never had it and refuses it now", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await endUpload(ctx, done("pending-a"));
+    await loseAnswer(ctx, "sendReply");
+    await send(ctx, "review this");
+    await elsewhere(ctx);
+    ctx.fake!.override("sendReply", () => Promise.reject(new Error("The model has changed.")));
+    await reconnect(ctx, 0);
+    expect(callsTo(ctx, "sendReply")).toHaveLength(2);
+    expect([composer(ctx).text, names(ctx)]).toEqual(["review this", ["design.pdf"]]);
+    expect(composer(ctx).notice).toBe("Not sent: The model has changed.");
+  });
+
+  it("is asked about again after another environment was shown, as the same command", async () => {
+    const first = await start();
+    await attachByPath(first, "design.pdf");
+    await endUpload(first, done("pending-a"));
+    await loseAnswer(first, "sendReply");
+    await send(first, "review this");
+    await send(first, "and be quick");
+    const kept = first.host!.kept();
+
+    const back = await start(thread(), { kept });
+    await settle(back);
+    const again = callsTo(back, "sendReply").map(({ args }) => args);
+    expect(again).toEqual(callsTo(first, "sendReply").map(({ args }) => args));
+    expect(callsTo(back, "uploadFile")).toEqual([]);
+    expect(discarded(back)).toEqual([]);
+    // The one behind it was never asked for: nothing sends it unseen.
+    expect([composer(back).text, names(back)]).toEqual(["and be quick", []]);
+  });
+
+  it("comes back to its draft on return when the MC refuses it then", async () => {
+    const first = await start();
+    await attachByPath(first, "design.pdf");
+    await endUpload(first, done("pending-a"));
+    await loseAnswer(first, "sendReply");
+    await send(first, "review this");
+    const kept = first.host!.kept();
+    // Until the MC has said, it is no draft.
+    expect(kept.composer.drafts.size).toBe(0);
+
+    const back = await start(thread(), { kept }, undefined, (ctx) =>
+      ctx.fake!.override("sendReply", () => Promise.reject(new Error("The thread is archived."))),
+    );
+    expect(callsTo(back, "sendReply")).toHaveLength(1);
+    expect([composer(back).text, names(back)]).toEqual(["review this", ["design.pdf"]]);
+  });
+
+  it("waits, kept, until the machine that was asked is listed again", async () => {
+    const machines = [
+      { id: "home", label: "desk" },
+      { id: "m2", label: "laptop" },
+    ];
+    const [here, away] = threads();
+    const cluster = {
+      ...shell([{ ...here!, machine: "laptop" }, away!] as never),
+      machines,
+    } as never as ReturnType<typeof shell>;
+    const first = await start(thread(), {}, cluster);
+    await attachByPath(first, "design.pdf");
+    await endUpload(first, done("pending-a"));
+    await loseAnswer(first, "sendReply");
+    await send(first, "review this");
+    const kept = first.host!.kept();
+    expect(kept.composer.unsettled).toMatchObject([{ machine: "m2" }]);
+
+    const alone = { ...shell([away!]), machines: machines.slice(0, 1) } as never;
+    const back = await start({ ...thread(), id: "t2" as never }, { kept }, alone);
+    await settle(back);
+    expect(callsTo(back, "sendReply")).toEqual([]);
+    expect(back.host!.kept().composer.unsettled).toEqual(kept.composer.unsettled);
+    back.fake!.emitShell(cluster);
+    await settle(back);
+    expect(callsTo(back, "sendReply").map(({ args }) => args[7])).toEqual(
+      callsTo(first, "sendReply").map(({ args }) => args[7]),
+    );
+    expect(back.host!.kept().composer.unsettled).toEqual([]);
+  });
+
+  it("uploads its file to the machine its thread has moved to, and goes with that", async () => {
+    const machines = [
+      { id: "home", label: "desk" },
+      { id: "m2", label: "laptop" },
+    ];
+    const listed = (machine: string) =>
+      ({
+        ...shell(threads().map((entry) => ({ ...entry, machine })) as never),
+        machines,
+      }) as never as ReturnType<typeof shell>;
+    const ctx = await start(thread(), {}, listed("desk"));
+    await attachByPath(ctx, "design.pdf");
+    await attachByPath(ctx, "notes.pdf");
+    await send(ctx, "review this");
+    await endUpload(ctx, done("pending-a"));
+    ctx.held! += 2;
+    ctx.fake!.emitShell(listed("laptop"));
+    while (ctx.heldUploads!.length < 3) await new Promise<void>((next) => setImmediate(next));
+    ctx.held! -= 2;
+    // The one still going to the old machine is of no use to the new one.
+    await endUpload(ctx, done("pending-old"));
+    expect(sent(ctx)).toEqual([]);
+    await endUpload(ctx, done("pending-b"));
+    await endUpload(ctx, done("pending-c"));
+    expect(sent(ctx)).toEqual([["t1", "review this", ["pending-b", "pending-c"]]]);
+    expect(callsTo(ctx, "uploadFile").map(({ args }) => args[0])).toEqual([
+      "home",
+      "home",
+      "m2",
+      "m2",
+    ]);
+    expect(discarded(ctx).toSorted()).toEqual(["pending-a", "pending-old"]);
   });
 
   it("comes back with its uploaded file when the MC refuses it", async () => {
@@ -324,7 +487,7 @@ describe("what a message that waits was sent with", () => {
     expect(composer(ctx).interactionModeLabel).toBe("Build");
     expect(asked(ctx)).toEqual([]);
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
+    expect(asked(ctx)).toEqual([["review this", "plan", "gpt-5"], "mode default"]);
     expect(composer(ctx).interactionModeLabel).toBe("Build");
     expect(kept(ctx)[0]).toBe("default");
   });
@@ -340,12 +503,12 @@ describe("what a message that waits was sent with", () => {
     await endUpload(ctx, done("pending-a"));
     await mode(ctx, "default");
     await pick(ctx, "gpt-5-codex");
-    expect(asked(ctx)).toEqual([["review this", "plan", null]]);
+    expect(asked(ctx)).toEqual([["review this", "plan", "gpt-5"]]);
     ctx.fake!.override("sendReply", async () => undefined);
     await reconnect(ctx, 0);
     expect(asked(ctx)).toEqual([
-      ["review this", "plan", null],
-      ["review this", "plan", null],
+      ["review this", "plan", "gpt-5"],
+      ["review this", "plan", "gpt-5"],
       "model gpt-5-codex",
       "mode default",
     ]);
@@ -362,9 +525,9 @@ describe("what a message that waits was sent with", () => {
     await mode(ctx, "plan");
     await endUpload(ctx, done("pending-a"));
     expect(asked(ctx)).toEqual([
-      ["plan it", "plan", null],
+      ["plan it", "plan", "gpt-5"],
       "mode default",
-      ["build it", "default", null],
+      ["build it", "default", "gpt-5"],
       "mode plan",
     ]);
     expect([composer(ctx).interactionModeLabel, kept(ctx)[0]]).toEqual(["Plan", "plan"]);
@@ -377,7 +540,7 @@ describe("what a message that waits was sent with", () => {
     await mode(ctx, "default");
     await open(ctx, "t2");
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
+    expect(asked(ctx)).toEqual([["review this", "plan", "gpt-5"], "mode default"]);
     expect(callsTo(ctx, "setInteractionMode").map(({ args }) => args[0])).toEqual(["t1"]);
     await open(ctx, "t1");
     expect(composer(ctx).interactionModeLabel).toBe("Build");
@@ -415,7 +578,7 @@ describe("what a message that waits was sent with", () => {
     await pick(ctx, "gpt-5-codex");
     expect(asked(ctx)).toEqual([]);
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual([["review this", "default", null], "model gpt-5-codex"]);
+    expect(asked(ctx)).toEqual([["review this", "default", "gpt-5"], "model gpt-5-codex"]);
     expect(composer(ctx).selectedModel).toBe("gpt-5-codex");
     expect(kept(ctx)[1]).toBe("gpt-5-codex");
   });
@@ -458,7 +621,7 @@ describe("what a message that waits was sent with", () => {
     expect(asked(ctx)).toEqual(["access approval-required"]);
     await open(ctx, "t2");
     await endUpload(ctx, done("pending-a"));
-    expect(asked(ctx)).toEqual(["access approval-required", ["review this", "default", null]]);
+    expect(asked(ctx)).toEqual(["access approval-required", ["review this", "default", "gpt-5"]]);
     expect(ctx.fake!.currentThread("t1")!.runtimeMode).toBe("approval-required");
   });
 });
@@ -496,6 +659,30 @@ describe("a new thread's first message with a file", () => {
     expect(callsTo(ctx, "createThread").map(({ args }) => args[0])).toMatchObject([
       { firstMessage: "review this", attachments: [{ type: "file", id: "pending-a" }] },
     ]);
+  });
+
+  it("is asked for again after another environment was shown, as the same thread", async () => {
+    const first = await start();
+    await pressKey(first, "Ctrl+N");
+    await settle(first);
+    await attachByPath(first, "design.pdf");
+    await endUpload(first, done("pending-a"));
+    first.fake!.override("createThread", async () => {
+      // The draft is busy until the MC has answered, which `settle` would wait out.
+      first.held! += 1;
+      first.fake!.emitConnection("reconnecting");
+      throw disconnected();
+    });
+    await send(first, "review this");
+    const kept = first.host!.kept();
+    expect(kept.composer).toMatchObject({ newDraft: null, unsent: null });
+    expect(kept.composer.drafts.size).toBe(0);
+
+    const back = await start(thread(), { kept });
+    await settle(back);
+    const again = callsTo(back, "createThread").map(({ args }) => args);
+    expect(again).toHaveLength(1);
+    expect(again).toEqual(callsTo(first, "createThread").map(({ args }) => args));
   });
 
   it("comes back with Esc while its file uploads", async () => {
@@ -592,6 +779,146 @@ describe("what cannot be undone waits for its files first", () => {
       '"id":"pending-a"',
     );
     expect(callsTo(ctx, "editQueued")).toHaveLength(1);
+  });
+});
+
+describe("the files of an answer", () => {
+  const asking = (
+    questions: Parameters<typeof questionRequest>[1],
+    requestId = "req-1",
+    detail = thread(),
+  ) => ({
+    ...running(detail),
+    activities: [questionRequest(requestId, questions, 1)],
+  });
+  const one = [{ id: "q1", question: "Which?", options: ["A", "B"] }];
+  const two = [
+    { id: "q1", question: "Which database?", options: ["A", "B"] },
+    { id: "q2", question: "Which cache?", options: ["C", "D"] },
+  ];
+  const answers = (ctx: UploadWorld) =>
+    callsTo(ctx, "respondUserInput").map(({ args }) => [
+      args[2],
+      Object.fromEntries(
+        Object.entries((args[4] ?? {}) as Record<string, Array<{ id: string }>>).map(
+          ([question, files]) => [question, files.map(({ id }) => id)],
+        ),
+      ),
+    ]);
+
+  /** A thread whose question is open while a file picked for it is still being opened. */
+  async function opening(questions = one) {
+    const opened = Promise.withResolvers<void>();
+    const ctx = await start(asking(questions) as never, {
+      openLocalFile: async () => {
+        await opened.promise;
+        return { sizeBytes: 3, mimeType: "application/x-sql", read: async () => new Uint8Array(3) };
+      },
+    });
+    ctx.held = (ctx.held ?? 0) + 1;
+    ctx.host!.dispatch("composer.attach", { path: `${HOME}/schema.sql` });
+    const finish = async () => {
+      ctx.held! -= 1;
+      opened.resolve();
+      await settle(ctx);
+    };
+    return { ctx, finish };
+  }
+
+  it("are only the ones picked for that question, not for the one asked since", async () => {
+    const { ctx, finish } = await opening();
+    await updateThread(ctx, (detail) => asking(one, "req-2", detail) as never);
+    await finish();
+    expect([answerFiles(ctx), names(ctx)]).toEqual([[], []]);
+    expect(status(ctx)).toBe("schema.sql was not attached: its question is not open any more.");
+    expect(callsTo(ctx, "uploadFile")).toEqual([]);
+  });
+
+  it("are not put on the next question of the same request", async () => {
+    const { ctx, finish } = await opening(two);
+    ctx.host!.dispatch("userInput.skip", { delta: 1 });
+    await finish();
+    expect(answerFiles(ctx)).toEqual([]);
+    ctx.host!.dispatch("userInput.skip", { delta: -1 });
+    await settle(ctx);
+    expect(answerFiles(ctx)).toEqual([]);
+  });
+
+  it("do not go to the draft of another thread opened meanwhile", async () => {
+    const { ctx, finish } = await opening();
+    await open(ctx, "t2");
+    await finish();
+    expect(names(ctx)).toEqual([]);
+    expect(callsTo(ctx, "uploadFile")).toEqual([]);
+    expect(status(ctx)).toContain("was not attached");
+  });
+
+  it("stay as they are while the answer is being sent", async () => {
+    const ctx = await start(asking(one) as never);
+    await attachByPath(ctx, "schema.sql");
+    await endUpload(ctx, done("pending-s"));
+    const answer = Promise.withResolvers<void>();
+    ctx.fake!.override("respondUserInput", () => answer.promise as never);
+    ctx.held! += 1;
+    await send(ctx, "this one");
+    const { files } = hostState(ctx, "userInput") as { files: Array<{ id: string }> };
+    ctx.host!.dispatch("composer.attachment.remove", { id: files[0]!.id });
+    ctx.host!.dispatch("composer.attachment.remove");
+    await attachByPath(ctx, "more.sql");
+    expect(answerFiles(ctx)).toEqual(["× schema.sql"]);
+    expect(discarded(ctx)).toEqual([]);
+    expect(status(ctx)).toContain("The answer is being sent.");
+    ctx.held! -= 1;
+    answer.reject(new Error("no"));
+    await settle(ctx);
+    // Refused: the answer is the user's again.
+    ctx.host!.dispatch("composer.attachment.remove", { id: files[0]!.id });
+    await settle(ctx);
+    expect(answerFiles(ctx)).toEqual([]);
+  });
+
+  it("are counted together over the questions of a request", async () => {
+    const ctx = await start(asking(two) as never);
+    ctx.fake!.override("uploadFile", async () => "pending");
+    for (let at = 0; at < 100; at += 1) {
+      ctx.localFiles!.set(`${HOME}/f${at}.sql`, new Uint8Array(1));
+      ctx.host!.dispatch("composer.attach", { path: `${HOME}/f${at}.sql` });
+    }
+    await settle(ctx);
+    expect(answerFiles(ctx)).toHaveLength(100);
+    ctx.host!.dispatch("userInput.skip", { delta: 1 });
+    await attachByPath(ctx, "one-more.sql");
+    expect(answerFiles(ctx)).toEqual([]);
+    expect(status(ctx)).toBe("An answer can have up to 100 files.");
+  });
+
+  it("are an answer by themselves", async () => {
+    const ctx = await start(asking(one) as never);
+    await attachByPath(ctx, "schema.sql");
+    await endUpload(ctx, done("pending-s"));
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(answers(ctx)).toEqual([[{ q1: "" }, { q1: ["pending-s"] }]]);
+  });
+
+  it("go with the option the user moved to", async () => {
+    const ctx = await start(asking(one) as never);
+    await attachByPath(ctx, "schema.sql");
+    await endUpload(ctx, done("pending-s"));
+    await pressKey(ctx, "Down");
+    await pressKey(ctx, "Down");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(answers(ctx)).toEqual([[{ q1: "B" }, { q1: ["pending-s"] }]]);
+  });
+
+  it("answer a question that takes several options without any", async () => {
+    const ctx = await start(asking([{ ...one[0]!, multiSelect: true }]) as never);
+    await attachByPath(ctx, "schema.sql");
+    await endUpload(ctx, done("pending-s"));
+    ctx.host!.dispatch("userInput.submit");
+    await settle(ctx);
+    expect(answers(ctx)).toEqual([[{ q1: [] }, { q1: ["pending-s"] }]]);
   });
 });
 

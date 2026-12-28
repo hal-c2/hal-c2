@@ -3812,8 +3812,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** The machine, unless it is this environment. */
   const awayOn = (machine: string | null): string | null => {
-    const home = options.environmentId?.() ?? store.getState().shell?.machines?.[0]?.id ?? null;
-    return machine === home ? null : machine;
+    const home = options.environmentId?.() ?? store.getState().shell?.machines?.[0]?.id;
+    return !machine || machine === home ? null : machine;
   };
 
   /**
@@ -5711,14 +5711,12 @@ export function createComposer(options: ComposerOptions): Composer {
         const files = (sent.content.files ?? []).map(
           ({ id }) => [id, uploads.status(id)!] as const,
         );
+        const machine =
+          sent.kind === "reply" ? threadMachine(sent.to.id) : (files[0]?.[1].place ?? null);
         maybeSent.push({
           sent,
           uploads: new Map(files),
-          machine: awayOn(
-            sent.kind === "reply"
-              ? threadMachine(sent.to.id)
-              : (projects().find(({ id }) => id === sent.input.projectId)?.machineId ?? null),
-          ),
+          machine: awayOn(machine),
         });
       };
       if (direct && asked({ sent: direct })) {

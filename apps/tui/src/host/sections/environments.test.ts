@@ -370,6 +370,16 @@ describe("what the user has not sent", () => {
     t.host.destroy();
   });
 
+  it("holds it here offline too, as the MC could not be asked about it again", async () => {
+    const t = await sending();
+    t.emitConnection("reconnecting");
+    await t.open();
+    await t.choose("environment-beast");
+    expect(t.opened).toEqual([]);
+    expect(t.get("status").text).toContain("still being sent");
+    t.host.destroy();
+  });
+
   it("includes a first message that was turned down after its draft closed", async () => {
     const first = await sending();
     first.leave();
