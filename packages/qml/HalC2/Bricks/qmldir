@@ -203,6 +203,7 @@ singleton PluginRegistry 1.0 PluginRegistry.qml
 singleton Format 1.0 Format.qml
 PluginsSettings 1.0 PluginsSettings.qml
 ShellTabs 1.0 ShellTabs.qml
+SystemBack 1.0 SystemBack.qml
 PluginPages 1.0 PluginPages.qml
 PluginPage 1.0 PluginPage.qml
 PluginPart 1.0 PluginPart.qml

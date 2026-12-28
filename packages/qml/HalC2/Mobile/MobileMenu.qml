@@ -65,15 +65,15 @@ Popup {
         color: Qt.rgba(0, 0, 0, 0.5)
     }
 
+    // A popup closes itself on Escape only.
+    SystemBack {
+        active: sheet.opened
+        onInvoked: sheet.close()
+    }
+
     contentItem: ListView {
         implicitHeight: contentHeight
         clip: true
-        focus: true
-        // Escape closes a popup by itself; the system's back does not.
-        Keys.onBackPressed: event => {
-            event.accepted = true;
-            sheet.close();
-        }
         boundsBehavior: Flickable.StopAtBounds
         model: sheet.rows
 

@@ -137,8 +137,16 @@ Feature: Staying useful through backgrounding and bad connections
     And the user is told cached data remains available until the connection returns
 
   # Upstream #25627: a thread that cannot load is not a dead end; it gives way to a new task.
-  # Upstream #26565: an environment still reconnecting no longer gives way; see the next scenario.
-  @backlog @mobile
+  # Dropped: upstream #26565 found that the draft loses the thread when it can still load, and stopped
+  # it for an environment that reconnects. HAL-C2 opens no draft for any of these; each says what is
+  # wrong and offers the way on instead:
+  #   unreachable: "A thread opened while its environment reconnects opens once it syncs" (the phone
+  #     keeps retrying an environment it cannot reach)
+  #   failed to connect: "A thread opened while its environment refuses the phone says why"
+  #   removed: "A thread of an environment the phone no longer has offers the environment settings"
+  #   deleted: "A thread deleted elsewhere is reported when it is open" and "A thread missing from a
+  #     connected environment offers to reconnect it"
+  @dropped @mobile
   Scenario Outline: A thread that cannot be shown gives way to a new task
     Given <why>
     When the user opens a thread the phone has never loaded
@@ -160,6 +168,16 @@ Feature: Staying useful through backgrounding and bad connections
     Then the user is told the thread is unavailable for now and offered to reconnect
     And no new task's draft takes its place
     And once "My MacBook" has synced the thread, it opens by itself
+
+  # Upstream #25627's failed connection, with nothing of the thread cached. Retrying does not mend a
+  # refusal, so the phone must not promise that the thread opens by itself.
+  @backlog @mobile
+  Scenario: A thread opened while its environment refuses the phone says why
+    Given "My MacBook" no longer accepts the phone's pairing
+    When the user opens a thread the phone has never loaded
+    Then the user is told the thread is unavailable and why "My MacBook" refused the phone
+    And the user is offered to pair with "My MacBook" again
+    And no new task's draft takes its place
 
   # Upstream #25627: an environment reads as connecting until its connection first reports.
   @backlog @shared

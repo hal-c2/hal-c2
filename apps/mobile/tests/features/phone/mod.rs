@@ -376,12 +376,14 @@ impl PhoneWorld for World {
         found
     }
 
-    /// The system's Back: Android's back gesture, the key MobileShell's
-    /// Shortcut takes.
-    fn back(&mut self) -> Outcome {
-        self.key(&KeyEvent::press(key::BACK))?;
-        self.key(&KeyEvent::release(key::BACK))?;
-        Ok(())
+    /// The system's Back as Android delivers it, a gesture, a button or a key
+    /// alike: to the app's `Back` handlers and never as a key
+    /// (`LjosActivity.java`, `ljos_shell::android`). Whether one took it; when
+    /// none does, the app goes to the background.
+    fn back(&mut self) -> Outcome<bool> {
+        let taken = ljos_quick::deliver_back(self.engine(), ljos_quick::BackStep::Invoked, 0.0);
+        self.advance(0)?;
+        Ok(taken)
     }
 
     fn item(&self, object_name: &str) -> Outcome<ObjectId> {

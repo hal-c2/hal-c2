@@ -40,6 +40,14 @@ struct Finger {
     row_y: f64,
 }
 
+/// What the screen said before a thread's menu opened over it, and whether
+/// the app took the last Back (a World part).
+#[derive(Default)]
+struct UnderMenu {
+    texts: Vec<String>,
+    taken: bool,
+}
+
 /// The scenario's thread, with the fields that put it in `state`.
 fn have_state(world: &mut World, title: &str, state: &str) -> Outcome {
     ready(world)?;
@@ -578,6 +586,48 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    // Back over a thread's menu.
+    steps.step("the user is looking at the thread list", |world, _, _| {
+        have_state(world, THREAD, "active")?;
+        to_list(world)
+    });
+    steps.step("the user long presses a thread there", |world, _, _| {
+        let Some(item) = archived_row(world, THREAD).or_else(|| row_now(world, THREAD)) else {
+            fail!("no row of {THREAD}: {}", screen(world));
+        };
+        world.part::<UnderMenu>().texts = world.texts();
+        world.hold(item, sheet_up, "the thread's menu")?;
+        world.let_popups_settle()
+    });
+    steps.step("the user presses Back(?: again)?", |world, _, _| {
+        let taken = world.back()?;
+        world.part::<UnderMenu>().taken = taken;
+        world.let_popups_settle()
+    });
+    steps.step(
+        "the thread's menu is gone and the screen under it is as it was",
+        |world, _, _| {
+            expect!(world.part::<UnderMenu>().taken, "Back left the app");
+            expect!(!sheet_up(world), "the menu is up: {}", screen(world));
+            let before = world.part::<UnderMenu>().texts.join(" | ");
+            let now = screen(world);
+            expect!(now == before, "the screen was {before}, and is {now}");
+            Ok(())
+        },
+    );
+    steps.step("the phone leaves the app", |world, _, _| {
+        expect!(!world.part::<UnderMenu>().taken, "the app took Back");
+        Ok(())
+    });
+    steps.step("the list of settings shows", |world, _, _| {
+        world.wait_until(
+            |world| {
+                world.find("settingsSections").is_some() && world.find("archivedThreads").is_none()
+            },
+            |world| format!("the list of settings: {}", screen(world)),
+        )
+    });
+
     // The way back. Android turns the finger's swipe from the screen's edge
     // into Back before the app sees it, so Back is what the app is given.
     steps.step(
@@ -589,7 +639,10 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         "the user swipes from the leading edge of the screen",
-        |world, _, _| world.back(),
+        |world, _, _| {
+            expect!(world.back()?, "Back left the app");
+            Ok(())
+        },
     );
     steps.step("the home screen shows", |world, _, _| {
         world.wait_until(
