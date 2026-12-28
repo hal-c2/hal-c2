@@ -789,6 +789,120 @@ defmodule HalC2.Steps.Preview.Automation do
     context
   end
 
+  # The desktop's own three tries at the page, already over: it answers with the error.
+  step "an agent's current tab shows a password field whose value changes while the snapshot is taken",
+       context do
+    context
+    |> connect_desktop("desktop-1")
+    |> current_tab(@page)
+    |> answer("snapshot", fn request, _context ->
+      {:error,
+       %{
+         "_tag" => "PreviewAutomationCaptureError",
+         "message" =>
+           "Preview tab #{request["tabId"]} was too busy to read safely: its password fields changed while each of 3 snapshots was taken."
+       }}
+    end)
+    |> Map.put(:asked_at, System.monotonic_time(:millisecond))
+  end
+
+  step "the tool fails saying the page was too busy to read safely", context do
+    assert {:error, "PreviewAutomationExecutionError", message} = context.result
+    assert message =~ "Preview tab tab-1 was too busy to read safely"
+    context
+  end
+
+  # The MC passes the desktop's answer on at once, and does not ask again.
+  step "it answers within {int} seconds", %{args: [seconds]} = context do
+    assert System.monotonic_time(:millisecond) - context.asked_at < seconds * 1_000
+    assert [_once] = requests(context, "snapshot")
+    context
+  end
+
+  # The desktop captures 1920x1200 pixels of the 1280x800 page, narrows that for the
+  # agent, and sends the whole capture too when it is asked for.
+  step "an agent's current tab is 1280×800 on a display scaled to 150%", context do
+    shot = fn width, height ->
+      %{
+        "mimeType" => "image/png",
+        "data" => Base.encode64(png(width, height)),
+        "width" => width,
+        "height" => height
+      }
+    end
+
+    context
+    |> connect_desktop("desktop-1")
+    |> current_tab(@page)
+    |> answer("snapshot", fn request, context ->
+      page = context |> page() |> Map.put("screenshot", shot.(1280, 800))
+
+      {:ok,
+       if(request["input"]["fullScreenshot"] == true,
+         do: Map.put(page, "fullScreenshot", shot.(1920, 1200)),
+         else: page
+       )}
+    end)
+  end
+
+  step "the agent takes a snapshot, asks for the image and saves it", context do
+    tool(context, "preview_snapshot", %{"includeImage" => true, "save" => true})
+  end
+
+  step ~r/^the saved file is (?<width>\d+)×(?<height>\d+)$/,
+       %{args: [width, height]} = context do
+    assert {:ok, %{"screenshotPath" => path}, _content} = context.result
+    assert png_size(File.read!(path)) == {String.to_integer(width), String.to_integer(height)}
+    context
+  end
+
+  step "the image the agent is given is still no wider than {int} pixels",
+       %{args: [widest]} = context do
+    assert {:ok, metadata, content} = context.result
+    assert [%{"data" => data}] = images(content)
+    assert {width, _height} = png_size(Base.decode64!(data))
+    assert width <= widest
+    assert metadata["screenshot"]["width"] == width
+    # The whole capture is only saved, never sent to the agent.
+    refute Map.has_key?(metadata, "fullScreenshot")
+    refute JSON.encode!(content) =~ "fullScreenshot"
+    context
+  end
+
+  # The desktop gives up on the capture itself, naming what it still waited for.
+  step "taking a preview snapshot stalls until the capture deadline passes", context do
+    context
+    |> connect_desktop("desktop-1")
+    |> current_tab(@page)
+    |> answer("snapshot", fn request, _context ->
+      {:error,
+       %{
+         "_tag" => "PreviewAutomationTimeoutError",
+         "message" => "Preview automation snapshot timed out after #{request["timeoutMs"]}ms.",
+         "detail" => %{"pendingStages" => ["screenshot"]}
+       }}
+    end)
+  end
+
+  step ~r/^an agent calls "preview_snapshot"$/, context do
+    tool(context, "preview_snapshot", %{})
+  end
+
+  step "the timeout error reports the deadline the snapshot actually used and names the capture stage that was still pending",
+       context do
+    assert [{_, %{"timeoutMs" => used}}] = requests(context, "snapshot")
+    assert {:error, "PreviewAutomationTimeoutError", message} = context.result
+
+    assert message =~
+             "Preview automation snapshot timed out after #{used}ms. Waiting for: screenshot."
+
+    # A call that sets its own deadline is told that one.
+    context = tool(context, "preview_snapshot", %{"timeoutMs" => 3_000})
+    assert {:error, "PreviewAutomationTimeoutError", message} = context.result
+    assert message =~ "timed out after 3000ms. Waiting for: screenshot."
+    context
+  end
+
   step "an agent takes a snapshot and asks for no image", context do
     tool(context, "preview_snapshot", %{"includeImage" => false})
   end
@@ -1847,6 +1961,133 @@ defmodule HalC2.Steps.Preview.Automation do
     context
   end
 
+  # --- a desktop that goes and comes back ------------------------------------------------------
+
+  # In the background: the desktop shows another tab of the thread, the user's.
+  step "a background agent is driving a preview tab", context do
+    context = context |> agent_thread() |> connect_desktop("desktop-1") |> desktop_makes_tabs()
+    context = user_tab(context, @page)
+    shown = context.tab
+    context = new_tab(context)
+    {:ok, %{"tabId" => tab}} = context.result
+
+    context
+    |> report_tabs("desktop-1", %{"visibleTabIds" => [shown], "liveTabIds" => [shown, tab]})
+    |> Map.merge(%{tab: tab, shown_tab: shown})
+    |> act("click a button")
+  end
+
+  # Its socket goes with the page, and the reloaded one registers as the same desktop.
+  step "the desktop window reloads", context do
+    monitor = Process.monitor(broker().clients["desktop-1"].pid)
+    {old, desktops} = Map.pop(context.desktops, "desktop-1")
+    Mint.HTTP.close(old.client.conn)
+    assert_receive {:DOWN, ^monitor, :process, _, _}, 5_000
+
+    %{context | desktops: desktops}
+    |> connect_desktop("desktop-1")
+    |> report_tabs("desktop-1", %{"visibleTabIds" => [context.shown_tab]})
+  end
+
+  step "the agent's tab is still there and the agent can keep driving it", context do
+    tab = context.tab
+    assert tab in all_tabs(context)
+    assert tab in agent_tabs(context)
+
+    context = act(%{context | log: []}, "click a button")
+    assert {:ok, %{"tabId" => ^tab}} = context.result
+    assert [{"desktop-1", %{"tabId" => ^tab}}] = requests(context, "click")
+
+    # Opening an address goes on in it too, rather than making another tab.
+    context = tool(context, "preview_open", %{"url" => @page})
+    assert {:ok, %{"tabId" => ^tab}} = context.result
+    assert length(all_tabs(context)) == 2
+    context
+  end
+
+  # The desktop made the open's tab, let go of it, and never answers the open.
+  step "the desktop lets go of an agent's tab while the MC is setting it up", context do
+    context = context |> agent_thread() |> connect_desktop("desktop-1") |> desktop_makes_tabs()
+    context = hold_tool(context, "preview_open", new_tab_args(), "open")
+    thread = caller(context).thread_id
+    {:ok, %{"tabId" => tab}} = HalC2.Preview.open(%{"threadId" => thread, "url" => @page})
+    {:ok, _} = HalC2.Preview.close(%{"threadId" => thread, "tabId" => tab})
+
+    context
+    |> Map.put(:stuck, {context.task, context.held})
+    |> Map.drop([:task, :held])
+  end
+
+  step "the agent opens another tab", context do
+    tool(context, "preview_open", new_tab_args())
+  end
+
+  step "the new tab is set up and ready", context do
+    assert {:ok, %{"tabId" => tab}} = context.result
+    assert all_tabs(context) == [tab]
+    context = act(context, "click a button")
+    assert {:ok, %{"tabId" => ^tab}} = context.result
+
+    # The first open was still waiting all along, and ends on its own time limit.
+    {task, held} = context.stuck
+    assert Task.yield(task, 0) == nil
+
+    context =
+      context
+      |> Map.merge(%{task: task, held: held})
+      |> answer("open", fn _request, _context -> :timeout end)
+      |> finish()
+
+    assert {:error, "PreviewAutomationTimeoutError", _} = context.result
+    assert all_tabs(context) == [tab]
+    context
+  end
+
+  # --- a page's own tools ------------------------------------------------------------------------
+
+  @save_note "navigator.modelContext.callTool('save_note', {text: 'buy milk'})"
+
+  # The page's script runs in the desktop; it saves what the tool is called with.
+  step "the page in {string} offers a WebMCP tool that saves a note", %{args: [_tab]} = context do
+    context
+    |> connect_desktop("desktop-1")
+    |> current_tab(@page)
+    |> answer("evaluate", fn %{"input" => %{"expression" => @save_note}}, _context ->
+      {:ok, %{"saved" => "buy milk"}}
+    end)
+  end
+
+  step "the user asks the agent to save the note {string} on that page",
+       %{args: [note]} = context do
+    assert @save_note =~ note
+    tool(context, "preview_evaluate", %{"expression" => @save_note})
+  end
+
+  # What an agent does is its own; the MC tells it what it may do, where it reads
+  # about the browser and on the tool that would call the page's.
+  step "the agent may call the page's save tool", context do
+    assert {:ok, %{"value" => %{"saved" => "buy milk"}}} = context.result
+
+    for text <- page_tool_guidance() do
+      assert text =~ "WebMCP"
+      assert text =~ "all one that changes something when the user asked for that change"
+    end
+
+    context
+  end
+
+  step "an agent asked only about the page's data does not call its write tools", context do
+    for text <- page_tool_guidance(),
+        do: assert(text =~ ~r/otherwise (use )?only those that read/)
+
+    context
+  end
+
+  defp page_tool_guidance do
+    evaluate = Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == "preview_evaluate"))
+    [HalC2.Mcp.Instructions.browser(), evaluate["description"]]
+  end
+
   # --- browser profiles ------------------------------------------------------------------------
 
   step "the desktop reports the profiles {string} and {string}, with {string} the default",
@@ -2062,6 +2303,22 @@ defmodule HalC2.Steps.Preview.Automation do
       Base.decode64!(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
       )
+
+  # A blank grey PNG of that size.
+  defp png(width, height) do
+    chunk = fn type, data ->
+      <<byte_size(data)::32, type::binary, data::binary, :erlang.crc32([type, data])::32>>
+    end
+
+    rows = :binary.copy(<<0::size((width + 1) * 8)>>, height)
+
+    <<137, "PNG\r\n", 26, "\n">> <>
+      chunk.("IHDR", <<width::32, height::32, 8, 0, 0, 0, 0>>) <>
+      chunk.("IDAT", :zlib.compress(rows)) <> chunk.("IEND", "")
+  end
+
+  defp png_size(<<137, "PNG\r\n", 26, "\n", 13::32, "IHDR", width::32, height::32, _::binary>>),
+    do: {width, height}
 
   # The snapshot's page as the agent reads it: the bounded JSON text after the address.
   defp bounded(context) do
