@@ -91,6 +91,7 @@ import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { registerSettingsSections } from "./sections/index.ts";
+import { effectiveScopes } from "./sections/secrets.ts";
 import { createMachineList } from "./sections/shared.ts";
 import { createVisits } from "./visits.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
@@ -1053,6 +1054,11 @@ export function createHost(options: HostOptions): Host {
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
+    stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
+    mayOperate: async () => {
+      const scopes = await client.getSessionScopes?.();
+      return !scopes || effectiveScopes(scopes).has("orchestration:operate");
+    },
     track: (request) => {
       const done = () => void requests.delete(request);
       requests.add(request);

@@ -14,6 +14,7 @@ defmodule HalC2.Projection.Shell do
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, epoch_ms: 1, iso: 1]
 
+  alias HalC2.Orchestration.SecretRequests
   alias HalC2.Projection.{BackgroundWork, PullRequests, ThreadError, Timeline}
   alias HalC2.{Search, StreamState}
 
@@ -141,13 +142,7 @@ defmodule HalC2.Projection.Shell do
       "activityRunStartedAt" =>
         get(activity_run, "startedAt") || get(activity_run, "requestedAt"),
       "status" => get(latest_run, "status") || "idle",
-      "pendingRuntimeRequest" =>
-        pending_request &&
-          %{
-            "id" => get(pending_request, "id"),
-            "kind" => get(pending_request, "kind"),
-            "createdAt" => get(pending_request, "createdAt")
-          },
+      "pendingRuntimeRequest" => pending_request && request_summary(pending_request),
       # Thread detail owns message bodies; shell rows stay independent of transcript size.
       "latestVisibleMessage" => nil,
       "latestUserMessageAt" => get(latest_user_message, "updatedAt"),
@@ -265,6 +260,17 @@ defmodule HalC2.Projection.Shell do
       _ ->
         false
     end
+  end
+
+  # `secret` only when it asks for one: no agent may answer that, so clients ask the user.
+  defp request_summary(request) do
+    summary = %{
+      "id" => get(request, "id"),
+      "kind" => get(request, "kind"),
+      "createdAt" => get(request, "createdAt")
+    }
+
+    if SecretRequests.secret?(request), do: Map.put(summary, "secret", true), else: summary
   end
 
   defp interruptible?(run), do: get(run, "status") in @interruptible
