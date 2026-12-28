@@ -21,10 +21,7 @@ import {
   deriveThreadRuntime,
   latestUnheldRun,
 } from "@hal-c2/client-runtime/state/thread-execution";
-import {
-  derivePendingBackgroundWork,
-  type PendingBackgroundWorkTask,
-} from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
+import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import {
   collectComposerContextReferences,
   replaceComposerContextReferences,

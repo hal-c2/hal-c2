@@ -7,7 +7,10 @@ import { THEME } from "../theme.ts";
 import { buildTimelineState, EMPTY_TIMELINE_VIEW } from "./timelineState.ts";
 
 /** The background rows under a turn that has ended, each with the action drawn beside it. */
-function leftRunning(tasks: NonNullable<TuiThreadExtras["pendingBackgroundTasks"]>) {
+function leftRunning(
+  tasks: NonNullable<TuiThreadExtras["pendingBackgroundTasks"]>,
+  subagents: ReadonlyArray<Record<string, unknown>> = [],
+) {
   const { items } = buildTimelineState({
     detail: {
       id: "thread-1",
@@ -18,6 +21,7 @@ function leftRunning(tasks: NonNullable<TuiThreadExtras["pendingBackgroundTasks"
       latestTurn: { turnId: "run-1", state: "completed" },
       session: { status: "ready" },
       pendingBackgroundTasks: tasks,
+      subagents,
     } as unknown as OrchestrationThread,
     hasOlderTurns: false,
     loadingOlderTurns: false,
@@ -57,5 +61,52 @@ describe("work a finished turn left running", () => {
       ["◌ Background work · 1 running", null],
       ["  monitor · Watch the log", null],
     ]);
+  });
+
+  describe("when it is subagents", () => {
+    const worker = (id: string, over: Record<string, unknown>) => ({
+      id,
+      title: id,
+      childThreadId: null,
+      status: "running",
+      progress: null,
+      startedAt: "2026-12-28T09:58:00.000Z",
+      completedAt: null,
+      updatedAt: "2026-12-28T09:59:00.000Z",
+      ...over,
+    });
+    const tasks = [
+      { taskId: "1", taskType: "subagent", subagentId: "Reader" },
+      { taskId: "2", taskType: "subagent", subagentId: "Writer" },
+    ];
+    const reader = worker("Reader", { progress: "Reading the docs" });
+    const writer = worker("Writer", {
+      progress: "Writing the page",
+      updatedAt: "2026-12-28T09:59:30.000Z",
+    });
+
+    it("names a lone one, how long it has worked and what it is doing", () => {
+      expect(leftRunning(tasks.slice(0, 1), [reader, writer])[0]?.[0]).toBe(
+        "◌ Waiting on Reader · 2m · Reading the docs",
+      );
+    });
+
+    it("counts several, with what the one heard from last is doing", () => {
+      expect(leftRunning(tasks, [writer, reader])[0]?.[0]).toBe(
+        "◌ Waiting on 2 subagents · Writer: Writing the page",
+      );
+    });
+
+    it("counts them with a command the agent waits on too", () => {
+      const build = {
+        taskId: "3",
+        taskType: "local_bash",
+        description: "Build",
+        awaited: true,
+      } as const;
+      expect(leftRunning([tasks[0]!, build], [reader, writer])[0]?.[0]).toBe(
+        "◌ Waiting on 2 background tasks · subagent, Build",
+      );
+    });
   });
 });

@@ -988,8 +988,9 @@ const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
 
 /**
  * What a finished turn left running, with the Stop that ends it: what the agent goes on from
- * reads "Waiting on" (a lone subagent opens from there and is stopped by itself), a command it left behind "Running: <command>", and anything else (a
- * monitor) is listed as background work, for it is no command.
+ * reads "Waiting on" (a lone subagent opens from there and is stopped by itself), a command
+ * it left behind "Running: <command>", and anything else (a monitor) is listed as background
+ * work, for it is no command.
  */
 function workLeftRunning(
   tasks: ReadonlyArray<TuiBackgroundTask>,
