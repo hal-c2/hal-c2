@@ -160,6 +160,14 @@ defmodule HalC2.Steps.Parity.Rpc do
     context
   end
 
+  step "the MC answers with settled threads a limited shell left out, as shell rows", context do
+    {:rpc, _, {:ok, result}} = context.answer
+    assert %{"rows" => rows} = result
+    thread = context.fixtures.thread
+    assert Enum.any?(rows, &match?([_, ^thread, "thread", %{}], &1))
+    context
+  end
+
   step "the MC answers with the keybindings after the change", context do
     {:rpc, _, {:ok, %{"rules" => rules}}} = context.answer
     assert Enum.any?(rules, &(&1["command"] == "terminal.toggle" and &1["key"] == "mod+shift+j"))
@@ -328,6 +336,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
 
       "hal-c2.threadFamily" ->
         {%{"threadId" => f.thread}, context}
+
+      "hal-c2.settledThreads" ->
+        {%{"threadIds" => [f.thread]}, context}
 
       "hal-c2.upsertKeybinding" ->
         {keybinding(), context}

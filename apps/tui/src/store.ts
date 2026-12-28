@@ -24,6 +24,8 @@ import {
   type SidebarSection,
   type Selection,
   selectionEquals,
+  settledLeftOut,
+  settledToRead,
 } from "./sidebar.logic.ts";
 import { memoryProjectFolders, type ProjectFoldersStore } from "./host/projectFoldersSetting.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
@@ -221,7 +223,8 @@ export const shellSummary = (
   const threads = shell.threads.filter(
     (thread) => isOwnThread(thread) && inScope(projectScopeIds, thread.projectId),
   );
-  return `${projects.length} project(s) · ${threads.length} thread(s)`;
+  const count = threads.length + settledLeftOut(shell, (id) => inScope(projectScopeIds, id));
+  return `${projects.length} project(s) · ${count} thread(s)`;
 };
 
 export function createStore(client: TuiClient, options: StoreOptions = {}): Store {
@@ -437,6 +440,23 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (next) applySelection(selectionFromRow(next));
   };
 
+  /** Reads settled threads the shell left out into it; the list has them once this ends. */
+  const readSettled = (ask: Parameters<TuiClient["readSettledThreads"]>[0]) =>
+    client.readSettledThreads(ask).catch((error: unknown) => {
+      const why = error instanceof Error ? error.message : String(error);
+      set({ status: `Older settled threads could not be read: ${why}`, statusKind: "error" });
+    });
+  let searching = false;
+  /** Finds what the filter names among them: one search at a time, the last word typed wins. */
+  const searchSettled = async () => {
+    const query = state.filter.trim();
+    if (searching || query === "" || !state.shell?.settledLeftOut?.length) return;
+    searching = true;
+    await readSettled({ query });
+    searching = false;
+    if (state.filter.trim() !== query) await searchSettled();
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -521,6 +541,14 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           rowsNow(filter, selection.id).some((row) => selectionEquals(selection, row));
         if (!listed(state.filter) && listed("")) state = { ...state, filter: "" };
       }
+      if (
+        selection?.kind === "thread" &&
+        state.shell?.settledLeftOut?.length &&
+        !state.shell.threads.some((thread) => thread.id === selection.id)
+      ) {
+        unlisted = selection.id;
+        void readSettled({ threadIds: [selection.id] });
+      }
       applySelection(selection);
     },
     openMade: (threadId) => {
@@ -530,6 +558,13 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     loadMore: (id) => {
       if (id !== SIDEBAR_SETTLED_SECTION_ID) return;
       set({ settledShown: state.settledShown + SIDEBAR_SETTLED_PAGE });
+      if (!state.shell) return;
+      const { projectScopeIds, showSettledPluginThreads, filter } = state;
+      const toRead = settledToRead(state.shell, projectScopeIds, showSettledPluginThreads, filter);
+      for (const [plugin, left] of Map.groupBy(toRead, (entry) => entry.plugin)) {
+        const projectIds = left.map(({ projectId }) => projectId);
+        void readSettled({ projectIds, plugin, limit: SIDEBAR_SETTLED_PAGE });
+      }
     },
     toggleSection: (section) => {
       const id =
@@ -556,6 +591,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, filter };
       ensureValidSelection(rowsNow());
       emit();
+      void searchSettled();
     },
     setWorkingShelf: (workingShelf) => {
       if (workingShelf === state.workingShelf) return;

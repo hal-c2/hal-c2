@@ -1973,9 +1973,19 @@ export const OrchestrationV2ThreadShellSnapshot = Schema.Struct({
 });
 export type OrchestrationV2ThreadShellSnapshot = typeof OrchestrationV2ThreadShellSnapshot.Type;
 
+/** How many settled threads of a project the MC holds that this shell does not. */
+export const OrchestrationV2SettledLeftOut = Schema.Struct({
+  projectId: ProjectId,
+  /** Of the threads plugins started, which are counted apart from the user's. */
+  plugin: Schema.Boolean,
+  count: PositiveInt,
+});
+export type OrchestrationV2SettledLeftOut = typeof OrchestrationV2SettledLeftOut.Type;
+
 export const OrchestrationV2ShellSnapshot = Schema.Struct({
   ...OrchestrationV2ThreadShellSnapshot.fields,
   projects: Schema.Array(OrchestrationProjectShell),
+  settledLeftOut: Schema.optionalKey(Schema.Array(OrchestrationV2SettledLeftOut)),
 });
 export type OrchestrationV2ShellSnapshot = typeof OrchestrationV2ShellSnapshot.Type;
 
@@ -2014,6 +2024,11 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("settled.leftOut"),
+    sequence: NonNegativeInt,
+    leftOut: Schema.Array(OrchestrationV2SettledLeftOut),
   }),
 ]);
 export type OrchestrationV2ShellStreamItem = typeof OrchestrationV2ShellStreamItem.Type;
@@ -3355,6 +3370,8 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
    * threads it did not send, as of that send. Later changes come as usual, a left-out
    * thread's included: the count still holds such a thread, so a client subtracts one
    * for each settled row of that project it later receives that the full send left out.
+   * `settledPluginLeftOut` counts the threads plugins started the same way: they are
+   * limited apart from the user's. `hal-c2.settledThreads` reads what was left out.
    * Without it every row is sent.
    */
   settledLimit: Schema.optionalKey(PositiveInt),

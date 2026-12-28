@@ -588,6 +588,7 @@ export function fakeClient({
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
+    readSettledThreads: async () => {},
     findThread: async () => "missing",
     subscribeVcsStatus: (_cwd: string, onStatus: (status: VcsStatusResult) => void) => {
       vcsSubscribers.add(onStatus);

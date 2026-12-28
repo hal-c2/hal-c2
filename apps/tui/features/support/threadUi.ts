@@ -52,6 +52,16 @@ export function listOrigin(ctx: World): { x: number; y: number } {
   return { x: renderable.x, y: renderable.y };
 }
 
+/** Scrolls the thread list to its end, as the user does with the wheel. */
+export async function scrollListToEnd(ctx: World): Promise<void> {
+  const { x, y } = listOrigin(ctx);
+  for (let i = 0; i < sidebar(ctx).rows.length * 4; i += 1) {
+    await ctx.app!.mockMouse.scroll(x + 2, y + 1, "down");
+    await flush(ctx);
+  }
+  await flush(ctx);
+}
+
 /** The screen rows of the thread `title`'s lines on screen (a card has three), top to bottom. */
 export function rowLineYs(ctx: World, title: string): number[] {
   const row = listedRow(ctx, title);
