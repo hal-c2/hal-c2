@@ -3655,7 +3655,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               native,
               "dynamic_tool",
               if(item["status"] == "failed", do: "failed", else: "completed"),
-              tool_fields(item)
+              item |> tool_fields() |> store_images(item, entry.sub.child)
             )
           )
 
@@ -6044,7 +6044,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     fields =
       item
       |> tool_fields()
-      |> HalC2.Codex.ToolImages.store(state.thread_id, item)
+      |> store_images(item, state.thread_id)
 
     status = if item["status"] == "failed", do: "failed", else: "completed"
 
@@ -6061,6 +6061,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp complete_item(state, _item), do: state
+
+  # The images a tool call returned, saved with the thread that shows the call.
+  defp store_images(fields, item, thread_id) do
+    blocks = item["contentItems"] || get_in(item, ["result", "content"])
+    HalC2.Orchestration.ToolImages.store(fields, blocks, thread_id)
+  end
 
   defp image_started(
          %{turn: %{native_turn_id: turn_id}} = state,

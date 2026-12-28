@@ -44,6 +44,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     Entities,
     Handoff,
     NativeSubagent,
+    ToolImages,
     UnreadSteers,
     UserFacingErrors
   }
@@ -5728,6 +5729,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         field = result_field(kind)
         fields = if field, do: %{field => result_text(result["content"])}, else: %{}
 
+        fields =
+          if kind == :tool,
+            do: ToolImages.store(fields, result["content"], sub.child),
+            else: fields
+
         sub
         |> NativeSubagent.item(tool_id, @item_types[kind], status, fields)
         |> Map.put(:tools, tools)
@@ -6037,6 +6043,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         status = result_status(result)
         output = result_text(result["content"])
 
+        images =
+          if kind == :tool,
+            do: ToolImages.store(%{}, result["content"], state.thread_id),
+            else: %{}
+
         # A web call's result is not kept on the thread, which shows what it searched
         # for or fetched; plugins that hear turns hear it.
         finish_item(
@@ -6044,7 +6055,9 @@ defmodule HalC2.Claude.ThreadRuntime do
           tool_id,
           status,
           fn entity ->
-            if field = result_field(kind), do: Map.put(entity, field, output), else: entity
+            if field = result_field(kind),
+              do: entity |> Map.put(field, output) |> Map.merge(images),
+              else: entity
           end,
           if(kind == :web, do: %{"output" => output}, else: %{})
         )

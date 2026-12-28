@@ -37,6 +37,8 @@
 # for no input, and the turn goes on.
 import json, os, re, subprocess, sys, threading, time, uuid
 
+import fake_codex_images  # the image its tools return
+
 # With FAKE_CLAUDE_TRACE set, the argv and every message read are appended to it as JSON lines.
 TRACE = os.environ.get("FAKE_CLAUDE_TRACE")
 def trace(entry):
@@ -980,6 +982,31 @@ for line in sys.stdin:
                   "content": said, "is_error": failed}]}})
         send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}rd", "role": "assistant", "content": [{"type": "text", "text": "The tests pass"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "The tests pass", "session_id": session})
+        continue
+    # "have a subagent capture a page": an MCP tool returns a subagent text and an image.
+    if "have a subagent capture a page" in text.split("</conversation_history>")[-1]:
+        agent = f"agent-{turn}"
+        capture = f"capture-{turn}"
+        returned = lambda tool_id, content: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "is_error": False, "content": content}]}
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
+              "description": "Capture the page", "prompt": "Capture the page", "subagent_type": "general-purpose"}}]}})
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": agent, "message": {"id": f"s{turn}", "role": "assistant", "content": [{"type": "tool_use", "id": capture, "name": "mcp__browser__capture", "input": {}}]}})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": agent, "message": returned(capture, [
+              {"type": "text", "text": "The page."},
+              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": fake_codex_images.PNG_DATA}}])})
+        send({"type": "user", "session_id": session, "message": returned(agent, [{"type": "text", "text": "Took a screenshot"}])})
+        send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}sd", "role": "assistant", "content": [{"type": "text", "text": "Took a screenshot"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "Took a screenshot", "session_id": session})
+        continue
+    # "use a tool with an image": an MCP tool returns text and an image, as base64 data.
+    if "use a tool with an image" in text.split("</conversation_history>")[-1]:
+        tool_id = f"image-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "tool_use", "id": tool_id, "name": "mcp__browser__capture", "input": {}}]}})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "is_error": False, "content": [
+              {"type": "text", "text": "The page."},
+              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": fake_codex_images.PNG_DATA}}]}]}})
+        send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}id", "role": "assistant", "content": [{"type": "text", "text": "Took a screenshot"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "Took a screenshot", "session_id": session})
         continue
     # "run the tests the working way": Claude runs the tests through
     # `python -m pytest` only, as one told the bare `pytest` is missing would.

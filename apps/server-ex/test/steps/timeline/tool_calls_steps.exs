@@ -823,6 +823,193 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     context
   end
 
+  # --- images a tool returned ---------------------------------------------------------
+  # The MC saves each as an attachment of the thread and names it in the call's output,
+  # beside the text; a client loads it as it does an image pasted into a message.
+
+  @page "The page."
+
+  # A 1x1 PNG.
+  @pixel "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+  # Codex and Claude hand an MCP tool's result over each in their own shape.
+  step "an agent, over MCP called a tool that returned text and an image", context do
+    context = World.fake_providers(context)
+
+    for {thread, agent} <- [{"Codex tool", "codex"}, {"Claude tool", "claudeAgent"}],
+        reduce: Map.put(context, :tool_threads, []) do
+      context ->
+        context = World.launch_on(context, thread, agent, "use a tool with an image")
+        World.await_runs(context, thread, ["completed"])
+        Map.update!(context, :tool_threads, &[thread | &1])
+    end
+  end
+
+  # The subagent's thread is named here as the ones a user made are, so that the steps
+  # that follow read its call as they do a thread's own.
+  step ~r/^a subagent of (?<agent>Codex|Claude) called a tool that returned text and an image$/,
+       %{args: [agent]} = context do
+    {instance, prompt} =
+      case agent do
+        "Codex" -> {"codex", "spawn a subagent that captures a page"}
+        "Claude" -> {"claudeAgent", "have a subagent capture a page"}
+      end
+
+    context =
+      context |> World.fake_providers() |> World.launch_on("Survey", instance, prompt)
+
+    World.await_runs(context, "Survey", ["completed"])
+
+    assert [%{"childThreadId" => child}] =
+             StreamState.list(World.state(context, "Survey"), "subagent")
+
+    context
+    |> Map.update!(:threads, &Map.put(&1, "Subagent", child))
+    |> Map.put(:tool_threads, ["Subagent"])
+  end
+
+  # As the MC wrote a Codex call before calls had `attachments`: the saved image takes the
+  # place of its block in the output.
+  step "a thread whose Codex tool call kept its image in its output", context do
+    context = context |> World.fake_providers() |> World.create_thread("Old tool")
+    thread = World.thread_id(context, "Old tool")
+
+    pasted = %{
+      "dataUrl" => "data:image/png;base64," <> @pixel,
+      "mimeType" => "image/png",
+      "name" => "tool-image-1"
+    }
+
+    {:ok, %{"attachments" => [saved]}} =
+      HalC2.Attachments.persist(%{"threadId" => thread, "attachments" => [pasted]})
+
+    call = %{
+      "id" => "old-call",
+      "type" => "dynamic_tool",
+      "toolName" => "browser.capture",
+      "status" => "completed",
+      "output" => [%{"type" => "text", "text" => @page}, saved]
+    }
+
+    context
+    |> World.put_entity("Old tool", "turn-item", "old-call", %{"s" => call})
+    |> Map.put(:tool_threads, ["Old tool"])
+  end
+
+  step "a tool call that returned a structured result of more than 256 KiB", context do
+    context = context |> World.fake_providers() |> World.create_thread("Large result")
+    rows = for n <- 1..20_000, do: %{"n" => n, "name" => "row #{n}"}
+
+    call = %{
+      "id" => "large-call",
+      "type" => "dynamic_tool",
+      "toolName" => "browser.capture",
+      "status" => "completed",
+      "output" => %{"rows" => rows}
+    }
+
+    context
+    |> World.put_entity("Large result", "turn-item", "large-call", %{"s" => call})
+    |> Map.merge(%{tool_threads: ["Large result"], rows: rows})
+  end
+
+  step "the start of the result is shown as JSON, saying how much was left out", context do
+    assert [{_thread, _call, text}] = context.calls
+    assert byte_size(text) <= 256 * 1024
+    assert %{"rows" => shown} = JSON.decode!(text)
+    assert {[_ | _] = kept, [note]} = Enum.split(shown, -1)
+    # The last row there was any room for may itself be cut.
+    assert Enum.drop(kept, -1) == Enum.take(context.rows, length(kept) - 1)
+    assert note == "… (#{20_000 - length(kept)} more)"
+    context
+  end
+
+  # As OpenCode sends it (`acp/tool.ts`): image blocks after the text, and the file again
+  # in `rawOutput`.
+  step "OpenCode called a tool that returned text and an image", context do
+    data = @pixel
+    call = %{"toolCallId" => "call-1", "title" => "browser_capture", "kind" => "other"}
+
+    ended =
+      Map.merge(call, %{
+        "sessionUpdate" => "tool_call_update",
+        "status" => "completed",
+        "content" => [
+          %{"type" => "content", "content" => %{"type" => "text", "text" => @page}},
+          %{
+            "type" => "content",
+            "content" => %{"type" => "image", "mimeType" => "image/png", "data" => data}
+          }
+        ],
+        "rawOutput" => %{
+          "output" => @page,
+          "attachments" => [
+            %{"type" => "file", "mime" => "image/png", "url" => "data:image/png;base64," <> data}
+          ]
+        }
+      })
+
+    started = Map.merge(call, %{"sessionUpdate" => "tool_call", "status" => "pending"})
+    steps = [%{"update" => started}, %{"update" => ended}, %{"text" => "Took it."}]
+
+    context =
+      context
+      |> FakeAcp.install(
+        "opencode",
+        %{"turns" => [%{"match" => "capture the page", "steps" => steps}]},
+        enabled: true
+      )
+      |> FakeAcp.thread("OpenCode tool")
+      |> FakeAcp.send_message("capture the page")
+
+    FakeAcp.await_run(context, "completed")
+    Map.put(context, :tool_threads, ["OpenCode tool"])
+  end
+
+  # A client holds the item as the wire trims it, and asks for the text.
+  step "the user inspects the call", context do
+    calls =
+      for thread <- context.tool_threads do
+        items = StreamState.list(World.state(context, thread), "turn-item")
+        captures = &(&1["type"] == "dynamic_tool" and &1["toolName"] =~ "capture")
+        assert [call] = Enum.filter(items, captures)
+
+        assert {:ok, %{"output" => text, "running" => false}} =
+                 HalC2.Orchestration.handle("orchestration.getCommandOutput", %{
+                   "threadId" => World.thread_id(context, thread),
+                   "itemId" => call["id"]
+                 })
+
+        {thread, HalC2.Web.Wire.entity("turn-item", call), text}
+      end
+
+    Map.put(context, :calls, calls)
+  end
+
+  step "the image is shown beside the tool's text", context do
+    for {thread, call, text} <- context.calls do
+      assert call["status"] == "completed"
+      assert text == @page
+      assert [%{"type" => "image", "id" => id, "mimeType" => "image/png"}] = call["attachments"]
+      assert File.read!(HalC2.Attachments.path(%{"id" => id})) == Base.decode64!(@pixel)
+
+      resource = %{
+        "_tag" => "attachment",
+        "threadId" => World.thread_id(context, thread),
+        "attachmentId" => id
+      }
+
+      assert {:ok, %{"relativeUrl" => "/api/assets/" <> _}} =
+               HalC2.Attachments.create_url(%{"resource" => resource})
+
+      # Its data stays out of the thread, which every client holds.
+      items = StreamState.list(World.state(context, thread), "turn-item")
+      refute JSON.encode!(items) =~ "iVBORw0KGgo"
+    end
+
+    context
+  end
+
   # --- command output -----------------------------------------------------------
   # The fake Codex's "print output N" runs a command that prints N letters, a to z
   # over and over, and holds it open at the gates "printed" and "more". The thread
@@ -974,6 +1161,184 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     context
   end
 
+  # --- what a terminal would show of it --------------------------------------------
+  # The output a client is given has the output's control codes applied, with only its
+  # colours left in it. Drawing those is each client's half.
+
+  @layers ["\e[33mlayer a: 10%\e[0m\nlayer b: 10%\n[=>  ] 1/3", "\r[==> ] 2/3"] ++
+            ["\e[?25l\r\e[K\e[32m[===>] 3/3\e[0m\e]0;done\a\e[?25h\n"]
+
+  # The last 64K bytes start two bytes into each.
+  step ~r/^the 64K bytes kept of a running command's output start inside (?<part>.*)$/,
+       %{args: [part]} = context do
+    split =
+      case part do
+        "a colour code" -> "\e[38;5;196m"
+        "a multi-byte character" -> "日"
+      end
+
+    rest = String.duplicate("x", 65_536 - (byte_size(split) - 2))
+    context |> print_writes(["before" <> split <> rest]) |> Map.put(:after_cut, rest)
+  end
+
+  step "the output shown starts after it", context do
+    assert %{"running" => true, "output" => output} = context.shown
+    assert output == context.after_cut
+    context
+  end
+
+  @halves ["red: \e[3", "1mhot\e[0m\n"]
+
+  step "a running command has printed the first half of a colour code", context do
+    print_writes(context, @halves)
+  end
+
+  step "no part of the colour code is shown", context do
+    assert %{"running" => true, "output" => "red: "} = context.shown
+    context
+  end
+
+  step "once the rest is printed the output has the colour", context do
+    context = next_write(context, @halves, 1)
+    assert command_output(context)["output"] =~ ~r/^red: \e\[[\d;]*31mhot\e\[0m\n$/
+    context
+  end
+
+  step "the agent's command draws a progress bar that redraws its line", context do
+    print_writes(context, @layers)
+  end
+
+  step "the progress bar is shown once, at its latest state", context do
+    assert %{"running" => true, "output" => output} = context.shown
+    assert plain(output) == "layer a: 10%\nlayer b: 10%\n[=>  ] 1/3"
+
+    context = next_write(context, @layers, 1)
+    assert plain(command_output(context)["output"]) == "layer a: 10%\nlayer b: 10%\n[==> ] 2/3"
+
+    context = next_write(context, @layers, 2)
+    drawn = "layer a: 10%\nlayer b: 10%\n[===>] 3/3\n"
+    assert %{"running" => true, "output" => output} = command_output(context)
+    assert plain(output) == drawn
+
+    # Once it ended the output is the one the thread kept, which is drawn the same.
+    context = World.open_gate(context, "written")
+    await_command(context, &(&1["status"] == "completed"))
+    context = Map.put(context, :shown, command_output(context))
+    assert %{"running" => false, "output" => output} = context.shown
+    assert plain(output) == drawn
+    context
+  end
+
+  step "the output's colours are shown", context do
+    assert context.shown["output"] =~ "\e[0;33mlayer a: 10%\e[0m\n"
+    assert context.shown["output"] =~ "\e[0;32m[===>] 3/3\e[0m\n"
+    context
+  end
+
+  step "other terminal control codes are not shown", context do
+    refute plain(context.shown["output"]) =~ ~r/[\x00-\x09\x0B-\x1F\x7F]|done/
+    context
+  end
+
+  step ~r/^the agent's command prints "a", "b" and "c" on three lines, then (?<code>.+), then "X"$/,
+       %{args: [code]} = context do
+    ran(context, "a\nb\nc" <> control_code(code) <> "X")
+  end
+
+  step ~s(the output reads "a", "b" and "cX" on three lines), context do
+    assert context.shown == %{"output" => "a\nb\ncX", "running" => false}
+    context
+  end
+
+  step "the agent's command sets a title without ending it, then prints {string} in red",
+       %{args: [text]} = context do
+    ran(context, "ok \e]0;building\e[31m#{text}\e[0m")
+  end
+
+  step "the output reads {string} in red", %{args: [text]} = context do
+    assert context.shown["output"] == "ok \e[0;31m#{text}\e[0m"
+    context
+  end
+
+  step "a title or link sequence ended properly, or split across two writes, is still hidden",
+       context do
+    ended = "\e]0;title\ea \e]8;;https://example.com\e\\link\e]8;;\e\\"
+    context = ran(context, String.replace(ended, "\ea", "\a"))
+    assert command_output(context)["output"] == " link"
+
+    writes = ["one \e]0;ti", "tle\atwo \e]8;;https://exam", "ple.com\e\\three"]
+    context = print_writes(context, writes)
+    assert command_output(context)["output"] == "one "
+    context = next_write(context, writes, 1)
+    assert command_output(context)["output"] == "one two "
+    context = next_write(context, writes, 2)
+    assert command_output(context)["output"] == "one two three"
+    context
+  end
+
+  step ~r/^the agent's command prints "(?<before>\w+)", then (?<sequence>the .+), then "(?<after>\w+)"$/,
+       %{args: [before, sequence, later]} = context do
+    ran(context, before <> control_code(sequence) <> later)
+  end
+
+  step ~r/^the output reads "(?<text>[^"]+)"$/, %{args: [text]} = context do
+    assert context.shown == %{"output" => text, "running" => false}
+    context
+  end
+
+  step "a command printed {string}", %{args: [text]} = context do
+    Map.put(context, :printed, text)
+  end
+
+  step "the command replaces the fourth terminal column with {string}",
+       %{args: [text]} = context do
+    context = ran(context, context.printed <> "\e[4G" <> text)
+    Map.put(context, :shown, command_output(context))
+  end
+
+  defp control_code(~s(a cursor move up by "1.5" rows)), do: "\e[1.5A"
+  defp control_code("an erase of the display with an intermediate byte"), do: "\e[1$J"
+  defp control_code("a cursor move with a colon parameter"), do: "\e[1:2A"
+  defp control_code("an erase of the line, mode 3"), do: "\e[3K"
+  defp control_code("an erase of the display, mode 4"), do: "\e[4J"
+  defp control_code(~s(the screen alignment test "ESC # 8")), do: "\e#8"
+  defp control_code(~s(the UTF-8 selection "ESC % G")), do: "\e%G"
+  defp control_code(~s(the 96-character set "ESC - A")), do: "\e-A"
+  defp control_code(~s[the multi-byte designation "ESC ( % 5"]), do: "\e(%5"
+
+  defp plain(output), do: String.replace(output, ~r/\e\[[\d;]*m/, "")
+
+  # The agent ran a command that printed `output`, and it ended.
+  defp ran(context, output) do
+    # A step may run several: `command_item/1` finds the one named here.
+    context = Map.put(context, :command, "make #{System.unique_integer([:positive])}")
+    run = JSON.encode!(%{"command" => context.command, "output" => output})
+
+    {{:ok, _}, context} =
+      World.send_message(context, World.current(context), "run command " <> run)
+
+    await_command(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  # The agent runs a command that has printed the first of `writes` and is still running;
+  # `next_write/3` has it print the one at `n`.
+  defp print_writes(context, writes) do
+    context = Map.put(context, :command, "make")
+    prompt = "print writes " <> JSON.encode!(writes)
+    {{:ok, _}, context} = World.send_message(context, World.current(context), prompt)
+    printed_writes(context, writes, 0)
+  end
+
+  defp next_write(context, writes, n),
+    do: context |> World.open_gate("write-#{n}") |> printed_writes(writes, n)
+
+  defp printed_writes(context, writes, n) do
+    size = writes |> Enum.take(n + 1) |> IO.iodata_length()
+    await_command(context, &(&1["outputSize"] == size and &1["status"] == "running"))
+    context
+  end
+
   defp print_output(context, size) do
     title = World.current(context)
     {{:ok, _}, context} = World.send_message(context, title, "print output #{size}")
@@ -995,7 +1360,7 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     |> HalC2.Streams.ensure()
     |> HalC2.Streams.Server.state()
     |> StreamState.list("turn-item")
-    |> Enum.find(&(&1["type"] == "command_execution"))
+    |> Enum.find(&(&1["type"] == "command_execution" and context[:command] in [nil, &1["input"]]))
   end
 
   defp command_output(context, item_id \\ nil) do
