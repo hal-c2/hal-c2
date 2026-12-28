@@ -66,6 +66,7 @@ import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
+import type { SpaceDraftStore } from "./spaceDraftStore.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import type { PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
@@ -82,6 +83,7 @@ import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.t
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
+import { threadWait } from "./spaceAgentLine.ts";
 import { createSpaceController } from "./spaceState.ts";
 import {
   buildTuiLayoutState,
@@ -262,6 +264,8 @@ export interface HostOptions {
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The prompts this device set aside; without it nothing can be stashed. */
   readonly promptStash?: PromptStashStore;
+  /** The text typed on Spaces' pages no MC took; without it, it lasts as long as the client. */
+  readonly spaceDrafts?: SpaceDraftStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -1323,6 +1327,7 @@ export function createHost(given: HostOptions): Host {
       (store.getState().shell?.threads ?? []).map((thread) => ({
         id: thread.id,
         title: thread.title,
+        wait: threadWait(thread),
       })),
     moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
@@ -1344,6 +1349,9 @@ export function createHost(given: HostOptions): Host {
       );
     },
     ...(options.projectSections ? { projectSections: options.projectSections } : {}),
+    machineId: () => environmentId,
+    nowMs: () => Date.parse(now()),
+    ...(options.spaceDrafts ? { drafts: options.spaceDrafts } : {}),
     showFile: (projectId, path) => {
       const project = homeProjects().find((entry) => entry.id === projectId);
       if (!project) {
@@ -2549,9 +2557,14 @@ export function createHost(given: HostOptions): Host {
     });
     return dispose;
   });
+  let shellSeen = store.getState().shell;
   const unsubscribe = store.subscribe(() => {
     mcClock.follow(store.getState());
     publish();
+    if (store.getState().shell !== shellSeen) {
+      shellSeen = store.getState().shell;
+      space.threadsChanged();
+    }
     composer!.sync();
     features.sync();
     palette.sync();

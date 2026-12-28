@@ -9,7 +9,8 @@ defmodule HalC2.Test.OpencodeHistory do
   @doc """
   Writes the database `name` into `folder`. A row is `{table, id, type, created, data}`:
   `table` is `message` (whose `type` is nil) or OpenCode 2's `session_message`, `created`
-  is in milliseconds, and `data` is the message, or text kept as it is.
+  is in milliseconds, and `data` is the message, or text kept as it is. A sixth element
+  names the session, "ses_1" otherwise.
   """
   def write(folder, rows, name \\ "opencode.db") do
     File.mkdir_p!(folder)
@@ -23,11 +24,14 @@ defmodule HalC2.Test.OpencodeHistory do
         seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
       """)
 
-    for {table, id, type, created, data} <- rows do
+    for row <- rows do
+      {table, id, type, created, data, session} =
+        if tuple_size(row) == 6, do: row, else: Tuple.insert_at(row, 5, "ses_1")
+
       {columns, values} =
         if table == "message",
-          do: {"id, session_id, time_created, data", [id, "ses_1", created]},
-          else: {"id, session_id, time_created, type, data", [id, "ses_1", created, type]}
+          do: {"id, session_id, time_created, data", [id, session, created]},
+          else: {"id, session_id, time_created, type, data", [id, session, created, type]}
 
       data = if is_binary(data), do: data, else: JSON.encode!(data)
       marks = Enum.map_join(1..(length(values) + 1), ", ", &"?#{&1}")

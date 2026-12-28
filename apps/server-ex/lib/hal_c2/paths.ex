@@ -97,7 +97,7 @@ defmodule HalC2.Paths do
   @spec remove_tree(Path.t()) :: :ok | {:error, File.posix()}
   def remove_tree(path) do
     with {:error, _, _} <- File.rm_rf(path),
-         _ = System.cmd("sh", ["-c", ~S(exec chmod -R u+rwX "$0" 2>/dev/null), path]),
+         _ = HalC2.Executable.cmd("sh", ["-c", ~S(exec chmod -R u+rwX "$0" 2>/dev/null), path]),
          {:error, reason, _} <- File.rm_rf(path) do
       {:error, reason}
     else

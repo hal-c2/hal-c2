@@ -65,6 +65,7 @@ impl At {
 enum Describes {
     Mc,
     NotFound,
+    Starting,
     NoEnvironment,
     ProtocolAsText,
     OtherProtocol,
@@ -125,6 +126,7 @@ fn action() -> impl Strategy<Value = Action> {
             prop_oneof![
                 4 => Just(Describes::Mc),
                 1 => Just(Describes::NotFound),
+                1 => Just(Describes::Starting),
                 1 => Just(Describes::NoEnvironment),
                 1 => Just(Describes::ProtocolAsText),
                 1 => Just(Describes::OtherProtocol),
@@ -163,6 +165,8 @@ struct Expected {
     origin: At,
     /// The MC's nth session sold, when paired.
     session: usize,
+    /// Whether the MC said who it is.
+    described: bool,
 }
 
 impl Expected {
@@ -171,6 +175,7 @@ impl Expected {
             outcome,
             origin,
             session: 0,
+            described: matches!(origin, At::Mc(_)) && outcome != Outcome::NotMc,
         }
     }
 }
@@ -257,6 +262,10 @@ impl Model {
                         }
                     }
                     Describes::OtherProtocol => Expected::of(Outcome::Incompatible, at),
+                    Describes::Starting => Expected {
+                        described: false,
+                        ..Expected::of(Outcome::Unreachable, at)
+                    },
                     _ => Expected::of(Outcome::NotMc, at),
                 },
             };
@@ -276,9 +285,8 @@ impl Model {
         model.unspent.remove(at);
         model.sold += 1;
         Expected {
-            outcome: Outcome::Paired,
-            origin: At::Mc(mc),
             session: model.sold,
+            ..Expected::of(Outcome::Paired, At::Mc(mc))
         }
     }
 }
@@ -397,6 +405,7 @@ impl Mc {
                     Describes::NotFound => {
                         return respond(stream, 404, "text/html", "<html>Not found</html>");
                     }
+                    Describes::Starting => return respond(stream, 503, "text/plain", ""),
                     Describes::NoEnvironment => {
                         descriptor.as_object_mut().unwrap().remove("environmentId");
                     }
@@ -776,13 +785,13 @@ impl World {
         };
         assert_eq!(pairing.token, paired);
         let described = match expected.origin {
-            At::Mc(mc) if expected.outcome != Outcome::NotMc => {
+            At::Mc(mc) if expected.described => {
                 Some(Value::from(self.mcs[mc].environment_id.clone()))
             }
             _ => None,
         };
         assert_eq!(pairing.descriptor.get("environmentId"), described.as_ref());
-        if expected.outcome == Outcome::NotMc || described.is_none() {
+        if described.is_none() {
             assert!(pairing.descriptor.is_empty());
         }
     }

@@ -91,7 +91,7 @@ defmodule HalC2.SourceControl.Probe do
   # `exe` is one of the MC's own tool names, never a client's.
   # sobelow_skip ["DOS.BinToAtom"]
   defp path(exe),
-    do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
+    do: HalC2.Executable.find(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
   defp ask(path, args, timeout, opts, env) do
     cd = if opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []

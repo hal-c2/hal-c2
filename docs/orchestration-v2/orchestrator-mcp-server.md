@@ -289,8 +289,8 @@ Marks the caller's own background commands and monitors as work it waits on
 background tasks, hold a finished thread Working (the row's
 `pendingBackgroundTasks`; `runningBackgroundTasks` lists all of it). Unmarked
 work still keeps the provider process and the thread's files alive. Only
-adapters that implement `await_background/3` support it (Claude); the rest
-return `invalid_request`.
+adapters that implement `await_background/3` support it (Claude, and OpenCode 2
+for the commands it moved to the background); the rest return `invalid_request`.
 
 ## Delegated Task Lifecycle
 

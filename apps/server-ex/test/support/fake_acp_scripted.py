@@ -85,6 +85,9 @@
 # file),
 # {"helpers": name} (starts two programs that outlive a stop, one in the agent's process
 # group and one in a session of its own, and writes their pids to that file in FAKE_DIR),
+# {"shell": {"id": call, "command": text, "shell": shell id}} (a command OpenCode 2 moves to
+# the background: a real program, which ends once a writer opened and closed the fifo named by
+# the shell id in FAKE_DIR; `pid` in place of a program's own names any),
 # {"writeFile": name} (leaves a file in the working folder), {"writeDir": name}
 # (leaves an empty folder there), {"writeSession": true}
 # (records a conversation for the working folder in $GEMINI_HOME, as Antigravity keeps one),
@@ -137,6 +140,28 @@ def send(msg):
     msg["jsonrpc"] = "2.0"
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
+
+
+def background_shell(sid, shell):
+    """Runs a command as OpenCode 2 does one it moves to the background."""
+    fifo = os.path.join(DIR, shell["shell"])
+    pid = shell.get("pid")
+    if pid is None:
+        os.mkfifo(fifo)
+        program = subprocess.Popen(["cat", fifo], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=program.wait, daemon=True).start()  # an ended one is gone
+        pid = program.pid
+    call = {"toolCallId": shell["id"], "title": "shell", "kind": "execute",
+            "rawInput": {"command": shell["command"]}}
+    update(sid, {"sessionUpdate": "tool_call", "status": "in_progress", **call})
+    said = ("Command moved to the background (shell ID: %s).\nPID: %s\nOutput is streaming "
+            "to: %s.log" % (shell["shell"], pid, fifo))
+    update(sid, {"sessionUpdate": "tool_call_update", "status": "completed", **call,
+                 "content": [{"type": "content", "content": {"type": "text", "text": said}}],
+                 "rawOutput": {"output": said, "metadata": {
+                     "status": "running", "shellID": shell["shell"], "truncated": False,
+                     "pid": pid}}})
 
 
 def update(sid, u):
@@ -449,6 +474,8 @@ def run_turn(mid, sid, text):
                                      start_new_session=own).pid for own in (False, True)]
             with open(os.path.join(DIR, step["helpers"]), "w") as f:
                 f.write(" ".join(map(str, pids)))
+        elif "shell" in step:
+            background_shell(sid, step["shell"])
         elif "writeFile" in step:
             # Leaves a file in the session's working folder.
             path = os.path.join(os.getcwd(), step["writeFile"])

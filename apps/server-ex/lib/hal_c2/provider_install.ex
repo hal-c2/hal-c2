@@ -144,7 +144,7 @@ defmodule HalC2.ProviderInstall do
 
   @doc "Whether `path` is an executable regular file (of `bytes`, when given)."
   def executable?(path, bytes \\ nil) do
-    case File.stat(path) do
+    case HalC2.Executable.stat(path) do
       {:ok, %{type: :regular, size: size, mode: mode}} ->
         (bytes == nil or size == bytes) and Bitwise.band(mode, 0o111) != 0
 
