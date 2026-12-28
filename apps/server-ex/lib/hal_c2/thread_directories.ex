@@ -74,8 +74,12 @@ defmodule HalC2.ThreadDirectories do
           {:error, "this thread has not registered it"}
 
         %{path: path} ->
-          WorkspaceLease.with_lease(path, fn -> HalC2.Store.delete_meta(@prefix <> path) end)
-          {:ok, path}
+          case WorkspaceLease.with_lease(path, fn ->
+                 HalC2.Store.delete_meta(@prefix <> path)
+               end) do
+            :ok -> {:ok, path}
+            {:error, _} -> {:error, "it could not be saved"}
+          end
       end
     end
   end

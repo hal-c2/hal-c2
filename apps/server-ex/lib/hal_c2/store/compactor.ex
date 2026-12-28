@@ -60,10 +60,17 @@ defmodule HalC2.Store.Compactor do
   end
 
   def handle_info(:reclaim, state) do
-    {:ok, free} = Store.reclaim(state.store, state.pages)
-    tell(state, {:reclaimed, free})
-    if free == 0, do: HalC2.StoreSpace.refresh()
-    if free > 0, do: later(:reclaim, state.gap)
+    case Store.reclaim(state.store, state.pages) do
+      {:ok, free} ->
+        tell(state, {:reclaimed, free})
+        if free == 0, do: HalC2.StoreSpace.refresh()
+        if free > 0, do: later(:reclaim, state.gap)
+
+      # The disk takes no write: the next compaction asks again.
+      {:error, _reason} = error ->
+        tell(state, error)
+    end
+
     {:noreply, state}
   end
 
