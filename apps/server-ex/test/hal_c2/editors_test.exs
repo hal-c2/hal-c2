@@ -166,11 +166,12 @@ defmodule HalC2.EditorsTest do
     setup %{tmp_dir: dir} do
       before =
         Map.new(
-          ~w(PATH HOME DISPLAY WAYLAND_DISPLAY XAUTHORITY VSCODE_IPC_HOOK_CLI),
+          ~w(PATH HOME DISPLAY WAYLAND_DISPLAY XAUTHORITY VSCODE_IPC_HOOK_CLI
+             DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR),
           &{&1, System.get_env(&1)}
         )
 
-      apps = [:editor_system_dirs, :editor_systemctl, :editor_lookup_ms]
+      apps = [:editor_system_dirs, :editor_systemctl, :editor_gdbus, :editor_lookup_ms]
       kept = Enum.map(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
       tools = Path.join(dir, "tools")
       File.mkdir_p!(tools)
@@ -185,6 +186,9 @@ defmodule HalC2.EditorsTest do
       System.delete_env("WAYLAND_DISPLAY")
       System.delete_env("XAUTHORITY")
       System.delete_env("VSCODE_IPC_HOOK_CLI")
+      # No fake reaches this machine's own session bus.
+      System.delete_env("DBUS_SESSION_BUS_ADDRESS")
+      System.delete_env("XDG_RUNTIME_DIR")
       Application.put_env(:hal_c2, :os_type, {:unix, :linux})
       Application.put_env(:hal_c2, :editor_system_dirs, [])
 
@@ -202,6 +206,96 @@ defmodule HalC2.EditorsTest do
       end)
 
       :ok
+    end
+
+    # Upstream #14044.
+    test "a file is shown selected by the desktop's file manager",
+         %{tmp_dir: dir, launches: socket} do
+      file_manager_host(dir, socket)
+      fake(dir, "bin/gdbus", socket, "gdbus", "$#")
+      file = Path.join(dir, "a 'quoted' \"clip\" #100% ? é\\name.mp4")
+      File.write!(file, "")
+
+      for input <- [%{"reveal" => true}, %{}] do
+        assert ["gdbus", "10", "call", "--session" | call] = show(file, input, socket)
+
+        # The tenth is the empty startup id.
+        assert [
+                 "--dest",
+                 "org.freedesktop.FileManager1",
+                 "--object-path",
+                 "/org/freedesktop/FileManager1",
+                 "--method",
+                 "org.freedesktop.FileManager1.ShowItems",
+                 items
+               ] = call
+
+        assert [_, uri] = Regex.run(~r/\A\["([^"\\]+)"\]\z/, items)
+        assert URI.decode(uri) == "file://" <> file
+        assert uri =~ ~r{/a%20%27quoted%27%20%22clip%22%20%23100%25%20%3F%20%C3%A9%5Cname.mp4\z}
+      end
+
+      # A folder that is only opened is opened, not selected in the one above it.
+      assert show(dir, %{}, socket) == ["xdg-open", dir]
+      # The file manager took both files: nothing opened their folder as well.
+      assert :gen_tcp.accept(socket, 0) == {:error, :timeout}
+    end
+
+    test "the file manager probe takes the session bus the MC lacks from systemd",
+         %{tmp_dir: dir, launches: socket} do
+      file_manager_host(dir, socket)
+
+      fake(
+        dir,
+        "bin/gdbus",
+        socket,
+        "gdbus",
+        ~s|"$DBUS_SESSION_BUS_ADDRESS" "$XDG_RUNTIME_DIR" "$HAL_C2_TEST_OTHER"|
+      )
+
+      systemd(
+        dir,
+        ~s|printf '%s\\n' DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/7/bus| <>
+          ~s| XDG_RUNTIME_DIR=/run/user/7 HAL_C2_TEST_OTHER=leaked|
+      )
+
+      file = Path.join(dir, "app.ts")
+      File.write!(file, "")
+
+      # An MC started as a service, before the login: the bus comes from systemd, and
+      # nothing else systemd keeps does.
+      assert ["gdbus", "unix:path=/run/user/7/bus", "/run/user/7", "", "call" | _] =
+               show(file, %{"reveal" => true}, socket)
+
+      # What the MC has of its own stays its own.
+      System.put_env("XDG_RUNTIME_DIR", "/mc/own")
+
+      assert ["gdbus", "unix:path=/run/user/7/bus", "/mc/own", "", "call" | _] =
+               show(file, %{"reveal" => true}, socket)
+
+      # A systemd that cannot say leaves the probe with no bus rather than this machine's:
+      # gdbus then reaches none, which is the fallback below.
+      System.delete_env("XDG_RUNTIME_DIR")
+      systemd(dir, "exit 1")
+      assert ["gdbus", "", "", "", "call" | _] = show(file, %{"reveal" => true}, socket)
+    end
+
+    test "a file manager that cannot select a file opens its folder",
+         %{tmp_dir: dir, launches: socket} do
+      file_manager_host(dir, socket)
+      file = Path.join(dir, "app.ts")
+      File.write!(file, "")
+
+      for body <- ["exit 1", "exec sleep 30"] do
+        gdbus = Path.join(dir, "bin/gdbus")
+        File.write!(gdbus, "#!/usr/bin/env bash\n" <> body <> "\n")
+        File.chmod!(gdbus, 0o755)
+        Application.put_env(:hal_c2, :editor_lookup_ms, 500)
+        assert show(file, %{"reveal" => true}, socket) == ["xdg-open", dir]
+      end
+
+      File.rm!(Path.join(dir, "bin/gdbus"))
+      assert show(file, %{"reveal" => true}, socket) == ["xdg-open", dir]
     end
 
     test "only a whole folder asks a VS Code build for a new window",
@@ -372,8 +466,20 @@ defmodule HalC2.EditorsTest do
     Application.put_env(:hal_c2, :editor_systemctl, "fake-systemctl")
   end
 
-  defp launch(editor, target, socket) do
-    assert {:ok, nil} = HalC2.Editors.open(%{"cwd" => target, "editor" => editor})
+  # A desktop with something that opens folders, and `gdbus` asked for.
+  defp file_manager_host(dir, socket) do
+    fake(dir, "bin/xdg-open", socket)
+    xdg_mime = Path.join(dir, "bin/xdg-mime")
+    File.write!(xdg_mime, "#!/usr/bin/env bash\necho org.gnome.Nautilus.desktop\n")
+    File.chmod!(xdg_mime, 0o755)
+    Application.put_env(:hal_c2, :editor_gdbus, "gdbus")
+  end
+
+  defp show(target, input, socket), do: launch("file-manager", target, socket, input)
+
+  defp launch(editor, target, socket, input \\ %{}) do
+    input = Map.merge(input, %{"cwd" => target, "editor" => editor})
+    assert {:ok, nil} = HalC2.Editors.open(input)
     {:ok, conn} = :gen_tcp.accept(socket, 5_000)
     {:ok, line} = :gen_tcp.recv(conn, 0, 5_000)
     :gen_tcp.close(conn)
