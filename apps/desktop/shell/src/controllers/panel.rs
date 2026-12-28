@@ -214,17 +214,43 @@ pub fn file_link(link: &str) -> Option<(String, i32)> {
     (!path.is_empty()).then_some((path, line))
 }
 
+/// The plain path (`C:\work\a.ts`) of one on this machine's own drive that is
+/// written in Windows' extended-length form (`\\?\C:\work\a.ts`), with either
+/// separator. None for every other path, `\\?\UNC\host` and `\\.\` among them.
+fn drive_path(path: &str) -> Option<&str> {
+    let separator = ['/', '\\'];
+    let plain = path
+        .strip_prefix(separator)?
+        .strip_prefix(separator)?
+        .strip_prefix('?')?
+        .strip_prefix(separator)?;
+    matches!(plain.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        .then_some(plain)
+}
+
+/// The file a conversation link names and its line, one the project at `root`
+/// reaches, by its plain path.
+fn reached_file(link: &str, root: &str) -> Option<(String, i32)> {
+    let (path, line) = file_link(link)?;
+    within_reach(&path, root).then(|| (drive_path(&path).unwrap_or(&path).to_owned(), line))
+}
+
 /// Whether opening `path` from the project at `root` reaches no other
 /// machine: any path but a network one (`//host/share`, `\\host\share`,
 /// `/\host`), which Windows signs in to with the user's credentials as soon as
 /// anything looks it up. One of those only inside a project kept on that share
-/// (HalC2.Workspace.NetworkPath judges it the same).
+/// (HalC2.Workspace.NetworkPath judges it the same), and a [`drive_path`] only
+/// inside the project.
 fn within_reach(path: &str, root: &str) -> bool {
+    // `\??\UNC\host` is the name `\\?\UNC\host` stands for.
     fn network(path: &str) -> bool {
-        path.starts_with("//")
-            || path.starts_with(r"\\")
-            || path.starts_with(r"/\")
-            || path.starts_with(r"\/")
+        let separator = |c: char| c == '/' || c == '\\';
+        path.strip_prefix(separator).is_some_and(|rest| {
+            rest.starts_with(separator)
+                || rest
+                    .strip_prefix("??")
+                    .is_some_and(|rest| rest.starts_with(separator))
+        })
     }
     // Windows tells no case apart, nor one separator from two.
     fn names(path: &str) -> Vec<String> {
@@ -232,6 +258,19 @@ fn within_reach(path: &str, root: &str) -> bool {
             .filter(|name| !name.is_empty())
             .map(str::to_lowercase)
             .collect()
+    }
+    if let Some(path) = drive_path(path) {
+        let mut inside: Vec<String> = Vec::new();
+        for name in names(path) {
+            match name.as_str() {
+                "." => {}
+                // Nothing is above the drive.
+                ".." => inside.truncate(inside.len().saturating_sub(1).max(1)),
+                _ => inside.push(name),
+            }
+        }
+        let root = names(drive_path(root).unwrap_or(root));
+        return !root.is_empty() && inside.starts_with(&root);
     }
     let (inside, root_names) = (names(path), names(root));
     !network(path)
@@ -2025,7 +2064,7 @@ impl RightPanel {
 
     /// The file a conversation link names, one the thread's project reaches.
     fn linked_file(&self, link: &str) -> Option<(String, i32)> {
-        file_link(link).filter(|(path, _)| within_reach(path, &self.files_root))
+        reached_file(link, &self.files_root)
     }
 
     /// A conversation link that is not a web address, read as its menu reads
@@ -2838,6 +2877,63 @@ mod tests {
         // An encoded one is judged as it would be opened.
         let (path, _) = file_link("%5C%5Cattacker.test/share/cat.jpg").expect("a path");
         assert!(!within_reach(&path, shop), "{path}");
+    }
+
+    #[test]
+    fn an_extended_drive_path_is_within_reach_only_inside_the_project() {
+        let shop = r"C:\work\shop";
+        for path in [
+            r"\\?\C:\work\shop\src\cart.ts",
+            r"\\?\c:\WORK\Shop\src\cart.ts",
+            "//?/C:/work/shop/src/cart.ts",
+            r"/\?\C:\work/shop//src/cart.ts",
+            r"\/?/C:\work\shop\src\..\cart.ts",
+            r"\\?\C:\..\work\.\shop\cart.ts",
+        ] {
+            assert!(within_reach(path, shop), "{path}");
+            assert!(within_reach(path, r"\\?\C:\work\shop"), "{path}");
+            assert!(!within_reach(path, ""), "{path}");
+            assert!(!within_reach(path, "/work/shop"), "{path}");
+            assert!(!within_reach(path, r"\\nas\work\shop"), "{path}");
+        }
+        for path in [
+            r"\\?\C:\work\shopping\cart.ts",
+            r"\\?\C:\work\shop\..\other\cart.ts",
+            "//?/C:/work/shop/../../cart.ts",
+            r"\\?\D:\work\shop\cart.ts",
+            // Neither a drive's path nor in a project here.
+            r"\\?\C:work\shop\cart.ts",
+            r"\\?\C:",
+            r"\\?\UNC\attacker.test\share",
+            "//?/UNC/attacker.test/share",
+            r"/\?\unc/attacker.test\share",
+            r"\/?/UNC\attacker.test/share",
+            r"\??\UNC\attacker.test\share",
+            r"\??\C:\work\shop\cart.ts",
+            r"\\.\C:\work\shop\cart.ts",
+            "//./C:/work/shop/cart.ts",
+            r"\\.\UNC\attacker.test\share",
+            r"\\.\pipe\agent",
+            r"\\?\GLOBALROOT\Device\Mup\attacker.test\share",
+            r"\\?\Volume{4c1b02c1-d990-11dc-99ae-806e6f6e6963}\cart.ts",
+            r"\\?\\C:\work\shop\cart.ts",
+        ] {
+            assert!(!within_reach(path, shop), "{path}");
+            // As a link too, its separators and marks encoded.
+            let encoded = path
+                .replace('\\', "%5C")
+                .replace('/', "%2F")
+                .replace('?', "%3F")
+                .replace('.', "%2E");
+            assert_eq!(reached_file(&encoded, shop), None, "{encoded}");
+        }
+        // It opens by the plain path, the one the MC looks up.
+        let cart = Some((r"C:\work\shop\cart.ts".to_owned(), 12));
+        assert_eq!(reached_file(r"\\?\C:\work\shop\cart.ts:12", shop), cart);
+        assert_eq!(
+            reached_file("%5C%5C%3F%5CC%3A%5Cwork%5Cshop%5Ccart.ts#L12", shop),
+            cart
+        );
     }
 
     #[test]
