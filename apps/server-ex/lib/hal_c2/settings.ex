@@ -856,7 +856,11 @@ defmodule HalC2.Settings do
   """
   def seal_provider_settings, do: GenServer.cast(__MODULE__, :seal_provider_settings)
 
-  @doc "Tells watchers the host's editors or SSH names changed (`HalC2.HostDiscovery`)."
+  @doc """
+  Tells watchers what this MC found of its machine changed, so each reads the config again:
+  the host's editors or SSH names (`HalC2.HostDiscovery`), or a drive that went below its
+  limit or recovered (`HalC2.Drives.low/0`).
+  """
   def notify_discovered, do: GenServer.cast(__MODULE__, :discovered)
 
   @doc "Tells watchers this MC now runs another version (`HalC2.Upgrade`)."
