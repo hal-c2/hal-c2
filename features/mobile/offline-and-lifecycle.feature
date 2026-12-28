@@ -153,7 +153,7 @@ Feature: Staying useful through backgrounding and bad connections
 
   # Upstream #26565: a thread opened while its environment reconnects waited as a draft and was lost;
   # it now waits on "Thread unavailable" with Reconnect and opens by itself once it syncs.
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A thread opened while its environment reconnects opens once it syncs
     Given "My MacBook" is reconnecting after a failed connection
     When the user opens a thread the phone has never loaded, from a notification or a link
@@ -235,7 +235,7 @@ Feature: Staying useful through backgrounding and bad connections
     When "My MacBook" becomes reachable
     Then the thread list is current again without the user doing anything
 
-  @backlog @mobile
+  @mobile
   Scenario: A working agent's status offers to reconnect when the connection drops
     Given an agent is working in "Fix checkout"
     When the connection to "My MacBook" is lost
@@ -243,7 +243,7 @@ Feature: Staying useful through backgrounding and bad connections
     When the user taps the working status
     Then the phone reconnects to "My MacBook"
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: The thread's status says how the connection stands
     Given <situation>
     When the user is in "Fix checkout"
@@ -258,14 +258,14 @@ Feature: Staying useful through backgrounding and bad connections
       | "My MacBook" refused the connection              | Failed to connect to My MacBook            |
 
   # Upstream #26643: a reconnect that had failed once, even in the background, opened on "Failed to connect".
-  @backlog @mobile
+  @mobile
   Scenario: A thread opened while reconnecting waits before calling it a failure
     Given the phone's last attempt to reach "My MacBook" failed and it is reconnecting
     When the user opens "Fix checkout"
     Then the status reads "Reconnecting to My MacBook..."
     And it reads "Failed to connect. Retrying My MacBook..." only if the reconnect still fails 5 seconds later
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: The thread's status says what the phone is doing while the conversation loads
     Given the phone is connected to "My MacBook"
     And <situation>
@@ -277,7 +277,7 @@ Feature: Staying useful through backgrounding and bad connections
       | the phone has no messages of "Fix checkout" yet        | Loading messages...  |
       | the phone shows cached messages while it catches up    | Syncing messages...  |
 
-  @backlog @mobile
+  @mobile
   Scenario: The thread's status says when the agent is compacting the conversation
     Given the agent is compacting the conversation of "Fix checkout"
     When the user is in "Fix checkout"
@@ -324,7 +324,7 @@ Feature: Staying useful through backgrounding and bad connections
 
   # Upstream #21395: background work that outlives the turn is reachable from the status, and
   # Stop ends it without touching the draft.
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Background work left after the turn can be seen and stopped
     Given the turn in "Fix checkout" ended with a subagent still running
     Then the thread's status says one piece of background work is running and offers Stop
@@ -335,7 +335,7 @@ Feature: Staying useful through backgrounding and bad connections
     And the draft in "Fix checkout" is kept
 
   # Upstream #21395: a stop the user may not make, or that fails, says so and can be retried.
-  @backlog @mobile
+  @mobile
   Scenario: A stop that fails can be tried again
     Given "Fix checkout" has a subagent running after its turn
     And the environment refuses the stop
@@ -345,7 +345,7 @@ Feature: Staying useful through backgrounding and bad connections
 
   # Upstream #21395: the open thread's status shows its snooze, settle and woke state with the
   # action that undoes it.
-  @backlog @mobile
+  @mobile
   Scenario Outline: An open thread's status offers the way back from its state
     Given "Fix checkout" <state>
     When the user opens "Fix checkout"
@@ -359,7 +359,7 @@ Feature: Staying useful through backgrounding and bad connections
       | is snoozed until tomorrow | Snoozed          | Wake now  | is active again           |
       | woke from a snooze        | Woke from snooze | Dismiss   | is no longer marked woke  |
 
-  @backlog @mobile
+  @mobile
   Scenario: A conversation that cannot be loaded says why
     Given "My MacBook" is connected and refuses to send "Fix checkout"
     When the user opens "Fix checkout"
@@ -387,14 +387,14 @@ Feature: Staying useful through backgrounding and bad connections
     Then the user is told the thread is not available in the current snapshot
     And the user is offered to manage environments
 
-  @backlog @mobile
+  @mobile
   Scenario: A thread link is not called unavailable while the phone is still loading
     Given the phone is still loading its environments
     When the user opens a link to "Fix checkout"
     Then the user sees that the thread is opening
     And the thread is not reported unavailable
 
-  @backlog @mobile
+  @mobile
   Scenario: A thread deleted elsewhere is reported when it is open
     Given "Fix checkout" is open on the phone
     When "Fix checkout" is deleted on another device

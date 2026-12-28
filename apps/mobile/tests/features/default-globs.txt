@@ -125,6 +125,24 @@ connections/connection-health.feature:A failed renewal affects only its request*
 connections/connection-health.feature:A host slow to describe the user's session*
 connections/connection-health.feature:A search does not wait on an environment that is retrying*
 mobile/accessibility.feature:A thread's title and its panels stay in reach*
+mobile/gestures.feature:Swiping a thread offers the action that fits its state*
+mobile/gestures.feature:A full swipe commits the main action
+mobile/gestures.feature:A full swipe on a settled thread un-settles it
+mobile/gestures.feature:A full swipe on a snoozed thread wakes it
+mobile/gestures.feature:An environment without settling offers archive instead
+mobile/gestures.feature:Every thread's menu offers Archive
+mobile/gestures.feature:Snoozing by swipe offers preset times*
+mobile/gestures.feature:Backing out of the snooze choice leaves the thread alone
+mobile/gestures.feature:A swiped row that the environment rejects comes back
+mobile/gestures.feature:Archiving is refused while the agent is working
+mobile/gestures.feature:Swipes do not trigger while the list is scrolling
+mobile/gestures.feature:Long pressing a thread offers its actions*
+mobile/gestures.feature:Deleting from the long-press menu asks first
+mobile/gestures.feature:Long pressing an archived thread offers to unarchive or delete it
+mobile/gestures.feature:Swiping from the edge goes back to the previous screen
+mobile/gestures.feature:An environment without settling offers archive in the long-press menu
+mobile/gestures.feature:The long-press menu of a settled thread leaves out the moves that do not apply*
+mobile/gestures.feature:A diagonal swipe opens thread actions on Android
 mobile/home-and-thread-list.feature
 mobile/review-and-diffs.feature
 mobile/composer.feature
