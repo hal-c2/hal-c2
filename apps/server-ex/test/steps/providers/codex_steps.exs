@@ -2857,12 +2857,12 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # A request from Codex, delivered as the app-server would send it.
   defp codex_request(context, id, method, params) do
-    {pid, runtime} = World.codex_runtime(context, @thread)
+    # An older Codex names its conversation, and no turn.
+    params =
+      if params["conversationId"], do: params, else: Map.merge(ctx_params(context), params)
 
-    send(
-      pid,
-      {:json_rpc, runtime.conn, {:request, id, method, Map.merge(ctx_params(context), params)}}
-    )
+    {pid, runtime} = World.codex_runtime(context, @thread)
+    send(pid, {:json_rpc, runtime.conn, {:request, id, method, params}})
 
     Map.put(context, :request, World.await_request(context, @thread))
   end

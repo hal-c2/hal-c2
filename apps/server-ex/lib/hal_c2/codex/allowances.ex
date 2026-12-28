@@ -2,13 +2,13 @@ defmodule HalC2.Codex.Allowances do
   @moduledoc """
   What the user answered "Always allow this session" for in a thread's Codex session.
 
-  Codex remembers such an answer for the exact command or patch it was given for, so the
-  next command would ask again. This remembers the kind of request instead (`kind/2`), for
-  the native thread that asked: a subagent's thread asks for itself. The user gave it for
-  one access mode, so any change of the thread's mode ends it (`forget/1`), and so does
-  a turn in another mode (`turn/2`) and Codex opening the native thread anew (`new/1`),
-  which forgets its own session approvals too. What is not plainly a request the user has
-  allowed asks.
+  Codex could remember such an answer itself, but only for the exact command or patch, and
+  in every access mode until its session ends. So it is told to accept once, and this
+  remembers the kind of request instead (`kind/2`), for the native thread that asked: a
+  subagent's thread asks for itself. The user gave it for one access mode, so any change of
+  the thread's mode ends it (`forget/1`), and so does a turn in another mode (`turn/2`) and
+  Codex opening the native thread anew (`new/1`), which forgets its own session approvals
+  too. What is not plainly a request the user has allowed asks.
   """
 
   @type kind :: {thread :: String.t() | nil, String.t()}
