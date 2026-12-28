@@ -16,7 +16,7 @@ import { findObject, resize, snapshot } from "../../features/support/world.ts";
 import { drawnTypes } from "./drawnTypes.ts";
 import { THEME } from "../theme.ts";
 import { chunk, inlineMarkdown, plainText, styled } from "./styledText.ts";
-import { placeInRun, RUN_LINES, runText, timelineRuns } from "./timelineRuns.ts";
+import { placeInRun, RUN_LINES, runText, selectedInRun, timelineRuns } from "./timelineRuns.ts";
 import type { TimelineLine } from "./timelineState.ts";
 
 type Line = Pick<TimelineLine, "text"> & Partial<TimelineLine>;
@@ -210,6 +210,90 @@ describe("TimelineText", () => {
     }
     expect(app.warnings).toEqual([]);
     expect(selected).toEqual(rows.map(([, , word]) => word));
+  });
+});
+
+describe("selecting text", () => {
+  const lines = [
+    line("naïve 日本 text"),
+    line("const a = 1;", { right: part("▶ Run", "run") }),
+    line("", { parts: [part("⧉ Copy", "copy")] }),
+    line("last"),
+    line("مرحبا بكم", { rtl: true }),
+  ];
+  const [run] = timelineRuns(lines, 20);
+  const drawn = plainText(runText(run!));
+
+  it("gives the text without the controls beside and between it", () => {
+    expect(drawn).toContain("▶ Run");
+    expect(selectedInRun(run!, 0, drawn.length)).toBe(
+      "naïve 日本 text\nconst a = 1;\nlast\nمرحبا بكم",
+    );
+    expect(selectedInRun(run!, 6, drawn.indexOf(" a = 1"))).toBe("日本 text\nconst");
+    expect(selectedInRun(run!, drawn.indexOf("▶"), drawn.indexOf("▶") + 3)).toBe("");
+    // Up to the start of a line is not into it.
+    expect(selectedInRun(run!, 0, drawn.indexOf("const"))).toBe("naïve 日本 text");
+  });
+
+  async function shown() {
+    const events: unknown[] = [];
+    const app = await testQml(
+      `import OpenTUI
+       TimelineText {
+         id: body
+         width: 20; height: 5; wrapMode: "word"
+         run: TimelineText.runs(lines, 20)[0]
+         onMouseDown: (mouse) => body.press(mouse, (place) => events.push(place?.action ?? null), (text) => events.push({ text }))
+       }`,
+      { width: 20, height: 5, types: drawnTypes, context: { lines, events } },
+    );
+    apps.push(app);
+    await app.renderOnce();
+    return { app, events };
+  }
+
+  it("copies what was dragged over once the button is let go, past cells of two columns", async () => {
+    const { app, events } = await shown();
+    await app.mockMouse.pressDown(6, 0);
+    await app.mockMouse.moveTo(4, 1);
+    expect(events).toEqual([]);
+    await app.mockMouse.release(4, 1);
+    expect(events).toEqual([{ text: "日本 text\nconst" }]);
+    // What was selected still is.
+    expect(app.renderer.getSelection()?.getSelectedText()).toBe("日本 text\nconst");
+    expect(app.warnings).toEqual([]);
+  });
+
+  it("clicks for a press let go where it was, and copies a word on the second", async () => {
+    const { app, events } = await shown();
+    await app.mockMouse.doubleClick(1, 3);
+    expect(events).toEqual([null, { text: "last" }]);
+  });
+
+  it("clicks a control as often as it is pressed, with any button", async () => {
+    const { app, events } = await shown();
+    await app.mockMouse.doubleClick(3, 2);
+    expect(events).toEqual(["copy", "copy"]);
+    events.length = 0;
+    await app.mockMouse.pressDown(3, 2, 2);
+    expect(events).toEqual(["copy"]);
+  });
+
+  it("still clicks when the reply grows before the button is let go", async () => {
+    const ctx = { tags: [], cleanups: [], columns: 80, rows: 30 } as unknown as ThreadWorld;
+    worlds.push(ctx);
+    const reply = (text: string) => ({ messages: [message("m1", "assistant", text, 1)] });
+    const code = "```sh\nmake it\n```";
+    await openThread(ctx, { ...thread(), ...reply(code) } as never);
+    const rows = (await snapshot(ctx)).split("\n");
+    const y = rows.findIndex((row) => row.includes("make it"));
+    const x = rows[y]!.indexOf("make it");
+    await ctx.app!.mockMouse.pressDown(x, y);
+    await updateThread(ctx, () => reply(`${code}\n\nand more`) as never);
+    expect(ctx.clipboard).toEqual([]);
+    await ctx.app!.mockMouse.release(x, y);
+    await snapshot(ctx);
+    expect(ctx.clipboard).toEqual(["make it"]);
   });
 });
 

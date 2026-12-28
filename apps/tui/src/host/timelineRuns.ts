@@ -2,7 +2,13 @@
 // buffers, of which there are about 65,000, and work in every frame whether or not it is on
 // screen. One `Text` holding many lines costs what one holding a single line does, and draws only
 // the rows in view. So `Timeline.qml` draws runs, and asks a run what a click on it hit.
-import type { TextBufferRenderable, TextChunk } from "@opentui/core";
+import type {
+  CliRenderer,
+  Renderable,
+  Selection,
+  TextBufferRenderable,
+  TextChunk,
+} from "@opentui/core";
 import { unwrapStore, type Item, type QmlEngine, type QmlTypeFactory } from "opentui-qml";
 
 import { chipFile, chunk, plainText, type StyledText } from "./styledText.ts";
@@ -68,12 +74,17 @@ export function timelineRuns(
   return runs;
 }
 
+/** `line`'s rows as a terminal that keeps the order it is given has to draw them, or null. */
+function reordered(line: DrawnLine, run: TimelineRun) {
+  const beside = run.right === null ? 0 : cellsOf(plainText(run.right.text));
+  return reorderedRows(line.text, run.width - beside, line.rtl ?? false, line.whole);
+}
+
 /** The chunks one line of a run draws: its parts when it has any, its right part at the edge. */
 function lineChunks(line: DrawnLine, run: TimelineRun): ReadonlyArray<TextChunk> {
   if (line.parts) return line.parts.flatMap((part) => part.text.chunks);
   const right = rightOf(line);
-  const beside = run.right === null ? 0 : cellsOf(plainText(run.right.text));
-  const rows = reorderedRows(line.text, run.width - beside, line.rtl ?? false, line.whole);
+  const rows = reordered(line, run);
   const text =
     rows?.flatMap((row, index) => (index > 0 ? [chunk("\n"), ...row] : row)) ?? line.text.chunks;
   if (right === null || run.right !== null) return text;
@@ -137,6 +148,24 @@ export function placeInRun(run: TimelineRun, row: number, column: number): RunPl
   return { action: hit.action ?? null, payload: hit.payload ?? null, pan };
 }
 
+/**
+ * The text of a run's drawn characters `from` to `to`, to be read or pasted elsewhere: without
+ * the controls beside or between its lines, and a line drawn in another order is given whole, as
+ * it was written.
+ */
+export function selectedInRun(run: TimelineRun, from: number, to: number): string {
+  const selected: string[] = [];
+  let next = 0;
+  for (const line of run.lines) {
+    const start = next;
+    next += plainText({ chunks: lineChunks(line, run) }).length + 1;
+    if (line.parts || from >= next || to <= start) continue;
+    const text = plainText(line.text);
+    selected.push(reordered(line, run) ? text : text.slice(Math.max(0, from - start), to - start));
+  }
+  return selected.join("\n");
+}
+
 // The marks a sentence puts around a word, which OpenTUI takes for a part of it.
 const BEFORE_WORD = /^[("'“‘«[{]*/u;
 const AFTER_WORD = /[)"'”’»\]},.;:!?…]*$/u;
@@ -157,9 +186,56 @@ function selectBareWords(text: TextBufferRenderable) {
   };
 }
 
+/** The texts that draw runs: only these are copied from. */
+const runTexts = new WeakSet<Renderable>();
+
+/** Makes the text selected in `text` what `selectedInRun` gives for the run it draws. */
+function selectAsWritten(text: TextBufferRenderable, shown: () => TimelineRun | null) {
+  runTexts.add(text);
+  const drawn = text.getSelectedText.bind(text);
+  text.getSelectedText = () => {
+    const selected = drawn();
+    const span = text.getSelection();
+    const run = shown();
+    if (!span || !run) return selected;
+    // The selection is in cells; what comes before it says how many characters those are.
+    const view = text["textBufferView"];
+    let from = 0;
+    if (span.start > 0) {
+      view.setSelection(0, span.start);
+      from = drawn().length;
+      view.setSelection(span.start, span.end);
+    }
+    return selectedInRun(run, from, from + selected.length);
+  };
+}
+
+/**
+ * Follows a press on a run's text until the button is let go: `copy` with the text when it
+ * selected some, by dragging or as the second press on a word, and `click` when it stayed where
+ * it was. A press that begins no selection, as with another button, clicks at once.
+ */
+function followPress(renderer: CliRenderer, click: () => void, copy: (text: string) => void) {
+  const pressed = renderer.getSelection();
+  if (!pressed?.isDragging) return click();
+  const { behavior, focus } = pressed;
+  renderer.once("selection", (selection: Selection) => {
+    const stayed = selection.focus.x === focus.x && selection.focus.y === focus.y;
+    if (stayed && behavior === "cell") return click();
+    selection.updateSelectedRenderables(
+      selection.selectedRenderables.filter((text) => runTexts.has(text)),
+    );
+    const text = selection.getSelectedText();
+    if (text.trim() !== "") copy(text);
+    else if (stayed) click();
+  });
+}
+
 /**
  * The QML type that draws a run: a `Text` with `run`, whose `at(mouse)` is the `RunPlace` under
- * a mouse event. `TimelineText.runs(lines, width)` is `timelineRuns`.
+ * a mouse event, and whose `press(mouse, click, copy)` calls `click` with that place once the
+ * button is let go, or `copy` with the text when the user dragged over some or picked a word.
+ * `TimelineText.runs(lines, width)` is `timelineRuns`.
  */
 export function timelineText(Text: new (engine: QmlEngine, typeName: string) => Item) {
   class TimelineText extends Text {
@@ -171,21 +247,35 @@ export function timelineText(Text: new (engine: QmlEngine, typeName: string) => 
 
     constructor(engine: QmlEngine, typeName: string) {
       super(engine, typeName);
-      selectBareWords(this.renderable as TextBufferRenderable);
+      const text = this.renderable as TextBufferRenderable;
+      selectBareWords(text);
+      selectAsWritten(text, () => this.peek("run") as TimelineRun | null);
       this.defineProperty("run", {
         type: "var",
         value: null,
         onChange: (run) => this.set("text", run ? runText(run as TimelineRun) : ""),
       });
-      this.defineMethod("at", (mouse: { readonly x: number; readonly y: number }) => {
+      const at = (mouse: { readonly x: number; readonly y: number }) => {
         const run = this.peek("run") as TimelineRun | null;
-        if (!run || this.renderable.isDestroyed) return null;
-        const { lineSources, lineStartCols } = (this.renderable as TextBufferRenderable).lineInfo;
+        if (!run || text.isDestroyed) return null;
+        const { lineSources, lineStartCols } = text.lineInfo;
         const row = lineSources[mouse.y];
         if (row === undefined) return null;
         const start = lineStartCols[mouse.y]! - lineStartCols[lineSources.indexOf(row)]!;
         return placeInRun(run, row, start + mouse.x);
-      });
+      };
+      this.defineMethod("at", at);
+      this.defineMethod(
+        "press",
+        (
+          mouse: { readonly x: number; readonly y: number },
+          click: (place: RunPlace | null) => void,
+          copy: (text: string) => void,
+        ) => {
+          const place = at(mouse);
+          followPress(text.ctx as CliRenderer, () => click(place), copy);
+        },
+      );
     }
   }
   return TimelineText as unknown as QmlTypeFactory;

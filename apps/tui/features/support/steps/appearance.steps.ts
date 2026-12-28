@@ -437,9 +437,14 @@ step("the user drags across text in the timeline", async (ctx: MouseWorld & Thre
 
 step("the terminal's native text selection works", (ctx: MouseWorld) => {
   // Pointer motion is never reported, so the terminal keeps drag-selection;
-  // a drag inside the client selects text rather than acting.
+  // a drag inside the client selects and copies text rather than acting.
   expect(TUI_RENDERER_CONFIG.enableMouseMovement).toBe(false);
-  expect(ctx.dispatched!.slice(ctx.dispatchedBefore)).toEqual([]);
+  expect(ctx.dispatched!.slice(ctx.dispatchedBefore)).toEqual([
+    {
+      action: "timeline.copy",
+      payload: { text: "quick brown fox", key: "selection", label: "Selection" },
+    },
+  ]);
   expect(ctx.app!.renderer.getSelection()?.getSelectedText()).toContain("quick brown fox");
 });
 

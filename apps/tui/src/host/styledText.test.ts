@@ -652,3 +652,98 @@ describe("sliceChunks", () => {
     expect(plainText(sliceChunks(text, 20, 4))).toBe("");
   });
 });
+
+describe("what a reply's blocks say", () => {
+  const blocks = (markdown: string, typed = false) =>
+    markdownBlockLines(
+      linkifyTimelineUrls(markdown),
+      THEME,
+      20,
+      false,
+      undefined,
+      undefined,
+      typed,
+    ).map((line) => plainText(line.text));
+
+  it("numbers an agent's list as Markdown does, and leaves a person's as they typed it", () => {
+    expect(blocks("1. a\n1. b\n1. c")).toEqual(["1. a", "2. b", "3. c"]);
+    expect(blocks("3. a\n5. b", true)).toEqual(["3. a", "5. b"]);
+  });
+
+  it("draws a fold open under its summary, and leaves the tags in code and in what is typed", () => {
+    const fold = "<details>\n<summary>More</summary>\n\nInside\n\n</details>\nAfter";
+    expect(blocks(fold)).toEqual(["▾ More", "", "Inside", "", "After"]);
+    expect(blocks("<details><summary>More</summary>\nInside\n</details>")).toContain("▾ More");
+    expect(blocks(`\`\`\`\n${fold}\n\`\`\``)).toEqual(fold.split("\n"));
+    expect(blocks(fold, true)[0]).toBe("<details>");
+  });
+
+  it("quotes Claude's insight up to its lower bar, and one still being written to its end", () => {
+    const bar = "─".repeat(12);
+    const open = `Before\n\`★ Insight ${bar}\`\nOne\n\nTwo`;
+    const shown = ["Before", "", "│ Insight", "│ One", "│", "│ Two"];
+    expect(blocks(open).map((row) => row.trimEnd())).toEqual(shown);
+    expect(blocks(`${open}\n\`${bar}\`\nAfter`).map((row) => row.trimEnd())).toEqual([
+      ...shown,
+      "",
+      "After",
+    ]);
+  });
+
+  it("draws code without a language in the text's own colour, and other code in code's", () => {
+    const colour = (fence: string) =>
+      markdownBlockLines(`\`\`\`${fence}\nx\n\`\`\``, THEME, 20)[0]!.text.chunks[0]!.fg;
+    for (const fence of ["", "text", "txt", "plain", "plaintext"])
+      expect(colour(fence)).toBe(THEME.text);
+    expect(colour("ts")).toBe(THEME.warning);
+  });
+
+  it("takes one space from each end of inline code, unless it is all spaces", () => {
+    const code = (markdown: string) => plainText(markdownLines(markdown, THEME)[0]!);
+    expect(code("a `` `b` `` c")).toBe("a `b` c");
+    expect(code("a `  b  ` c")).toBe("a  b  c");
+    expect(code("a ` b` c")).toBe("a  b c");
+    expect(code("a `  ` c")).toBe("a    c");
+  });
+
+  it("keeps the paragraphs it has drawn, until a colour changes", () => {
+    const palette = { ...THEME };
+    const first = () => markdownBlockLines("One **bold** line.\n\nMore", palette, 20)[0]!.text;
+    const drawn = first();
+    expect(first()).toBe(drawn);
+    palette.accent = THEME.error;
+    expect(first()).not.toBe(drawn);
+  });
+});
+
+describe("links to files of one name", () => {
+  const labels = (markdown: string) => plainText(render(markdown)[0]!);
+
+  it("shows as much of each folder path as tells them apart", () => {
+    expect(labels("[a.ts](x/lib/a.ts) [a.ts](y/lib/a.ts) [b.ts](y/lib/b.ts)")).toMatch(
+      /x\/lib\/a\.ts .*y\/lib\/a\.ts \S*\s?b\.ts$/,
+    );
+    expect(labels("[[id].ts](x/[id].ts) [\\[id\\].ts](y/[id].ts)")).toMatch(
+      /x\/\[id\]\.ts .*y\/\[id\]\.ts$/,
+    );
+  });
+
+  it("leaves one file linked twice, and a label of the agent's own, as they are", () => {
+    expect(labels("[a.ts](x/a.ts) [a.ts](x/a.ts)")).not.toContain("x/");
+    expect(labels("[first](x/a.ts) [second](y/a.ts)")).toMatch(/first .*second$/);
+  });
+});
+
+describe("an address before Arabic punctuation", () => {
+  it("ends before the mark, in bold text too", () => {
+    for (const mark of ["،", "؛", "؟", "۔"]) {
+      expect(links(`See https://example.com/a${mark} then`)).toEqual([
+        ["https://example.com/a", "https://example.com/a"],
+      ]);
+      expect(links(`**See https://example.com/a${mark}**`)).toEqual([
+        ["https://example.com/a", "https://example.com/a"],
+      ]);
+      expect(links(`See www.example.com/a${mark}`)[0]![0]).toBe("www.example.com/a");
+    }
+  });
+});

@@ -244,7 +244,9 @@ Focusing it is `mode: "terminal"`, where Ctrl+C goes to the program. Actions:
 `terminal.input {data}`, `terminal.paste {text}`, `terminal.scroll {action}`,
 `terminal.resize {height}` or `{delta}`. `host.settled()` resolves once
 client calls and emulator writes have landed (tests wait on it). Copying goes
-through `HostOptions.copyToClipboard` (OSC 52 in `src/index.ts`).
+through `HostOptions.copyToClipboard` (OSC 52 in `src/index.ts`). In the
+conversation, text the user drags over is copied when the button is let go, and
+a click acts then too (`TimelineText.press` in `timelineRuns.ts`).
 
 `files` is the workspace browser, the `rightPanel` kind `"files"`
 (`FilesPanel.qml`, or `FileViewer.qml` while `viewer` is set): the visible
@@ -258,9 +260,10 @@ its text. `e` edits a copy in `$EDITOR` (`features/editor.ts`); `i` opens the ed
 `viewer.editSeq` changes): the brick's timer asks for `files.editor.save` half a
 second after the last key, Esc saves and leaves, and a refused write keeps the
 editor open. `o` (or the palette, per editor) opens the file in an editor on
-the environment (`shell.openInEditor`). `files.view {path, line}` opens a file
-from elsewhere; the `projectSearch` section (`projects.searchContents`) uses it
-for its matches, and the timeline for a click on a file a message links to.
+the environment (`shell.openInEditor`). `files.view {path, line, linked}` opens a
+file from elsewhere; the `projectSearch` section (`projects.searchContents`)
+uses it for its matches, and the timeline for a click on a file a message links
+to (`linked`: when no file is at the path, the one it ends).
 
 `agents` is the open thread's workers (`agentsPanel.ts`, rows from
 `agentsState.ts`), the `rightPanel` kind `"agents"` (`AgentsPanel.qml`,
