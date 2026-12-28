@@ -59,6 +59,13 @@ concurrency:
   group: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && 'ci-main-check' || format('ci-{0}-{1}', github.event_name, github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A fetch that hangs gives up after a minute under 1 kB/s instead of at the job's limit:
+# without these, git waits on a silent connection for good. `actions/checkout` tries a
+# failed fetch three times by itself (its retry-helper.ts), 10 to 20 seconds apart.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+
 jobs:
   changes:
     name: What changed

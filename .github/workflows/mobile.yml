@@ -53,6 +53,9 @@ env:
   # `test` cache this restores (the env is part of its key).
   RUSTFLAGS: -C prefer-dynamic
   CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+  # A checkout that hangs fails and is tried again; no part of the key, as in desktop.yml.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
 
 defaults:
   run:

@@ -60,6 +60,10 @@ env:
   # Ljós reads QML against a table of Qt's types generated from an installed
   # Qt, which is never committed; `none` says there is none, as Ljós's own CI.
   LJOS_QT_TYPES: none
+  # A checkout that hangs fails and is tried again, as in ci.yml. Not part of rust-cache's
+  # key, which takes only the variables a build reads (CARGO*, RUST*, CC* and the like).
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
 
 defaults:
   run:
