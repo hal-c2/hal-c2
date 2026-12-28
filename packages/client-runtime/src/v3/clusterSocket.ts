@@ -301,7 +301,10 @@ export class ClusterSocket {
    * before the reply.
    */
   call(environment: string, method: string, payload: unknown): Promise<unknown> {
-    if (!this.ready) return Promise.reject(new ClusterDisconnectedError("not connected"));
+    // A socket that is closing sends nothing more, though its close event is still to come.
+    if (!this.ready || this.socket?.readyState !== OPEN) {
+      return Promise.reject(new ClusterDisconnectedError("not connected"));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.calls.set(id, { resolve, reject });

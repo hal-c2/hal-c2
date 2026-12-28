@@ -26,7 +26,7 @@ import {
   type UsageLimitSourceSnapshots,
   WS_METHODS,
 } from "@hal-c2/contracts";
-import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
+import { EnvironmentSupervisor, retryWithBackoff } from "@hal-c2/client-runtime/connection";
 import {
   EnvironmentRpcUnavailableError,
   readAcrossDrops,
@@ -255,6 +255,9 @@ export interface TuiSettingsClient {
   ) => () => void;
 }
 
+/** The first wait before a cluster member that could not be reached is tried again. */
+const MEMBER_RETRY = "1 second";
+
 /** How long a refusal's body is waited on for its reason, in ms. */
 const REFUSAL_BODY_MS = 2_000;
 
@@ -292,8 +295,8 @@ export function makeTuiSettingsClient(
     };
   };
   // What `follow` streams from a machine (this one when omitted, else a cluster member
-  // over this socket), anew from its first answer after each reconnection; a machine
-  // the cluster does not serve sends nothing.
+  // over this socket), anew from its first answer after each reconnection. A member that
+  // cannot be reached sends nothing, and is tried again for as long as it is followed.
   const onMachine = <A, E = never>(
     environmentId: string | undefined,
     follow: (session: RpcSession) => Stream.Stream<A, E>,
@@ -311,8 +314,9 @@ export function makeTuiSettingsClient(
                 Stream.unwrap(
                   (target === here
                     ? Effect.succeed(session)
-                    : (session.forEnvironment?.(target) ??
-                      Effect.fail(new Error("Not in this cluster.")))
+                    : session.forEnvironment === undefined
+                      ? Effect.fail(new Error("Not in this cluster."))
+                      : retryWithBackoff(MEMBER_RETRY, () => session.forEnvironment!(target))
                   ).pipe(
                     Effect.map(follow),
                     Effect.orElseSucceed(() => Stream.empty),

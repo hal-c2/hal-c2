@@ -7,6 +7,7 @@ import {
   ClusterRpcError,
 } from "../../../../../packages/client-runtime/src/v3/clusterSocket.ts";
 import { fakeClient } from "../../../features/support/fakeClient.ts";
+import type { TuiClient } from "../../connection.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 import { LOST_UPDATE_MS, serverUpdateScopeReason, type TuiUpdateNotice } from "./updates.ts";
@@ -391,6 +392,31 @@ describe("how another machine's server updates", () => {
     expect(words(booted.host)).toContain("laptop was updated and reconnected on 1.4.0.");
   });
 
+  it("keeps offering it to a page opened again after that", async () => {
+    const booted = await updated();
+    const { fake, host, runOut } = booted;
+    await told(booted, { connected: false });
+    await told(booted, { connected: true });
+    host.dispatch("section.close");
+    await openUpdates(host);
+    expect(words(host)).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+    expect(runOut()).toBe(false);
+    host.dispatch("section.activate", { id: "server-env-laptop" });
+    await host.settled();
+    expect(fake.settings.callsTo("server.updateServer").length).toBe(2);
+  });
+
+  it("still waits for a machine that was away when the page closed", async () => {
+    const booted = await updated();
+    const { host } = booted;
+    await told(booted, { connected: false });
+    host.dispatch("section.close");
+    await openUpdates(host);
+    expect(words(host)).toContain("laptop offline");
+    await told(booted, { connected: true, version: "1.4.0" });
+    expect(words(host)).toContain("laptop was updated and reconnected on 1.4.0.");
+  });
+
   it("does not take this machine's version from before its restart for the new one", async () => {
     const { fake, host } = bootUpdates({ sessionScopes: null });
     await openUpdates(host);
@@ -520,6 +546,45 @@ describe("how another machine's server updates", () => {
       fake.emitConnection("connected");
       await host.settled();
       expect(words(host)).toContain("server was updated and reconnected on 1.4.0.");
+      expect(runOut()).toBe(false);
+    });
+
+    it("starts no wait when a reconnection's read answers after the page closed", async () => {
+      const { fake, host, runOut } = bootUpdates({ sessionScopes: null });
+      await openUpdates(host);
+      const answer = fake.settings.hold("server.updateServer");
+      host.dispatch("section.activate", { id: "server-local" });
+      await answer.arrived;
+      fake.emitConnection("reconnecting");
+      answer.release(new ClusterDisconnectedError("disconnected", true));
+      await host.settled();
+
+      const read = Promise.withResolvers<void>();
+      const now: TuiClient["clusterStatus"] = fake.override("clusterStatus", () =>
+        read.promise.then(now),
+      );
+      fake.emitConnection("connected");
+      host.dispatch("section.close");
+      read.resolve();
+      await host.settled();
+      expect(runOut()).toBe(false);
+    });
+
+    it("ends the update of a machine that told its new version before the call was lost", async () => {
+      const booted = boot();
+      const { fake, host, runOut } = booted;
+      fake.settings.capabilitiesOf = () => ({ serverSelfUpdate: "boot-service" });
+      await openUpdates(host);
+      const answer = fake.settings.hold("server.updateServer");
+      host.dispatch("section.activate", { id: "server-env-laptop" });
+      await answer.arrived;
+      fake.cluster.members = [{ ...fake.cluster.members[0]!, version: "1.4.0" }];
+      fake.emitCluster();
+      while (!words(host).includes("laptop 1.4.0")) await Promise.resolve();
+      answer.release(new ClusterRpcError("MC unavailable: noconnection", null));
+      await host.settled();
+      expect(words(host)).toContain(DONE);
+      expect(status(host)).toBe(DONE);
       expect(runOut()).toBe(false);
     });
 

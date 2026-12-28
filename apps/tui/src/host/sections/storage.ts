@@ -201,7 +201,10 @@ export function storageSection(host: SectionHost): SettingsSection {
   /** Machines the last change could not reach. */
   let failed: string[] = [];
   let loading = true;
+  /** Counts the page's reads: only the latest one asked is shown. */
   let generation = 0;
+  /** Counts openings: what a change came to is told on the page it was made on. */
+  let opening = 0;
   /** Each machine's last save, by its id: the next one waits for it. */
   const saves = new Map<string, Promise<string | null>>();
   /** Delete now's run, one per machine in scope when it was chosen; null before. */
@@ -371,7 +374,7 @@ export function storageSection(host: SectionHost): SettingsSection {
     update: (settings: SettingsDocument["settings"]) => Record<string, unknown>,
     on = targets(),
   ) => {
-    const asked = generation;
+    const [mine, scoped] = [opening, scope];
     void host.track(
       Promise.all(
         on.map((machine) => {
@@ -386,13 +389,16 @@ export function storageSection(host: SectionHost): SettingsSection {
           return saved;
         }),
       ).then((results) => {
-        if (asked !== generation) return;
-        failed = results.filter((label): label is string => label !== null);
-        if (failed.length === 0) host.status("Storage setting saved.", "success");
-        else if (failed.length === results.length)
-          host.status("Could not save the setting", "error");
-        else host.status("Setting saved on some environments", "error");
-        load();
+        const missed = results.filter((label): label is string => label !== null);
+        if (mine === opening) {
+          if (scope === scoped) failed = missed;
+          if (missed.length === 0) host.status("Storage setting saved.", "success");
+          else if (missed.length === results.length)
+            host.status("Could not save the setting", "error");
+          else host.status("Setting saved on some environments", "error");
+        }
+        // Whatever was read since the change was made, the page shows what it left behind.
+        if (host.isOpen()) load();
       }),
     );
   };
@@ -400,7 +406,6 @@ export function storageSection(host: SectionHost): SettingsSection {
   /** Delete now: each machine runs its cleanup rules once, after any sweep under way. */
   const deleteNow = () => {
     if (running()) return;
-    const asked = generation;
     const runs = targets().map((machine) => ({
       machine,
       run: { label: machine.label, entries: null, bytesRecovered: 0, error: null } as LastRun,
@@ -426,9 +431,7 @@ export function storageSection(host: SectionHost): SettingsSection {
               },
             ),
         ),
-      ).then(() => {
-        if (asked === generation) host.refresh();
-      }),
+      ).then(() => host.refresh()),
     );
   };
 
@@ -451,6 +454,7 @@ export function storageSection(host: SectionHost): SettingsSection {
       },
     ],
     open: () => {
+      opening += 1;
       documents.clear();
       machines = [];
       scope = null;
@@ -462,6 +466,7 @@ export function storageSection(host: SectionHost): SettingsSection {
     },
     close: () => {
       generation += 1;
+      opening += 1;
       unfollow();
     },
     page: () => {

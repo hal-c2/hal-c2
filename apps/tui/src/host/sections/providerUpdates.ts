@@ -69,6 +69,11 @@ const unresolved = (provider: WireProviderUpdate): Outcome | null =>
     ? providerOutcome(provider)
     : null;
 
+/** The machine's own entry says how the provider stands, in place of `outcome`. */
+const speaksFor = (provider: WireProviderUpdate, outcome: Outcome) =>
+  // One that is up to date says nothing more, so what this page did to it stays in view.
+  isBehind(provider) ? provider.updateState != null : !outcome.ok;
+
 export interface ProviderUpdates {
   /** The page opened: what earlier ones asked for is no longer listed once it is over. */
   readonly open: () => void;
@@ -117,10 +122,7 @@ export function providerUpdates(
     for (const provider of providers) {
       const id = idOf(key, provider.instanceId);
       const outcome = outcomes.get(id);
-      if (outcome === undefined) continue;
-      // The machine now speaks for the provider itself. One that is up to date says nothing
-      // more, so what this page did to it stays in view.
-      if (isBehind(provider) ? provider.updateState : !outcome.ok) outcomes.delete(id);
+      if (outcome !== undefined && speaksFor(provider, outcome)) outcomes.delete(id);
     }
     host.refresh();
   };
@@ -201,6 +203,23 @@ export function providerUpdates(
     outcomes.get(entry.id)?.ok !== true &&
     !busy(entry);
 
+  /**
+   * Keeps what an update of `entry` came to, unless the machine told since it was asked how
+   * the provider stands: that is newer than this answer. Returns whether the provider is
+   * still behind, as far as is known.
+   */
+  const conclude = ({ machine, provider, id }: Entry, outcome: Outcome): boolean => {
+    const now = known
+      .get(keyOf(machine))
+      ?.find(({ instanceId }) => instanceId === provider.instanceId);
+    const told =
+      now !== undefined &&
+      !isUpdating(now) &&
+      (!isBehind(now) || JSON.stringify(now.updateState) !== JSON.stringify(provider.updateState));
+    if (!told || !speaksFor(now, outcome)) outcomes.set(id, outcome);
+    return now === undefined || isBehind(now);
+  };
+
   /** `among` several, a failure names the provider and the machine it is about. */
   const update = async (entry: Entry, among = false): Promise<void> => {
     const { machine, provider, id } = entry;
@@ -219,15 +238,14 @@ export function providerUpdates(
       const outcome = providerOutcome(
         reply.providers?.find((answered) => answered.instanceId === provider.instanceId),
       );
-      outcomes.set(id, outcome);
+      const still = conclude(entry, outcome);
       // A failed update says why where the user looks, not only in its row.
-      if (!outcome.ok) failed(outcome.text.replace(/^(Failed|Not updated): /, ""));
+      if (!outcome.ok && still) failed(outcome.text.replace(/^(Failed|Not updated): /, ""));
     } catch (cause) {
       // The machine goes on with an update nobody waits for: its entry tells how that ends.
       if (lostUnanswered(cause)) {
         host.status(`${where}: no answer came about the update, which may go on there.`);
-      } else {
-        outcomes.set(id, { text: `Failed: ${errorText(cause)}`, ok: false });
+      } else if (conclude(entry, { text: `Failed: ${errorText(cause)}`, ok: false })) {
         failed(errorText(cause));
       }
     }

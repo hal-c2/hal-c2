@@ -15,8 +15,11 @@ function boot() {
   });
   const document = { settings: { theme: "dark" } as Record<string, unknown>, version: 4 };
   let staleOnce = true;
+  /** What a write waits for before the MC takes it. */
+  const writes = { wait: (_settings: any): Promise<void> | null => null };
   fake.settings.on("hal-c2.readSettings", () => ({ ...document }));
-  fake.settings.on("hal-c2.writeSettings", (payload) => {
+  fake.settings.on("hal-c2.writeSettings", async (payload) => {
+    await writes.wait(payload.settings);
     // Another client wrote first: the MC asks for the change again.
     if (staleOnce) {
       staleOnce = false;
@@ -30,7 +33,7 @@ function boot() {
   });
   const host = createHost({ client: fake.client, size: { columns: 120, rows: 40 }, log: () => {} });
   const page = () => host.state.get("settingsSection") as TuiSettingsSectionState;
-  return { fake, host, document, page };
+  return { fake, host, document, page, writes };
 }
 
 describe("storage settings", () => {
@@ -85,6 +88,89 @@ describe("storage settings", () => {
     first.release();
     await host.settled();
     expect(document.settings.storageCleanup).toEqual({ logsAfterDays: 60 });
+    host.destroy();
+  });
+});
+
+describe("the storage page after a change", () => {
+  const RULE = "rule-threadDirectoriesOnMerge";
+  const shown = (page: () => TuiSettingsSectionState) =>
+    /Delete registered directories of merged threads\s+(\S+)/.exec(page().lines.join("\n"))?.[1];
+  const opened = async () => {
+    const booted = boot();
+    booted.fake.connect();
+    booted.host.dispatch("section.open", { id: "storage" });
+    await booted.host.settled();
+    return booted;
+  };
+  /** Keeps the write that turns the rule on out until it is let go. */
+  const heldBack = (writes: ReturnType<typeof boot>["writes"]) => {
+    const arrived = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    writes.wait = (settings) => {
+      if (settings.storageCleanup?.threadDirectoriesOnMerge !== true) return null;
+      arrived.resolve();
+      return gate.promise;
+    };
+    return { arrived: arrived.promise, release: gate.resolve };
+  };
+  const turnOn = (host: ReturnType<typeof createHost>) => {
+    host.dispatch("section.activate", { id: RULE });
+    host.dispatch("section.confirm.yes");
+  };
+
+  it("shows the last of two quick changes, so the next press undoes it", async () => {
+    const { host, document, page, writes } = await opened();
+    // The page is read again after the first save, before the second one is written.
+    const second = heldBack(writes);
+    host.dispatch("section.activate", { id: "rule-worktreeOnMerge" });
+    turnOn(host);
+    await second.arrived;
+    while (!/Delete merged worktrees\s+on/.test(page().lines.join("\n"))) await Promise.resolve();
+    expect(shown(page)).toBe("off");
+    second.release();
+    await host.settled();
+    expect(shown(page)).toBe("on");
+
+    host.dispatch("section.activate", { id: RULE });
+    await host.settled();
+    expect(page().confirm).toBeNull();
+    expect(document.settings.storageCleanup).toEqual({
+      worktreeOnMerge: true,
+      threadDirectoriesOnMerge: false,
+    });
+    expect(shown(page)).toBe("off");
+    host.destroy();
+  });
+
+  it("shows a change that landed after the page was opened again", async () => {
+    const { host, page, writes } = await opened();
+    const write = heldBack(writes);
+    turnOn(host);
+    await write.arrived;
+    host.dispatch("section.close");
+    host.dispatch("section.open", { id: "storage" });
+    while (shown(page) === undefined) await Promise.resolve();
+    expect(shown(page)).toBe("off");
+    write.release();
+    await host.settled();
+    expect(shown(page)).toBe("on");
+    host.destroy();
+  });
+
+  it("shows how Delete now went when the page was read again meanwhile", async () => {
+    const { fake, host, page } = await opened();
+    fake.settings.on("hal-c2.deleteStorageNow", () => ({ entries: [], bytesRecovered: 512 }));
+    const run = fake.settings.hold("hal-c2.deleteStorageNow");
+    host.dispatch("section.activate", { id: "delete-now" });
+    await run.arrived;
+    host.dispatch("section.activate", { id: "rule-worktreeOnMerge" });
+    while (!/Delete merged worktrees\s+on/.test(page().lines.join("\n"))) await Promise.resolve();
+    expect(page().lines.join("\n")).toContain("running…");
+    run.release();
+    await host.settled();
+    expect(page().lines.join("\n")).not.toContain("running…");
+    expect(page().lines.join("\n")).toContain("Here: 512 B recovered");
     host.destroy();
   });
 });

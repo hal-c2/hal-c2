@@ -103,6 +103,52 @@ describe("provider updates on several machines", () => {
     }
   });
 
+  it("keeps what a machine told over an older answer to the update", async () => {
+    const answers = [
+      new Error("npm is away."),
+      { providers: [codex({ updateState: { status: "failed", message: "npm is away." } })] },
+    ];
+    for (const answered of answers) {
+      const { host, settings, words, status, choose } = await openProviders();
+      settings.on("server.updateProvider", () => answered);
+      const answer = settings.hold("server.updateProvider");
+      choose(LAPTOP);
+      await answer.arrived;
+      // Another client's update went through before this one's answer came.
+      settings.emitProviders([current], "env-laptop");
+      answer.release(answered instanceof Error ? answered : undefined);
+      await host.settled();
+      expect(words()).not.toContain("Codex on laptop");
+      expect(status()?.text ?? "").not.toContain("npm is away.");
+    }
+  });
+
+  it("keeps a failure told after the update that is only now answered", async () => {
+    const { host, settings, words, choose } = await openProviders();
+    settings.on("server.updateProvider", () => ({ providers: [current] }));
+    const answer = settings.hold("server.updateProvider");
+    choose(LAPTOP);
+    await answer.arrived;
+    settings.emitProviders([running], "env-laptop");
+    settings.emitProviders([unchanged], "env-laptop");
+    answer.release();
+    await host.settled();
+    expect(words()).toContain("Codex on laptop Not updated: Still outdated.");
+  });
+
+  it("says how an update ended when its machine told nothing of it meanwhile", async () => {
+    const { host, settings, words, status, choose } = await openProviders();
+    settings.on("server.updateProvider", () => ({ providers: [unchanged] }));
+    const answer = settings.hold("server.updateProvider");
+    choose(LAPTOP);
+    await answer.arrived;
+    settings.emitProviders([codex()], "env-laptop");
+    answer.release();
+    await host.settled();
+    expect(words()).toContain("Codex on laptop Not updated: Still outdated.");
+    expect(status()).toEqual({ text: "Still outdated.", kind: "error" });
+  });
+
   it("keeps what a machine told over an older list that arrives after it", async () => {
     const { host, settings, words, choose } = await openProviders();
     settings.on("server.refreshProviders", () => ({ providers: [running] }));

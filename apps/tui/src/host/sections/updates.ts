@@ -373,6 +373,8 @@ export function updatesSection(
   const waits = new Map<string, () => void>();
   /** Gives a machine that never answered its update so long to tell its new version. */
   const awaitVersion = ({ id, label }: Machine) => {
+    // A closed page hears of no version; the next opening starts the wait.
+    if (!host.isOpen()) return;
     const outcome = serverOutcomes.get(id);
     if (outcome?.kind !== "restarting" || !outcome.lost || away.has(id) || waits.has(id)) return;
     const callOff = options.after(LOST_UPDATE_MS, () => {
@@ -436,8 +438,10 @@ export function updatesSection(
       if (phase === "reconnecting") dropped = true;
       if (phase !== "connected" || !dropped) return;
       dropped = false;
+      const mine = opening;
       void host.track(
         host.machines().then((list) => {
+          if (mine !== opening) return;
           const local = list.find((machine) => machine.local);
           const outcome = local && serverOutcomes.get(local.id);
           if (outcome?.kind !== "restarting") return;
@@ -510,10 +514,13 @@ export function updatesSection(
               left: false,
               lost: true,
             });
-            if (host.isOpen()) awaitVersion(machine);
-            host.status(
-              `${machine.label} has not said how its update went. Waiting for it to come back on ${appVersion}.`,
-            );
+            // It may have told its new version before the call was given up.
+            settleUpdates(machines);
+            if (serverOutcomes.get(machine.id)?.kind === "restarting") {
+              host.status(
+                `${machine.label} has not said how its update went. Waiting for it to come back on ${appVersion}.`,
+              );
+            }
             host.refresh();
             return;
           }
@@ -663,11 +670,12 @@ export function updatesSection(
       sessionScopes = null;
       sessionFailure = null;
       // An update that is not over stays: this page saw none of what the machine did meanwhile,
-      // so one that was restarting is waited for as if it never answered.
+      // so one that had yet to go away is waited for as if it never answered. One that went away
+      // is over when it is back, on either version.
       for (const [id, outcome] of serverOutcomes) {
         if (outcome.kind === "done" || (outcome.kind === "restarting" && outcome.failure)) {
           serverOutcomes.delete(id);
-        } else if (outcome.kind === "restarting") {
+        } else if (outcome.kind === "restarting" && !outcome.left) {
           serverOutcomes.set(id, { ...outcome, lost: true });
         }
       }

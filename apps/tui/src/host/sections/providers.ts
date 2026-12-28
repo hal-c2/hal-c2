@@ -406,14 +406,18 @@ export function providersSection(host: SectionHost): SettingsSection {
   let mayUpdate = true;
   /** The updates of every machine's providers, under the list of this one's. */
   const updates = providerUpdates(host, () => mayUpdate);
-  const coverMachines = () =>
-    host.track(
+  /** Counts the reads of the machines: only the latest one asked says which to cover. */
+  let covering = 0;
+  const coverMachines = () => {
+    const asked = ++covering;
+    return host.track(
       host.machines().then((machines) => {
-        if (!host.isOpen()) return;
+        if (asked !== covering || !host.isOpen()) return;
         updates.cover(machines);
         host.refresh();
       }),
     );
+  };
   /** Not tracked: a slow MC can take minutes to say (`readSession`), and checks an update itself. */
   const readScopes = () => {
     mayUpdate = true;
