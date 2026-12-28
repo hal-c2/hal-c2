@@ -39,7 +39,7 @@ export const STORAGE_RULES: ReadonlyArray<Rule> = [
     label: "Delete registered directories of merged threads",
     days: false,
     warning:
-      "Each directory an agent registered to its thread is deleted with everything in it once all the thread's pull requests are merged or closed. Those of threads already done go at the next cleanup.",
+      "Each directory an agent registered to its thread is deleted with everything in it once all the thread's pull requests are merged or closed. Those of threads already done go right away.",
   },
   {
     key: "worktreeSettledAfterDays",

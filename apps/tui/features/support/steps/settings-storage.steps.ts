@@ -565,6 +565,8 @@ step("the user turns it on in storage settings", async (ctx: SettingsWorld) => {
   expect(question).toContain(
     "deleted with everything in it once all the thread's pull requests are merged or closed",
   );
+  // The MC cleans up as soon as a rule changes.
+  expect(question).toContain("Those of threads already done go right away.");
   await pressKey(ctx, "n");
   await settle(ctx);
   expect(documentOf(ctx).writes).toEqual([]);
