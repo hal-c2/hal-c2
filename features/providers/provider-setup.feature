@@ -485,7 +485,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27992: an older provider list could be published after the update's final state,
   # and open clients stayed on "Updating Claude" until reloaded.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: Open clients see an update's final state
     Given a client is open on Settings while Claude updates
     When the update finishes without changing Claude's version

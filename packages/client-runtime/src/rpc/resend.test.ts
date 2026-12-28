@@ -16,7 +16,7 @@ import {
 } from "../connection/model.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { ClusterDisconnectedError, ClusterRpcError } from "../v3/clusterSocket.ts";
-import { readAcrossDrops, resendOnDrop } from "./resend.ts";
+import { lostUnanswered, readAcrossDrops, resendOnDrop } from "./resend.ts";
 import type { RpcSession } from "./session.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -91,6 +91,21 @@ const harness = (answers: ReadonlyArray<Error>, connected = true) =>
       }).pipe(Effect.andThen(settle)),
     };
   });
+
+describe("lostUnanswered", () => {
+  it("holds for a call whose answer the connection took with it, here or between MCs", () => {
+    expect(lostUnanswered(wrapped(new ClusterDisconnectedError("disconnected", true)))).toBe(true);
+    expect(lostUnanswered(wrapped(new ClusterRpcError("MC unavailable: noconnection", null)))).toBe(
+      true,
+    );
+  });
+
+  it("does not hold for a call that never went out, or was answered", () => {
+    expect(lostUnanswered(wrapped(new ClusterDisconnectedError("not connected")))).toBe(false);
+    expect(lostUnanswered(wrapped(new ClusterRpcError("already in progress", null)))).toBe(false);
+    expect(lostUnanswered(undefined)).toBe(false);
+  });
+});
 
 describe("resendOnDrop", () => {
   it.effect("sends again on the next connection, not on the one it was lost with", () =>
