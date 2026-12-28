@@ -17,7 +17,8 @@ defmodule HalC2.PullRequests.Checkout do
 
   A pull request URL on another host than the checkout's (a GitHub Enterprise server,
   a Forgejo) is read there, and its head is fetched from and followed on that host
-  through a remote of its own (upstream #15000).
+  through a remote of its own (upstream #15000). So is one of another repository on the
+  checkout's own host, whose number means nothing in this one (upstream #25052).
 
   `local` never discards the user's work (upstream #15036): it refuses while tracked
   files have uncommitted changes, checks out without forcing, and then moves the
@@ -43,6 +44,7 @@ defmodule HalC2.PullRequests.Checkout do
 
   alias HalC2.Orchestration.UserFacingErrors
   alias HalC2.SourceControl.{AzureDefaultBranch, Forgejo}
+  alias HalC2.Vcs.CheckoutLock
 
   @gh_fields "number,title,url,baseRefName,headRefName,state,isCrossRepository," <>
                "headRepository,headRepositoryOwner,headRefOid"
@@ -57,25 +59,32 @@ defmodule HalC2.PullRequests.Checkout do
 
   @doc "`git.preparePullRequestThread`."
   def prepare(%{"cwd" => cwd, "reference" => reference, "mode" => mode} = input) do
+    operation = "git.preparePullRequestThread"
+
+    # One at a time in the repository, from picking the branch to recording whose it is:
+    # until it is recorded, a pull request that picks the same name takes it for free and
+    # fetches its own head into it.
+    put = fn host, pr ->
+      with {:ok, host} <- host_remote(cwd, host),
+           {:ok, prepared} <-
+             if(mode == "local", do: local(cwd, host, pr), else: worktree(cwd, host, pr)) do
+        url = prepared["pullRequest"]["url"]
+        if is_binary(url), do: record(cwd, prepared["branch"], url, input["threadId"])
+        {:ok, prepared}
+      end
+    end
+
     prepare = fn ->
       host = host(cwd, reference)
 
       with {:ok, pr} <- read(cwd, host, reference, "preparePullRequestThread"),
            :ok <- if(mode == "local", do: clean(cwd, pr), else: :ok),
-           {:ok, host} <- host_remote(cwd, host) do
-        if mode == "local", do: local(cwd, host, pr), else: worktree(cwd, host, pr)
-      end
+           do: CheckoutLock.repository(cwd, operation, fn -> put.(host, pr) end)
     end
 
-    # Checked out in place, it waits for a git action running there, and the next for it.
+    # Checked out in place, it also waits for a git action running there, and the next for it.
     result =
-      if mode == "local",
-        do: HalC2.Vcs.CheckoutLock.run(cwd, "git.preparePullRequestThread", prepare),
-        else: prepare.()
-
-    with {:ok, %{"branch" => branch, "pullRequest" => %{"url" => url}}} when is_binary(url) <-
-           result,
-         do: record(cwd, branch, url, input["threadId"])
+      if mode == "local", do: CheckoutLock.run(cwd, operation, prepare), else: prepare.()
 
     HalC2.Vcs.Watch.refresh(cwd)
     result
@@ -86,10 +95,14 @@ defmodule HalC2.PullRequests.Checkout do
   checkout `cwd` (`prepare/1`), which ties it to threads made on the branch after it was
   merged or closed. Kept in the repository's git config, so it goes with the branch.
   """
-  def checked_out?(cwd, branch, url) do
-    case Git.ok(cwd, ["config", "--get", checked_out_key(branch)]) do
-      {:ok, checked_out} -> String.trim(checked_out) == url
-      _ -> false
+  def checked_out?(cwd, branch, url), do: url != nil and recorded(cwd, branch) == url
+
+  defp recorded(cwd, branch), do: config(cwd, checked_out_key(branch))
+
+  defp config(cwd, key) do
+    case Git.ok(cwd, ["config", "--get", key]) do
+      {:ok, value} -> String.trim(value)
+      _ -> nil
     end
   end
 
@@ -119,9 +132,9 @@ defmodule HalC2.PullRequests.Checkout do
 
   # --- reading -------------------------------------------------------------------------
 
-  # The host `reference` is on: the checkout's (`host/1`), or the one a pull request
-  # URL on another host names, reached the way the checkout's remote is. Its `remote`
-  # is added once the pull request is read (`host_remote/2`).
+  # The host `reference` is on: the checkout's (`host/1`), or the host and repository a
+  # pull request URL names when they are not the checkout's, reached the way its remote is.
+  # Their `remote` is added once the pull request is read (`host_remote/2`).
   defp host(cwd, reference) do
     host = host(cwd)
     checkout = host.url && PullRequests.parse_remote(host.url)
@@ -131,29 +144,56 @@ defmodule HalC2.PullRequests.Checkout do
          true <- is_binary(name) and checkout != nil,
          name = RepositoryKey.host_name(name),
          server = PullRequests.web_server(reference),
-         true <- elsewhere?(name, server, checkout, host.url),
          [_, repository, segment] <-
            Regex.run(~r{^/(.+?)/(?:-/)?(pull|pulls|merge_requests|pull-requests)/\d+}, path || "") do
-      kind =
-        case segment do
-          "pull" -> "github"
-          "pulls" -> "forgejo"
-          "merge_requests" -> "gitlab"
-          "pull-requests" -> "bitbucket"
-        end
+      cond do
+        elsewhere?(name, server, checkout, host.url) ->
+          kind =
+            case segment do
+              "pull" -> "github"
+              "pulls" -> "forgejo"
+              "merge_requests" -> "gitlab"
+              "pull-requests" -> "bitbucket"
+            end
 
-      %{
-        remote: nil,
-        url: clone_url(name, server, repository, ssh?(host.url)),
-        kind: kind,
-        repository: repository,
-        hostname: name,
-        server: server,
-        ssh: ssh?(host.url)
-      }
+          url = clone_url(name, server, repository, ssh?(host.url))
+          %{remote: nil, url: url, kind: kind, repository: repository, hostname: name}
+
+        another_repository?(cwd, host, server, repository) ->
+          url = readdressed(host.url, host.repository, repository)
+          %{remote: nil, url: url, kind: host.kind, repository: repository, hostname: name}
+
+        true ->
+          host
+      end
     else
       _ -> host
     end
+  end
+
+  # Whether `repository` is not the checkout's, nor what its host now calls the checkout's:
+  # a remote keeps the old name of a repository that was renamed. Azure DevOps links are
+  # held to their repository on their own (`azure_linked/2`). gh is told the link's `server`,
+  # which is the checkout's (`elsewhere?/4`) whatever `Host` alias its remote is written with.
+  defp another_repository?(_cwd, %{kind: "azure-devops"}, _server, _repository), do: false
+
+  defp another_repository?(cwd, host, server, repository) do
+    named? = &(RepositoryKey.path(&1) == RepositoryKey.path(repository))
+    own = if host.kind == "github", do: "#{server}/#{host.repository}", else: host.repository
+
+    not named?.(host.repository) and
+      case lookup(cwd, host.kind, own) do
+        {:ok, %{"nameWithOwner" => name}} -> not named?.(name)
+        _ -> true
+      end
+  end
+
+  # The address of `to` on the server that `url`, the address of `from`, reaches, the same
+  # way it does (its scheme, port or `Host` alias), less a password it holds.
+  defp readdressed(url, from, to) do
+    url
+    |> String.replace(~r{^(https?://[^/@:]*):[^/@]*@}i, "\\1@")
+    |> String.replace(~r{#{Regex.escape(from)}(?=(?:\.git)?/*$)}i, fn _ -> to end)
   end
 
   # Whether the server a pull request's address names is not the checkout's. Of a GitHub one
@@ -183,7 +223,7 @@ defmodule HalC2.PullRequests.Checkout do
   defp clone_url(_name, server, repository, false),
     do: "https://#{RepositoryKey.url_host(server)}/#{repository}.git"
 
-  # Another host's repository gets a remote of its own, named after its owner.
+  # A repository that is not the checkout's gets a remote of its own, named after its owner.
   defp host_remote(cwd, %{remote: nil, hostname: _} = host) do
     case ensure_remote(cwd, host.repository |> String.split("/") |> hd(), host.url) do
       {:ok, remote} -> {:ok, %{host | remote: remote}}
@@ -649,12 +689,13 @@ defmodule HalC2.PullRequests.Checkout do
   # the sandbox does not have run in it.
   defp contained?(cwd), do: Git.Contained.place(cwd) != nil
 
-  defp checkout(cwd, %{kind: "github", hostname: _} = host, pr),
-    do: checkout_ref(cwd, host, pr, pr["headRefName"])
+  # The CLIs' own checkouts take a number, which they look up in the checkout's repository.
+  defp checkout(cwd, %{kind: kind, hostname: _} = host, pr) when kind in ["github", "gitlab"],
+    do: checkout_own(cwd, host, pr)
 
   # `gh pr checkout` does not know a remote with a port.
   defp checkout(cwd, %{kind: "github"} = host, pr) do
-    if ported?(host) or contained?(cwd) do
+    if ported?(host) or contained?(cwd) or taken?(cwd, host, pr, pr["headRefName"]) do
       checkout_own(cwd, host, pr)
     else
       with :ok <- not_diverged(cwd, host, pr, pr["headRefName"]),
@@ -665,7 +706,7 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp checkout(cwd, %{kind: "gitlab"} = host, pr) do
-    if contained?(cwd) do
+    if contained?(cwd) or taken?(cwd, host, pr, pr["headRefName"]) do
       checkout_own(cwd, host, pr)
     else
       with {:ok, _, _} <-
@@ -682,21 +723,33 @@ defmodule HalC2.PullRequests.Checkout do
   # it lives in.
   defp checkout(cwd, %{kind: "bitbucket"} = host, pr) do
     with {:ok, remote} <- head_remote(cwd, host, pr) || {:ok, host.remote},
-         do: checkout_head(cwd, remote, pr["headRefName"])
+         do:
+           checkout_head(
+             cwd,
+             remote,
+             pr["headRefName"],
+             own_branch(cwd, host, pr, pr["headRefName"])
+           )
   end
 
   # Azure publishes no pull request ref either; unlike Bitbucket's, a head it cannot
   # place in this repository is not guessed from a branch of the same name.
   defp checkout(cwd, %{kind: "azure-devops"} = host, pr) do
     with {:ok, remote} <- head_remote(cwd, host, pr) || {:error, {:failed, unfetchable(pr)}},
-         do: checkout_head(cwd, remote, pr["headRefName"])
+         do:
+           checkout_head(
+             cwd,
+             remote,
+             pr["headRefName"],
+             own_branch(cwd, host, pr, pr["headRefName"])
+           )
   end
 
   # As fj's checkout (`checkoutChangeRequest`): the server's `refs/pull/<n>/head`,
   # fetched from the repository's SSH address when the checkout is reached over SSH,
   # into `pulls/<n>`, then brought to the head keeping uncommitted files.
   defp checkout(cwd, %{kind: "forgejo"} = host, pr) do
-    branch = "pulls/#{pr["number"]}"
+    branch = own_branch(cwd, host, pr, "pulls/#{pr["number"]}")
 
     with {:ok, url} <- forgejo_url(cwd, host),
          {:ok, _} <-
@@ -716,7 +769,8 @@ defmodule HalC2.PullRequests.Checkout do
   defp checkout_own(cwd, host, pr) do
     head = pr["headRefName"]
     fork? = pr["isCrossRepository"] and head == pr["baseRefName"]
-    branch = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
+    name = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
+    branch = own_branch(cwd, host, pr, name)
 
     with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
   end
@@ -735,17 +789,17 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   # The head branch fetched from `remote` by its full name (a tag of the same name would
-  # win over a bare one), then checked out: made at the fetched commit when absent, else
+  # win over a bare one), then checked out as `branch`: made at the fetched commit when absent, else
   # switched to as it is, never reset, for `onto_head/2` to move forward.
-  defp checkout_head(cwd, remote, head) do
+  defp checkout_head(cwd, remote, head, branch) do
     with {:ok, _} <-
            Git.ok(cwd, ["fetch", "--quiet", "--no-tags", "--", remote, "refs/heads/#{head}"]),
          {:ok, _} <-
-           if(rev(cwd, "refs/heads/#{head}"),
-             do: Git.ok(cwd, ["checkout", "--quiet", head, "--"]),
-             else: Git.ok(cwd, ["checkout", "--quiet", "-b", head, "FETCH_HEAD", "--"])
+           if(rev(cwd, "refs/heads/#{branch}"),
+             do: Git.ok(cwd, ["checkout", "--quiet", branch, "--"]),
+             else: Git.ok(cwd, ["checkout", "--quiet", "-b", branch, "FETCH_HEAD", "--"])
            ),
-         do: {:ok, head}
+         do: {:ok, branch}
   end
 
   defp unfetchable(pr),
@@ -784,11 +838,43 @@ defmodule HalC2.PullRequests.Checkout do
 
   # --- worktree ------------------------------------------------------------------------
 
-  # `hal-c2/pr-<n>/<branch>`, or `hal-c2-pr-<n>/<branch>` in a repository with a branch
-  # named `hal-c2`, which git cannot put a branch under.
-  defp fork_branch(cwd, number, fragment) do
-    branch = "hal-c2/pr-#{number}/#{fragment}"
-    if Git.branch_path_taken?(cwd, branch), do: "hal-c2-pr-#{number}/#{fragment}", else: branch
+  # `name` for the pull request's branch, or a `fork_branch/3` when it cannot have that one.
+  defp own_branch(cwd, host, pr, name),
+    do: if(taken?(cwd, host, pr, name), do: fork_branch(cwd, host, pr), else: name)
+
+  # Whether the pull request cannot be put on a branch `name`: the one here is another's, or
+  # git cannot make it beside a branch on its path (`fix` and `fix/tax`, either way round).
+  defp taken?(cwd, host, pr, name),
+    do: anothers?(cwd, host, pr, name) or Git.branch_path_taken?(cwd, name)
+
+  # `hal-c2/pr-<n>/<branch>`, or the first of the next names no branch here is in the way of:
+  # git cannot put one under a branch named `hal-c2` or `hal-c2/pr-<n>` (upstream #35768),
+  # and another repository's pull request of the same number may have the name.
+  defp fork_branch(cwd, host, %{"number" => number} = pr) do
+    fragment = TextGeneration.branch_fragment(pr["headRefName"])
+    flat = "hal-c2-pr-#{number}-#{String.replace(fragment, "/", "-")}"
+
+    ["hal-c2/pr-#{number}/#{fragment}", "hal-c2-pr-#{number}/#{fragment}", flat]
+    |> Stream.concat(Stream.map(Stream.iterate(2, &(&1 + 1)), &"#{flat}-#{&1}"))
+    |> Enum.find(&(not taken?(cwd, host, pr, &1)))
+  end
+
+  # Whether the checkout has a `branch` that is not the pull request's to take, however
+  # their histories compare. For a pull request of another repository that is any it was not
+  # checked out onto. For one of the checkout's own it is one checked out for another
+  # repository's, which does not follow the checkout's remote; a branch nothing was
+  # recorded for is the checkout's.
+  defp anothers?(cwd, host, pr, branch) do
+    if rev(cwd, "refs/heads/#{branch}") == nil or checked_out?(cwd, branch, pr["url"]) do
+      false
+    else
+      recorded = recorded(cwd, branch)
+
+      is_map_key(host, :hostname) or
+        (recorded != nil and is_binary(pr["url"]) and
+           Path.dirname(recorded) != Path.dirname(pr["url"]) and
+           config(cwd, "branch.#{branch}.remote") != host.remote)
+    end
   end
 
   defp worktree(cwd, host, pr) do
@@ -796,20 +882,22 @@ defmodule HalC2.PullRequests.Checkout do
 
     branch =
       if pr["isCrossRepository"],
-        do: fork_branch(cwd, pr["number"], TextGeneration.branch_fragment(head)),
-        else: head
+        do: fork_branch(cwd, host, pr),
+        else: own_branch(cwd, host, pr, head)
 
     with {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)),
          root = Git.path(root),
          # Before any worktree is taken for it, whether it is fetched anew or reused.
          true <- fetchable?(host, pr) || {:error, {:failed, unfetchable(pr)}},
          worktrees = worktrees(cwd) do
-      # As `findLocalHeadBranch`: the branch itself, or for a fork's pull request a
-      # branch elsewhere that only shares the head's bare name.
+      # As `findLocalHeadBranch`: the branch itself, or for a pull request of a fork of the
+      # checkout's repository a branch elsewhere that only shares the head's bare name.
+      bare? = pr["isCrossRepository"] and not is_map_key(host, :hostname)
+
       existing =
         cond do
           worktrees[branch] -> {worktrees[branch], branch}
-          branch != head and worktrees[head] not in [nil, root] -> {worktrees[head], head}
+          bare? and worktrees[head] not in [nil, root] -> {worktrees[head], head}
           true -> nil
         end
 
@@ -826,7 +914,9 @@ defmodule HalC2.PullRequests.Checkout do
 
         # A branch of that name already here keeps its commits: it gets the worktree and
         # moves onto the head only by a fast-forward, whatever it followed before (an
-        # upstream it was not following the pull request on vouches for no reset).
+        # upstream it was not following the pull request on vouches for no reset). One made
+        # just now is looked at too: git may have been told to put another commit there
+        # meanwhile, and the head branch may be past the pull request's head.
         nil ->
           kept? = rev(cwd, "refs/heads/#{branch}") != nil
 
@@ -835,7 +925,13 @@ defmodule HalC2.PullRequests.Checkout do
                  HalC2.Vcs.create_worktree(%{"cwd" => cwd, "refName" => branch}),
                do:
                  {:ok,
-                  prepared(pr, branch, path, not kept? or reuse(path, host, pr, branch, false))}
+                  prepared(
+                    pr,
+                    branch,
+                    path,
+                    (not kept? and rev(path, "HEAD") == pr["headSha"]) or
+                      reuse(path, host, pr, branch, false)
+                  )}
       end
     else
       {:error, {_status, detail}} -> error("preparePullRequestThread", cwd, detail)
@@ -858,9 +954,10 @@ defmodule HalC2.PullRequests.Checkout do
       "isOnPullRequestHead" => on_head?
     }
 
-  # The head branch from the repository it lives in, following it, else the host's
-  # pull request ref; a pull request whose head repository is unknown goes straight to
-  # the ref. As `materializePullRequestHeadBranch`.
+  # The head branch from the repository it lives in, following it where git lets it, else
+  # the host's pull request ref; a pull request whose head repository is unknown goes
+  # straight to the ref. As `materializePullRequestHeadBranch`, but forcing nothing: a
+  # `branch` made here meanwhile keeps its commits.
   defp materialize(cwd, host, pr, branch) do
     head = pr["headRefName"]
 
@@ -871,10 +968,10 @@ defmodule HalC2.PullRequests.Checkout do
 
         {:ok, remote} ->
           with {:ok, _} <- fetch_branch(cwd, remote, head),
-               {:ok, _} <- Git.ok(cwd, ["branch", "--", branch, "#{remote}/#{head}"]),
-               {:ok, _} <-
-                 Git.ok(cwd, ["branch", "--set-upstream-to=#{remote}/#{head}", "--", branch]),
-               do: :ok
+               {:ok, _} <- Git.ok(cwd, ["branch", "--", branch, "#{remote}/#{head}"]) do
+            follow(cwd, remote, head, branch)
+            :ok
+          end
 
         failure ->
           failure
@@ -913,7 +1010,7 @@ defmodule HalC2.PullRequests.Checkout do
                  "--no-tags",
                  "--",
                  host.remote,
-                 "+#{ref}:refs/heads/#{branch}"
+                 "#{ref}:refs/heads/#{branch}"
                ]),
              do: :ok
     end
@@ -942,9 +1039,47 @@ defmodule HalC2.PullRequests.Checkout do
 
     with {:ok, remote} <- head_remote(cwd, host, pr),
          {:ok, _} <- fetch_branch(cwd, remote, head) do
-      Git.ok(cwd, ["branch", "--set-upstream-to=#{remote}/#{head}", "--", branch])
+      follow(cwd, remote, head, branch)
       {:ok, "refs/remotes/#{remote}/#{head}"}
     end
+  end
+
+  # Makes `head` of `remote` the branch's upstream. Git takes none that the remote's fetch
+  # rules leave out: such a head is added to them, by itself (upstream #27853).
+  defp follow(cwd, remote, head, branch) do
+    upstream = ["branch", "--set-upstream-to=#{remote}/#{head}", "--", branch]
+
+    with {:error, _} = failure <- Git.ok(cwd, upstream) do
+      key = "remote.#{remote}.fetch"
+      rule = rule(remote, head)
+
+      with {:ok, rules} <- Git.ok(cwd, ["config", "--get-all", key]),
+           false <- rules |> String.split("\n", trim: true) |> Enum.any?(&names?(&1, head)),
+           {:ok, _} <- HalC2.Vcs.write_config(cwd, ["config", "--add", key, rule]) do
+        Git.ok(cwd, upstream)
+      else
+        _ -> failure
+      end
+    end
+  end
+
+  # The fetch rule for `head` alone. As a pattern: once the branch is deleted on the host, a
+  # rule naming it outright fails every `git fetch` of the remote. `*` stands for nothing in
+  # `head` itself, and inside `heads` for nothing another branch is likely to have: only one
+  # like `x/heads/feature` fits around it. Whoever may push there can name such a branch, so
+  # the target begins with the remote's own tracking refs, spelled out, which none can leave,
+  # and by which `git remote rename` knows the rule for the remote's.
+  defp rule(remote, head) do
+    {from, to} = String.split_at(head, div(String.length(head) + 1, 2))
+    "+refs/h*eads/#{head}:refs/remotes/#{remote}/#{from}*#{to}"
+  end
+
+  # Whether a fetch rule is about the branch: it fetches it, or keeps it out (`^`), which no
+  # other rule undoes.
+  defp names?(rule, head) do
+    [from | _] = rule |> String.trim_leading("+") |> String.trim_leading("^") |> String.split(":")
+    pattern = from |> Regex.escape() |> String.replace("\\*", ".*")
+    Regex.match?(~r/\A#{pattern}\z/, "refs/heads/#{head}")
   end
 
   # The remote the head branch lives on: the primary one for a pull request from the
@@ -971,16 +1106,20 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  # A fork on another host than the checkout's is reached on that host.
-  defp fork_url(_cwd, %{hostname: name, server: server, ssh: ssh?}, repository),
-    do: {:ok, clone_url(name, server, repository, ssh?)}
+  # A fork of a repository that is not the checkout's is reached as that one is.
+  defp fork_url(_cwd, %{hostname: _} = host, repository),
+    do: {:ok, readdressed(host.url, host.repository, repository)}
 
   defp fork_url(cwd, host, repository) do
-    # gh looks a repository named without its server up on the one it goes to by default.
-    name = if ported?(host), do: "#{host.host}/#{repository}", else: repository
-
-    with {:ok, urls} <- lookup(cwd, host.kind, name),
+    with {:ok, urls} <- look_up(cwd, host, repository),
          do: {:ok, if(ssh?(host.url), do: urls["sshUrl"], else: urls["url"])}
+  end
+
+  # `lookup/3` of a repository on the checkout's own `host`: gh looks one named without its
+  # server up on the one it goes to by default.
+  defp look_up(cwd, host, repository) do
+    name = if ported?(host), do: "#{host.host}/#{repository}", else: repository
+    lookup(cwd, host.kind, name)
   end
 
   # Whether `host`, the checkout's own, is a GitHub server on a port of its own.

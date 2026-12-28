@@ -501,7 +501,7 @@ Feature: Usage
 
   # Upstream #28952: totals always counted every model. There is no control; the filter is set in
   # the environment's settings file or sent with the request.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: Usage totals can be limited to some models
     Given turns on "orbit-1", "orbit-2" and "drift-9" in one environment
     And that environment's settings <filter>
@@ -514,7 +514,7 @@ Feature: Usage
       | exclude "drift-9"                         | "orbit-1" and "orbit-2"  |
 
   # Upstream #28952: a mixed-model session keeps exact totals for the models the filter keeps.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A session that mixed models keeps exact totals for the models kept
     Given one session ran turns on "orbit-1" and "drift-9"
     And Usage excludes "drift-9"
@@ -641,7 +641,7 @@ Feature: Usage
     When the Usage tab prices it
     Then Fast counts at 2x and Ultrafast at 6x the standard rate for models that bill so
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A preview model is folded into the model it is mapped to
     Given the model prices map "example-preview" to "claude-opus-5-5"
     When usage is summed
@@ -746,7 +746,7 @@ Feature: Usage
     Then other providers' usage totals appear right away while Muse refreshes in the background
 
   # Upstream #30683: OpenCode Go usage dropped its providerID and fell back to wrong bare-model rates.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: OpenCode Go usage is priced from opencode_go rates
     Given OpenCode recorded usage under providerID "opencode-go" for a model whose bare name has different reseller rates
     When the user opens Usage
@@ -780,7 +780,7 @@ Feature: Usage
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
 
   # Upstream #25711: show saved totals before scanning history.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Saved usage totals appear while history refreshes
     Given the MC has saved usage records and prices
     When the user opens Usage during a history scan
@@ -833,7 +833,7 @@ Feature: Usage
 
   # Upstream #30565: OpenCode 2 records automatic and manual compaction spend on dedicated
   # compaction messages, which were omitted from OpenCode usage totals.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: OpenCode usage totals include tokens and cost spent on OpenCode 2 compaction
     Given an OpenCode 2 session performed automatic or manual compaction with recorded token and cost usage
     When the MC computes usage totals for that session

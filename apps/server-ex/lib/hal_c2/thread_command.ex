@@ -3,14 +3,17 @@ defmodule HalC2.ThreadCommand do
   The thread commands of the command line (`mix hal_c2.thread`, `hal-c2-service thread`),
   after upstream's `t3 thread`, for scripts and terminals that drive threads:
 
-      thread start MESSAGE [--title TITLE] [--access supervised|auto-accept|full]
+      thread start MESSAGE [--project FOLDER] [--title TITLE]
+                           [--access supervised|auto-accept|full]
       thread send THREAD MESSAGE
       thread wait THREAD [--timeout SECONDS]
 
-  `start` launches a thread in the project whose folder holds the current directory and
-  prints its id; `send` queues a message behind any running turn; `wait` waits for the
-  thread's latest run and prints how it ended, exiting 0 with the reply, 1 with the error
-  of a run that failed or was stopped, and 2 when it waits for the user's answer.
+  `start` launches a thread in the project whose folder holds `--project`, or the current
+  directory without it, and prints its id. A quoted `"~/My Project"`, which the shell leaves
+  as it is, is in the home folder (upstream #30721). `send` queues a message behind any
+  running turn; `wait` waits for the thread's latest run and prints how it ended, exiting 0
+  with the reply, 1 with the error of a run that failed or was stopped, and 2 when it waits
+  for the user's answer.
 
   Each command signs in to the running MC for its own length: it asks the MC for an
   outside MCP credential (`HalC2.Mcp.outside/2`, through `POST /api/mcp/outside` with the
@@ -18,7 +21,8 @@ defmodule HalC2.ThreadCommand do
   same thread tools an agent does with it, and revokes it when it ends, however it ends.
   """
 
-  @usage "usage: thread start MESSAGE [--title TITLE] [--access supervised|auto-accept|full] | " <>
+  @usage "usage: thread start MESSAGE [--project FOLDER] [--title TITLE] " <>
+           "[--access supervised|auto-accept|full] | " <>
            "send THREAD MESSAGE | wait THREAD [--timeout SECONDS]"
 
   @access %{
@@ -53,7 +57,8 @@ defmodule HalC2.ThreadCommand do
     with {:ok, argv} <- HalC2.Paths.take_home_flags(argv),
          {:ok, request} <- parse(argv),
          {:ok, base, token} <- HalC2.Web.local_mc(),
-         {:ok, mcp} <- sign_in(base, token, cwd, request[:access] || "full-access") do
+         {:ok, mcp} <-
+           sign_in(base, token, folder(request, cwd), request[:access] || "full-access") do
       observe.({:signed_in, mcp["authorization"]})
 
       try do
@@ -65,11 +70,19 @@ defmodule HalC2.ThreadCommand do
     end
   end
 
+  # The folder whose project the command is for.
+  defp folder(request, cwd) do
+    (request[:project] || "")
+    |> HalC2.Paths.expand_home(HalC2.Paths.user_home())
+    |> Path.expand(cwd)
+  end
+
   defp parse(["start" | args]) do
-    case OptionParser.parse(args, strict: [title: :string, access: :string]) do
+    case OptionParser.parse(args, strict: [project: :string, title: :string, access: :string]) do
       {opts, [message], []} ->
         with {:ok, access} <- access(opts[:access]) do
-          {:ok, %{command: :start, message: message, title: opts[:title], access: access}}
+          request = %{command: :start, message: message, title: opts[:title], access: access}
+          {:ok, Map.put(request, :project, opts[:project])}
         end
 
       _ ->
@@ -183,8 +196,8 @@ defmodule HalC2.ThreadCommand do
     end
   end
 
-  defp sign_in(base, token, cwd, access) do
-    case post(base, token, "/api/mcp/outside", %{"folder" => Path.expand(cwd), "access" => access}) do
+  defp sign_in(base, token, folder, access) do
+    case post(base, token, "/api/mcp/outside", %{"folder" => folder, "access" => access}) do
       {:ok, 200, body} ->
         {:ok, body}
 

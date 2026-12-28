@@ -1342,7 +1342,7 @@ Feature: Viewing and editing files
 
     # Upstream #35539: after `tailscale down`, `tailscale status --json` still kept Self.DNSName,
     # so remote "Open in" targets kept advertising the unreachable tailnet host ahead of mDNS.
-    @backlog @mc
+    @mc
     Scenario: Remote "Open in" targets stop advertising the tailnet name after Tailscale stops
       Given an environment's host has SSH listening and Tailscale stopped with a stale MagicDNS name
       When the MC resolves remote open targets for the environment

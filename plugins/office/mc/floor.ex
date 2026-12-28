@@ -55,7 +55,13 @@ defmodule HalC2Plugins.Office.Floor do
   @doc "An empty office with `settings` (`maxPeople`, `idleHours`)."
   def new(settings), do: settings(%__MODULE__{}, settings)
 
-  @doc "The office with new settings; a value it cannot use keeps the default."
+  @doc """
+  The office with new settings; a value it cannot use keeps the default. What it can
+  use is what `HalC2Plugins.Office.validate_settings/1` accepts, so a settings file
+  written by hand or by an older version seats the default rather than nobody: a
+  `maxPeople` under one leaves an empty office and an `idleHours` of none forgets every
+  idle thread at once, with nothing on the page to say why.
+  """
   def settings(floor, settings) do
     %{
       floor
@@ -64,10 +70,10 @@ defmodule HalC2Plugins.Office.Floor do
     }
   end
 
-  defp whole(n, _default) when is_number(n) and n >= 0, do: trunc(n)
+  defp whole(n, _default) when is_number(n) and n >= 1 and n == trunc(n), do: trunc(n)
   defp whole(_n, default), do: default
 
-  defp positive(n, _default) when is_number(n) and n >= 0 and n <= @max_idle_hours, do: n
+  defp positive(n, _default) when is_number(n) and n > 0 and n <= @max_idle_hours, do: n
   defp positive(_n, default), do: default
 
   @doc "The most hours `idleHours` may be."

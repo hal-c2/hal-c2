@@ -485,7 +485,7 @@ Feature: Browsing pull requests
 
   # Upstream #24350: "acme/shop could not be read." did not say a token saved in Settings was
   # overriding the server's token and the gh login.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A private repository GitHub refuses names the credential it refused
     Given the pull requests of the private repository "acme/shop" are read with <credential>
     And GitHub says that credential cannot see "acme/shop"
@@ -804,7 +804,7 @@ Feature: Browsing pull requests
     Then the user is offered to start a thread on #7
 
   # Upstream #27941: a lone settled thread opened by itself, and settled threads were mixed in with live ones.
-  @backlog @mc @shared @mobile
+  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Continuing a pull request keeps settled threads apart
     Given "Fix tax" and "Tax rounding" work on #12 and "Tax rounding" is settled
     When the user continues #12 from the pull requests page
@@ -2580,7 +2580,7 @@ Feature: Browsing pull requests
     And when neither can read the host the list says why
   # Upstream #26992: a partial word matched pull requests until the host's search answered with
   # none, because the host matches whole words only.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Searching pull requests by part of a word keeps what it matches
     Given pull request 42 is titled "Completed toast"
     When the user searches pull requests for "toa"
@@ -2634,7 +2634,7 @@ Feature: Browsing pull requests
 
   # Upstream #35865: pull request linked-thread counts polled every 10 seconds instead of updating
   # reactively when thread pull request links changed.
-  @backlog @mc
+  @mc
   Scenario: Pull request linked-thread counts update when links change without periodic polling
     Given the user is viewing the Pull Requests list
     When a thread is linked to or unlinked from a pull request

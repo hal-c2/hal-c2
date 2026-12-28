@@ -1939,6 +1939,96 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # --- the ends of a watch ------------------------------------------------------------
+
+  step "a watched pull request", context do
+    context |> watching("t1", "acme/shop#42") |> Map.put(:ended, %{})
+  end
+
+  # One pull request for each end, all watched by "t1", which does not settle while some are
+  # open. The refused one is last: `read/1` asks for it by name, which watches it again.
+  step "it merges or closes, is unwatched, brings ten comment-only wakes in a row, or cannot be read eight times in a row",
+       context do
+    context =
+      for n <- 43..46, pr = "acme/shop##{n}", reduce: context do
+        context -> context |> open(pr) |> link("t1", pr) |> read()
+      end
+
+    assert wakes(context, "t1") == []
+
+    context =
+      context
+      |> change("acme/shop#43", "it is merged")
+      |> read()
+      |> ended("acme/shop#43", "It was merged.")
+      |> change("acme/shop#44", "it is closed without merging")
+      |> read()
+      |> ended("acme/shop#44", "It was closed without merging.")
+
+    # The agent that asks for it is told by the tool's answer.
+    assert {:ok, %{"wasSubscribed" => true, "events" => []}} =
+             World.mcp_tool(context, "t1", "unsubscribe_pull_request", %{
+               "url" => url("acme/shop#46")
+             })
+
+    context =
+      for _ <- 1..9, reduce: context do
+        context ->
+          context = context |> change("acme/shop#42", "the owner comments") |> read()
+          context = woken_once(context, "t1", "acme/shop#42")
+          assert context.wake["text"] =~ "acme/shop#42 stays linked and watched"
+          context
+      end
+
+    context
+    |> change("acme/shop#42", "the owner comments")
+    |> read()
+    |> ended(
+      "acme/shop#42",
+      "HAL-C2 stopped watching it: its last 10 messages in a row brought nothing but comments."
+    )
+    |> refuse("acme/shop#45")
+    |> ended("acme/shop#45", "The host kept refusing access to it, so it is no longer watched.")
+  end
+
+  step "watching stops and the agent is told why", context do
+    for {pr, {why, text}} <- context.ended do
+      assert text =~ why
+      assert text =~ "#{pr} stays linked, but no longer watched"
+      refute text =~ "linked and watched"
+    end
+
+    assert map_size(context.ended) == 4
+
+    # The refused one is no longer read, though the host would answer again.
+    context =
+      context |> refused("acme/shop#45", false) |> change("acme/shop#45", "the owner comments")
+
+    for _ <- 1..2, do: :ok = HalC2.PullRequests.Sync.sweep()
+    context = check(context)
+    assert wakes(context, "t1") == [], "still watching acme/shop#45"
+
+    # The rest are read, and what comes next of them wakes nothing.
+    for pr <- ~w(acme/shop#42 acme/shop#43 acme/shop#44 acme/shop#46),
+        reduce: update_in(context.prs, &Map.delete(&1, "acme/shop#45")) do
+      context ->
+        context = context |> change(pr, "the owner comments") |> read()
+
+        assert %{"snapshot" => %{"activity" => %{"at" => at}}} =
+                 Enum.find(links(context, "t1"), &(name(&1) == pr))
+
+        assert at == context.prs[pr]["updatedAt"], "the comment on #{pr} was not read"
+        assert wakes(context, "t1") == [], "still watching #{pr}"
+        context
+    end
+  end
+
+  # The one wake since the last says why the watch of `pr` ended.
+  defp ended(context, pr, why) do
+    context = woken_once(context, "t1", pr)
+    put_in(context, [:ended, pr], {why, context.wake["text"]})
+  end
+
   # --- several pull requests in one pass ----------------------------------------------
 
   # Two more pull requests beside "acme/app#12", and a host slow to say each one's

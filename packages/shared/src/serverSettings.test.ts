@@ -591,6 +591,18 @@ describe("serverSettings helpers", () => {
     expect(current.usagePriceOverrides["example-model"]?.cacheReadCostPerMillionTokens).toBe(0.5);
   });
 
+  it("maps and clears one model's usage at a time", () => {
+    const current = { ...DEFAULT_SERVER_SETTINGS, usageModelAliases: { "example-preview": "one" } };
+    const added = applyServerSettingsPatch(current, {
+      usageModelAliases: { "other-preview": "two" },
+    });
+    expect(added.usageModelAliases).toEqual({ "example-preview": "one", "other-preview": "two" });
+    const removed = applyServerSettingsPatch(added, {
+      usageModelAliases: { "example-preview": null },
+    });
+    expect(removed.usageModelAliases).toEqual({ "other-preview": "two" });
+  });
+
   it("changes one source control host at a time and never shows a new token", () => {
     const work = { provider: "github", token: { valueRedacted: true as const } };
     const bitbucket = { provider: "bitbucket", email: "a@example.com", token: work.token };

@@ -10,7 +10,8 @@ defmodule HalC2.Redact do
   and any header named like a credential) and its cookies are replaced too. So are the
   same headers of a request the MC makes, a token in the environment of a command it runs
   (both `{name, value}` pairs, as a crash report prints a process's state), and the tokens
-  in a `sourceControlHosts` setting (`HalC2.SourceControl.HostTokens`).
+  in a `sourceControlHosts` setting (`HalC2.SourceControl.HostTokens`) or a device host's
+  (`HalC2.Devices.HostTokens`).
 
   Each sink calls it once, where everything it writes passes: `HalC2.Traces` for trace
   records and the spans it hands to exporters, the primary logger filter (`install/0`) for
@@ -105,6 +106,8 @@ defmodule HalC2.Redact do
     :maps.map(
       fn
         "sourceControlHosts", hosts -> saved_hosts(hosts)
+        # A device host's (`HalC2.Devices.HostTokens`), in settings or in a check of one.
+        key, token when key in ["accessToken", "agentToken"] -> host_token(token)
         _key, value -> term(value)
       end,
       value
@@ -139,6 +142,10 @@ defmodule HalC2.Redact do
         carries_credential?(List.to_string(name))
 
   defp carries_credential?(_name), do: false
+
+  defp host_token(%{"value" => _} = token), do: %{token | "value" => @marker}
+  defp host_token(token) when is_binary(token), do: @marker
+  defp host_token(token), do: term(token)
 
   defp saved_hosts(%{} = hosts) do
     Map.new(hosts, fn

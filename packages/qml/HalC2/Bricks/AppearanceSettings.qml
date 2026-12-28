@@ -309,7 +309,7 @@ SettingsPage {
                     }
                 }
 
-                // Only a theme of one's own is edited or removed.
+                // Only a theme of one's own is edited, exported or removed.
                 ShellButton {
                     objectName: "edit:" + tile.modelData.id
                     visible: page.themeEditorReady && tile.custom
@@ -323,7 +323,7 @@ SettingsPage {
 
                 ShellButton {
                     objectName: "export:" + tile.modelData.id
-                    visible: page.themeEditorReady && !tile.standard
+                    visible: page.themeEditorReady && tile.custom
                     subtle: true
                     iconName: "download"
                     Accessible.name: qsTr("Export %1").arg(tile.modelData.label)

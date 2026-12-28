@@ -23,3 +23,5 @@ naming the missing provider.
   by every ACP agent, and so are OpenCode's own corners there (its server,
   model variants and rewind); the plugin offers only OpenCode's provider
   entries.
+- `mc/usage.ex`: OpenCode's own history, read from its databases for the usage
+  page.

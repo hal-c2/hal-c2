@@ -25,7 +25,7 @@ defmodule HalC2.Settings do
   nothing a client reads carries one. So do an MCP connector's sensitive env and
   header values (`HalC2.Mcp.Connectors.seal/2`) and a legacy usage-limit hub's
   management key (`HalC2.UsageLimitSources.seal_keys/2`), and the tokens saved for source
-  control hosts (`HalC2.SourceControl.HostTokens.seal/2`).
+  control hosts and the device hosts (`HalC2.Settings.TokenFiles`).
 
   The settings that belong to the person rather than the machine
   (`HalC2.Settings.Shared`) follow them across their cluster. Each carries a stamp in
@@ -44,6 +44,8 @@ defmodule HalC2.Settings do
   @providers_burst_ms 200
 
   alias HalC2.Settings.Shared
+  alias HalC2.Devices.HostTokens, as: DeviceHostTokens
+  alias HalC2.Settings.TokenFiles
   alias HalC2.SourceControl.HostTokens
 
   require Logger
@@ -463,7 +465,7 @@ defmodule HalC2.Settings do
         with :ok <- validate_instance_ids(settings, stored),
              :ok <- validate_provider_settings(settings, stored),
              :ok <- validate_secret_providers(settings, stored),
-             :ok <- validate_source_control_hosts(settings, stored),
+             :ok <- validate_token_hosts(settings, stored),
              :ok <- validate_allowed_hosts(settings, stored),
              :ok <- validate_snooze_options(settings, stored),
              do: validate_temporary_files_folder(settings, stored)
@@ -526,17 +528,26 @@ defmodule HalC2.Settings do
     end
   end
 
-  # The source control hosts a write changes (`HalC2.SourceControl.HostTokens.validate/2`).
-  defp validate_source_control_hosts(settings, stored) do
-    with {:error, message} <- HostTokens.validate(settings, stored) do
-      {:error,
-       %{
-         "_tag" => "ServerSettingsError",
-         "settingsPath" => path(),
-         "operation" => "normalize",
-         "message" => message
-       }}
+  # The source control and device hosts a write changes
+  # (`HalC2.SourceControl.HostTokens.validate/2`, `HalC2.Devices.HostTokens.validate/2`).
+  defp validate_token_hosts(settings, stored) do
+    with :ok <- HostTokens.validate(settings, stored),
+         {:error, message} <- DeviceHostTokens.validate(settings, stored) do
+      token_hosts_error(message)
+    else
+      :ok -> :ok
+      {:error, message} -> token_hosts_error(message)
     end
+  end
+
+  defp token_hosts_error(message) do
+    {:error,
+     %{
+       "_tag" => "ServerSettingsError",
+       "settingsPath" => path(),
+       "operation" => "normalize",
+       "message" => message
+     }}
   end
 
   # Each instance's `config`, and each driver's legacy `providers` entry,
@@ -912,7 +923,7 @@ defmodule HalC2.Settings do
 
     # A missing document may be an editor's save half done: the secrets it names stay.
     missing = stamp == {:error, :enoent}
-    if not held and not missing, do: HostTokens.sweep(settings)
+    if not held and not missing, do: TokenFiles.sweep(settings)
 
     state = %{
       path: path,
@@ -984,11 +995,13 @@ defmodule HalC2.Settings do
       HalC2.ProviderSecrets.seal_settings(settings, settings)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
+    {settings, devices_changed, device_pending} = DeviceHostTokens.seal(settings)
 
     # A secret only forgotten leaves the file as the user wrote it.
     sealed_out =
       settings != unsealed and
-        (keys_changed or secrets_changed or fields_changed != [] or hosts_changed)
+        (keys_changed or secrets_changed or fields_changed != [] or hosts_changed or
+           devices_changed)
 
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
     # A value with nowhere to be sealed is dropped from the document without a secret
@@ -1009,7 +1022,11 @@ defmodule HalC2.Settings do
         (records_changed or sealed_out or connectors_changed)
 
     pending =
-      Enum.reduce([secret_pending, fields_pending, host_pending], key_pending, &Map.merge/2)
+      Enum.reduce(
+        [secret_pending, fields_pending, host_pending, device_pending],
+        key_pending,
+        &Map.merge/2
+      )
 
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
@@ -1788,11 +1805,13 @@ defmodule HalC2.Settings do
       HalC2.ProviderSecrets.seal_settings(settings, stored)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
+    {settings, devices_changed, device_pending} = DeviceHostTokens.seal(settings)
 
     # A secret only forgotten leaves the file as the user wrote it.
     sealed_out =
       settings != unsealed and
-        (keys_changed or secrets_changed or fields_changed != [] or hosts_changed)
+        (keys_changed or secrets_changed or fields_changed != [] or hosts_changed or
+           devices_changed)
 
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
 
@@ -1803,14 +1822,18 @@ defmodule HalC2.Settings do
 
     # The secrets go in first, so the document never names one that is not
     # there, and every one of them — a connector's, a provider variable's, a
-    # provider's setting, a source control host's token, a management key — comes
+    # provider's setting, a host's token, a management key — comes
     # back out if the document cannot be written: the save is refused and what
     # the old document redacts must still read back. One the settings no longer name goes
     # once they are published.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     pending =
-      Enum.reduce([secret_pending, fields_pending, host_pending], key_pending, &Map.merge/2)
+      Enum.reduce(
+        [secret_pending, fields_pending, host_pending, device_pending],
+        key_pending,
+        &Map.merge/2
+      )
 
     write? =
       how != :adopt or records_changed or locations_changed or sealed_out or connectors_changed
@@ -1822,7 +1845,7 @@ defmodule HalC2.Settings do
     state =
       try do
         with_secrets(write?, pending, state.path, fn ->
-          HostTokens.replacing(state.settings, settings, how, fn ->
+          TokenFiles.replacing(state.settings, settings, how, fn ->
             if how == :merge do
               put_merged(state, shared, [file])
             else
@@ -1841,7 +1864,7 @@ defmodule HalC2.Settings do
 
     # Published before anything below reacts, so what it reads is the new settings.
     publish(settings, state.version + 1, false)
-    HostTokens.forget(state.settings, settings)
+    TokenFiles.forget(state.settings, settings)
     missing = missing?(state) and stamp == {:error, :enoent}
     swept? = missing or HalC2.ProviderSecrets.sweep(settings, nil)
 

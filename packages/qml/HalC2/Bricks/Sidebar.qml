@@ -1005,8 +1005,13 @@ Rectangle {
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Threads")
             onActiveFocusChanged: {
+                // Only the keyboard brings focus here. The cursor's row may be
+                // out of view, scrolled away or under rows that came in.
                 if (activeFocus) {
                     settleCursor();
+                    if (cursorIndex >= 0) {
+                        positionViewAtIndex(cursorIndex, ListView.Contain);
+                    }
                 }
             }
             Keys.onUpPressed: moveCursor(-1)
