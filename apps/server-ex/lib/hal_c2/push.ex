@@ -18,7 +18,10 @@ defmodule HalC2.Push do
   the flows that start on an alert (`HalC2.Flows.alert_event/1`, the `trigger.alert`
   node). The web-push plugin (`plugins/web-push`) is the channel that delivers to
   the registered phones; with no channel on, an alert goes nowhere outside the
-  connected clients, whose own notifications are theirs. The MC records when it
+  connected clients, whose own notifications are theirs. A failed run, an approval
+  and a question go out at once; a finished turn only once its thread has stayed done
+  (`HalC2.Push.Alerts.settled/4`), and one that waits is kept in the store, so a
+  restart meanwhile does not lose it. The MC records when it
   started, and threads that finished before it say nothing; nor do those of an MC
   whose rows arrive for the first time, as when it joins the cluster (the shell
   sends them even when there are none, so a member's first thread is news). Alerts
@@ -38,6 +41,7 @@ defmodule HalC2.Push do
 
   @prefix "push:"
   @held_prefix "push-held:"
+  @finished_key "push-finished"
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -210,6 +214,8 @@ defmodule HalC2.Push do
       migrated: take_held(registrations),
       card: :unset,
       card_refresh_at: nil,
+      # Finished turns whose threads have yet to stay done (`Alerts.settled/4`).
+      finished: load_finished(),
       # Thread rows the shell sent that are not evaluated yet.
       pending: [],
       timer: nil,
@@ -218,8 +224,38 @@ defmodule HalC2.Push do
 
     # Everything the shell holds now is the baseline, as of startup.
     {seen, _due} = Alerts.observe(%{}, threads(shell), state.started_at)
-    if state.migrated != [], do: send(self(), :tick)
+    if state.migrated != [] or state.finished != %{}, do: send(self(), :tick)
     {:ok, %{state | seen: seen}, :hibernate}
+  end
+
+  # Before finished turns waited, the state had none of them.
+  @impl true
+  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :finished, %{})}
+
+  defp load_finished do
+    if Process.whereis(HalC2.Store) do
+      case HalC2.Store.meta(HalC2.Store.path(), @finished_key) do
+        nil -> %{}
+        json -> JSON.decode!(json)
+      end
+    else
+      %{}
+    end
+  end
+
+  # Written before the alerts that leave it go out: a crash between loses one rather than
+  # repeats it.
+  defp put_finished(%{finished: finished} = state, finished), do: state
+
+  defp put_finished(state, finished) do
+    if Process.whereis(HalC2.Store) do
+      :ok =
+        if finished == %{},
+          do: HalC2.Store.delete_meta(@finished_key),
+          else: HalC2.Store.put_meta(@finished_key, JSON.encode!(finished))
+    end
+
+    %{state | finished: finished}
   end
 
   # Hears of revoked sessions; later, while the store of sign-ins cannot be read.
@@ -340,13 +376,21 @@ defmodule HalC2.Push do
             known: MapSet.put(state.known, mc)
         }
 
-    %{state | pending: state.pending ++ threads}
+    # A deleted thread has nothing to open: its finished turn is no longer told.
+    deleted = for {id, {"thread", %{"deletedAt" => at}}} <- rows, at != nil, do: id
+    pending = Enum.reject(state.pending, &(&1.thread_id in deleted)) ++ threads
+    put_finished(%{state | pending: pending}, Map.drop(state.finished, deleted))
   end
 
   defp evaluate_rows(state) do
     {seen, due} = Alerts.observe(state.seen, state.pending, state.started_at)
-    due = Enum.uniq_by(state.migrated ++ Enum.map(due, &due_json/1), & &1["id"])
-    evaluate(%{state | seen: seen, pending: [], scheduled: false, migrated: []}, due, false)
+    due = Enum.map(due, &due_json/1)
+    {due, finished, seen} = Alerts.settled(state.finished, due, seen, state.clock.())
+    due = Enum.uniq_by(state.migrated ++ due, & &1["id"])
+
+    %{state | seen: seen, pending: [], scheduled: false, migrated: []}
+    |> put_finished(finished)
+    |> evaluate(due, false)
   end
 
   @impl true
@@ -467,12 +511,15 @@ defmodule HalC2.Push do
 
   defp delay(ms), do: ms |> max(0) |> min(:timer.hours(24))
 
-  # Wakes at the next moment the card changes with time alone: a finished row
-  # leaving it, a running card due again.
+  # Wakes at the next moment something changes with time alone: a finished row leaving
+  # the card, a running card due again, a thread that has stayed done.
   defp schedule(state, all, now) do
     if state.timer, do: Process.cancel_timer(state.timer)
 
-    case Enum.reject([Alerts.next_expiry(all, now), state.card_refresh_at], &is_nil/1) do
+    settled = for {_, %{"until" => until}} <- state.finished, do: until
+    times = [Alerts.next_expiry(all, now), state.card_refresh_at | settled]
+
+    case Enum.reject(times, &is_nil/1) do
       [] -> %{state | timer: nil}
       # At most a day ahead: it evaluates again then, and a timer cannot wait for ever.
       times -> %{state | timer: Process.send_after(self(), :tick, delay(Enum.min(times) - now))}

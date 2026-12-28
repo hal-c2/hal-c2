@@ -106,7 +106,7 @@ Feature: Push notifications and live agent activity
 
   # Upstream #24769: a run that ended and was continued a moment later pushed "completed", and
   # pushed it again when the work really finished.
-  @backlog @mc @mobile @priority-high
+  @mc @mobile @backlog-mobile @priority-high
   Scenario Outline: A finished turn is pushed only once the thread has stayed done
     Given device notifications are on and the app is in the background
     When an agent in "Fix checkout" finishes its turn and <then> within 5 seconds
@@ -119,7 +119,7 @@ Feature: Push notifications and live agent activity
       | the thread settles           | one alert says "Fix checkout" completed             |
 
   # Upstream #24769
-  @backlog @mc @mobile
+  @mc @mobile @backlog-mobile
   Scenario: A failed run is pushed at once
     Given device notifications are on and the app is in the background
     When an agent in "Fix checkout" fails

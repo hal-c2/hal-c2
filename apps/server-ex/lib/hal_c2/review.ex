@@ -11,7 +11,8 @@ defmodule HalC2.Review do
   them for another MC's directory. A listing that fails or passes its cap leaves them
   out, and files that come to too much to read are left out one by one, the largest
   first; either marks the working tree incomplete, without file statistics, as those
-  would not cover every change. Only directories inside this MC's projects may be
+  would not cover every change. One past its cap also says so (`tooManyUntracked`), for
+  the client to show in place of the totals. Only directories inside this MC's projects may be
   reviewed, links resolved. A folder under no version control has nothing to review; one
   under Jujutsu without Git is refused, as it cannot be read.
   """
@@ -154,7 +155,7 @@ defmodule HalC2.Review do
   end
 
   # `files` is nil when the statistics would not cover every change.
-  defp source(kind, title, base, head, %{diff: diff, files: files, truncated: truncated}) do
+  defp source(kind, title, base, head, %{diff: diff, files: files, truncated: truncated} = shown) do
     %{
       "id" => kind,
       "kind" => kind,
@@ -168,6 +169,7 @@ defmodule HalC2.Review do
       "truncated" => truncated
     }
     |> then(&if(files, do: Map.put(&1, "files", files), else: &1))
+    |> then(&if(shown[:too_many], do: Map.put(&1, "tooManyUntracked", true), else: &1))
   end
 
   defp empty_diff, do: %{diff: "", files: [], truncated: false}
@@ -178,6 +180,7 @@ defmodule HalC2.Review do
     case untracked(root, paths, input) do
       [] -> diff.("HEAD", [])
       :unlisted -> incomplete(diff.("HEAD", []))
+      :too_many -> diff.("HEAD", []) |> incomplete() |> Map.put(:too_many, true)
       untracked -> with_intent_index(root, untracked, &diff.("HEAD", &1))
     end
   end
@@ -204,6 +207,9 @@ defmodule HalC2.Review do
             file == nil or path in [file["path"], "#{file["path"]}/"],
             not Enum.any?(homes, &Workspace.within?(&1, path)),
             do: path
+
+      {:ok, %{truncated: true}} ->
+        :too_many
 
       _ ->
         :unlisted
