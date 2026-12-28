@@ -93,7 +93,7 @@ step("the environment refuses the decline", (ctx: SendWorld) => {
   };
 });
 
-step("the user sends a message", (ctx: SendWorld) => send(ctx, MESSAGE));
+step("the user sends a message instead of deciding", (ctx: SendWorld) => send(ctx, MESSAGE));
 
 step("the message is not sent and stays in the composer", async (ctx: SendWorld) => {
   await settleThread();

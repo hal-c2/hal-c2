@@ -31,6 +31,7 @@ interface Fixture {
   /** The agent processes that ran them, running or stopped. */
   providerSessions?: Fields[];
   providerTurns?: Fields[];
+  attempts?: Fields[];
   /** Fields of the thread itself (interaction mode, model). */
   thread: Fields;
   created: number;
@@ -103,7 +104,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
       ...fixture.thread,
     },
     runs: fixture.runs,
-    attempts: [],
+    attempts: fixture.attempts ?? [],
     nodes: [],
     subagents: fixture.subagents,
     providerSessions: fixture.providerSessions ?? [],

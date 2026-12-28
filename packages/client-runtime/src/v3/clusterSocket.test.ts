@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import {
+  ClusterDisconnectedError,
   ClusterSocket,
   type ClusterSocketStatus,
   type ShapeFrame,
@@ -74,6 +75,29 @@ describe("ClusterSocket", () => {
     first!.serve({ t: "shell", id: 1, rows: [] });
     first!.serve({ t: "shell", id: 99, rows: [] });
     expect(frames).toEqual([{ t: "shell", id: 1, rows: [] }]);
+    socket.close();
+  });
+
+  it("says of each call it could not finish whether the MC may have had it", async () => {
+    const { socket, sockets } = setup();
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+    const outcome = (call: Promise<unknown>) =>
+      call.then(
+        () => null,
+        (error: unknown) => error,
+      );
+    const out = outcome(socket.call("env", "server.updateServer", {}));
+    // The MC is closing the connection, and its close event is still to come.
+    first!.readyState = 2;
+    const kept = outcome(socket.call("env", "server.updateServer", {}));
+    first!.close();
+
+    expect(first!.sent.filter((frame) => frame.t === "rpc")).toHaveLength(1);
+    expect(await out).toEqual(new ClusterDisconnectedError("disconnected", true));
+    expect(await out).toHaveProperty("sent", true);
+    expect(await kept).toBeInstanceOf(ClusterDisconnectedError);
+    expect(await kept).toHaveProperty("sent", false);
     socket.close();
   });
 

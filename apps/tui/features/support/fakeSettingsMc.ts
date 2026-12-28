@@ -98,8 +98,10 @@ export interface FakeSettingsMc {
   serverSettings: ServerSettings | null;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
-  /** Push this machine's provider entries to whoever follows them (`subscribeProviders`). */
-  readonly emitProviders: (providers: ReadonlyArray<unknown>) => void;
+  /** Push a machine's provider entries (this one's) to whoever follows them (`subscribeProviders`). */
+  readonly emitProviders: (providers: ReadonlyArray<unknown>, environmentId?: string) => void;
+  /** What a follower of another machine's entries is told at once; one with none sends nothing. */
+  readonly memberProviders: Map<string, ReadonlyArray<unknown>>;
   /** The AWS connections as the MC holds them; set them, then `emitAws`. */
   aws: AwsStatus;
   /** Tell whoever follows the AWS connections what `aws` holds now. */
@@ -181,7 +183,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
   const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
-  const providerWatchers = new Set<(providers: ReadonlyArray<any>) => void>();
+  const providerWatchers = new Map<(providers: ReadonlyArray<any>) => void, string | undefined>();
   const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
@@ -229,9 +231,12 @@ export function fakeSettingsMc(): FakeSettingsMc {
       fake.serverSettings = settings;
       for (const watcher of settingsWatchers) watcher(settings);
     },
-    emitProviders: (providers) => {
-      for (const watcher of providerWatchers) watcher(structuredClone(providers));
+    emitProviders: (providers, environmentId) => {
+      if (environmentId !== undefined) fake.memberProviders.set(environmentId, providers);
+      for (const [watcher, followed] of providerWatchers)
+        if (followed === environmentId) watcher(structuredClone(providers) as any);
     },
+    memberProviders: new Map(),
     aws: { connections: [], profiles: [], signIn: null },
     emitAws: () => {
       for (const watcher of awsWatchers) watcher(fake.aws);
@@ -357,8 +362,11 @@ export function fakeSettingsMc(): FakeSettingsMc {
         };
       },
       // Nothing at once either: the page reads its first list with `getServerConfig`.
-      subscribeProviders: (onProviders) => {
-        providerWatchers.add(onProviders);
+      subscribeProviders: (onProviders, environmentId) => {
+        providerWatchers.set(onProviders, environmentId);
+        const said =
+          environmentId === undefined ? undefined : fake.memberProviders.get(environmentId);
+        if (said) onProviders(structuredClone(said) as any);
         return () => {
           providerWatchers.delete(onProviders);
         };

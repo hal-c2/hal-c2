@@ -15,6 +15,10 @@ Text {
     Timer {
         interval: Math.max(1, refreshInMs)
         running: refreshInMs > 0
-        onTriggered: Shell.dispatch("timeline.tick")
+        onTriggered: {
+            Shell.dispatch("timeline.tick")
+            // The next wait can be as long as this one was, which changes no binding.
+            if (refreshInMs > 0) restart()
+        }
     }
 }

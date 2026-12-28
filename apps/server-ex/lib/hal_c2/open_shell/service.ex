@@ -458,7 +458,7 @@ defmodule HalC2.OpenShell.Service do
 
     case System.get_env("RELEASE_ROOT") do
       nil ->
-        {[System.find_executable("mix") || "mix", "hal_c2.openshell" | reap], File.cwd!()}
+        {[HalC2.Executable.find("mix") || "mix", "hal_c2.openshell" | reap], File.cwd!()}
 
       root ->
         {[Path.join([root, "bin", "hal-c2-service"]), "openshell" | reap], Service.user_home()}

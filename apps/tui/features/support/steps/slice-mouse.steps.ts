@@ -95,11 +95,15 @@ const KEY: Record<string, string> = {
   // A click selects a row, opens or closes a section, and opens an image already selected: Enter.
   "space.press": "space.activate",
   "space.blockMenuAt": "space.blockMenu",
+  "space.back": "space.back",
+  // The line about a page's agent opens its thread, or the question it waits on: o.
+  "space.pressMessage": "space.openAgentThread",
   "terminal.scroll": "terminal.scroll.lineUp",
   "timeline.code.pan": "timeline.code.panRight",
   "composer.queue.resume": "leader.run.q",
   "composer.forceStop": "leader.run.x",
   "composer.run.resume": "leader.run.r",
+  "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",

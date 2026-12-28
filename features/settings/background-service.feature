@@ -206,7 +206,7 @@ Feature: Background activity and the background service
       And the user sets git fetch to every 2 minutes and turns off pausing when locked
       Then the MC fetches git every 2 minutes, even when locked
 
-    @backlog @desktop @mobile @tui @priority-low
+    @backlog-desktop @backlog-mobile @desktop @mobile @tui @priority-low
     Scenario: Changing the profile keeps the custom intervals
       Given the user set git fetch to every 2 minutes
       When the user changes the background profile to performance

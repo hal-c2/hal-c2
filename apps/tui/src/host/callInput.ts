@@ -38,13 +38,12 @@ function codeOf(text: string, info: string, depth = 0): Code {
 /** The commands a row says whole: one program and its words, with nothing the shell reads. */
 const SAID_WHOLE = /^[\w./:@=,+% -]*$/;
 
-/** What `item` was given, or null when its row says it all. */
+/** What `item` was given, or null when that is nothing. */
 function inputOf(item: Readonly<Record<string, unknown>>, width: number): Code | null {
   const { type, input } = item;
   if (type === "command_execution") {
     const command = typeof input === "string" ? input.trimEnd() : "";
-    if (command.length < width && SAID_WHOLE.test(command)) return null;
-    return codeOf(kept(command), "bash");
+    return command === "" ? null : codeOf(kept(command), "bash");
   }
   if (type !== "dynamic_tool") return null;
   if (typeof input === "string") {
@@ -80,17 +79,20 @@ const drawn = new WeakMap<
 >();
 const inputs = new WeakMap<object, { readonly width: number; readonly code: Code | null }>();
 
-/** What an opened call was given, in rows of `width` columns; none when its row says it all. */
+/** What an opened call was given, in rows of `width` columns; none when `row`, its own row's text, says it all. */
 export function callInputRows(
   item: Readonly<Record<string, unknown>>,
   width: number,
   colours: CodeColouring | undefined,
   palette: Palette,
+  row: string,
 ): ReadonlyArray<StyledText> {
   let input = inputs.get(item);
   if (input?.width !== width) inputs.set(item, (input = { width, code: inputOf(item, width) }));
   const { code } = input;
   if (!code) return [];
+  // The row clips a command its status leaves no room for.
+  if (code.info === "bash" && SAID_WHOLE.test(code.text) && row.includes(code.text)) return [];
   const read = new Map<Code, ReturnType<CodeColouring>>();
   const ask = (part: Code) => {
     read.set(part, colours?.(part.info, part.text, true, palette) ?? null);

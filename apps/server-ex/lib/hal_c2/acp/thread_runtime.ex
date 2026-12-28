@@ -51,7 +51,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.{OwnTools, Progress, PromptErrors, PromptUsage, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 29
+  @state_version 30
 
   # How many ended tasks of Grok's keep their turn item for a late result.
   @ended_tasks 128
@@ -149,6 +149,23 @@ defmodule HalC2.Acp.ThreadRuntime do
       nil -> {:error, "no active ACP turn in this thread"}
       pid -> HalC2.RuntimeStop.call(pid, {:interrupt, run_id}, 15_000)
     end
+  end
+
+  @doc """
+  Marks (`awaited`) or clears the mark on background commands of OpenCode 2, named by the
+  shell ids it showed its agent: one it waits on holds the thread Working, and its end wakes
+  the thread. Answers the ids that name running commands; `:unsupported` for another agent.
+  """
+  @spec await_background(String.t(), [String.t()], boolean) ::
+          {:ok, [String.t()]} | :unsupported
+  def await_background(thread_id, task_ids, awaited) do
+    case lookup(thread_id) do
+      nil -> {:ok, []}
+      pid -> GenServer.call(pid, {:await_background, task_ids, awaited}, 15_000)
+    end
+  catch
+    # A runtime that stopped runs no background work.
+    :exit, _ -> {:ok, []}
   end
 
   @doc """
@@ -361,6 +378,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # before the call that launched them did: session -> {status, answer}.
        replies: %OpenCode.Replies{},
        early_ends: %{},
+       # The commands OpenCode 2 left running in the background, each a task of `tasks`.
+       shells: %OpenCode.Shells{},
        # The OpenCode session and the thread title it was last given: `{session, title}`.
        titled: nil,
        # An Antigravity process's runtime temp directory, removed with it.
@@ -407,12 +426,14 @@ defmodule HalC2.Acp.ThreadRuntime do
             restored
             | prompts: :gen_server.reqids_new(),
               mcp_bridge: nil,
-              wire: restored.wire && %{restored.wire | timer: nil}
+              wire: restored.wire && %{restored.wire | timer: nil},
+              shells: %{restored.shells | timer: nil}
           },
           :conn,
           conn,
           snapshot
         )
+        |> look_again()
 
       answer_cut_off(state.conn, snapshot.channel)
 
@@ -555,6 +576,19 @@ defmodule HalC2.Acp.ThreadRuntime do
       {:reply, :ok, state}
     else
       {:reply, :ok, state}
+    end
+  end
+
+  def handle_call({:await_background, task_ids, awaited}, _from, state) do
+    if opencode?(state) do
+      # The agent may mark one that ended since: nothing would tell it so later.
+      state = look_at_shells(state)
+      {matched, shells} = OpenCode.Shells.await(state.shells, task_ids, awaited)
+      # Cleared as false: a patch only sets fields.
+      for id <- matched, do: task_item(state, id, &Map.put(&1, "awaited", awaited))
+      {:reply, {:ok, matched}, %{state | shells: shells}}
+    else
+      {:reply, :unsupported, state}
     end
   end
 
@@ -848,6 +882,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       OpenCode.Replies.repeat?(state.replies, update) ->
         {:noreply, state}
 
+      goal = opencode?(state) && told_goal(update) ->
+        {:noreply, put_goal(state, goal)}
+
       state.turn == nil ->
         state = if(compacted?(update), do: forgotten(state), else: state)
         {:noreply, keep_reply(state, {:update, update})}
@@ -895,6 +932,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     do: handle_info({:grok_wait, {:waited, task, state.grok_work.owed[task]}}, state)
 
   def handle_info({:grok_wait, event}, state), do: {:noreply, grok(state, event)}
+
+  def handle_info(:opencode_shells, state), do: {:noreply, look_at_shells(state)}
 
   def handle_info({:json_rpc, _conn, {:notification, @copilot_event, params}}, state),
     do: copilot_event(state, params || %{})
@@ -2352,6 +2391,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> Map.merge(%{v: 29, replies: %OpenCode.Replies{}, early_ends: %{}})
     |> migrate()
   end
+
+  # One from before followed none of the commands OpenCode 2 leaves running.
+  defp migrate(%{v: 29} = state),
+    do: state |> Map.merge(%{v: 30, shells: %OpenCode.Shells{}}) |> migrate()
 
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
@@ -4144,6 +4187,26 @@ defmodule HalC2.Acp.ThreadRuntime do
     native_call(state.conn, method, params)
   end
 
+  defp told_goal(update), do: with(:error <- OpenCode.goal(update), do: nil)
+
+  # The session's goal, which OpenCode changes in a turn or between two.
+  defp put_goal(state, {:ok, goal}) do
+    if ids = (state.turn && state.turn.ids) || state.last_ids do
+      commit(state, fn stream ->
+        known = HalC2.StreamState.get(stream, "provider-thread")[ids.provider_thread]
+
+        if known == nil or known["goal"] == goal do
+          []
+        else
+          put = &Map.put(&1, "goal", goal)
+          [Orchestration.upsert(stream, "provider-thread", ids.provider_thread, put)]
+        end
+      end)
+    end
+
+    state
+  end
+
   # The session the thread resumes from now on, and the directory it was opened in
   # (`started_in/2`).
   defp record_session(state, session_id) do
@@ -4154,12 +4217,20 @@ defmodule HalC2.Acp.ThreadRuntime do
       [
         Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
           thread
+          |> left_goal(session_id)
           |> Map.put("nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
           |> Map.update("nativeMetadata", session_cwd(%{}, cwd), &session_cwd(&1 || %{}, cwd))
         end)
       ]
     end)
   end
+
+  # A goal is its session's own: one in place of another starts without.
+  defp left_goal(%{"goal" => %{}, "nativeThreadRef" => %{"nativeId" => id}} = thread, session)
+       when id != session,
+       do: Map.put(thread, "goal", nil)
+
+  defp left_goal(thread, _session), do: thread
 
   defp session_cwd(metadata, cwd) when is_binary(cwd), do: Map.put(metadata, "sessionCwd", cwd)
   defp session_cwd(metadata, _cwd), do: Map.delete(metadata, "sessionCwd")
@@ -6017,10 +6088,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok_change({:printed, task, text}, state),
-    do: grok_output(state, task, &appended(&1, text))
+    do: task_item(state, task, &appended(&1, text))
 
   defp grok_change({:output, task, text}, state),
-    do: grok_output(state, task, &Map.put(&1, "output", bounded_output(text)))
+    do: task_item(state, task, &Map.put(&1, "output", bounded_output(text)))
 
   defp grok_change({:ended, task, status, info}, state) do
     ended = for item <- [grok_item(state, task)], item, do: {task, item}
@@ -6046,7 +6117,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     state
   end
 
-  defp grok_output(state, task, fun) do
+  defp task_item(state, task, fun) do
     # A rewind may have removed the item.
     fun = fn item -> item && fun.(item) end
 
@@ -6096,13 +6167,40 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # The task the call's result started, unless another call is already its own.
   defp starts(state, id, call) do
-    with true <- grok?(state),
-         {task, _info} = started <- GrokWork.started(call),
+    with {task, _info} = started <- started(state, call),
          true <- startable?(state, id, task) do
       started
     else
       _ -> nil
     end
+  end
+
+  # A command OpenCode 2 left running that cannot be followed is none: its call ends.
+  defp started(state, call) do
+    cond do
+      grok?(state) ->
+        GrokWork.started(call)
+
+      opencode?(state) ->
+        with {shell, _pid} = launched <- OpenCode.Shells.launched(call),
+             false <- is_map_key(state.tasks, shell),
+             {:ok, shells} <- OpenCode.Shells.follow(state.shells, launched, agent_pid(state)) do
+          {shell, %{shells: shells}}
+        else
+          _ -> nil
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  # None for an agent whose processes are not the machine's (`Connection.os_pid/1`), or
+  # one that has just ended.
+  defp agent_pid(state) do
+    Connection.os_pid(state.conn)
+  catch
+    :exit, _ -> nil
   end
 
   defp startable?(state, id, task),
@@ -6135,7 +6233,46 @@ defmodule HalC2.Acp.ThreadRuntime do
       ]
     end)
 
-    grok(state, {:started, task, info})
+    if info[:shells],
+      do: look_again(%{state | shells: info.shells}),
+      else: grok(state, {:started, task, info})
+  end
+
+  # What a command whose end only its process told is shown to have ended with.
+  @shell_ended "(The command ended. OpenCode does not report its exit code here.)"
+
+  # The commands OpenCode 2 left running that have ended since end here. In a turn OpenCode
+  # tells its agent by itself. Between turns it does too, in a reply ACP says nothing of: a
+  # command the agent waits on wakes the thread, whose run OpenCode then answers with it.
+  defp look_at_shells(state) do
+    {ended, shells} = OpenCode.Shells.look(state.shells)
+    state = %{state | shells: shells}
+
+    told =
+      for {id, true} <- ended, state.turn == nil do
+        "#{ended_name(state, [], id)} (ended; OpenCode's own notice has its exit code and output)"
+      end
+
+    state =
+      Enum.reduce(ended, state, fn {id, _}, state ->
+        end_tool_task(state, id, "completed", &appended(&1, @shell_ended))
+      end)
+
+    state = look_again(state)
+    if told == [], do: state, else: wake(%{state | finished: state.finished ++ told})
+  end
+
+  # Nothing tells of the end, so the processes are looked at again while there are any.
+  defp look_again(%{shells: shells} = state) do
+    if shells.timer, do: Process.cancel_timer(shells.timer)
+
+    timer =
+      if shells.running != %{} do
+        every = Application.get_env(:hal_c2, :opencode_shells_ms, 5_000)
+        Process.send_after(self(), :opencode_shells, every)
+      end
+
+    %{state | shells: %{shells | timer: timer}}
   end
 
   # The tasks a call checks on or kills are on the call, which its updates need not
@@ -6454,6 +6591,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     {forms, requests} = Map.split_with(state.requests, &match?({_, {:form, _, _, _}}, &1))
     state = %{cancel_requests(%{state | requests: forms}) | requests: requests}
     state = %{state | grok_work: state.grok_work |> GrokWork.handle(:stopped) |> elem(0)}
+    state = look_again(%{state | shells: %{state.shells | running: %{}}})
     cut_off = &Orchestration.Recovery.cut_off/1
     Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status, cut_off))
   end

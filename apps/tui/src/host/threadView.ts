@@ -47,12 +47,15 @@ import {
 import type { AnswerField, AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
 import type { DraftFile } from "./draft.ts";
 import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
+import { createUnlistedLinks } from "./unlistedLinks.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { createAutomationTitles } from "./automationTitles.ts";
 import { skillsIn, withoutSkill } from "./answerSkills.ts";
 import { createAwayThreads } from "./awayThreads.ts";
 import { findAll } from "./findText.ts";
 import { openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
+import { createCatchUp } from "./catchUp.ts";
+import { heldRow } from "./heldRow.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import { imageGroup, type ImageGroup } from "./toolImages.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -89,6 +92,8 @@ import {
   type TimelineView,
   planLimitRecovery,
 } from "./timelineState.ts";
+import { effortName } from "../controls.ts";
+import { latestPromptNotice } from "../timelineMarks.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The open thread's view state (port of the timeline, approval, question,
@@ -113,6 +118,8 @@ export interface ThreadViewOptions {
   /** The host's mode switch; "compose" resolves through `composeMode`. */
   readonly setMode: (mode: TuiMode) => void;
   readonly nowMs: () => number;
+  /** Runs once `ms` have passed, unless the returned function is called first. */
+  readonly after: (ms: number, run: () => void) => () => void;
   /** Now by the clock of the open thread's MC, which stamped its work (default: `nowMs`). */
   readonly mcNowMs?: () => number;
   /** How this device writes times (default: the locale's). */
@@ -143,6 +150,8 @@ export interface ThreadViewOptions {
   readonly outgoing?: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** As the composer's `cannotResume`: a stopped turn of this provider needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
+  /** As the composer's `handsOff`: the thread's next message goes to another provider. */
+  readonly handsOff?: (detail: OrchestrationThread) => boolean;
   /** What the provider of this instance is called. */
   readonly agentName?: (instanceId: string | null) => string | undefined;
   /** What a model's reference in a message reads; null for one not on offer. */
@@ -591,6 +600,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const thread = shellThread(threadId);
     return !thread || thread.archivedAt ? null : oneLine(thread.title).trim() || null;
   };
+  const unlistedLinks = createUnlistedLinks({ client, changed: () => publishTimeline() });
   /** Thread links as they read now, looked up once per list the MC sends. */
   let labelled: {
     readonly shell: StoreState["shell"];
@@ -604,18 +614,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const shell = store.getState().shell;
     const own = options.environmentId?.() ?? null;
     if (labelled?.shell !== shell || labelled.own !== own) {
-      labelled = { shell, own, label: threadLinkLabels(shell, own) };
+      unlistedLinks.listed();
+      labelled = { shell, own, label: threadLinkLabels(shell, own, unlistedLinks) };
     }
     return labelled.label(url);
   };
-  const threadEffort = (threadId: string) => {
-    const value = shellThread(threadId)?.modelSelection?.options?.find(
-      (option) => option.id === "reasoning_effort",
-    )?.value;
-    return typeof value === "string" && value !== ""
-      ? value[0]!.toUpperCase() + value.slice(1)
-      : null;
-  };
+  const threadEffort = (threadId: string) => effortName(shellThread(threadId)?.modelSelection);
   /** The thread the open one is a subagent of, from the thread list's lineage. */
   const parentThread = () => {
     const lineage = detail ? shellThread(detail.id)?.lineage : null;
@@ -685,9 +689,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const row = openRow();
     return row ? visibleWokeAt(row, new Date(options.nowMs()).toISOString()) !== null : false;
   };
-  /** What the timeline shows from the shell row, to tell when it changed. */
+  const handsOff = () => detail !== null && (options.handsOff?.(detail) ?? false);
+  /** What the timeline shows from the shell row and the composer, to tell when it changed. */
   const rowFacts = () =>
     JSON.stringify([
+      handsOff(),
       threadError(),
       waitingOnBackground(),
       rowWord(),
@@ -742,6 +748,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
+  const catchUp = createCatchUp({ after: options.after, changed: () => publishTimeline() });
+
   const publishTimeline = () => {
     linkedUrls.clear();
     namedThreads.clear();
@@ -754,6 +762,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       partialTurn: page?.partialTurn ?? null,
       olderTurnsError: page?.error ?? null,
       unreachable: page?.unreachable ?? null,
+      catchingUp: catchUp.shown(),
       approvalCount: approvals.length,
       approvals,
       activeApprovalId: approvals[approvalIndex]?.requestId ?? null,
@@ -785,6 +794,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       marked,
       threadEffort,
       ...(options.cannotResume ? { cannotResume: options.cannotResume } : {}),
+      handoffPending: handsOff(),
       parent: parentThread(),
       paneWidth,
       nowMs: (options.mcNowMs ?? options.nowMs)(),
@@ -1009,6 +1019,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ]
       : []),
     ...othersCommands(),
+    ...noticeCommands(),
   ];
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
@@ -1102,10 +1113,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           const parse = latest?.type === "dynamic_tool" ? parseToolResult : parseCommandOutput;
           now.output = parse(output);
           publishTimeline();
-          if (openedCommand === id) {
-            openedCommand = null;
-            revealOpened(id);
-          }
+          revealAnswered(id);
           syncCommand(id);
         },
         () => {
@@ -1116,6 +1124,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           now.failed = true;
           now.key = "";
           publishTimeline();
+          revealAnswered(id);
         },
       );
     };
@@ -1146,6 +1155,26 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     setView({ openCommands: open });
     openedCommand = id;
     syncCommand(id);
+  };
+
+  /** What a click opens or closes stays where it is on screen (`heldRow.ts`). */
+  const holdRow = (action: string, payload: unknown) => {
+    const hold = heldRow(timeline?.items ?? [], action, payload);
+    if (!hold) return;
+    scrollSeq += 1;
+    state.set("timelineScroll", { seq: scrollSeq, to: null, by: 0, page: 0, reveal: null, hold });
+  };
+
+  const toggleThought = (id: string) => {
+    setView({ openThoughts: toggled(view.openThoughts, id) });
+    if (view.openThoughts.has(id)) revealOpened(id);
+  };
+
+  /** Shows what a call the user just opened came to: its output, or that there is none to be had. */
+  const revealAnswered = (id: string) => {
+    if (openedCommand !== id) return;
+    openedCommand = null;
+    revealOpened(id);
   };
 
   /** Scrolls until what the call opened into is in view, unless its own row has left the view. */
@@ -1418,6 +1447,29 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const line = timeline.items.find((entry) => entry.key === held.id)?.marked ?? 0;
     requestScroll(null, 0, 0, { key: held.id, line });
     return true;
+  };
+
+  /** The keyboard's way to the prompt HAL-C2 sent for itself (after a restart), and back. */
+  const noticeCommands = (): PaletteCommand[] => {
+    const id = latestPromptNotice(detail?.activities ?? []);
+    if (id === null) return [];
+    const open = view.expandedMessages.has(id);
+    return [
+      {
+        id: "notice-prompt",
+        title: open ? "Fold what HAL-C2 told the agent" : "Show what HAL-C2 told the agent",
+        keywords: "restart resumed notice prompt",
+        action: open ? "timeline.message.toggle" : "timeline.notice.show",
+        payload: { id },
+      },
+    ];
+  };
+  const showNotice = (id: string) => {
+    view = { ...view, expandedMessages: new Set(view.expandedMessages).add(id) };
+    showRow(
+      (row) => row.kind === "work" && row.groupedEntries.some((entry) => entry.id === id),
+      null,
+    );
   };
 
   const showNewer = () => {
@@ -2828,6 +2880,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const left = { id: detail?.id, turns: checkpoints(), folded: foldedFiles };
     detail = next.detail;
     page = next.threadPage;
+    // While the connection itself is lost, that is what the user is told.
+    catchUp.follow(detail?.id ?? null, page?.catchingUp === true && options.offline?.() !== true);
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
       marked = null;
@@ -2887,6 +2941,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const dispatch = (action: string, payload: unknown): boolean => {
+    holdRow(action, payload);
     switch (action) {
       // Chords the prompt shares (^A, ^R, ↑/↓, ^U, ^Y, Space) decline when
       // there is nothing to act on, so the key reaches the focused field.
@@ -3046,6 +3101,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "command.toggle":
         toggleCommand(String(field(payload, "id")));
         return true;
+      case "reasoning.toggle":
+        toggleThought(String(field(payload, "id")));
+        return true;
       case "timeline.fold.toggle":
         toggleFold(String(field(payload, "id")));
         return true;
@@ -3102,6 +3160,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         else store.setStatus("Clipboard not supported by this terminal.", "warning");
         return true;
       }
+      case "timeline.notice.show":
+        showNotice(String(field(payload, "id")));
+        return true;
       case "timeline.message.toggle":
         setView({ expandedMessages: toggled(view.expandedMessages, String(field(payload, "id"))) });
         return true;
@@ -3361,6 +3422,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       child?.stop();
       away.follow(new Set());
       automations.dispose();
+      catchUp.stop();
       if (copiedTimer) clearTimeout(copiedTimer);
       dropCommandOutputs();
       stopDiagrams();

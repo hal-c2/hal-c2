@@ -15,7 +15,7 @@ import {
   type ShownLine,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { snapshot } from "../world.ts";
+import { pressKey, snapshot } from "../world.ts";
 import {
   openFold,
   resultParts,
@@ -183,7 +183,9 @@ step(
     await runs(ctx, "  \n ");
     expect(plain(lastOf(ctx, "work").lines[0]!.text)).toContain("Ran command");
     await settleRun(ctx, "completed", 30);
+    // The turn's heading stays in place, so its last work is further down.
     await openFold(ctx);
+    await pressKey(ctx, "Ctrl+End");
     await opens(ctx, "Ran 2 commands");
     const labels = itemsOf(ctx, "work").flatMap((item) => linesOf(item));
     expect(labels.filter((row) => /^\$ +(?:✓|$)/.test(row))).toEqual([]);

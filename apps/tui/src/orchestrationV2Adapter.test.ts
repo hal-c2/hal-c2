@@ -717,6 +717,76 @@ describe("orchestration V2 TUI presentation", () => {
     ]);
   });
 
+  it("says HAL-C2 sent a restart's prompt an older MC stored as an agent's, naming no agent", () => {
+    const message = (id: string, fields: object) => ({
+      id,
+      threadId,
+      runId: null,
+      role: "user",
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "agent",
+      creationSource: "server",
+      ...fields,
+    });
+    const { messages } = presentTuiThread({
+      ...projection(),
+      messages: [message("resumed", {}), message("sent", { senderThreadId: "thread:child" })],
+    } as never);
+    expect(
+      messages.map((entry) => (entry as { sentByHalC2?: boolean }).sentByHalC2 ?? false),
+    ).toEqual([true, false]);
+  });
+
+  it("draws neither a restart's prompt nor a model change with their control characters", () => {
+    const run = RunId.make("run-1");
+    const notification = {
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "HAL-C2 restarted and resumed this turn",
+    };
+    const base = projection();
+    const [visible] = base.visibleTurnItems;
+    const items = [
+      { ...visible!.item, id: "notice", type: "notification", ...notification },
+      {
+        ...visible!.item,
+        id: "typed",
+        type: "user_message",
+        messageId: "typed",
+        selectionChange: "High \u001b[31m→ Low",
+      },
+    ];
+    const message = {
+      threadId,
+      runId: run,
+      role: "user",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const shown = presentTuiThread({
+      ...base,
+      turnItems: items,
+      visibleTurnItems: items.map((item, position) => ({ ...visible!, position, item })),
+      messages: [
+        { ...message, id: "m1", text: "Continue \u001b]52;c;eA==\u0007here", notification },
+        { ...message, id: "typed", text: "Go", createdBy: "user" },
+      ],
+    } as never);
+    const { turnItem } = shown.activities.find((entry) => (entry.id as string) === "notice")!
+      .payload as { turnItem: { prompt: string } };
+    expect(turnItem.prompt).toStartWith("Continue ");
+    const { selectionChange } = shown.messages.at(-1) as { selectionChange?: string };
+    expect(selectionChange).toStartWith("High ");
+    for (const text of [turnItem.prompt, selectionChange!])
+      for (const character of ["\u001b", "\u0007"]) expect(text).not.toContain(character);
+  });
+
   it("names the model that answered a run on its replies when it is not the pick", () => {
     const base = projection();
     const run = (id: string, model: string, appliedModel?: string) => ({

@@ -196,6 +196,8 @@ export interface TuiThreadPage {
   readonly error?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); the cluster client says so. */
   readonly unreachable?: string | null;
+  /** The MC still sends what the thread missed while this client was away. */
+  readonly catchingUp?: boolean;
 }
 
 export function historyToPage(
@@ -877,8 +879,9 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /**
    * Reads settled threads the shell left out (`TuiShellSnapshot.settledLeftOut`) into it: the
    * next older ones of some projects, those whose title has the query, or threads by id.
+   * Gives the ids of those it read.
    */
-  readonly readSettledThreads: (ask: SettledAsk) => Promise<void>;
+  readonly readSettledThreads: (ask: SettledAsk) => Promise<ReadonlyArray<string>>;
   /**
    * What the MC has under a thread id the list does not show, and lists it if it is an
    * older settled one the shell left out: "missing" when it has no
@@ -975,9 +978,9 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<void>;
   /**
    * Stop a thread's run and what it delegated (`run.interrupt`, `stopDelegated`):
-   * `runId`, else the one `interruptibleRun` names; nothing is sent when there is none.
+   * `runId`, else the one `interruptibleRun` names. False when there is none: nothing is sent.
    */
-  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
+  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<boolean>;
   /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
   readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
   /** Stop one subagent the provider runs in `runId`, and nothing else (`subagent.stop`). */
@@ -1552,10 +1555,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     subscribeThread: (threadId, onThread) =>
       readThread(threadId, (state) => {
         if (Option.isSome(state.data)) {
-          onThread(
-            presentTuiThread(state.data.value),
-            historyToPage(state.history, state.data.value.runs),
-          );
+          onThread(presentTuiThread(state.data.value), {
+            ...historyToPage(state.history, state.data.value.runs),
+            catchingUp: state.status === "synchronizing",
+          });
         }
       }),
 
@@ -1771,7 +1774,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         interruptThreadTurn({
           threadId,
           ...(runId === undefined ? {} : { runId: RunId.make(runId) }),
-        }).pipe(Effect.asVoid),
+          // A command the MC took has a sequence of its own; 0 is no command sent.
+        }).pipe(Effect.map(({ sequence }) => sequence > 0)),
       ),
 
     stopWithoutRun: (threadId) =>

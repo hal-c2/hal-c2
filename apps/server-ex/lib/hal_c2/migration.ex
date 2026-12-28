@@ -157,7 +157,7 @@ defmodule HalC2.Migration do
   # `ps` runs with fixed arguments and a pid of digits, never through a shell.
   # sobelow_skip ["CI.System"]
   defp command(pid) do
-    with ps when ps != nil <- System.find_executable("ps"),
+    with ps when ps != nil <- HalC2.Executable.find("ps"),
          {out, 0} <- System.cmd(ps, ["-o", "comm=", "-p", pid], stderr_to_stdout: true),
          [name | _] <- out |> String.trim() |> Path.basename() |> String.split(".", parts: 2) do
       if name != "", do: name

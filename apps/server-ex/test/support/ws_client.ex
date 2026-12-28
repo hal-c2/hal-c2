@@ -102,7 +102,25 @@ defmodule HalC2.Test.WsClient do
   the mailbox it found, so a regression fails instead of hanging.
   """
   def await_mailbox(pid, count, attempts \\ 200) do
-    {:message_queue_len, len} = Process.info(pid, :message_queue_len) || {:message_queue_len, 0}
+    await_queued(pid, count, attempts, fn ->
+      {:message_queue_len, len} = Process.info(pid, :message_queue_len) || {:message_queue_len, 0}
+      len
+    end)
+  end
+
+  @doc """
+  `await_mailbox/3` counting only the calls (`GenServer.call/3`) that wait on `pid`, for a
+  process whose own timers land in its mailbox too.
+  """
+  def await_calls(pid, count, attempts \\ 200) do
+    await_queued(pid, count, attempts, fn ->
+      {:messages, messages} = Process.info(pid, :messages) || {:messages, []}
+      Enum.count(messages, &match?({:"$gen_call", _, _}, &1))
+    end)
+  end
+
+  defp await_queued(pid, count, attempts, queued) do
+    len = queued.()
 
     cond do
       len >= count ->
@@ -115,7 +133,7 @@ defmodule HalC2.Test.WsClient do
       true ->
         receive do
         after
-          5 -> await_mailbox(pid, count, attempts - 1)
+          5 -> await_queued(pid, count, attempts - 1, queued)
         end
     end
   end

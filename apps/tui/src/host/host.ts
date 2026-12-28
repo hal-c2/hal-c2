@@ -65,6 +65,7 @@ import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
+import type { SpaceDraftStore } from "./spaceDraftStore.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import type { PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
@@ -81,6 +82,7 @@ import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.t
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
+import { threadWait } from "./spaceAgentLine.ts";
 import { createSpaceController } from "./spaceState.ts";
 import {
   buildTuiLayoutState,
@@ -109,6 +111,7 @@ import { buildTuiSettingsState } from "./settingsState.ts";
 import { buildTuiSidebarState, idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { createSourceControl, SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 import { AGENTS_PANEL, createAgentsPanel } from "./agentsPanel.ts";
+import { createHeavyRuns } from "./heavyRuns.ts";
 import { buildStatusRow } from "./statusState.ts";
 import {
   createTerminalController,
@@ -261,6 +264,8 @@ export interface HostOptions {
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The prompts this device set aside; without it nothing can be stashed. */
   readonly promptStash?: PromptStashStore;
+  /** The text typed on Spaces' pages no MC took; without it, it lasts as long as the client. */
+  readonly spaceDrafts?: SpaceDraftStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -503,6 +508,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    heavyUse: null,
     reviewHeader: null,
     problems: { items: [] },
     connection: { state: "connecting" } satisfies TuiConnectionState,
@@ -636,6 +642,7 @@ export function createHost(options: HostOptions): Host {
     mode: () => mode,
     setMode: (next) => setMode(next),
     nowMs: () => Date.parse(now()),
+    after: (ms, run) => after(ms, run),
     mcNowMs: mcClock.nowMs,
     timestampFormat: () => timestampFormat,
     environmentId: () => environmentId,
@@ -655,6 +662,7 @@ export function createHost(options: HostOptions): Host {
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
+    handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
       composer?.giveBack(threadId, text, records, files),
@@ -902,6 +910,8 @@ export function createHost(options: HostOptions): Host {
     }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
+    if (!prev || prev.shell !== next.shell || prev.selection !== next.selection)
+      heavyRuns.publish();
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
       publishSettings();
     }
@@ -1050,6 +1060,15 @@ export function createHost(options: HostOptions): Host {
     },
     copyToClipboard: options.copyToClipboard,
   });
+  const mayOperate = async () => {
+    const scopes = await client.getSessionScopes?.();
+    return !scopes || effectiveScopes(scopes).has("orchestration:operate");
+  };
+  const track = (request: Promise<unknown>) => {
+    const done = () => void requests.delete(request);
+    requests.add(request);
+    request.then(done, done);
+  };
   const agents = createAgentsPanel({
     store,
     state,
@@ -1075,15 +1094,18 @@ export function createHost(options: HostOptions): Host {
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
-    mayOperate: async () => {
-      const scopes = await client.getSessionScopes?.();
-      return !scopes || effectiveScopes(scopes).has("orchestration:operate");
-    },
-    track: (request) => {
-      const done = () => void requests.delete(request);
-      requests.add(request);
-      request.then(done, done);
-    },
+    mayOperate,
+    track,
+  });
+  const heavyRuns = createHeavyRuns({
+    client,
+    store,
+    state,
+    menu: (spec) => composer!.pick(spec),
+    offline: () => offline(),
+    mayOperate,
+    track,
+    keyName,
   });
 
   /** The selected thread's terminal and file workspace: its worktree, else the project root. */
@@ -1318,6 +1340,7 @@ export function createHost(options: HostOptions): Host {
       (store.getState().shell?.threads ?? []).map((thread) => ({
         id: thread.id,
         title: thread.title,
+        wait: threadWait(thread),
       })),
     moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
@@ -1339,6 +1362,9 @@ export function createHost(options: HostOptions): Host {
       );
     },
     ...(options.projectSections ? { projectSections: options.projectSections } : {}),
+    machineId: () => environmentId,
+    nowMs: () => Date.parse(now()),
+    ...(options.spaceDrafts ? { drafts: options.spaceDrafts } : {}),
     showFile: (projectId, path) => {
       const project = homeProjects().find((entry) => entry.id === projectId);
       if (!project) {
@@ -1673,6 +1699,7 @@ export function createHost(options: HostOptions): Host {
     // load-balancing entries.
     extraCommands: () => [
       ...threadActions.paletteCommands(),
+      ...heavyRuns.commands(),
       ...threadView.paletteCommands(),
       ...detailCommands({
         panelOpen: rightPanel === SOURCE_CONTROL_PANEL,
@@ -2341,6 +2368,7 @@ export function createHost(options: HostOptions): Host {
         if (threadView.dispatch(action, payload)) return true;
         if (sourceControl.dispatch(action, payload)) return true;
         if (agents.dispatch(action, payload)) return true;
+        if (heavyRuns.dispatch(action, payload)) return true;
         if (files.dispatch(action, payload) || addProject.dispatch(action, payload)) return true;
         if (space.dispatch(action, payload)) return true;
         if (cluster.dispatch(action, payload)) return true;
@@ -2384,6 +2412,7 @@ export function createHost(options: HostOptions): Host {
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
+    heavyStop: heavyRuns.offered,
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
     pinning,
@@ -2542,9 +2571,14 @@ export function createHost(options: HostOptions): Host {
     });
     return dispose;
   });
+  let shellSeen = store.getState().shell;
   const unsubscribe = store.subscribe(() => {
     mcClock.follow(store.getState());
     publish();
+    if (store.getState().shell !== shellSeen) {
+      shellSeen = store.getState().shell;
+      space.threadsChanged();
+    }
     composer!.sync();
     features.sync();
     palette.sync();

@@ -8,7 +8,7 @@ import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/compos
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
-import { sectionState } from "../settingsWorld.ts";
+import { listedProjects, sectionState } from "../settingsWorld.ts";
 import {
   block,
   cellAt,
@@ -538,7 +538,12 @@ step("the filter is cleared and every thread is listed again", async (ctx: World
   );
 });
 
+/** The threads in the sidebar, or the projects of the Projects settings page open over it. */
 step("only {string} is listed", async (ctx: World, title: string) => {
+  if (sectionState(ctx).open) {
+    expect(listedProjects(ctx).map((name) => name.split(" · ")[0]!)).toEqual([title]);
+    return;
+  }
   expect(listedTitles(ctx)).toEqual([title]);
 });
 

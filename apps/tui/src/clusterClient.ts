@@ -408,7 +408,7 @@ export function makeClusterClient(
       };
     },
     readSettledThreads: async (ask) => {
-      const asked: Array<Promise<void>> = [];
+      const asked: Array<Promise<ReadonlyArray<string>>> = [];
       if ("projectIds" in ask) {
         const owners = Map.groupBy(
           ask.projectIds.map((id) => projectOwner(id)),
@@ -427,6 +427,7 @@ export function makeClusterClient(
       const answers = await Promise.allSettled(asked);
       const failed = answers.find((answer) => answer.status === "rejected");
       if (failed) throw failed.reason;
+      return answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value : []));
     },
     findThread: async (threadId, environmentId, signal) => {
       const found = await (members.get(environmentId)?.client ?? home).findThread(

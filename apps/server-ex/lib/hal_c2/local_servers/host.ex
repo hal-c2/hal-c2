@@ -182,7 +182,7 @@ defmodule HalC2.LocalServers.Host do
   # sobelow_skip ["CI.System"]
   @spec signal(pos_integer, :TERM | :KILL) :: :ok
   def signal(pid, name) when name in [:TERM, :KILL] and is_integer(pid) and pid > 1 do
-    _ = System.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true)
+    _ = HalC2.Executable.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true)
     :ok
   end
 

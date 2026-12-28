@@ -2,6 +2,7 @@ import { isOrchestrationV2WorkActive } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { OrchestrationThread } from "../connection.ts";
+import { effortName } from "../controls.ts";
 import type { TuiSubagent, TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import type { Store, StoreState } from "../store.ts";
 import {
@@ -10,6 +11,7 @@ import {
   listedAgents,
   type AgentBlock,
   type TuiAgentsState,
+  type AgentEfforts,
 } from "./agentsState.ts";
 import type { PickRequest } from "./composerState.ts";
 
@@ -48,7 +50,7 @@ export function createAgentsPanel(deps: {
    */
   readonly openThread: (threadId: string, options?: { readonly keepFocus?: boolean }) => void;
   /** Interrupt one run of a thread and what it delegated (`run.interrupt`, `stopDelegated`). */
-  readonly interrupt: (threadId: string, runId: string) => Promise<void>;
+  readonly interrupt: (threadId: string, runId: string) => Promise<unknown>;
   /** Stop a worker's thread that has no run: its parent's task still lists it as working. */
   readonly stopWithoutRun: (threadId: string) => Promise<void>;
   /** Stop one subagent of a provider's run, and nothing else (`subagent.stop`). */
@@ -95,6 +97,17 @@ export function createAgentsPanel(deps: {
     );
   };
 
+  /** The effort of each worker's own thread, with the model it was chosen for. */
+  const efforts = (shell: StoreState["shell"]): AgentEfforts =>
+    new Map(
+      (shell?.threads ?? []).flatMap((thread) => {
+        const effort = effortName(thread.modelSelection);
+        return effort === null
+          ? []
+          : [[thread.id as string, { model: thread.modelSelection.model, effort }] as const];
+      }),
+    );
+
   /** On a worker's own thread: the thread that started it, the way back. */
   const parentId = (): string | null => {
     const { detail, shell } = store.getState();
@@ -113,6 +126,7 @@ export function createAgentsPanel(deps: {
       agents,
       blocks: blocks(shell),
       branches: branches(shell),
+      efforts: efforts(shell),
       selectedId,
       nowMs: deps.nowMs(),
       width: size.width,

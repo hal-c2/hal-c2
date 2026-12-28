@@ -901,7 +901,7 @@ Feature: The MC working with its host machine
     Then File Explorer opens the folder "C:\work\shop"
 
   # Upstream #36327: a stalled network mount leaves other MC requests available.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A stalled network mount leaves other MC requests available
     Given a tool launch waits for a network directory on the executable search path
     When the user opens a different thread
@@ -915,7 +915,7 @@ Feature: The MC working with its host machine
     Then Explorer opens "C:\projects\app" directly on the drive
 
   # Upstream #33107: boot-started linux servers offer and open the file manager.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario: A Linux MC started at boot can reveal files after login
     Given the MC started before a graphical session existed
     When the user signs in to the desktop and chooses to reveal a file

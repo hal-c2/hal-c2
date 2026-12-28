@@ -185,7 +185,7 @@ Feature: Approvals and agent questions
   Scenario: A decline that fails sends nothing
     Given the agent is waiting for the user to approve a command
     And the environment refuses the decline
-    When the user sends a message
+    When the user sends a message instead of deciding
     Then the message is not sent and stays in the composer
     And the user is told the approval could not be declined
 
