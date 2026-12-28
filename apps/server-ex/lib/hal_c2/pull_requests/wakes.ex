@@ -29,8 +29,8 @@ defmodule HalC2.PullRequests.Wakes do
   are on, so nothing is lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
   it the same way, link by link: while that host's bundled plugin is off, the
   link's news — news recorded before it was turned off included — wakes nothing
-  and is not marked heard, so turning the plugin back on tells it at the next
-  check; the link and its subscription stay. Sync is not gated by the wakes
+  and is not marked heard; the link and its subscription stay. This process follows
+  the plugin host and sweeps once such a plugin runs again, which tells it. Sync is not gated by the wakes
   switch: links stay fresh for the UI, and a delegated child's handover still
   runs. A host whose plugin is off answers no summaries, so its links are not
   synced then (`HalC2.PullRequests.summaries/1`); this gate is what stops the
@@ -111,7 +111,7 @@ defmodule HalC2.PullRequests.Wakes do
     # for an off-to-on turn (or from not knowing, when one may have been
     # missed or rows were held while Settings was down), never for an
     # unrelated write while they are on.
-    {:ok, %{wakes_enabled: known_wakes(), holds: %{}}, {:continue, :sweep}}
+    {:ok, %{wakes_enabled: known_wakes(), holds: %{}, hosts: MapSet.new()}, {:continue, :sweep}}
   end
 
   # Before the settings watch was kept in Settings itself, older releases held
@@ -121,18 +121,27 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def code_change(_old_vsn, nil, _extra) do
     send(self(), :watch_settings)
-    {:ok, %{wakes_enabled: nil, holds: %{}}}
+    send(self(), :watch_plugins)
+    {:ok, %{wakes_enabled: nil, holds: %{}, hosts: MapSet.new()}}
   end
 
   def code_change(_old_vsn, state, _extra) do
     {monitor, state} = Map.pop(state, :settings)
     if is_reference(monitor), do: Process.demonitor(monitor, [:flush])
-    {:ok, state |> Map.put_new(:wakes_enabled, nil) |> Map.put_new(:holds, %{})}
+    # An older release did not follow the plugin host. It may be suspended for the same
+    # upgrade, so that waits for the next message too.
+    unless is_map_key(state, :hosts), do: send(self(), :watch_plugins)
+
+    {:ok,
+     state
+     |> Map.put_new(:wakes_enabled, nil)
+     |> Map.put_new(:holds, %{})
+     |> Map.put_new(:hosts, MapSet.new())}
   end
 
   @impl true
   def handle_continue(:sweep, state) do
-    {:noreply, check_all(state), :hibernate}
+    {:noreply, state |> watch_plugins() |> check_all(), :hibernate}
   end
 
   @impl true
@@ -184,6 +193,19 @@ defmodule HalC2.PullRequests.Wakes do
     {:noreply, next, :hibernate}
   end
 
+  # A host plugin that runs (again): the news of its links was not marked heard while it
+  # did not, and no row changes to say so. The list comes on every change of any plugin.
+  def handle_info({:hal_c2_plugins, mc, list}, state) when mc == node() do
+    hosts = running_hosts(list)
+    known = Map.get(state, :hosts, MapSet.new())
+    next = Map.put(state, :hosts, hosts)
+    next = if MapSet.subset?(hosts, known), do: next, else: check_all(next)
+    {:noreply, next, :hibernate}
+  end
+
+  def handle_info(:watch_plugins, state),
+    do: {:noreply, state |> watch_plugins() |> check_all(), :hibernate}
+
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) when mc == node() do
     if map_size(state.holds) == 0 do
       {:noreply, check_rows(rows, state), :hibernate}
@@ -223,6 +245,22 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # The plugin host's first scan is over once it answers, so a sweep after this reads the
+  # gates of the plugins as the user left them.
+  defp watch_plugins(state) do
+    if Process.whereis(HalC2.Plugins),
+      do: Map.put(state, :hosts, running_hosts(HalC2.Plugins.subscribe(self()))),
+      else: state
+  end
+
+  defp running_hosts(list) do
+    MapSet.new(
+      for %{"id" => id, "status" => "running", "kinds" => kinds} <- list,
+          "gitHost" in kinds,
+          do: id
+    )
+  end
 
   # Whether a thread may be woken now, read again for every thread: what this
   # process last heard of the user's switch (`known`, its `wakes_enabled`)
