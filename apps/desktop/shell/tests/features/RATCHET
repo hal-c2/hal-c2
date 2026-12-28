@@ -4493,6 +4493,7 @@ timeline/markdown.feature: Inline code stays whole and reads as written
 timeline/markdown.feature: Line wrap in a code block can be turned off and on
 timeline/markdown.feature: Markup in a message is shown as it was written
 timeline/markdown.feature: Punctuation after a bare web address stays outside the link [http://localhost:3000, ,]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com, 。]
 timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, ...]
 timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, .]
 timeline/markdown.feature: Select All in a code block's right-click menu selects its code
