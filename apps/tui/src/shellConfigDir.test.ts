@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
-import { resolvePromptStashDir, resolveShellConfigDir } from "./shellConfigDir.ts";
+import {
+  resolvePromptStashDir,
+  resolveShellConfigDir,
+  resolveSpaceDraftsDir,
+} from "./shellConfigDir.ts";
 
 const resolve = (env: Record<string, string>) =>
   resolveShellConfigDir({ env, homeDir: "/home/me", platform: "linux" });
@@ -35,5 +39,9 @@ describe("resolvePromptStashDir", () => {
       "/home/me/.local/share/hal-c2/tui/stash",
     );
     expect(dir({ HAL_C2_HOME: "/srv/hal-c2" })).toBe("/srv/hal-c2/data/tui/stash");
+    const env = { HAL_C2_HOME: "/srv/hal-c2" };
+    expect(resolveSpaceDraftsDir({ env, homeDir: "/home/me", platform: "linux" })).toBe(
+      "/srv/hal-c2/data/tui/space-drafts",
+    );
   });
 });
