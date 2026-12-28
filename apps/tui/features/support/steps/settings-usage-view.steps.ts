@@ -144,7 +144,8 @@ function usageMachines(ctx: SettingsWorld): Map<string, Machine> {
         ...usageBucket(input.untilDay, provider, costUsd),
         ...(unpriced ? UNPRICED : {}),
       });
-      sources.push(usageSource(host, provider, `/home/sam/.${provider}`));
+      if (provider !== machine.provider)
+        sources.push(usageSource(host, provider, `/home/sam/.${provider}`));
     }
     if (sharedDirectory.has(ctx)) {
       buckets.push(usageBucket(input.untilDay, "claude", 7.77));
