@@ -49,8 +49,7 @@ export const MOVED = "The table changed meanwhile: pick the place again.";
 const DELETED = "This block was deleted meanwhile.";
 
 /** Kinds shown, and so edited, as they are written. */
-export const asSource = (kind: SpaceBlockKind) =>
-  kind === "raw" || kind === "table" || kind === "code";
+const asSource = (kind: SpaceBlockKind) => kind === "raw" || kind === "table" || kind === "code";
 
 /** Whether the field is one line for text of many, its line breaks written `\n`. */
 export const escapesLines = (field: SpaceField): boolean => {

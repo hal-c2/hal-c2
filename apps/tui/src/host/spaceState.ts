@@ -85,7 +85,7 @@ import {
   type SpacePart,
   type SpaceSaving,
 } from "./spaceEdits.ts";
-import { asSource, escapesLines, type SpaceField } from "./spaceFields.ts";
+import { escapesLines, type SpaceField } from "./spaceFields.ts";
 import { createSpaceImageView, type TuiSpaceImage, webImageUrl } from "./spaceImageView.ts";
 import { indentSteps } from "./spaceListIndent.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";

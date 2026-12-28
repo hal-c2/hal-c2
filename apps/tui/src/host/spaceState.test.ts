@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
+import type { ThreadWait } from "./spaceAgentLine.ts";
 import type { SpacePresenceViewer } from "@hal-c2/contracts";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
@@ -908,8 +909,13 @@ describe("a page's agent", () => {
       },
     ] as const;
 
-  const onRoadmap = (...rows: Array<readonly [string, string, Record<string, unknown>]>) => {
-    const t = inResearch([page("p1", "Roadmap"), ...rows]);
+  const onRoadmap = (...rows: Array<readonly [string, string, Record<string, unknown>]>) =>
+    watching({}, ...rows);
+  const watching = (
+    extra: Partial<SpaceControllerOptions>,
+    ...rows: Array<readonly [string, string, Record<string, unknown>]>
+  ) => {
+    const t = inResearch([page("p1", "Roadmap"), ...rows], undefined, extra);
     t.select("page:p1");
     t.controller.dispatch("space.activate", {});
     return t;
@@ -924,6 +930,29 @@ describe("a page's agent", () => {
     t.controller.dispatch("space.openAgentThread", {});
     expect(t.opened).toEqual(["t1"]);
     expect(t.statuses).toEqual(["The agent's thread is not available."]);
+  });
+
+  test("a question of its subagent is opened where it is answered, until it is", () => {
+    let wait: ThreadWait | null = null;
+    const t = watching({ threads: () => [{ id: "t1", title: "Work", wait }] }, agent());
+    expect(t.view()).toMatchObject({ status: "ready" });
+    wait = { kind: "secret", threadId: "t1-child" };
+    t.controller.threadsChanged();
+    expect(t.view().status).toBe("waiting");
+    expect(t.view().message).toStartWith("The agent waits for a secret from you · o opens");
+    t.controller.dispatch("space.pressMessage", {});
+    expect(t.opened).toEqual(["t1-child"]);
+    // An agent that has ended waits for nobody, whatever its thread does next.
+    t.send("space:s1", events([11, "pageAgent", "p1", { s: { status: "completed" } }]));
+    expect(t.view().status).toBe("ready");
+    t.controller.dispatch("space.openAgentThread", {});
+    expect(t.opened).toEqual(["t1-child", "t1"]);
+  });
+
+  test("a click on what a page without an agent says does nothing", () => {
+    const t = onRoadmap();
+    t.controller.dispatch("space.pressMessage", {});
+    expect([t.opened, t.statuses]).toEqual([[], []]);
   });
 
   test("a second ask is not started while one is working", () => {

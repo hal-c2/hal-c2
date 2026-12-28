@@ -220,7 +220,7 @@ export function createSpaceEdits(options: {
     },
     drafts: (machineId, spaceId) => {
       const here: SpaceDraft[] = [];
-      for (const { draft, sending } of [...typed.values()]) {
+      for (const { draft, sending } of typed.values()) {
         if (sending || draft.spaceId !== spaceId) continue;
         if (draft.machineId !== null && machineId !== null && draft.machineId !== machineId) {
           continue;
