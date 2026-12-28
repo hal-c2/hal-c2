@@ -875,11 +875,11 @@ defmodule HalC2.Editors do
     do: session != nil and Enum.any?(["DISPLAY", "WAYLAND_DISPLAY"], &Map.has_key?(session, &1))
 
   # An MC started before the user logged in to the desktop has no display of its own, but
-  # the login hands its display to systemd's user manager. The display variables it keeps,
-  # or nil when there is nothing to ask: the MC has a display, the host is not a Linux
-  # desktop, or systemd cannot say in time.
+  # the login hands its display to systemd's user manager, with the session bus a file
+  # manager is reached over. Those it keeps, or nil when there is nothing to ask: the MC
+  # has a display, the host is not a Linux desktop, or systemd cannot say in time.
   defp session_display do
-    if own_display?(), do: nil, else: session_variables(@display)
+    if own_display?(), do: nil, else: session_variables(@display ++ @session_bus)
   end
 
   # Those of `names` the systemd user manager keeps, or nil when there is nothing to ask:

@@ -915,7 +915,7 @@ Feature: The MC working with its host machine
     Then Explorer opens "C:\projects\app" directly on the drive
 
   # Upstream #33107: boot-started linux servers offer and open the file manager.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario: A Linux MC started at boot can reveal files after login
     Given the MC started before a graphical session existed
     When the user signs in to the desktop and chooses to reveal a file
