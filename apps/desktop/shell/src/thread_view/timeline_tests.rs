@@ -758,6 +758,30 @@ fn a_message_says_how_it_reached_the_agent() {
     }
 }
 
+// runs-and-queue.feature: a queued message shows once it reached the agent,
+// in whatever order the run's end and its start time come.
+#[test]
+fn a_cancelled_queued_message_shows_only_if_its_run_started() {
+    let started = json!({"startedAt": "2026-09-23T09:59:00Z"});
+    let cancelled = json!({"status": "cancelled"});
+    for (changes, shown) in [
+        (vec![&cancelled], false),
+        (vec![&started, &cancelled], true),
+        (vec![&cancelled, &started], true),
+    ] {
+        let mut w = World::new();
+        w.open();
+        let run = w.start_run(None, "queued");
+        let message = format!("message:{run}");
+        w.set("turn-item", &message, json!({"inputIntent": "queued_turn"}));
+        assert!(w.tl.index_of(&message).is_some());
+        for change in &changes {
+            w.set("run", &run, (*change).clone());
+        }
+        assert_eq!(w.tl.index_of(&message).is_some(), shown, "{changes:?}");
+    }
+}
+
 // streaming.feature: the stamps and the full time.
 #[test]
 fn a_message_is_stamped_by_its_day() {
