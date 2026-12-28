@@ -18,6 +18,7 @@ import {
   type ThreadWorld,
 } from "../threadWorld.ts";
 import {
+  addFileChange,
   addItem,
   itemsOf,
   lastOf,
@@ -452,22 +453,22 @@ step("the parent receives only the child's result", async (ctx: TurnWorld) => {
 
 // --- An ACP edit ------------------------------------------------------------------------------------
 
-// The agent named the text it replaced and the text it wrote, and sent no patch.
-const OLD = "  return subtotal;";
-const NEW = "  const tax = subtotal * rate;\n  return subtotal + tax;";
+// The agent named the text it replaced and the text it wrote, and sent no patch: the MC made one.
+const CART_DIFF = [
+  "diff --git a/src/cart.ts b/src/cart.ts",
+  "--- a/src/cart.ts",
+  "+++ b/src/cart.ts",
+  "@@ -1,1 +1,2 @@",
+  "-  return subtotal;",
+  "+  const tax = subtotal * rate;",
+  "+  return subtotal + tax;",
+].join("\n");
 
 step(
   "an ACP agent edits a file by giving the old text and the new text",
   async (ctx: TurnWorld) => {
     await startRun(ctx);
-    await addItem(ctx, "file_change", {
-      id: "edit",
-      fileName: "src/cart.ts",
-      diffStr: "",
-      oldStr: OLD,
-      newStr: NEW,
-      status: "completed",
-    });
+    await addFileChange(ctx, CART_DIFF, { id: "edit", fileName: "src/cart.ts" });
     await endRun(ctx, 0, "completed", 5);
   },
 );
@@ -496,7 +497,7 @@ step("the diff shows the replaced lines", async (ctx: TurnWorld) => {
   expect(diffState(ctx)).toMatchObject({
     open: true,
     status: "ready",
-    title: "diff · src/cart.ts",
+    title: "diff · one tool call · src/cart.ts",
   });
   expect(diffState(ctx).files.map((file) => file.path)).toEqual(["src/cart.ts"]);
   const rows = (await objectRows(ctx, "diffViewer")).join("\n");
@@ -506,8 +507,8 @@ step("the diff shows the replaced lines", async (ctx: TurnWorld) => {
 });
 
 step("the diff is not empty just because the agent sent no patch", (ctx: TurnWorld) => {
-  // No patch came with the item: the lines are the old text removed and the new text added.
-  expect(diffState(ctx).files[0]!.body.split("\n").slice(2)).toEqual([
+  // The MC made the patch: the lines are the old text removed and the new text added.
+  expect(diffState(ctx).files[0]!.body.split("\n").slice(3)).toEqual([
     "@@ -1,1 +1,2 @@",
     "-  return subtotal;",
     "+  const tax = subtotal * rate;",

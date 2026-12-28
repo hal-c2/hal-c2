@@ -73,6 +73,46 @@ defmodule HalC2.StreamsColdTest do
              })
   end
 
+  test "a file change of a run gone cold still gives its diff; one that holds text gives none" do
+    diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"
+
+    change = fn text ->
+      %{
+        "s" => %{
+          "runId" => "r0",
+          "threadId" => "th",
+          "type" => "file_change",
+          "status" => "completed",
+          "diffStr" => text
+        }
+      }
+    end
+
+    {:ok, _} =
+      Streams.commit("th", :thread, [
+        {"run", "r0", %{"s" => %{"id" => "r0", "ordinal" => 0, "status" => "running"}}},
+        {"turn-item", "r0-edit", change.(diff)},
+        {"turn-item", "r0-old", change.("The file a has been updated.")}
+      ])
+
+    {:ok, _} =
+      Streams.commit("th", :thread, [{"run", "r0", %{"s" => %{"status" => "completed"}}}])
+
+    for i <- 1..8, do: run("th", i, 3)
+    assert StreamState.get(Streams.state("th"), "turn-item")["r0-edit"] == nil
+
+    ask = fn id ->
+      HalC2.Orchestration.handle("orchestration.getFileChangeDiff", %{
+        "threadId" => "th",
+        "itemId" => id
+      })
+    end
+
+    assert ask.("r0-edit") == {:ok, %{"diff" => diff}}
+    assert {:error, %{"message" => "That tool call has no diff in this thread."}} = ask.("r0-old")
+    assert {:error, _} = ask.("gone")
+  end
+
   # ACP providers put a running command's output on the item and never write a tail.
   test "a running command with output on the item and no tail gives that output" do
     {:ok, _} =

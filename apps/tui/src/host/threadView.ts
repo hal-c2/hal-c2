@@ -52,6 +52,7 @@ import { chunk, styled } from "./styledText.ts";
 import { drawnLabel, drawnRows, hasRtl, proseChunks, readsRtl } from "./textDirection.ts";
 import type { AssistantCitation, OrchestrationV2ThreadFindMatch } from "@hal-c2/contracts";
 import { locateCitation, renderedReply } from "../citation.ts";
+import { workspaceRelative } from "../toolSummary.ts";
 import { deriveTimelineEntries, type FoldableRow, type TimelineRow } from "../timeline.ts";
 import type { WorkLogEntry } from "../worklog.ts";
 import { parseThreadLink } from "../threadLinks.ts";
@@ -143,6 +144,8 @@ export interface ThreadViewOptions {
   readonly ownChangesSettled?: (threadId: string) => Promise<void>;
   /** The diff or image view opened or closed over the conversation pane. */
   readonly paneReplacedChanged?: () => void;
+  /** Show a file of the thread's workspace, over whatever has the conversation pane. */
+  readonly openFile?: (path: string) => void;
   /** This device's muted threads (default: kept for this run only). */
   readonly mutedThreads?: MutedThreadsStore | undefined;
   /** Put text on the terminal's clipboard; false when the terminal refuses. */
@@ -176,6 +179,8 @@ export interface ThreadView {
   readonly resize: () => void;
   /** The diff or image view has the conversation pane. */
   readonly paneReplaced: () => boolean;
+  /** The diff viewer is open, under the file browser too. */
+  readonly diffOpen: () => boolean;
   /** Open the diff viewer on a diff that is not a checkpoint's (a base ref compare). */
   readonly showReview: (review: DiffReview) => void;
   /** The user stopped this turn from this client. */
@@ -316,7 +321,31 @@ export interface DiffReview {
   /** The scope as the title names it: "main…feature/tax · no whitespace". */
   readonly label: string;
   readonly load: () => Promise<ReviewDiff>;
+  /** What the viewer says when there is nothing to show (default: "no changes"). */
+  readonly empty?: string;
+  /** The tool call whose diff it is. */
+  readonly call?: {
+    readonly id: string;
+    /** Where the call worked: its files open from their names while the thread is still there. */
+    readonly workspace: Workspace;
+  };
 }
+
+/** A folder and its project, which says the machine: two can have the same path. */
+interface Workspace {
+  readonly projectId: string | null;
+  readonly root: string | null;
+}
+
+/** What the viewer says of a call's diff that is not known to be in the files. */
+const UNAPPLIED: Readonly<Record<string, string>> = {
+  failed: "This edit failed and was not applied.",
+  cancelled: "This edit was stopped and may not have been applied.",
+  interrupted: "This edit was stopped and may not have been applied.",
+  pending: "This edit has not finished.",
+  running: "This edit has not finished.",
+  waiting: "This edit has not finished.",
+};
 
 /** The files a cut diff names without their lines; the rest are counted. */
 const UNSHOWN_FILES_CAP = 12;
@@ -695,11 +724,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const held = commandOutputs.get(id);
         return held?.failed ? { failed: true } : (held?.output ?? null);
       },
-      workspaceRoot:
-        detail?.worktreePath ??
-        store.getState().shell?.projects.find((project) => project.id === detail?.projectId)
-          ?.workspaceRoot ??
-        null,
+      workspaceRoot: workspaceRoot(),
     });
     state.set("timeline", timeline);
     shownRow = rowFacts();
@@ -852,8 +877,20 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** Numbers the fetches, so a reply that is not for the newest one is dropped. */
   let commandSeq = 0;
 
-  /** The command's turn item as the thread holds it now. */
-  const commandItem = (id: string): Record<string, unknown> | null => {
+  /** The folder the thread works in: its worktree, else its project's. */
+  const workspaceRoot = (): string | null =>
+    detail?.worktreePath ??
+    store.getState().shell?.projects.find((project) => project.id === detail?.projectId)
+      ?.workspaceRoot ??
+    null;
+
+  const workspace = (): Workspace => ({
+    projectId: detail?.projectId ?? null,
+    root: workspaceRoot(),
+  });
+
+  /** The call's turn item as the thread holds it now. */
+  const callItem = (id: string): Record<string, unknown> | null => {
     for (const activity of detail?.activities ?? []) {
       const item = (activity.payload as { turnItem?: Record<string, unknown> } | null)?.turnItem;
       if (item?.id === id) return item;
@@ -867,7 +904,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    */
   const syncCommand = (id: string) => {
     if (!detail || !view.openCommands.has(id)) return;
-    const item = commandItem(id);
+    const item = callItem(id);
     const key = `${String(item?.status)}:${String(item?.outputSize ?? "")}`;
     const held = commandOutputs.get(id);
     if (held?.key === key) return;
@@ -877,7 +914,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       const current = commandOutputs.get(id);
       if (current) current.timer = null;
       if (!detail || !view.openCommands.has(id)) return;
-      const latest = commandItem(id);
+      const latest = callItem(id);
       const latestKey = `${String(latest?.status)}:${String(latest?.outputSize ?? "")}`;
       const threadId = detail.id;
       const seq = ++commandSeq;
@@ -2023,6 +2060,36 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   // --- diff viewer -------------------------------------------------------
 
+  /** The workspace the shown call's files are in; null once the thread works in another. */
+  const callRoot = (): string | null => {
+    const then = diff.review?.call?.workspace;
+    const now = workspace();
+    return then && then.projectId === now.projectId && then.root === now.root ? now.root : null;
+  };
+
+  /** What the shown call's own state says of its diff. */
+  const callNote = (): string => {
+    const call = diff.review?.call;
+    return UNAPPLIED[String(call && callItem(call.id)?.status)] ?? "";
+  };
+
+  /** What the open viewer took from the thread for the call it shows, to know when that changed. */
+  let shownCall: string | null = null;
+  const callFacts = () => (diff.review?.call ? `${callRoot()}\n${callNote()}` : null);
+
+  /**
+   * Where a file the diff names is in the thread's workspace, for a diff whose names open files
+   * (an agent may name them by absolute path); null for one outside it, or one it deleted. The MC
+   * reads a path that starts with `~` from the home folder.
+   */
+  const openPath = (file: { path: string; change: DiffChange | null }): string | null => {
+    const root = callRoot();
+    if (!root || file.change === "deleted") return null;
+    const path = workspaceRelative(file.path, root);
+    const outside = /^(?:[A-Za-z]:)?[\\/]|^~(?:[\\/]|$)|(?:^|[\\/])\.\.(?:[\\/]|$)/;
+    return outside.test(path) ? null : path;
+  };
+
   const publishDiff = () => {
     const list = checkpoints();
     const checkpoint = diff.index > 0 ? list[Math.min(diff.index - 1, list.length - 1)] : null;
@@ -2040,7 +2107,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     // The files past the cut: what happened to them is known before their lines are.
     const unshown = cut ? (diff.preview?.files ?? []).filter((file) => !listed.has(file.path)) : [];
     const omitted = shown && diff.preview?.truncated === true && diff.preview.files === null;
+    shownCall = callFacts();
     const notice = [
+      shown ? callNote() : "",
       shown ? (diff.preview?.notice ?? "") : "",
       cut ? "Too large to show whole: the last changes have no lines." : "",
       omitted ? "Some untracked files are left out (too large, or too many)." : "",
@@ -2066,7 +2135,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       title: `diff · ${scopeLabel}`,
       header: `  ${count} file${count === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
         diff.view === "unified" ? "split" : "stacked"
-      } · Tab file · Enter fold · PgUp/PgDn scroll · Esc close`,
+      } · Tab file · Enter fold${
+        files.some((file) => file.path === current && openPath(file) !== null) ? " · o open" : ""
+      } · PgUp/PgDn scroll · Esc close`,
       message:
         status === "loading"
           ? "loading…"
@@ -2074,7 +2145,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
             ? `failed to load diff${diff.text ? `: ${diff.text}` : ""}`
             : status === "empty"
               ? diff.review
-                ? "no changes"
+                ? (diff.review.empty ?? "no changes")
                 : "no changes in this turn"
               : "",
       notice,
@@ -2091,12 +2162,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         body: file.body,
         folded: foldedFiles.has(file.path),
         current: file.path === current,
+        openPath: openPath(file),
       })),
     });
   };
 
   const shownDiffFiles = () =>
-    (state.get("diff") as { files: { path: string; current: boolean }[] }).files;
+    (
+      state.get("diff") as {
+        files: { path: string; current: boolean; openPath: string | null }[];
+      }
+    ).files;
 
   const moveDiffFile = (delta: number) => {
     const files = shownDiffFiles();
@@ -2184,6 +2260,25 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!wasOpen) options.paneReplacedChanged?.();
     options.setMode("diff");
     loadDiff();
+  };
+
+  /** Open the viewer on what one tool call changed, which the MC gives only when asked. */
+  const openCallDiff = (id: string) => {
+    const item = callItem(id);
+    if (!detail || item?.type !== "file_change") return;
+    const threadId = detail.id;
+    const changes = Array.isArray(item.changes) ? item.changes.length : 1;
+    const name = workspaceRelative(String(item.fileName), workspaceRoot());
+    showReview({
+      label: `one tool call · ${changes > 1 ? `${changes} files` : name}`,
+      empty: "no patch available for this selection",
+      call: { id, workspace: workspace() },
+      load: async () => ({
+        diff: item.hasDiff ? await client.getFileChangeDiff(threadId as never, id) : "",
+        truncated: false,
+        files: null,
+      }),
+    });
   };
 
   const moveDiff = (delta: number) => {
@@ -2317,6 +2412,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
 
     if (prev && prev.detail === next.detail && prev.threadPage === next.threadPage) {
+      if (diff.open && callFacts() !== shownCall) publishDiff();
       // The error and Waiting come from the shell row, which changes without the thread.
       const facts = rowFacts();
       if (facts !== shownRow) {
@@ -2362,6 +2458,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     settleFollowing();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
+    if (diff.open && callFacts() !== shownCall) publishDiff();
     reconcileMode();
   };
 
@@ -2658,19 +2755,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         );
         return true;
       }
-      // One file change of the turn, as the provider reported it.
-      case "diff.item": {
-        const id = field(payload, "id");
-        const activity = detail?.activities.find((entry) => entry.id === id);
-        const change = activity?.payload as
-          | { diff?: string; data?: { item?: { path?: string } } }
-          | undefined;
-        const text = change?.diff;
-        if (typeof text !== "string") return true;
-        showReview({
-          label: change?.data?.item?.path ?? "change",
-          load: async () => ({ diff: text, truncated: false, files: null }),
-        });
+      case "diff.item":
+        openCallDiff(String(field(payload, "id")));
+        return true;
+      // The file named, else the one Tab is on, in the file viewer.
+      case "diff.openFile": {
+        const path = field(payload, "path");
+        const file = shownDiffFiles().find((shown) =>
+          typeof path === "string" ? shown.path === path : shown.current,
+        );
+        if (file?.openPath) options.openFile?.(file.openPath);
         return true;
       }
       case "diff.all":
@@ -2798,6 +2892,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       if (imageViewer) viewImage(imageViewer.id);
     },
     paneReplaced: () => diff.open || imageViewer !== null,
+    diffOpen: () => diff.open,
     showReview,
     turnInterrupted: (turnId) => {
       interruptedTurns.add(turnId);

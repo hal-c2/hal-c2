@@ -2354,7 +2354,7 @@ function approvalLines(
 }
 
 // A subagent's row opens the thread it works in.
-// A file change's row opens its diff.
+// A file change's row opens its diff, a failed one's too when the MC keeps what it meant to change.
 // A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
@@ -2367,9 +2367,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
     ];
   const wrapped = errorDetailRows(entry, ctx);
+  const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)
     return [
-      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null }), diffItem, {
+        id: entry.id,
+      }),
       ...wrapped.map((row) =>
         line(
           styled(
@@ -2394,7 +2397,7 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   const read = threadRead(entry, ctx);
   if (read) return read;
   const changes = fileChanges(entry);
-  if (entry.diff && changes.length > 1) {
+  if (diffItem && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
     return changes.map((change) =>
       line(
@@ -2404,12 +2407,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
             ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
             : null,
         }),
-        "diff.item",
+        diffItem,
         { id: entry.id },
       ),
     );
   }
-  if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
+  if (diffItem) return [line(text, diffItem, { id: entry.id })];
   const item = entry.item;
   const counts = searchCounts(item);
   if (counts.length > 0) {
@@ -2425,6 +2428,13 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   return item ? openedCallLines(item, text, ctx) : [line(text)];
 }
+
+/**
+ * Whether a file change's row opens the diff viewer: on the diff the MC keeps for the call, or,
+ * once it is done without one (an empty new file), on the word that there is none.
+ */
+const opensDiff = ({ item }: WorkLogEntry): boolean =>
+  item?.type === "file_change" && (item.hasDiff === true || item.status === "completed");
 
 /**
  * A call that read another thread, named by that thread's title now: its row opens the thread,
@@ -2522,14 +2532,18 @@ const ERROR_DETAIL_ROWS = 40;
 const isTitledNotice = (entry: WorkLogEntry) =>
   entry.item?.type === "system_notice" && typeof entry.item.title === "string";
 
+/** A file change that failed, with the provider's reason: as an error, it is there to be read whole. */
+const isFailedChange = (entry: WorkLogEntry) =>
+  entry.item?.type === "file_change" && typeof entry.item.failure === "string";
+
 /**
- * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * The rows of an error's, a failed change's or a titled notice's detail when the row's own line would clip it;
  * null when it fits.
  */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
-  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry) && !isFailedChange(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=

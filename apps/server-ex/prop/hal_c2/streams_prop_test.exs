@@ -22,7 +22,9 @@ defmodule HalC2.StreamsPropTest do
   a snapshot shows. Others are the files a turn changed, which the wire sends the first
   200 of with the totals of all: the list is set, set again longer or shorter, and
   unset, on either side of 200, and a client that resumes or folds holds the list and
-  the totals a snapshot shows.
+  the totals a snapshot shows. Others are file changes, whose diff the wire keeps back and
+  only says is there: it is set, grown, unset or replaced by words that are no diff, and a
+  client holds what a snapshot says of it.
 
   Memory holds a single run's turn items, so settled runs go cold and are read back from
   disk (`HalC2.StreamState`, "Hot and cold"), except the work of them that still runs in
@@ -328,6 +330,9 @@ defmodule HalC2.StreamsPropTest do
        {:tool_stream, oneof(@items), oneof([:held, ~s({"threadId":), ~s({"messageId":)]),
         resize(4, non_empty(list(tool_suffix())))}},
       {3, {:files, oneof(@items), file_counts()}},
+      {5,
+       {:file_changes, oneof(@items), file_diff(),
+        resize(4, non_empty(list({oneof([:set, :append, :unset, :unset_append]), file_diff()})))}},
       {1, {:message, oneof(@messages)}},
       {2, {:thread, oneof(["T", "U"])}},
       {1,
@@ -384,6 +389,15 @@ defmodule HalC2.StreamsPropTest do
     end
   end
 
+  # What a file change holds as its diff: one, none yet, or a tool's words from before
+  # changes were kept as patches.
+  defp file_diff do
+    frequency([
+      {3, "diff --git a/f b/f\n"},
+      {2, oneof(["", "+more\n", "The file was updated."])}
+    ])
+  end
+
   # What a provider streams onto a tool's text output: the piece that makes it parse
   # whole, a piece after it, or nothing at all.
   defp tool_suffix, do: oneof(["", "x", ~s("t-9"}), ~s("m-1"}), ~s(","isError":true}), "}"])
@@ -422,6 +436,11 @@ defmodule HalC2.StreamsPropTest do
             end
 
           Enum.flat_map_reduce(started ++ Enum.map(counts, &{:set_files, id, &1}), st, &step/2)
+
+        {:file_changes, id, diff, changes}, st ->
+          [{:run, @run_of[id], "running"}, {:file, id, diff}]
+          |> Kernel.++(for {how, diff} <- changes, do: {:file_diff, id, how, diff})
+          |> Enum.flat_map_reduce(st, &step/2)
 
         {:finished, run}, st ->
           # The run, each of its items, then the run completed: one change at a time.
@@ -539,6 +558,33 @@ defmodule HalC2.StreamsPropTest do
       %{"type" => "checkpoint"} when count == :unset -> {"turn-item", id, %{"u" => ["files"]}}
       %{"type" => "checkpoint"} -> {"turn-item", id, %{"s" => %{"files" => changed_files(count)}}}
       _ -> nil
+    end
+  end
+
+  defp change({:file, id, diff}, st) do
+    item = %{"id" => id, "type" => "file_change", "fileName" => "f", "diffStr" => diff}
+    with %{} = item <- with_run(item, st), do: {"turn-item", id, %{"d" => true, "s" => item}}
+  end
+
+  # A diff only grows as one, or from nothing: `Patch.diff/2` appends to a text it starts
+  # with, and no text that is no diff grows into one.
+  defp change({:file_diff, id, how, diff}, st) do
+    case {StreamState.get(st, "turn-item")[id], how} do
+      {%{"type" => "file_change"}, :set} ->
+        {"turn-item", id, %{"s" => %{"diffStr" => diff}}}
+
+      {%{"type" => "file_change"}, :unset} ->
+        {"turn-item", id, %{"u" => ["diffStr"]}}
+
+      {%{"type" => "file_change"}, :unset_append} ->
+        {"turn-item", id, %{"u" => ["diffStr"], "a" => %{"diffStr" => diff}}}
+
+      {%{"type" => "file_change", "diffStr" => held}, :append}
+      when held == "" or binary_part(held, 0, 4) == "diff" ->
+        {"turn-item", id, %{"a" => %{"diffStr" => diff}}}
+
+      _ ->
+        nil
     end
   end
 
