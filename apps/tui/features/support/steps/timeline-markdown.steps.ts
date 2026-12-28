@@ -2,6 +2,7 @@
 // Markdown is drawn, copied and kept safe. Replies arrive as the MC's
 // projection (turnWorld.ts).
 import { expect, spyOn } from "bun:test";
+import * as NodePath from "node:path";
 import { getTreeSitterClient, TextAttributes, type RGBA } from "@opentui/core";
 
 import { RUN_LINES, type TimelineRun } from "../../../src/host/timelineRuns.ts";
@@ -17,7 +18,17 @@ import {
 } from "../fakeMermaid.ts";
 import { expectSource, type MermaidWorld } from "./mermaid.steps.ts";
 import { findObject, pressKey, settle as settleUi, snapshot, type World } from "../world.ts";
-import { clickText, hostState, plain, recorded, settle } from "../threadWorld.ts";
+import { findBar, findText, markedMatch, type FindWorld } from "../threadSearch.ts";
+import { chooseCommand } from "../threadUi.ts";
+import {
+  clickText,
+  hostState,
+  message,
+  plain,
+  recorded,
+  settle,
+  updateThread,
+} from "../threadWorld.ts";
 import {
   addItem,
   linesOf,
@@ -47,6 +58,8 @@ interface MarkdownWorld extends TurnWorld, MermaidWorld {
   reads?: { allowed: number; wake: Array<() => void> };
   /** The reads seen when the code block was first shown coloured. */
   readsWhenColoured?: number;
+  /** What `$EDITOR` was run with, and the name of the file it was given. */
+  edited?: Array<{ args: ReadonlyArray<string>; file: string }>;
 }
 
 const SOURCE =
@@ -645,6 +658,39 @@ step("the message is shown on two lines", async (ctx: MarkdownWorld) => {
   expect(rows[first + 1]).toContain("What about refunds?");
 });
 
+/** The user's messages as the timeline draws them. */
+const sentMessages = (ctx: MarkdownWorld) =>
+  hostState(ctx, "timeline").items.filter(
+    (item: { kind: string; boxed: boolean }) => item.kind === "message" && item.boxed,
+  );
+
+step(
+  "both paths keep their literal tildes in the message and in thread search",
+  async (ctx: MarkdownWorld & FindWorld) => {
+    // The MC is sent the text as typed, and the thread then holds that message.
+    const [, sent] = recorded(ctx, "sendReply")[0] as [string, string];
+    await updateThread(ctx, () => ({ messages: [message("sent", "user", sent, 1)] }));
+    const shown = sentMessages(ctx);
+    expect(shown).toHaveLength(1);
+    expect(linesOf(shown[0])).toEqual(["compare ~/one with ~/two"]);
+    expect(await snapshot(ctx)).toContain("compare ~/one with ~/two");
+    // Between the two tildes nothing is struck out.
+    for (const { attributes = 0 } of shown[0].lines[0].text.chunks)
+      expect(attributes & TextAttributes.STRIKETHROUGH).toBe(0);
+    for (const [path, before] of [
+      ["~/one", "compare "],
+      ["~/two", "compare ~/one with "],
+    ] as const) {
+      await pressKey(ctx, "Ctrl+X");
+      await pressKey(ctx, "/");
+      await findText(ctx, path);
+      expect(findBar(ctx)).toMatchObject({ count: "1/1", error: "" });
+      expect(markedMatch(ctx)).toEqual({ text: path, before });
+      await pressKey(ctx, "Escape");
+    }
+  },
+);
+
 // --- Mermaid diagrams (the MC draws them in characters: fakeMermaid.ts) ----------------
 
 /** The reply's diagram is the one on screen; its lines are the reply's. */
@@ -918,3 +964,76 @@ step("the diagram is drawn", async (ctx: MarkdownWorld) => {
   for (const text of mermaidDrawing(source)) expect(lines).toContain(text);
   expect(mermaidAsks(ctx, source)).toBe(1);
 });
+
+// --- Codex file citations --------------------------------------------------------------
+
+step(
+  "the user copies a Codex citation for {string} as Markdown and opens the copied link",
+  async (ctx: MarkdownWorld, path: string) => {
+    const edited: NonNullable<MarkdownWorld["edited"]> = [];
+    ctx.edited = edited;
+    ctx.hostOptions = {
+      env: { EDITOR: "vim" },
+      runEditor: async ({ args }, file) => {
+        edited.push({ args, file: NodePath.basename(file) });
+      },
+    };
+    await turns(ctx);
+    ctx.fake!.override("readFile", async () => ({ contents: "three carts\n", truncated: false }));
+    // Codex writes the path as an attribute: its ampersand as a character reference.
+    const attribute = path.replaceAll("&", "&amp;");
+    await answer(
+      ctx,
+      `See :codex-file-citation{path="${attribute}" line_range_start="7" line_range_end="9"}.`,
+    );
+    expect(linesOf(reply(ctx))).toContain(`See ${path}.`);
+    await chooseCommand(ctx, "Copy reply");
+    expect(ctx.clipboard).toHaveLength(1);
+    // The copy is read as Markdown again: it is all the thread has now.
+    await setItem(ctx, "reply", { text: ctx.clipboard![0]! });
+    expect(linesOf(reply(ctx))).toContain(`See ${path}.`);
+    await chooseCommand(ctx, "Open a file reference in $EDITOR…");
+    await pressKey(ctx, "Enter");
+    await settleUi(ctx);
+  },
+);
+
+step("it points to {string} with the original line number", (ctx: MarkdownWorld, path: string) => {
+  const read = ctx.fake!.calls.find((call) => call.method === "readFile");
+  expect(read!.args[1]).toBe(path);
+  expect(ctx.edited).toEqual([{ args: ["+7"], file: path }]);
+});
+
+// --- reference links -------------------------------------------------------------------
+
+const REFERENCED = "https://example.com/totals";
+
+step("a reply defines a reference after a fold and an artifact", async (ctx: MarkdownWorld) => {
+  await answer(
+    ctx,
+    [
+      "Start with [the totals][totals].",
+      "<details>\n<summary>Full log</summary>\n\nThe log cites [the same page][totals].\n\n</details>",
+      '::artifact-template{artifact_kind="document" display_name="Cart report" skill_name="artifact-template-cart"}',
+      `[totals]: ${REFERENCED} "Totals"`,
+    ].join("\n\n"),
+  );
+});
+
+step("the user expands the reply", async (ctx: MarkdownWorld) => {
+  // The terminal client draws every fold open, so the whole reply is in sight already.
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Start with the totals.");
+  expect(screen).toContain("The log cites the same page.");
+});
+
+step(
+  "links before and inside the fold open the defined destination",
+  async (ctx: MarkdownWorld) => {
+    // The terminal opens a web link itself, from the address its text carries.
+    expect(linksOf(ctx)).toEqual([
+      { text: "the totals", url: REFERENCED },
+      { text: "the same page", url: REFERENCED },
+    ]);
+  },
+);

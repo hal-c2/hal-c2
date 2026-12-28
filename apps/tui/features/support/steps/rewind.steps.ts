@@ -2,6 +2,7 @@
 // and the half-written answer that survives leaving the thread
 // (features/timeline/approvals-and-questions.feature).
 import { expect } from "bun:test";
+import { diffCheckpoints } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { createComputed, createRoot } from "opentui-qml";
 
 import { step } from "../../steps.ts";
@@ -19,6 +20,16 @@ import {
   updateThread,
   type ThreadWorld,
 } from "../threadWorld.ts";
+import {
+  addItem,
+  currentRun,
+  projection,
+  settleRun,
+  startRun,
+  sync,
+  turns,
+  type TurnWorld,
+} from "../turnWorld.ts";
 import { PNG } from "./composer.steps.ts";
 
 interface RewindWorld extends ThreadWorld {
@@ -180,6 +191,80 @@ step("the conversation and the workspace are unchanged", async (ctx: RewindWorld
   // The prompt gained nothing from the message.
   expect(composer(ctx).text).toBe(ctx.draftBefore ?? "");
   expect(composer(ctx).attachments).toEqual([]);
+});
+
+// --- editing after an earlier rewind ----------------------------------------------------
+
+interface RerunWorld extends RewindWorld, TurnWorld {
+  /** The run whose files the workspace holds. */
+  workspaceOf?: string;
+}
+
+/** A finished turn that asked `request`, with its checkpoint. */
+async function finishedTurn(ctx: RerunWorld, request: string, secondsAgo: number) {
+  const run = await startRun(ctx, secondsAgo);
+  (await turns(ctx)).messages.at(-1)!.text = request;
+  await addItem(ctx, "assistant_message", { id: `reply:${run}`, text: `Done: ${request}` });
+  await addItem(ctx, "checkpoint", { files: [] });
+  await settleRun(ctx, "completed", 10);
+  ctx.workspaceOf = run;
+}
+
+/** The MC's rollback: later runs are only marked, and stay in the thread the client holds. */
+async function rollBack(ctx: RerunWorld, turnCount: number, restoreFiles: boolean) {
+  const target = diffCheckpoints(projection(ctx))[turnCount - 1]!;
+  const { runs, checkpoints } = await turns(ctx);
+  for (const run of runs) {
+    if (Number(run.ordinal) <= target.appRunOrdinal!) continue;
+    run.status = "rolled_back";
+    for (const checkpoint of checkpoints)
+      if (checkpoint.runId === run.id) checkpoint.status = "stale";
+  }
+  if (restoreFiles) ctx.workspaceOf = target.runId as string;
+  await sync(ctx);
+}
+
+step(
+  "the thread was rewound to turn 1 and has since run turns 2 and 3 again",
+  async (ctx: RerunWorld) => {
+    await finishedTurn(ctx, "First request", 500);
+    await finishedTurn(ctx, "Old second request", 400);
+    await finishedTurn(ctx, "Old third request", 300);
+    await rollBack(ctx, 1, true);
+    await finishedTurn(ctx, "New second request", 200);
+    await finishedTurn(ctx, "New third request", 100);
+    expect(currentRun(ctx)).toBe("run-5");
+    ctx.respond!.revertCheckpoint = (_thread, turnCount, restoreFiles) =>
+      rollBack(ctx, turnCount, restoreFiles === true);
+  },
+);
+
+step("the user edits from the third message and reverts the files too", async (ctx: RerunWorld) => {
+  await chooseCommand(ctx, "Edit from a message…");
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("▸ 3 · New third request");
+  await pressKey(ctx, "Enter");
+  expect(await snapshot(ctx)).toContain("rewind to before message 3 and revert its files?");
+  await pressKey(ctx, "Enter");
+  await rewindEnded(ctx);
+});
+
+step("the conversation rewinds to the end of the new turn 2", async (ctx: RerunWorld) => {
+  expect(recorded(ctx, "revertCheckpoint")).toEqual([["t1", 2, true]]);
+  const shown = timelineText(ctx).join("\n");
+  for (const kept of ["First request", "New second request"]) {
+    expect(shown).toContain(kept);
+    expect(shown).toContain(`Done: ${kept}`);
+  }
+  for (const gone of ["Old second request", "Old third request", "New third request"])
+    expect(shown).not.toContain(gone);
+  // The prompt is back to be edited.
+  expect(composer(ctx).text).toBe("New third request");
+});
+
+step("the workspace matches the end of the new turn 2", (ctx: RerunWorld) => {
+  // The second run of the thread as it reads now is its fourth: the one after the rewind.
+  expect(ctx.workspaceOf).toBe("run-4");
 });
 
 // --- the client explains why it cannot rewind -------------------------------------------

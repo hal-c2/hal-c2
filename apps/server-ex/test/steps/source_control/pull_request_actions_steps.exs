@@ -594,7 +594,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
   end
 
   step "the user enables auto-merge", context do
-    act(context, context.pr_number, "enable-auto-merge")
+    context
+    |> HalC2.Steps.SourceControl.PullRequestActionsHosts.answering()
+    |> act(context.pr_number, "enable-auto-merge")
   end
 
   step "the user disables auto-merge", context do
