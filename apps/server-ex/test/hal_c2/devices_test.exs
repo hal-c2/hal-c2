@@ -367,6 +367,20 @@ defmodule HalC2.DevicesTest do
       assert File.ls!(Path.join([dir, "tools", "expo-device-hub"])) == []
     end
 
+    test "without npm says a package manager is needed", %{tmp_dir: dir} do
+      node = System.find_executable("node")
+      File.mkdir_p!(Path.join(dir, "only-node"))
+      File.ln_s!(node, Path.join([dir, "only-node", "node"]))
+      System.put_env("PATH", Path.join(dir, "only-node"))
+
+      File.rm_rf!(Path.join(dir, "tools"))
+
+      for tool <- ["hub", "agent"] do
+        assert {:error, %{"message" => message}} = HalC2.Devices.list(%{"updateTool" => tool})
+        assert message =~ "needs a package manager, and npm was not found on this machine"
+      end
+    end
+
     test "that installs no entry point says so and publishes nothing", %{tmp_dir: dir} do
       File.rm_rf!(Path.join([dir, "tools", "expo-device-hub"]))
       script(Path.join([dir, "bin", "npm"]), "exit 0")
@@ -848,6 +862,191 @@ defmodule HalC2.DevicesTest do
     refute Map.has_key?(state, "hostStatusDetail")
   end
 
+  describe "a device listing that fails" do
+    setup :enabled
+
+    test "keeps the devices it does not name, says which may be missing, and clears" do
+      known = ["emulator-5554", "R5CT", "Pixel_9", "Broken"]
+
+      hub("/fake/config", %{
+        "listErrors" => [
+          %{
+            "message" => "[android-utils] Failed to run adb",
+            "error" => "Error: no\n    at x (y)"
+          }
+        ]
+      })
+
+      assert {:ok, state} = HalC2.Devices.list(%{})
+      assert Enum.sort(ids(state)) == Enum.sort(known)
+      assert state["hostStatus"] == "ready"
+      assert state["hostStatusDetail"] == "[android-utils] Failed to run adb Error: no"
+
+      assert %{"local" => %{"incompletePlatforms" => ["android"], "detail" => _}} =
+               state["hostStatuses"]
+
+      hub("/fake/config", %{"listErrors" => [], "list" => "fails"})
+      assert {:ok, state} = HalC2.Devices.list(%{})
+      assert Enum.sort(ids(state)) == Enum.sort(known)
+      assert state["hostStatusDetail"] == "The device hub could not list the devices (HTTP 500)."
+
+      hub("/fake/config", %{"list" => nil})
+      assert {:ok, state} = HalC2.Devices.list(%{})
+      assert state["hostStatuses"] == %{"local" => %{"status" => "ready"}}
+    end
+
+    test "is one that takes too long" do
+      Application.put_env(:hal_c2, :device_list_timeout, 100)
+      on_exit(fn -> Application.delete_env(:hal_c2, :device_list_timeout) end)
+      hub("/fake/config", %{"list" => "hangs"})
+
+      assert {:ok, state} = HalC2.Devices.list(%{})
+      assert "R5CT" in ids(state)
+      assert state["hostStatusDetail"] =~ "Listing the devices did not finish within"
+    end
+
+    test "forgets the devices it knew once device support is off" do
+      {:ok, %{"devices" => []}} = HalC2.Devices.configure(%{"enabled" => false})
+      System.put_env("FAKE_HUB_EMULATORS", "[]")
+      {:ok, _} = HalC2.Devices.configure(%{"enabled" => true})
+      hub("/fake/config", %{"list" => "fails"})
+      assert {:ok, state} = HalC2.Devices.list(%{})
+      refute "R5CT" in ids(state)
+    end
+  end
+
+  describe "a screenshot" do
+    setup :enabled
+
+    test "is the picture without what adb printed around it" do
+      hub("/fake/config", %{"screenshot" => "noisy"})
+      assert {:ok, %{"id" => "R5CT"}, png} = screenshot("R5CT")
+      assert HalC2.Devices.Png.extract(png) == {:ok, png}
+      assert {200, ^png} = proxied("/vendor/serve-emu/api/screenshot?serial=R5CT")
+    end
+
+    test "without a whole picture fails, saying why" do
+      for {printed, why} <- [
+            {"warnings", "there was no picture in the output"},
+            {"cut short", "the picture was incomplete"}
+          ] do
+        hub("/fake/config", %{"screenshot" => printed})
+        assert {:error, %{"message" => message}} = screenshot("R5CT")
+        assert message == "The screen of R5CT could not be captured: #{why}. Try again."
+        assert {502, text} = proxied("/vendor/serve-emu/api/screenshot?serial=R5CT")
+        assert text =~ why
+      end
+    end
+
+    defp screenshot(id),
+      do: HalC2.Devices.screenshot(%{"deviceId" => id, "platform" => "android"})
+
+    defp proxied(path) do
+      conn =
+        HalC2.Web.Entry.call(
+          conn(:get, HalC2.Devices.hub_base_path() <> path <> "&token=#{HalC2.Web.token()}"),
+          []
+        )
+
+      {conn.status, conn.resp_body}
+    end
+  end
+
+  describe "the agent tools" do
+    setup :enabled
+
+    test "that will not start say why, where their state is, and leave it alone" do
+      lock = Path.join(HalC2.Devices.agent_state_dir(), "daemon.lock")
+      File.mkdir_p!(Path.dirname(lock))
+      File.write!(lock, "old")
+
+      assert {:error, %{"_tag" => "DeviceHostUnavailableError", "reason" => reason}} =
+               HalC2.Devices.configure(%{"agentAccessEnabled" => true})
+
+      assert reason ==
+               "Agent tools did not start: Failed to start daemon. daemon process 4242 exited " <>
+                 "before readiness with code 1. daemon.lock was written by agent-device " <>
+                 "0.9.0. #{lock} still exists without a daemon. Remove it once no daemon " <>
+                 "runs. Their state is in #{HalC2.Devices.agent_state_dir()}."
+
+      assert File.read!(lock) == "old"
+    end
+
+    test "that fail without saying why are named by their exit code", %{tmp_dir: dir} do
+      entry = Path.join([dir, "tools", "agent-device", "0.21.12"] ++ agent_entry())
+      File.write!(entry, "process.exit(7)")
+
+      assert {:error, %{"reason" => reason}} =
+               HalC2.Devices.configure(%{"agentAccessEnabled" => true})
+
+      assert reason =~ "Agent tools did not start: it ended with exit code 7. Their state is in"
+
+      File.write!(entry, "console.error('one\\nnode: bad option');process.exit(9)")
+
+      assert {:error, %{"reason" => reason}} =
+               HalC2.Devices.configure(%{"agentAccessEnabled" => true})
+
+      assert reason =~ "Agent tools did not start: node: bad option. Their state is in"
+    end
+
+    defp agent_entry, do: ~w(node_modules agent-device bin agent-device.mjs)
+  end
+
+  describe "a daemon an earlier MC left" do
+    setup [:two_emulators, :left_daemon]
+
+    test "stops with the MC, which starts nothing for it", %{daemon: daemon, socket: socket} do
+      stop_supervised!(HalC2.Devices)
+      assert_receive {:tcp_closed, ^socket}, 5_000
+      assert started_and_stopped() == ["devices --json", "daemon stop"]
+      assert {:error, _} = http(:get, daemon <> "/health", nil)
+    end
+
+    test "runs on when its record is another home's", %{daemon: daemon} do
+      edit_record(&Map.put(&1, "stateDir", "/another/home"))
+      log = ExUnit.CaptureLog.capture_log(fn -> stop_supervised!(HalC2.Devices) end)
+      assert log =~ "may run on"
+      assert log =~ "its record is not of this folder"
+      assert {:ok, 200, _} = http(:get, daemon <> "/health", nil)
+      assert started_and_stopped() == ["devices --json"]
+      assert {:ok, 200, _} = http(:post, daemon <> "/fake/exit", %{})
+    end
+
+    test "runs on when no agent-device that could stop it is installed",
+         %{tmp_dir: dir, daemon: daemon} do
+      File.rm!(Path.join([dir, "tools", "agent-device", "0.21.12", ".install-complete"]))
+      edit_record(&Map.put(&1, "version", "../../elsewhere"))
+      log = ExUnit.CaptureLog.capture_log(fn -> stop_supervised!(HalC2.Devices) end)
+      assert log =~ "no installed agent-device can stop it"
+      assert {:ok, 200, _} = http(:post, daemon <> "/fake/exit", %{})
+    end
+
+    # A server that crashed after it started a daemon, and the one that took its place.
+    defp left_daemon(_context) do
+      claim("t1", "emulator-1")
+      daemon = daemon()
+      %URI{port: port} = URI.parse(daemon)
+      {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: true])
+      killed = Process.monitor(HalC2.Devices)
+      Process.exit(Process.whereis(HalC2.Devices), :kill)
+      assert_receive {:DOWN, ^killed, :process, _, _}
+      {:ok, _} = wait_for_devices()
+      %{daemon: daemon, socket: socket}
+    end
+
+    defp started_and_stopped do
+      [HalC2.Devices.agent_state_dir(), "calls.log"]
+      |> Path.join()
+      |> File.read!()
+      |> String.split("\n", trim: true)
+    end
+
+    defp edit_record(change) do
+      file = HalC2.Devices.LeftDaemon.file(HalC2.Devices.agent_state_dir())
+      File.write!(file, file |> File.read!() |> JSON.decode!() |> change.() |> JSON.encode!())
+    end
+  end
+
   test "a failed boot carries what the emulator printed, cut and without its tokens", %{
     tmp_dir: dir
   } do
@@ -972,6 +1171,10 @@ defmodule HalC2.DevicesTest do
 
   def fail_effect(type, :execute, %{"type" => type}), do: raise("no luck")
   def fail_effect(_type, _stage, _record), do: :ok
+
+  defp ids(state), do: Enum.map(state["devices"], & &1["id"])
+
+  defp hub(path, body), do: {:ok, 200, _} = http(:post, HalC2.Devices.hub_origin() <> path, body)
 
   # Asks the fake agent-device daemon.
   defp agent(path, body) do
