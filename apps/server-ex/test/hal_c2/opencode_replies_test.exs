@@ -109,6 +109,26 @@ defmodule HalC2.Acp.OpencodeRepliesTest do
                Replies.ended(replies, {:completed, %{id: "r1", text: "Hello there."}})
     end
 
+    test "one that is dropped waits no longer, and leaves nothing to the next" do
+      ask = {:permission, 7, %{}}
+      one = %Replies{} |> Replies.woken("msg_one", "m1") |> Replies.keep(text("One"))
+      assert Replies.running?(one)
+      assert {[7], replies} = one |> Replies.keep(ask) |> Replies.drop("m1")
+      refute Replies.running?(replies)
+
+      {:kept, replies} =
+        replies
+        |> Replies.keep(text(" more"))
+        |> Replies.ended({:completed, %{id: "r1", text: "One more."}})
+
+      {:update, late} = text(".")
+      assert Replies.repeat?(replies, late)
+      replies = Replies.woken(replies, "msg_two", "m2")
+      assert {:show, %{message: "msg_two", kept: []}, replies} = Replies.begin(replies, "m2")
+      # Another's is left alone.
+      assert Replies.drop(replies, "m1") == {[], replies}
+    end
+
     test "nothing is left of another session's" do
       replies = Replies.of(%Replies{}, :one) |> Replies.woken("msg_result", "m1")
       assert Replies.of(replies, :one) == replies
@@ -323,6 +343,88 @@ defmodule HalC2.Acp.OpencodeRepliesTest do
       assert [%{"outcome" => "selected", "optionId" => "once"}] = answer(fake, 901)
     end
   end
+
+  describe "a reply whose run never starts" do
+    @describetag :tmp_dir
+    setup :thread
+
+    setup %{fake: fake} do
+      configure(fake, [launch("Started."), child_ends("CHILD_OK")], [%{"waitFile" => "go on"}])
+      prompt("m1", "go")
+      await(fn -> match?([%{"status" => "completed"}], subagents()) end)
+      assert ended(1) == "completed"
+      :ok
+    end
+
+    test "waits no longer once its queued run is cancelled", %{fake: fake} do
+      held({:opencode_asks, conn(), {:woken, "msg_result"}}, fn -> prompt("m2", "next") end)
+      await(fn -> match?([_, _, %{"status" => "queued"}], runs()) end)
+      assert [%{joined: true}] = waiting()
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "queued-run.cancel",
+          "threadId" => @tid,
+          "runId" => List.last(runs())["id"]
+        })
+
+      assert waiting() == []
+      File.write!(Path.join(fake, "go on"), "")
+      assert ended(2) == "completed"
+    end
+
+    test "waits no longer once its wake is dropped", %{fake: fake} do
+      Env.put_app(:wake_hook, {__MODULE__, :take_wake, [self(), {:error, "refused"}]})
+      Env.put_app(:wake_pause, {__MODULE__, :no_pause, []})
+      replies_and_asks()
+      :ok = Orchestration.Wake.drain()
+
+      assert waiting() == []
+      goes_on(fake)
+    end
+
+    # As when its provider was turned off, or its checkout failed.
+    test "waits no longer once that run ended before its provider heard of it", %{fake: fake} do
+      Env.put_app(:wake_hook, {__MODULE__, :take_wake, [self(), {:ok, %{}}]})
+      replies_and_asks()
+      assert_receive {:wake, %{"messageId" => id}}, 10_000
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      run = %{"id" => "never", "threadId" => @tid, "ordinal" => 2, "userMessageId" => id}
+
+      commit(@tid, [
+        {"run", "never", Map.merge(run, %{"status" => "failed", "completedAt" => at})}
+      ])
+
+      goes_on(fake)
+      assert waiting() == []
+    end
+  end
+
+  def take_wake(test, answer, command) do
+    send(test, {:wake, command})
+    answer
+  end
+
+  def no_pause(_attempt), do: 0
+
+  # The agent replies unasked, and asks for a permission in it.
+  defp replies_and_asks do
+    send(runtime(), {:opencode_asks, conn(), {:woken, "msg_result"}})
+    ask = {:request, 900, "session/request_permission", permission()}
+    send(runtime(), {:json_rpc, conn(), ask})
+    assert [_] = waiting()
+  end
+
+  # The user's next turn is its own, and what the agent asked has its answer.
+  defp goes_on(fake) do
+    File.write!(Path.join(fake, "go on"), "")
+    before = length(runs())
+    prompt("m2", "next")
+    assert ended(before + 1) == "completed"
+    assert [%{"outcome" => "cancelled"}] = answer(fake, 900)
+  end
+
+  defp waiting, do: :sys.get_state(runtime()).replies.waiting
 
   # A runtime of the version before this one, upgraded in place, begins with no replies.
   test "a runtime from before takes up replies" do

@@ -106,7 +106,8 @@ defmodule HalC2.Steps.Common do
   # A scenario that gave the MC a launcher's environment (`HalC2.Test.Launch`) has it
   # read the login shell as boot does; `context.booted` is what it then runs with. One
   # given a damaged database (mc-startup.feature) or a policy the MC cannot enforce
-  # (managed-policy.feature) starts an MC of its own on it.
+  # (managed-policy.feature) starts an MC of its own on it, as does one whose automatic
+  # pull is held (removing-and-listing-projects.feature).
   step "the MC starts", context do
     cond do
       context[:damaged] ->
@@ -114,6 +115,9 @@ defmodule HalC2.Steps.Common do
 
       context[:bad_policy] ->
         HalC2.Steps.Settings.ManagedPolicy.boot(context)
+
+      context[:pull_gate] ->
+        HalC2.Steps.Files.RemovingAndListingProjects.boot_app(context)
 
       true ->
         context = %{context | mc: Mc.restart(context.mc), clients: %{}}

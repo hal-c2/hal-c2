@@ -105,7 +105,7 @@ Feature: Managing environments on a client
       | Tailscale reports a MagicDNS name and the machine has a name | the tailnet name first, then the .local name    |
       | Tailscale is not available                                   | only the machine's .local name                  |
 
-  @backlog @mc @priority-low
+  @mc
   Scenario Outline: Tailscale SSH alone advertises the tailnet name
     Given no SSH server is listening on this machine
     And Tailscale reports a MagicDNS name and <tailscale>
@@ -511,7 +511,7 @@ Feature: Managing environments on a client
 
   # Upstream #34745: when sshd listened only on the machine's Tailscale IPv4 address, the MC did
   # not advertise the Tailscale MagicDNS SSH name (or leaked mDNS names).
-  @backlog @mc @priority-low
+  @mc
   Scenario: An sshd listening only on the Tailscale IPv4 address advertises the Tailscale MagicDNS name
     Given sshd on the MC listens only on the machine's Tailscale IPv4 address
     When the MC advertises its SSH names

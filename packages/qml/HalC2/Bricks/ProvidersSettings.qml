@@ -491,8 +491,9 @@ Rectangle {
                         spacing: Theme.space.sm
 
                         Image {
-                            implicitWidth: 20
-                            implicitHeight: 20
+                            objectName: "registryAgentIcon"
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
                             visible: agentRow.modelData.iconUrl.length > 0
                             source: agentRow.modelData.iconUrl
                             sourceSize: Qt.size(20, 20)

@@ -1653,16 +1653,19 @@ defmodule HalC2.PullRequests do
     )
   end
 
-  @doc "`diff/1` on the MC that holds the project, for a request that reached any MC."
+  @doc """
+  `diff/1` on the MC that holds the project, for a request that reached any MC. Several
+  can hold one id (a clone, a project that came with a moved thread): this MC's own
+  answers then, and another's only when this one has none, or deleted it.
+  """
   def diff_on_project_mc(input) do
-    id = input["projectId"]
+    holders =
+      for {{mc, _id}, {"project", project}} <-
+            HalC2.Shell.query(kind: "project", id: input["projectId"]),
+          project["deletedAt"] == nil,
+          do: mc
 
-    owner =
-      Enum.find_value(HalC2.Shell.query(kind: "project", id: id), node(), fn
-        {{mc, _id}, {"project", _}} -> mc
-        _ -> nil
-      end)
-
+    owner = if node() in holders, do: node(), else: List.first(holders, node())
     :erpc.call(owner, __MODULE__, :diff, [input], 150_000)
   catch
     _, _ -> refuse("diff", "The MC holding this project is unavailable.")
