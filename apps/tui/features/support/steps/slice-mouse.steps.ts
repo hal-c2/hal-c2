@@ -2,6 +2,7 @@
 // entry is started to see what it asks of the terminal; the keyboard routes
 // are checked against every mouse handler in the bricks and driven in-process.
 import { expect } from "bun:test";
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -19,7 +20,7 @@ import {
   type LaunchWorld,
 } from "../launchWorld.ts";
 import { chooseCommand, palette } from "../threadUi.ts";
-import { checkpoint, message, openThread, type ThreadWorld } from "../threadWorld.ts";
+import { checkpoint, message, openThread, recorded, type ThreadWorld } from "../threadWorld.ts";
 import { pressKey, QML_DIR, settle, typeText, type World } from "../world.ts";
 
 type MouseWorld = LaunchWorld & ThreadWorld & { mouseOffOutput?: string; mouseOnOutput?: string };
@@ -112,8 +113,12 @@ const PALETTE: Record<string, string> = {
   "sidebar.scopePicker.toggle": "sidebar.scopePicker.toggle",
   "sidebar.section.toggle": "sidebar.section.toggle",
   "terminal.close": "terminal.close",
+  // "Open the subagent's request" and "Dismiss woke", both driven below.
+  "thread.open": "thread.open",
+  "thread.wokeDismiss": "thread.wokeDismiss",
   "terminal.new": "terminal.new",
   "terminal.select": "terminal.next",
+  "thread.title.menu": "reach.threadMenu",
   "update.notice.dismiss": "update.notice.dismiss",
   "status.dismiss": "status.dismiss",
   "section.open": "section.open",
@@ -206,7 +211,15 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
       ],
       checkpoints: [checkpoint(1, ["src/cart.ts"], 6, "m-2")],
     } as never,
-    { shellSnapshot: shell([first!, { ...first!, id: "t2" as never, title: "Thread two" }]) },
+    {
+      shellSnapshot: shell([first!, { ...first!, id: "t2" as never, title: "Thread two" }]),
+      // An MC that keeps what the user has seen, so a thread can say it woke.
+      getServerConfig: async () =>
+        ({
+          settings: DEFAULT_SERVER_SETTINGS,
+          environment: { capabilities: { threadVisitedTracking: true } },
+        }) as never,
+    },
   );
   await chooseCommand(ctx, "Conversation actions…");
   await settle(ctx);
@@ -237,6 +250,40 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
   await pressKey(ctx, "Enter");
   await settle(ctx);
   expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", threadId: "t2" });
+
+  // …dismiss that the open thread woke…
+  const changeOpen = async (fields: object) => {
+    const now = ctx.fake!.latestShell();
+    ctx.fake!.emitShell({
+      ...now,
+      threads: now.threads.map((row) => (row.id === "t2" ? { ...row, ...fields } : row)),
+    } as never);
+    await settle(ctx);
+  };
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await changeOpen({
+    hasPendingApprovals: false,
+    snoozedAt: ago(90),
+    snoozedUntil: ago(5),
+    lastVisitedAt: ago(91),
+  });
+  await chooseCommand(ctx, "Dismiss woke");
+  await settle(ctx);
+  expect(recorded(ctx, "visitThread").at(-1)).toEqual([
+    "t2",
+    ctx.fake!.latestShell().threads.find((row) => row.id === "t2")!.snoozedUntil,
+  ]);
+
+  // …open the request of a subagent the open thread waits on…
+  ctx.fake!.emitThread({ ...thread(), id: "t2", title: "Thread two" } as never);
+  await changeOpen({
+    snoozedAt: null,
+    snoozedUntil: null,
+    childRequest: { threadId: "t1", kind: "approval" },
+  });
+  await chooseCommand(ctx, "Open the subagent's request");
+  await settle(ctx);
+  expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", threadId: "t1" });
 
   // …and reach the thread menu.
   await chooseCommand(ctx, "Thread menu…");

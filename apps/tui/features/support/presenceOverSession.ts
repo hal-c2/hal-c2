@@ -10,6 +10,7 @@ import {
   WS_METHODS,
 } from "@hal-c2/contracts";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
@@ -30,8 +31,14 @@ export interface PresenceOverSession {
   readonly until: (check: () => boolean) => Promise<void>;
 }
 
-/** Routes `settings.presence` through the real settings client. Attach the fake MC first. */
-export function presenceOverSession(settings: FakeSettingsMc): PresenceOverSession {
+/**
+ * Routes `settings.presence` through the real settings client, which runs on `services` (a
+ * clock the scenario moves). Attach the fake MC first.
+ */
+export function presenceOverSession(
+  settings: Pick<FakeSettingsMc, "presence">,
+  services: Context.Context<never> = Context.empty(),
+): PresenceOverSession {
   const served = settings.presence!;
   const refused = () => new ClusterRpcError("MC unavailable: noconnection", undefined);
   let refusing = false;
@@ -64,7 +71,9 @@ export function presenceOverSession(settings: FakeSettingsMc): PresenceOverSessi
     session: Effect.runSync(SubscriptionRef.make(Option.some(session))),
   } as unknown as EnvironmentSupervisor["Service"];
   const client = makeTuiSettingsClient(
-    ManagedRuntime.make(Layer.succeed(EnvironmentSupervisor, supervisor)),
+    ManagedRuntime.make(
+      Layer.merge(Layer.succeed(EnvironmentSupervisor, supervisor), Layer.succeedContext(services)),
+    ),
   );
 
   settings.presence = (pageId, onViewers) =>

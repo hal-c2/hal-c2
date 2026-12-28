@@ -1746,14 +1746,14 @@ Feature: Claude
     Then the subagent stays completed with "3 files"
 
   # Upstream #20856: workflow members stream their thinking and tool calls into their threads
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude workflow member's thread shows its work in order
     Given a Claude workflow is running with an agent "researcher"
     When "researcher" thinks, calls tools and replies
     Then the thread of "researcher" shows its thinking, its tool calls with their results and its replies in the order they happened
 
   # Upstream #20856: a member's tool call still open when it settles is marked interrupted
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A workflow member's tool call left open when it finishes is marked interrupted
     Given the Claude workflow agent "researcher" has a tool call that has not returned
     When "researcher" finishes

@@ -1551,6 +1551,10 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("the user switches to {Q}"), |world, c, _| {
+        // A thread the scrolling steps wrote (scrolling.rs).
+        if super::scrolling::switch_to(world, &c[0])? {
+            return Ok(());
+        }
         let id = tab_id_titled(world, &c[0])?;
         world.dispatch("rightPanel.activate", json!({"id": id}))
     });

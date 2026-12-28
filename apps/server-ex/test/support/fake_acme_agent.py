@@ -893,6 +893,9 @@ for line in sys.stdin:
             result["models"] = {"currentModelId": model, "availableModels": [
                 {"modelId": v, "name": n, "_meta": {"reasoningEffort": REASONING[v]} if v in REASONING else {}}
                 for v, n in models]}
+        # "modelsAsList": a model list with no object around it, as ACP does not have it.
+        if CONTROL.get("modelsAsList"):
+            result["models"] = [{"modelId": v, "name": n} for v, n in models]
         if legacy_modes:
             result["modes"] = {"currentModeId": answered_mode,
                                "availableModes": [mode_entry(m) for m in legacy_modes]}

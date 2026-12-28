@@ -27,6 +27,8 @@ defmodule HalC2.Proof do
     * `{:state, M}`: "M state :key" for each field of M's struct, or each key of the
       maps its `init/1` writes out;
     * `{:calls, M, fun}`: "M fun(:arg)" for each literal first argument M passes `fun`;
+    * `{:commands, M, types}`: "M dispatch type" for each command type of `types` that a
+      clause of M's `dispatch/1` takes, so a rule can stand for one command of the many;
     * `{:type, M, type}`: "M t:type :atom" for each atom of the type.
 
   Exports and types come from the compiled module (its docs and typespecs), the rest
@@ -517,6 +519,22 @@ defmodule HalC2.Proof do
     found |> Enum.reverse() |> Enum.uniq()
   end
 
+  def facts({:commands, mod, types}) do
+    {_, found} =
+      Macro.prewalk(source(mod), [], fn
+        {:def, _, [head | _]} = node, acc ->
+          case head(head) do
+            {:dispatch, [command]} -> {node, command_types(command) ++ acc}
+            _ -> {node, acc}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    for type <- types, type in found, do: "#{inspect(mod)} dispatch #{type}"
+  end
+
   def facts({:type, mod, type}) do
     {:ok, types} = Code.Typespec.fetch_types(mod)
 
@@ -524,6 +542,17 @@ defmodule HalC2.Proof do
       [ast | _] -> for atom <- atoms(ast), do: "#{inspect(mod)} t:#{type} #{inspect(atom)}"
       [] -> flunk("#{inspect(mod)} has no type #{type}")
     end
+  end
+
+  # The `"type"` a clause's command pattern names, if it does.
+  defp command_types(pattern) do
+    {_, types} =
+      Macro.prewalk(pattern, [], fn
+        {"type", type} = node, acc when is_binary(type) -> {node, [type | acc]}
+        node, acc -> {node, acc}
+      end)
+
+    types
   end
 
   defp behaviours(mod),

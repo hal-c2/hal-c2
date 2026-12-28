@@ -486,7 +486,7 @@ Feature: Subscription limits
 
   # Upstream #10700: two instances of a provider signed in to one subscription counted twice; they
   # are one account, with the freshest usage and reset credit.
-  @backlog @mc @desktop @mobile @priority-low
+  @mc @desktop @mobile @priority-low @backlog-desktop @backlog-mobile
   Scenario: Two instances signed in to the same account count once
     Given the Codex instances "codex" and "codex-work" are signed in to the same account and workspace
     When the user opens Limits
@@ -529,7 +529,7 @@ Feature: Subscription limits
 
   # Upstream #17711: one email in two workspaces (a Plus plan and a Business workspace, or
   # one Claude login in two organizations) has two quotas, and they collapsed into one bar.
-  @backlog @mc @desktop @mobile @priority-low
+  @mc @desktop @mobile @priority-low @backlog-desktop @backlog-mobile
   Scenario Outline: One email in two workspaces is two accounts
     Given <provider> is signed in as "same@example.com" in the workspaces "Personal" and "Business"
     When the user opens Limits
@@ -546,7 +546,7 @@ Feature: Subscription limits
     When the user opens Limits
     Then one Weekly card shows both "Personal" and "Business"
 
-  @backlog @mc @desktop @mobile @priority-low
+  @mc @desktop @mobile @priority-low @backlog-desktop @backlog-mobile
   Scenario Outline: A report that names no workspace joins its email's only workspace
     Given a hub reports "same@example.com" without saying which workspace
     And "same@example.com" is signed in <workspaces>
@@ -768,20 +768,20 @@ Feature: Subscription limits
     Then the plan is shown as a single unified meter rather than duplicated across pools
 
   # Upstream #36561: distinct email-less hub accounts no longer collapse.
-  @backlog @plugin-cliproxyapi @mc @shared
+  @plugin-cliproxyapi @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Anonymous hub accounts stay distinct across origins
     Given two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier
     When the hubs have different remote origins or run locally on different machines
     Then Usage Limits shows both quotas
 
   # Upstream #36561: distinct email-less hub accounts no longer collapse.
-  @backlog @plugin-cliproxyapi @mc @shared
+  @plugin-cliproxyapi @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: One shared remote hub contributes an anonymous account once
     When two environments report the same email-less account from the same remote hub
     Then Usage Limits counts its quota once
 
   # Upstream #36238: a proxied usage limit follows the hub's reset time.
-  @backlog @mc @shared @plugin-cliproxyapi
+  @mc @shared @plugin-cliproxyapi @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A proxied usage limit follows the hub's reset time
     Given the CLIProxyAPI hub reports that all accounts are cooling down for an hour
     When a turn hits that limit

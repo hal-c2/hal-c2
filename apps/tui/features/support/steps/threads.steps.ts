@@ -507,7 +507,6 @@ step(
 
 step("the thread list is filtered by {string}", async (ctx: World, query: string) => {
   await filterBy(ctx, query);
-  await pressKey(ctx, "Enter");
 });
 
 step("the user clears the filter", async (ctx: World) => {
@@ -1339,7 +1338,7 @@ step("an approval or a question still wins over Waiting", async (ctx: ThreadsWor
   }
 });
 
-async function expectRowReads(ctx: World, title: string, label: string): Promise<void> {
+export async function expectRowReads(ctx: World, title: string, label: string): Promise<void> {
   expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
   const lines = (await snapshot(ctx)).split("\n");
   expect(
@@ -2051,3 +2050,75 @@ step("it announces Working, Needs answer or Needs approval", async (ctx: Threads
     expect(first!.endsWith(word)).toBe(true);
   }
 });
+
+// --- A subagent's thread (threads/sidebar-list.feature) ----------------------
+
+step(
+  "thread {string} in project {string} has a subagent thread its provider started",
+  async (ctx: World, title: string, project: string) => {
+    // "shop" is below "docs", and has a thread after "Fix cart".
+    env(ctx).projects.reverse();
+    addThread(ctx, "Write guide", { project: "docs" });
+    addThread(ctx, "Tidy footer", { project });
+    const parent = addThread(ctx, title, { project });
+    addThread(ctx, "Explore the cart", {
+      project,
+      lineage: {
+        rootThreadId: parent.id,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent",
+      },
+    });
+    await openWorking(ctx);
+    ctx.host!.dispatch("thread.open", { key: listedRow(ctx, title)!.key });
+    await flush(ctx);
+  },
+);
+
+const projectTitles = (ctx: World) => sidebar(ctx).projects.map((project) => project.displayName);
+
+step("the subagent works", async (ctx: World & { before?: string[][] }) => {
+  ctx.before = [projectTitles(ctx), listedTitles(ctx)];
+  const now = new Date(Date.parse(threadNamed(ctx, "Explore the cart").createdAt) + 60_000);
+  change(ctx, () =>
+    Object.assign(threadNamed(ctx, "Explore the cart"), {
+      session: { status: "running" },
+      latestTurn: { turnId: "turn-sub", state: "running", startedAt: now.toISOString() },
+      latestUserMessageAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    }),
+  );
+  await flush(ctx);
+});
+
+step(
+  "the sidebar lists {string} but not the subagent thread",
+  async (ctx: World, title: string) => {
+    expect(listedTitles(ctx)).toContain(title);
+    expect(listedTitles(ctx)).not.toContain("Explore the cart");
+    const drawn = await snapshot(ctx);
+    expect(drawn).toContain(title);
+    expect(drawn).not.toContain("Explore the cart");
+  },
+);
+
+step(
+  "{string} does not move up because of the subagent's activity",
+  (ctx: World & { before?: string[][] }, project: string) => {
+    expect(ctx.before![0]!.indexOf(project)).toBeGreaterThan(0);
+    expect([projectTitles(ctx), listedTitles(ctx)]).toEqual(ctx.before!);
+  },
+);
+
+step(
+  "moving to the next thread from {string} skips the subagent thread",
+  async (ctx: World, title: string) => {
+    const titles = listedTitles(ctx);
+    const next = titles[titles.indexOf(title) + 1]!;
+    expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, title)!.key);
+    await pressKey(ctx, "Alt+Down");
+    await flush(ctx);
+    expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, next)!.key);
+    expect(threadNamed(ctx, next).lineage).toBeUndefined();
+  },
+);

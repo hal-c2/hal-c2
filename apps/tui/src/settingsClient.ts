@@ -27,7 +27,12 @@ import {
   WS_METHODS,
 } from "@hal-c2/contracts";
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
-import { type RpcSession, subscribe } from "@hal-c2/client-runtime/rpc";
+import {
+  EnvironmentRpcUnavailableError,
+  readAcrossDrops,
+  type RpcSession,
+  subscribe,
+} from "@hal-c2/client-runtime/rpc";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -56,6 +61,20 @@ export interface TuiSettingsClient {
     payload: unknown,
     environmentId?: string,
   ) => Promise<T>;
+  /**
+   * `mcCall` for a read a page shows as loading: without a connection, or when it is lost
+   * before the answer, the read waits for the next one instead of failing.
+   */
+  readonly mcRead: <T = unknown>(
+    method: string,
+    payload: unknown,
+    environmentId?: string,
+  ) => Promise<T>;
+  /**
+   * What a cluster member's server can do now (`capabilities` of its descriptor), which the
+   * cluster's status does not say. Rejects when that machine is out of reach.
+   */
+  readonly readCapabilities: (environmentId: string) => Promise<Readonly<Record<string, unknown>>>;
   /** Send a file to an upload address the MC signed (`attachments.createUploadUrl`). */
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
   /**
@@ -250,26 +269,27 @@ export function makeTuiSettingsClient(
         );
       }),
     );
+  const callMc = <T>(method: string, payload: unknown, environmentId?: string) =>
+    Effect.gen(function* () {
+      const supervisor = yield* EnvironmentSupervisor;
+      const session = yield* SubscriptionRef.get(supervisor.session);
+      if (Option.isNone(session)) {
+        return yield* new EnvironmentRpcUnavailableError({
+          environmentId: supervisor.target.environmentId,
+          message: `${supervisor.target.label} is not connected.`,
+        });
+      }
+      const call = session.value.callEnvironment;
+      if (!call) {
+        return yield* Effect.fail(new Error("This server cannot be changed from here."));
+      }
+      return (yield* call(environmentId ?? supervisor.target.environmentId, method, payload)) as T;
+    });
   return {
-    mcCall: <T>(method: string, payload: unknown, environmentId?: string) =>
-      runtime.runPromise(
-        Effect.gen(function* () {
-          const supervisor = yield* EnvironmentSupervisor;
-          const session = yield* SubscriptionRef.get(supervisor.session);
-          if (Option.isNone(session)) {
-            return yield* Effect.fail(new Error(`${supervisor.target.label} is not connected.`));
-          }
-          const call = session.value.callEnvironment;
-          if (!call) {
-            return yield* Effect.fail(new Error("This server cannot be changed from here."));
-          }
-          return (yield* call(
-            environmentId ?? supervisor.target.environmentId,
-            method,
-            payload,
-          )) as T;
-        }),
-      ),
+    mcCall: (method, payload, environmentId) =>
+      runtime.runPromise(callMc(method, payload, environmentId)),
+    mcRead: (method, payload, environmentId) =>
+      runtime.runPromise(readAcrossDrops(callMc(method, payload, environmentId))),
     getSessionScopes: async () => {
       const prepared = await runtime.runPromise(
         Effect.gen(function* () {
@@ -310,6 +330,21 @@ export function makeTuiSettingsClient(
         return listed.filter((scope): scope is string => typeof scope === "string");
       });
     },
+    // Its config comes with a session of its own, so each read is what the machine says now.
+    readCapabilities: (environmentId) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const supervisor = yield* EnvironmentSupervisor;
+          const home = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
+          if (!home?.forEnvironment) {
+            return yield* Effect.fail(new Error(`${supervisor.target.label} is not connected.`));
+          }
+          const member = yield* home
+            .forEnvironment(environmentId)
+            .pipe(Effect.raceFirst(home.closed));
+          return (yield* member.initialConfig).environment.capabilities;
+        }),
+      ),
     // The signed address is its own authorization, like the MC's other upload clients use it.
     uploadToMc: async (relativeUrl, bytes, mimeType) => {
       const response = await fetch(new URL(relativeUrl, origin || undefined), {

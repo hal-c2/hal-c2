@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Connections.Environments do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -82,6 +83,44 @@ defmodule HalC2.Steps.Connections.Environments do
     ssh_listening(context, {127, 0, 0, 1})
   end
 
+  # Tailscale's own SSH answers on the tailnet with no SSH server. `tailscale down` leaves
+  # it switched on, and the status still names the machine.
+  step "Tailscale reports a MagicDNS name and serves SSH", context do
+    tailscale_ssh("Running", %{"RunSSH" => true, "WantRunning" => true})
+    context
+  end
+
+  step "Tailscale reports a MagicDNS name and does not serve SSH", context do
+    tailscale_ssh("Running", %{"RunSSH" => false, "WantRunning" => true})
+    context
+  end
+
+  step "Tailscale reports a MagicDNS name and was taken down with SSH still switched on",
+       context do
+    tailscale_ssh("Stopped", %{"RunSSH" => true, "WantRunning" => false})
+    context
+  end
+
+  # 127.0.0.2 stands in for the tailnet address: this machine's, and not the loopback
+  # address other SSH servers answer on.
+  step "sshd on the MC listens only on the machine's Tailscale IPv4 address", context do
+    tailscale_ssh("Running", %{"RunSSH" => false, "WantRunning" => true}, ["127.0.0.2"])
+    ssh_listening(context, {127, 0, 0, 2})
+  end
+
+  defp tailscale_ssh(state, prefs, ips \\ []) do
+    self = %{"DNSName" => "box.tail.ts.net.", "TailscaleIPs" => ips}
+    status = JSON.encode!(%{"BackendState" => state, "Self" => self})
+
+    fake_tailscale("""
+    case "$*" in
+      "status --json") echo #{sh(status)} ;;
+      "debug prefs") echo #{sh(JSON.encode!(prefs))} ;;
+      *) exit 1 ;;
+    esac
+    """)
+  end
+
   step "finding the machine's SSH names takes longer than a client should wait", context do
     fake_tailscale("sleep 5")
     set_env(:remote_open_budget_ms, 50)
@@ -89,6 +128,14 @@ defmodule HalC2.Steps.Connections.Environments do
   end
 
   step "a client asks the MC for its configuration", context do
+    ask_for_configuration(context)
+  end
+
+  step "the MC advertises its SSH names", context do
+    ask_for_configuration(context)
+  end
+
+  defp ask_for_configuration(context) do
     Mc.ensure(HalC2.Settings)
 
     client =
@@ -127,6 +174,22 @@ defmodule HalC2.Steps.Connections.Environments do
        context do
     assert context.server_config["remoteOpenTargets"] == [
              %{"kind" => "mdns", "host" => mdns_name()}
+           ]
+
+    context
+  end
+
+  step "the MC advertises only the tailnet name for opening workspaces over SSH", context do
+    only_the_tailnet_name(context)
+  end
+
+  step "it advertises the Tailscale MagicDNS name and omits mDNS names", context do
+    only_the_tailnet_name(context)
+  end
+
+  defp only_the_tailnet_name(context) do
+    assert context.server_config["remoteOpenTargets"] == [
+             %{"kind" => "tailscale", "host" => "box.tail.ts.net"}
            ]
 
     context

@@ -275,7 +275,7 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
           reads.push(
             prices
               .then(() =>
-                host.client.mcCall<UsageSummary>("server.getUsageSummary", asking, environment),
+                host.client.mcRead<UsageSummary>("server.getUsageSummary", asking, environment),
               )
               .then(
                 (summary): Answer => ({ status: "ready", summary }),

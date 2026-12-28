@@ -1837,7 +1837,7 @@ Feature: Delegating tasks to subagents
     Then the MC queries the target machine's capabilities and starts the child on a matching Claude instance
   # Upstream #34877: subagent thread ids concatenated the parent thread id and task id, growing
   # past 100 characters across nested delegations and breaking agent citations.
-  @backlog @mc
+  @mc
   Scenario: Subagent threads receive short ids while pre-existing legacy ids keep working
     When an agent delegates a subagent task, including from an already delegated thread
     Then the subagent thread receives a fixed-length 16-hex short id prefixed with "thread:subagent:"
@@ -1944,7 +1944,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #36529: when startup recovery held a queued follow-up on a delegated child thread,
   # its parent delegated task stayed marked working instead of becoming idle.
-  @backlog @mc
+  @mc
   Scenario: Holding a delegated task's follow-up during recovery marks the parent task idle
     Given a delegated task thread has a queued follow-up that startup recovery places on hold
     When runtime reconciliation runs on startup

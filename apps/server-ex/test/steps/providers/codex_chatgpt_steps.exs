@@ -329,6 +329,81 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context
   end
 
+  # --- a turn across a renewed sign-in (upstream #21787) -----------------------------
+
+  # The fake app-server holds the login it started with and renews its token itself
+  # (`fake_codex_chatgpt.held`); "say the sign-in after gate NAME" says which it runs on.
+  @renewed "signed in"
+  @other_email "other@example.com"
+
+  step "a Codex turn is running on a ChatGPT sign-in", context do
+    context = context |> chatgpt() |> connect() |> approve()
+    context = World.launch_on(context, @renewed, @instance, "say the sign-in after gate first")
+    World.await_runs(context, @renewed, ["running"])
+    Map.put(context, :codex_conn, codex_conn(context))
+  end
+
+  step "the sign-in's token expires and is renewed", context do
+    context |> World.open_gate("token-expired") |> World.open_gate("first")
+  end
+
+  step "the same turn carries on with the renewed sign-in", context do
+    World.await_runs(context, @renewed, ["completed"])
+    assert World.replies(context, @renewed) == ["signed in as #{@email} with fake-access-2"]
+    # Codex renewed the login it keeps, and still runs.
+    assert %{"tokens" => %{"access_token" => "fake-access-2"}} = login()
+    assert codex_conn(context) == context.codex_conn
+    context
+  end
+
+  step "a sign-in to another account is not used by that Codex", context do
+    context = World.post_message(context, @renewed, "say the sign-in after gate second")
+    World.await_runs(context, @renewed, ["completed", "running"])
+
+    # The user signs in to another account while the turn runs: it goes on as it was.
+    World.put_env("FAKE_CODEX_EMAIL", @other_email)
+    context = context |> connect() |> approve()
+    assert %{"fake_account" => %{"email" => @other_email}} = login()
+    assert codex_conn(context) == context.codex_conn
+    stopped = Process.monitor(context.codex_conn)
+    context = World.open_gate(context, "second")
+    World.await_runs(context, @renewed, ["completed", "completed"])
+
+    assert List.last(World.replies(context, @renewed)) ==
+             "signed in as #{@email} with fake-access-2"
+
+    assert %{"fake_account" => %{"email" => @other_email}} = login()
+
+    # That Codex stops with its turn, and the next turn runs on the other account.
+    assert_receive {:DOWN, ^stopped, :process, _, _}, HalC2.Test.Wait.ms()
+
+    context =
+      context
+      |> World.open_gate("third")
+      |> World.post_message(@renewed, "say the sign-in after gate third")
+
+    World.await_runs(context, @renewed, ["completed", "completed", "completed"])
+
+    assert List.last(World.replies(context, @renewed)) ==
+             "signed in as #{@other_email} with fake-access-1"
+
+    # With no turn running, the Codex on the account before is gone once the sign-in is done.
+    idle = codex_conn(context)
+    World.put_env("FAKE_CODEX_EMAIL", @email)
+    context = context |> connect() |> approve()
+    refute Process.alive?(idle)
+    context
+  end
+
+  # The connection of the thread's app-server.
+  defp codex_conn(context) do
+    {_pid, %{conn: conn}} = World.codex_runtime(context, @renewed)
+    conn
+  end
+
+  defp login,
+    do: Path.join(ChatGpt.home(@instance), "auth.json") |> File.read!() |> JSON.decode!()
+
   # --- helpers ---------------------------------------------------------------------
 
   # Codex with its fake ChatGPT sign-in, and its login listener on a free port the MC

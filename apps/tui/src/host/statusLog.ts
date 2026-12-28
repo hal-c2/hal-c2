@@ -73,6 +73,10 @@ export function createStatusLog(ctx: {
       history.length = Math.min(history.length, STATUS_HISTORY_LIMIT);
       publish();
     },
+    /** The error no longer holds: it is unpinned if it still is, and stays in the history. */
+    withdraw: (text: string) => {
+      if (pinned === text) dismiss();
+    },
     commands: (): PaletteCommand[] => [
       ...(pinned === null
         ? []

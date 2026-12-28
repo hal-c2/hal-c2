@@ -591,6 +591,62 @@ defmodule HalC2.ProviderUsageLimitsTest do
              })
   end
 
+  # Upstream #17711: one email in two workspaces is two accounts.
+  test "an account is published with the workspace it is signed in to", %{dir: dir} do
+    login = fn folder, name, json ->
+      File.mkdir_p!(Path.join(dir, folder))
+      File.write!(Path.join([dir, folder, name]), JSON.encode!(json))
+      Path.join(dir, folder)
+    end
+
+    codex = &login.("codex", "auth.json", %{"tokens" => %{"account_id" => &1}})
+
+    claude =
+      &login.("claude", ".claude.json", %{
+        "oauthAccount" => %{"emailAddress" => "me@example.com", "organizationUuid" => &1}
+      })
+
+    World.put_env("CODEX_HOME", codex.("personal"))
+    World.put_env("CLAUDE_CONFIG_DIR", claude.("org-a"))
+    # Codex names no workspace in its quota answer: its login does.
+    start()
+
+    shown = fn instance ->
+      _ = :sys.get_state(Limits)
+      entry = %{"instanceId" => instance, "auth" => %{"status" => "authenticated"}}
+      Limits.put(entry)["auth"]
+    end
+
+    assert shown.("codex")["workspaceId"] == Limits.workspace_id("personal")
+    assert shown.("claudeAgent")["workspaceId"] == Limits.workspace_id("org-a")
+
+    codex.("business")
+    claude.("org-b")
+    :ok = Limits.refresh(["codex", "claudeAgent"])
+    assert shown.("codex")["workspaceId"] == Limits.workspace_id("business")
+    assert shown.("claudeAgent")["workspaceId"] == Limits.workspace_id("org-b")
+
+    # A login kept outside the file: the quota answer names the workspace.
+    File.rm!(Path.join(dir, "codex/auth.json"))
+    World.put_env("FAKE_CODEX_WORKSPACE", "team")
+    :ok = Limits.refresh(["codex"])
+    assert shown.("codex")["workspaceId"] == Limits.workspace_id("team")
+
+    # A Claude on a token of the environment does not run on the saved login.
+    World.put_env("CLAUDE_CODE_OAUTH_TOKEN", "tok")
+    :ok = Limits.refresh(["claudeAgent"])
+    assert %{"email" => _} = auth = shown.("claudeAgent")
+    refute Map.has_key?(auth, "workspaceId")
+  end
+
+  test "a workspace is published as a hash, and only of an id" do
+    id = Limits.workspace_id("org-a")
+    assert id =~ ~r/^[0-9a-f]+$/
+    assert id == HalC2.Plugins.Host.workspace_id("org-a")
+    assert id != Limits.workspace_id("org-b")
+    for none <- [nil, "", 7], do: assert(Limits.workspace_id(none) == nil)
+  end
+
   # Anthropic renamed Max 5x to Max and Max 20x to Ultra; the CLI still reports the old ids.
   test "a Claude subscription is labelled by its current plan name" do
     for {subscription, label} <- [

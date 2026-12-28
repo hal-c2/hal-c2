@@ -159,10 +159,10 @@ export function createMoveController(ctx: {
       if (shellThread(id)) move(thread, machine);
     }
     if (told === null) return;
-    const { shell, status } = store.getState();
+    const { shell, status, projectScopeIds } = store.getState();
     if (status === told) return;
     // A snapshot's summary replaced it: say it again. Anything else was said after it.
-    if (shell && status === shellSummary(shell)) store.setStatus(told, "success");
+    if (shell && status === shellSummary(shell, projectScopeIds)) store.setStatus(told, "success");
     else told = null;
   };
 
