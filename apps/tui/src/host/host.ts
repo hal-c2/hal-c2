@@ -618,6 +618,7 @@ export function createHost(options: HostOptions): Host {
     mode: () => mode,
     setMode: (next) => setMode(next),
     nowMs: () => Date.parse(now()),
+    after: (ms, run) => after(ms, run),
     mcNowMs: mcClock.nowMs,
     timestampFormat: () => timestampFormat,
     environmentId: () => environmentId,

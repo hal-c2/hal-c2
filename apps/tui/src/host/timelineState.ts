@@ -387,6 +387,8 @@ export interface TimelineInput {
   readonly olderTurnsError?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
+  /** The header says the thread is still being caught up (`catchUp.ts`). */
+  readonly catchingUp?: boolean;
   readonly approvalCount: number;
   /** The pending requests, to draw each on its call's row; without them none is. */
   readonly approvals?: ReadonlyArray<PendingApproval>;
@@ -893,7 +895,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     emptyHint: input.emptyHint,
     width,
     align,
-    header: headerLine(detail, input, contentWidth, palette),
+    header: headerLine(detail, input, contentWidth, palette, input.catchingUp === true),
     context: contextWindow
       ? styled(
           chunk("context  ", { fg: palette.dim }),
@@ -1274,8 +1276,14 @@ function headerLine(
   waits: HeaderWaits,
   contentWidth: number,
   palette: Palette,
+  catchingUp: boolean,
 ): TimelineLine {
-  const state = headerState(detail, waits);
+  const own = headerState(detail, waits);
+  // What the thread asks of the user is said first.
+  const state =
+    catchingUp && waits.approvalCount === 0 && !waits.questionCount
+      ? { word: "Catching up", color: own.color }
+      : own;
   const reserved =
     contentWidth >= 64 ? 32 : contentWidth >= 40 ? state.word.length + 10 : state.word.length + 2;
   const plan = detail.interactionMode === "plan";

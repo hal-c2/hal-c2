@@ -49,6 +49,7 @@ import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { createAutomationTitles } from "./automationTitles.ts";
 import { findAll } from "./findText.ts";
 import { openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
+import { createCatchUp } from "./catchUp.ts";
 import { heldRow } from "./heldRow.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import { imageGroup, type ImageGroup } from "./toolImages.ts";
@@ -109,6 +110,8 @@ export interface ThreadViewOptions {
   /** The host's mode switch; "compose" resolves through `composeMode`. */
   readonly setMode: (mode: TuiMode) => void;
   readonly nowMs: () => number;
+  /** Runs once `ms` have passed, unless the returned function is called first. */
+  readonly after: (ms: number, run: () => void) => () => void;
   /** Now by the clock of the open thread's MC, which stamped its work (default: `nowMs`). */
   readonly mcNowMs?: () => number;
   /** How this device writes times (default: the locale's). */
@@ -708,6 +711,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
+  const catchUp = createCatchUp({ after: options.after, changed: () => publishTimeline() });
+
   const publishTimeline = () => {
     linkedUrls.clear();
     namedThreads.clear();
@@ -720,6 +725,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       partialTurn: page?.partialTurn ?? null,
       olderTurnsError: page?.error ?? null,
       unreachable: page?.unreachable ?? null,
+      catchingUp: catchUp.shown(),
       approvalCount: approvals.length,
       approvals,
       activeApprovalId: approvals[approvalIndex]?.requestId ?? null,
@@ -2699,6 +2705,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const left = { id: detail?.id, turns: checkpoints(), folded: foldedFiles };
     detail = next.detail;
     page = next.threadPage;
+    // While the connection itself is lost, that is what the user is told.
+    catchUp.follow(detail?.id ?? null, page?.catchingUp === true && options.offline?.() !== true);
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
       marked = null;
@@ -3211,6 +3219,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     dispose: () => {
       child?.stop();
       automations.dispose();
+      catchUp.stop();
       if (copiedTimer) clearTimeout(copiedTimer);
       dropCommandOutputs();
       stopDiagrams();

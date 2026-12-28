@@ -195,6 +195,8 @@ export interface TuiThreadPage {
   readonly error?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); the cluster client says so. */
   readonly unreachable?: string | null;
+  /** The MC still sends what the thread missed while this client was away. */
+  readonly catchingUp?: boolean;
 }
 
 export function historyToPage(
@@ -1546,10 +1548,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     subscribeThread: (threadId, onThread) =>
       readThread(threadId, (state) => {
         if (Option.isSome(state.data)) {
-          onThread(
-            presentTuiThread(state.data.value),
-            historyToPage(state.history, state.data.value.runs),
-          );
+          onThread(presentTuiThread(state.data.value), {
+            ...historyToPage(state.history, state.data.value.runs),
+            catchingUp: state.status === "synchronizing",
+          });
         }
       }),
 

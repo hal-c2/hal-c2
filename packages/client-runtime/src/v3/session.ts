@@ -494,7 +494,8 @@ export function makeV3Session(input: {
     const { mc, config } = yield* Deferred.await(reply).pipe(
       Effect.ensuring(Effect.sync(unsubscribeConfig)),
     );
-    const initialConfig = Effect.succeed(config);
+    // Protocol 3 ends every catch-up of a thread with `live`, which its config does not say.
+    const initialConfig = Effect.succeed({ ...config, threadResumeCompletionMarker: true });
 
     // The MC says on the shell subscription when a machine of its cluster comes, goes
     // or changes; what follows the cluster (`mcMembers`) is told from there.

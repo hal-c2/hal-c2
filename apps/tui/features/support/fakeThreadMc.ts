@@ -139,6 +139,8 @@ export interface FakeThreadMc {
   reachable(): void;
   /** The next resumed sub is sent its first event, and nothing more until the sockets drop. */
   cutNextCatchUp(): void;
+  /** Sends the rest of the catch-up that was cut, if its socket is still there. */
+  endCatchUp(): void;
   /** Pages asked for from now on are on their way until they are let through. */
   holdPages(): void;
   /** How many pages are on their way. */
@@ -166,6 +168,7 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   let unreachable = false;
   let online = true;
   let cutNext = false;
+  let restOfCut: (() => void) | null = null;
   /** The pages held back; null while they go out at once. */
   let heldPages: Array<() => void> | null = null;
   let ticket = 0;
@@ -309,16 +312,22 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
         handle: HANDLE,
       });
     }
-    const missing = log.filter(([seq]) => seq > entry.at);
+    const sendMissing = () => {
+      sendEvents(
+        entry,
+        log.filter(([seq]) => seq > entry.at),
+      );
+      send(ws, { t: "live", id, offset: entry.at });
+      live.add(entry);
+    };
     if (resumes && cutNext) {
       // Part of the catch-up reaches the client, then nothing until the sockets drop.
       cutNext = false;
-      sendEvents(entry, missing.slice(0, 1));
+      sendEvents(entry, log.filter(([seq]) => seq > entry.at).slice(0, 1));
+      restOfCut = sendMissing;
       return;
     }
-    sendEvents(entry, missing);
-    send(ws, { t: "live", id, offset: entry.at });
-    live.add(entry);
+    sendMissing();
   };
 
   /** The next `items` before what a subscription holds: the rest of its first run, or runs. */
@@ -432,6 +441,7 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     },
     drop: (keepAway = false) => {
       unreachable = keepAway;
+      restOfCut = null;
       for (const ws of sockets) ws.close(1012, "MC restarting");
     },
     reachable: () => {
@@ -455,6 +465,10 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     },
     cutNextCatchUp: () => {
       cutNext = true;
+    },
+    endCatchUp: () => {
+      restOfCut?.();
+      restOfCut = null;
     },
     resync: () => {
       for (const entry of [...live]) {

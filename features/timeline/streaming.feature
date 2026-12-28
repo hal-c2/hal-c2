@@ -508,14 +508,14 @@ Feature: Streaming the agent's reply
 
   # A running thread always has events to catch up on when it opens, so its sync is set for a few
   # frames even when nothing is missing. Showing that for every open is the flicker to avoid.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A catch-up that ends within 400 milliseconds shows no sync status
     Given the user opens a thread that is running
     When the thread catches up within 400 milliseconds
     Then no sync status is shown
     And the tasks row stays visible
 
-  @shared @backlog @priority-low
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A sync status that has appeared stays for at least 400 milliseconds
     Given the thread's sync status has just appeared
     When the catch-up ends 100 milliseconds later
