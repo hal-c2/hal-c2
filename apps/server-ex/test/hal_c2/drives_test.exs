@@ -112,7 +112,12 @@ defmodule HalC2.DrivesTest do
   @doc false
   def hang(test, args, options) do
     send(test, {:hanging, self()})
-    receive do: (:go -> FakeDf.run(args, options))
+
+    receive do
+      :go -> FakeDf.run(args, options)
+    after
+      5_000 -> raise "nobody let df go on"
+    end
   end
 
   test "a drive that hangs is asked again ever more seldom, until it answers" do
