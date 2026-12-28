@@ -358,8 +358,10 @@ defmodule HalC2.SecretProviders do
       %{} ->
         nil
 
+      # Never the reference: it may be part of a secret card's answer, which is recorded
+      # nowhere, and a refusal is traced.
       _ ->
-        "No secret provider \"#{provider}\" is set up to read #{inspect(reference)} from."
+        "No secret provider \"#{provider}\" is set up to read this reference from."
     end
   end
 

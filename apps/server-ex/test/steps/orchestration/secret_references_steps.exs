@@ -54,6 +54,18 @@ defmodule HalC2.Steps.Orchestration.SecretReferences do
     context
   end
 
+  step ~r/^the device answers the card with a reference held in "(?<label>[^"]+)"$/,
+       %{args: [label]} = context do
+    context = context |> provider(label) |> answer("device")
+    Map.put(context, :refusal, context.reply)
+  end
+
+  step ~r/^nothing was read from "(?<label>[^"]+)"$/, %{args: [label]} = context do
+    assert context.reference["provider"] == provider_id(label)
+    assert FakeOp.calls(context.op) == []
+    context
+  end
+
   step "the card stays open", context do
     assert card(context)["status"] == "pending"
     # Nothing was saved and the agent is still waiting for an answer.
@@ -127,14 +139,15 @@ defmodule HalC2.Steps.Orchestration.SecretReferences do
   defp provider_id(label), do: label |> String.downcase() |> String.replace(~r/[^a-z0-9_-]/, "-")
 
   # As a client answers any question, with the reference in place of the value.
-  defp answer(context) do
-    {reply, context} =
-      World.dispatch(context, %{
-        "type" => "runtime-request.respond",
-        "threadId" => World.thread_id(context, @thread),
-        "requestId" => card(context)["id"],
-        "answers" => %{"secret" => context.reference}
-      })
+  defp answer(context, client \\ "default") do
+    command = %{
+      "type" => "runtime-request.respond",
+      "threadId" => World.thread_id(context, @thread),
+      "requestId" => card(context)["id"],
+      "answers" => %{"secret" => context.reference}
+    }
+
+    {reply, context} = World.dispatch(context, command, client)
 
     Map.put(context, :reply, reply)
   end

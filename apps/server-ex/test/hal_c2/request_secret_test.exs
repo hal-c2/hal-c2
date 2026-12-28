@@ -231,6 +231,90 @@ defmodule HalC2.RequestSecretTest do
     assert kept(dir, "sesame", [op]) == []
   end
 
+  # The reference names where in the vault the secret is; the trace file outlives the card.
+  test "a reference to a provider this MC does not have is in neither the refusal nor the trace",
+       %{dir: dir} do
+    Env.put_app(:trace, true)
+    call = asking()
+    request = card()
+    gone = %{"provider" => "gone", "reference" => "op://sesame-vault/forge/token"}
+
+    assert {:error, refusal} = over_socket(HalC2.Auth.Scopes.all(), request, gone)
+    assert inspect(refusal) =~ "No secret provider"
+    assert inspect(refusal) =~ "gone"
+    refute inspect(refusal) =~ "sesame"
+
+    # Both spans of the request say why it failed.
+    trace = File.read!(HalC2.Traces.path())
+    failed = trace |> String.split("\n", trim: true) |> Enum.filter(&(&1 =~ "No secret provider"))
+    assert Enum.any?(failed, &(&1 =~ ~s("name":"orchestration.dispatchCommand")))
+    assert Enum.any?(failed, &(&1 =~ ~s("name":"ws.rpc.orchestration.dispatchCommand")))
+    assert kept(dir, "sesame") == []
+
+    assert card()["id"] == request["id"]
+    dismiss(request)
+    Task.await(call, Wait.ms())
+  end
+
+  test "a client that may only answer cards types the value, and has no reference read",
+       %{dir: dir} do
+    op = FakeOp.install(Path.join(dir, "op"))
+    FakeOp.hold(op, "op://v/forge/token", "sesame-vault")
+    HalC2.Settings.update(&Map.put(&1, "secretProviders", %{"work" => @work}))
+    start_supervised!(HalC2.SecretResolver)
+    reference = %{"provider" => "work", "reference" => "op://v/forge/token"}
+    answers_cards = ~w(orchestration:read orchestration:operate)
+
+    call = asking()
+    request = card()
+
+    # Every shape an answer comes in.
+    for answer <- [reference, [reference], %{"answers" => [reference]}] do
+      assert {:error, %{"requiredPermission" => "terminal:operate"}} =
+               over_socket(answers_cards, request, answer)
+    end
+
+    assert FakeOp.calls(op) == []
+    assert files() == []
+    assert card()["id"] == request["id"]
+
+    assert {:ok, _} = over_socket(answers_cards, request, "typed")
+    assert {:ok, %{"path" => path}} = Task.await(call, Wait.ms())
+    assert File.read!(path) == "typed"
+
+    # The permission Settings' own check of a reference needs is the one that was missing.
+    call = asking(%{@wanted | "label" => "Other"})
+    assert {:ok, _} = over_socket(["terminal:operate" | answers_cards], card("Other"), reference)
+    assert {:ok, %{"path" => path}} = Task.await(call, Wait.ms())
+    assert File.read!(path) == "sesame-vault"
+  end
+
+  # The card answered by a client whose session holds `scopes`.
+  defp over_socket(scopes, request, answer) do
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+
+    frame =
+      JSON.encode!(%{
+        "t" => "rpc",
+        "id" => 1,
+        "environment" => HalC2.Environment.id(),
+        "method" => "orchestration.dispatchCommand",
+        "payload" => %{
+          "type" => "runtime-request.respond",
+          "commandId" => "command-#{System.unique_integer([:positive])}",
+          "threadId" => @thread,
+          "requestId" => request["id"],
+          "answers" => %{"secret" => answer}
+        }
+      })
+
+    {:ok, _state} =
+      HalC2.Web.Socket.handle_in({frame, [opcode: :text]}, Map.put(state, :scopes, scopes))
+
+    assert_receive {:rpc_reply, 1, reply}, Wait.ms()
+    reply
+  end
+
   test "the answer goes to a private file, and the agent gets its path only", %{dir: dir} do
     value = " ghp_kept-nowhere \"1\" "
 

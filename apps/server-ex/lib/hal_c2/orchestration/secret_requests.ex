@@ -14,6 +14,8 @@ defmodule HalC2.Orchestration.SecretRequests do
   of the value: the MC reads it once (`HalC2.SecretResolver.read_once/1`) and the file
   keeps what it read, as it keeps a typed value. A reference that cannot be read leaves
   the card open, with the reason, to unlock the provider and try again or type the value.
+  Such an answer reads the user's vault, which typing a value does not, so a client needs
+  more than it does to answer a card (`HalC2.Rpc.required_scopes/2`).
   """
 
   require Logger
@@ -87,6 +89,13 @@ defmodule HalC2.Orchestration.SecretRequests do
       recorded
     end
   end
+
+  @doc """
+  Whether a client's `answers` to a card have the MC read a secret provider, in any of
+  the shapes `answer/3` takes one in.
+  """
+  @spec reference?(term) :: boolean
+  def reference?(answers), do: HalC2.SecretProviders.reference?(given(answers))
 
   @doc "Closes the card `request` without an answer."
   @spec dismiss(String.t(), map) :: :ok | {:error, String.t()}

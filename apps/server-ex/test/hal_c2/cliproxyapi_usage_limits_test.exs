@@ -804,7 +804,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert {:error, message} = Task.await(add)
 
     assert message ==
-             ~s(No secret provider "work" is set up to read "#{@reference["reference"]}" from.)
+             ~s(No secret provider "work" is set up to read this reference from.)
 
     assert Hubs.list(dir) == [hub]
     assert key(dir, hub["id"]) == @key

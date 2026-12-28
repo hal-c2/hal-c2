@@ -840,6 +840,16 @@ Feature: The HAL-C2 MCP server agents receive
     When the user unlocks "Work" and answers with the same reference
     Then the card is answered
 
+  # The MC reads the vault with the user's own sign-in, as Settings' check of a reference does.
+  @mc
+  Scenario: A device that may not use the terminal cannot answer a secret card with a reference
+    Given an agent asks for a secret
+    And a device paired without terminal:operate
+    When the device answers the card with a reference held in "Work"
+    Then the MC refuses saying terminal:operate is required
+    And the card stays open
+    And nothing was read from "Work"
+
   # Upstream #31653: a masked text field still handed the secret to screen readers.
   # Upstream #29825: Android offered password manager logins in the field.
   @backlog @shared @priority-high

@@ -8,14 +8,16 @@ defmodule HalC2.SecretRequestsPropTest do
   late; the agent asks again, or hands over what the user pasted; turns end and begin;
   hours pass; and the MC restarts, alone or with the recovery that ends cut-off turns.
   The user types the value or answers with a secret provider reference, which the MC reads
-  once through a fake `op` that may hold it, not hold it, or be locked.
+  once through a fake `op` that may hold it, not hold it, or be locked, when the client may
+  use the terminal and not only answer cards.
 
   The promises: a request joins its open card or gets the file it was saved to, and only
   then a new card; the first close wins, and a later answer is refused; an answer is in
   exactly one file, exact and owner-only, and in none when it was refused; no file is
   usable past 24 hours, nor there after a sweep or a restart; a reference that cannot be
-  read leaves the card as it was; and no value, saved or refused, is anywhere in the MC's
-  home but in its file, nor in its log.
+  read leaves the card as it was; one from a client that may not have it read never
+  reaches the provider; and no value, saved or refused, nor any reference, is anywhere in
+  the MC's home but in its file, nor in its log.
   """
 
   use ExUnit.Case, async: false
@@ -36,14 +38,15 @@ defmodule HalC2.SecretRequestsPropTest do
   @day 24
 
   # The secret provider a reference answer names, and the two references: one the fake
-  # vault may hold, one it never does.
+  # vault may hold, one it never does. Both say "sesame", as the values do: a refusal, the
+  # log and the home hold neither.
   @provider %{
     "kind" => "one_password",
     "label" => "Work",
     "config" => %{"account" => "team.1password.com"}
   }
-  @held "op://vault/forge/token"
-  @absent "op://vault/forge/absent"
+  @held "op://sesame/forge/token"
+  @absent "op://sesame/forge/absent"
 
   # The fake `op` goes on the PATH once for the module: `World.put_env/2` needs `on_exit`,
   # which a case running in a process of PropEr's own has not. Its vault sits outside every
@@ -192,8 +195,9 @@ defmodule HalC2.SecretRequestsPropTest do
   end
 
   # Whether the reference the user answers with can be read: held by the vault, not held,
-  # the account locked, or named against a provider this MC does not have.
-  defp readable, do: oneof([:held, :absent, :locked, :gone])
+  # the account locked, named against a provider this MC does not have, or held but sent by
+  # a client that may only answer cards.
+  defp readable, do: oneof([:held, :absent, :locked, :gone, :card_only])
 
   # Shrinking may drop the turn a command was made in.
   def precondition(state, {:call, _, fun, [turn]})
@@ -345,6 +349,12 @@ defmodule HalC2.SecretRequestsPropTest do
       else: refused?(result) and on_disk?(state)
   end
 
+  # Refused before anything looks at the card or the vault.
+  def postcondition(state, {:call, _, :answer_reference, [label, _value, :card_only]}, result) do
+    match?({:forbidden, "terminal:operate", 0}, result) and on_disk?(state) and
+      open?(label) == (state.cards[label] == :open)
+  end
+
   # A reference that cannot be read says so and leaves the card to try again or type it.
   def postcondition(state, {:call, _, :answer_reference, [label, _value, _how]}, result),
     do: refused?(result) and on_disk?(state) and open?(label) == (state.cards[label] == :open)
@@ -402,6 +412,38 @@ defmodule HalC2.SecretRequestsPropTest do
 
   # The user keeps the secret in a secret provider and answers with its reference: the MC
   # reads it once, and what it reads goes to the file a typed value would.
+  def answer_reference(label, value, :card_only) do
+    op = op_dir()
+    FakeOp.hold(op, @held, value)
+    reads = length(FakeOp.calls(op))
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+
+    frame =
+      JSON.encode!(%{
+        "t" => "rpc",
+        "id" => 1,
+        "environment" => "e",
+        "method" => "orchestration.dispatchCommand",
+        "payload" => %{
+          "type" => "runtime-request.respond",
+          "threadId" => @thread,
+          "requestId" => (newest(label) || %{"id" => "none"})["id"],
+          "answers" => %{"secret" => %{"provider" => "work", "reference" => @held}}
+        }
+      })
+
+    scopes = ~w(orchestration:read orchestration:operate)
+    {:ok, _} = HalC2.Web.Socket.handle_in({frame, [opcode: :text]}, %{state | scopes: scopes})
+
+    receive do
+      {:rpc_reply, 1, {:error, %{"requiredPermission" => scope}}} ->
+        {:forbidden, scope, length(FakeOp.calls(op)) - reads}
+
+      {:rpc_reply, 1, other} ->
+        other
+    end
+  end
+
   def answer_reference(label, value, how) do
     op = op_dir()
     if how == :held, do: FakeOp.hold(op, @held, value)
