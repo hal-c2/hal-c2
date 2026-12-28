@@ -254,10 +254,14 @@ async function setGoal(ctx: TurnWorld, goal: Record<string, unknown> | null) {
   await sync(ctx);
 }
 
-const goalRow = (ctx: TurnWorld) => itemsOf(ctx, "goal").flatMap(linesOf);
+export const goalRow = (ctx: TurnWorld) => itemsOf(ctx, "goal").flatMap(linesOf);
 
 /** Type a command into the prompt and send it; the MC's answer is the override's. */
-async function sendCommand(ctx: ClaudeRestWorld, input: string, answer: () => Promise<void>) {
+export async function sendCommand(
+  ctx: ClaudeRestWorld,
+  input: string,
+  answer: () => Promise<void>,
+) {
   const sent = deferred();
   ctx.fake!.override("sendReply", async (...args: unknown[]) => {
     ctx.goalSent = JSON.stringify(args);
