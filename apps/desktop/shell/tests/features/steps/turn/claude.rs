@@ -8,10 +8,13 @@
 //! (apps/server-ex/lib/hal_c2/claude/thread_runtime.ex); the TUI's halves are
 //! apps/tui/features/support/steps/claude.steps.ts.
 
+use ljos::prelude::{ObjectId, Value as Qml};
 use serde_json::{Value, json};
 
 use super::questions::click_part;
-use super::{commands_of, first, listed, request, start_working, turn, update_row};
+use super::{
+    commands_of, expect_question_shown, first, listed, request, start_working, turn, update_row,
+};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::composer_brick::{
     composer_brick, composer_brick_now, composer_part, type_in_composer,
@@ -149,7 +152,102 @@ fn no_answer_sent(world: &mut World) -> Outcome {
     Ok(())
 }
 
+/// The Markdown draft Claude sends with send_to_user, and what it asks
+/// afterwards (providers/claude.feature, upstream #36384).
+const DRAFT: &str = "## Draft plan\n\nShip the fix on Friday.";
+const DRAFT_QUESTION: &str = "Is this plan right?";
+
+/// Every rich-text segment the timeline draws, as the reader sees it; a
+/// Markdown reply is a TextEdit of its own (Markdown.qml's markdownProse).
+fn prose(world: &World, item: ObjectId) -> String {
+    let engine = world.engine();
+    let mut out = String::new();
+    if engine.read_by_name(item, "objectName") == Qml::from("markdownProse") {
+        let length = match engine.read_by_name(item, "length") {
+            Qml::Int(n) => n,
+            _ => 0,
+        };
+        if let Ok(Qml::String(s)) =
+            engine.invoke_by_name(item, "getText", &[Qml::Int(0), Qml::Int(length)])
+        {
+            out.push_str(&s.as_str().replace('\u{2028}', "\n"));
+            out.push('\n');
+        }
+    }
+    for child in engine.children(item) {
+        out.push_str(&prose(world, child));
+    }
+    out
+}
+
+/// Claude's draft reaches the user whole, before it asks about it.
+fn register_draft(steps: &mut Steps) {
+    steps.step(
+        "Claude has a Markdown draft the user needs to review during a turn",
+        |world, _, _| claude_thread(world, "full-access"),
+    );
+
+    steps.step(
+        "Claude sends it with send_to_user before asking a question",
+        |world, _, _| {
+            // send_to_user writes the draft as Claude's own message, so it
+            // lands on the thread ahead of the question's item.
+            stream::add_item(world, "assistant_message", json!({"text": DRAFT}))?;
+            request(
+                world,
+                "user_input_request",
+                json!({"questions": [{"id": "q1", "header": "Plan", "question": DRAFT_QUESTION,
+                                      "multiSelect": false, "allowCustomAnswer": true,
+                                      "options": [{"label": "Yes", "description": "Ship it"},
+                                                  {"label": "No", "description": "Change it"}]}]}),
+                "live",
+            )?;
+            world.sync()
+        },
+    );
+
+    steps.step(
+        "the user sees the complete draft above the question",
+        |world, _, _| {
+            let rows = row_count(world)?;
+            let draft = (0..rows).find(|&row| text(&role(world, row, "text")) == DRAFT);
+            let asked = (0..rows).find(|&row| {
+                role(world, row, "entries")
+                    .as_array()
+                    .is_some_and(|entries| {
+                        entries
+                            .iter()
+                            .any(|entry| text(&entry["detail"]).contains(DRAFT_QUESTION))
+                    })
+            });
+            let (Some(draft), Some(asked)) = (draft, asked) else {
+                fail!(
+                    "the draft and the question are not both shown; {}",
+                    describe(world)
+                );
+            };
+            expect!(
+                draft < asked,
+                "the draft is row {draft} and the question row {asked}; {}",
+                describe(world)
+            );
+            // The whole draft is drawn, not a first line or a summary.
+            let brick = timeline_brick(world)?;
+            let Some(root) = brick.root(world) else {
+                fail!("the timeline brick has no root");
+            };
+            let drawn = prose(world, root);
+            expect!(
+                drawn.contains("Draft plan") && drawn.contains("Ship the fix on Friday."),
+                "the timeline draws {drawn:?}, not the whole draft"
+            );
+            expect_question_shown(world, DRAFT_QUESTION)
+        },
+    );
+}
+
 pub fn register(steps: &mut Steps) {
+    register_draft(steps);
     steps.step(
         "a Claude thread in (supervised|Supervised mode|Full access)",
         |world, c, _| {

@@ -16,6 +16,7 @@ import {
   getCloneDestinationPath,
   getCloneDirectoryName,
   getDefaultCloneUrl,
+  newProjectHosts,
   normalizePastedCloneUrl,
   refusedFolderOwner,
   resolveAddProjectPath,
@@ -27,6 +28,48 @@ import {
   getBrowseParentPath,
   inferProjectTitleFromPath,
 } from "../state/projects.ts";
+
+describe("newProjectHosts", () => {
+  const host = (kind: string, account: string | null, over: object = {}) => ({
+    kind,
+    label: kind,
+    status: "available",
+    auth: { status: "authenticated", account: Option.fromNullishOr(account) },
+    ...over,
+  });
+  const offered = (...sourceControlProviders: unknown[]) =>
+    newProjectHosts({
+      versionControlSystems: [],
+      sourceControlProviders,
+    } as unknown as SourceControlDiscoveryResult).map(({ kind, account }) => [kind, account]);
+
+  it("offers the signed-in hosts that say where the repository goes, GitHub first", () => {
+    expect(
+      offered(
+        host("bitbucket", "sam_doe"),
+        host("azure-devops", "sam@example.com"),
+        host("gitlab", "sam-lab"),
+        host("github", "sam"),
+      ),
+    ).toEqual([
+      ["github", "sam"],
+      ["gitlab", "sam-lab"],
+      ["bitbucket", "sam_doe"],
+    ]);
+  });
+
+  it("leaves out a host that is missing, signed out or names no account", () => {
+    expect(
+      offered(
+        host("github", "sam", { status: "missing" }),
+        host("gitlab", "sam", { auth: { status: "unauthenticated", account: Option.none() } }),
+        host("forgejo", null),
+        host("bitbucket", "Sam Doe"),
+      ),
+    ).toEqual([]);
+    expect(newProjectHosts(null)).toEqual([]);
+  });
+});
 
 describe("add project shared logic", () => {
   it("resolves initial browse paths from settings", () => {

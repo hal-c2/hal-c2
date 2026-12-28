@@ -138,6 +138,13 @@ export function splitCitations(message: string): {
   return { words: words.replace(/\n{3,}/g, "\n\n").trim(), citations };
 }
 
+/** The quotes of a paragraph that holds nothing else, or null when it holds anything more. */
+export function onlyCitations(paragraph: string): ReadonlyArray<AssistantCitation> | null {
+  const citations = [...paragraph.matchAll(CITATION_LINK)].map(citationOfLink);
+  if (citations.length === 0 || paragraph.replace(CITATION_LINK, "").trim() !== "") return null;
+  return citations.every((citation) => citation !== null) ? citations : null;
+}
+
 /** Text as a quote is looked for in it: without its layout. */
 const squash = (text: string) => text.split(LAYOUT).join("");
 

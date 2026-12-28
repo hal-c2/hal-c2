@@ -149,6 +149,10 @@ A review that could not start because Code review itself was held up on that mac
 also runs again, counted with the same three times. That adds nothing towards a pause
 or the review limits.
 
+Nobody watches a review as it runs, so an agent that asks a question is told so at
+once and goes on. An agent that finishes without reporting its findings gets one more
+run; if that one reports nothing either, the review fails and says so.
+
 Restarting the MC, or updating the plugin, does not lose a running review: it goes
 on if its agent still works, and runs again on its own if the restart cut its agent
 off, counted with the same three times. If its agent stopped by itself meanwhile, the

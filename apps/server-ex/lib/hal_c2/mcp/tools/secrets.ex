@@ -60,9 +60,10 @@ defmodule HalC2.Mcp.Tools.Secrets do
 
   # A session stays in the sandbox it started in, whatever the project's setting says
   # since; the setting speaks for one that started before the MC did.
-  defp contained?(%{"plugin" => %{"sandboxed" => true}}), do: true
+  @doc "Whether the agent of thread row `me` runs in a sandbox."
+  def contained?(%{"plugin" => %{"sandboxed" => true}}), do: true
 
-  defp contained?(me) do
+  def contained?(me) do
     case HalC2.AgentSandbox.Proxy.session(me["id"]) do
       :off ->
         false

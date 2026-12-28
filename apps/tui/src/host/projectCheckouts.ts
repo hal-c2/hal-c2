@@ -152,6 +152,14 @@ export function organizeActions<T extends CheckoutRow>(
   return offered.filter((action) => action.checkouts.length > 0);
 }
 
+/**
+ * How to pin or unpin a project, by the id of any checkout of it; null where no MC of it
+ * keeps pins, or there is no such project.
+ */
+export type ProjectPinning = (
+  projectId: string,
+) => { readonly label: OrganizeAction["label"]; readonly run: () => void } | null;
+
 interface Say {
   readonly client: TuiClient;
   readonly status: (text: string, kind?: StatusKind) => void;

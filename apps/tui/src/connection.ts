@@ -5,6 +5,7 @@
 import * as NodeFS from "node:fs";
 
 import {
+  type ChatAttachment,
   CommandId,
   type ClusterInvite,
   type ClusterInviteInput,
@@ -26,6 +27,7 @@ import {
   type ProjectId,
   ProjectId as ProjectIdSchema,
   type ProjectCloneSnapshot,
+  type ProjectCreateNewResult,
   type ProjectEntry,
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
@@ -261,7 +263,7 @@ export function buildThreadReplyTurn(input: {
   readonly thread: Pick<OrchestrationThread, "id" | "runtimeMode" | "interactionMode">;
   readonly messageId: MessageId;
   readonly text: string;
-  readonly attachments: ReadonlyArray<UploadChatImageAttachment>;
+  readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly selectionBase?: number;
   readonly context?: OrchestrationMessageContext;
@@ -721,6 +723,17 @@ const isMissingFile = (error: unknown): boolean =>
   "message" in error &&
   /: (enoent|enotdir)$/.test(String(error.message));
 
+/** What adding a project asks of the machine it is added on. */
+export type ProjectAdder = Pick<
+  TuiClient,
+  | "browseFilesystem"
+  | "discoverSourceControl"
+  | "lookupRepository"
+  | "cloneRepository"
+  | "createProject"
+  | "createNewProject"
+>;
+
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
   /**
@@ -792,6 +805,17 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
   ) => () => void;
+  /**
+   * What the MC has under a thread id the list does not show: "missing" when it has no
+   * such thread or it was deleted. `environmentId` is the machine a link names ("" for none).
+   * Offline, nothing answers until the MC is back: abort `signal` to stop waiting, which
+   * rejects and stops following the thread.
+   */
+  readonly findThread: (
+    threadId: ThreadId,
+    environmentId: string,
+    signal?: AbortSignal,
+  ) => Promise<"open" | "archived" | "missing">;
   /** Request the next bounded page of older turns for a live thread. */
   readonly loadOlderThreadTurns: (threadId: ThreadId) => boolean;
   /** Last-seen detail for a thread (from the warm cache), or null. Synchronous. */
@@ -827,7 +851,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly sendReply: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode" | "interactionMode">,
     text: string,
-    attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    /** One the MC already has goes by its id. */
+    attachments?: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>,
     /** Only the user's pick: with none the turn runs on the thread's own selection. */
     modelSelection?: ModelSelection,
     /** The typed payloads behind the message's context references (terminal output, diff notes). */
@@ -839,6 +864,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
+  /** Start a project from just its name, in a new folder the MC makes. */
+  readonly createNewProject: (name: string) => Promise<ProjectCreateNewResult>;
+  /**
+   * Where a project is added on the machine `environmentId` of a cluster, naming what it adds
+   * as the merged list does. Absent on a client of one MC, which adds them itself.
+   */
+  readonly onMachine?: (environmentId: string) => ProjectAdder;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
   readonly implementPlan: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode">,
@@ -869,8 +901,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     runId: string,
     activeRunId: string | null,
   ) => Promise<void>;
-  /** Saves a queued message's new text in its place in line (`queued-run.edit`). */
-  readonly editQueued: (threadId: ThreadId, runId: string, text: string) => Promise<void>;
+  /**
+   * Saves a queued message's new text in its place in line (`queued-run.edit`). `edit` also
+   * replaces its attachments and context; without it both stay as they are.
+   */
+  readonly editQueued: (
+    threadId: ThreadId,
+    runId: string,
+    text: string,
+    edit?: Parameters<typeof editQueuedRun>[0]["edit"],
+  ) => Promise<void>;
   /** Drops a queued message (`queued-run.cancel`). */
   readonly removeQueued: (threadId: ThreadId, runId: string) => Promise<void>;
   /**
@@ -1003,8 +1043,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * it is (`files.localPath`).
    */
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
-  /** Git refs available as base branches for a project's new worktree. */
-  readonly listRefs: (cwd: string) => Promise<VcsListRefsResult>;
+  /** The first branches of the folder, or of those `query` finds; `nextCursor` says there are more. */
+  readonly listRefs: (cwd: string, query?: string) => Promise<VcsListRefsResult>;
   /**
    * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
    * may have been made while the client was away. A read that fails is retried without a word.
@@ -1109,8 +1149,12 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     };
   };
 
-  const readRefs = (cwd: string) =>
-    request(WS_METHODS.vcsListRefs, { cwd, limit: PositiveInt.make(100) });
+  const readRefs = (cwd: string, query?: string) =>
+    request(WS_METHODS.vcsListRefs, {
+      cwd,
+      ...(query ? { query: TrimmedNonEmptyString.make(query) } : {}),
+      limit: PositiveInt.make(100),
+    });
 
   // ── Warm state registry (the web's caching engine) ──────────────────────────
   //
@@ -1167,6 +1211,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           Stream.runForEach((value) => Effect.sync(() => onValue(value))),
         ),
       );
+      // The first value can answer what the caller was waiting for.
+      if (cancelled) runtime.runFork(Fiber.interrupt(fiber));
     });
     return () => {
       cancelled = true;
@@ -1178,6 +1224,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
   // Last-seen detail per thread, kept in sync by the UI subscription, so a
   // re-select can paint instantly (no blank) before the fresh value streams in.
   const latestThreads = new Map<string, OrchestrationThread>();
+  // Warm threads the MC had nothing for when it was asked: opened again, they are asked again.
+  const missingThreads = new Set<string>();
   let warmOrder = 0;
   let shellWarm: WarmSubscriptionRef<EnvironmentShellState> | null = null;
   // Monotonic id correlating a stacked-git-action's progress stream on the server.
@@ -1188,10 +1236,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     warmThreads.get(key)?.close();
     warmThreads.delete(key);
     latestThreads.delete(key);
+    missingThreads.delete(key);
   };
+
+  const hasNoThread = (state: EnvironmentThreadState): boolean =>
+    state.status === "deleted" || (state.status === "live" && Option.isNone(state.data));
 
   const acquireThread = (threadId: ThreadId): WarmThread => {
     const key = threadId as string;
+    if (missingThreads.has(key)) evictThread(key);
     const existing = warmThreads.get(key);
     if (existing) {
       existing.order = ++warmOrder;
@@ -1229,6 +1282,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 if (Option.isSome(state.data)) {
                   latestThreads.set(key, presentTuiThread(state.data.value));
                 }
+                if (hasNoThread(state)) missingThreads.add(key);
+                else missingThreads.delete(key);
                 entry.broken = Option.isSome(state.error);
                 if (state.status === "deleted" || (entry.broken && entry.readers === 0)) {
                   evictThread(key);
@@ -1252,6 +1307,26 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       if (oldestKey !== null && oldestKey !== key) evictThread(oldestKey);
     }
     return entry;
+  };
+
+  /** Follow a thread as one of its readers, which keeps it while it breaks; returns the leave. */
+  const readThread = (
+    threadId: ThreadId,
+    onState: (state: EnvironmentThreadState) => void,
+  ): (() => void) => {
+    const entry = acquireThread(threadId);
+    entry.readers += 1;
+    const unsubscribe = subscribeToWarmRef(entry, onState);
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      unsubscribe();
+      entry.readers -= 1;
+      if (entry.broken && entry.readers === 0 && warmThreads.get(threadId) === entry) {
+        evictThread(threadId);
+      }
+    };
   };
 
   const disposeWarm = () => {
@@ -1342,25 +1417,30 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       });
     },
 
-    subscribeThread: (threadId, onThread) => {
-      const entry = acquireThread(threadId);
-      entry.readers += 1;
-      const unsubscribe = subscribeToWarmRef(entry, (state) => {
+    subscribeThread: (threadId, onThread) =>
+      readThread(threadId, (state) => {
         if (Option.isSome(state.data)) {
           onThread(presentTuiThread(state.data.value), historyToPage(state.history));
         }
-      });
-      let left = false;
-      return () => {
-        if (left) return;
-        left = true;
-        unsubscribe();
-        entry.readers -= 1;
-        if (entry.broken && entry.readers === 0 && warmThreads.get(threadId) === entry) {
-          evictThread(threadId);
-        }
-      };
-    },
+      }),
+
+    findThread: (threadId, _environmentId, signal) =>
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason);
+        const stop = readThread(threadId, (state) => {
+          const missing = hasNoThread(state);
+          // Held from before the connection dropped: the MC has not said yet.
+          if (!missing && state.status !== "live") return;
+          stop();
+          const thread = Option.getOrNull(state.data)?.thread;
+          resolve(missing ? "missing" : thread?.archivedAt ? "archived" : "open");
+        });
+        const giveUp = () => {
+          stop();
+          reject(signal?.reason);
+        };
+        signal?.addEventListener("abort", giveUp, { once: true });
+      }),
 
     loadOlderThreadTurns: (threadId) => {
       runtime.runFork(
@@ -1493,6 +1573,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
 
+    createNewProject: (name) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsCreateNew, { name: TrimmedNonEmptyString.make(name) }),
+      ),
+
     implementPlan: (thread, planId) =>
       runtime.runPromise(
         Effect.gen(function* () {
@@ -1561,9 +1646,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ).pipe(Effect.asVoid),
       ),
 
-    editQueued: (threadId, runId, text) =>
+    editQueued: (threadId, runId, text, edit) =>
       runtime.runPromise(
-        editQueuedRun({ threadId, runId: RunId.make(runId), text }).pipe(Effect.asVoid),
+        editQueuedRun({
+          threadId,
+          runId: RunId.make(runId),
+          text,
+          ...(edit === undefined ? {} : { edit }),
+        }).pipe(Effect.asVoid),
       ),
 
     removeQueued: (threadId, runId) =>
@@ -1805,7 +1895,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       return "path" in answer ? { path: answer.path } : { problem: answer.message };
     },
 
-    listRefs: (cwd) => runtime.runPromise(readRefs(cwd)),
+    listRefs: (cwd, query) => runtime.runPromise(readRefs(cwd, query)),
 
     followRefs: (cwd, onListed) =>
       drainStreamUntilUnsubscribe(

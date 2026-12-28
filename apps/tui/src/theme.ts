@@ -103,7 +103,7 @@ const READY: ThreadStatus = {
   bold: false,
   // At rest: the dot alone, no word.
   label: "",
-  rank: 9,
+  rank: 10,
 };
 const COMPLETED: ThreadStatus = {
   key: "completed",
@@ -127,8 +127,16 @@ const IDLE: ThreadStatus = {
   color: "gray",
   bold: false,
   label: AGENT_STATES.idle.word,
-  rank: 10,
+  rank: 11,
 };
+/** Why the goal of a thread otherwise at rest stopped: each waits on the user, and none moves. */
+const GOAL_LIMITED: ThreadStatus = { ...LIMITED, key: "goal", bold: false, rank: 9 };
+const GOAL_STOPPED = {
+  paused: { ...GOAL_LIMITED, glyph: "○", color: "gray", label: AGENT_STATES.paused.word },
+  blocked: { ...GOAL_LIMITED, label: AGENT_STATES.blocked.word },
+  usage_limited: GOAL_LIMITED,
+  budget_limited: GOAL_LIMITED,
+} satisfies Record<NonNullable<OrchestrationThreadShell["goalStatus"]>, ThreadStatus>;
 
 /** Every thread-status dot glyph, for the single-column width guard in tests. */
 export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
@@ -154,6 +162,7 @@ export type ThreadStatusFacts = Partial<
     | "hasPendingUserInput"
     | "hasActionableProposedPlan"
     | "waitingOnBackground"
+    | "goalStatus"
     | "backgroundLiveness"
     | "startingAs"
     | "lastErrorClass"
@@ -218,7 +227,9 @@ export function resolveThreadStatus(thread: ThreadStatusFacts, now?: string): Th
   if (woke && (seenFailure || !["running", "starting", "error"].includes(status ?? ""))) {
     return WOKE;
   }
-  if (seenFailure) return READY;
+  const resting = (status: ThreadStatus) =>
+    thread.goalStatus ? GOAL_STOPPED[thread.goalStatus] : status;
+  if (seenFailure) return resting(READY);
   switch (status) {
     case "running":
       return working;
@@ -229,13 +240,13 @@ export function resolveThreadStatus(thread: ThreadStatusFacts, now?: string): Th
     case "error":
       return thread.lastErrorClass === "usage_limit" ? LIMITED : ERRORED;
     case "ready":
-      return unseen ? COMPLETED : READY;
+      return unseen ? COMPLETED : resting(READY);
     case "stopped":
       return COMPLETED;
     case "interrupted":
-      return unseen ? STOPPED : IDLE;
+      return unseen ? STOPPED : resting(IDLE);
     default:
-      return IDLE;
+      return resting(IDLE);
   }
 }
 

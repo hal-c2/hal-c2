@@ -34,6 +34,30 @@ const twoQuestions = (): OrchestrationThread =>
     ],
   }) as unknown as OrchestrationThread;
 
+describe("a long question", () => {
+  it("takes eight rows at most and says it was cut", () => {
+    const asked = twoQuestions();
+    const question = Array.from({ length: 20 }, (_, row) => `Point ${row + 1}`).join("\n");
+    const fake = fakeClient({
+      detail: {
+        ...asked,
+        activities: [questionRequest("req-1", [{ id: "q1", question, options: ["Yes"] }], 1)],
+      } as never,
+    });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 40 },
+      log: () => {},
+      now: () => "2026-07-14T00:00:00.000Z",
+    });
+    fake.connect();
+    const rows = (host.state.get("userInput") as { questionLine: string }).questionLine.split("\n");
+    expect(rows).toHaveLength(8);
+    expect(rows[0]).toBe("Point 1");
+    expect(rows[7]).toBe("Point 8 …");
+  });
+});
+
 describe("stepping between questions", () => {
   it("Shift+Tab goes back to the earlier question with its answer still picked", () => {
     const fake = fakeClient({ detail: twoQuestions() });

@@ -377,7 +377,8 @@ export function fakeClient({
   /** Attached terminals by `threadId:terminalId`, with what they were sent. */
   readonly terminals: Map<string, FakeTerminal>;
   /** Replace one client method (still recorded). */
-  readonly override: <K extends keyof TuiClient>(method: K, fn: TuiClient[K]) => void;
+  /** Swaps a method's behaviour and returns the one it had, for `fn` to fall back on. */
+  readonly override: <K extends keyof TuiClient>(method: K, fn: TuiClient[K]) => TuiClient[K];
   /** Workspace files (relative path → bytes) served by the default `readFileBase64`. */
   readonly workspaceFiles: Map<string, Uint8Array>;
   /** The latest detail pushed or peeked for a thread. */
@@ -581,6 +582,7 @@ export function fakeClient({
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
+    findThread: async () => "missing",
     subscribeVcsStatus: (_cwd: string, onStatus: (status: VcsStatusResult) => void) => {
       vcsSubscribers.add(onStatus);
       if (currentVcsStatus) onStatus(currentVcsStatus);
@@ -612,6 +614,10 @@ export function fakeClient({
     getCommandOutput,
     searchThread,
     createProject,
+    createNewProject: async (name: string) => ({
+      projectId: "p-new" as never,
+      workspaceRoot: `/projects/${name}`,
+    }),
     createThread,
     listEntries,
     readFile,
@@ -780,7 +786,9 @@ export function fakeClient({
       );
     },
     override: (method, fn) => {
+      const had = impls[method] as typeof fn;
       impls[method] = fn;
+      return had;
     },
     workspaceFiles,
     currentThread,

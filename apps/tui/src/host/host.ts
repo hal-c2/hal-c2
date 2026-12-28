@@ -13,6 +13,7 @@ import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
 import {
   projectLabel,
   type TuiProjectShell,
+  type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
@@ -107,7 +108,12 @@ import {
 import { createLoadBalancingController } from "./loadBalancingState.ts";
 import { createStatusLog } from "./statusLog.ts";
 import { createMoveController } from "./moveState.ts";
-import { organizeProjects } from "./projectCheckouts.ts";
+import {
+  checkoutsOf,
+  organizeActions,
+  organizeProjects,
+  type ProjectPinning,
+} from "./projectCheckouts.ts";
 import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
 import type { TuiGitState } from "./gitState.ts";
@@ -245,6 +251,8 @@ export interface HostOptions {
   readonly keymapOverrides?: Record<string, unknown> | undefined;
   /** Put the prompt's cursor after its text (see promptCursor.ts); runs once the text is set. */
   readonly promptCursorToEnd?: (text: string) => void;
+  /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
+  readonly pasteAtPromptCursor?: (text: string) => string | null;
   /** What the feature areas need from the entry (see features/index.ts). */
   readonly features?: FeatureOptions;
   /** Where this device keeps which plugins are turned off and where they came from. */
@@ -340,6 +348,8 @@ const DECLINABLE_ACTIONS = new Set([
   "timeline.code.panRight",
   "timeline.code.pan",
   "select.toggle",
+  "select.pin",
+  "palette.pin",
   "palette.submenu.leave",
 ]);
 
@@ -582,11 +592,13 @@ export function createHost(options: HostOptions): Host {
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
     size: () => ({ columns: layout.chatWidth, rows: layout.panesRows }),
+    offline: () => offline(),
     promptText: () => (state.get("composer") as { text?: string } | undefined)?.text ?? "",
     clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    agentName: (instanceId) => composer?.agentName(instanceId),
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
@@ -1092,6 +1104,15 @@ export function createHost(options: HostOptions): Host {
       ? projectOrganizationSupported
       : others.find(({ id }) => id === project.machineId)?.projectOrganization === true;
   };
+  const pinning: ProjectPinning = (projectId) => {
+    const all = store.getState().shell?.projects ?? [];
+    const project = all.find(({ id }) => id === projectId);
+    const pin =
+      project &&
+      organizeActions(checkoutsOf(all, project), keepsOrganization).find(({ id }) => id === "pin");
+    if (!pin) return null;
+    return { label: pin.label, run: () => void dispatch("project.pin", { projectId }) };
+  };
   /** This MC's own projects: the Spaces here open only their files. */
   const homeProjects = () => {
     const shell = store.getState().shell;
@@ -1230,7 +1251,16 @@ export function createHost(options: HostOptions): Host {
   const addProject = createAddProjectController({
     client,
     store,
-    currentProjectCwd: () => {
+    // The other machines are reached through the MC this client is paired with.
+    machines: () => {
+      if (offline()) return [];
+      const listed = store.getState().shell?.machines ?? [];
+      return listed.length === 0
+        ? [{ id: null, label: "" }]
+        : listed.filter((machine) => machine.online);
+    },
+    openConnections: () => dispatch("settings.environments"),
+    currentProject: () => {
       const current = store.getState();
       const selection = current.selection;
       const projectId =
@@ -1239,9 +1269,7 @@ export function createHost(options: HostOptions): Host {
           : selection?.kind === "thread"
             ? current.shell?.threads.find((thread) => thread.id === selection.id)?.projectId
             : soleProjectScope(current);
-      return (
-        current.shell?.projects.find((project) => project.id === projectId)?.workspaceRoot ?? null
-      );
+      return current.shell?.projects.find((project) => project.id === projectId) ?? null;
     },
     // Pending the settings key: new paths start in the home folder.
     baseDirectory: () => null,
@@ -1411,6 +1439,7 @@ export function createHost(options: HostOptions): Host {
   let composer: ReturnType<typeof createComposer> | null = null;
   composer = createComposer({
     keyName,
+    pinning,
     client,
     store,
     state,
@@ -1435,6 +1464,7 @@ export function createHost(options: HostOptions): Host {
     runEditor: options.runEditor ?? (() => Promise.reject(new Error("no editor runner"))),
     readLocalImage: options.readLocalImage ?? readLocalImageFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
+    ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
     onDraftChange: () => {
       publishSidebar();
@@ -1455,6 +1485,7 @@ export function createHost(options: HostOptions): Host {
   });
   const palette = createPalette({
     keyName,
+    pinning,
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
@@ -1462,16 +1493,16 @@ export function createHost(options: HostOptions): Host {
     context: () => {
       const context = composer!.context();
       const detail = store.getState().detail;
+      const organized = organizeProjects(store.getState().shell?.projects ?? []);
       return {
         ...context,
         reconnecting: offline(),
-        projects: organizeProjects(store.getState().shell?.projects ?? []).pickable.map(
-          (project) => ({
-            title: projectLabel(project),
-            action: "thread.new",
-            payload: { projectKey: projectKey(project.id) },
-          }),
-        ),
+        projects: organized.pickable.map((project) => ({
+          title: projectLabel(project),
+          ...(organized.pinned.has(project.id) ? { hint: "Pinned" } : {}),
+          action: "thread.new",
+          payload: { projectKey: projectKey(project.id) },
+        })),
         hasProposedPlan:
           context.threadId !== null &&
           detail?.id === context.threadId &&
@@ -1484,6 +1515,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           detail.messages.some((m) => (m as { queued?: unknown }).queued !== undefined),
+        queueMustWait:
+          detail?.messages.some(
+            (m) => (m as { queued?: TuiQueuedMessage }).queued?.mustWait === true,
+          ) ?? false,
         forceStoppable:
           context.threadId !== null &&
           detail?.id === context.threadId &&
@@ -1737,7 +1772,9 @@ export function createHost(options: HostOptions): Host {
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
         setMode("compose");
-        store.select({ kind: "thread", id: idFromKey(key) });
+        // A thread a link found before the list has it stays open until the list does.
+        if (payloadField(payload, "unlisted") === true) store.openMade(idFromKey(key));
+        else store.select({ kind: "thread", id: idFromKey(key) });
         // A search is over once it found the thread; the list scrolls to it.
         if (store.getState().filter !== "") store.setFilter("");
         return true;
@@ -2207,6 +2244,7 @@ export function createHost(options: HostOptions): Host {
         return { threadId: workspace.threadId, projectId, home, worktree, cwd: workspace.cwd };
       },
       nowMs: () => Date.parse(now()),
+      after: (ms, run) => after(ms, run),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) =>
         threadView.addAnswerContext(record) ? "answer" : composer!.addContext(record) && "prompt",
