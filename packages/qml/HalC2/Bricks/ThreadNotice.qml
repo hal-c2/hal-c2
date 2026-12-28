@@ -6,14 +6,16 @@ import HalC2.Shell
 // What the open thread says under its conversation (Shell.state.threadNotice,
 // ThreadNoticeController): a Stop the agent has not finished, which offers
 // Force stop once the agent stops answering; work its finished turn left
-// running in the background, which stops from here; or that it is settled,
-// which un-settles.
+// running in the background, which stops from here; that it is settled,
+// which un-settles; or that it is snoozed, which wakes from here, and says
+// instead that it woke once its wake time comes.
 Rectangle {
     id: notice
 
     readonly property var current: Shell.state.threadNotice ?? null
     readonly property bool background: current?.kind === "background"
     readonly property bool stop: current?.kind === "stop"
+    readonly property bool snoozed: current?.kind === "snoozed"
     // The agent did not answer Stop: Force stop is offered.
     readonly property bool unanswered: stop && (current?.actionLabel ?? "").length > 0
     readonly property color info: unanswered ? Theme.palette.color("warning", "#f59e0b") : Theme.palette.color("info", "#3b82f6")
@@ -47,7 +49,7 @@ Rectangle {
 
         // Work left running turns; the rest waits on the user, or is over.
         StatusIcon {
-            name: notice.unanswered ? "triangle-alert" : notice.stop ? "square" : notice.background ? "circle-dashed" : "circle-check"
+            name: notice.unanswered ? "triangle-alert" : notice.stop ? "square" : notice.background ? "circle-dashed" : notice.snoozed || notice.current?.kind === "woke" ? "alarm-clock" : "circle-check"
             motion: notice.background ? "spin" : "none"
             size: Theme.icon.sm
             color: notice.info
@@ -88,7 +90,7 @@ Rectangle {
             enabled: notice.current?.busy !== true
             text: notice.current?.actionLabel ?? ""
             Accessible.name: notice.stop ? qsTr("Force stop the agent") : text
-            onClicked: Shell.dispatch(notice.stop ? "threadNotice.forceStop" : notice.background ? "threadNotice.stop" : "threadNotice.unsettle", {})
+            onClicked: Shell.dispatch(notice.stop ? "threadNotice.forceStop" : notice.background ? "threadNotice.stop" : notice.snoozed ? "threadNotice.wake" : "threadNotice.unsettle", {})
         }
     }
 }

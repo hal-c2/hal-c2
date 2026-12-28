@@ -259,7 +259,7 @@ fn tomorrow_at_nine(now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// Snoozed from an hour ago until tomorrow at nine.
-fn snooze_until_tomorrow(world: &mut World, thread: &str) -> Outcome {
+pub(super) fn snooze_until_tomorrow(world: &mut World, thread: &str) -> Outcome {
     let until = iso(tomorrow_at_nine(world.now()));
     let since = iso(world.now() - Duration::hours(1));
     let key = key_of(world, thread)?;

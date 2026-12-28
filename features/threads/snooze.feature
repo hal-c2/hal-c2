@@ -288,7 +288,7 @@ Feature: Snoozing threads
       | the MC shuts down                          |
 
   # Upstream #2829: the new orchestrator
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  @mc @desktop @mobile @backlog-mobile @priority-high
   Scenario: A late failure from an earlier run does not wake a snoozed thread
     Given "Refactor cart" is snoozed until tomorrow
     When a run that started before the snooze reports a failure
@@ -297,7 +297,7 @@ Feature: Snoozing threads
 
   # Upstream #30063: a failed run with no finish time took the next metadata update for a fresh
   # failure, so the client showed the snoozed thread as active while the MC kept it snoozed.
-  @desktop @mobile @backlog @priority-high
+  @desktop @mobile @backlog-mobile @priority-high
   Scenario: A snoozed thread whose failed run has no finish time stays snoozed after an update
     Given "Refactor cart" is snoozed until tomorrow and its last run failed without a finish time
     When the thread's details are updated
@@ -306,7 +306,7 @@ Feature: Snoozing threads
 
   # Upstream #16517: pull request sync, links, renames and reordering woke snoozed threads; only
   # new activity does now.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  @mc @desktop @mobile @backlog-mobile @priority-high
   Scenario Outline: A background update does not wake a snoozed thread
     Given "Refactor cart" is snoozed until tomorrow
     When <update>
@@ -394,7 +394,7 @@ Feature: Snoozing threads
     When the user opens "Refactor cart"
     Then "Refactor cart" is no longer marked as woke
 
-  @backlog @desktop @priority-high
+  @desktop @priority-high
   Scenario: An open snoozed thread says so and can be woken there
     Given "Refactor cart" is snoozed until tomorrow
     When the user opens "Refactor cart"
@@ -404,13 +404,13 @@ Feature: Snoozing threads
 
   # Upstream #21019: the open thread's snoozed notice turns into the woke notice at the wake
   # time, without anything else in the thread changing.
-  @backlog @desktop
+  @desktop
   Scenario: An open snoozed thread says it woke when its wake time comes
     Given the user has opened "Refactor cart", which is snoozed until Wednesday 10:30
     When it is Wednesday 10:30
     Then the thread says "Thread woke from snooze" instead of "This thread is snoozed"
 
-  @backlog @desktop
+  @desktop
   Scenario: A wake that fails is reported
     Given the user has opened "Refactor cart", which is snoozed until tomorrow
     And the environment rejects the wake
@@ -459,7 +459,7 @@ Feature: Snoozing threads
     Then the next thread in the list opens
     And the user can undo the snooze
 
-  @backlog @desktop @mobile @priority-high
+  @desktop @mobile @backlog-mobile @priority-high
   Scenario: A run that finished before the snooze does not wake the thread
     Given a run in "Refactor cart" finished a minute ago
     And the user snoozes "Refactor cart" until tomorrow

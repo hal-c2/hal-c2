@@ -465,11 +465,14 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step(&format!("{Q} is active again"), |world, c, _| {
         wait_section(world, &c[0], "active")?;
-        // The recovery's own snooze is ended there, so the MC does not snooze it again.
+        // A thread a usage limit snoozed ends that snooze there too, so the
+        // MC does not snooze it again for the same reset; one snoozed by hand
+        // has no recovery to end.
         let key = key_of(world, &c[0])?;
         let recovery = world.mc.threads[id_in(&key)]["limitRecovery"].clone();
         expect!(
-            recovery["snooze"] != json!(true) && recovery["autoResume"] == json!(true),
+            !recovery.is_object()
+                || (recovery["snooze"] != json!(true) && recovery["autoResume"] == json!(true)),
             "the recovery is {}",
             show(&recovery)
         );

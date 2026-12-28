@@ -120,13 +120,17 @@ fn auto_settle_is(world: &mut World, key: &str, on: bool) -> Outcome {
 }
 
 /// theme.rs's "the user chooses …", when the choice is the open thread's
-/// notice action (Un-settle).
+/// notice action (Un-settle, Wake now).
 pub fn thread_notice_chooses(world: &mut World, choice: &str) -> Outcome<bool> {
     let now = notice(world);
     if now.is_null() || text(&now["actionLabel"]) != choice {
         return Ok(false);
     }
-    world.dispatch("threadNotice.unsettle", json!({}))?;
+    let action = match text(&now["kind"]).as_str() {
+        "snoozed" => "threadNotice.wake",
+        _ => "threadNotice.unsettle",
+    };
+    world.dispatch(action, json!({}))?;
     world.sync()?;
     Ok(true)
 }

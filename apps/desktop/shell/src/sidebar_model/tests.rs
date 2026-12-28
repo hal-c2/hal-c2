@@ -508,6 +508,46 @@ fn sections_follow_capabilities_and_hide_what_is_not_listed() {
     assert!(none.snoozed.is_empty() && none.settled.is_empty());
 }
 
+/// Upstream #30063: the runtime's time is the row's `updatedAt`, so by it
+/// any later rename or sync made a run that failed before the snooze read
+/// as a fresh failure, and the shelf emptied while the MC kept the thread
+/// snoozed.
+#[test]
+fn a_run_that_failed_before_the_snooze_does_not_wake_it_when_the_thread_is_updated() {
+    let failed = json!({
+        "snoozedUntil": "2026-09-23T12:00:00Z", "snoozedAt": "2026-09-23T08:00:00Z",
+        "status": "failed", "latestRunId": "r",
+        "latestRunStartedAt": "2026-09-23T07:30:00Z",
+    });
+    // The row's updatedAt (09:00) is the update that followed the snooze,
+    // and the run never stamped a finish time of its own.
+    let stale = thread_from_row("e", &with(row("t"), failed.clone()));
+    assert_eq!(
+        stale.runtime.as_ref().map(|r| r.status.as_str()),
+        Some("failed")
+    );
+    assert!(effective_snoozed(&stale, now()));
+    assert_eq!(woke_at(&stale, now()), None);
+
+    // A run that began after the snooze and failed still wakes it.
+    let mut began_after = failed.clone();
+    began_after["latestRunStartedAt"] = "2026-09-23T08:30:00Z".into();
+    let began_after = thread_from_row("e", &with(row("t"), began_after));
+    assert!(!effective_snoozed(&began_after, now()));
+
+    // A run with no time of its own leaves only the runtime's to go by.
+    let mut timeless = failed.clone();
+    timeless["latestRunStartedAt"] = Value::Null;
+    let timeless = thread_from_row("e", &with(row("t"), timeless));
+    assert!(!effective_snoozed(&timeless, now()));
+
+    // Whatever the run's times say, asking for something wakes it.
+    let mut asked = failed.clone();
+    asked["pendingRuntimeRequest"] = json!({"kind": "approval"});
+    let asked = thread_from_row("e", &with(row("t"), asked));
+    assert!(!effective_snoozed(&asked, now()));
+}
+
 #[test]
 fn a_snoozed_thread_wakes_when_it_raises_its_hand() {
     let snoozed =

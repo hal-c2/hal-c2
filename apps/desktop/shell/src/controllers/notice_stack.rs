@@ -74,7 +74,8 @@ impl NoticeStack {
         let notice = state("threadNotice");
         match notice.get("kind").and_then(Json::as_str) {
             Some("background" | "stop") => order.push("activity"),
-            Some("settled") => order.push("settled"),
+            // One slot for the thread's own state: settled, snoozed or woke.
+            Some("settled" | "snoozed" | "woke") => order.push("settled"),
             _ => {}
         }
         order

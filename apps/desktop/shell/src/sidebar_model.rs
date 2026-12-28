@@ -670,18 +670,24 @@ pub fn raised_hand_while_snoozed(thread: &Thread) -> bool {
     if thread.has_pending_approvals || thread.has_pending_user_input {
         return true;
     }
-    // Only a failure newer than the snooze raises the hand.
+    // Only a failure from a run that began after the snooze raises the
+    // hand. The runtime's `updated_at` moves with every metadata update, so
+    // by it a run that failed long before the snooze reads as a fresh
+    // failure on the next rename or sync (upstream #30063); the run the
+    // runtime failed on says when it began. Without a run to go by, the
+    // runtime's own time is all there is.
     if let Some(runtime) = &thread.runtime
         && (runtime.status == "error" || runtime.status == "failed")
     {
-        if thread.snoozed_at.is_none() {
+        let Some(snoozed) = parse(&thread.snoozed_at) else {
             return true;
-        }
-        if let (Some(failed), Some(snoozed)) = (
-            parse_iso(Some(&runtime.updated_at)),
-            parse(&thread.snoozed_at),
-        ) && failed > snoozed
-        {
+        };
+        let began = thread
+            .latest_run
+            .as_ref()
+            .and_then(|run| parse(&run.started_at).or_else(|| parse(&run.requested_at)))
+            .or_else(|| parse_iso(Some(&runtime.updated_at)));
+        if began.is_some_and(|at| at > snoozed) {
             return true;
         }
     }

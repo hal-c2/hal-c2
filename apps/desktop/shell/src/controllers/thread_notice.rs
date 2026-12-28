@@ -18,10 +18,15 @@
 //! - A settled thread says so, and can be un-settled from there, as the
 //!   web's parked-thread banner did (features/threads/settle.feature).
 //!   Sending a message un-settles it too; the MC does that.
+//! - A snoozed thread says so and wakes from there, the way out of the
+//!   snooze for someone who opened the thread rather than its row
+//!   (features/threads/snooze.feature). At its wake time the notice says
+//!   the thread woke instead, without anything else changing: the
+//!   timer below republishes then, since no row of the MC's changes.
 //!
 //! Publishes `threadNotice`: null, or {threadKey, kind ("stop",
-//! "background" or "settled"), title, description, actionLabel (empty:
-//! no action), busy}.
+//! "background", "settled", "snoozed" or "woke"), title, description,
+//! actionLabel (empty: no action), busy}.
 //!
 //! Registers `thread.forceStop`, the keybinding command, the Thread menu's
 //! Force Stop and the palette's: it runs `threadNotice.forceStop`, and is
@@ -34,6 +39,9 @@
 //! `threadNotice.unsettle` un-settles the open thread; while the MC
 //! answers, the notice reads "Un-settling..." for that thread only; a
 //! refusal is a toast, and the thread stays settled.
+//! `threadNotice.wake` wakes the open thread: the sidebar's own
+//! `thread.unsnooze`, so a snooze a usage limit made ends the way the
+//! row ends it and a refusal is its "Failed to wake thread" toast.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -53,6 +61,7 @@ use crate::controllers::toasts::Toasts;
 use crate::json::Json;
 use crate::keybindings::command_label;
 use crate::mc::Mc;
+use crate::sidebar_model as model;
 use crate::store;
 use crate::thread_view::run_stop::{self, RunStop};
 use crate::thread_view::timeline::Out;
@@ -78,6 +87,8 @@ pub struct ThreadNotice {
     mc: Rc<dyn Mc>,
     me: Me<ThreadNotice>,
     active: bool,
+    /// Fires at the next moment the notice changes by itself: a stop
+    /// giving up, or a snooze reaching its wake time.
     timer: Option<crate::schedule::Schedule>,
     /// Threads whose un-settle the MC has not answered yet.
     pending: HashSet<String>,
@@ -114,6 +125,26 @@ fn settled(engine: &Engine, key: &str) -> bool {
             s.capabilities(&thread.environment_id).settlement
                 && thread.settled_override.as_deref() == Some("settled")
         })
+    })
+}
+
+/// The open thread's snooze, if its environment snoozes: whether it is
+/// still shelved, and when it wakes.
+fn snoozed(engine: &Engine, key: &str, now_ms: i64) -> Option<(bool, Option<i64>)> {
+    if key.is_empty() {
+        return None;
+    }
+    store::with(engine, |s| {
+        let thread = s.thread(key)?;
+        if !s.capabilities(&thread.environment_id).snooze {
+            return None;
+        }
+        let wake = model::parse_iso(thread.snoozed_until.as_deref());
+        if model::effective_snoozed(&thread, now_ms) {
+            return Some((true, wake));
+        }
+        // Past its wake time with nothing else to say: it woke here.
+        model::visible_woke_at(&thread, now_ms).map(|_| (false, wake))
     })
 }
 
@@ -191,7 +222,7 @@ fn run_stop(engine: &Engine, key: &str) -> Option<RunStop> {
 }
 
 impl ThreadNotice {
-    /// Follows the shown thread's turn, then publishes.
+    /// Follows the shown thread's turn, re-arms the timer and publishes.
     fn refresh(&mut self, engine: &Engine) {
         if let Some(timeline) = threads::timeline(engine)
             && self.observed.insert(timeline)
@@ -203,6 +234,7 @@ impl ThreadNotice {
                 }
             });
         }
+        self.settle_stops(engine);
         self.publish(engine);
     }
 
@@ -268,7 +300,34 @@ impl ThreadNotice {
             return;
         }
         if !settled(engine, &key) {
-            self.bridge.publish(engine, "threadNotice", Json::Null);
+            let now = sidebar::now_ms(engine);
+            match snoozed(engine, &key, now) {
+                Some((true, _)) => self.bridge.publish(
+                    engine,
+                    "threadNotice",
+                    json!({
+                        "threadKey": key,
+                        "kind": "snoozed",
+                        "title": "This thread is snoozed",
+                        "description": "Send a message to wake it",
+                        "actionLabel": "Wake now",
+                        "busy": false,
+                    }),
+                ),
+                Some((false, _)) => self.bridge.publish(
+                    engine,
+                    "threadNotice",
+                    json!({
+                        "threadKey": key,
+                        "kind": "woke",
+                        "title": "Thread woke from snooze",
+                        "description": "Send a message to continue",
+                        "actionLabel": "",
+                        "busy": false,
+                    }),
+                ),
+                None => self.bridge.publish(engine, "threadNotice", Json::Null),
+            }
             return;
         }
         let busy = self.pending.contains(&key);
@@ -287,7 +346,9 @@ impl ThreadNotice {
     }
 
     /// Forgets the accepted stops whose tasks have all ended or whose
-    /// wait is over, and arms the timer for the next deadline.
+    /// wait is over, and arms the timer for the next moment the notice
+    /// changes by itself: such a stop giving up, or the open thread's
+    /// snooze reaching its wake time, which no row of the MC's reports.
     fn settle_stops(&mut self, engine: &Engine) {
         let now = sidebar::now_ms(engine);
         let mut next: i64 = 0;
@@ -305,6 +366,13 @@ impl ThreadNotice {
             }
             true
         });
+        if let Some(wake) = snoozed(engine, &open_key(engine), now)
+            .and_then(|(shelved, wake)| shelved.then_some(wake).flatten())
+            .filter(|wake| *wake > now)
+            && (next == 0 || wake < next)
+        {
+            next = wake;
+        }
         if let Some(timer) = self.timer.take() {
             timer.cancel(engine);
         }
@@ -448,10 +516,7 @@ impl Controller for ThreadNotice {
         });
         let me = self.me.clone();
         store::on_changed(engine, move |e| {
-            later(e, &me, |c, e| {
-                c.settle_stops(e);
-                c.refresh(e);
-            });
+            later(e, &me, |c, e| c.refresh(e));
         });
         self.refresh(engine);
     }
@@ -468,6 +533,17 @@ impl Controller for ThreadNotice {
         if action == "threadNotice.stop" {
             let key = open_key(engine);
             self.stop(engine, &key);
+            return true;
+        }
+        // The sidebar row's own wake, so a snooze a usage limit made ends
+        // where it was made and its refusal is the row's toast.
+        if action == "threadNotice.wake" {
+            let key = open_key(engine);
+            let now = sidebar::now_ms(engine);
+            if snoozed(engine, &key, now).is_some_and(|(shelved, _)| shelved) {
+                self.bridge
+                    .dispatch(engine, "thread.unsnooze", json!({"key": key}));
+            }
             return true;
         }
         if action != "threadNotice.unsettle" {
