@@ -227,6 +227,17 @@ defmodule HalC2.OrchestrationPropTest do
     ])
   end
 
+  # #4348: Codex has been asked to stop when the question's cancelling waits behind the
+  # thread's held write, so the stop is under way, not undelivered.
+  test "a stop behind a write on the thread's stream goes with a question open" do
+    replay([
+      {:create, ["t2"]},
+      {:send, ["t2", "m5", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-11"]},
+      {:interrupt_behind_thread_write, ["t2"]}
+    ])
+  end
+
   # #4315: the mode switched while a message waits is not the one it runs in.
   test "a queued message runs in the mode it was sent in" do
     state =

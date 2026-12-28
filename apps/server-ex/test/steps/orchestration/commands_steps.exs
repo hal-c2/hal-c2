@@ -1076,8 +1076,8 @@ defmodule HalC2.Steps.Orchestration.Commands do
     Map.merge(HalC2.Steps.Plugins.Turns.message(thread_id, message_id, text), fields)
   end
 
-  # An Antigravity instance the user knows as Codex, with a checkpoint its
-  # thread could be rewound to.
+  # An Antigravity instance the user knows as Codex, with the checkpoint
+  # of its thread's start, which any other thread could be rewound to.
   defp rewind_setup(context, thread) do
     context = World.providers(context)
 
@@ -1123,7 +1123,7 @@ defmodule HalC2.Steps.Orchestration.Commands do
           )
       })
 
-    checkpoint_id = HalC2.Checkpoint.checkpoint_id(scope, 1)
+    checkpoint_id = HalC2.Checkpoint.checkpoint_id(scope, 0)
 
     context =
       World.put_entity(context, thread, "checkpoint", checkpoint_id, %{
@@ -1131,12 +1131,12 @@ defmodule HalC2.Steps.Orchestration.Commands do
           "id" => checkpoint_id,
           "threadId" => thread_id,
           "scopeId" => scope,
-          "runId" => "run-1",
+          "runId" => nil,
           "nodeId" => "node-1",
-          "parentCheckpointId" => HalC2.Checkpoint.checkpoint_id(scope, 0),
-          "ordinalWithinScope" => 1,
-          "appRunOrdinal" => 1,
-          "ref" => HalC2.Checkpoint.ref(scope, 1),
+          "parentCheckpointId" => nil,
+          "ordinalWithinScope" => 0,
+          "appRunOrdinal" => nil,
+          "ref" => HalC2.Checkpoint.ref(scope, 0),
           "status" => "ready",
           "files" => [],
           "capturedAt" => at

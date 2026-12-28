@@ -531,7 +531,7 @@ Feature: Formatted messages
     And a formula the agent is still writing is shown as text until it is finished
 
   # Upstream #22367: a horizontal rule blended into dark themes, in replies and in the composer.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A horizontal rule stays visible in a dark theme
     Given the user picked a dark theme
     When a reply or the composer holds a horizontal rule
@@ -744,7 +744,7 @@ Feature: Formatted messages
     And the clipboard holds "Hello World (Document template)"
 
   # Upstream #14778: a copied task list keeps its nested items and code blocks where they were.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A selected task list is copied with its nesting intact
     Given a reply holds a task list with nested items and a code block under one item
     When the user selects the list and copies it
@@ -1126,7 +1126,7 @@ Feature: Formatted messages
       | qml   | coloured as QML    |
 
   # Upstream #27144: plain-text code blocks drew their own near-white text whatever the theme's text colour.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario Outline: A plain-text code block uses the theme's text colour
     Given the user's theme has a muted grey text colour
     And the agent's reply has a code block whose fence reads "<fence>"
@@ -1799,7 +1799,7 @@ Feature: Formatted messages
 
   # Upstream #22621: a thread link in a message is shown as the same chip as an attached
   # thread, with its project's icon and the thread's current title.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A link to a thread in a reply is shown as a thread chip
     Given the thread "Fix checkout" is in the project "shop"
     When the agent's reply links to "Fix checkout" with the text "that thread"
@@ -1807,7 +1807,7 @@ Feature: Formatted messages
     And following it opens "Fix checkout"
 
   # Upstream #22621: a link to a thread that is gone says so.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A link to a thread that no longer exists says so
     Given the agent's reply links to a thread that has been deleted
     When the user points at the link
@@ -1852,7 +1852,7 @@ Feature: Formatted messages
       | Open C:\a\_b                 | Open C:\a\_b                 |
       | A \*literal\* star           | A *literal* star             |
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A descriptive file link keeps its words
     Given a reply says "This function [validates the input](/repo/src/example.ts:12)."
     When the reply is shown
@@ -1875,7 +1875,7 @@ Feature: Formatted messages
     Then the path expands to the environment's home before project-relative resolution
 
   # Upstream #19677: missing media names the remote host and the absolute path that was checked.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A media link that is not found says where it was looked for
     Given a reply links "shots/after.png" on the environment "server"
     And the file is not there
@@ -1895,7 +1895,7 @@ Feature: Formatted messages
       | an image          |
       | a Mermaid diagram |
   # Upstream #33643: a relative file link written with Windows backslashes did not open the file.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A relative file link with backslashes opens the file
     Given the agent's reply links "src\app\main.ts"
     When the user opens the link
@@ -1904,7 +1904,7 @@ Feature: Formatted messages
   # Upstream #33943: agents cite paths relative to a package, so chat links often opened the
   # "file could not be accessed" page. A missing relative link now opens the one workspace file it
   # ends, and agents are asked to link the files they cite by absolute path.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A relative file link that misses opens the one file it names
     Given the thread's workspace has <files>
     When the user opens the link "<link>"
@@ -1917,7 +1917,7 @@ Feature: Formatted messages
       | an "index.ts" in two packages              | index.ts                      | the link opens as written                  |
 
   # Upstream #34006: a line range such as "http.ts:42-64" was plain code, not a file link.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A file link with a line range opens at its first line
     When the agent's reply cites "<citation>"
     Then it is a file link labelled "L42–64"
@@ -1929,7 +1929,7 @@ Feature: Formatted messages
       | http.ts#L42-L64   |
 
   # Upstream #33820: a sent message renumbered a list typed as 3 and 5 to read 3 and 4.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A sent message keeps the numbers the user typed on list items
     When the user sends a message with the list items "3. foo" and "5. bar"
     Then the sent message shows them numbered 3 and 5
@@ -1945,7 +1945,7 @@ Feature: Formatted messages
     And opening it opens Calculator
   # Upstream #23203: inline `I/W217:220` became a "W217 · L220" file chip that opened a missing
   # file and lost the spreadsheet notation.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: Inline code that only looks like a path with a line stays code
     When the agent's reply has the inline code "<code>"
     Then it is shown as <shown>
@@ -1960,7 +1960,7 @@ Feature: Formatted messages
 
   # Upstream #22239: Claude's explanatory styles wrap notes in "★ Insight" box-drawing fences,
   # which wrapped through the chat text.
-  @backlog @shared @plugin-claude @priority-low
+  @backlog-desktop @backlog-mobile @shared @plugin-claude @priority-low
   Scenario: A Claude insight is shown as a titled callout
     When the agent's reply has a note fenced as "★ Insight"
     Then the note is shown as a callout titled "Insight", without the fence lines
@@ -1968,7 +1968,7 @@ Feature: Formatted messages
     But an insight inside a code block or a user's message stays as written
   # Upstream #24433: a selection from a command into the prose around it was copied with code
   # fences, which then landed in the terminal it was pasted into.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying a command together with the prose around it adds no code fences
     Given a reply holds a shell command in a code block between two sentences
     When the user selects from the command into the next sentence and copies it
@@ -1997,7 +1997,7 @@ Feature: Formatted messages
 
   # Upstream #34759: bracketed filenames such as Next.js "[id].tsx" lost their disambiguating
   # folder labels when Markdown links were built from them.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Links to bracketed filenames keep their folder labels
     Given an agent reply links to "apps/web/routes/[id].tsx" and "apps/admin/routes/[id].tsx"
     When the reply is rendered
@@ -2005,7 +2005,7 @@ Feature: Formatted messages
 
   # Upstream #34831: file links relative to a nested git worktree under a gitignored directory
   # failed to resolve because the worktree was omitted from the file index.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A file link inside a gitignored nested git worktree resolves and opens
     Given the project has a gitignored nested git worktree at ".worktrees/fix/src/app.ts"
     And the thread runs in ".worktrees/fix"
@@ -2068,13 +2068,13 @@ Feature: Formatted messages
     Then both paths keep their literal tildes in the message and in thread search
 
   # Upstream #35914: copying an image with a spaced path keeps it an image.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Copied Markdown preserves images with spaces in their paths
     When the user copies an image whose source is "my photos/a.png" as Markdown
     Then pasting the Markdown renders the same image
 
   # Upstream #35932: copying an alert callout keeps its alert Markdown.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Copying a whole warning preserves its Markdown
     When the user copies a complete warning from a reply
     Then the copied Markdown includes the quoted [!WARNING] marker and its body
@@ -2092,7 +2092,7 @@ Feature: Formatted messages
     Then it points to "a&copy;.txt" with the original line number
 
   # Upstream #36712: copied inline code keeps meaningful edge spaces.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying inline code preserves meaningful spaces
     When the user copies inline code as Markdown with a space on each side of its text
     Then rendering the copied Markdown keeps both spaces inside the code
@@ -2113,32 +2113,32 @@ Feature: Formatted messages
     Then links before and inside the fold open the defined destination
 
   # Upstream #33794: completed Markdown blocks no longer render twice.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Streaming a paragraph leaves completed paragraphs alone
     When a reply streams 30 complete paragraphs one at a time
     Then the client renders the paragraphs 30 times in total
 
   # Upstream #36830: copied email links keep their destination.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying a labelled email link retains the address and subject
     When the user copies a link labelled "Support" addressed to "support@example.com" with subject "Help"
     Then pasting into the composer gives "[Support](mailto:support@example.com?subject=Help)"
 
   # Upstream #36867: copied literal Markdown sends as shown.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copied literal Markdown stays literal when sent again
     Given a reply shows literal asterisks around a word and literal link notation
     When the user copies that prose into the composer and sends it
     Then the new message shows the same punctuation without adding emphasis or links
 
   # Upstream #36876: Arabic and Hebrew folds in chat read right to left.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Folded right-to-left passages keep their reading direction
     When the user expands a folded Arabic passage in a reply
     Then both its summary and its contents read from right to left
 
   # Upstream #36915: copying from a later list item keeps its numbers.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying from partway through a numbered list keeps the visible numbers
     When the user copies items 2 and 3 of a reply through the following paragraph
     Then pasting into the composer numbers the items 2 and 3
@@ -2196,7 +2196,7 @@ Feature: Formatted messages
 
   # Upstream #36779: bare URLs followed by Arabic punctuation (comma, semicolon, question mark or
   # full stop) absorbed the punctuation and closing bold markers into the link target.
-  @backlog-tui @shared @priority-low
+  @shared @priority-low
   Scenario: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
     Given an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop
     When the message is rendered in the timeline
@@ -2204,7 +2204,7 @@ Feature: Formatted messages
 
   # Upstream #36758: relative Codex citations containing filename punctuation like "%", "#" or "?"
   # (e.g. "reports/100% #1? draft.md") rendered as ordinary links and failed to open the local file.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Relative Codex citations with filename punctuation open the local file
     Given a workspace contains the file "reports/100% #1? draft.md"
     And a message includes a relative Codex citation to "reports/100% #1? draft.md"

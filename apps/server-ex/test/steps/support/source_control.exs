@@ -464,7 +464,7 @@ defmodule HalC2.Steps.SourceControl.Shared do
 
           %{
             "cmd" => "az",
-            "args" => ["repos show", "--repository #{repository} "],
+            "args" => ["repos show", "--repository #{name} --project #{owner} "],
             "stdout" => %{
               "name" => name,
               "project" => %{"name" => owner},

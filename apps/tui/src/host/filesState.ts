@@ -17,6 +17,7 @@ import { ansi, type Palette, THEME } from "../theme.ts";
 import type { StatusKind } from "../store.ts";
 import { FILES_ELSEWHERE, type LocalPath } from "../thisMachine.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
+import { findLinkedFile } from "./linkedFile.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
 import { chunk, markdownBlockLines, plainText, styled, type StyledText } from "./styledText.ts";
 import { reorderedRows, visualRows } from "./textDirection.ts";
@@ -77,13 +78,17 @@ export interface TuiFilesState {
 
 export interface FilesControllerOptions {
   readonly client: Pick<TuiClient, "listEntries" | "readFile"> &
-    Partial<Pick<TuiClient, "mcCall" | "getServerConfig" | "writeFile" | "localPathFor">>;
+    Partial<
+      Pick<TuiClient, "mcCall" | "getServerConfig" | "writeFile" | "localPathFor" | "searchFiles">
+    >;
   /** The status row's message (saves, the editor that was opened). */
   readonly status?: (text: string, kind?: StatusKind) => void;
   /** The editor opened or closed: it has the keys while open. */
   readonly setEditing?: (editing: boolean) => void;
   /** The selected thread's workspace, or null without one. */
   readonly cwd: () => string | null;
+  /** The name of the machine that workspace is on, when there is one to tell it by. */
+  readonly machine?: () => string | null;
   /** Size of the pane the browser replaces. */
   readonly height: () => number;
   readonly width: () => number;
@@ -440,8 +445,20 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     publish();
   };
 
-  /** Open `path` in the viewer, on `line` (1-based) when given: as its text, that line on top. */
-  const openFile = (path: string, line?: number) => {
+  /** Why a file that is not there cannot be read: where it was looked for. */
+  const missing = (path: string) => {
+    const relative = cwd.startsWith("/") && !/^(?:~\/|[A-Za-z]:)/.test(path);
+    const whole = relative ? NodePath.posix.resolve(cwd, path) : path;
+    const machine = options.machine?.();
+    return `there is no ${whole} ${machine ? `on ${machine}` : "here"}.`;
+  };
+
+  /**
+   * Open `path` in the viewer, on `line` (1-based) when given: as its text, that line on top.
+   * With `linked`, the path is as an agent's link has it: when no file is there, the one
+   * whose path ends in it opens (`linkedFile.ts`).
+   */
+  const openFile = (path: string, line?: number, linked = false) => {
     const token = ++viewGeneration;
     viewer = { path, status: "loading", lines: [], top: 0, ...(line ? { source: true } : {}) };
     publish();
@@ -449,9 +466,10 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       client.readFile(cwd, path).then(
         (file) => {
           if (token !== viewGeneration || !viewer) return;
-          if (file === null)
-            viewer = { ...viewer, status: "error", problem: `there is no ${path} here.` };
-          else {
+          if (file === null) {
+            if (linked) return openLinked(path, line);
+            viewer = { ...viewer, status: "error", problem: missing(path) };
+          } else {
             const lines = file.contents.split("\n");
             const top = line ? Math.min(Math.max(0, line - 1), Math.max(0, lines.length - 1)) : 0;
             // The MC knows where `~/` is, which may be in the workspace.
@@ -471,6 +489,30 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
         (error: unknown) => {
           if (token !== viewGeneration || !viewer) return;
           viewer = { ...viewer, status: "error", problem: errorText(error) };
+          publish();
+        },
+      ),
+    );
+  };
+
+  /** The link to `path` misses: open the one file it can mean, else say where it was looked for. */
+  const openLinked = (path: string, line?: number) => {
+    const token = viewGeneration;
+    track(
+      findLinkedFile(client, cwd, path).then(
+        (found) => {
+          if (token !== viewGeneration || !viewer) return;
+          if (found.kind === "one") {
+            if (selectedPath === path) selectedPath = found.path;
+            return openFile(found.path, line);
+          }
+          const several = found.kind === "many" ? ` Several files here end in ${path}.` : "";
+          viewer = { ...viewer, status: "error", problem: missing(path) + several };
+          publish();
+        },
+        () => {
+          if (token !== viewGeneration || !viewer) return;
+          viewer = { ...viewer, status: "error", problem: missing(path) };
           publish();
         },
       ),
@@ -787,7 +829,11 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           if (!open || (alone && !only)) openBrowser(false, only);
           if (!open) return false;
           selectedPath = workspacePath(cwd, path);
-          openFile(selectedPath, typeof line === "number" ? line : undefined);
+          openFile(
+            selectedPath,
+            typeof line === "number" ? line : undefined,
+            field(payload, "linked") === true,
+          );
           return true;
         }
         case "files.viewer.toggleSource":

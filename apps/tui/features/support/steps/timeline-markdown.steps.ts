@@ -51,7 +51,7 @@ import {
   type TurnWorld,
 } from "../turnWorld.ts";
 
-interface MarkdownWorld extends TurnWorld, MermaidWorld {
+export interface MarkdownWorld extends TurnWorld, MermaidWorld {
   /** The text of the reply being written. */
   written?: string;
   /** The reply's entry and the texts it was drawn as, before it grew. */
@@ -77,13 +77,13 @@ const SOURCE =
   "const total = cart.lines.reduce((sum, line) => sum + line.price, 0);\nreturn roundToCent(total * (1 + rate));";
 const TABLE = '| Region | Rate |\n|---|---:|\n| EU, north | 21% |\n| a\\|b | "q" |';
 
-async function answer(ctx: MarkdownWorld, text: string) {
+export async function answer(ctx: MarkdownWorld, text: string) {
   await startRun(ctx, 30);
   await addItem(ctx, "assistant_message", { id: "reply", text });
   await settleRun(ctx, "completed", 30);
 }
 
-async function startWriting(ctx: MarkdownWorld, text: string) {
+export async function startWriting(ctx: MarkdownWorld, text: string) {
   ctx.written = text;
   await startRun(ctx, 30);
   await addItem(ctx, "assistant_message", {
@@ -94,15 +94,16 @@ async function startWriting(ctx: MarkdownWorld, text: string) {
   });
 }
 
-async function write(ctx: MarkdownWorld, more: string) {
+export async function write(ctx: MarkdownWorld, more: string) {
   ctx.written += more;
   await setItem(ctx, "reply", { text: ctx.written });
 }
 
-const reply = (ctx: MarkdownWorld) => messageItem(ctx, "reply");
+export const reply = (ctx: MarkdownWorld) => messageItem(ctx, "reply");
 const copyOf = (line: ShownLine) =>
   line.action === "timeline.copy" ? (line.payload as { text: string; key: string }) : null;
-const codeLines = (ctx: MarkdownWorld) => reply(ctx).lines.filter((line) => copyOf(line) !== null);
+export const codeLines = (ctx: MarkdownWorld) =>
+  reply(ctx).lines.filter((line) => copyOf(line) !== null);
 const isBold = (part: { attributes?: number } | undefined) =>
   ((part?.attributes ?? 0) & TextAttributes.BOLD) !== 0;
 /** The table's rows as drawn: the lines between its borders. */
@@ -338,10 +339,12 @@ async function asked(ctx: MarkdownWorld, count: number) {
   }
 }
 
-const isColour = (fg: unknown, colour: RGBA) => colour.equals(fg as RGBA | undefined);
-/** Is the line in the plain code colour, as code nothing has read? */
+export const isColour = (fg: unknown, colour: RGBA) => colour.equals(fg as RGBA | undefined);
+/** Is the line all in one colour, code's or that of plain text, as code nothing has read? */
 const plainCode = (line: ShownLine) =>
-  line.text.chunks.every((part) => isColour(part.fg, THEME.warning));
+  [THEME.warning, THEME.text].some((colour) =>
+    line.text.chunks.every((part) => isColour(part.fg, colour)),
+  );
 /** Does the line open with its keyword in the keyword colour? */
 const keywordFirst = (line: ShownLine) => {
   const [first] = line.text.chunks;
@@ -873,7 +876,7 @@ step("the message is shown on two lines", async (ctx: MarkdownWorld) => {
 });
 
 /** The user's messages as the timeline draws them. */
-const sentMessages = (ctx: MarkdownWorld) =>
+export const sentMessages = (ctx: MarkdownWorld) =>
   hostState(ctx, "timeline").items.filter(
     (item: { kind: string; boxed: boolean }) => item.kind === "message" && item.boxed,
   );
@@ -958,7 +961,7 @@ step(
 
 /** The reply's link chunks: their shown text and where they point. */
 /** The reply's links, one to a file with the path its chip opens. */
-const linksOf = (ctx: MarkdownWorld) =>
+export const linksOf = (ctx: MarkdownWorld) =>
   reply(ctx)
     .lines.flatMap((line) => line.text.chunks)
     .flatMap((part) => {

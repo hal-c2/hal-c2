@@ -678,6 +678,7 @@ export function makeClusterClient(
     followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
+    searchFiles: (cwd, query) => clientForPath(cwd).searchFiles(cwd, query),
     searchEntries: (cwd, query, limit) => clientForPath(cwd).searchEntries(cwd, query, limit),
     readFile: (cwd, relativePath) => clientForPath(cwd).readFile(cwd, relativePath),
     // Saved where it was read: by the workspace, also for a full path outside it.

@@ -336,6 +336,45 @@ defmodule HalC2.CodexGoalRuntimeTest do
     StreamState.get(state, "provider-turn")[attempt["providerTurnId"]]
   end
 
+  # hal-c2#4348: the paused goal was written before Codex was asked to stop its turn, so
+  # with the store holding that write the stop read as one that could not be delivered.
+  test "a stop of a goal's turn is answered while the store holds the paused goal",
+       %{work: work, tmp_dir: dir} do
+    HalC2.Test.Env.put_system("FAKE_CODEX_GOAL_GATED", "1")
+    HalC2.Test.Env.put_system("FAKE_CODEX_GATE", dir)
+    thread_id = "thread-goal-stopped"
+    start_goal_run(thread_id, work)
+
+    [{pid, _}] = await(fn -> Registry.lookup(HalC2.Codex.Registry, thread_id) end)
+
+    %{turn: turn} =
+      await_state(pid, fn state ->
+        match?(%{goal: %{"status" => "active"}, turn: %{native_turn_id: <<_::binary>>}}, state)
+      end)
+
+    # A stop that waits on the write is given up a second after it was made.
+    HalC2.Test.Env.put_app(:effect_attempt_limits, %{"provider-turn.interrupt" => 2_000})
+    HalC2.Test.Env.put_app(:store_hook, {__MODULE__, :hold_write, [self(), thread_id]})
+    stop = Task.async(fn -> HalC2.Codex.ThreadRuntime.interrupt(thread_id, turn.ids.run) end)
+
+    assert_receive {:appending, store}, 5_000
+    answer = Task.await(stop)
+    Application.delete_env(:hal_c2, :store_hook)
+    send(store, :go)
+    assert answer == :ok
+
+    assert %{goal: %{"status" => "paused"}} = await_state(pid, &(&1.turn == nil))
+    assert ["interrupted"] = statuses(thread_id)
+  end
+
+  @doc false
+  def hold_write(test, thread_id, :append_change, thread_id) do
+    send(test, {:appending, self()})
+    receive do: (:go -> :ok)
+  end
+
+  def hold_write(_test, _thread_id, _stage, _stream), do: :ok
+
   defp start_goal_run(thread_id, work, text \\ "/goal ship the fix") do
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
     selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}

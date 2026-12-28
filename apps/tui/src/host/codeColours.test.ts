@@ -155,6 +155,27 @@ describe("createCodeColours", () => {
     expect(code.reads).toHaveLength(34);
   });
 
+  it("draws once for blocks read together, and reads only the new one past the most kept", async () => {
+    const code = reader();
+    const colours = createCodeColours(code.read);
+    let count = 300;
+    let draws = 0;
+    const draw = () => {
+      draws += 1;
+      for (let n = 0; n < count; n++) colours.lines("ts", `const x${n}_ = 1;`, true, THEME);
+    };
+    colours.listen(draw);
+    draw();
+    code.release();
+    await colours.settled();
+    expect([draws, code.reads.length]).toEqual([2, 300]);
+    count += 1;
+    draw();
+    code.release();
+    await colours.settled();
+    expect([draws, code.reads.length]).toEqual([4, 301]);
+  });
+
   it("keeps a language without a grammar plain without asking again as it grows", async () => {
     const code = reader();
     const colours = createCodeColours(code.read);

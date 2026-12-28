@@ -1266,7 +1266,9 @@ defmodule HalC2.Orchestration.TurnWriter do
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          Entities.provider_turn(ids, nil, turn.run_ordinal, at)
+          ids
+          |> Entities.provider_turn(nil, turn.run_ordinal, at)
+          |> Map.merge(conversation_load(turn))
         ),
         Orchestration.upsert(
           stream,
@@ -1307,6 +1309,13 @@ defmodule HalC2.Orchestration.TurnWriter do
     end)
     |> tap(&if(&1 == :ok, do: observe_started(state)))
   end
+
+  # What the turn's conversation holds with its prompt, where its runtime counts that
+  # (Claude's).
+  defp conversation_load(%{load: load}),
+    do: %{"conversationLoad" => HalC2.Claude.ConversationLoad.total(load)}
+
+  defp conversation_load(_turn), do: %{}
 
   # The trust the process that takes the turn started under, where its runtime keeps it
   # (Claude's), for `HalC2.Orchestration.Handoff.restart_busy/3`.

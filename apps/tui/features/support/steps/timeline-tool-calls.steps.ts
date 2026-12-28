@@ -244,7 +244,7 @@ step("the call is shown with the {string} icon", async (ctx: TurnWorld, icon: st
 
 // --- what a finished turn's group of calls did ----------------------------------------
 
-type Call = [type: string, fields: Record<string, unknown>];
+export type Call = [type: string, fields: Record<string, unknown>];
 
 const halC2 = (tool: string, input: Record<string, unknown>, output: unknown = {}): Call => [
   "dynamic_tool",
@@ -387,7 +387,7 @@ const GROUPS: Record<string, Call[]> = {
 };
 
 /** A finished turn whose work is `calls`, ending with the agent's reply. */
-async function finishTurn(ctx: TurnWorld, calls: ReadonlyArray<Call>): Promise<void> {
+export async function finishTurn(ctx: TurnWorld, calls: ReadonlyArray<Call>): Promise<void> {
   await startRun(ctx);
   for (const call of calls) await addItem(ctx, ...call);
   await addItem(ctx, "assistant_message", { text: "Done." });
@@ -439,7 +439,7 @@ step("the agent's reasoning says {string}", (ctx: TurnWorld, text: string) =>
   finishTurn(ctx, [["reasoning", { text }], command(1), command(2)]),
 );
 
-async function openFold(ctx: TurnWorld) {
+export async function openFold(ctx: TurnWorld) {
   const fold = linesOf(lastOf(ctx, "fold"))[0]!;
   if (fold.startsWith("▸ ")) await clickText(ctx, fold.slice(2));
 }
@@ -934,7 +934,7 @@ step("the list ends with {string}", async (ctx: ToolWorld, last: string) => {
 
 // --- a command's output --------------------------------------------------------------------
 
-interface CommandWorld extends TurnWorld {
+export interface CommandWorld extends TurnWorld {
   /** What the MC would answer `orchestration.getCommandOutput` with. */
   printed?: string;
   /** The coloured text the scenario last looked at. */
@@ -1078,12 +1078,12 @@ step(
 /** The most of one output the MC answers with (`HalC2.Orchestration.CommandTail`, `ToolResult`). */
 const OUTPUT_LIMIT = 256 * 1024;
 
-interface ReturnsWorld extends CommandWorld {
+export interface ReturnsWorld extends CommandWorld {
   /** What the MC keeps for each call, by its item. */
   returned?: Record<string, string>;
 }
 
-function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
+export function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
   ctx.returned = { ...ctx.returned, ...returned };
   ctx.fake!.override("getCommandOutput", async (_thread, item) => ({
     output: ctx.returned![item]!.slice(-OUTPUT_LIMIT),
@@ -1092,7 +1092,7 @@ function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
 }
 
 /** The rows under the newest call's own, `label`, without their indent; none while it is closed. */
-function returnedRows(ctx: TurnWorld, label: string): string[] {
+export function returnedRows(ctx: TurnWorld, label: string): string[] {
   const rows = linesOf(lastOf(ctx, "work"));
   const call = rows.findLastIndex((row) => row.includes(label));
   expect(call).toBeGreaterThanOrEqual(0);
@@ -1100,7 +1100,7 @@ function returnedRows(ctx: TurnWorld, label: string): string[] {
 }
 
 /** What a click on the newest call's row does. */
-const callAction = (ctx: TurnWorld, label: string) =>
+export const callAction = (ctx: TurnWorld, label: string) =>
   lastOf(ctx, "work").lines.findLast((row) => plain(row.text).includes(label))!.action;
 
 step("a finished command whose output was not sent with the thread", async (ctx: ReturnsWorld) => {
@@ -1162,7 +1162,7 @@ step("a call with nothing more to show does not expand", async (ctx: ReturnsWorl
 
 // --- images a tool returned -----------------------------------------------------------------
 
-const imageLink = (id: string) => `https://mc.example/attachments/${id}`;
+export const imageLink = (id: string) => `https://mc.example/attachments/${id}`;
 
 /**
  * A call as the MC sends one that returned an image: the image is an attachment of the thread,
@@ -1193,7 +1193,7 @@ async function addImageCall(
   });
 }
 
-async function openImageThread(ctx: ReturnsWorld, fields: Record<string, unknown> = {}) {
+export async function openImageThread(ctx: ReturnsWorld, fields: Record<string, unknown> = {}) {
   await openThread(ctx, undefined, {
     getAttachmentUrl: async (id) => imageLink(id),
   });
@@ -1269,8 +1269,11 @@ step("the user opens the call's details", async (ctx: ReturnsWorld) => {
 step(
   "the details show neither {string} nor {string}",
   async (ctx: ReturnsWorld, ...placeholders: string[]) => {
-    // The image is all that is under the call's row.
-    expect(returnedRows(ctx, "Read")).toHaveLength(1);
+    // The image is all that is under what the call was given.
+    const [given, image, ...rest] = returnedRows(ctx, "Read");
+    expect(given).toBe('{"file_path":"assets/logo.png"}');
+    expect(image).toStartWith("▣ ");
+    expect(rest).toHaveLength(0);
     const screen = await snapshot(ctx);
     for (const placeholder of placeholders) expect(screen).not.toContain(placeholder);
   },
@@ -1316,7 +1319,7 @@ step("no base64 text is shown", async (ctx: ReturnsWorld) => {
 // code the answer holds it as it was printed: the client draws none of it either.
 
 /** The agent ran a command that printed `output`, as call `n`. */
-async function ranPrinting(ctx: CommandWorld, output: string, n = 1) {
+export async function ranPrinting(ctx: CommandWorld, output: string, n = 1) {
   if (n === 1) await startRun(ctx);
   ctx.printed = output;
   servesOutput(ctx, false);
@@ -1324,7 +1327,7 @@ async function ranPrinting(ctx: CommandWorld, output: string, n = 1) {
 }
 
 /** The part of the screen drawn as `text`, in one style. */
-async function drawnSpan(ctx: CommandWorld, text: string): Promise<CapturedSpan> {
+export async function drawnSpan(ctx: CommandWorld, text: string): Promise<CapturedSpan> {
   const screen = await snapshot(ctx);
   const spans = ctx.app!.setup.captureSpans().lines.flatMap((line) => line.spans);
   const span = spans.find((candidate) => candidate.text.trim() === text);
@@ -1473,7 +1476,7 @@ step(/^the output reads "([^"]+)"$/, async (ctx: CommandWorld, text: string) => 
 });
 
 /** The output's rows are `rows`, on the screen as in the state. */
-async function showsRows(ctx: CommandWorld, rows: ReadonlyArray<string>) {
+export async function showsRows(ctx: CommandWorld, rows: ReadonlyArray<string>) {
   expect(outputRows(ctx)).toEqual([...rows]);
   // The main pane's part of each line, past the sidebar.
   const screen = (await snapshot(ctx)).split("\n").map((row) => row.split("││").at(-1)!);
@@ -1519,7 +1522,7 @@ step(
 const PRINTED_JSON = `{"stdout":"built\\n","stderr":"","interrupted":false,"requestId":"r-1"}\n`;
 
 /** The rows under the last command's own, without their indent. */
-function outputRows(ctx: CommandWorld): string[] {
+export function outputRows(ctx: CommandWorld): string[] {
   const rows = linesOf(lastOf(ctx, "work"));
   return rows
     .slice(rows.findLastIndex((row) => row.includes("bun test cart-")) + 1)
@@ -1918,14 +1921,16 @@ step("a tool call returned ten images", async (ctx: ReturnsWorld) => {
 });
 
 step("the first eight images are shown", async (ctx: ReturnsWorld) => {
-  const rows = returnedRows(ctx, "Read");
+  const [given, ...rows] = returnedRows(ctx, "Read");
+  expect(given).toBe('{"file_path":"shots.pdf"}');
   times(8, (n) => expect(rows[n - 1]).toStartWith(`▣ page-${n} `));
   const drawn = (await drawnRows(ctx)).join("\n");
   times(8, (n) => expect(drawn).toContain(`▣ page-${n} `));
 });
 
 step("the other two are each marked {string}", async (ctx: ReturnsWorld, mark: string) => {
-  expect(returnedRows(ctx, "Read").slice(8)).toEqual([mark, mark]);
+  // After what the call was given and the eight that are drawn.
+  expect(returnedRows(ctx, "Read").slice(1 + 8)).toEqual([mark, mark]);
   const drawn = await snapshot(ctx);
   expect(drawn.split(mark)).toHaveLength(3);
   expect(drawn).not.toMatch(/page-(9|10)/);
@@ -2267,7 +2272,7 @@ step("a tool call whose result is valid JSON", async (ctx: ReturnsWorld) => {
 });
 
 /** The newest call's opened result: each part drawn in a colour of its own, with that colour. */
-function resultParts(ctx: TurnWorld, label: string): [string, RGBA | undefined][] {
+export function resultParts(ctx: TurnWorld, label: string): [string, RGBA | undefined][] {
   const { lines } = lastOf(ctx, "work");
   const call = lines.findLastIndex((row) => plain(row.text).includes(label));
   return lines
