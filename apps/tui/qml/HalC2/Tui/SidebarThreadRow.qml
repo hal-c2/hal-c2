@@ -5,17 +5,21 @@ import OpenTUI
 // when selected, and a gap line.
 //
 // On a thread, click opens it; right-click or a half-second press opens its
-// context menu (`thread.menu`) where the pointer is. A shelf header toggles
-// its shelf and "Show more" loads the rest.
+// context menu (`thread.menu`) where the pointer is. A project's folder does the
+// same: click closes or opens it, and its "+" starts a thread there. A shelf
+// header toggles its shelf and "Show more" loads the rest.
 Rectangle {
     id: row
     property var line: null
-    // Where a left press on a thread started, for the long-press menu.
+    // Where a left press on a thread or folder started, for the long-press menu.
     property var pressAt: null
 
-    readonly property bool isThread: line !== null && line.kind === "thread"
+    readonly property bool isFolder: line !== null && line.kind === "folder"
+    readonly property bool hasMenu: isFolder || (line !== null && line.kind === "thread")
+    readonly property string menuAction: isFolder ? "project.folder.menu" : "thread.menu"
 
     height: 1
+    flexDirection: "row"
     flexShrink: 0
     paddingX: line !== null && line.card ? 1 : 0
     color: line !== null && line.highlight ? Theme.colors.selectedBg : Theme.colors.bg
@@ -30,11 +34,11 @@ Rectangle {
             Shell.dispatch("sidebar.more")
             return
         }
-        if (!row.isThread) return
+        if (!row.hasMenu) return
         mouse.accepted = true
         if (mouse.button === 2) {
             longPress.stop()
-            Shell.dispatch("thread.menu", { key: row.line.key, x: mouse.screenX, y: mouse.screenY })
+            Shell.dispatch(row.menuAction, { key: row.line.key, x: mouse.screenX, y: mouse.screenY })
             return
         }
         if (mouse.button !== 0) return
@@ -42,13 +46,13 @@ Rectangle {
         longPress.restart()
     }
     onMouseUp: (mouse) => {
-        if (!row.isThread || mouse.button !== 0) return
+        if (!row.hasMenu || mouse.button !== 0) return
         mouse.accepted = true
-        // A press that already opened the menu does not also open the thread.
+        // A press that already opened the menu does not also open the thread or folder.
         if (row.pressAt === null) return
         row.pressAt = null
         longPress.stop()
-        Shell.dispatch("thread.open", { key: row.line.key })
+        Shell.dispatch(row.isFolder ? "sidebar.folder.toggle" : "thread.open", { key: row.line.key })
     }
     onMouseDrag: (mouse) => {
         if (row.pressAt === null) return
@@ -66,10 +70,10 @@ Rectangle {
         id: longPress
         interval: 500
         onTriggered: {
-            if (!row.isThread || row.pressAt === null) return
+            if (!row.hasMenu || row.pressAt === null) return
             const at = row.pressAt
             row.pressAt = null
-            Shell.dispatch("thread.menu", { key: row.line.key, x: at.x, y: at.y })
+            Shell.dispatch(row.menuAction, { key: row.line.key, x: at.x, y: at.y })
         }
     }
 
@@ -77,5 +81,16 @@ Rectangle {
         flexGrow: 1
         wrapMode: "none"
         text: row.line !== null ? row.line.text : ""
+    }
+
+    Text {
+        visible: row.isFolder
+        flexShrink: 0
+        text: " +"
+        color: Theme.colors.accent
+        onMouseDown: (mouse) => {
+            mouse.accepted = true
+            if (mouse.button === 0) Shell.dispatch("thread.new", { projectKey: row.line.key })
+        }
     }
 }

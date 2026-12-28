@@ -290,7 +290,7 @@ describe("Sidebar V2 row model", () => {
 });
 
 describe("selection and row heights", () => {
-  const activeRow = (id: string): Row => ({
+  const activeRow = (id: string): Extract<Row, { kind: "thread" }> => ({
     kind: "thread",
     id,
     thread: thread(id, "p1"),
