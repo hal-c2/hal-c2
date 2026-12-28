@@ -18,7 +18,9 @@ import type {
   SectionTone,
   SettingsSection,
 } from "../settingsSections.ts";
+import { memoryUsageView, type UsageViewStore } from "../usageViewSetting.ts";
 import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
+import { toggleProvider, usageProviderOf } from "./usage.ts";
 
 /** How an account reads in the list: its name, then the hub that reports it. */
 export function accountName(account: LimitAccount): string {
@@ -71,9 +73,13 @@ const CHECK_EVERY_MS = 5 * 60_000;
  * account whose credits come in kinds has a row for each, and what came of a
  * reset stays under them until the page closes.
  * Limits are followed only while the page is open, and checked on opening when
- * the last check is over five minutes old.
+ * the last check is over five minutes old. A provider hidden from usage has a
+ * row to show it again in place of its limits.
  */
-export function usageLimitsSection(host: SectionHost): SettingsSection {
+export function usageLimitsSection(
+  host: SectionHost,
+  views: UsageViewStore = memoryUsageView(),
+): SettingsSection {
   const { client } = host;
   /** The machines followed while the page is open, by key; this one's needs no id to be learnt. */
   let followed = new Map<string, Followed>();
@@ -297,8 +303,23 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
           text: "No provider on the selected environments reports subscription limits.",
         });
       }
+      const hidden = views.load().hidden ?? [];
       for (const pool of pools) {
         items.push({ kind: "blank" });
+        const provider = usageProviderOf(pool.driver);
+        if (hidden.includes(provider)) {
+          items.push({
+            kind: "row",
+            id: `provider-${provider}`,
+            label: providerLabel(pool.driver),
+            value: "hidden from usage",
+            run: () => {
+              views.save(toggleProvider(views.load(), provider));
+              host.refresh();
+            },
+          });
+          continue;
+        }
         items.push({
           kind: "heading",
           text: `${providerLabel(pool.driver)} · ${plural(pool.accounts.length, "account")}`,
