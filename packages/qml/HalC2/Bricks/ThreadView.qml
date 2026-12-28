@@ -29,6 +29,8 @@ Item {
     // For a layout that says itself how many subagents work, and one with no Agents tab to open.
     property bool agentsCounted: false
     property bool hasAgentsTab: true
+    // The notice under the conversation in a word or two, for a narrow layout.
+    property alias briefNotice: settledNotice.brief
     readonly property var route: Shell.state.route ?? null
     readonly property bool draft: route !== null && route.kind === "draft"
     // The user scrolled a thread's conversation away from its latest output (the composer rests then).

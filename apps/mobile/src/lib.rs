@@ -28,6 +28,7 @@ pub mod resume;
 pub mod scan_camera;
 pub mod scanner;
 pub mod start;
+pub mod thread_status;
 
 use std::path::{Path, PathBuf};
 
@@ -137,6 +138,7 @@ pub fn registrations() -> Vec<Registration> {
         Registration::new::<pairing::Pairing>("pairing", &["pairing"], Scope::Shared),
         Registration::new::<resume::ResumeConnection>("resume", &[], Scope::Shared),
         Registration::new::<scanner::Scanner>("scanner", &["scanner"], Scope::Shared),
+        Registration::new::<thread_status::ThreadStatusLine>("threadStatus", &[], Scope::Window),
     ]
 }
 
