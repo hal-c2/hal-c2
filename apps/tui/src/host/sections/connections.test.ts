@@ -15,7 +15,7 @@ const session = (sessionId: string, current: boolean, scopes: string[]) => ({
 });
 
 /** The section's rows once the MC sent its access list, this client holding `scopes`. */
-function rows(scopes: string[]) {
+function rows(scopes: string[], others: ReadonlyArray<object> = [session("phone", false, [])]) {
   const host = {
     refresh: () => {},
     client: {
@@ -24,7 +24,7 @@ function rows(scopes: string[]) {
           type: "snapshot",
           payload: {
             pairingLinks: [{ id: "link-1", label: "For the tablet" }],
-            clientSessions: [session("me", true, scopes), session("phone", false, [])],
+            clientSessions: [session("me", true, scopes), ...others],
           },
         } as unknown as AuthAccessStreamEvent);
         return () => {};
@@ -50,6 +50,19 @@ describe("connectionsSection", () => {
     expect(actions(readOnly)).toEqual([]);
     expect(readOnly).toContainEqual(
       expect.objectContaining({ kind: "note", text: expect.stringContaining("access:write") }),
+    );
+  });
+
+  it.each([
+    [{ label: "Pixel", deviceType: "mobile", os: "Android" }, "Pixel"],
+    [{ deviceType: "mobile", os: "Android" }, "mobile on Android"],
+    [{ deviceType: "tablet" }, "tablet"],
+    [{ deviceType: "unknown", os: "Linux" }, "Linux"],
+    [{ deviceType: "unknown" }, "client"],
+  ])("names the client %j %s", (client, label) => {
+    const other = { ...session("other", false, []), subject: "client", client };
+    expect(rows(["access:read"], [other])).toContainEqual(
+      expect.objectContaining({ id: "client-other", label }),
     );
   });
 });
