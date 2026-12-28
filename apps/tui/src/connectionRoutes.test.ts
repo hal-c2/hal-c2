@@ -10,7 +10,7 @@ const MINUTE = 60_000;
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
 });
 
 const over = (paired: Record<string, string>, setup?: Parameters<typeof connectedOver>[2]) =>

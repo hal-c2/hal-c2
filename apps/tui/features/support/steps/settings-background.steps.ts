@@ -86,7 +86,7 @@ const flushed = async (ctx: ReportWorld) => {
 };
 
 const checkoutOf = (report: { payload: unknown } | undefined) =>
-  (report?.payload as { scopes: Array<{ type: string; cwd?: string }> }).scopes.find(
+  (report?.payload as { scopes: Array<{ type: string; cwd?: string }> } | undefined)?.scopes.find(
     (scope) => scope.type === "vcs-status",
   )?.cwd;
 

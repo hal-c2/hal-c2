@@ -258,7 +258,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       .catch(() => "unanswered" as const);
     if (look !== mine) return;
     mine.end();
-    if (found !== "missing") return;
+    // A draft begun meanwhile is somewhere else too.
+    if (found !== "missing" || here() !== mine.from) return;
     kit.store.leaveMissing(back);
     kit.status("Thread no longer available.", "warning");
   };

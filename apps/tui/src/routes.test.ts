@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { ServerDirectEndpoint } from "@hal-c2/contracts";
 import * as Effect from "effect/Effect";
 
-import { manualClock } from "../features/support/manualClock.ts";
+import { manualClock, runOnClock } from "../features/support/manualClock.ts";
 import { HEAD_START_MS, lentRoute, routeRank, walkRoutes } from "./routes.ts";
 
 const at = (kind: ServerDirectEndpoint["kind"], httpBaseUrl: string) => ({ kind, httpBaseUrl });
@@ -125,7 +125,7 @@ function walking(answers: ReadonlyArray<Answer>, delays: ReadonlyArray<number>, 
   const used: Array<{ route: number; at: number }> = [];
   let probed = 0;
   let now = 0;
-  const outcome = Effect.runPromiseWith(clock.services)(
+  const outcome = runOnClock(
     Effect.result(
       walkRoutes([...answers.keys()], {
         probe: (route) =>
@@ -151,6 +151,7 @@ function walking(answers: ReadonlyArray<Answer>, delays: ReadonlyArray<number>, 
         ends: (error) => error === `no ${ends}`,
       }),
     ),
+    clock,
   );
   /** Moves the time on by one millisecond at a time, letting what woke run. */
   const pass = async (ms: number) => {
