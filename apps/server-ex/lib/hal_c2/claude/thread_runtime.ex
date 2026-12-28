@@ -5270,7 +5270,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Shows an answer Claude gave only in its result. The items of the turns the run was
-  # held after (`owing/2`) are answers to something else.
+  # held after (`owing/2`) are answers to something else, and what Claude wrote before a
+  # tool call (`say_thought/2`) is one only when the result repeats it.
   defp result_answer(state, result) do
     text = non_empty(result["result"], "")
     before = Map.get(state.turn, :held_items, [])
@@ -5278,7 +5279,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     answered? =
       state.items
       |> Map.drop(before)
-      |> Enum.any?(fn {_, item} -> item.kind == :assistant end)
+      |> Enum.any?(fn
+        {_, %{kind: :assistant, promoted: said}} -> String.trim(said) == text
+        {_, item} -> item.kind == :assistant
+      end)
 
     if text == "" or answered? or text in Map.get(state.turn, :notices, []) do
       state

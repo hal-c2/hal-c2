@@ -1491,10 +1491,11 @@ defmodule HalC2.Claude.Provider do
 
   defp bare(name), do: name |> String.downcase() |> unsuffixed()
 
-  # The catalog's slug for a model id that may carry a release date, else the id.
+  # The catalog's slug for a model id that may carry a release date, else the id: a date
+  # on one the catalog does not know may tell it from another.
   defp undated(id) do
-    id = id |> bare() |> String.replace(~r/-\d{8}$/, "")
-    (find(id) || %{})["slug"] || id
+    id = bare(id)
+    (find(id) || find(String.replace(id, ~r/-\d{8}$/, "")) || %{})["slug"] || id
   end
 
   defp served_models(id) do
@@ -1768,7 +1769,7 @@ defmodule HalC2.Claude.Provider do
   defp manifest_models(version) do
     catalog = catalog()
     {models, gated} = Enum.split_with(catalog["models"], &runs?(&1, version))
-    default = runnable(find(get_in(catalog, ["defaults", "chat"])), version)["slug"]
+    default = default_entry(version)["slug"]
 
     inherited =
       for model <- gated, name = short_name(model), name in (model["aliases"] || []) do
@@ -1790,6 +1791,26 @@ defmodule HalC2.Claude.Provider do
       }
       |> then(&if model["badge"], do: Map.put(&1, "badge", model["badge"]), else: &1)
     end
+  end
+
+  @doc """
+  The model a thread of `instance` that names none runs on: the catalog's default, or
+  what stands in for it on a CLI too old for it, as the instance's list marks it. With
+  no catalog it is a short name, which Claude Code itself takes for the model it has.
+  """
+  @spec default_model(String.t()) :: String.t()
+  def default_model(instance), do: default_entry(cli_version(instance))["slug"] || "opus"
+
+  # The catalog's default as the CLI at `version` can run it (`runnable/2`). Where the
+  # catalog names none, or the CLI is too old for all of that family, it is the first
+  # model in the catalog's order that the CLI can run.
+  defp default_entry(version) do
+    catalog = catalog()
+    named = runnable(find(get_in(catalog, ["defaults", "chat"])), version)
+
+    if named && (runs?(named, version) or Version.parse(version) == :error),
+      do: named,
+      else: Enum.find(catalog["models"], named, &runs?(&1, version))
   end
 
   @doc """

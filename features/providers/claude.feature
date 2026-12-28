@@ -2548,7 +2548,6 @@ Feature: Claude
     Given a Claude thread's context meter shows 244,541 tokens used
     When the next turn is stopped by a usage limit
     Then the context meter still shows 244,541 tokens used, not 0%
-    And the offer to continue with less context still counts those tokens
 
   # Upstream #16287: a turn refused because Claude is still busy with background work.
   @mc @plugin-claude

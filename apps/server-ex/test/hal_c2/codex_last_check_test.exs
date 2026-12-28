@@ -92,6 +92,55 @@ defmodule HalC2.CodexLastCheckTest do
     refute "gpt-kept" in listed()
   end
 
+  test "a turn takes the options shown from a kept check, on the same terms",
+       %{codex: codex, tmp_dir: dir} do
+    started = Path.join(dir, "started")
+    says(codex, "echo run >> #{started}\necho 'codex-cli 0.142.0'")
+    Provider.record_models("codex", [model("gpt-kept")])
+    on_exit(fn -> for id <- ["codex", "codex-work"], do: Provider.record_models(id, nil) end)
+    passed("codex-work", [with_programs("gpt-kept")])
+
+    # Asking starts no Codex, not even one whose version nothing has read yet.
+    assert program("trusted") == "trusted"
+    refute File.exists?(started)
+
+    assert [%{"capabilities" => %{"optionDescriptors" => [_]}}] =
+             Provider.entry("codex-work")["models"]
+
+    assert program("trusted") == "trusted"
+    assert program(nil) == "standard"
+    assert program("gone") == "standard"
+    assert Provider.default_option("codex-work", "gpt-kept", "cyberAccessProgram") == "standard"
+    assert File.read!(started) == "run\n"
+
+    # What this session's check lists is what counts.
+    Provider.record_models("codex-work", [model("gpt-kept")])
+    assert program("trusted") == nil
+    Provider.record_models("codex-work", nil)
+
+    # Another version of the CLI, then other settings.
+    says(codex, "echo 'codex-cli 0.143.0'")
+    Provider.record_models("codex", [model("gpt-kept")])
+    Provider.entry("codex-work")
+    assert program("trusted") == nil
+
+    says(codex, "echo 'codex-cli 0.142.0'")
+    Provider.record_models("codex", [model("gpt-kept")])
+    Provider.entry("codex-work")
+    assert program("trusted") == "trusted"
+    config = %{"binaryPath" => codex, "homePath" => "/elsewhere"}
+    save("codex-work", %{"driver" => "codex", "config" => config})
+    assert program("trusted") == nil
+  end
+
+  defp program(picked), do: Provider.cyber_access_program("codex-work", "gpt-kept", picked)
+
+  defp with_programs(slug) do
+    options = [%{"id" => "standard", "isDefault" => true}, %{"id" => "trusted"}]
+    programs = %{"id" => "cyberAccessProgram", "type" => "select", "options" => options}
+    Map.put(model(slug), "capabilities", %{"optionDescriptors" => [programs]})
+  end
+
   test "a CLI that does not say its version yet is listed with the last one", %{codex: codex} do
     passed("codex-work")
     says(codex, "exit 1")

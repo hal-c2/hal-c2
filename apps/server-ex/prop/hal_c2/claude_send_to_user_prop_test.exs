@@ -12,6 +12,8 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   nothing, and none shows as a tool call. And (upstream #18364) what a Claude 5.1 or
   later model writes just before a tool call, which it sends as thinking, shows as its
   text in that place; thinking anywhere else, or an earlier model's, stays thinking.
+  An answer Claude gives only in its result is shown after such text too, while a result
+  that repeats it, or that follows an answer Claude wrote or sent, adds nothing.
   """
 
   use ExUnit.Case, async: false
@@ -103,7 +105,12 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   # model: the model the running turn's messages name.
   # thought: the message whose last block is Claude's thinking, which its next block may
   # follow in the same message (as each block of one reply arrives in an event of its own).
-  def initial_state, do: %{shown: [], open: false, n: 1, m: 1, model: nil, thought: nil}
+  # answered: Claude wrote or sent an answer in the running turn. before_tools: what it said
+  # in that turn as thinking before a tool call.
+  def initial_state do
+    turn = %{model: nil, thought: nil, answered: false, before_tools: []}
+    Map.merge(turn, %{shown: [], open: false, n: 1, m: 1})
+  end
 
   # Whether each writes the words before a tool call as thinking.
   @models %{
@@ -136,12 +143,15 @@ defmodule HalC2.ClaudeSendToUserPropTest do
     ])
   end
 
-  def command(%{m: m, model: model, thought: thought}) do
+  def command(%{m: m, model: model, thought: thought, before_tools: said} = state) do
     # Most blocks after a thought are of the same message, and calls: that is the case to
     # look at, and a case is short.
     new = "said-#{m}"
     message = if thought, do: frequency([{4, thought}, {1, new}]), else: new
     {think, call} = if thought, do: {1, 6}, else: {6, 3}
+    results = [exactly(nil), exactly("The answer."), blank() | Enum.map(said, &exactly/1)]
+    # What a result adds is to be seen most where Claude only spoke before its tools.
+    ended = if said != [] and not state.answered, do: 5, else: 1
 
     frequency([
       {2, {:call, __MODULE__, :write, [exactly("Looking at it."), model, message]}},
@@ -150,7 +160,7 @@ defmodule HalC2.ClaudeSendToUserPropTest do
        {:call, __MODULE__, :send_message,
         [oneof([markdown(), blank()]), oneof(@names), boolean(), model, message]}},
       {call, {:call, __MODULE__, :run_command, [model, message]}},
-      {1, {:call, __MODULE__, :end_turn, []}}
+      {ended, {:call, __MODULE__, :end_turn, [oneof(results)]}}
     ])
   end
 
@@ -167,15 +177,27 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   end
 
   def next_state(state, _result, {:call, _, :open_turn, [_n, model]}),
-    do: %{state | open: true, n: state.n + 1, model: model, thought: nil}
+    do:
+      Map.merge(state, %{
+        open: true,
+        n: state.n + 1,
+        model: model,
+        thought: nil,
+        answered: false,
+        before_tools: []
+      })
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
 
-  def next_state(state, _result, {:call, _, :end_turn, []}),
-    do: %{state | open: false, thought: nil}
+  def next_state(state, _result, {:call, _, :end_turn, [result]}) do
+    text = String.trim(result || "")
+    told? = state.answered or text in Enum.map(state.before_tools, &String.trim/1)
+    state = %{state | open: false, thought: nil}
+    if text == "" or told?, do: state, else: %{state | shown: state.shown ++ [{:text, text}]}
+  end
 
   def next_state(state, _result, {:call, _, :write, [text, _model, _message]}),
-    do: show(state, {:text, text})
+    do: answer(state, text)
 
   # A blank thought shows nothing, and is no answer.
   def next_state(state, _result, {:call, _, :think, [text, _model, message]}) do
@@ -186,11 +208,13 @@ defmodule HalC2.ClaudeSendToUserPropTest do
 
   def next_state(state, _result, {:call, _, :send_message, [text, _name, _ok, _model, message]}) do
     state = said(state, message)
-    if String.trim(text) == "", do: next_message(state), else: show(state, {:text, text})
+    if String.trim(text) == "", do: next_message(state), else: answer(state, text)
   end
 
   def next_state(state, _result, {:call, _, :run_command, [_model, message]}),
     do: state |> said(message) |> show(:command)
+
+  defp answer(state, text), do: show(%{state | answered: true}, {:text, text})
 
   defp show(state, entry), do: next_message(%{state | shown: state.shown ++ [entry]})
 
@@ -201,7 +225,13 @@ defmodule HalC2.ClaudeSendToUserPropTest do
        when thought != nil and thought == message do
     {before, [{:thinking, text}]} = Enum.split(state.shown, -1)
 
-    if @models[model], do: %{state | shown: before ++ [{:text, text}]}, else: state
+    if @models[model],
+      do: %{
+        state
+        | shown: before ++ [{:text, text}],
+          before_tools: [text | state.before_tools]
+      },
+      else: state
   end
 
   defp said(state, _message), do: state
@@ -251,8 +281,9 @@ defmodule HalC2.ClaudeSendToUserPropTest do
     shown()
   end
 
-  def end_turn do
-    claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+  def end_turn(text) do
+    result = %{"type" => "result", "subtype" => "success", "is_error" => false}
+    claude_says(if text, do: Map.put(result, "result", text), else: result)
     await(fn -> Enum.all?(StreamState.list(current(), "run"), &(&1["status"] != "running")) end)
     shown()
   end

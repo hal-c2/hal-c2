@@ -686,6 +686,12 @@ Feature: Runs, interruptions and the queue
       | 400,000 | 69 minutes | not shown                                      |
 
   @backlog @desktop @priority-low
+  Scenario: A usage limit leaves the tokens the offer to continue with less context counts
+    Given a Claude thread with 244,541 tokens in its context window whose last turn a usage limit stopped 3 hours ago
+    When the user opens the thread
+    Then the offer "Resume with less context" is shown, saying that 244,541 tokens come from earlier
+
+  @backlog @desktop @priority-low
   Scenario: Only Claude threads are offered to continue with less context
     Given a Codex thread with 400,000 tokens in its context window that was last active 3 hours ago
     When the user opens the thread

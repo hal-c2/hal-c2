@@ -471,6 +471,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   Shows the finished thought `native` (an item of kind `:reasoning`) as the provider's
   answer, in its place: what a provider sent as thinking turned out to be written for
   the user. Plugins that hear turns hear the answer too, as they heard only a thought.
+  The item keeps the text as `:promoted`, which tells it from an answer the provider
+  gave as one.
   """
   def say_thought(state, native) do
     %{id: item_id, node: node_id, kind: :reasoning} = item = Map.fetch!(state.items, native)
@@ -505,7 +507,8 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
     observe_item(state, "completed", said)
-    put_in(state.items[native], %{item | kind: :assistant, message: message_id})
+    item = %{item | kind: :assistant, message: message_id}
+    put_in(state.items[native], Map.put(item, :promoted, said["text"]))
   end
 
   @doc """

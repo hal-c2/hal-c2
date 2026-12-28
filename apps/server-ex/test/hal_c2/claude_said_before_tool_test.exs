@@ -68,6 +68,40 @@ defmodule HalC2.ClaudeSaidBeforeToolTest do
     assert rest == [{"reasoning", "Before another message."}]
   end
 
+  test "an answer given only in the result shows after a thought shown as text", %{
+    context: context
+  } do
+    block(context, "claude-opus-5-5", thinking("Looking first."))
+    block(context, "claude-opus-5-5", tool())
+    ends(context, "It is in lib/shop.ex.")
+
+    assert [%{"text" => "Looking first."}, %{"text" => "It is in lib/shop.ex."} = answer] =
+             written(World.state(context, @thread))
+
+    assert %{"type" => "assistant_message", "streaming" => false} = answer
+  end
+
+  test "a result that repeats the thought shown as text shows it once", %{context: context} do
+    block(context, "claude-opus-5-5", thinking("It is in lib/shop.ex.\n"))
+    block(context, "claude-opus-5-5", tool())
+    ends(context, "It is in lib/shop.ex.")
+
+    assert [%{"type" => "assistant_message", "text" => "It is in lib/shop.ex.\n"}] =
+             written(World.state(context, @thread))
+  end
+
+  test "a result adds nothing to an answer written after a thought shown as text", %{
+    context: context
+  } do
+    block(context, "claude-opus-5-5", thinking("Looking first."))
+    block(context, "claude-opus-5-5", tool())
+    block(context, "claude-opus-5-5", %{"type" => "text", "text" => "In lib."}, "m2")
+    ends(context, "In lib/shop.ex.")
+
+    assert ["Looking first.", "In lib."] =
+             Enum.map(written(World.state(context, @thread)), & &1["text"])
+  end
+
   defp written(state) do
     state
     |> StreamState.list("turn-item")
@@ -84,9 +118,18 @@ defmodule HalC2.ClaudeSaidBeforeToolTest do
 
   # Claude Code sends a complete message one block per event, under the message's id.
   defp block(context, model, block, id \\ "m1") do
-    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
     message = %{"id" => id, "model" => model, "content" => [block]}
-    event = %{"type" => "assistant", "message" => message}
+    says(context, %{"type" => "assistant", "message" => message})
+  end
+
+  defp ends(context, text) do
+    result = %{"type" => "result", "subtype" => "success", "is_error" => false}
+    says(context, Map.put(result, "result", text))
+    World.await_runs(context, @thread, ["completed"])
+  end
+
+  defp says(context, event) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
     send(pid, {:claude, :sys.get_state(pid).session, {:message, event}})
     :sys.get_state(pid)
   end

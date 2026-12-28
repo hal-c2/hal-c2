@@ -1328,8 +1328,13 @@ defmodule HalC2.ClaudeSessionPropTest do
         before = usage(current(@tid), %{"id" => id})
         open = if i < last or how in [:exit, :stop], do: "and keep going, ", else: ""
 
-        # An MC adopts the turn before its last steer.
-        if i == last and how in [:current, :older], do: adopt(how)
+        # An MC adopts the turn before its last steer. The one that goes down has read the
+        # half answer: one that had not would leave it to the next, which then knows it.
+        if i == last and how in [:current, :older] do
+          if opening == :halfway, do: await(&cut(&1, %{"id" => id}), "no half answer")
+          adopt(how)
+        end
+
         steer("m#{n}-#{i}", id, open <> spending(part))
 
         if open != "" and how != :quick do
@@ -1353,13 +1358,16 @@ defmodule HalC2.ClaudeSessionPropTest do
     run = await_run(runs, System.monotonic_time(:millisecond) + @wait_ms)
     state = current(@tid)
 
-    cut =
-      Enum.find(
-        items(state, run),
-        &(&1["type"] == "assistant_message" and &1["text"] =~ "Half an answer")
-      )
-
+    cut = cut(state, run)
     %{status: run["status"], usage: usage(state, run), running: running, cut: cut["status"]}
+  end
+
+  # The reply the run's turn opened with, partway through.
+  defp cut(state, run) do
+    Enum.find(
+      items(state, run),
+      &(&1["type"] == "assistant_message" and &1["text"] =~ "Half an answer")
+    )
   end
 
   defp started(state),

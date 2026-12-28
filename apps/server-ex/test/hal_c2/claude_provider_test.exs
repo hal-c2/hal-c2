@@ -320,6 +320,63 @@ defmodule HalC2.ClaudeProviderTest do
     assert Provider.launch("claude-opus-5-6", %{}).model == "claude-opus-5-6[1m]"
   end
 
+  describe "the model of a thread that names none" do
+    setup do
+      on_exit(fn -> System.delete_env("FAKE_CLAUDE_VERSION") end)
+    end
+
+    # The list marks the same model, so a new thread and an import start alike.
+    defp default_on(version) do
+      reset()
+      System.put_env("FAKE_CLAUDE_VERSION", version)
+      slug = Provider.default_model("claudeAgent")
+      assert [^slug] = for(%{"isDefault" => true} = m <- models(), do: m["slug"])
+      slug
+    end
+
+    test "is the catalog's default, or an older one the CLI can run" do
+      assert default_on("2.1.354") == "claude-opus-5-6"
+      assert default_on("2.1.353") == "claude-opus-5-5"
+      assert default_on("2.1.100") == "claude-opus-4-6"
+    end
+
+    test "is one the CLI can run when it is too old for all of the default's family" do
+      only_new = &(&1["slug"] =~ "opus" and &1["slug"] != "claude-opus-5-6")
+      manifest(&update_in(&1, ["models"], fn models -> Enum.reject(models, only_new) end))
+      assert default_on("2.1.293") == "claude-fable-5-1"
+      assert default_on("2.1.100") == "claude-sonnet-5"
+    end
+
+    test "is the first one the CLI can run when the catalog names no default" do
+      manifest(&Map.delete(&1, "defaults"))
+      assert default_on("2.1.354") == "claude-opus-5-6"
+      assert default_on("2.1.330") == "claude-opus-5-5"
+    end
+
+    test "is this release's when the fetched manifest leaves Claude out" do
+      without =
+        update_in(HalC2.ModelManifest.bundled()["providers"], &Map.delete(&1, "claudeAgent"))
+
+      HalC2.PersistentTerm.put({HalC2.ModelManifest, :manifest}, without)
+      on_exit(&HalC2.ModelManifest.forget/0)
+      assert default_on("2.1.353") == "claude-opus-5-5"
+    end
+
+    test "is a short name Claude Code knows when there is no catalog at all" do
+      manifest(fn _claude -> nil end)
+      assert models() == []
+      assert Provider.default_model("claudeAgent") == "opus"
+      assert Provider.launch("opus", %{}).model == "opus"
+    end
+
+    defp manifest(fun) do
+      bundled = update_in(HalC2.ModelManifest.bundled(), ["providers", "claudeAgent"], fun)
+      HalC2.Test.Mc.World.put_app_env(:model_manifest_bundled, bundled)
+      HalC2.ModelManifest.forget()
+      on_exit(&HalC2.ModelManifest.forget/0)
+    end
+  end
+
   test "behind a custom endpoint, a short name hides only the model Claude Code runs for it" do
     System.put_env("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317")
     System.put_env("FAKE_CLAUDE_VERSION", "2.1.354")
@@ -837,6 +894,27 @@ defmodule HalC2.ClaudeProviderTest do
              model("opus")
 
     assert "effort" in descriptor_ids(model("claude-opus-5-5-high"))
+  end
+
+  test "a date hides only the model the catalog knows it for" do
+    start_supervised!(HalC2.Plugins.ProviderRoutes)
+    :ok = HalC2.Plugins.ProviderRoutes.mark_active("proxy")
+    served = for slug <- ~w(relay-1 claude-opus-4-6), do: %{"slug" => slug, "name" => slug}
+
+    {:ok, _} =
+      HalC2.Plugins.ProviderRoutes.put_models("proxy", %{
+        "claudeAgent" => %{"models" => served, "env" => %{}}
+      })
+
+    for {resolved, shown} <- [
+          {"relay-1-20261228", ~w(relay relay-1 claude-opus-4-6)},
+          {"relay-1", ~w(relay claude-opus-4-6)},
+          {"claude-opus-4-6-20261228", ~w(relay relay-1)}
+        ] do
+      reports([%{"value" => "relay", "displayName" => "Relay", "resolvedModel" => resolved}])
+      :ok = Provider.load()
+      assert Enum.map(models(), & &1["slug"]) == shown
+    end
   end
 
   test "custom-endpoint instance merges missing manifest models and keeps effort/fastMode launch parity",

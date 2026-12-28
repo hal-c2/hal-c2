@@ -7,7 +7,8 @@ defmodule HalC2.CodexLastCheckPropTest do
   it since the restart, and only when its last check passed with the settings it has now;
   the other instance's check never stands in for it. The models such a check listed are
   shown under the same terms, until a check of this session lists some, and also when
-  this session's check could only warn.
+  this session's check could only warn. A turn finds the options of the models shown, and
+  of no others.
   """
 
   use ExUnit.Case, async: false
@@ -130,17 +131,24 @@ defmodule HalC2.CodexLastCheckPropTest do
         :failed -> {"error", false}
       end
 
-    {status, kept?, instance.listed || kept || "gpt-built-in"}
+    model = instance.listed || kept || "gpt-built-in"
+    {status, kept?, model, [model]}
   end
 
   defp expected(_no_codex), do: nil
 
-  # An instance's status, whether it is the kept check's, and its model.
+  # An instance's status, whether it is the kept check's, its model, and the models a turn
+  # finds the options of.
   defp listed(id) do
     if id in HalC2.Settings.instances_of("codex") do
+      offered =
+        for model <- ["gpt-built-in" | @models],
+            Provider.cyber_access_program(id, model, "picked") == "picked",
+            do: model
+
       entry = Provider.entry(id)
       [%{"slug" => model}] = entry["models"]
-      {entry["status"], (entry["message"] || "") =~ "when it was last checked", model}
+      {entry["status"], (entry["message"] || "") =~ "when it was last checked", model, offered}
     end
   end
 
@@ -179,7 +187,11 @@ defmodule HalC2.CodexLastCheckPropTest do
     LastCheck.forget_others(["codex" | HalC2.Settings.instances_of("codex")])
   end
 
-  defp models(slug), do: [%{"slug" => slug, "name" => slug, "isDefault" => true}]
+  defp models(slug) do
+    programs = %{"id" => "cyberAccessProgram", "options" => [%{"id" => "picked"}]}
+    capabilities = %{"optionDescriptors" => [programs]}
+    [%{"slug" => slug, "name" => slug, "isDefault" => true, "capabilities" => capabilities}]
+  end
 
   # An instance nothing has listed models for shows the built-in Codex's.
   defp forget_session do

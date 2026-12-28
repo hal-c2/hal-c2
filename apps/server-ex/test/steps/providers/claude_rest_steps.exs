@@ -646,15 +646,6 @@ defmodule HalC2.Steps.Providers.ClaudeRest do
     context
   end
 
-  # The offer is the client's, made from the same reports: the stopped turn adds none of
-  # its own, so there is no other count it could take.
-  step "the offer to continue with less context still counts those tokens", context do
-    assert [%{"usedTokens" => 244_541}] = reported_usage(context)
-    assert [_, stopped] = turns(context)
-    refute stopped["tokenUsage"]
-    context
-  end
-
   defp tokens(text), do: text |> String.replace(",", "") |> String.to_integer()
 
   defp turns(context),

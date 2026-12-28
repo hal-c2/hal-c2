@@ -93,20 +93,20 @@ defmodule HalC2.Codex.Provider do
     }
   end
 
-  # Until a check of this session has read them, the models are those the last one that
-  # passed read, unless another version of the CLI did.
-  defp shown_models(id, version) do
-    listed =
-      with nil <- listed_models(id),
-           %{"version" => last, "models" => models} <- HalC2.Codex.LastCheck.read(id),
-           true <- same_cli?(version, last) do
-        models
-      else
-        [_ | _] = models -> models
-        _ -> nil
-      end
+  defp shown_models(id, version),
+    do: id |> eligible_models(version) |> Enum.map(&model_entry/1) |> with_manifest()
 
-    id |> entry_models(listed) |> Enum.map(&model_entry/1) |> with_manifest()
+  # The models instance `id` offers, in lists and to its turns. Until a check of this
+  # session has read them, they are those the last one that passed read, unless another
+  # version of the CLI did.
+  defp eligible_models(id, version) do
+    with nil <- listed_models(id),
+         %{"version" => last, "models" => [_ | _] = models} <- HalC2.Codex.LastCheck.read(id),
+         true <- same_cli?(version, last) do
+      entry_models(id, models)
+    else
+      _ -> entry_models(id)
+    end
   end
 
   defp same_cli?(version, last), do: version == last or version == "unknown"
@@ -1115,12 +1115,13 @@ defmodule HalC2.Codex.Provider do
       else: Enum.find_value(offered, &(&1["isDefault"] && &1["id"]))
   end
 
-  # The values instance `id`'s list offers for `model`'s option `option`.
+  # The values instance `id`'s list offers for `model`'s option `option`. Asked at each
+  # turn, so it takes the version the turn's own gate (`broken_version/1`) read.
   defp option_values(id, model, option) do
     slug = current_slug(model)
 
     with %{"capabilities" => %{"optionDescriptors" => descriptors}} <-
-           Enum.find(entry_models(id), &(&1["slug"] == slug)),
+           Enum.find(eligible_models(id, read_version(id)), &(&1["slug"] == slug)),
          %{"options" => options} <- Enum.find(descriptors, &(&1["id"] == option)) do
       options
     else
@@ -1485,6 +1486,19 @@ defmodule HalC2.Codex.Provider do
       version
     else
       _ -> nil
+    end
+  end
+
+  # The version already read of the CLI instance `id` runs, "unknown" where none was:
+  # it never starts the CLI.
+  defp read_version(id) do
+    with [executable | _] <- command(id),
+         path when is_binary(path) <- System.find_executable(executable),
+         versions = :persistent_term.get({__MODULE__, :version}, %{}),
+         version when is_binary(version) <- versions[HalC2.ProviderCli.target(id, path)] do
+      version
+    else
+      _ -> "unknown"
     end
   end
 
