@@ -175,6 +175,42 @@ describe("TimelineText", () => {
     for (const row of [0, 1, 2, 3]) await app.click(1, row);
     expect(hits).toEqual(["wrapped", "wrapped", "a", "b"]);
   });
+
+  it("selects a double-clicked word without the marks around it", async () => {
+    // Each row, a cell of its word, and what a double-click there selects.
+    const rows: ReadonlyArray<readonly [string, number, string]> = [
+      ["end git.", 5, "git"],
+      ["see (git), ok", 6, "git"],
+      ["a “git”?! b", 4, "git"],
+      ["[«git»]: b", 3, "git"],
+      ["run v1.2.3, b", 6, "v1.2.3"],
+      ["a plain b", 3, "plain"],
+      // Marks alone stay selected: there is no word to keep.
+      ["wait ... b", 6, "..."],
+      ["a ?! b", 2, "?!"],
+    ];
+    const app = await testQml(
+      `import OpenTUI
+       TimelineText { width: 20; height: ${rows.length}; run: TimelineText.runs(lines, 20)[0] }`,
+      {
+        width: 20,
+        height: rows.length,
+        types: drawnTypes,
+        context: { lines: rows.map(([value]) => line(value)) },
+      },
+    );
+    apps.push(app);
+    await app.renderOnce();
+    const selected: Array<string | undefined> = [];
+    for (const [row, [, column]] of rows.entries()) {
+      await app.mockMouse.doubleClick(column, row);
+      await app.renderOnce();
+      selected.push(app.renderer.getSelection()?.getSelectedText());
+      app.renderer.clearSelection();
+    }
+    expect(app.warnings).toEqual([]);
+    expect(selected).toEqual(rows.map(([, , word]) => word));
+  });
 });
 
 describe("a thread of 20,000 lines", () => {

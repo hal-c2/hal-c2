@@ -138,7 +138,8 @@ export function placeInRun(run: TimelineRun, row: number, column: number): RunPl
 }
 
 // The marks a sentence puts around a word, which OpenTUI takes for a part of it.
-const AROUND_WORD = /^[("'“‘«[{]*|[)"'”’»\]},.;:!?…]*$/gu;
+const BEFORE_WORD = /^[("'“‘«[{]*/u;
+const AFTER_WORD = /[)"'”’»\]},.;:!?…]*$/u;
 
 /** A double-click selects the word alone, without the full stop or the brackets beside it. */
 function selectBareWords(text: TextBufferRenderable) {
@@ -147,9 +148,11 @@ function selectBareWords(text: TextBufferRenderable) {
     const selected = select(selection);
     const span = selected && selection?.behavior === "word" ? text.getSelection() : null;
     if (span === null) return selected;
-    const [before = "", after = ""] = text.getSelectedText().match(AROUND_WORD) ?? [];
-    if (before.length + after.length > 0 && span.end - span.start > before.length + after.length)
-      text["textBufferView"].setSelection(span.start + before.length, span.end - after.length);
+    const word = text.getSelectedText();
+    const before = BEFORE_WORD.exec(word)?.[0].length ?? 0;
+    const after = AFTER_WORD.exec(word)?.[0].length ?? 0;
+    if (before + after > 0 && span.end - span.start > before + after)
+      text["textBufferView"].setSelection(span.start + before, span.end - after);
     return selected;
   };
 }
