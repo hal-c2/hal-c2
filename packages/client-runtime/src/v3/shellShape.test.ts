@@ -129,6 +129,13 @@ describe("ShellRows", () => {
     expect(held.have()).toEqual({ [MC]: ["e2", 1] });
   });
 
+  it("holds the rows of an MC the answer does not list, and resumes nothing from them", () => {
+    const held = new ShellRows();
+    const rows = [snapshotRow(projectRow()), snapshotRow(threadRow("thread-1"))];
+    expect(held.answer([], rows)).toEqual(rows);
+    expect(held.have()).toEqual({});
+  });
+
   it("brings an MC to the [epoch, rev] of its changed rows", () => {
     const held = new ShellRows();
     held.answer([{ mc: MC, epoch: "e1", rev: 3 }], [row(MC, "t1")]);

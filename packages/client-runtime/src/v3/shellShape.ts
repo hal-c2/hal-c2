@@ -201,7 +201,8 @@ export class ShellRows {
 
   /**
    * A `shell` answer: the MCs it lists (reset unless it says otherwise) and the
-   * rows the client lacked. MCs it does not list are no longer in the cluster.
+   * rows the client lacked. MCs it does not list are no longer in the cluster, unless it
+   * has rows of theirs: those are held without a place to resume from.
    * Returns every row held.
    */
   answer(
@@ -216,6 +217,15 @@ export class ShellRows {
       const mc = String(entry.mc);
       const own = (byMc.get(mc) ?? []).map(([, id, kind, row]) => [id, kind, row] as const);
       this.changed(mc, own, entry.reset !== false, entry);
+      byMc.delete(mc);
+    }
+    for (const [mc, own] of byMc) {
+      this.changed(
+        mc,
+        own.map(([, id, kind, row]) => [id, kind, row] as const),
+        true,
+        {},
+      );
     }
     return [...this.rows.values()].flatMap((held) => [...held.values()]);
   }
