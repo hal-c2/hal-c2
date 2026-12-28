@@ -206,7 +206,23 @@ interface Session {
    * one still being sent, or one recovering from a run an earlier process left behind.
    */
   stopped: boolean;
+  /**
+   * The text of a prompt stopped before Cursor finished it. Cursor drops a cancelled run
+   * from the agent's history, so the next message carries it (upstream #32583).
+   */
+  interrupted: string | undefined;
 }
+
+/** `asked`, with the interrupted request it follows. A slash command stays first. */
+const withInterrupted = (asked: string, interrupted: string | undefined): string => {
+  if (!interrupted) return asked;
+  const request =
+    "Your previous turn was interrupted and is missing from your history. " +
+    `Some of its work may already be done. Its request was:\n\n${interrupted}`;
+  return asked.trimStart().startsWith("/")
+    ? `${asked}\n\n${request}`
+    : `${request}\n\nThe new message, which may continue or change that request:\n\n${asked}`;
+};
 
 export function makeCursorAcp(input: {
   readonly sdk: CursorSdk;
@@ -490,7 +506,8 @@ export function makeCursorAcp(input: {
         ? sdk.createAgent(agentOptions(cwd, key, model, servers))
         : sdk.resumeAgent(agentId, agentOptions(cwd, key, model, servers), storeCwd),
     );
-    sessions.get(agent.agentId)?.agent.close();
+    const before = sessions.get(agent.agentId);
+    before?.agent.close();
     sessions.set(agent.agentId, {
       agent,
       model,
@@ -499,6 +516,7 @@ export function makeCursorAcp(input: {
       warnedNoSandbox: false,
       recoverActiveRun: agentId !== undefined,
       stopped: false,
+      interrupted: before?.interrupted,
     });
     return {
       ...(agentId === undefined ? { sessionId: agent.agentId } : {}),
@@ -549,11 +567,12 @@ export function makeCursorAcp(input: {
     // HAL-C2's `/compact` is Cursor's own `/compress`, whole and unadorned; its
     // summary is the new context, not a reply in the chat.
     const compacting = asked.trim() === "/compact" && images.length === 0;
-    const message: string | SDKUserMessage = compacting
-      ? "/compress"
-      : images.length === 0
-        ? asked
-        : { text: asked, images };
+    // A compaction carries nothing: the interrupted request waits for the next message.
+    const said = compacting ? "/compress" : withInterrupted(asked, current.interrupted);
+    const message: string | SDKUserMessage = images.length === 0 ? said : { text: said, images };
+    const keepInterrupted = () => {
+      if (!compacting) current.interrupted = said;
+    };
     const notify = (target: string, update: object) =>
       write({
         jsonrpc: "2.0",
@@ -603,12 +622,17 @@ export function makeCursorAcp(input: {
       // A Stop while the old run was found and cancelled is not undone by a resend.
       return current.stopped ? undefined : send();
     });
-    if (run === undefined) return { stopReason: "cancelled" };
+    if (run === undefined) {
+      keepInterrupted();
+      return { stopReason: "cancelled" };
+    }
     current.run = run;
+    if (!compacting) current.interrupted = undefined;
     // A Stop that came while the run was being sent stops it now that it exists.
     if (current.stopped) await run.cancel();
     try {
       const result = await run.wait();
+      if (result.status === "cancelled") keepInterrupted();
       const failure = updates.finish(result);
       if (failure === undefined || result.status === "cancelled") {
         // The context meter: Cursor keeps the fill on its checkpoint, not its deltas.

@@ -61,7 +61,11 @@ function fakeSdk(updates: ReadonlyArray<InteractionUpdate>) {
         cancelled = () => resolve({ status: "cancelled" });
       });
       return {
-        wait: () => (message.includes("wait") ? stopped : Promise.resolve({ status: "finished" })),
+        // What the client asked last decides, not an interrupted request carried before it.
+        wait: () =>
+          !message.startsWith("/") && message.split("\n\n").at(-1)?.includes("wait")
+            ? stopped
+            : Promise.resolve({ status: "finished" }),
         cancel: async () => cancelled?.(),
       };
     },
@@ -727,6 +731,64 @@ describe("Cursor over ACP", () => {
     await running;
     expect(sent.map((s) => s.message)).toEqual(["wait here"]);
     expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+  });
+
+  // Upstream #32583: Cursor drops a cancelled run, its prompt too, from the agent's history.
+  describe("a prompt that was interrupted", () => {
+    const opened = async () => {
+      const { sdk, sent } = fakeSdk([]);
+      await sdk.store.save(credentials);
+      const { acp, call } = client(sdk);
+      await call("session/new", { cwd: "/work" });
+      const params = (text: string) => ({
+        sessionId: "agent-1",
+        prompt: [{ type: "text", text }],
+      });
+      const interrupt = async (text: string) => {
+        const running = call("session/prompt", params(text));
+        await settle();
+        await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
+        await running;
+      };
+      const say = (text: string) => call("session/prompt", params(text));
+      return { sent: () => sent.map((s) => s.message), interrupt, say, call };
+    };
+
+    it("goes with the next message, and with that one alone", async () => {
+      const { sent, interrupt, say } = await opened();
+      await interrupt("a story about a dog, wait");
+      await say("no, a pig");
+      await say("now a cow");
+      const [, steer, later] = sent();
+      expect(steer).toMatch(/was interrupted[\s\S]*a story about a dog, wait[\s\S]*\n\nno, a pig$/);
+      expect(later).toBe("now a cow");
+    });
+
+    it("is carried on by a steer that is interrupted too", async () => {
+      const { sent, interrupt, say } = await opened();
+      await interrupt("a story about a dog, wait");
+      await interrupt("a pig, wait");
+      await say("in verse");
+      expect(sent()[2]).toMatch(/a dog, wait[\s\S]*a pig, wait[\s\S]*\n\nin verse$/);
+    });
+
+    it("waits out a compaction, and follows a slash command", async () => {
+      const { sent, interrupt, say } = await opened();
+      await interrupt("a story about a dog, wait");
+      await say("/compact");
+      await say("/review");
+      await say("/review");
+      expect(sent()[1]).toBe("/compress");
+      expect(sent()[2]).toMatch(/^\/review\n\n[\s\S]*was interrupted[\s\S]*a dog, wait$/);
+    });
+
+    it("is still there once the client opened the session again", async () => {
+      const { sent, interrupt, say, call } = await opened();
+      await interrupt("a story about a dog, wait");
+      await call("session/load", { sessionId: "agent-1", cwd: "/work" });
+      await say("no, a pig");
+      expect(sent()[1]).toContain("a story about a dog, wait");
+    });
   });
 });
 
