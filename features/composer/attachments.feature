@@ -309,10 +309,13 @@ Feature: Attaching images and files to a message
     When the user sends it
     Then the provider receives the saved path of each of the four files
 
-  # Upstream #21355: an SVG was refused as an unsupported image.
-  @backlog @mc @shared
+  # Upstream #21355: an SVG was refused as an unsupported image. The MC takes it as an image
+  # attachment, so a client draws its picture, and hands the agent its saved path rather than
+  # the drawing inline, since no model reads an SVG as a picture. Choosing, pasting and
+  # dropping reach the MC as the same upload; no client runner has the three gestures yet.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: An SVG is attached as a file the agent reads by its path
-    When the user <adds> "diagram.svg"
+    When the user <adds> "diagram.svg" to attach
     Then "diagram.svg" is attached as a file showing a picture of the drawing
     And the agent receives its saved path
 
