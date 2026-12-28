@@ -66,6 +66,11 @@ Item {
         }
         onOpened: keys.forceActiveFocus()
 
+        SystemBack {
+            active: stage.opened
+            onInvoked: presenter.leave()
+        }
+
         contentItem: Item {
             id: keys
 
@@ -87,7 +92,6 @@ Item {
                     presenter.step(-1);
                     break;
                 case Qt.Key_Escape:
-                case Qt.Key_Back:
                     presenter.leave();
                     break;
                 default:

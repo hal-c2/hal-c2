@@ -28,7 +28,14 @@ enum Style {
 /// with it masked out.
 static RULES: LazyLock<Vec<(Regex, usize, Style)>> = LazyLock::new(|| {
     [
-        (r"(?<!\\)(\*\*|__)(?=\S)(.+?)(?<=[^\s\\])\1", 2, Style::Bold),
+        (r"(?<!\\)\*\*(?=\S)(.+?)(?<=[^\s\\])\*\*", 2, Style::Bold),
+        // `__` only where Markdown reads it: unlike `**` it cannot emphasize
+        // inside a word, so a pasted path or URL (`a__b__c`) stays text.
+        (
+            r"(?<![\\\w])__(?=\S)(.+?)(?<=[^\s\\])__(?!\w)",
+            2,
+            Style::Bold,
+        ),
         (r"~~(?=\S)(.+?)(?<=\S)~~", 2, Style::Strikeout),
         (
             r"(?<![\*\w\\])\*(?=[^\s\*])([^\*\n]+?)(?<=[^\s\*\\])\*(?![\*\w])",

@@ -454,6 +454,10 @@ impl Controller for ThreadMenu {
             .to_owned();
         match action {
             "thread.menu" => open(engine, &key, x, y, false, &[]),
+            "thread.archive" => {
+                ask_archive(engine, &key);
+                true
+            }
             "thread.unpin" => {
                 unpin(engine, &key);
                 true
@@ -1223,22 +1227,7 @@ fn choose(engine: &Engine, key: &str, presets: &[SnoozePreset], id: &str, x: f64
         "project-settings" => open_project_settings(engine, key),
         "fork" => fork(engine, key),
         "move" => choose_destination(engine, key, x, y),
-        "archive" => {
-            if setting(engine, "confirmThreadArchive") {
-                let key = key.to_owned();
-                confirm(
-                    engine,
-                    &format!("Archive thread \"{}\"?", thread.title),
-                    "",
-                    "Archive",
-                    false,
-                    Rc::new(move |engine: &Engine| archive(engine, &key)),
-                    None,
-                );
-            } else {
-                archive(engine, key);
-            }
-        }
+        "archive" => ask_archive(engine, key),
         "delete" => {
             if setting(engine, "confirmThreadDelete") {
                 let key = key.to_owned();
@@ -1267,6 +1256,36 @@ fn copy(engine: &Engine, value: &str, success_title: &str, failure_title: &str) 
     controller::with::<ThreadMenu, _>(engine, |m, e| {
         m.copy(e, value, success_title, failure_title)
     });
+}
+
+/// Archives the thread, once the user agrees when they want to be asked. One
+/// whose agent is working stays: archiving would end its turn unseen.
+fn ask_archive(engine: &Engine, key: &str) {
+    let Some(thread) = thread(engine, key) else {
+        return;
+    };
+    if running(&thread) {
+        toast_error(
+            engine,
+            "The agent is still working in this thread",
+            "Wait for it to finish, or stop it first, then archive the thread.",
+        );
+        return;
+    }
+    if !setting(engine, "confirmThreadArchive") {
+        archive(engine, key);
+        return;
+    }
+    let key = key.to_owned();
+    confirm(
+        engine,
+        &format!("Archive thread \"{}\"?", thread.title),
+        "",
+        "Archive",
+        false,
+        Rc::new(move |engine: &Engine| archive(engine, &key)),
+        None,
+    );
 }
 
 /// Archiving moves the window to a new thread in the project when it showed

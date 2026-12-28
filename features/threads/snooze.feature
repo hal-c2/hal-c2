@@ -394,7 +394,7 @@ Feature: Snoozing threads
     When the user opens "Refactor cart"
     Then "Refactor cart" is no longer marked as woke
 
-  @backlog @desktop @priority-high
+  @desktop @priority-high
   Scenario: An open snoozed thread says so and can be woken there
     Given "Refactor cart" is snoozed until tomorrow
     When the user opens "Refactor cart"
@@ -404,13 +404,13 @@ Feature: Snoozing threads
 
   # Upstream #21019: the open thread's snoozed notice turns into the woke notice at the wake
   # time, without anything else in the thread changing.
-  @backlog @desktop
+  @desktop
   Scenario: An open snoozed thread says it woke when its wake time comes
     Given the user has opened "Refactor cart", which is snoozed until Wednesday 10:30
     When it is Wednesday 10:30
     Then the thread says "Thread woke from snooze" instead of "This thread is snoozed"
 
-  @backlog @desktop
+  @desktop
   Scenario: A wake that fails is reported
     Given the user has opened "Refactor cart", which is snoozed until tomorrow
     And the environment rejects the wake
@@ -418,7 +418,7 @@ Feature: Snoozing threads
     Then the user is told "Failed to wake thread" with the reason
     And "Refactor cart" stays snoozed
 
-  @backlog @desktop
+  @desktop
   Scenario: A thread that woke says so in the conversation until dismissed
     Given "Refactor cart" woke from a snooze and the user has not seen it since
     When the user is shown "Refactor cart"
@@ -426,7 +426,7 @@ Feature: Snoozing threads
     When the user dismisses that notice
     Then "Refactor cart" is no longer marked as woke in the thread list either
 
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Sending a message clears the woke notice
     Given "Refactor cart" says it woke from a snooze
     When the user sends a message in "Refactor cart"

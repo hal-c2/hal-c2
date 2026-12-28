@@ -45,6 +45,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24963
 #   https://github.com/hal-c2/hal-c2/issues/3996
 #   apps/server-ex/lib/hal_c2/thread_directories.ex (registered directories)
+#   apps/server-ex/lib/hal_c2/drives.ex (free space, waking a thread below its limit)
 
 Feature: Storage cleanup
   The MC can remove worktrees and old files it created so disk use does not
@@ -840,13 +841,13 @@ Feature: Storage cleanup
       Then the registered directory is deleted
       And the folder beside it still holds its files
 
-    @mc @backlog
+    @mc
     Scenario: An agent reads the free space of each drive that holds a thread's directories
       Given a thread "build" whose agent registered a directory with a file in it
       When its agent lists the drives
       Then the drive holding the registered directory is listed with its size and free space
 
-    @mc @backlog
+    @mc
     Scenario: A drive falling below its limit wakes the thread that asked, once
       Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
       And a thread "other" that did not ask
@@ -856,7 +857,7 @@ Feature: Storage cleanup
       When the drive recovers to 90 GB free and falls to 20 GB
       Then "build" was woken a second time
 
-    @mc @backlog
+    @mc
     Scenario: A thread that stops watching a drive is left alone
       Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
       When its agent stops watching the drive

@@ -93,6 +93,9 @@ config :hal_c2, model_refresh_ms: false
 # `HalC2.Codex.LoginWatch` with their own interval.
 config :hal_c2, codex_login_check_ms: false
 
+# No test's MC reads the machine's drives on a timer (`HalC2.Drives`); a test looks itself.
+config :hal_c2, drives_check_ms: false
+
 # The cluster process never gossips on its own clock; tests that need it send it
 # `:gossip`.
 config :hal_c2, cluster_gossip: :timer.hours(24)

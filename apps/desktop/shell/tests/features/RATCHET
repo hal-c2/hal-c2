@@ -73,6 +73,7 @@ composer/context-references.feature: Each skill is offered once, and only if the
 composer/context-references.feature: Enter or Tab takes the highlighted suggestion [Enter]
 composer/context-references.feature: Enter or Tab takes the highlighted suggestion [Tab]
 composer/context-references.feature: Equally good matches list built-in commands, then provider commands, then skills
+composer/context-references.feature: Markdown punctuation stays literal in a file mention
 composer/context-references.feature: Part of an assistant response can be quoted with a comment
 composer/context-references.feature: Provider commands only apply at the start of a message [/compact, the provider command "compact" is offered]
 composer/context-references.feature: Provider commands only apply at the start of a message [please /compact, no provider command is offered]
@@ -114,6 +115,7 @@ composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothi
 composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothing [Ctrl+Up]
 composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothing [Shift+Up]
 composer/editors-and-keys.feature: A nested list item keeps its indentation on the next line
+composer/editors-and-keys.feature: A new line after closed formatting starts plain
 composer/editors-and-keys.feature: A new line in a list item drops the spaces after the caret
 composer/editors-and-keys.feature: A prompt cannot be stashed while its files are uploading
 composer/editors-and-keys.feature: A prompt that cannot be kept in the stash stays in the composer
@@ -171,6 +173,9 @@ composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [A, t
 composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [w, the cursor moves to "world"]
 composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [x, the draft reads "ello world"]
 composer/editors-and-keys.feature: One undo undoes one action
+composer/editors-and-keys.feature: Pasted links and paths keep literal underscores
+composer/editors-and-keys.feature: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end [CRLF]
+composer/editors-and-keys.feature: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end [CR]
 composer/editors-and-keys.feature: Recalling earlier prompts skips messages the user did not type
 composer/editors-and-keys.feature: Select All in the draft's right-click menu selects the whole draft
 composer/editors-and-keys.feature: Stashed prompts are still there after a restart
@@ -4318,11 +4323,16 @@ threads/snooze.feature: A snoozed thread wakes early when it needs the user [the
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
+threads/snooze.feature: A thread that woke says so in the conversation until dismissed
 threads/snooze.feature: A thread with a running agent can be snoozed
+threads/snooze.feature: A wake that fails is reported
+threads/snooze.feature: An open snoozed thread says it woke when its wake time comes
+threads/snooze.feature: An open snoozed thread says so and can be woken there
 threads/snooze.feature: Dismissing the woke marker
 threads/snooze.feature: No more than eight snooze options can be added
 threads/snooze.feature: On Sunday "next week" and "tomorrow" are the same choice
 threads/snooze.feature: Opening a woken thread clears its woke marker
+threads/snooze.feature: Sending a message clears the woke notice
 threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]

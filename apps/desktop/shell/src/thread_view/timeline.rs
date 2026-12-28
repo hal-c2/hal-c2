@@ -304,6 +304,7 @@ pub enum Out {
     },
     CountChanged,
     StatusChanged,
+    /// `working_since` or `compacting` changed.
     WorkingChanged,
     PhoneChanged,
     /// After a snapshot, or events that touched runs, requests, plans or
@@ -483,6 +484,7 @@ pub struct Timeline {
     kept_open: HashSet<String>,
     attachment_urls: HashMap<String, AttachmentUrl>,
     working_since: Option<DateTime<Utc>>,
+    compacting: bool,
     turn_touched: bool,
     checkpoints_touched: bool,
     agents_touched: bool,
@@ -1299,6 +1301,7 @@ impl Timeline {
             kept_open: HashSet::new(),
             attachment_urls: HashMap::new(),
             working_since: None,
+            compacting: false,
             turn_touched: false,
             checkpoints_touched: false,
             agents_touched: false,
@@ -1474,6 +1477,13 @@ impl Timeline {
 
     pub fn working_since(&self) -> Option<DateTime<Utc>> {
         self.working_since
+    }
+
+    /// Whether the agent is compacting the conversation, asked to or on its
+    /// own inside a turn. Kept up to date on the phone (`set_phone`), whose
+    /// rows follow their items' status.
+    pub fn compacting(&self) -> bool {
+        self.compacting
     }
 
     /// "Working for 12s", from the clock; the brick asks once a second.
@@ -3284,10 +3294,25 @@ impl Timeline {
                 since = Some(started);
             }
         }
-        if since == self.working_since {
+        // The turn's items are the last ones, so this reads no further back
+        // than the turn.
+        let compacting = since.is_some()
+            && self
+                .order
+                .iter()
+                .rev()
+                .map(|id| self.entity("turn-item", id))
+                .take_while(|item| {
+                    RUNNING.contains(&text(self.entity("run", text(item, "runId")), "status"))
+                })
+                .any(|item| {
+                    text(item, "type") == "compaction" && text(item, "status") == "running"
+                });
+        if (since, compacting) == (self.working_since, self.compacting) {
             return;
         }
         self.working_since = since;
+        self.compacting = compacting;
         self.out.push(Out::WorkingChanged);
     }
 

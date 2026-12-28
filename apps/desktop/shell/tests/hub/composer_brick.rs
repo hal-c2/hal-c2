@@ -68,7 +68,7 @@ Item {
 "#;
 
 /// The checkout's bricks and the probe, compiled as the app compiles them.
-fn probe(hub: &Hub) -> (ObjectId, Window) {
+pub(crate) fn probe(hub: &Hub) -> (ObjectId, Window) {
     let dir = tempfile::tempdir().expect("a directory for the probe");
     std::fs::write(dir.path().join("ComposerProbe.qml"), PROBE).expect("the probe");
     let mut dirs = Roots::checkout().dirs().expect("the roots are there");
@@ -90,7 +90,7 @@ fn text(hub: &Hub, obj: ObjectId, name: &str) -> String {
         .to_string()
 }
 
-fn input(hub: &Hub, root: ObjectId) -> ObjectId {
+pub(crate) fn input(hub: &Hub, root: ObjectId) -> ObjectId {
     match hub.engine.read_by_name(root, "input") {
         Value::Object(o) => o,
         other => panic!("the composer's input: {other:?}"),

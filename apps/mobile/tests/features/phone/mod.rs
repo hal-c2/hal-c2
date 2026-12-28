@@ -16,12 +16,14 @@ mod composer_phone;
 mod connection;
 mod files;
 mod flows;
+mod gestures;
 mod git;
 mod home;
 pub mod maintenance;
 pub mod notifications;
 mod offline;
 pub mod pairing;
+mod pending_thread;
 mod project;
 mod project_settings;
 mod pull_requests;
@@ -41,6 +43,7 @@ mod thread_menu_list;
 mod thread_menu_touch;
 mod thread_pin;
 mod thread_snooze;
+mod thread_status;
 mod thread_titles;
 mod timeline;
 mod usage;
@@ -50,7 +53,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hal_c2_mobile::pairing::Exchange;
-use ljos::item::{KeyEvent, PointerEvent, PointerId, PointerSource, key};
+use ljos::item::{PointerEvent, PointerId, PointerSource};
 use ljos::prelude::{Engine, ObjectId, Value};
 
 use crate::harness::{Failure, Outcome, Steps};
@@ -65,6 +68,7 @@ pub fn register(steps: &mut Steps) {
     approvals::register(steps);
     files::register(steps);
     flows::register(steps);
+    gestures::register(steps);
     git::register(steps);
     pairing::register(steps);
     notifications::register(steps);
@@ -98,6 +102,8 @@ pub fn register(steps: &mut Steps) {
     thread_menu_list::register(steps);
     thread_pin::register(steps);
     thread_snooze::register(steps);
+    pending_thread::register(steps);
+    thread_status::register(steps);
     thread_titles::register(steps);
 }
 
@@ -191,7 +197,7 @@ pub trait PhoneWorld {
         matches: impl Fn(&Engine, ObjectId) -> bool,
     ) -> Option<ObjectId>;
     fn texts(&self) -> Vec<String>;
-    fn back(&mut self) -> Outcome;
+    fn back(&mut self) -> Outcome<bool>;
     fn item(&self, object_name: &str) -> Outcome<ObjectId>;
     fn read(&self, item: ObjectId, name: &str) -> Value;
     fn text_of(&self, item: ObjectId, name: &str) -> String;
@@ -370,12 +376,14 @@ impl PhoneWorld for World {
         found
     }
 
-    /// The system's Back: Android's back gesture, the key MobileShell's
-    /// Shortcut takes.
-    fn back(&mut self) -> Outcome {
-        self.key(&KeyEvent::press(key::BACK))?;
-        self.key(&KeyEvent::release(key::BACK))?;
-        Ok(())
+    /// The system's Back as Android delivers it, a gesture, a button or a key
+    /// alike: to the app's `Back` handlers and never as a key
+    /// (`LjosActivity.java`, `ljos_shell::android`). Whether one took it; when
+    /// none does, the app goes to the background.
+    fn back(&mut self) -> Outcome<bool> {
+        let taken = ljos_quick::deliver_back(self.engine(), ljos_quick::BackStep::Invoked, 0.0);
+        self.advance(0)?;
+        Ok(taken)
     }
 
     fn item(&self, object_name: &str) -> Outcome<ObjectId> {
