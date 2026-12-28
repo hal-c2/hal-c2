@@ -284,6 +284,45 @@ defmodule HalC2.ThreadDirectoriesTest do
       assert {:ok, %{"directories" => [%{"path" => ^dir, "threadId" => "t"}]}} =
                Tools.run("hal_c2_directory_list", %{"allThreads" => true}, caller("u"))
     end
+
+    test "name no thread of another project to an agent kept to its own", context do
+      %{dir: dir, outside: outside} = context
+      worktree = Path.join(outside, "tree")
+      write(worktree, "src/a")
+      thread("t", %{"projectId" => "theirs", "worktreePath" => worktree})
+      thread("mine", %{"projectId" => "own"})
+      thread("kept", %{"projectId" => "own", "plugin" => %{"sandboxed" => true}})
+      lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "kept"}
+      thread("worker", %{"projectId" => "own", "lineage" => lineage})
+      mine = registered(outside, "mine", "mine")
+      thread("gone", %{"projectId" => "theirs", "deletedAt" => "2026-01-01T00:00:00.000Z"})
+      gone = registered(outside, "gone", "gone")
+      folders = [Path.join(dir, "deps"), Path.join(worktree, "src")]
+
+      list = fn id, args ->
+        with {:ok, %{"directories" => listed}} <-
+               Tools.run("hal_c2_directory_list", args, caller(id)),
+             do: listed
+      end
+
+      for id <- ["kept", "worker"] do
+        assert [%{"path" => ^mine, "threadId" => "mine"}] = list.(id, %{"allThreads" => true})
+        assert {:error, "thread_not_found", _} = list.(id, %{"threadId" => "t"})
+        assert [registered, tree] = list.(id, %{"paths" => folders})
+
+        assert %{"kind" => "registered", "heldBy" => "a thread of another project" <> _} =
+                 registered
+
+        assert %{"kind" => "worktree", "heldBy" => "a thread of another project" <> _} = tree
+        # What was asked, and nothing of whose it is or how that stands.
+        assert Enum.map([registered, tree], & &1["path"]) == folders
+        for entry <- [registered, tree], do: refute(entry["threadId"] || entry["willGo"])
+      end
+
+      everyone = list.("mine", %{"allThreads" => true})
+      assert Enum.sort(Enum.map(everyone, & &1["path"])) == Enum.sort([dir, mine, gone])
+      assert [%{"threadId" => "t"}, %{"threadId" => "t"}] = list.("mine", %{"paths" => folders})
+    end
   end
 
   # --- helpers ---------------------------------------------------------------------------

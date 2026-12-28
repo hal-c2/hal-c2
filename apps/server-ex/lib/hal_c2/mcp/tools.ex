@@ -997,6 +997,20 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  @doc """
+  Whether the caller may do `access` (`reach/3`) to the thread `id`, deleted or not. One
+  this MC has no row of is in no project.
+  """
+  def reaches?(me, id, access) do
+    row =
+      case HalC2.Shell.row(node(), id) do
+        {"thread", row} -> row
+        _ -> %{"id" => id}
+      end
+
+    reach(plugin_mark(me), plugin_mark(row), access) == :ok
+  end
+
   defp kept?(%{"id" => nil}), do: true
   defp kept?(me), do: match?(%{"plugin" => %{"sandboxed" => true}}, me)
 
