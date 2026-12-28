@@ -37,3 +37,30 @@ describe("extractTerminalLinks paths", () => {
     expect(paths("see /usr/local/lib/app.js:9")).toEqual(["/usr/local/lib/app.js:9"]);
   });
 });
+
+describe("extractTerminalLinks addresses", () => {
+  const urls = (line: string) =>
+    extractTerminalLinks(line)
+      .filter((match) => match.kind === "url")
+      .map((match) => match.text);
+
+  it.each([..."\u3000、。〃〈《「『】〔〖〝〟〰〽！（，／：；＜？＠［＼］＿｀｛～｡｢､･"])(
+    "ends an address at %s",
+    (mark) => {
+      expect(urls(`https://example.com${mark}_next_`)).toEqual(["https://example.com"]);
+      expect(urls(`https://example.com/a${mark}https://example.com/b`)).toEqual([
+        "https://example.com/a",
+        "https://example.com/b",
+      ]);
+    },
+  );
+
+  it.each(["人々", "〇", "日本語", "部署", "ｱｲｳ", "Ａ１"])("keeps the letters %s", (word) => {
+    expect(urls(`see https://example.com/${word}/x。`)).toEqual([`https://example.com/${word}/x`]);
+  });
+
+  it("leaves out closing brackets the address did not open", () => {
+    expect(urls("(https://example.com/a_(b))).")).toEqual(["https://example.com/a_(b)"]);
+    expect(urls("[https://example.com/a]")).toEqual(["https://example.com/a"]);
+  });
+});

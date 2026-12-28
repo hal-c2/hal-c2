@@ -142,9 +142,10 @@ are done with to take it out of those lists. Its threads, settings, files and sc
 stay as they are.
 
 In the terminal, open the project in **Settings › Projects**, or run **Pin project** or
-**Archive project** from the command palette. An archived project stays listed in
-**Settings › Projects**, where you can unarchive it. Adding its folder again also brings it back.
-You can ask an agent to pin or archive a project too.
+**Archive project** from the command palette. `Ctrl+Shift+P` pins or unpins the highlighted project
+wherever the terminal lists them, if your terminal reports that key. An archived project stays
+listed in **Settings › Projects**, where you can unarchive it. Adding its folder again also brings
+it back. You can ask an agent to pin or archive a project too.
 
 A project on several machines counts as pinned when any of them has it pinned, and as archived
 only when all of them do. A machine on an older HAL-C2 cannot keep either: update it first if

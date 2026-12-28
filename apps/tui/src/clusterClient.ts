@@ -604,8 +604,27 @@ export function makeClusterClient(
       checkout
         ? clientForCheckout(checkout.cwd, checkout.projectId).discoverSourceControl()
         : home.discoverSourceControl(),
+    onMachine: (environmentId) => {
+      if (!labels.has(environmentId)) return home;
+      const client =
+        members.get(environmentId)?.client ??
+        absentClient(`${labels.get(environmentId)} has left the cluster.`);
+      const { browseFilesystem, discoverSourceControl, lookupRepository, cloneRepository } = client;
+      return {
+        browseFilesystem,
+        discoverSourceControl,
+        lookupRepository,
+        cloneRepository,
+        createProject: async (workspaceRoot) =>
+          projectKey(environmentId, await client.createProject(workspaceRoot)),
+        createNewProject: async (name) => {
+          const created = await client.createNewProject(name);
+          return { ...created, projectId: projectKey(environmentId, created.projectId) };
+        },
+      };
+    },
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
-    listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),
+    listRefs: (cwd, query) => clientForPath(cwd).listRefs(cwd, query),
     followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),

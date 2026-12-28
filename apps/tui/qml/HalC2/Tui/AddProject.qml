@@ -37,6 +37,8 @@ Rectangle {
             flexGrow: 1
             height: 1
             focus: panel.flow.open && !panel.flow.listFocused && Shell.state.mode === "project"
+            // Focus given before the field is shown is lost again: opened a second time, it was.
+            onVisibleChanged: if (visible && Shell.state.mode === "project") forceActiveFocus()
             placeholderText: panel.flow.placeholder
             placeholderColor: Theme.colors.dim
             cursorColor: Theme.colors.accent

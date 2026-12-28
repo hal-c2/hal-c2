@@ -43,28 +43,34 @@ export interface WrappedTerminalLinkLine {
   segments: ReadonlyArray<WrappedTerminalLinkLineSegment>;
 }
 
-const URL_PATTERN = /https?:\/\/[^\s"'`<>]+/giu;
+/**
+ * An address ends at a space, a quote or an angle bracket, and at Chinese, Japanese and
+ * full-width punctuation, which an address writes percent-encoded. Letters such as "々" and
+ * "〇" stand among those marks and stay in it. The desktop's rule is `ADDRESS_ENDS` in
+ * packages/qml/HalC2/Bricks/js/markdown.js.
+ */
+const URL_PATTERN =
+  /https?:\/\/[^\s"'`<>\u3001-\u3003\u3008-\u3011\u3014-\u301f\u3030\u303d\uff01-\uff0f\uff1a-\uff20\uff3b-\uff3d\uff3f\uff40\uff5b-\uff65]+/giu;
 const FILE_PATH_PATTERN =
   /(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/]|\\\\)[^\s"'`<>]+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+(?::\d+){0,2}/g;
-const TRAILING_PUNCTUATION_PATTERN = /[.,;!?]+$/;
+const TRAILING_PUNCTUATION = ".,;!?";
 
+/** Without the punctuation that ends a sentence, and the closing brackets nothing in it opened. */
 function trimClosingDelimiters(value: string): string {
-  let output = value.replace(TRAILING_PUNCTUATION_PATTERN, "");
-  if (output.length === 0) return output;
+  let end = value.length;
+  while (end > 0 && TRAILING_PUNCTUATION.includes(value[end - 1]!)) end -= 1;
 
   const trimUnbalanced = (open: string, close: string) => {
-    while (output.endsWith(close)) {
-      const opens = output.split(open).length - 1;
-      const closes = output.split(close).length - 1;
-      if (opens >= closes) return;
-      output = output.slice(0, -1);
-    }
+    if (value[end - 1] !== close) return;
+    const kept = value.slice(0, end);
+    let unopened = kept.split(close).length - kept.split(open).length;
+    for (; unopened > 0 && value[end - 1] === close; unopened -= 1) end -= 1;
   };
 
   trimUnbalanced("(", ")");
   trimUnbalanced("[", "]");
   trimUnbalanced("{", "}");
-  return output;
+  return value.slice(0, end);
 }
 
 function overlaps(a: { start: number; end: number }, b: { start: number; end: number }): boolean {

@@ -154,8 +154,10 @@ export async function fillField(ctx: World, text: string) {
   expect(flow(ctx).query).toBe(text);
 }
 
-export async function addLocalFolder(ctx: ProjectsWorld, path: string) {
+/** Add project's Local folder with `path`, on `machine` where there are several to choose from. */
+export async function addLocalFolder(ctx: ProjectsWorld, path: string, machine?: string) {
   await openAddProject(ctx);
+  if (machine !== undefined) await chooseSource(ctx, machine);
   await chooseSource(ctx, "Local folder");
   await fillField(ctx, path);
   await pressKey(ctx, "Enter");
