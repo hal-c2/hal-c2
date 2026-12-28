@@ -215,6 +215,11 @@ Provider commands must start the message to run. HAL-C2 commands such as
 opens only for a word that starts a command or skill name, so words such as `/tmp` stay
 part of your message and Enter sends it.
 
+In the terminal client, send `/clear` to start over in the same thread: your next message starts a
+fresh session, and the agent is given nothing from before it. The thread keeps its history, with a
+**New session** divider above that message. To go on in the current session instead, press Esc with
+nothing typed, or select the × on the notice above the composer.
+
 Send `/compact` in an existing conversation to reduce context usage when the
 provider supports it. Desktop also offers compaction from the context meter.
 

@@ -7,7 +7,8 @@ defmodule HalC2.Test.PushPhone do
   is a public HTTPS URL whose port `post/3` maps to the loopback server.
 
   The endpoint answers 201, or the statuses queued with `answer/2` first. `clock/0`
-  is the time `HalC2.Push` and the plugin read in tests, moved with `set_clock/1`;
+  is the time `HalC2.Push` and the plugin read in tests, moved with `set_clock/1`
+  and `stay_done/0`;
   `post/3` is the plugin's transport, stood in for through its `:web_push`
   application setting by `stand_in_delivery/0`, that also notes every URL it was
   given (`posted_urls/0`).
@@ -112,17 +113,35 @@ defmodule HalC2.Test.PushPhone do
   use Agent
 
   def start_link(_opts),
-    do: Agent.start_link(fn -> %{clock: nil, urls: []} end, name: __MODULE__)
+    do: Agent.start_link(fn -> %{clock: nil, passed: 0, urls: []} end, name: __MODULE__)
 
-  @doc "The test clock: the time set with `set_clock/1`, else the system's."
+  @doc "The test clock: the time set with `set_clock/1`, else the system's, and what passed since."
   def clock do
-    case Agent.get(__MODULE__, & &1.clock) do
-      nil -> System.os_time(:millisecond)
-      ms -> ms
-    end
+    %{clock: clock, passed: passed} = Agent.get(__MODULE__, & &1)
+    (clock || System.os_time(:millisecond)) + passed
   end
 
-  def set_clock(ms), do: Agent.update(__MODULE__, &%{&1 | clock: ms})
+  def set_clock(ms), do: Agent.update(__MODULE__, &%{&1 | clock: ms, passed: 0})
+
+  @doc "Lets `ms` pass on the test clock."
+  def pass(ms), do: Agent.update(__MODULE__, &%{&1 | passed: &1.passed + ms})
+
+  @doc """
+  What `HalC2.Push` has to say now is said: the alert event handed out, and the plugin's
+  deliveries of it landed.
+  """
+  def drain do
+    :ok = HalC2.Push.drain()
+    if Code.ensure_loaded?(HalC2Plugins.WebPush), do: apply(HalC2Plugins.WebPush, :drain, [])
+    :ok
+  end
+
+  @doc "`drain/0`, and again once the five seconds a finished turn waits have passed."
+  def stay_done do
+    :ok = drain()
+    pass(5_000)
+    drain()
+  end
 
   def post(url, body, urgency) do
     Agent.update(__MODULE__, &%{&1 | urls: [url | &1.urls]})

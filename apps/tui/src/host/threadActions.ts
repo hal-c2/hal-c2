@@ -156,6 +156,12 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   let menuAt: { x: number; y: number; threadId: string | null } = { x: 0, y: 0, threadId: null };
   let overlay: TuiOverlayState = null;
   let menuRequests = 0;
+  /** The thread settled last here and the place it had, which settling clears on the MC. */
+  let lastSettled: {
+    readonly threadId: string;
+    readonly pinned: boolean;
+    readonly orderKey: string | null;
+  } | null = null;
 
   const shellThread = (id: string): TuiThreadShell | null =>
     store.getState().shell?.threads.find((thread) => thread.id === id) ?? null;
@@ -475,6 +481,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   const settle = (thread: TuiThreadShell) => {
     const next = nextActive(thread.id);
     const settled = client.settleThread(thread.id as never).then(() => {
+      lastSettled = {
+        threadId: thread.id,
+        pinned: thread.pinnedAt != null,
+        orderKey: (thread.pinnedAt != null ? thread.pinOrderKey : thread.activeOrderKey) ?? null,
+      };
       // Staying on the thread would take the list along to the settled shelf.
       const { selection } = store.getState();
       if (next !== null && selection?.kind === "thread" && selection.id === thread.id) {
@@ -482,6 +493,31 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       }
     });
     report(settled, "Settled.", "Settle failed");
+  };
+
+  /** The thread Undo settle brings back; null once it is not settled any more. */
+  const undoable = (): TuiThreadShell | null => {
+    const thread = lastSettled && shellThread(lastSettled.threadId);
+    return thread?.settledOverride === "settled" ? thread : null;
+  };
+
+  /** Bring the thread settled last back to its place, and the user with it. */
+  const undoSettle = () => {
+    const thread = undoable();
+    const place = lastSettled;
+    if (!thread || !place) return;
+    lastSettled = null;
+    const undone = client.unsettleThread(thread.id as never).then(
+      () => {
+        store.select({ kind: "thread", id: thread.id });
+        return client.restoreThreadPlace(thread.id as never, place);
+      },
+      (error: unknown) => {
+        lastSettled ??= place;
+        throw error;
+      },
+    );
+    report(undone, `${thread.title} is active again.`, "Undo settle failed");
   };
 
   /** The active thread listed after this one, else the one before it; null when it is alone. */
@@ -514,6 +550,15 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         title: FIND_IN_THREAD_LABEL,
         keywords: "search text match",
         action: "thread.find.open",
+      });
+    }
+    const settledLast = undoable();
+    if (settledLast) {
+      list.push({
+        id: "undo-settle",
+        title: `Undo settle: ${clip(settledLast.title, 32)}`,
+        keywords: "un-settle restore back active",
+        action: "thread.settle.undo",
       });
     }
     if (thread) {
@@ -764,6 +809,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         if (thread) settle(thread);
         return true;
       }
+      case "thread.settle.undo":
+        undoSettle();
+        return true;
       case "thread.unsettle": {
         const thread = threadFromPayload(payload);
         if (thread) runMenuAction(thread, "unsettle");

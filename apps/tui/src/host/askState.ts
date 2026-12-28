@@ -11,6 +11,8 @@ export interface TuiAskState {
   /** What is asked for, before the field: "branch", "script name". */
   readonly label: string;
   readonly placeholder: string;
+  /** The field draws dots instead of what is typed. */
+  readonly secret: boolean;
   /** The field's text when it opens. */
   readonly value: string;
   /** Bumped per question so the field resets even when the label repeats. */
@@ -20,6 +22,7 @@ export interface TuiAskState {
 export interface AskSpec {
   readonly label: string;
   readonly placeholder?: string;
+  readonly secret?: boolean;
   readonly value?: string;
   /** Runs with the trimmed answer after the field closed. */
   readonly onSubmit: (text: string) => void;
@@ -53,6 +56,7 @@ export function createAsk(ctx: {
       ctx.state.set("ask", {
         label: spec.label,
         placeholder: spec.placeholder ?? "",
+        secret: spec.secret === true,
         value: spec.value ?? "",
         seq,
       } satisfies TuiAskState);

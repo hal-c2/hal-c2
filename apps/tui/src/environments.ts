@@ -33,6 +33,8 @@ export interface KnownEnvironment {
   readonly current: boolean;
   /** It can be forgotten: it was paired, and is not the current one. */
   readonly removable: boolean;
+  /** It was paired and said who it is, so another address can be added to it. */
+  readonly extendable: boolean;
 }
 
 export interface Environments {
@@ -40,8 +42,11 @@ export interface Environments {
   readonly list: () => Promise<KnownEnvironment[]>;
   /** Signs in to one without connecting to it; rejects with an `EnvironmentError` saying why not. */
   readonly reach: (key: string) => Promise<McTarget>;
-  /** Pairs and saves the session. The environment in use stays the current one. */
-  readonly pair: (input: PairingInput) => Promise<McTarget>;
+  /**
+   * Pairs and saves the session. The environment in use stays the current one.
+   * With `addTo`, a listed environment's key, the address becomes one of its own.
+   */
+  readonly pair: (input: PairingInput, addTo?: string) => Promise<McTarget>;
   readonly remove: (key: string) => void;
   /** Connects the client to a target `reach` or `pair` gave, leaving the current environment. */
   readonly open: (target: McTarget) => void;
@@ -113,6 +118,7 @@ export function createEnvironments(
           (address) => address.origin === at.origin || address.environmentId === at.environmentId,
         );
         const shown = (current && addresses.find((a) => a.origin === at.origin)) || addresses[0]!;
+        const paired = addresses.some((address) => address.pairedAt !== undefined);
         const route = routes.includes("thisMachine") ? "thisMachine" : routeOf(shown, ours);
         return {
           key,
@@ -121,7 +127,8 @@ export function createEnvironments(
           route,
           machine: addresses.find((address) => address.machine !== undefined)?.machine,
           current,
-          removable: !current && addresses.some((address) => address.pairedAt !== undefined),
+          removable: !current && paired,
+          extendable: paired && addresses.some((address) => address.environmentId !== undefined),
         };
       });
       const rank = (environment: KnownEnvironment) => (environment.route === "thisMachine" ? 0 : 1);
@@ -143,7 +150,14 @@ export function createEnvironments(
       }
       throw failure;
     },
-    pair: (pair) => pairWithEnvironment({ ...options, pair }),
+    pair: (pair, addTo) =>
+      pairWithEnvironment({
+        ...options,
+        pair,
+        // An extendable environment is listed under its id.
+        ...(addTo === undefined ? {} : { addTo }),
+        originsOf: (id) => (known().get(id) ?? []).map((address) => address.origin),
+      }),
     remove: (key) =>
       forgetSessions(
         options.credentialsPath,

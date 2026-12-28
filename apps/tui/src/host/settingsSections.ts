@@ -97,13 +97,17 @@ export interface SectionHost {
   readonly machines: () => Promise<Machine[]>;
   /** Rebuild the page from `page()` (after data arrived or the user changed something). */
   readonly refresh: () => void;
-  /** Ask for one line of text; `submit` gets it trimmed unless `trim` is false. */
+  /**
+   * Ask for one line of text; `submit` gets it trimmed unless `trim` is false. A `secret`
+   * is drawn as dots while it is typed.
+   */
   readonly ask: (
     field: {
       readonly label: string;
       readonly value?: string;
       readonly placeholder?: string;
       readonly trim?: boolean;
+      readonly secret?: boolean;
     },
     submit: (text: string) => void,
   ) => void;
@@ -169,6 +173,7 @@ export interface TuiSettingsSectionState {
     readonly label: string;
     readonly value: string;
     readonly placeholder: string;
+    readonly secret: boolean;
     readonly seq: number;
   } | null;
   /** The question (mode "sectionConfirm"), wrapped to the pane. */
@@ -425,6 +430,7 @@ export function createSettingsSections(ctx: {
     label: string;
     value: string;
     placeholder: string;
+    secret: boolean;
     seq: number;
     trim: boolean;
     submit: (text: string) => void;
@@ -505,6 +511,7 @@ export function createSettingsSections(ctx: {
             label: field.label,
             value: field.value,
             placeholder: field.placeholder,
+            secret: field.secret,
             seq: field.seq,
           }
         : null,
@@ -525,6 +532,7 @@ export function createSettingsSections(ctx: {
         label: input.label,
         value: input.value ?? "",
         placeholder: input.placeholder ?? "",
+        secret: input.secret === true,
         seq: ++inputSeq,
         trim: input.trim !== false,
         submit,
