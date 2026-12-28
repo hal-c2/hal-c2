@@ -218,6 +218,7 @@ composer/model-and-mode.feature: A draft follows a model change made on another 
 composer/model-and-mode.feature: A fallback account takes no options that were not picked for what it shows ["Claude Team", with high effort of its own, "Claude Team" at its own high effort]
 composer/model-and-mode.feature: A fallback account takes no options that were not picked for what it shows [only a Codex account, the Codex model at its default effort]
 composer/model-and-mode.feature: A favourite older model is listed outside the folded section
+composer/model-and-mode.feature: A hidden model can be shown again
 composer/model-and-mode.feature: A key opens the model control at its part [mod+shift+a, the permissions]
 composer/model-and-mode.feature: A key opens the model control at its part [mod+shift+e, the current effort]
 composer/model-and-mode.feature: A machine is named the way its owner would know it [another one, , Rack, Rack]
@@ -269,6 +270,7 @@ composer/model-and-mode.feature: Each model keeps the options the user last gave
 composer/model-and-mode.feature: Each option's default is marked
 composer/model-and-mode.feature: Every saved custom model is offered
 composer/model-and-mode.feature: Favourite models are listed first and can be unfavourited
+composer/model-and-mode.feature: Favourite, hidden and ordered models are remembered on the device
 composer/model-and-mode.feature: In a cluster a thread names its machine
 composer/model-and-mode.feature: In a cluster, each machine's answers decide only its own threads' picks
 composer/model-and-mode.feature: Models are grouped by provider
@@ -2276,8 +2278,6 @@ providers/claude.feature: Releasing a Claude session ends its background subagen
 providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
-providers/models.feature: A hidden model can be shown again
-providers/models.feature: Favourite, hidden and ordered models are remembered on the device
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
 providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
 providers/permission-modes.feature: The permission mode can be changed from the desktop and mobile composers

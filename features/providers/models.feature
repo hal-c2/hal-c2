@@ -303,20 +303,10 @@ Feature: Models
     When the user removes the custom model "my-model"
     Then it is no longer offered or listed as a favourite
 
-  @desktop @mobile @backlog-mobile @backlog-mc @priority-high
-  Scenario: Favourite, hidden and ordered models are remembered on the device
-    When the user favourites one model, hides another and moves a third up
-    Then the model picker on this device reflects those choices
-    And other devices keep their own choices
-
-  @desktop @mobile @backlog-mobile @backlog-mc @priority-high
-  Scenario: A hidden model can be shown again
-    Given the user hid the model "Haiku"
-    When the user shows "Haiku" in the picker again
-    Then "Haiku" is offered in the model picker
-
   # Upstream #16816 moves favourites and hidden models from each device onto the environment;
-  # the per-device scenario above stays true for the desktop until it reads the environment's.
+  # the desktop keeps them per device until it reads the environment's
+  # ("Favourite, hidden and ordered models are remembered on the device" in
+  # `composer/model-and-mode.feature`).
   @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Favourite and hidden models follow the environment to every client
     Given the desktop and the phone are connected to the same environment
