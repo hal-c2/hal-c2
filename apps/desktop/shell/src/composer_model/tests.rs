@@ -259,11 +259,27 @@ fn a_mentioned_name_is_not_read_as_markup() {
         path_link("src/*star*`tick`~x~.ts"),
         r"[\*star\*\`tick\`\~x\~.ts](src/*star*%60tick%60~x~.ts) "
     );
-    // A name Markdown reads as itself keeps its underscores bare.
+    // A name Markdown reads as itself keeps its underscores bare, however
+    // many underscores sit between the two words.
     assert_eq!(
         path_link("src/my_module.py"),
         "[my_module.py](src/my_module.py) "
     );
+    assert_eq!(
+        path_link("out/report__final__v2.py"),
+        "[report__final__v2.py](out/report__final__v2.py) "
+    );
+    // A run with something other than a word on either side is escaped,
+    // whatever its length.
+    assert_eq!(
+        path_link("etc/_private.py"),
+        r"[\_private.py](etc/_private.py) "
+    );
+    assert_eq!(
+        path_link("etc/__private.py"),
+        r"[\_\_private.py](etc/__private.py) "
+    );
+    assert_eq!(path_link("out/v2_.py"), r"[v2\_.py](out/v2_.py) ");
 }
 
 #[test]

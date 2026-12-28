@@ -1715,25 +1715,38 @@ pub fn path_items(entries: &[(String, bool)]) -> Vec<Suggestion> {
 
 /// A file name as a Markdown link label: the punctuation that would be read as
 /// markup is escaped, so `__init__.py` arrives as its own name instead of an
-/// emphasized `init`. An underscore between two alphanumerics is left alone:
-/// Markdown never emphasizes inside a word with `_`, and escaping every
-/// `my_module.py` would put backslashes in front of the user while they write.
+/// emphasized `init`. Underscores are judged one whole run at a time, the way
+/// Markdown reads them: a run with a word character directly on both sides
+/// (`my_module.py`, `report__final__v2.py`) emphasizes nothing and is left
+/// alone, so a user is not shown backslashes through their own file names.
+/// Any other run is escaped, however long it is.
 fn escape_link_label(label: &str) -> String {
     let chars: Vec<char> = label.chars().collect();
     let mut out = String::with_capacity(label.len());
-    for (i, &c) in chars.iter().enumerate() {
-        let intraword = i > 0
-            && chars[i - 1].is_alphanumeric()
-            && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric());
-        let escape = match c {
-            '\\' | '[' | ']' | '*' | '`' | '~' => true,
-            '_' => !intraword,
-            _ => false,
-        };
-        if escape {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '_' {
+            let run = i;
+            while chars.get(i) == Some(&'_') {
+                i += 1;
+            }
+            let inside_a_word = run > 0
+                && chars[run - 1].is_alphanumeric()
+                && chars.get(i).is_some_and(|n| n.is_alphanumeric());
+            for _ in run..i {
+                if !inside_a_word {
+                    out.push('\\');
+                }
+                out.push('_');
+            }
+            continue;
+        }
+        if matches!(c, '\\' | '[' | ']' | '*' | '`' | '~') {
             out.push('\\');
         }
         out.push(c);
+        i += 1;
     }
     out
 }
