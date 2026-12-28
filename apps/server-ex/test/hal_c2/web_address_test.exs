@@ -150,6 +150,8 @@ defmodule HalC2.WebAddressTest do
 
   describe "the addresses reported to a connected client" do
     defp reported(host, interfaces) do
+      # Other tests leave it 0, which no link can have.
+      World.put_app_env(:port, 3780)
       World.put_app_env(:host, host)
       World.put_app_env(:interfaces, {:ok, interfaces})
       World.put_app_env(:os_type, {:unix, :linux})
