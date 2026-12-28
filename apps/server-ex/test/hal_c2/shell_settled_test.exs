@@ -190,8 +190,11 @@ defmodule HalC2.ShellSettledTest do
       assert ids.(Shell.settled({:page, %{"shop" => nil}, 2})) ==
                {~w(th-1 th-2), %{"shop" => 2}}
 
-      assert ids.(Shell.settled({:search, " billing "})) == {["th-3"], %{}}
-      assert ids.(Shell.settled({:threads, ~w(th-1 child gone)})) == {~w(th-1 child), %{}}
+      assert ids.(Shell.settled({:search, "  BILLING "})) == {["th-3"], %{}}
+
+      # Either brings the other, once.
+      for asked <- [~w(th-1 gone), ~w(child), ~w(th-1 child)],
+          do: assert(ids.(Shell.settled({:threads, asked})) == {~w(th-1 child), %{}})
     end
 
     test "hal-c2.settledThreads answers with rows and both counts" do
