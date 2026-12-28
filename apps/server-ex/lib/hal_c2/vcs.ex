@@ -1493,7 +1493,7 @@ defmodule HalC2.Vcs do
         else: add ++ [path, ref]
 
     fresh = not File.exists?(path)
-    new_branch = input["newRefName"] && not branch?(cwd, input["newRefName"])
+    start = input["newRefName"] && not branch?(cwd, input["newRefName"]) && commit(cwd, ref)
 
     with :ok <- check_ref(cwd, ref, "vcs.createWorktree"),
          :ok <-
@@ -1507,7 +1507,7 @@ defmodule HalC2.Vcs do
              args,
              [timeout: Keyword.get(opts, :timeout, worktree_timeout()), stop_children: path] ++
                checkout_progress(opts[:on_progress]),
-             &clear_cut_short(&1, cwd, lock, fresh, if(new_branch, do: branch))
+             &clear_cut_short(&1, cwd, opts[:lock], lock, fresh, {branch, start || nil})
            ) do
       unless opts[:lock], do: release_worktree(cwd, lock)
       if input["newRefName"], do: remember_base(cwd, input["newRefName"], ref)
@@ -1555,25 +1555,57 @@ defmodule HalC2.Vcs do
 
   # Git stopped before it could say anything, by the time limit, has not cleaned up after
   # itself as a git that fails does: what it left is the worktree locked with `lock` and
-  # the branch it was to make (`branch`, nil when there was none or it was there before),
-  # taken away whole when the path was free (`fresh`). Only a worktree with that lock is
-  # this add's: one another process registered at the path in the meantime stays, and so
-  # does its branch. A git that fails cleans up its worktree, or keeps one whose hook
-  # failed, and keeps the branch, which goes whether the path was free or not: an add
-  # tried again makes it again.
-  defp clear_cut_short({:error, error}, cwd, lock, true, branch)
+  # the branch it was to make, taken away whole when the path was free (`fresh`). Only a
+  # worktree with that lock is this add's: one another process registered at the path in
+  # the meantime stays, and so does its branch. A git that fails cleans up its worktree,
+  # or keeps one whose hook failed (locked still when the caller gave the lock, `own`, to
+  # find it by), and keeps the branch, which goes whether the path was free or not: an add
+  # tried again makes it again. `start` is the commit the branch was to be made at, nil
+  # when it was there before; see `delete_new_branch/3`.
+  defp clear_cut_short({:error, error}, cwd, _own, lock, true, {branch, start})
        when not is_map_key(error, "exitCode") do
-    for path <- locked_worktrees(cwd, lock), do: clear_worktree(cwd, path, branch)
+    for path <- locked_worktrees(cwd, lock) do
+      clear_worktree(cwd, path)
+      delete_new_branch(cwd, branch, start)
+    end
+
     :ok
   end
 
-  defp clear_cut_short({:error, _}, cwd, lock, _fresh, branch) do
-    release_worktree(cwd, lock)
-    if is_binary(branch), do: Git.run(cwd, ["branch", "-D", "--", branch])
+  defp clear_cut_short({:error, error}, cwd, own, lock, _fresh, {branch, start}) do
+    unless own, do: release_worktree(cwd, lock)
+
+    # Made by another process after the look for it.
+    unless error["detail"] =~ "a branch named '#{branch}' already exists",
+      do: delete_new_branch(cwd, branch, start)
+
     changed(cwd)
   end
 
-  defp clear_cut_short(_result, _cwd, _lock, _fresh, _branch), do: :ok
+  defp clear_cut_short(_result, _cwd, _own, _lock, _fresh, _branch), do: :ok
+
+  @doc """
+  Deletes `branch`, which this MC made at the commit `start`, while it still points there:
+  one with commits since stays, as does one a checkout is on, which git refuses. A nil
+  `start` is a branch that was there before, or one whose start is unknown: it stays.
+  """
+  def delete_new_branch(_cwd, _branch, nil), do: :ok
+
+  def delete_new_branch(cwd, branch, start) do
+    if commit(cwd, "refs/heads/#{branch}") == start,
+      do: Git.run(cwd, ["branch", "-D", "--", branch])
+
+    changed(cwd)
+  end
+
+  defp commit(cwd, ref) do
+    args = ~w(rev-parse --verify --quiet --end-of-options)
+
+    case Git.ok(cwd, args ++ ["#{ref}^{commit}"]) do
+      {:ok, sha} -> String.trim(sha)
+      _ -> nil
+    end
+  end
 
   @doc """
   A lock reason no other `git worktree add` uses: an add marks its worktree with it
@@ -1605,11 +1637,10 @@ defmodule HalC2.Vcs do
 
   @doc """
   Takes away a worktree this MC made in a folder that was free, whole or cut short: the
-  folder, git's record of it, and `branch` when that is one it made too (else nil), or
-  the names in a list when it may have either.
+  folder and git's record of it. Its branch stays (`delete_new_branch/3`).
   What git started for it must have stopped (`Git.stop_children/1`).
   """
-  def clear_worktree(cwd, path, branch) do
+  def clear_worktree(cwd, path) do
     Git.run(cwd, ["worktree", "unlock", path])
 
     Git.run(cwd, @long_paths ++ ["worktree", "remove", "--force", path],
@@ -1618,7 +1649,6 @@ defmodule HalC2.Vcs do
 
     File.rm_rf(path)
     Git.run(cwd, ["worktree", "prune"])
-    for name <- List.wrap(branch), do: Git.run(cwd, ["branch", "-D", "--", name])
     changed(cwd)
     changed(path)
   end
@@ -1774,9 +1804,9 @@ defmodule HalC2.Vcs do
     lock = worktree_lock()
 
     # What an MC stopped here left. It holds the branch, and no file of anyone's.
-    if File.exists?(made), do: clear_worktree(cwd, beside, nil)
+    if File.exists?(made), do: clear_worktree(cwd, beside)
     # A branch brought back is not one made here: its commits may be nowhere else.
-    branch_made = if branch?(cwd, branch) or bring_back(cwd, branch), do: nil, else: branch
+    branch_made = not (branch?(cwd, branch) or bring_back(cwd, branch))
 
     # Locked, so that no prune takes its record while `.git` is between the folders.
     with {:ok, _} <- restore_worktree(cwd, branch, beside, lock: lock, checkout: false) do
@@ -1804,7 +1834,9 @@ defmodule HalC2.Vcs do
           {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
 
         error ->
-          clear_worktree(cwd, beside, branch_made)
+          start = if branch_made, do: commit(beside, "HEAD")
+          clear_worktree(cwd, beside)
+          delete_new_branch(cwd, branch, start)
           error
       end
     end

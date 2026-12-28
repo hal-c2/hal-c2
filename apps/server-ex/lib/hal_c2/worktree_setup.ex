@@ -331,6 +331,9 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
+  def handle_call({:naming, thread_id}, _from, state),
+    do: {:reply, get_in(state.setups, [thread_id, :naming]), state}
+
   def handle_call({:uncancellable, thread_id}, _from, state) do
     state =
       if state.setups[thread_id],
@@ -393,11 +396,15 @@ defmodule HalC2.WorktreeSetup do
               stop(state, thread_id, %{setup | worker: nil}, nil)
 
             {:shutdown, {:failed, message}} ->
+              clear_failed(state, thread_id, setup, message)
+
+            {:shutdown, {:cleared, message}} ->
+              state = update_in(state.setups[thread_id], &unclaimed/1)
               failed(state, thread_id, setup, message)
 
             other ->
               Logger.warning("worktree setup for #{thread_id} crashed: #{inspect(other)}")
-              failed(state, thread_id, setup, "Worktree setup failed.")
+              clear_failed(state, thread_id, setup, "Worktree setup failed.")
           end
 
         {:noreply, state}
@@ -479,7 +486,9 @@ defmodule HalC2.WorktreeSetup do
       Map.new(state.setups, fn {id, setup} ->
         setup = Map.put_new(setup, :superseded, not is_map_key(setup, :launch))
         setup = Map.put_new(setup, :fresh, Map.get(setup, :claimed) != nil)
-        {id, setup |> Map.put_new(:lock, nil) |> Map.put_new(:awaited, false)}
+        # Without its start, a branch made before the upgrade stays.
+        setup = setup |> Map.put_new(:lock, nil) |> Map.put_new(:start, nil)
+        {id, Map.put_new(setup, :awaited, false)}
       end)
 
     {:ok, %{state | watchers: watchers, setups: setups}}
@@ -542,6 +551,7 @@ defmodule HalC2.WorktreeSetup do
       claimed: nil,
       fresh: false,
       new_branch: nil,
+      start: nil,
       lock: nil,
       naming: nil,
       renaming: nil,
@@ -570,6 +580,29 @@ defmodule HalC2.WorktreeSetup do
 
     state
   end
+
+  # A setup that failed after it claimed its folder and before its worktree was recorded
+  # may have left either: a checkout hook that fails leaves both the worktree and the
+  # branch git made, and a retry would trip on them (upstream #29781). They go first, apart
+  # from this server, in the worker's place. A recorded worktree stays, for the retry.
+  defp clear_failed(state, thread_id, setup, message) do
+    if setup.cancellable and is_binary(setup.claimed) and is_binary(setup.lock) and
+         setup.snapshot["worktreePath"] == nil do
+      worker =
+        spawn_link(fn ->
+          attempt(thread_id, fn -> HalC2.Git.stop_children(setup.claimed) end)
+          attempt(thread_id, fn -> remove_workspace(thread_id, setup) end)
+          exit({:shutdown, {:cleared, message}})
+        end)
+
+      put_in(state.setups[thread_id], %{setup | worker: worker, cancellable: false})
+    else
+      failed(state, thread_id, setup, message)
+    end
+  end
+
+  defp unclaimed(setup),
+    do: %{setup | claimed: nil, fresh: false, new_branch: nil, start: nil, lock: nil}
 
   # A delegated child's caller hears of this failure at once and may hand the task to
   # another agent, so its first message is not run later: the agent's stage ends here.
@@ -741,14 +774,16 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   What a setup claims before its `git worktree add` of `branch` at `path`, locked with
-  `lock`: the folder (`claimed`), whether it was free (`fresh`), and the branch when the
-  add will make it (`new_branch`, nil when it was there before). Merged into the setup.
+  `lock`: the folder (`claimed`), whether it was free (`fresh`), the branch when the add
+  will make it (`new_branch`, nil when it was there before), and the commit `start` it
+  will make it at, or nil when that is unknown. Merged into the setup.
   """
-  def claim(root, path, branch, lock) do
+  def claim(root, path, branch, start, lock) do
     %{
       claimed: path,
       fresh: not File.exists?(path),
       new_branch: if(not HalC2.Vcs.branch?(root, branch), do: branch),
+      start: start,
       lock: lock
     }
   end
@@ -759,25 +794,33 @@ defmodule HalC2.WorktreeSetup do
   was there loses only the worktree. Until the setup has recorded its worktree, the one
   git registered with the setup's lock is the setup's; a worktree another process
   registered in the claimed folder meanwhile stays, and its branch with it. A branch
-  that was there before the setup stays.
+  that was there before the setup stays, and so does one that has commits by now.
   """
   def discard(setup) do
     paths = own_worktrees(setup)
-    branches = Enum.reject([setup.new_branch, setup.renaming], &is_nil/1)
 
     for path <- paths do
       if setup.fresh do
-        HalC2.Vcs.clear_worktree(setup.root, path, branches)
+        HalC2.Vcs.clear_worktree(setup.root, path)
       else
         HalC2.Git.run(setup.root, ["worktree", "unlock", path])
         HalC2.Vcs.remove_worktree(%{"cwd" => setup.root, "path" => path, "force" => true})
-        for name <- branches, do: HalC2.Git.run(setup.root, ["branch", "-D", "--", name])
-        if branches != [], do: HalC2.Vcs.Watch.refresh(setup.root)
       end
+
+      if branch = made_branch(setup),
+        do: HalC2.Vcs.delete_new_branch(setup.root, branch, setup.start)
     end
 
     paths
   end
+
+  # A rename cut short leaves the branch under one name or the other. While it has the old
+  # one, a branch with the new one is somebody else's.
+  defp made_branch(%{new_branch: nil}), do: nil
+  defp made_branch(%{new_branch: branch, renaming: nil}), do: branch
+
+  defp made_branch(%{new_branch: branch, renaming: name, root: root}),
+    do: if(HalC2.Vcs.branch?(root, branch), do: branch, else: name)
 
   defp own_worktrees(%{snapshot: %{"worktreePath" => path}}) when is_binary(path), do: [path]
   # Claimed by a worker from before the lock: what is in the folder is taken to be its.
@@ -790,6 +833,16 @@ defmodule HalC2.WorktreeSetup do
   defp stop_naming(naming) do
     ref = Process.monitor(naming)
     Process.exit(naming, :kill)
+
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    end
+  end
+
+  defp await_naming(nil), do: :ok
+
+  defp await_naming(naming) do
+    ref = Process.monitor(naming)
 
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
@@ -844,6 +897,19 @@ defmodule HalC2.WorktreeSetup do
 
     status.("checkout", "running", %{})
 
+    # Named here: git's own words for it are "invalid reference" (upstream #34452).
+    start =
+      case commit(root, start_ref) do
+        {:ok, sha} ->
+          sha
+
+        :none ->
+          fail("Could not create the worktree: the base branch \"#{start_ref}\" was not found.")
+
+        :unknown ->
+          nil
+      end
+
     # A client may name the worktree's temporary branch itself (the terminal client
     # does); it is renamed like the MC's own.
     temporary =
@@ -861,7 +927,7 @@ defmodule HalC2.WorktreeSetup do
       end
 
     lock = HalC2.Vcs.worktree_lock()
-    GenServer.call(server, {:claim, thread_id, claim(root, path, branch, lock)})
+    GenServer.call(server, {:claim, thread_id, claim(root, path, branch, start, lock)})
 
     {path, branch} =
       case HalC2.Vcs.create_worktree(
@@ -883,10 +949,8 @@ defmodule HalC2.WorktreeSetup do
         {:error, error} -> fail("Could not create the worktree: #{message(error)}")
       end
 
-    set.(&Map.merge(&1, %{"worktreePath" => path, "branch" => branch}))
-    # The setup has it now, so a cancel finds it without the lock.
-    HalC2.Vcs.release_worktree(root, lock)
-
+    # The thread has it before the setup does: a retry goes on from the setup's worktree,
+    # and the agent must not start on a thread that lacks it. Until then the lock finds it.
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "thread.metadata.update",
@@ -894,6 +958,9 @@ defmodule HalC2.WorktreeSetup do
         "worktreePath" => path,
         "branch" => branch
       })
+
+    set.(&Map.merge(&1, %{"worktreePath" => path, "branch" => branch}))
+    HalC2.Vcs.release_worktree(root, lock)
 
     status.("checkout", "done", %{"percent" => 100})
     submodules(root, path, set, status)
@@ -942,6 +1009,11 @@ defmodule HalC2.WorktreeSetup do
     # A blocking script finishes before the agent starts.
     if wait && setup["async"] == false, do: await_script(wait, status, set, fatal: true)
 
+    # So does the branch's rename: an agent reads its branch as it starts, and would go on
+    # with the temporary name (upstream #34781). Text generation's own deadline ends one
+    # that hangs, and a cancel still stops the setup meanwhile.
+    await_naming(GenServer.call(server, {:naming, thread_id}))
+
     GenServer.call(server, {:uncancellable, thread_id})
     status.("agent", "running", %{})
 
@@ -985,26 +1057,29 @@ defmodule HalC2.WorktreeSetup do
   never replaced: the launch refuses it or git fails on it.
   """
   def usable_base(root, ref, strategy) do
-    commit = fn ref ->
-      case HalC2.Git.ok(root, [
-             "rev-parse",
-             "--verify",
-             "--quiet",
-             "--end-of-options",
-             ref <> "^{commit}"
-           ]) do
-        {:ok, sha} -> String.trim(sha)
-        _ -> nil
-      end
-    end
-
-    cond do
-      is_binary(ref) and commit.(ref) -> ref
-      default = remote_default(root, strategy) -> default
-      sha = commit.("HEAD") -> sha
-      true -> ref
+    with false <- is_binary(ref) and match?({:ok, _}, commit(root, ref)),
+         nil <- remote_default(root, strategy),
+         {:ok, sha} <- commit(root, "HEAD") do
+      sha
+    else
+      default when is_binary(default) -> default
+      _ -> ref
     end
   end
+
+  # The commit `ref` names: `:none` when git says there is none, `:unknown` when it could
+  # not look.
+  defp commit(root, ref) when is_binary(ref) do
+    args = ~w(rev-parse --verify --quiet --end-of-options)
+
+    case HalC2.Git.run(root, args ++ [ref <> "^{commit}"]) do
+      {:ok, %{status: 0, out: sha}} -> {:ok, String.trim(sha)}
+      {:ok, %{status: 1}} -> :none
+      _ -> :unknown
+    end
+  end
+
+  defp commit(_root, _ref), do: :unknown
 
   defp remote_default(root, strategy) do
     remote =
@@ -1639,8 +1714,8 @@ defmodule HalC2.WorktreeSetup do
     Enum.take(tail ++ shown, -@tail_lines)
   end
 
-  # The temporary branch gets a name from the first message, in the background. The
-  # worktree works on its temporary branch if that fails. A cancel stops it.
+  # The temporary branch gets a name from the first message, while the setup script runs.
+  # The worktree works on its temporary branch if that fails. A cancel stops it.
   defp rename_later(thread_id, run_id, path, old, text) do
     {:ok, naming} =
       Task.start(fn ->

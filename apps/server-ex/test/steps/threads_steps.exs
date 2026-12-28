@@ -5947,6 +5947,154 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # --- the agent waits for the branch's name -----------------------------------------
+
+  # The writer holds its answer until the setup script is done, so only the wait for the
+  # name can keep the agent from starting before it.
+  step "the user starts a new worktree thread whose generated branch name is {string}",
+       %{args: [branch]} = context do
+    [started, hold] = for name <- ~w(naming held), do: Path.join(context.mc.home, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    World.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{"branch" => branch}))
+    World.put_env("FAKE_TEXT_STARTED", started)
+    World.put_env("FAKE_TEXT_HOLD", hold)
+    context = prepare(context)
+    HalC2.Test.Fifo.read!(started)
+    Map.put(context, :naming_hold, hold)
+  end
+
+  step "workspace preparation runs", context do
+    {%{"branch" => temporary}, context} =
+      await_setup(context, &(statuses(&1)["setup-script"] == "done"))
+
+    assert HalC2.WorktreeSetup.temporary?(temporary)
+    {_, 0} = System.cmd("sh", ["-c", "echo go > \"$0\"", context.naming_hold])
+    {%{"phase" => "done"} = final, context} = await_setup(context, &(&1["phase"] != "running"))
+    Map.put(context, :worktree_path, final["worktreePath"])
+  end
+
+  step "the branch rename completes before the agent's first turn starts on {string}",
+       %{args: [branch]} = context do
+    title = World.current(context)
+    World.await_runs(context, title, ["completed"])
+    assert World.git!(context.worktree_path, ~w(branch --show-current)) == branch
+    assert [%{"cwd" => cwd}] = World.codex_requests(context, "thread/start")
+    assert cwd == context.worktree_path
+
+    # In the order the thread's stream took them: its new branch, then its run let go.
+    log =
+      HalC2.Store.reduce_stream(
+        HalC2.Store.path(),
+        World.thread_id(context, title),
+        0,
+        [],
+        fn event, acc -> [{event.kind, event.patch} | acc] end
+      )
+      |> Enum.reverse()
+
+    renamed = Enum.find_index(log, &match?({"thread", %{"s" => %{"branch" => ^branch}}}, &1))
+
+    let_go =
+      Enum.find_index(log, fn {kind, patch} ->
+        kind == "run" and patch["s"]["status"] not in [nil, "preparing"]
+      end)
+
+    assert is_integer(renamed) and is_integer(let_go)
+    assert renamed < let_go, "the run was let go before the branch had its name"
+    context
+  end
+
+  # --- a setup that ends before the agent starts -------------------------------------
+
+  # Git has made the branch and the worktree, and is in the checkout's hook, which passes
+  # or fails as the test says. The branch is the thread's own name for it.
+  step "the setup created a new branch for {string}", %{args: [title]} = context do
+    root = World.project(context).root
+    # A branch of the user's, at the commit the setup starts from.
+    World.git!(root, ~w(branch feature/tax))
+    [started, hold] = for name <- ~w(hook-started hook-hold), do: Path.join(context.mc.home, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    hook = Path.join(root, ".git/hooks/post-checkout")
+    File.mkdir_p!(Path.dirname(hook))
+
+    File.write!(hook, """
+    #!/bin/sh
+    pwd > #{sh(started)}
+    read _ < #{sh(hold)}
+    exit 1
+    """)
+
+    File.chmod!(hook, 0o755)
+    context = context |> put_in([:setup, "branch"], "cart-totals") |> prepare()
+    path = started |> HalC2.Test.Fifo.read!() |> String.trim()
+    assert World.current(context) == title
+    assert World.git!(root, ~w(branch --list cart-totals)) =~ "cart-totals"
+    Map.merge(context, %{worktree_path: path, hook: hook, hook_hold: hold})
+  end
+
+  step "the setup is {word} before the agent starts", %{args: [ended]} = context do
+    if ended == "cancelled" do
+      id = World.thread_id(context, World.current(context))
+      {reply, _} = World.call(context, "worktreeSetup.cancel", %{"threadId" => id})
+      assert {:ok, %{"cancelled" => true}} = reply
+    else
+      File.write!(context.hook_hold, "go\n")
+    end
+
+    {%{"phase" => ^ended}, context} = await_setup(context, &(&1["phase"] != "running"))
+    context
+  end
+
+  step "the worktree and the branch it created are both removed", context do
+    root = World.project(context).root
+    refute File.exists?(context.worktree_path)
+
+    assert World.git!(root, ~w(worktree list --porcelain))
+           |> String.split("worktree ")
+           |> length() == 2
+
+    assert World.git!(root, ~w(branch --list cart-totals)) == ""
+    assert World.codex_requests(context, "thread/start") == []
+    context
+  end
+
+  # Another setup, for a branch of the user's that points where the setup starts.
+  step "a branch the user already had is never deleted", context do
+    File.rm!(context.hook)
+    root = World.project(context).root
+    at = World.git!(root, ~w(rev-parse feature/tax))
+
+    {snapshot, context} =
+      context
+      |> another_setup("Cart taxes")
+      |> put_in([:setup, "branch"], "feature/tax")
+      |> prepare()
+      |> await_setup(&(&1["phase"] != "running"))
+
+    assert %{"phase" => "failed", "error" => error} = snapshot
+    assert error =~ "a branch named 'feature/tax' already exists"
+    assert World.git!(root, ~w(rev-parse feature/tax)) == at
+    context
+  end
+
+  # --- a base branch that is not there -----------------------------------------------
+
+  step "the user starts a new worktree thread from the missing branch {string}",
+       %{args: [base]} = context do
+    context |> put_in([:setup, "baseRef"], base) |> prepare()
+  end
+
+  step "the launch error says the base branch {string} was not found",
+       %{args: [base]} = context do
+    {%{"phase" => "failed", "error" => error}, context} =
+      await_setup(context, &(&1["phase"] != "running"))
+
+    assert error == "Could not create the worktree: the base branch \"#{base}\" was not found."
+    [run] = World.runs(context, World.current(context))
+    assert run["status"] == "failed"
+    context
+  end
+
   defp prepare(%{launched: true} = context), do: context
 
   defp prepare(context) do
