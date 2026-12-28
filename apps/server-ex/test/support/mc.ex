@@ -3913,6 +3913,44 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
+  Makes the fake Claude log the blocks of every user message it receives from now on, and
+  the session it came in, for `claude_messages/1`; returns the context.
+  """
+  def log_claude_blocks(context) do
+    log = Path.join(Mc.tmp_dir(context.mc, "claude-blocks"), "blocks.jsonl")
+    System.put_env("FAKE_CLAUDE_BLOCK_LOG", log)
+    ExUnit.Callbacks.on_exit(fn -> System.delete_env("FAKE_CLAUDE_BLOCK_LOG") end)
+    Map.put(context, :claude_blocks, log)
+  end
+
+  @doc """
+  The user messages Claude received since `log_claude_blocks/1`, oldest first: each its
+  `"session"` and `"blocks"`, in which a file is its type and the `"sha256"` of its bytes.
+  """
+  def claude_messages(context) do
+    case File.read(context.claude_blocks) do
+      {:ok, text} -> json_lines(text)
+      {:error, :enoent} -> []
+    end
+  end
+
+  @doc "Uploads a file to the MC, as a client does before it sends the message naming it."
+  def upload(name, mime, bytes) do
+    image? = String.starts_with?(mime, "image/")
+    id = "pending-#{HalC2.Environment.uuid4()}"
+    File.mkdir_p!(HalC2.Attachments.dir())
+    File.write!(Path.join(HalC2.Attachments.dir(), id <> Path.extname(name)), bytes)
+
+    %{
+      "type" => if(image?, do: "image", else: "file"),
+      "id" => id,
+      "name" => name,
+      "mimeType" => mime,
+      "sizeBytes" => byte_size(bytes)
+    }
+  end
+
+  @doc """
   Writes a database from HAL-C2 before the MC, holding only `orchestration_events`, as
   `HalC2.Import.V2` reads it. Each event is `{aggregate, stream, type, payload, at_ms}`;
   thread events are V2 (`application_event_version` 2), project events carry none.

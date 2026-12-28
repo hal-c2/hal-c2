@@ -1265,14 +1265,14 @@ Feature: Claude
 
   # Upstream #21358: a PDF reached Claude only as a path, so its layout and figures were lost
   # unless Claude read it with a tool.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A PDF reaches Claude as a document
     When the user sends Claude a message with "spec.pdf" attached
     Then Claude receives "spec.pdf" as a document it can read without tools
     And a later message in the thread can still ask about it
 
   # Upstream #21358: Anthropic's requests are capped at 32 MB.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: PDFs past Claude's document budget go by their saved path
     Given the conversation already carries <carried>
     When the user sends Claude a message with "spec.pdf" attached

@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{AgentFiles, Budget}
+  alias HalC2.Claude.{AgentFiles, Budget, ConversationLoad}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -733,6 +733,13 @@ defmodule HalC2.Claude.ThreadRuntime do
             else: turn
 
         {state, turn} = HalC2.Orchestration.Handoff.fresh_start(state, turn)
+
+        # A resume says nothing new: Claude goes on with the stopped turn.
+        {content, turn} =
+          if Handoff.bare_resume?(turn),
+            do: {[], loaded(turn, state.thread_id)},
+            else: claude_content(turn, :prompt, loaded(turn, state.thread_id))
+
         state = %{state | turn: turn}
 
         # Claude's goal (`goal/2`) lived in the conversation it could not resume, and the
@@ -749,8 +756,6 @@ defmodule HalC2.Claude.ThreadRuntime do
             state = announce_bypass(state, turn)
             state = put_in(state.turn[:prompt], %{uuid: uuid, started: false})
             state = Map.put(state, :wake_origins, [])
-            # A resume says nothing new: Claude goes on with the stopped turn.
-            content = if Handoff.bare_resume?(turn), do: [], else: claude_content(turn)
             Session.send_message(state.session, content, [uuid: uuid] ++ opts)
             {:reply, :ok, state}
 
@@ -876,9 +881,11 @@ defmodule HalC2.Claude.ThreadRuntime do
       when state.session != nil do
     # A steer sent on another model or effort is answered with it (Upstream #34564).
     state = take_selection(state, Map.get(message, :selection))
-    content = claude_content(Map.put(message, :launch, state.turn.launch))
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
+    message = Map.put(message, :launch, state.turn.launch)
+    {content, turn} = claude_content(message, uuid, loaded(state.turn, state.thread_id))
+    state = record_load(%{state | turn: turn})
     urgent = Map.get(message, :priority, :now) != :next
     priority = if urgent, do: "now", else: "next"
     state = if urgent, do: background_subagents(state), else: state
@@ -1485,6 +1492,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       cond do
         # Stopped before the CLI took its prompt, which went with the CLI.
         state.turn && state.interrupted && prompt_unstarted?(state) ->
+          state = unsent_load(state)
           unsent(state, state.turn)
           end_turn(put_in(state.turn[:unsent], true), "interrupted", nil)
 
@@ -1502,6 +1510,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
           HalC2.ProviderCli.failover(Map.get(state, :started), reason)
+          state = unsent_load(state)
           unsent(state, state.turn)
           finish(state, "failed", unstarted_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
@@ -2012,7 +2021,21 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp non_empty(_value, default), do: default
 
-  # The message, with where its files are; images go inline as content blocks. The
+  # A message sent in `turn`, which its files count in (`HalC2.Claude.ConversationLoad`):
+  # the turn's own prompt, or the steer `sent` names.
+  defp claude_content(message, sent, %{load: load} = turn) do
+    {media, added} =
+      ConversationLoad.media(
+        message.text,
+        Map.get(message, :attachments) || [],
+        ConversationLoad.total(load)
+      )
+
+    {claude_content(Map.put(message, :media, media)),
+     %{turn | load: %{load | sent: [{sent, added} | load.sent]}}}
+  end
+
+  # The message, with where its files are; images and PDFs go inline as content blocks. The
   # history a turn hands over (`HalC2.Orchestration.Handoff.ahead/2`) goes in front of
   # what the user wrote, and in a block of its own when that is a command: Claude runs
   # a slash command only from the last block (#1342). The user's text is read on its
@@ -2036,18 +2059,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp claude_content(turn) do
     attachments = Map.get(turn, :attachments, [])
-    images = HalC2.Attachments.native_images(attachments)
-
-    image_blocks =
-      for {mime, data} <- images,
-          do: %{
-            "type" => "image",
-            "source" => %{"type" => "base64", "media_type" => mime, "data" => data}
-          }
+    media = turn.media
 
     # A `$skill` mention runs as Claude's own `/skill` command: the command is
     # the last block (where Claude expands it), after any leading text and the
-    # message's images. Skills are re-read at each send, as they change
+    # message's files. Skills are re-read at each send, as they change
     # mid-session; one that may not run for the user stays plain text. A sandboxed
     # review's message (#1412) is sent as it is: this machine's skills, and their
     # paths, are not the sandbox's.
@@ -2066,20 +2082,20 @@ defmodule HalC2.Claude.ThreadRuntime do
 
         cond do
           # Claude runs a command only from the last block, as typed: what came with
-          # it (where its files are, its images) goes ahead of it.
+          # it (where its files are, and the files) goes ahead of it.
           attachments != [] and String.starts_with?(String.trim_leading(text), "/") ->
             notes = HalC2.Attachments.prompt_text("", attachments)
 
             ([if(notes != "", do: %{"type" => "text", "text" => notes})] ++
-               image_blocks ++ [%{"type" => "text", "text" => text}])
+               media ++ [%{"type" => "text", "text" => text}])
             |> Enum.reject(&is_nil/1)
 
-          images == [] ->
+          media == [] ->
             HalC2.Attachments.prompt_text(text, attachments)
 
           true ->
             [%{"type" => "text", "text" => HalC2.Attachments.prompt_text(text, attachments)}] ++
-              image_blocks
+              media
         end
 
       {leading, command} ->
@@ -2092,7 +2108,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           [
             if(leading != "", do: %{"type" => "text", "text" => leading})
           ] ++
-            image_blocks ++ [%{"type" => "text", "text" => command}],
+            media ++ [%{"type" => "text", "text" => command}],
           &is_nil/1
         )
     end
@@ -4084,7 +4100,10 @@ defmodule HalC2.Claude.ThreadRuntime do
       end)
     end
 
-    %{state | session_id: session_id, turn: left_session(state.turn, session_id)}
+    # `/clear` left what the conversation held behind with its session.
+    cleared? = turn_session(state.turn) not in [nil, session_id]
+    state = %{state | session_id: session_id, turn: left_session(state.turn, session_id)}
+    if cleared?, do: emptied(state), else: state
   end
 
   # An answer is under way from its first partial message: should the prompt end
@@ -4288,6 +4307,12 @@ defmodule HalC2.Claude.ThreadRuntime do
             &(&1 |> Map.put(:head, message["uuid"]) |> Map.delete(:resumed_at))
           ),
         else: state
+
+    # One that says which messages it kept may have kept any of the files.
+    state =
+      if meta["preserved_segment"] || meta["preserved_messages"],
+        do: state,
+        else: emptied(state)
 
     end_compaction(put_in(state.turn[:compacted], true))
   end
@@ -6574,6 +6599,52 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  # `turn` with what its conversation holds (`HalC2.Claude.ConversationLoad`), which a
+  # wake's, or one that began before an upgrade of the MC in place, has yet to look up.
+  defp loaded(%{load: _} = turn, _thread_id), do: turn
+
+  defp loaded(turn, thread_id),
+    do: Map.put(turn, :load, %{base: ConversationLoad.before(thread_id, turn), sent: []})
+
+  # The conversation holds none of what Claude had read by now, only what it has yet to
+  # take: the prompt it has not started, and the steers it has not heard.
+  defp emptied(%{turn: turn} = state) do
+    unread? = fn
+      {:prompt, _added} -> not match?(%{prompt: %{started: true}}, turn)
+      {uuid, _added} -> List.keymember?(turn[:unheard_steers] || [], uuid, 0)
+    end
+
+    turn = loaded(turn, state.thread_id)
+    load = %{base: ConversationLoad.none(), sent: Enum.filter(turn.load.sent, unread?)}
+    record_load(%{state | turn: %{turn | load: load}})
+  end
+
+  # The turn's prompt never reached the conversation, which holds what it did before.
+  defp unsent_load(%{turn: %{load: load} = turn} = state),
+    do:
+      record_load(%{
+        state
+        | turn: %{turn | load: %{load | sent: List.keydelete(load.sent, :prompt, 0)}}
+      })
+
+  defp unsent_load(state), do: state
+
+  # A turn's start records its own (`HalC2.Orchestration.TurnWriter`).
+  defp record_load(%{turn: turn} = state) do
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(
+          stream,
+          "provider-turn",
+          turn.ids.provider_turn,
+          &(&1 && Map.put(&1, "conversationLoad", ConversationLoad.total(turn.load)))
+        )
+      ]
+    end)
+
+    state
+  end
+
   # Native `/clear` goes on in a new session (Upstream #35054). Where the turn would
   # resume the conversation (`:head`, `:resumed_at`) is a message of the session it
   # left, which a rewind to the turn would ask the new one to resume at (#3320): the
@@ -6766,6 +6837,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     # run before it ends: no answer or usage report follows, so the handoff's room
     # keeps no reserve for one (`HalC2.Orchestration.Handoff.room/3`).
     if opts[:never_started] do
+      unsent_load(state)
+
       commit(state, fn stream ->
         [
           Orchestration.upsert(
