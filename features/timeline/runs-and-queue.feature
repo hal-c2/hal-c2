@@ -167,6 +167,13 @@ Feature: Runs, interruptions and the queue
       | sent as a steer                      | marked "Steered the active turn"                                    |
       | queued and later promoted to a steer | marked "Originally queued, then promoted to steer the active turn" |
 
+  # The MC says when a provider holds a steer its running turn has not read yet.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A steer the agent has not read yet says it is waiting
+    Given the provider took the user's steer but the running turn has not read it
+    Then the message is marked as waiting for the agent to read it
+    And once the agent reads it the message is marked "Steered the active turn"
+
   @shared @priority-high
   Scenario: A reply that finished before a steer stays the turn's answer
     Given the agent finished its reply
@@ -188,7 +195,7 @@ Feature: Runs, interruptions and the queue
     When the run ends interrupted without a steer
     Then what the agent had written is not folded as cut off
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A queued run that starts after a steer shows in a thread with only recent history loaded
     Given a thread with only its recent history loaded has a queued follow-up
     And a steer sent after it ran first
@@ -445,7 +452,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #23814: a command the MC had finished still showed as running from the client's
   # saved copy of the thread, and Stop did not clear it.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Stop clears commands the MC already finished
     Given the client's saved copy of "Fix checkout" shows "npm test" running
     And the MC finished "npm test" long ago
@@ -988,7 +995,7 @@ Feature: Runs, interruptions and the queue
   # rest. The end of the timeline now reads past, now, next; the composer keeps what affects sending.
 
   # Upstream #28810: Resume thread was still offered when a run ended with an unresolved approval or runtime request, and clicking it always failed.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Resume thread is hidden while a runtime request is still pending
     Given a thread's latest run ended while an approval or user-input request is still pending
     Then the "Resume thread" action is hidden until the pending request is resolved

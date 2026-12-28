@@ -5,6 +5,7 @@ import { expect } from "bun:test";
 import type { ServerProvider } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
+import { THEME } from "../../../src/theme.ts";
 import { PROVIDERS } from "../fakeClient.ts";
 import {
   findObject,
@@ -192,4 +193,32 @@ step("it is not folded into the tool calls", async (ctx: TurnWorld) => {
   expect(work).not.toContain("Lint finished");
   expect(work).not.toMatch(/update/i);
   expect(itemsOf(ctx, "notice").filter((item) => item.key === NOTICE)).toHaveLength(1);
+});
+
+step(
+  "a Pi extension's {word} notification {string} appears in the thread",
+  async (ctx: TurnWorld, tone: string, message: string) => {
+    await startRun(ctx, 60);
+    await addItem(ctx, "system_notice", {
+      id: NOTICE,
+      title: message,
+      message,
+      origin: "extension",
+      tone,
+    });
+  },
+);
+
+/** The mark before a notice: its character and the color it is drawn in. */
+const MARKS: Record<string, readonly [string, "dim" | "warning"]> = {
+  information: ["•", "dim"],
+  "a warning, in orange": ["⚠", "warning"],
+};
+
+step(/^the notice is marked as (.+)$/, async (ctx: TurnWorld, mark: string) => {
+  const [sign, color] = MARKS[mark]!;
+  expect(noticeLines(ctx)).toEqual([`${sign} Lint finished`]);
+  expect(await snapshot(ctx)).toContain(`${sign} Lint finished`);
+  const [first] = shownItems(ctx).find((item) => item.key === NOTICE)!.lines;
+  expect(first!.text.chunks[0]!.fg).toEqual(THEME[color]);
 });

@@ -1488,8 +1488,13 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
 /** An extension's notification on its own: every line of it, wrapped under its mark. */
 function noticeLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
   const message = typeof entry.item?.message === "string" ? entry.item.message : entry.label;
+  // MCs between #4267 and `tone` saved a warning as the notice's level.
+  const warns = entry.item?.tone === "warning" || entry.item?.level === "warning";
+  const mark = warns
+    ? chunk("⚠ ", { fg: ctx.palette.warning })
+    : chunk("• ", { fg: ctx.palette.dim });
   return wrapCells(message, Math.max(1, ctx.width - 2)).map((text, index) =>
-    line(styled(chunk(index === 0 ? "• " : "  ", { fg: ctx.palette.dim }), chunk(text))),
+    line(styled(index === 0 ? mark : chunk("  "), chunk(text))),
   );
 }
 
@@ -1566,9 +1571,12 @@ function pushFoldable(
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
     const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
-    const marker = (message as { steerPending?: boolean }).steerPending
+    const steer = message as { steerPending?: boolean; steerWaiting?: boolean };
+    const marker = steer.steerPending
       ? `Waiting for ${ctx.agentName} to take this steer`
-      : intentMarker((message as { intent?: TuiMessageIntent }).intent);
+      : steer.steerWaiting
+        ? `Waiting for ${ctx.agentName} to read this steer`
+        : intentMarker((message as { intent?: TuiMessageIntent }).intent);
     const outgoing = (message as { outgoing?: OutgoingRow }).outgoing;
     const canCollapse = shouldCollapseUserMessage(rawBody);
     const expanded = ctx.view.expandedMessages.has(message.id);

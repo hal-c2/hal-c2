@@ -37,6 +37,10 @@ import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
+  ThreadHistoryController,
+  threadHistoryControllerLayer,
+} from "../state/threadHistoryController.ts";
+import {
   archiveThread,
   cancelQueuedRun,
   createProject,
@@ -1135,6 +1139,31 @@ describe("V2 environment commands", () => {
         },
       ]);
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
+  it.effect("a Stop that finds nothing left to stop hands the open thread what ended", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        projection: v2Projection,
+      });
+      const controller = yield* ThreadHistoryController;
+      const adopted: OrchestrationV2ThreadProjection[] = [];
+      yield* controller.register(TARGET.environmentId, v2ThreadId, {
+        loadEarlier: () => Effect.succeed({ _tag: "noop" }),
+        adoptEnded: (mc) => Effect.sync(() => void adopted.push(mc)),
+      });
+
+      const result = yield* interruptThreadTurn({ threadId: v2ThreadId }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+
+      expect(result).toEqual({ sequence: 0 });
+      expect(commands).toEqual([]);
+      expect(adopted).toEqual([v2Projection]);
+    }).pipe(Effect.provide([TEST_CRYPTO_LAYER, threadHistoryControllerLayer])),
   );
 
   it.effect("stops a thread with no run by sending the user's Stop without a run", () =>

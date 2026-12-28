@@ -8,8 +8,8 @@
 // the MC unreachable (no socket URL is minted), hold events back, cut a
 // catch-up after its first frame, send a `resync`, and take the thread's MC out
 // of the cluster and back. It records each stream `sub` so steps can check what
-// the client asked for and what it was sent. The real MC is covered by
-// `mix features` (mc/streams/*.feature).
+// the client asked for and what it was sent, and each command it was given. The
+// real MC is covered by `mix features` (mc/streams/*.feature).
 import type { ServerWebSocket } from "bun";
 
 import { applyPatch, type Patch } from "../../../../packages/client-runtime/src/v3/patch.ts";
@@ -99,6 +99,8 @@ export interface FakeThreadMc {
   readonly origin: string;
   readonly environmentId: string;
   readonly subs: StreamSub[];
+  /** The commands the client sent (`orchestration.dispatchCommand`), all accepted. */
+  readonly commands: Entity[];
   /** The newest sequence in the log. */
   readonly head: number;
   /** How many subscriptions follow the thread now. */
@@ -128,6 +130,7 @@ const UNTIL_TIMEOUT_MS = 10_000;
 export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   const log: ThreadEvent[] = [];
   const subs: StreamSub[] = [];
+  const commands: Entity[] = [];
   const live = new Set<Live>();
   const sockets = new Set<ServerWebSocket<SocketData>>();
   let unreachable = false;
@@ -269,7 +272,20 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
       message: (ws, raw) => {
         const frame = JSON.parse(String(raw)) as Entity & { t: string; id?: number };
         if (frame.t === "ping") send(ws, { t: "pong" });
-        if (frame.t === "rpc") send(ws, { t: "rpc.error", id: frame.id, error: "unsupported" });
+        if (frame.t === "rpc") {
+          const { id } = frame;
+          const payload = frame.payload as Entity;
+          if (frame.method === "hal-c2.threadRows" && payload.threadId === options.threadId) {
+            const result = { rows: snapshotRows(), next: null, offset: head(), at: Date.now() };
+            send(ws, { t: "rpc.result", id, result });
+          } else if (frame.method === "orchestration.dispatchCommand") {
+            commands.push(payload);
+            send(ws, { t: "rpc.result", id, result: { sequence: head() } });
+            changed();
+          } else {
+            send(ws, { t: "rpc.error", id, error: "unsupported" });
+          }
+        }
         if (frame.t === "unsub") {
           for (const entry of live)
             if (entry.ws === ws && entry.id === frame.id) live.delete(entry);
@@ -297,6 +313,7 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     origin,
     environmentId: options.environmentId,
     subs,
+    commands,
     get head() {
       return head();
     },

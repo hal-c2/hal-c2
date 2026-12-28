@@ -26,6 +26,7 @@ import {
   itemsOf,
   lastOf,
   linesOf,
+  messageItem,
   NOW_MS,
   setItem,
   settleRun,
@@ -39,6 +40,7 @@ import { findObject, geometry, pressKey, settle as settleWorld, snapshot } from 
 import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
 import { PNG } from "./appearance.steps.ts";
 import { callsTo, composer } from "./composer.steps.ts";
+import { steerInto } from "./queue-steer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -80,6 +82,36 @@ step("the message is not marked", async (ctx: TurnWorld) => {
   }
   expect(await snapshot(ctx)).not.toContain("Queued behind the active turn");
 });
+
+const WAITING_STEER = "Keep the old prices";
+
+step(
+  "the provider took the user's steer but the running turn has not read it",
+  async (ctx: TurnWorld) => {
+    const run = await startRun(ctx);
+    await steerInto(ctx, WAITING_STEER, run, { steerWaiting: true });
+  },
+);
+
+step("the message is marked as waiting for the agent to read it", async (ctx: TurnWorld) => {
+  const waiting = "Waiting for the agent to read this steer";
+  expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).toContain(waiting);
+  expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).not.toContain(
+    "Steered the active turn",
+  );
+  expect(await snapshot(ctx)).toContain(waiting);
+});
+
+step(
+  "once the agent reads it the message is marked {string}",
+  async (ctx: TurnWorld, marker: string) => {
+    const steer = ctx.turns!.messages.find((message) => message.text === WAITING_STEER)!;
+    delete steer.steerWaiting;
+    await sync(ctx);
+    expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).toContain(marker);
+    expect(await snapshot(ctx)).not.toContain("to read this steer");
+  },
+);
 
 // --- Sent attachments ----------------------------------------------------------------
 

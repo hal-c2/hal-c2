@@ -902,8 +902,8 @@ export interface TuiThreadExtras {
   /** The latest run failed on a usage limit. */
   readonly usageLimited?: boolean;
   /**
-   * The stopped run a Resume continues: the latest run was stopped and none is active
-   * (`message.dispatch` with `manualContinuationOfRunId`).
+   * The stopped run a Resume continues: the latest run was stopped, none is active and no
+   * request waits for an answer (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
   /** The provider instance that had taken that run's request; absent while none had. */
@@ -1278,10 +1278,16 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     projection.runs.flatMap((run) => (run.freshSession ? [run.userMessageId as string] : [])),
   );
   const intents = new Map<string, TuiMessageIntent>();
+  // When a message that did not start its turn at once reached the agent: one that waited in
+  // the queue keeps the time it was queued as its own.
+  const wentOut = new Map<string, string>();
   for (const turnItem of projection.turnItems) {
     if (turnItem.type !== "user_message") continue;
     const intent = turnItem.inputIntent;
-    if (intent !== "turn_start") intents.set(turnItem.messageId as string, intent);
+    if (intent === "turn_start") continue;
+    intents.set(turnItem.messageId as string, intent);
+    const at = nullableIso(turnItem.startedAt);
+    if (at !== null) wentOut.set(turnItem.messageId as string, at);
   }
   // A reply a steer interrupted mid-way: the MC names the steer on the run it cut off
   // (a stop, a crash or a restart of the MC leaves no such mark).
@@ -1487,12 +1493,17 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         ? { sentByHalC2: true }
         : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
+      ...(wentOut.has(message.id) ? { wentOutAt: wentOut.get(message.id)! } : {}),
       ...(freshFrom.has(message.id) ||
       (message.freshSession && message.runId !== null && queuedRuns.has(message.runId))
         ? { startsSession: true }
         : {}),
       // The provider has not taken this steer yet.
       ...(message.steer === "pending" ? { steerPending: true } : {}),
+      // It has, and the running turn has yet to read it.
+      ...(message.steerWaiting === true || message.steer === "waiting"
+        ? { steerWaiting: true }
+        : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       ...(message.role === "assistant" && message.runId !== null && served.has(message.runId)
         ? { servedModel: served.get(message.runId)! }
@@ -1573,7 +1584,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
     ...(startingAs === null ? {} : { startingAs }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
-    ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
+    // A request the ended run left open is answered first: a Resume would leave it behind.
+    ...(latestRun?.status === "interrupted" &&
+    !projection.runs.some(isActiveRun) &&
+    !projection.runtimeRequests.some((request) => request.status === "pending")
       ? {
           resumableRunId: latestRun.runId as string,
           ...takenBy(projection, latestRun.runId),

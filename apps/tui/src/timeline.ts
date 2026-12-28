@@ -277,7 +277,8 @@ function deriveTurnFolds(
 }
 
 /**
- * Interleave messages and work-log entries by createdAt, group consecutive tool
+ * Interleave messages and work-log entries by createdAt (a queued message by when it
+ * went out: what ran while it waited stands before it), group consecutive tool
  * calls, and fold settled turns behind a "Worked for <duration>" row. Stable: on
  * a timestamp tie, messages sort before work entries.
  */
@@ -289,7 +290,7 @@ export function deriveTimelineEntries(
   const ordered: OrderedItem[] = [
     ...messages.map((message): OrderedItem => ({
       id: message.id,
-      createdAt: message.createdAt,
+      createdAt: (message as { readonly wentOutAt?: string }).wentOutAt ?? message.createdAt,
       turnId: message.turnId,
       message,
       entry: null,

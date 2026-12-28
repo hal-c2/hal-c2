@@ -544,7 +544,7 @@ Feature: Follow-ups while the agent is working
     And "c" is still queued and not shown in the conversation
 
   # Upstream #26355: a message that went back to the queue can be sent now again.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A queued message that returned to the queue can be sent now again
     Given the user sent "a" now from the queue and it went back to the queue
     When the user sends "a" now again

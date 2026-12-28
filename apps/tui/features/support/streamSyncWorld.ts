@@ -38,6 +38,10 @@ export interface Synced {
   readonly mc: FakeThreadMc;
   /** The cluster's member holding the thread joins (true) or leaves (false) it. */
   readonly setMemberConnected: ((connected: boolean) => Promise<void>) | null;
+  /** The client following the thread. */
+  client: TuiClient;
+  /** The app is started again: a client that remembers nothing opens the thread. */
+  reopen(): Promise<void>;
   page: TuiThreadPage | null;
   /** Timeline lines once the client first showed the thread. */
   shownBefore: string[];
@@ -171,6 +175,16 @@ export async function synced(
   const state: Synced = {
     mc,
     setMemberConnected,
+    client,
+    reopen: async () => {
+      stop();
+      await state.client.dispose();
+      state.page = null;
+      state.client = connect(cluster ? MEMBER_ENVIRONMENT : HOME_ENVIRONMENT);
+      stop = follow();
+      await state.until(() => state.page !== null, "the thread in the reopened app");
+      await settle(ctx);
+    },
     page: null,
     shownBefore: [],
     replyLines: 10,
@@ -191,16 +205,18 @@ export async function synced(
       }),
   };
   ctx.synced = state;
-  const stop = client.subscribeThread(threadId, (thread: OrchestrationThread, page) => {
-    ctx.thread = thread;
-    ctx.page = page;
-    state.page = page;
-    ctx.fake!.emitThread(thread, page);
-    for (const waiter of waiters) waiter();
-  });
+  const follow = () =>
+    state.client.subscribeThread(threadId, (thread: OrchestrationThread, page) => {
+      ctx.thread = thread;
+      ctx.page = page;
+      state.page = page;
+      ctx.fake!.emitThread(thread, page);
+      for (const waiter of waiters) waiter();
+    });
+  let stop = follow();
   ctx.cleanups.push(async () => {
     stop();
-    await client.dispose();
+    await state.client.dispose();
     mc.stop();
   });
   await state.until(() => mc.subs.length > 0 && state.page !== null, "the thread from the MC");

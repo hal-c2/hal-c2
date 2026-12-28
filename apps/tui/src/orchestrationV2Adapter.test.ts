@@ -375,6 +375,36 @@ describe("orchestration V2 TUI presentation", () => {
     });
   });
 
+  it("says when a message that waited in the queue went out, and not when a turn's first one did", () => {
+    const later = DateTime.add(now, { minutes: 5 });
+    const [message, { item }] = [
+      { threadId, nodeId: null, role: "user", text: "a", attachments: [], streaming: false },
+      projection().visibleTurnItems[0]!,
+    ];
+    const wentOut = (inputIntent: string) => {
+      const [shown] = presentTuiThread({
+        ...projection(),
+        messages: [{ ...message, id: "m", runId: "run-1", createdAt: now, updatedAt: now }],
+        turnItems: [
+          {
+            ...item,
+            type: "user_message",
+            messageId: "m",
+            text: "a",
+            inputIntent,
+            startedAt: later,
+          },
+        ],
+      } as never).messages;
+      expect(shown!.createdAt).toBe(DateTime.formatIso(now));
+      return (shown as { wentOutAt?: string }).wentOutAt;
+    };
+    expect(wentOut("queued_turn")).toBe(DateTime.formatIso(later));
+    expect(wentOut("promoted_queued_to_steer")).toBe(DateTime.formatIso(later));
+    // One sent while its worktree was being made began before the turn did.
+    expect(wentOut("turn_start")).toBeUndefined();
+  });
+
   describe("text that holds escape sequences", () => {
     const DIRTY = "\x1b[31mred\x1b[0m\x07 \x1b]0;title\x07done";
     const CLEAN = "red done";
