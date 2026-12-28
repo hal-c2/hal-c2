@@ -3675,6 +3675,15 @@ Feature: Reviewing a pull request
     Then nothing fails
     And the comment shows no heart from the user
 
+  # The award was there when the list was read and gone by the time it was deleted: on
+  # the host, or from another client, between the two calls.
+  @mc @priority-low
+  Scenario: A reaction removed on the host while it is being taken back is not an error
+    Given the user's heart on a comment of a GitLab merge request is deleted between the read and the delete
+    When the user takes the heart back
+    Then nothing fails
+    And the MC asked GitLab to delete that award
+
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (setReaction, reviewCommentId)
   @mc @priority-low
   Scenario: A reaction to a Forgejo review goes to the comment the review made
@@ -4169,6 +4178,15 @@ Feature: Reviewing a pull request
     Given a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page
     When the user removes that reaction
     Then the MC pages through the award list until it locates and deletes the viewer's award
+
+  # Upstream #30700, further out: past the pages the MC reads, saying the reaction is gone
+  # would leave it in place without a word.
+  @mc @priority-low
+  Scenario: A reaction past the awards the MC reads is not reported as gone
+    Given a GitLab note has more award emojis than the MC reads and the viewer's is past them
+    When the user removes that reaction
+    Then taking it back fails with "GitLab lists too many reactions to find yours."
+    And no award is deleted
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.

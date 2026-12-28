@@ -1222,7 +1222,7 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp unaward(project, path, name) do
     with {:ok, viewer} <- award_viewer(project),
-         {:ok, awards, _whole?} <- pages(project, path) do
+         {:ok, awards, whole?} <- pages(project, path) do
       own =
         Enum.find(awards, fn award ->
           is_map(award) and down(award["name"]) == name and
@@ -1231,11 +1231,27 @@ defmodule HalC2.PullRequests.GitLab do
 
       case own do
         %{"id" => id} when is_integer(id) ->
-          with {:ok, _} <- glab(project, ["api", "#{path}/#{id}", "--method", "DELETE"]), do: :ok
+          delete_award(project, "#{path}/#{id}")
+
+        # Past the pages `pages/2` reads, the viewer's award may be one of those never
+        # listed, and answering that it is gone would leave it in place without a word.
+        _ when not whole? ->
+          {:error, {:failed, "GitLab lists too many reactions to find yours."}}
 
         _ ->
           :ok
       end
+    end
+  end
+
+  # An award deleted on the host between the list and this call is gone either way, so its
+  # own 404 is nothing left to delete; a merge request or project that cannot be read
+  # fails before here, in `award_viewer/1` and `pages/2`.
+  defp delete_award(project, path) do
+    case glab(project, ["api", path, "--method", "DELETE"]) do
+      {:ok, _} -> :ok
+      {:error, {:not_found, _}} -> :ok
+      error -> error
     end
   end
 

@@ -730,6 +730,50 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
   end
 
+  step "the user's heart on a comment of a GitLab merge request is deleted between the read and the delete",
+       context do
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> awards(12, [[award(901, "heart", "tanuki")]])
+    # The award is listed, and gone from the host by the time the MC deletes it by id.
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["/notes/12/award_emoji/901", "--method", "DELETE"],
+      "exit" => 1,
+      "stderr" => @missing
+    })
+    |> World.cli_rules(given_awards(12, []))
+  end
+
+  step "the MC asked GitLab to delete that award", context do
+    assert [%{"args" => deleted}] = World.cli_calls(context, "--method DELETE")
+    assert Enum.join(deleted, " ") =~ "/notes/12/award_emoji/901"
+    context
+  end
+
+  step "a GitLab note has more award emojis than the MC reads and the viewer's is past them",
+       context do
+    others = for id <- 1..100, do: award(id, "heart", "bo")
+
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    # Ten full pages, the bound `pages/2` stops at, and the viewer's award on none of them.
+    |> awards(12, List.duplicate(others, 10))
+  end
+
+  step "taking it back fails with {string}", %{args: [reason]} = context do
+    assert {:error, _, _} = context.reply
+    assert told(context) =~ reason
+    context
+  end
+
+  step "no award is deleted", context do
+    assert World.cli_calls(context, "--method DELETE") == []
+    context
+  end
+
   # --- the merge request ------------------------------------------------------------------
 
   # A project on gitlab.com with merge request 7, or `number`, on a GitLab that keeps what
