@@ -234,6 +234,7 @@ export function fakeClient({
   deleteThread = async () => {},
   settleThread = async () => {},
   unsettleThread = async () => {},
+  restoreThreadPlace = async () => {},
   setThreadAutoSettle = async () => {},
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
@@ -320,6 +321,7 @@ export function fakeClient({
   readonly deleteThread?: TuiClient["deleteThread"];
   readonly settleThread?: TuiClient["settleThread"];
   readonly unsettleThread?: TuiClient["unsettleThread"];
+  readonly restoreThreadPlace?: TuiClient["restoreThreadPlace"];
   readonly setThreadAutoSettle?: TuiClient["setThreadAutoSettle"];
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
@@ -686,6 +688,7 @@ export function fakeClient({
     deleteThread,
     settleThread,
     unsettleThread,
+    restoreThreadPlace,
     setThreadAutoSettle,
     snoozeThread,
     unsnoozeThread,

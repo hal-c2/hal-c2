@@ -39,6 +39,8 @@ a notification with **Undo** for five seconds. Undo restores the thread's previo
 state, including its pinned position, and reopens an archived thread you were
 viewing. `mod+z` triggers the most recent Undo when no text field is focused; see
 [Keybindings](./keybindings.md#commands-with-special-behavior).
+In the terminal client, **Undo settle** in the command palette brings back the thread
+you settled last, to the place it had.
 
 On desktop, you can also drag files from your computer onto any thread row:
 the thread opens and the files are attached in its composer, ready for

@@ -249,6 +249,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
+    activeOrderKey: thread.activeOrderKey ?? null,
     titleRegeneration:
       thread.titleRegeneration == null
         ? null
@@ -1367,6 +1368,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
+    activeOrderKey: thread.activeOrderKey ?? null,
     titleRegeneration:
       thread.titleRegeneration == null
         ? null

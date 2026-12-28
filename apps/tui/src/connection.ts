@@ -92,6 +92,8 @@ import {
   interruptibleThreadRun,
   markThreadUnread as markThreadUnreadOp,
   respondToThreadApproval,
+  pinThread,
+  reorderActiveThread,
   respondToThreadUserInput,
   allowSandboxHost,
   resumeThreadQueue,
@@ -969,6 +971,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly settleThread: (threadId: ThreadId) => Promise<void>;
   /** Return a settled thread to Active, pinned there until real activity clears the pin server-side. */
   readonly unsettleThread: (threadId: ThreadId) => Promise<void>;
+  /** Put a thread back where the user had it among the pinned or the active threads (settling clears it). */
+  readonly restoreThreadPlace: (
+    threadId: ThreadId,
+    place: { readonly pinned: boolean; readonly orderKey: string | null },
+  ) => Promise<void>;
   /** Turn automatic settlement off (`enabled: false`) or back on for one thread; settling by hand still works. */
   readonly setThreadAutoSettle: (threadId: ThreadId, enabled: boolean) => Promise<void>;
   /** Hide the thread until `snoozedUntil` (ISO); the server refuses one that waits on the user. */
@@ -1753,6 +1760,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     unsettleThread: (threadId) =>
       runtime.runPromise(unsettleThreadOp({ threadId, reason: "user" }).pipe(Effect.asVoid)),
+
+    restoreThreadPlace: async (threadId, { pinned, orderKey }) => {
+      const key = orderKey === null ? {} : { orderKey };
+      if (pinned) await runtime.runPromise(pinThread({ threadId, ...key }));
+      else if (orderKey !== null) {
+        await runtime.runPromise(reorderActiveThread({ threadId, orderKey }));
+      }
+    },
 
     setThreadAutoSettle: (threadId, enabled) =>
       runtime.runPromise(setThreadAutoSettleOp({ threadId, enabled }).pipe(Effect.asVoid)),
