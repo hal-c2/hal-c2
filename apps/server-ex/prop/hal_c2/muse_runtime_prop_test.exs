@@ -987,8 +987,23 @@ defmodule HalC2.MuseRuntimePropTest do
 
     ended = Map.merge(ended, %{"visibleOutput" => "About edit #{n}.", "revision" => 2})
     heard("item/started", %{"item" => item})
+    flush()
+    asked = edits(current())[n]
     heard("item/completed", %{"item" => Map.merge(item, ended)})
-    reply({:ok, %{}}, [])
+    # Until Muse made it, an edit is only something Muse was asked for.
+    asked? = asked == {"running", nil, {nil, nil}, nil, nil}
+    reply(if(asked?, do: {:ok, %{}}, else: {:error, asked}), [])
+  end
+
+  # What each file Muse edited shows, by number.
+  defp edits(state) do
+    for %{"type" => "file_change", "fileName" => "f" <> n} = item <-
+          StreamState.list(state, "turn-item"),
+        into: %{},
+        do:
+          {String.to_integer(n),
+           {item["status"], item["diffStr"], {item["additions"], item["deletions"]},
+            item["output"], item["failure"]}}
   end
 
   def child_asks(msg, id) do
@@ -1600,16 +1615,7 @@ defmodule HalC2.MuseRuntimePropTest do
           do: msg
         ),
       told: told(),
-      edits:
-        for(
-          %{"type" => "file_change", "fileName" => "f" <> n} = item <-
-            StreamState.list(state, "turn-item"),
-          into: %{},
-          do:
-            {String.to_integer(n),
-             {item["status"], item["diffStr"], {item["additions"], item["deletions"]},
-              item["output"], item["failure"]}}
-        ),
+      edits: edits(state),
       # The runs whose entry reads that Muse is retrying.
       retrying:
         for(
