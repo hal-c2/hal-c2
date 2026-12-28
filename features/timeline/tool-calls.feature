@@ -172,7 +172,7 @@ Feature: Tool calls and file changes
     Then the details show the second reply's output
 
   # Upstream #16284: the live row also says what the agent is thinking about.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: The live row shows the first sentence of the agent's latest thought
     Given the agent is running a tool call in the running turn
     When the agent thinks "Checking the tax tables first. Then the cart."
@@ -346,7 +346,7 @@ Feature: Tool calls and file changes
       | hal_c2_thread_read completed      |
 
   # Upstream #13140: a thread read names the thread by its title now and links to it.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario Outline: Reading another thread names that thread
     Given the agent <state> HAL-C2's thread-reading tool on thread "t2"
     And "t2" is titled "Fix checkout"
@@ -359,7 +359,7 @@ Feature: Tool calls and file changes
       | called            | Read thread “Fix checkout”       |
       | failed to call    | Failed to read thread “Fix checkout” |
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario Outline: A thread read on a thread the client cannot show stays generic
     Given the agent called HAL-C2's thread-reading tool on thread "t2"
     And "t2" is <state>
@@ -486,7 +486,7 @@ Feature: Tool calls and file changes
     And once the command ends the output is replaced by the output the thread kept
 
   # Upstream #19810: the Running banner offers the full command when its title is clipped.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A background command too long for the Running banner can be read in full
     Given the agent runs a background command too long for the Running banner
     When the user asks for the command's details from the banner
@@ -537,7 +537,7 @@ Feature: Tool calls and file changes
     Then it is sent the whole kept output instead of the missed parts, at most every 500 ms
     And what it shows afterwards matches what a client that kept up shows
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Progress bars in command output show only their latest frame
     Given the agent's command draws a progress bar that redraws its line
     When the user opens the command's details
@@ -545,7 +545,7 @@ Feature: Tool calls and file changes
     And the output's colours are shown
     And other terminal control codes are not shown
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Coloured command output stays readable
     Given the agent's command prints dark text on a dark background
     When the user opens the command's details
@@ -553,7 +553,7 @@ Feature: Tool calls and file changes
 
   # Upstream #21542: extended underline codes were read as unrelated codes, so a curly
   # underline turned text italic and an underline colour reset bold and red.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: Underline styles in command output leave the other styles alone
     Given the agent's command prints bold red text and then <code>
     When the user opens the command's details
@@ -570,7 +570,7 @@ Feature: Tool calls and file changes
 
   # Upstream #29736: a control code with a fractional or unsupported parameter threw or dropped
   # earlier output.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A control code with parameters the output does not support leaves the text alone
     Given the agent's command prints "a", "b" and "c" on three lines, then <code>, then "X"
     When the user opens the command's details
@@ -583,7 +583,7 @@ Feature: Tool calls and file changes
       | a cursor move with a colon parameter          |
 
   # Upstream #30479: a title sequence left open before the next escape swallowed the rest of the line.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Text after a title sequence left open still shows
     Given the agent's command sets a title without ending it, then prints "red" in red
     When the user opens the command's details
@@ -592,7 +592,7 @@ Feature: Tool calls and file changes
 
   # Upstream #30724: only four character-set sequences were read whole; any other escape with
   # intermediate bytes printed its last byte, so "before ESC#8 after" read "before8after".
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: An escape sequence with intermediate bytes is hidden whole
     Given the agent's command prints "before", then <sequence>, then "after"
     When the user opens the command's details
@@ -606,7 +606,7 @@ Feature: Tool calls and file changes
       | the multi-byte designation "ESC ( % 5"  |
 
   # Upstream #29737: unsupported erase modes were read as erasing the whole line or display.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: An erase mode the output does not support leaves the text alone
     Given the agent's command prints "a", "b" and "c" on three lines, then <code>, then "X"
     When the user opens the command's details
@@ -815,7 +815,7 @@ Feature: Tool calls and file changes
       | the agent is thinking a long thought without any punctuation    |
 
   # Upstream #27841: a shortened title or work-log label could end in half of an emoji.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A shortened activity label keeps an emoji whole
     Given a tool call's label is too long and has an emoji where it is cut
     When the user looks at its row in the activity log
@@ -832,7 +832,7 @@ Feature: Tool calls and file changes
       | at a provider usage limit that resets at 17:00 | "Usage limit reached. Retry after" that time, without the message      |
       | at a provider usage limit with no reset time  | "Usage limit reached." alone                                           |
   # Upstream #24937: a turn stopped at a usage limit listed every tool call on its own row.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A turn stopped at a usage limit keeps its tool calls grouped
     Given a turn ran 3 commands and then <ended>
     When the user reads the turn
@@ -934,7 +934,7 @@ Feature: Tool calls and file changes
     Then the diff shows only "src/cart.ts"
 
   # Upstream #20101: a file clicked in a completed turn opened the diff with it still collapsed.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A file opened from a turn's changed files is expanded in the diff
     Given the user collapsed "src/cart.ts" in the diff
     When the user opens "src/cart.ts" from a turn's list of changed files
@@ -1138,14 +1138,14 @@ Feature: Tool calls and file changes
     And the details show neither "[image]" nor "No output"
 
   # Upstream #23595: a result with more than eight images showed eight and hid the rest.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A tool result's images past the first eight are marked
     Given a tool call returned ten images
     When the user opens the call's details
     Then the first eight images are shown
     And the other two are each marked "[image]"
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A computer-use or script call reads as the action the agent named
     Given the agent ran a computer-use or JavaScript call titled "Open the billing page"
     When the user looks at the timeline
@@ -1292,7 +1292,7 @@ Feature: Tool calls and file changes
     Then the start of the result is shown as JSON, saying how much was left out
 
   # Upstream #30389: tool results that were JSON showed as plain text.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Tool results that are JSON are highlighted
     Given a tool call whose result is valid JSON
     When the user inspects the call
@@ -1320,7 +1320,7 @@ Feature: Tool calls and file changes
     And it shows the server's logo when the provider supplies one
     And a run of calls to that server groups as "Used Firecrawl integration"
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: An agent's own built-in tools are not shown as an integration
     Given an agent labels its built-in shell and edit tools like MCP tools
     When they are shown
