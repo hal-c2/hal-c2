@@ -8,7 +8,13 @@ import { plural } from "../../../src/host/sections/shared.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { PROVIDERS, thread } from "../fakeClient.ts";
-import { openSection, pageText, paneWords, type SettingsWorld } from "../settingsWorld.ts";
+import {
+  openSection,
+  pageText,
+  paneWords,
+  sectionState,
+  type SettingsWorld,
+} from "../settingsWorld.ts";
 import {
   findObject,
   geometry,
@@ -326,4 +332,155 @@ step("tokens and estimated cost per provider are shown", async (ctx: SettingsWor
   expect(pane).toContain("Claude");
   expect(pane).toContain("$31.75 estimated");
   expect(pane).toContain("Total $37.29 estimated");
+});
+
+// --- What the MC counted of each model -----------------------------------------------------------
+// providers/usage.feature: the buckets as usage_steps.exs finds them.
+
+type ModelRule = { provider?: string; model: string };
+interface ModelFilter {
+  include?: ModelRule[];
+  exclude?: ModelRule[];
+}
+
+interface CountedWorld extends SettingsWorld {
+  /** The environment's own `usageModelFilter` setting. */
+  modelFilter?: ModelFilter;
+}
+
+/** An MC that counted `counted`, kept to the models its filter, or the request's own, names. */
+function countsUsage(
+  ctx: CountedWorld,
+  counted: (day: string) => ReadonlyArray<ReturnType<typeof bucket>>,
+): void {
+  ctx.nowMs = NOW_MS;
+  const fake = ctx.fake ?? useClient(ctx);
+  fake.settings.on("server.getUsageSummary", (payload) => {
+    const {
+      modelFilter,
+      provisional: _,
+      ...input
+    } = payload as {
+      untilDay: string;
+      modelFilter?: ModelFilter;
+      provisional?: boolean;
+    };
+    const filter = modelFilter ?? ctx.modelFilter;
+    const names = (rules: ModelRule[], { provider, model }: ReturnType<typeof bucket>) =>
+      rules.some((rule) => rule.model === model && (rule.provider ?? provider) === provider);
+    return {
+      contractVersion: 6,
+      readAt: iso(NOW_MS),
+      ...input,
+      buckets: counted(input.untilDay).filter(
+        (each) =>
+          (!filter?.include || names(filter.include, each)) && !names(filter?.exclude ?? [], each),
+      ),
+      sources: [],
+      pricing: { status: "fresh", source: "litellm", fetchedAt: iso(NOW_MS), knownModels: 3 },
+      scanDurationMs: 12,
+      ...(filter ? { modelFilter: filter } : {}),
+    };
+  });
+}
+
+step(
+  "a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens",
+  (ctx: SettingsWorld) =>
+    countsUsage(ctx, (day) => [
+      {
+        ...bucket("claude", "claude-mystery-9", day, [960, 8000, 1040], 0.0005),
+        records: 2,
+        unpricedRecords: 1,
+        ...{ unpricedTokens: 9900 },
+      },
+    ]),
+);
+
+/** What the page says of its only model, on the page and on the screen, however it wraps. */
+async function modelLine(ctx: SettingsWorld, model: string): Promise<string> {
+  const page = pageText(ctx).split(/\s+/).join(" ");
+  const line = new RegExp(`${model} · .*?(?= Total | Read usage again)`).exec(page)?.[0] ?? "";
+  expect(line, page).not.toBe("");
+  expect(await paneWords(ctx)).toContain(line);
+  return line;
+}
+
+step("the user opens Usage and inspects that model's details", async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+  expect(await modelLine(ctx, "claude-mystery-9")).toContain("10K tokens");
+});
+
+step(
+  "the unpriced token count is 9,900 rather than a record-share estimate",
+  async (ctx: SettingsWorld) => {
+    // Half of the two turns would be 5,000.
+    expect(await modelLine(ctx, "claude-mystery-9")).toContain(
+      " · 9.90K tokens without a known price",
+    );
+    expect(pageText(ctx)).toContain("The cost leaves out 99.0% of the tokens");
+  },
+);
+
+step(
+  "the cost per million tokens reflects only the 100 priced tokens",
+  async (ctx: SettingsWorld) => {
+    // $0.0005 over 100 tokens; over all 10,000 it would be five cents.
+    expect(await modelLine(ctx, "claude-mystery-9")).toContain(" · $5.00 per 1M · ");
+  },
+);
+
+step(
+  "turns on {string}, {string} and {string} in one environment",
+  (ctx: SettingsWorld, first: string, second: string, third: string) =>
+    countsUsage(ctx, (day) => [
+      bucket("claude", first, day, [1000, 0, 10_000], 1),
+      bucket("claude", second, day, [2000, 0, 20_000], 2),
+      bucket("claude", third, day, [4000, 0, 40_000], 4),
+      bucket("codex", first, day, [8000, 0, 80_000], 8),
+    ]),
+);
+
+step(
+  "that environment's settings include only {string} from Claude",
+  (ctx: CountedWorld, model: string) => {
+    ctx.modelFilter = { include: [{ provider: "claude", model }] };
+  },
+);
+
+step("that environment's settings exclude {string}", (ctx: CountedWorld, model: string) => {
+  ctx.modelFilter = { exclude: [{ model }] };
+});
+
+step(/^the totals count only (.+)$/, async (ctx: CountedWorld, counted: string) => {
+  // What is left of the four turns: 11K tokens for $1, and twice as much each time.
+  const only = counted.endsWith(" from Claude");
+  const models = [...counted.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+  const turns = { "orbit-1": [11, 1], "orbit-2": [22, 2], "drift-9": [44, 4] } as const;
+  const claude = models.map((model) => [model, ...turns[model as keyof typeof turns]] as const);
+  const line = (model: string, thousands: number, cost: number) =>
+    `${model} · ${thousands}K tokens · $${cost}.00 · $90.91 per 1M`;
+  const expected = [
+    ...(only ? [] : [line("orbit-1", 88, 8)]),
+    ...claude.toReversed().map(([model, thousands, cost]) => line(model, thousands, cost)),
+  ];
+  const shown = sectionState(ctx).lines.map((each) => each.trim());
+  expect(shown.filter((each) => /^(orbit|drift)-/.test(each))).toEqual(expected);
+  const claudeCost = claude.reduce((sum, [, , cost]) => sum + cost, 0);
+  expect(shown).toContain(`$${claudeCost}.00 estimated`);
+  if (only) {
+    expect(pageText(ctx)).not.toContain("Codex");
+  } else {
+    expect(shown).toContain(`Total $${claudeCost + 8}.00 estimated`);
+  }
+  const words = await paneWords(ctx);
+  for (const each of expected) {
+    expect(words).toContain(each);
+  }
+  // The environment's own choice counts: the terminal asks for no other.
+  const asked = ctx.fake!.settings.callsTo("server.getUsageSummary");
+  expect(asked.length).toBeGreaterThan(0);
+  for (const { payload } of asked) {
+    expect(payload).not.toHaveProperty("modelFilter");
+  }
 });
