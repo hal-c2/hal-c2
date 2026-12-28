@@ -123,6 +123,25 @@ describe("deriveTimelineEntries", () => {
     expect(rows.map((r) => r.kind)).toEqual(["message", "work"]);
   });
 
+  it("Given a message that waited in the queue, then it stands where it went out", () => {
+    const queued = {
+      ...message("queued", "user", "2026-06-19T00:00:01.000Z"),
+      wentOutAt: "2026-06-19T00:00:05.000Z",
+    };
+    const rows = deriveTimelineEntries(
+      [
+        message("m1", "user", "2026-06-19T00:00:00.000Z"),
+        queued,
+        message("steer", "user", "2026-06-19T00:00:03.000Z"),
+      ],
+      [
+        toolActivity("a1", "2026-06-19T00:00:04.000Z"),
+        toolActivity("a2", "2026-06-19T00:00:06.000Z"),
+      ],
+    );
+    expect(rows.map((r) => r.id)).toEqual(["m1", "steer", "a1", "queued", "a2"]);
+  });
+
   it("Given consecutive tool activities, then they group into one work row", () => {
     const rows = deriveTimelineEntries(
       [
