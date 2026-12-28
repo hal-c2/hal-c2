@@ -1258,7 +1258,7 @@ Feature: Tool calls and file changes
     When the user opens that row
     Then the run's tool calls show below it and close again when it is closed
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Tool inputs that are JSON are highlighted
     Given a tool call whose input is valid JSON
     When the user inspects the call
@@ -1335,7 +1335,7 @@ Feature: Tool calls and file changes
     When they are shown
     Then they keep their command and diff display and are not grouped as an integration
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: An expanded shell command is syntax highlighted
     Given a command row with a chained command, or a script inside a heredoc or a shell wrapper
     When the user expands it
@@ -1635,7 +1635,7 @@ Feature: Tool calls and file changes
     And the heredoc's body is highlighted as Python
   # Upstream #30473: images the agent opened existed only inside the folded tool group, so the user
   # read "I examined the mockups" with nothing to look at.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Images the agent opened stay in view below its folded work
     Given the agent opened "mockups/a.png" and "mockups/b.png" during the turn
     When the turn's work is folded
@@ -1654,7 +1654,7 @@ Feature: Tool calls and file changes
     Then the page reflows to fit the frame rather than running off its edges
   # Upstream #21968: a work row expanded near the composer while reading history kept its output
   # hidden under the composer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Expanding a work row near the composer brings its output into view
     Given the user has scrolled up in the history of "t1"
     And a command's row sits just above the composer
@@ -1662,7 +1662,7 @@ Feature: Tool calls and file changes
     Then the command's whole output is in view above the composer
   # Upstream #34333: an image the agent viewed opened alone, so the user could not step to the
   # others it viewed with it.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: The images an agent viewed together can be stepped through
     Given the agent viewed four images in one step
     When the user opens the second
@@ -1755,14 +1755,14 @@ Feature: Tool calls and file changes
     Then the work log and handoff history both name "report.md"
 
   # Upstream #36321: an image opened in an expanded tool belongs to its group.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: An image opened in an expanded tool belongs to its group
     Given a group of tool calls viewed three images
     When the user opens the second from its expanded call
     Then the user can go back to the first or forward to the third
 
   # Upstream #34332: preserve Unicode during command output overwrites.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Command output overwrites respect wide and combining characters
     Given a command printed "界éa"
     When the command replaces the fourth terminal column with "Z"
@@ -1794,7 +1794,7 @@ Feature: Tool calls and file changes
 
   # Upstream #30806: pretty-printing JSON tool output parsed through JavaScript Number and
   # silently rounded integers beyond 2^53 such as 64-bit IDs.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Tool output displays integers beyond 2^53 without rounding
     Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
     When the work log formats that tool output for display

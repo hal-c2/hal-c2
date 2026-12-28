@@ -95,6 +95,19 @@ export function printableContent(content: string | StyledText): string | StyledT
   return chunks === content.chunks ? content : new StyledText(chunks);
 }
 
+/** A command as it ran, each control character in it as the symbol that stands for it. */
+export const visibleControls = (command: string): string =>
+  CONTROL.test(command)
+    ? command
+        .replaceAll("\r\n", "\n")
+        .replace(/[\u0000-\u0008\u000b-\u001f]/g, (control) =>
+          String.fromCharCode(0x2400 + control.charCodeAt(0)),
+        )
+        .replaceAll("\u007f", "\u2421")
+        // Unicode has no symbols for these.
+        .replace(/[\u0080-\u009f]/g, "\ufffd")
+    : command;
+
 /** Kept as they are: their lines are counted, and the diff they make is cleaned as it is drawn. */
 const SOURCE_FIELDS: ReadonlySet<string> = new Set(["diffStr", "oldStr", "newStr"]);
 
@@ -115,10 +128,14 @@ export function printableEntity<T>(value: T): T {
     const items = value.map(printableEntity);
     if (items.some((item, index) => item !== value[index])) result = items;
   } else if (Object.getPrototypeOf(value) === Object.prototype) {
-    const fields = Object.entries(value).map(
-      ([name, field]) => [name, SOURCE_FIELDS.has(name) ? field : printableEntity(field)] as const,
-    );
     const source = value as Record<string, unknown>;
+    const fields = Object.entries(value).map(([name, field]) => {
+      if (SOURCE_FIELDS.has(name)) return [name, field] as const;
+      // What a command holds is part of what ran.
+      if (name === "input" && source.type === "command_execution" && typeof field === "string")
+        return [name, visibleControls(field)] as const;
+      return [name, printableEntity(field)] as const;
+    });
     if (fields.some(([name, field]) => field !== source[name])) result = Object.fromEntries(fields);
   }
   cleaned.set(value, result);
