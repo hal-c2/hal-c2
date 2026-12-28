@@ -24,9 +24,42 @@ Item {
             loadingEarlier = true;
         }
 
+        // What find in thread asks the shell's model.
+        function indexOf(rowId) {
+            for (let i = 0; i < count; i++)
+                if (get(i).rowId === rowId)
+                    return i;
+            return -1;
+        }
+        function reveal(entryId) {
+            return indexOf(entryId) >= 0 ? entryId : "";
+        }
+        function entryFrom(index) {
+            return get(index).rowId;
+        }
+        function matchesIn(text, query) {
+            const start = text.indexOf(query);
+            return start < 0 ? [] : [{ start: start, length: query.length }];
+        }
+
         // The shell's model copies a message by its row.
         function copy(rowId) {
             return "";
+        }
+    }
+
+    // Another thread's rows.
+    ListModel {
+        id: other
+
+        property string status: "live"
+        property bool hasEarlier: true
+        property bool loadingEarlier: false
+        property int asked: 0
+
+        function loadEarlier() {
+            asked += 1;
+            loadingEarlier = true;
         }
     }
 
@@ -83,6 +116,11 @@ Item {
         }
 
         function init() {
+            timeline.model = rows;
+            timeline.find = null;
+            other.clear();
+            other.asked = 0;
+            other.loadingEarlier = false;
             rows.clear();
             rows.status = "live";
             rows.hasEarlier = false;
@@ -354,6 +392,69 @@ Item {
             page(["a1", "a2", "a3"]);
             wait(100);
             compare(rows.asked, 1);
+            verify(!atStart(view));
+        }
+
+        // A kept copy of the thread's newest turns shows while it loads.
+        function test_home_on_a_thread_still_loading_waits_for_it() {
+            const view = openLong();
+            rows.status = "loading";
+            rows.hasEarlier = true;
+            keyClick(Qt.Key_Home);
+            wait(50);
+            compare(rows.asked, 0);
+            verify(view.nearEnd(), "the view waits where it is");
+            rows.status = "live";
+            tryCompare(rows, "asked", 1);
+            rows.hasEarlier = false;
+            page(["a1", "a2", "first"]);
+            tryVerify(() => atStart(view));
+            wait(50);
+            verify(atStart(view));
+        }
+
+        function test_home_before_any_row_is_here_waits_for_the_thread() {
+            const view = openLong();
+            rows.clear();
+            rows.status = "loading";
+            keyClick(Qt.Key_Home);
+            for (let i = 0; i < 40; i++)
+                rows.append(row("assistant", "loaded" + i, { text: "Loaded " + i }));
+            rows.hasEarlier = true;
+            wait(50);
+            rows.status = "live";
+            tryCompare(rows, "asked", 1);
+            rows.hasEarlier = false;
+            page(["a1", "a2", "first"]);
+            tryVerify(() => atStart(view));
+        }
+
+        function test_what_gives_up_home_while_loading_data() {
+            return [
+                { tag: "End", stop: () => keyClick(Qt.Key_End) },
+                { tag: "the wheel", stop: () => mouseWheel(timeline, 300, 100, 0, 60) },
+                { tag: "find", stop: () => { timeline.find = { query: "Loaded", entryId: "loaded39", occurrence: 0, reveal: 1 }; } },
+                { tag: "another thread", stop: () => { timeline.model = other; } },
+                { tag: "the MC refusing", stop: () => { rows.status = "unreachable"; } }
+            ];
+        }
+
+        function test_what_gives_up_home_while_loading(data) {
+            const view = openLong();
+            rows.status = "loading";
+            rows.hasEarlier = true;
+            for (let i = 0; i < 40; i++)
+                other.append(row("assistant", "other" + i, { text: "Other " + i }));
+            keyClick(Qt.Key_Home);
+            verify(timeline.seekingStart);
+            data.stop();
+            wait(50);
+            verify(!timeline.seekingStart);
+            timeline.model = rows;
+            rows.status = "live";
+            wait(100);
+            compare(rows.asked, 0);
+            compare(other.asked, 0);
             verify(!atStart(view));
         }
     }

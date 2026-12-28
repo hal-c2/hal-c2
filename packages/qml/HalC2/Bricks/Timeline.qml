@@ -248,14 +248,17 @@ Item {
         root.foundOnce = false;
     }
     onLoadingEarlierChanged: Qt.callLater(root.seek)
-    // A thread that was still loading, or whose connection came back.
-    readonly property bool live: root.model !== null && root.model.status === "live"
-    onLiveChanged: Qt.callLater(root.seek)
+    // "live" once a thread that was still loading is here, or its connection
+    // came back; "unreachable" when the MC refuses it or the connection drops.
+    readonly property string modelStatus: root.model?.status ?? ""
+    readonly property bool live: root.modelStatus === "live"
+    onModelStatusChanged: Qt.callLater(root.seek)
 
     // Whether the user asked for the start of a thread whose first turns are
     // not loaded: the view stays where it is while they load, a page at a
-    // time, and goes there once they are here. The MC refusing them, or the
-    // user moving the view, gives it up.
+    // time, and goes there once they are here. A thread that is still loading
+    // is asked for them once it is live. The MC refusing them, or the user
+    // moving the view, gives it up.
     property bool seekingStart: false
 
     // The user has moved the view themselves.
@@ -267,7 +270,7 @@ Item {
     }
 
     function seek() {
-        if (root.seekingStart && !root.loadingEarlier) {
+        if (root.seekingStart && !root.loadingEarlier && root.modelStatus !== "loading") {
             if (root.model?.hasEarlier !== true)
                 view.toStart();
             else if (root.live)
@@ -331,9 +334,13 @@ Item {
             return;
         }
         root.letGo();
-        if (root.live && root.model.hasEarlier === true) {
+        // Nothing to show yet, or a kept copy without the first turns: what is
+        // loading may bring them, and only a live thread can be asked.
+        const waiting = root.modelStatus === "loading" && (view.count === 0 || root.model.hasEarlier === true);
+        if (waiting || (root.live && root.model.hasEarlier === true)) {
             root.seekingStart = true;
-            root.loadEarlier();
+            if (root.live)
+                root.loadEarlier();
         } else {
             view.toStart();
         }
