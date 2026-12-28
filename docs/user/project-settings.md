@@ -173,6 +173,9 @@ folders that cannot be read, and ignored files other than `node_modules` prevent
 Merge cleanup requires the commits to be included in the remote default branch, or a squash-merged
 pull request whose last commit is the worktree's current one.
 
+You can ask an agent in a full-access thread what cleanup would remove from its project and why the
+rest stays, or to run it. It follows the rules you chose and cannot turn one on.
+
 Enable **Delete worktrees with deleted threads** to remove safe worktrees after their last
 thread is deleted, including archived threads and worktrees left by earlier deletions. The
 server waits for sessions and terminals to stop and retries skipped worktrees after restart.

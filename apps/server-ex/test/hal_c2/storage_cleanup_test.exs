@@ -441,7 +441,7 @@ defmodule HalC2.StorageCleanupTest do
       git(nested, ~w(-c user.name=t -c user.email=t@t commit -q -m work))
 
       :ok = HalC2.StorageCleanup.sweep()
-      assert kept(path) == "Has a nested repository (deps/)"
+      assert kept(path) == "Has a nested repository (deps/lib/)"
       assert File.read!(Path.join(path, ".env")) == "SECRET=1\n"
       assert File.read!(Path.join(nested, "work.txt")) == "unpushed\n"
     end
@@ -538,22 +538,71 @@ defmodule HalC2.StorageCleanupTest do
     assert File.read!(Path.join(path, "a.txt")) == "edit\n"
   end
 
-  test "too many untracked entries to look through keep the worktree", %{repo: repo} do
-    settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => "uncommitted-changes"})
-    path = thread(repo, "th-12", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
-    ignore(path, "*.log")
+  # hal-c2#1183: a list of ignored files past 64 KB kept a worktree for good.
+  describe "a long list of ignored files" do
+    # About 100 KB of folder names as git lists them.
+    defp long_names(folder) do
+      for n <- 1..700,
+          do: Path.join(folder, "package-#{String.pad_leading("#{n}", 120, "0")}")
+    end
 
-    # Ignored files don't count under this choice, but the look for nested
-    # repositories reads them all, past its 64 KB limit.
-    for n <- 1..1200,
-        do:
-          File.write!(
-            Path.join(path, "build-output-#{String.pad_leading("#{n}", 40, "0")}.log"),
-            ""
-          )
+    # Committed packages, each with its own dependencies installed.
+    defp installed_packages(path) do
+      for name <- long_names(path) do
+        File.mkdir_p!(Path.join(name, "node_modules"))
+        File.write!(Path.join(name, "package.json"), "{}\n")
+        File.write!(Path.join(name, "node_modules/index.js"), "")
+      end
 
-    :ok = HalC2.StorageCleanup.sweep()
-    assert kept(path) == "Untracked files exceed the inspection limit"
+      git(path, ~w(add .))
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m packages))
+    end
+
+    test "that the choice passes over lets the worktree go", %{repo: repo} do
+      path = thread(repo, "th-12", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+      ignore(path, "*.log")
+      for name <- long_names(path), do: File.write!(name <> ".log", "")
+      settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => "uncommitted-changes"})
+
+      refute File.exists?(path)
+    end
+
+    for choice <- ["any-local-files", "tracked-changes"] do
+      test "of installed dependencies lets the worktree go under #{choice}", %{repo: repo} do
+        path = thread(repo, "th-13", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+        File.write!(Path.join(path, ".gitignore"), "node_modules/\n")
+        installed_packages(path)
+
+        settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => unquote(choice)})
+
+        refute File.exists?(path)
+      end
+    end
+
+    test "still ends at the one file that is not a dependency", %{repo: repo} do
+      path = thread(repo, "th-14", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+      ignore(path, "z.env")
+      File.write!(Path.join(path, ".gitignore"), "node_modules/\nz.env\n")
+      installed_packages(path)
+
+      settings(%{"worktreeOnDelete" => true})
+      assert kept(path) == "Has ignored files (z.env)"
+      assert File.read!(Path.join(path, "z.env")) == "SECRET=1\n"
+    end
+
+    # `git clean -ndx` says nothing of a repository at the worktree's top.
+    test "does not hide a repository at the worktree's top", %{repo: repo} do
+      path = thread(repo, "th-15", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+      ignore(path, "*.log")
+      for name <- long_names(path), do: File.write!(name <> ".log", "")
+      git(path, ~w(init -q zlib))
+      File.write!(Path.join(path, ".gitignore"), "*.log\nzlib/\n")
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -am zlib))
+      settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => "uncommitted-changes"})
+
+      assert kept(path) == "Has a nested repository (zlib/)"
+      assert File.dir?(Path.join(path, "zlib/.git"))
+    end
   end
 
   test "merged-worktree cleanup pools open pull requests and asks per branch only when none is open",
@@ -862,6 +911,370 @@ defmodule HalC2.StorageCleanupTest do
         assert {url, kept?} == {url, kept_by?(context, "host-#{n}", remote, url, false)}
       end
     end
+
+    # A thread whose work was squash-merged: its commit is nowhere but on its branch, and
+    # the host answers for the branch with the pull request merged at that commit.
+    defp squashed(%{repo: repo, tmp_dir: dir} = context, id, extra \\ %{}) do
+      git(repo, ["remote", "set-url", "origin", "git@github.com:acme/repo.git"])
+      path = thread(repo, id, extra)
+      File.write!(Path.join(path, "#{id}.txt"), "#{id}\n")
+      git(path, ~w(add .))
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [id])
+      head = rev(path, "HEAD")
+
+      seed = Path.join(dir, "seed")
+      File.write!(Path.join(seed, "#{id}.txt"), "#{id}\n")
+      git(seed, ~w(add .))
+      git(seed, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ ["#{id} (#4)"])
+      git(seed, ["push", "-q", Path.join(dir, "origin.git"), "main"])
+
+      merged(context, id, head)
+      %{path: path, head: head, branch: "hal-c2/#{id}"}
+    end
+
+    # The host says the pull request of thread `id`'s branch merged with it at `head`.
+    defp merged(%{rules: rules}, id, head) do
+      known = if File.exists?(rules), do: rules |> File.read!() |> JSON.decode!(), else: []
+      pull = github(id, "https://github.com/acme/repo/pull/4", head)
+
+      rule = %{
+        "cmd" => "gh",
+        "args" => ["pr list", "--head hal-c2/#{id}"],
+        "stdout" => [pull]
+      }
+
+      File.write!(
+        rules,
+        JSON.encode!([rule | known] ++ [%{"repository" => "acme/repo", "pulls" => []}])
+      )
+
+      HalC2.PullRequests.Branches.forget()
+    end
+
+    defp rev(cwd, ref) do
+      case System.cmd("git", ["rev-parse", "--verify", "--quiet", ref], cd: cwd) do
+        {out, 0} -> String.trim(out)
+        _ -> nil
+      end
+    end
+
+    defp branch(repo, name), do: rev(repo, "refs/heads/#{name}")
+
+    defp entry(path) do
+      path = Path.expand(path)
+      Enum.find(HalC2.StorageCleanup.report() || [], &(&1["path"] == path))
+    end
+
+    @both %{"worktreeOnMerge" => true, "branchOnMerge" => true}
+
+    test "leaves the branch where it is without the rule for branches", context do
+      work = squashed(context, "sq-off")
+      :ok = HalC2.StorageCleanup.sweep()
+
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == work.head
+      assert entry(work.path)["reason"] == "Pull request was merged"
+      # Nor on a later sweep, with the worktree long gone.
+      :ok = HalC2.StorageCleanup.sweep()
+      assert branch(context.repo, work.branch) == work.head
+      refute entry(work.path)
+    end
+
+    test "takes the branch along under the rule, and the thread gets its commits back",
+         context do
+      work = squashed(context, "sq-1")
+      git(context.repo, ["push", "-q", "origin", work.branch])
+      settings(@both)
+
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == nil
+
+      assert %{"outcome" => "removed", "kind" => "worktree"} = entry = entry(work.path)
+      assert entry["reason"] == "Pull request was merged, and branch hal-c2/sq-1 was deleted"
+      # The host's copy is the host's to delete.
+      assert rev(Path.join(context.tmp_dir, "origin.git"), work.branch) == work.head
+
+      assert :ok = HalC2.Orchestration.restore_worktree("sq-1")
+      assert rev(work.path, "HEAD") == work.head
+      assert {"hal-c2/sq-1\n", 0} = System.cmd("git", ~w(branch --show-current), cd: work.path)
+      assert File.read!(Path.join(work.path, "sq-1.txt")) == "sq-1\n"
+      assert rev(context.repo, "refs/hal-c2/merged-branches/hal-c2%2Fsq-1") == nil
+
+      # Its new work makes it a branch like any other.
+      File.write!(Path.join(work.path, "more.txt"), "more\n")
+      git(work.path, ~w(add .))
+      git(work.path, ~w(-c user.name=t -c user.email=t@t commit -q -m more))
+      :ok = HalC2.StorageCleanup.sweep()
+      assert kept(work.path) == "Not merged"
+
+      # Merged again, it goes again.
+      merged(context, "sq-1", rev(work.path, "HEAD"))
+      :ok = HalC2.StorageCleanup.sweep()
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == nil
+    end
+
+    test "deletes no branch when its rule is on alone, while the worktree is there", context do
+      work = squashed(context, "sq-alone")
+      settings(%{"branchOnMerge" => true})
+
+      assert File.exists?(work.path)
+      assert branch(context.repo, work.branch) == work.head
+    end
+
+    # A worktree removed by any other rule takes only a merged branch along.
+    test "is asked for when another rule removes the worktree", context do
+      deleted = %{"deletedAt" => "2026-01-02T00:00:00.000Z"}
+      work = squashed(context, "sq-deleted", deleted)
+      open = thread(context.repo, "sq-open", deleted)
+      File.write!(Path.join(open, "open.txt"), "open\n")
+      git(open, ~w(add .))
+      git(open, ~w(-c user.name=t -c user.email=t@t commit -q -m open))
+      head = rev(open, "HEAD")
+      settings(%{"worktreeOnDelete" => true, "branchOnMerge" => true})
+
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == nil
+      refute File.exists?(open)
+      assert branch(context.repo, "hal-c2/sq-open") == head
+      assert entry(open)["reason"] =~ "(branch hal-c2/sq-open is kept: Not merged)"
+    end
+
+    test "deletes the branch a gone worktree left behind", context do
+      work = squashed(context, "sq-gone")
+      :ok = HalC2.StorageCleanup.sweep()
+      assert branch(context.repo, work.branch) == work.head
+
+      settings(%{"branchOnMerge" => true})
+      assert branch(context.repo, work.branch) == nil
+
+      assert %{"kind" => "branch", "outcome" => "removed", "reason" => reason} = entry(work.path)
+      assert reason == "Pull request was merged, and branch hal-c2/sq-gone was deleted"
+
+      assert :ok = HalC2.Orchestration.restore_worktree("sq-gone")
+      assert rev(work.path, "HEAD") == work.head
+    end
+
+    test "keeps a left branch that has moved on since the merge", context do
+      work = squashed(context, "sq-moved")
+      :ok = HalC2.StorageCleanup.sweep()
+      tree = rev(context.repo, "#{work.branch}^{tree}")
+      commit = ~w(-c user.name=t -c user.email=t@t commit-tree -m later -p)
+
+      {later, 0} =
+        System.cmd("git", commit ++ [work.head, tree], cd: context.repo)
+
+      later = String.trim(later)
+      git(context.repo, ["branch", "-f", work.branch, later])
+      settings(%{"branchOnMerge" => true})
+
+      assert branch(context.repo, work.branch) == later
+      assert kept(work.path) == "Branch hal-c2/sq-moved is kept: Not merged"
+    end
+
+    test "keeps a branch that moves right before it would go", context do
+      work = squashed(context, "sq-race")
+      main = rev(context.repo, "main")
+      move = fn -> git(context.repo, ["branch", "-f", work.branch, "main"]) end
+      hook({__MODULE__, :at_branch, [move]})
+      settings(@both)
+
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == main
+      assert entry(work.path)["reason"] =~ "is kept: Commit changed since check)"
+    end
+
+    test "keeps a branch checked out in another place, or being rebased there", context do
+      work = squashed(context, "sq-out")
+      :ok = HalC2.StorageCleanup.sweep()
+      other = Path.join(context.tmp_dir, "by-hand")
+      git(context.repo, ["worktree", "add", "-q", other, work.branch])
+      settings(%{"branchOnMerge" => true})
+      assert kept(work.path) == "Branch hal-c2/sq-out is kept: It is checked out"
+
+      # Stopped in a rebase, `git worktree list` shows the checkout as detached.
+      identity = ~w(-c user.name=t -c user.email=t@t)
+      git(context.repo, ~w(fetch -q))
+
+      System.cmd("git", identity ++ ~w(rebase -q --exec false HEAD~1),
+        cd: other,
+        stderr_to_stdout: true
+      )
+
+      assert {"", 0} = System.cmd("git", ~w(branch --show-current), cd: other)
+      :ok = HalC2.StorageCleanup.sweep()
+      assert kept(work.path) == "Branch hal-c2/sq-out is kept: It is checked out"
+      assert branch(context.repo, work.branch) == work.head
+    end
+
+    test "keeps a branch another thread is on, until that one is deleted", context do
+      work = squashed(context, "sq-shared")
+
+      other = %{
+        "id" => "sq-other",
+        "projectId" => "p1",
+        "title" => "other",
+        "branch" => work.branch,
+        "createdAt" => "2026-01-01T00:00:00.000Z"
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("sq-other", :thread, [{"thread", "sq-other", %{"s" => other}}])
+
+      row("sq-other")
+      settings(@both)
+
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == work.head
+      assert entry(work.path)["reason"] =~ "is kept: Another thread is on it)"
+
+      deleted = %{"deletedAt" => "2026-01-02T00:00:00.000Z"}
+
+      {:ok, _} =
+        HalC2.Streams.commit("sq-other", :thread, [{"thread", "sq-other", %{"s" => deleted}}])
+
+      row("sq-other")
+      :ok = HalC2.StorageCleanup.sweep()
+      assert branch(context.repo, work.branch) == nil
+    end
+
+    test "keeps the branch when the rule is turned off right before it would go", context do
+      settings(@both)
+      work = squashed(context, "sq-rule")
+
+      off = fn ->
+        {_, version} = HalC2.Settings.get()
+        only = %{"storageCleanup" => %{"worktreeOnMerge" => true}}
+        {:ok, _} = HalC2.Settings.put(only, version)
+      end
+
+      hook({__MODULE__, :at_branch, [off]})
+      # Its own answer: the changed rules start a sweep with a report of its own.
+      assert [%{"reason" => reason}] = HalC2.StorageCleanup.clean_project("p1", 60_000)
+      assert reason =~ "is kept: Settings changed since check)"
+
+      refute File.exists?(work.path)
+      assert branch(context.repo, work.branch) == work.head
+    end
+
+    test "keeps the project's default branch", context do
+      # A thread that was on `main` in a worktree of its own, now gone.
+      work = squashed(context, "sq-main")
+      :ok = HalC2.StorageCleanup.sweep()
+      git(context.repo, ~w(checkout -q --detach))
+      main = rev(context.repo, "main")
+
+      {:ok, _} =
+        HalC2.Streams.commit("sq-main", :thread, [
+          {"thread", "sq-main", %{"s" => %{"branch" => "main"}}}
+        ])
+
+      row("sq-main")
+      settings(%{"branchOnMerge" => true})
+
+      assert branch(context.repo, "main") == main
+      assert kept(work.path) == "Branch main is kept: It is a default branch"
+    end
+
+    # A name used twice: what the first branch had is not lost to the second.
+    test "never drops the commits kept for an earlier branch of the name", context do
+      work = squashed(context, "sq-name")
+      settings(@both)
+      assert branch(context.repo, work.branch) == nil
+      kept_ref = "refs/hal-c2/merged-branches/hal-c2%2Fsq-name"
+      assert rev(context.repo, kept_ref) == work.head
+
+      git(context.repo, ["branch", work.branch, "main"])
+      merged(context, "sq-name", rev(context.repo, "main"))
+      :ok = HalC2.StorageCleanup.sweep()
+
+      assert branch(context.repo, work.branch) == rev(context.repo, "main")
+      assert rev(context.repo, kept_ref) == work.head
+      assert kept(work.path) =~ "An earlier branch of its name had other commits"
+    end
+
+    # As `delegate_task` leaves one: idle, its run over, never settled, its parent at work.
+    test "removes a delegated worker's worktree although nothing settled it", context do
+      thread(context.repo, "sq-boss")
+
+      worker =
+        Map.merge(lineage("sq-boss"), %{
+          "latestRunStatus" => "completed",
+          "latestRunCompletedAt" => "2026-01-02T00:00:00.000Z"
+        })
+
+      work = squashed(context, "sq-worker", worker)
+      :ok = HalC2.StorageCleanup.sweep()
+
+      assert row("sq-worker")["settledAt"] == nil
+      refute File.exists?(work.path)
+      assert entry(work.path)["reason"] == "Pull request was merged"
+    end
+
+    test "is foretold as the sweep does it, and the foretelling removes nothing", context do
+      gone = squashed(context, "sq-a")
+      :ok = HalC2.StorageCleanup.sweep()
+      merged = squashed(context, "sq-b")
+      open = thread(context.repo, "sq-c")
+      File.write!(Path.join(open, "a.txt"), "edit\n")
+      {_, version} = HalC2.Settings.get()
+      :sys.suspend(HalC2.StorageCleanup)
+      {:ok, _} = HalC2.Settings.put(%{"storageCleanup" => @both}, version)
+
+      assert {foretold, 3} = HalC2.StorageCleanup.preview("p1", 0, 50)
+      assert {[first], 3} = HalC2.StorageCleanup.preview("p1", 0, 1)
+      assert {rest, 3} = HalC2.StorageCleanup.preview("p1", 1, 2)
+      assert [first | rest] == foretold
+
+      assert branch(context.repo, gone.branch) == gone.head
+      assert branch(context.repo, merged.branch) == merged.head
+      assert File.exists?(merged.path)
+      assert File.read!(Path.join(open, "a.txt")) == "edit\n"
+
+      :sys.resume(HalC2.StorageCleanup)
+      _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+
+      verdicts = fn entries, words ->
+        for entry <- entries,
+            into: %{},
+            do: {entry["path"], {words[entry["outcome"]], entry["kind"], entry["reason"]}}
+      end
+
+      assert verdicts.(foretold, %{"remove" => :goes, "keep" => :stays}) ==
+               verdicts.(HalC2.StorageCleanup.report(), %{"removed" => :goes, "kept" => :stays})
+
+      assert {:goes, "branch", _} =
+               verdicts.(foretold, %{"remove" => :goes, "keep" => :stays})[Path.expand(gone.path)]
+    end
+  end
+
+  test "one project's worktrees are cleaned without the others'", %{repo: repo, tmp_dir: dir} do
+    settings(%{"worktreeOnDelete" => true})
+    other = Path.join(dir, "other")
+    git(dir, ["clone", "-q", Path.join(dir, "origin.git"), other])
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "p2",
+        "title" => "Other",
+        "workspaceRoot" => other
+      })
+
+    deleted = %{"deletedAt" => "2026-01-02T00:00:00.000Z"}
+    mine = thread(repo, "th-mine", deleted)
+    theirs = thread(other, "th-theirs", Map.put(deleted, "projectId", "p2"))
+    before = HalC2.StorageCleanup.report()
+
+    assert [%{"outcome" => "removed", "path" => ^mine}] =
+             HalC2.StorageCleanup.clean_project("p1", 60_000)
+
+    refute File.exists?(mine)
+    assert File.exists?(theirs)
+    assert HalC2.StorageCleanup.report() == before
+
+    assert {[%{"path" => ^theirs, "outcome" => "remove"}], 1} =
+             HalC2.StorageCleanup.preview("p2", 0, 10)
   end
 
   test "a thread waiting out a usage limit keeps its unchanged worktree", %{repo: repo} do
@@ -1481,6 +1894,11 @@ defmodule HalC2.StorageCleanupTest do
     do: File.write!(Path.join(path, ".env"), "SECRET=1\n")
 
   def write_env_at_removing(_stage, _path), do: :ok
+
+  @doc false
+  # The worktree is gone and its merged branch about to go: `fun` is the race.
+  def at_branch(fun, :branch, _path), do: fun.()
+  def at_branch(_fun, _stage, _path), do: :ok
 
   defp hook(mfa) do
     Application.put_env(:hal_c2, :storage_cleanup_hook, mfa)

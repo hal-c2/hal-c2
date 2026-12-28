@@ -6,6 +6,7 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Host, World}
@@ -164,6 +165,123 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     World.put_client(context, client)
   end
 
+  step "{string} and {string} have automatic pull on", %{args: [first, second]} = context do
+    root = Host.path(context, "/home/sam/#{second}")
+    File.mkdir_p!(root)
+    World.git!(root, ~w(init -q -b main))
+    commit(root, "init")
+    context = World.create_project(context, second, %{"workspaceRoot" => root})
+
+    Enum.reduce([first, second], context, &(&2 |> auto_pull(&1, true) |> behind(&1)))
+  end
+
+  # The pull stops in its checkout until the scenario lets it go on to fail, so what the
+  # MC does meanwhile does not wait for it. "the MC starts" then boots a whole MC.
+  step "pulling {string} fails", %{args: [project]} = context do
+    gate = Path.join(Mc.tmp_dir(context.mc, "pull"), "gate")
+    {_, 0} = System.cmd("mkfifo", [gate])
+    # Opened both ways, so it waits for no reader: a pull still held ends with the test.
+    ExUnit.Callbacks.on_exit(fn -> System.cmd("sh", ["-c", ~s(echo go 1<>"$1"), "sh", gate]) end)
+
+    context
+    |> refused_part_way(project, "read x < #{sh(gate)}; false")
+    |> Map.put(:pull_gate, gate)
+  end
+
+  @doc """
+  "the MC starts" for a scenario whose automatic pull is held: the whole application,
+  booted in a VM of its own on the scenario's home, since the test's own MC runs its
+  boot tasks one after the other. The boot returns only once the application is up.
+  """
+  def boot_app(context) do
+    Mc.stop(context.mc)
+    peer = Mc.start_peer(context.mc, env: [home: context.mc.home])
+    mc = %{context.mc | port: :erpc.call(peer, HalC2.Web, :port, [])}
+
+    log = Path.join(Mc.tmp_dir(mc, "log"), "mc.log")
+    handler = %{config: %{file: String.to_charlist(log)}}
+    :ok = :erpc.call(peer, :logger, :add_handler, [:pull_log, :logger_std_h, handler])
+
+    Map.merge(context, %{mc: mc, clients: %{}, booted: %{node: peer, log: log}})
+  end
+
+  step "clients are served as soon as the MC is ready", context do
+    # The pull of "shop" is still held: a client gets its projects all the same.
+    pulling = boot_task(context, :auto_pull)
+    assert is_pid(pulling)
+
+    client = context |> World.client() |> Mc.sub(910, %{"type" => "shell"})
+    {frame, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 910))
+    titles = for [_mc, _id, "project", row] <- frame["rows"], do: row["title"]
+    assert Enum.sort(titles) == ["api", "shop"]
+
+    assert boot_task(context, :auto_pull) == pulling
+    context |> World.put_client(client) |> Map.put(:pulling, Process.monitor(pulling))
+  end
+
+  step "{string} is still pulled once in the background", %{args: [project]} = context do
+    %{pulling: ref, pull_gate: gate} = context
+    # Returns once the pull has come to the gate and is let through.
+    {_, 0} = System.cmd("sh", ["-c", ~s(echo go > "$1"), "sh", gate])
+    assert_receive {:DOWN, ^ref, :process, _pid, :normal}, HalC2.Test.Wait.ms()
+
+    root = World.project(context, project).root
+    assert head(root) == context.upstream_heads[project]
+    moves = root |> World.git!(~w(reflog --format=%gs)) |> String.split("\n", trim: true)
+    assert Enum.count(moves, &String.starts_with?(&1, "pull")) == 1
+    context
+  end
+
+  step "the failure to pull {string} is logged", %{args: [project]} = context do
+    root = World.project(context, project).root
+    refute head(root) == context.upstream_heads[project]
+    :ok = :erpc.call(context.booted.node, :logger_std_h, :filesync, [:pull_log])
+    log = File.read!(context.booted.log)
+    assert [_, _] = String.split(log, "automatic pull of #{root} failed")
+    context
+  end
+
+  step "a project that pulls automatically", context do
+    context = context |> auto_pull("shop", true) |> behind("shop")
+    # No timed fetch: it would read the checkout whether or not the pull asked.
+    context =
+      World.put_settings(context, %{"backgroundActivity" => %{"profile" => "battery-saver"}})
+
+    # What a client's status subscription starts its watcher under.
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    context
+  end
+
+  step "an automatic pull fails part-way", context do
+    %{root: root} = World.project(context, "shop")
+    context = context |> refused_part_way("shop", "false") |> World.watch_vcs(root)
+    refute context.vcs.local["hasWorkingTreeChanges"]
+    # The watcher's own first reads end here, so what follows is what the pull asked for.
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, root)
+    HalC2.Test.VcsWatch.settle(watch)
+
+    context = World.capture_log(context)
+    :ok = HalC2.Projects.auto_pull()
+    assert World.logged(context) =~ "automatic pull of #{root} failed"
+    refute head(root) == context.upstream_head
+    context
+  end
+
+  step "the project's changes are read again and show what is on disk", context do
+    %{root: root} = World.project(context, "shop")
+    on_disk = changed_on_disk(root)
+    # What the pull wrote before the file it could not: the failure left something to show.
+    assert "upstream.txt" in on_disk
+
+    {_event, context} =
+      World.await_vcs(context, fn event ->
+        files = get_in(event, ["local", "workingTree", "files"]) || []
+        Enum.sort(Enum.map(files, & &1["path"])) == on_disk
+      end)
+
+    context
+  end
+
   # --- the command line ----------------------------------------------------------
 
   # The line as the operator types it, in `~` (`/home/sam`) unless they moved: the
@@ -192,8 +310,11 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
 
     # With the MC stopped there is no store to read before; the command opens it itself.
     before = if Process.whereis(HalC2.Store), do: HalC2.Projects.stored()
+    if busy = context[:busy_ms], do: hold_store(busy)
+    asked = System.monotonic_time(:millisecond)
     reply = HalC2.ProjectCommand.run(argv, context[:operator_cwd] || home, home)
-    context = Map.merge(context, %{command: reply, projects_before: before})
+    took = System.monotonic_time(:millisecond) - asked
+    context = Map.merge(context, %{command: reply, command_ms: took, projects_before: before})
 
     # A project it added is the scenario's under its title.
     case {argv, reply} do
@@ -204,6 +325,41 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
       _ ->
         context
     end
+  end
+
+  # The MC answers its probe meanwhile, but writes nothing until the store goes on.
+  defp hold_store(ms) do
+    store = Process.whereis(HalC2.Store)
+    :ok = :sys.suspend(store)
+    {:ok, _} = :timer.apply_after(ms, :sys, :resume, [store])
+  end
+
+  step "the MC is running but takes a few seconds to apply a change", context do
+    assert {:ok, _url, _token} = HalC2.Web.local_mc()
+    Map.put(context, :busy_ms, 3_000)
+  end
+
+  step "the command waits for the MC's reply and reports {string} added",
+       %{args: [title]} = context do
+    assert context.command_ms >= context.busy_ms
+    assert {:ok, ["Added " <> line]} = context.command
+    assert [_id, ^title, _root] = String.split(line, "\t")
+    context
+  end
+
+  step "it does not report a failure for a project that was added", context do
+    refute match?({:error, _}, context.command)
+    %{id: id, root: root} = World.project(context, "api")
+    World.await_row(id, &(&1["workspaceRoot"] == root and &1["deletedAt"] == nil))
+    context
+  end
+
+  step "the command skips the dead server and lists the stored projects offline", context do
+    # No MC of this home is up, so the lines can only come from the store on disk.
+    refute Process.whereis(HalC2.Store)
+    %{id: id, root: root} = World.project(context, "shop")
+    assert context.command == {:ok, ["#{id}\tshop\t#{root}"]}
+    context
   end
 
   step "the operator is in {string}", %{args: [path]} = context do
@@ -364,7 +520,47 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     World.git!(Path.dirname(other), ["clone", "-q", origin, other])
     commit(other, "upstream")
     World.git!(other, ~w(push -q origin main))
-    Map.merge(context, %{bare: origin, upstream_head: head(other)})
+    head = head(other)
+
+    context
+    |> Map.merge(%{bare: origin, upstream_head: head})
+    |> Map.update(:upstream_heads, %{project => head}, &Map.put(&1, project, head))
+    |> Map.update(:upstream_clones, %{project => other}, &Map.put(&1, project, other))
+  end
+
+  # `behind/2`'s upstream gains a file the checkout's git must filter and cannot: the
+  # pull writes the files before it, runs `filter`, and fails with HEAD where it was.
+  defp refused_part_way(context, project, filter) do
+    %{root: root} = World.project(context, project)
+    other = context.upstream_clones[project]
+    File.write!(Path.join(other, ".gitattributes"), "z.txt filter=refused\n")
+    File.write!(Path.join(other, "z.txt"), "z")
+    commit(other, "refused")
+    World.git!(other, ~w(push -q origin main))
+
+    for {key, value} <- [smudge: filter, clean: "cat", required: "true"],
+        do: World.git!(root, ["config", "filter.refused.#{key}", value])
+
+    head = head(other)
+
+    context
+    |> put_in([:upstream_heads, project], head)
+    |> Map.put(:upstream_head, head)
+  end
+
+  # The pid of a task the booted MC started last, `:undefined` or nil once it is done.
+  defp boot_task(context, id) do
+    children = :erpc.call(context.booted.node, Supervisor, :which_children, [HalC2.Supervisor])
+    with {^id, pid, _type, _modules} <- List.keyfind(children, id, 0), do: pid
+  end
+
+  defp changed_on_disk(root) do
+    root
+    |> World.git!(~w(status --porcelain --untracked-files=all))
+    |> String.split("\n", trim: true)
+    |> Enum.map(&(&1 |> String.trim_leading() |> String.split(" ", parts: 2) |> List.last()))
+    |> Enum.map(&String.trim/1)
+    |> Enum.sort()
   end
 
   defp commit(root, message) do

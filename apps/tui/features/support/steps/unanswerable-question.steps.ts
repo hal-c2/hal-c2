@@ -39,6 +39,18 @@ async function turnsDone(ctx: UnanswerableWorld, count: number): Promise<void> {
   await listed.promise.finally(leave);
 }
 
+/** Resolves once the MC has it that the user saw the thread's last run end, as its row says. */
+async function endSeen(ctx: UnanswerableWorld): Promise<void> {
+  const seen = Promise.withResolvers<void>();
+  const leave = ctx.real.subscribeShell(({ threads }) => {
+    const row = threads.find((thread) => thread.id === ctx.threadId);
+    const endedAt = row?.latestTurn?.completedAt;
+    if (!endedAt || !row?.lastVisitedAt) return;
+    if (Date.parse(row.lastVisitedAt) >= Date.parse(endedAt)) seen.resolve();
+  });
+  await seen.promise.finally(leave);
+}
+
 step(
   "the agent asked a question that has no options and allows no custom answer",
   async (ctx: UnanswerableWorld) => {
@@ -91,10 +103,17 @@ step(
   "the question is closed as unanswerable and the turn stops waiting",
   async (ctx: UnanswerableWorld) => {
     await turnsDone(ctx, 2);
+    // The user has the thread open, so its end is seen: the client tells the MC, whose row
+    // says Done until then.
+    await endSeen(ctx);
     await settle(ctx);
     // Nothing waits for the user: not the composer, the open thread or its row.
     expect(hostState(ctx, "userInput")).toMatchObject({ pending: false, active: false });
-    expect(listedRow(ctx, TITLE)!.thread).toMatchObject({ status: "ready", statusLabel: null });
+    expect(listedRow(ctx, TITLE)!.thread).toMatchObject({
+      status: "ready",
+      statusLabel: null,
+      unread: false,
+    });
     const screen = await snapshot(ctx);
     expect(screen).toMatch(new RegExp(`${TITLE} +Idle`));
     expect(screen).toContain("Send ⏎");

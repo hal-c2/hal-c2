@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import {
+  continueWorkingSince,
   presentTuiShell,
   compactsRun,
   drawnMessageText,
@@ -182,6 +183,79 @@ describe("orchestration V2 TUI presentation", () => {
       { id: subagent.id, lineage: subagent.lineage },
       { id: fork.id, lineage: fork.lineage },
     ]);
+  });
+
+  it("asks for a nested subagent on the thread that has the row, an approval first", () => {
+    const child = (id: string, parent: string, kind: string | null) =>
+      shell({
+        id: ThreadId.make(id),
+        lineage: {
+          rootThreadId: threadId,
+          parentThreadId: ThreadId.make(parent),
+          relationshipToParent: "subagent",
+        },
+        ...(kind === null
+          ? {}
+          : { pendingRuntimeRequest: { id: `ask-${id}`, kind, createdAt: now } as never }),
+      });
+    const present = (...children: ReturnType<typeof child>[]) =>
+      presentTuiShell({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [shell(), ...children],
+        archivedThreads: [],
+      }).threads[0]!;
+    expect(
+      present(
+        child("asks", threadId, "user_input"),
+        child("between", threadId, null),
+        child("runs", "between", "command"),
+      ),
+    ).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: false,
+      childRequest: { threadId: "runs", kind: "approval" },
+    });
+    // Two that name each other have no thread above them; nothing is asked on anyone's behalf.
+    const lost = present(child("a", "b", "command"), child("b", "a", null));
+    expect(lost.childRequest).toBeUndefined();
+    expect(lost.hasPendingApprovals).toBe(false);
+  });
+
+  it("keeps a row's working time across runs until the user writes or it comes to rest", () => {
+    const start = DateTime.makeUnsafe("2026-07-15T12:00:00.000Z");
+    const later = DateTime.makeUnsafe("2026-07-15T12:30:00.000Z");
+    const present = (fields: Partial<OrchestrationV2ThreadShell>) =>
+      presentTuiShell({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [shell({ latestUserAuthoredMessageAt: start, ...fields })],
+        archivedThreads: [],
+      });
+    const run = (startedAt: typeof start, fields: Partial<OrchestrationV2ThreadShell> = {}) =>
+      present({
+        latestRunId: RunId.make("run-1"),
+        activeRunId: RunId.make("run-1"),
+        activityRunStatus: "running",
+        activityRunStartedAt: startedAt,
+        latestRunStartedAt: startedAt,
+        status: "running",
+        ...fields,
+      });
+    const since = (before: ReturnType<typeof run>, next: ReturnType<typeof run>) =>
+      continueWorkingSince(before, next).threads[0]!.workingSince;
+    expect(since(run(start), run(later))).toBe(DateTime.formatIso(start));
+    // A message the user queued starts the moment the run before it ends.
+    expect(since(run(start), run(later, { latestUserAuthoredMessageAt: later }))).toBe(
+      DateTime.formatIso(later),
+    );
+    const rested = present({ latestRunStartedAt: start, latestRunCompletedAt: start });
+    expect(since(rested, run(later))).toBe(DateTime.formatIso(later));
+    // Nothing to carry: the same list, so nothing is drawn again for it.
+    const same = run(start);
+    expect(continueWorkingSince(same, same)).toBe(same);
   });
 
   it("preserves active and archived threads in the legacy shell view", () => {

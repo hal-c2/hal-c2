@@ -172,36 +172,113 @@ defmodule HalC2.Web do
       end
   end
 
+  # systemd-nspawn's and NixOS's container ends. Only on Linux: a Windows connection may be
+  # called anything.
+  @container_interfaces ~w(ve- vb- vz-)
+
+  defp virtual?(name) do
+    String.starts_with?(name, @virtual_interfaces) or
+      (String.starts_with?(name, @container_interfaces) and
+         Application.get_env(:hal_c2, :os_type, :os.type()) == {:unix, :linux})
+  end
+
   @doc """
   The IPv4 address of an interface that is up and running in `:inet.getifaddrs/0`'s answer, not
   loopback, link-local or a bridge or host-only adapter for this machine's containers and VMs,
   which nobody else can reach: a home or office network first, a tailnet or public address last.
   """
-  def network_ip({:ok, interfaces}) do
-    ips =
-      for {name, opts} <- interfaces,
-          not String.starts_with?(to_string(name), @virtual_interfaces),
-          flags = Keyword.get(opts, :flags, []),
-          :up in flags and :running in flags,
-          {:addr, {a, b, _, _} = ip} <- opts,
-          a != 127 and {a, b} != {169, 254},
-          do: {ip, host_only?(opts)}
-
-    # A Windows machine that is itself a VirtualBox or VMware guest has only such
-    # adapters: they are its network.
-    ips =
-      case Enum.reject(ips, &elem(&1, 1)) do
-        [] -> ips
-        reachable -> reachable
-      end
-
-    case ips |> Enum.map(&elem(&1, 0)) |> Enum.sort_by(&network_rank/1) do
-      [ip | _] -> List.to_string(:inet.ntoa(ip))
+  def network_ip(interfaces) do
+    case network_ips(interfaces) do
+      [{ip, _opts} | _] -> List.to_string(:inet.ntoa(ip))
       [] -> nil
     end
   end
 
-  def network_ip(_), do: nil
+  # Every such address with its interface's name and options, the likeliest shared first.
+  defp network_ips({:ok, interfaces}) do
+    ips =
+      for {name, opts} <- interfaces,
+          name = to_string(name),
+          not virtual?(name),
+          flags = Keyword.get(opts, :flags, []),
+          :up in flags and :running in flags,
+          {:addr, {a, b, _, _} = ip} <- opts,
+          a != 127 and {a, b} != {169, 254},
+          do: {ip, {name, opts}}
+
+    # A Windows machine that is itself a VirtualBox or VMware guest has only such
+    # adapters: they are its network.
+    ips =
+      case Enum.reject(ips, fn {_ip, {_name, opts}} -> host_only?(opts) end) do
+        [] -> ips
+        reachable -> reachable
+      end
+
+    Enum.sort_by(ips, fn {ip, _} -> network_rank(ip) end)
+  end
+
+  defp network_ips(_), do: []
+
+  @doc """
+  The addresses this MC listens on that another device may reach it at, the likeliest first,
+  as `ServerConfig.directEndpoints` has them: `%{"kind" => "lan" | "tailnet", "httpBaseUrl"
+  => url}`. A client that paired over one of them learns the others here.
+
+  None when it listens on loopback only. A public address or a host name is left out, as a
+  client would send its credential there over plain HTTP.
+
+  The interface makes an address a tailnet one, not its range: Tailscale shares 100.64.0.0/10
+  with carrier NAT and other VPNs (Cloudflare WARP, Proton).
+  """
+  @spec direct_endpoints() :: [map]
+  def direct_endpoints do
+    host = Application.get_env(:hal_c2, :host, "127.0.0.1")
+    {:ok, interfaces} = with {:error, _} <- interfaces(), do: {:ok, []}
+
+    listening =
+      if host in ["0.0.0.0", "::"],
+        do: network_ips({:ok, interfaces}),
+        else: bound(:inet.parse_address(to_charlist(host)), interfaces)
+
+    for {ip, interface} <- listening, private?(ip) do
+      address = List.to_string(:inet.ntoa(ip))
+      address = if tuple_size(ip) == 8, do: "[#{address}]", else: address
+
+      %{
+        "kind" => if(tailscale?(interface), do: "tailnet", else: "lan"),
+        "httpBaseUrl" => "http://#{address}:#{port()}/"
+      }
+    end
+    |> Enum.uniq()
+  end
+
+  # The one address it is bound to, with the interface that has it.
+  defp bound({:ok, ip}, interfaces) do
+    interface =
+      Enum.find_value(interfaces, {"", []}, fn {name, opts} ->
+        if {:addr, ip} in opts, do: {to_string(name), opts}
+      end)
+
+    [{ip, interface}]
+  end
+
+  defp bound(_host_name, _interfaces), do: []
+
+  defp private?({10, _, _, _}), do: true
+  defp private?({172, b, _, _}), do: b in 16..31
+  defp private?({192, 168, _, _}), do: true
+  defp private?({100, b, _, _}), do: b in 64..127
+  defp private?(ip), do: tailscale_ipv6?(ip)
+
+  # Tailscale's interface goes by its name, or, on macOS where it is a `utun` like any
+  # other VPN's, by the IPv6 address of Tailscale's own range it also has.
+  defp tailscale?({name, opts}) do
+    name |> String.downcase() |> String.starts_with?("tailscale") or
+      Enum.any?(opts, &(match?({:addr, _}, &1) and tailscale_ipv6?(elem(&1, 1))))
+  end
+
+  defp tailscale_ipv6?({0xFD7A, 0x115C, 0xA1E0, _, _, _, _, _}), do: true
+  defp tailscale_ipv6?(_ip), do: false
 
   defp network_rank({192, 168, _, _}), do: 0
   defp network_rank({10, _, _, _}), do: 1

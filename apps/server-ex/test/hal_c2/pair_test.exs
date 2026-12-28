@@ -1,6 +1,8 @@
 defmodule HalC2.PairTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.Mc.World
+
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -153,6 +155,78 @@ defmodule HalC2.PairTest do
     assert {:error, message} = HalC2.Pair.command(["--release"])
     assert message =~ "not running"
     refute File.exists?(Path.join(installed.data, "hal-c2.sqlite"))
+  end
+
+  describe "an installed MC that is on its way" do
+    setup %{tmp_dir: dir} do
+      home = {:mc, Path.join(dir, "chosen")}
+      Application.put_env(:hal_c2, :home, home)
+      dirs = HalC2.Paths.mc_dirs(home, System.get_env(), HalC2.Paths.user_home())
+      File.mkdir_p!(dirs.data)
+      test = self()
+
+      # The command says once what it waits for, and only then does the MC come up.
+      World.put_app_env(:pair_waiting, fn text ->
+        send(test, {:waiting, text})
+        File.mkdir_p!(dirs.state)
+        # It has made its store by the time it answers.
+        [] = HalC2.Auth.pairing_links(Path.join(dirs.data, "hal-c2.sqlite"))
+        speaks(dirs, HalC2.Environment.protocol(), %{})
+      end)
+
+      %{dirs: dirs}
+    end
+
+    test "holds its home while it starts, and is waited for", %{dirs: dirs} do
+      hold(dirs)
+
+      assert {:ok, [link, _expires]} = HalC2.Pair.command(["--release"])
+      assert_received {:waiting, "Waiting for the MC on " <> _}
+      refute_received {:waiting, _}
+
+      record = JSON.decode!(File.read!(Path.join(dirs.state, "server-runtime.json")))
+      assert String.starts_with?(link, record["origin"] <> "/pair#token=")
+    end
+
+    test "is not waited for past the limit, and nothing is written", %{dirs: dirs} do
+      hold(dirs)
+      World.put_app_env(:pair_wait_ms, 0)
+
+      assert {:error, message} = HalC2.Pair.command(["--release"])
+      assert message =~ "Waited 0 seconds for the MC on #{dirs.data} to start"
+      refute File.exists?(Path.join(dirs.data, "hal-c2.sqlite"))
+    end
+
+    test "is one the desktop app is updating, until the install is too old to be running",
+         %{dirs: dirs} do
+      install = Path.join([dirs.data, "upgrades", "desktop-install.json"])
+      File.mkdir_p!(Path.dirname(install))
+      File.write!(install, "{}")
+      File.touch!(install, System.os_time(:second) - 3_600)
+
+      assert {:error, message} = HalC2.Pair.command(["--release"])
+      assert message =~ "No running server was found"
+      refute_received {:waiting, _}
+
+      File.touch!(install)
+      assert {:ok, [_link, _expires]} = HalC2.Pair.command(["--release"])
+      assert_received {:waiting, "Waiting for the HAL-C2 desktop app to install" <> _}
+    end
+
+    test "is none where the lock was left by one that ended", %{dirs: dirs} do
+      assert HalC2.HomeLock.with_lock(HalC2.HomeLock.path(dirs.data), fn -> :held end) == :held
+
+      assert {:error, message} = HalC2.Pair.command(["--release"])
+      assert message =~ "No running server was found"
+      refute_received {:waiting, _}
+    end
+
+    # Another connection's exclusive transaction, as another process's is.
+    defp hold(dirs) do
+      {:ok, db} = Exqlite.Sqlite3.open(HalC2.HomeLock.path(dirs.data))
+      :ok = Exqlite.Sqlite3.execute(db, "BEGIN EXCLUSIVE")
+      on_exit(fn -> Exqlite.Sqlite3.close(db) end)
+    end
   end
 
   # The command it suggests names the same variable that chose the home, so following it

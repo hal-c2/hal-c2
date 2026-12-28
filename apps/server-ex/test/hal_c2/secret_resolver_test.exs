@@ -46,6 +46,28 @@ defmodule HalC2.SecretResolverTest do
     SecretResolver.await_idle()
   end
 
+  test "a reference read once is not held, and says why when it cannot be read", %{op: op} do
+    vault(op, [{"op://v/a/f", "one"}])
+    :ok = World.merge_settings(%{"secretProviders" => %{"work" => @work}})
+
+    assert SecretResolver.read_once(ref("op://v/a/f")) == {:ok, "one"}
+    assert [call] = calls(op)
+    assert call =~ "read --account=team.1password.com"
+    # Nothing of it is held: what it read is the caller's alone.
+    assert SecretResolver.status(ref("op://v/a/f")) == :unknown
+
+    FakeOp.lock(op)
+    assert {:error, message} = SecretResolver.read_once(ref("op://v/a/f"))
+    assert message =~ ~s(secret provider "Work")
+    assert SecretResolver.status(ref("op://v/a/f")) == :unknown
+
+    # A provider that is gone is read by nothing, and says so without calling `op`.
+    FakeOp.unlock(op)
+    before = length(calls(op))
+    assert {:error, _} = SecretResolver.read_once(ref("op://v/a/f", "gone"))
+    assert length(calls(op)) == before
+  end
+
   test "an account's references are read in one call, values kept whole", %{op: op} do
     vault(op, [{"op://v/a/f", "one"}, {"op://v/b/f", "two words"}])
     save([{"A", ref("op://v/a/f")}, {"B", ref("op://v/b/f")}])

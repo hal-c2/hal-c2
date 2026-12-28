@@ -720,6 +720,17 @@ defmodule HalC2.Rpc do
   def required_scopes("server.checkSecretSource", _payload),
     do: ["orchestration:operate", "terminal:operate"]
 
+  # A secret card answered with a secret provider's reference runs that CLI too, where a
+  # typed value (or any other command) only operates the thread.
+  def required_scopes(
+        "orchestration.dispatchCommand" = method,
+        %{"type" => "runtime-request.respond", "answers" => answers}
+      ) do
+    if HalC2.Orchestration.SecretRequests.reference?(answers),
+      do: [required_scope(method), "terminal:operate"],
+      else: [required_scope(method)]
+  end
+
   # Sends a token of the user's from the MC's machine, to a gateway the caller names.
   def required_scopes(method, _payload)
       when method in ~w(device.easAccount device.simlockIdentity),

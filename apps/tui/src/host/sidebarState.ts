@@ -19,13 +19,18 @@ import {
   inScope,
 } from "../sidebar.logic.ts";
 import { clip, clipMiddle, padClip } from "../format.ts";
-import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { isSubagentThread, projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import {
   ansi,
   relativeTime,
   resolveProjectStatus,
+  isUnseen,
   resolveThreadStatus,
   THEME,
+  type ThreadStatus,
+  threadStatusChangesAt,
+  threadStatusText,
+  visibleWokeAt,
   type Palette,
 } from "../theme.ts";
 import { scopeNames } from "./projectCheckouts.ts";
@@ -58,6 +63,8 @@ export interface TuiSidebarThread extends ShellSidebarThread {
   /** Single-cell status dot and its ANSI colour name (`Theme.ansi(name)`). */
   readonly glyph: string;
   readonly glyphColor: string;
+  /** Milliseconds until the row's own words change ("Working 26s"); absent for one with no time. */
+  readonly changesInMs?: number;
 }
 
 /** What every list row carries: its painted lines and where it sits in the list. */
@@ -167,6 +174,8 @@ export interface TuiSidebarStateInput {
   readonly projectScopeIds: ReadonlyArray<string>;
   readonly filter: string;
   readonly now: string;
+  /** Now by the MC's clock, which stamps when work began (default: `now`). */
+  readonly workNowMs?: number;
   /** The server settles threads (`capabilities.threadSettlement`). */
   readonly settlementSupported?: boolean;
   /**
@@ -191,8 +200,8 @@ export interface TuiSidebarStateInput {
   readonly markOf?: (thread: TuiThreadShell) => string | null;
 }
 
-function sidebarStatus(thread: TuiThreadShell): ShellSidebarThreadStatus {
-  switch (resolveThreadStatus(thread).key) {
+function sidebarStatus(status: ThreadStatus): ShellSidebarThreadStatus {
+  switch (status.key) {
     case "pending-approval":
       return "approval";
     case "awaiting-input":
@@ -213,20 +222,21 @@ function sidebarStatus(thread: TuiThreadShell): ShellSidebarThreadStatus {
 function toSidebarThread(
   row: Extract<Row, { kind: "thread" }>,
   now: string,
+  workNowMs: number,
   canSettle: boolean,
 ): TuiSidebarThread {
   const { thread } = row;
-  const status = resolveThreadStatus(thread);
+  const status = resolveThreadStatus(thread, now);
+  const changesAt = threadStatusChangesAt(status, workNowMs);
   return {
     key: threadKey(thread.id),
     threadId: thread.id,
     environmentId: TUI_ENVIRONMENT_ID,
     projectKey: projectKey(thread.projectId),
     title: thread.title,
-    status: sidebarStatus(thread),
-    statusLabel: status.key === "idle" ? null : status.label || null,
-    // The TUI keeps no per-thread visit history, so nothing reads as unseen.
-    unread: false,
+    status: sidebarStatus(status),
+    statusLabel: status.key === "idle" ? null : threadStatusText(status, workNowMs) || null,
+    unread: isUnseen(thread),
     branch: thread.branch,
     createdAt: thread.createdAt,
     latestUserMessageAt: thread.latestUserMessageAt,
@@ -237,15 +247,18 @@ function toSidebarThread(
       row.section === "snoozed" && thread.snoozedUntil != null
         ? snoozeWakeLabel(thread.snoozedUntil, { now })
         : null,
-    wokeAt: null,
+    wokeAt: visibleWokeAt(thread, now),
     canSettle,
-    canSnooze: canSnooze(thread, { now }),
+    canSnooze: thread.childRequest === undefined && canSnooze(thread, { now }),
     section: row.section,
     projectName: row.projectTitle,
     machine: thread.machine ?? null,
     age: relativeTime(row.timestamp, Date.parse(now)),
     glyph: status.glyph,
     glyphColor: status.color,
+    ...(changesAt === null || !cardSection(row.section)
+      ? {}
+      : { changesInMs: changesAt - workNowMs }),
   };
 }
 
@@ -254,10 +267,12 @@ function rowLines(
   row: Row,
   selected: boolean,
   innerWidth: number,
-  nowMs: number,
+  now: string,
+  workNowMs: number,
   palette: Palette,
   markOf: (thread: TuiThreadShell) => string | null,
 ): StyledText[] {
+  const nowMs = Date.parse(now);
   if (row.kind === "section") {
     const fg = row.section === "snoozed" || selected ? palette.accent : palette.dim;
     const count = row.expanded ? "" : ` (${row.count})`;
@@ -279,7 +294,7 @@ function rowLines(
       ),
     ];
   }
-  const status = resolveThreadStatus(row.thread);
+  const status = resolveThreadStatus(row.thread, now);
   const time = relativeTime(row.timestamp, nowMs);
   const marker = chunk(selected ? "▌ " : "  ", { fg: palette.accent });
   const dot = chunk(status.glyph, { fg: ansi(status.color) });
@@ -300,7 +315,7 @@ function rowLines(
   const contentWidth = Math.max(6, innerWidth - 2);
   const idle = status.key === "idle";
   // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
-  const trailing = idle ? time : status.label;
+  const trailing = idle ? time : threadStatusText(status, workNowMs);
   const textBudget = Math.max(1, contentWidth - 5 - markText.length - Bun.stringWidth(trailing));
   const { projectTitle } = row;
   const { branch } = row.thread;
@@ -331,7 +346,7 @@ function rowLines(
 export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarState {
   const { shell, now } = input;
   const palette = input.palette ?? THEME;
-  const nowMs = Date.parse(now);
+  const workNowMs = input.workNowMs ?? Date.parse(now);
   const innerWidth = Math.max(8, (input.width ?? LIST_PANE_WIDTH) - 4);
   const draft = input.draft ?? null;
   const selection = input.selection ?? null;
@@ -349,10 +364,18 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       : selectionEquals(selection, row);
   const listed = input.rows.map((row): UnplacedRow => {
     const selected = isSelected(row);
-    const lines = rowLines(row, selected, innerWidth, nowMs, palette, input.markOf ?? (() => null));
+    const lines = rowLines(
+      row,
+      selected,
+      innerWidth,
+      now,
+      workNowMs,
+      palette,
+      input.markOf ?? (() => null),
+    );
     switch (row.kind) {
       case "thread": {
-        const thread = toSidebarThread(row, now, input.settlementSupported ?? true);
+        const thread = toSidebarThread(row, now, workNowMs, input.settlementSupported ?? true);
         byBucket[row.section].push(thread);
         return { kind: "thread", key: thread.key, selected, thread, lines };
       }
@@ -422,16 +445,17 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
   const scopeTitles =
     scope.length === 0 ? ["All projects"] : scopeNames(shell?.projects ?? [], scope);
   const scopeRoom = Math.max(1, innerWidth - 12);
+  const ownThreads = (shell?.threads ?? []).filter(
+    (thread) => thread.archivedAt == null && !isSubagentThread(thread),
+  );
   const threadCount = new Map<string, number>();
-  for (const thread of shell?.threads ?? []) {
-    if (thread.archivedAt != null) continue;
+  for (const thread of ownThreads) {
     threadCount.set(thread.projectId, (threadCount.get(thread.projectId) ?? 0) + 1);
   }
   const projects = (shell?.projects ?? []).map((project): TuiSidebarProject => {
     const status = resolveProjectStatus(
-      (shell?.threads ?? []).filter(
-        (thread) => thread.projectId === project.id && thread.archivedAt == null,
-      ),
+      ownThreads.filter((thread) => thread.projectId === project.id),
+      now,
     );
     return {
       key: projectKey(project.id),
