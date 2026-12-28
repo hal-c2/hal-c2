@@ -212,14 +212,16 @@ step(
   },
 );
 
-step("the user restarts the app", async (ctx: World) => {
+export async function restart(ctx: World): Promise<void> {
   for (const cleanup of ctx.cleanups.splice(0).toReversed()) await cleanup();
   delete ctx.app;
   delete ctx.host;
   delete ctx.fake;
   env(ctx).connected = false;
   await ui(ctx);
-});
+}
+
+step("the user restarts the app", restart);
 
 step("the list is scoped to {string} and {string}", (ctx: World, a: string, b: string) =>
   expectFrom(ctx, [a, b]),

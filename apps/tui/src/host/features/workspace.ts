@@ -64,7 +64,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       label: "project name",
       value: current.title,
       onSubmit: (title) => {
-        if (title !== "" && title === current.title) return;
+        if (title !== "" && checkouts.every((checkout) => checkout.title === title)) return;
         void kit.track(renameCheckouts(kit, checkouts, title, errorText));
       },
     });
