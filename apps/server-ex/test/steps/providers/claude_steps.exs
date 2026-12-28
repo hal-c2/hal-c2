@@ -11440,6 +11440,59 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :approval, item)
   end
 
+  step "Claude's safety check stops a delete and names a safer way to write it", context do
+    steer_delete(context)
+
+    entry =
+      World.await_provider_log(
+        context,
+        "claude",
+        &(get_in(&1, ["in", "type"]) == "control_response" and
+            get_in(&1, ["in", "response", "request_id"]) == "perm-steered")
+      )
+
+    Map.put(context, :delete_answer, get_in(entry, ["in", "response", "response"]))
+  end
+
+  step "Claude sends the same delete again", context do
+    steer_delete(context)
+  end
+
+  # Claude's next tool call in the running turn, as the fake's check stops it.
+  defp steer_delete(context) do
+    [%{"id" => run_id}] = World.runs(context, @thread)
+
+    World.send_turn(context, @thread, "ask rewrite", %{
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run_id}
+    })
+  end
+
+  step "Claude is told how to write it, and that the user did not decline it", context do
+    assert %{"behavior" => "deny", "message" => message} = context.delete_answer
+    assert message =~ ~S|rewrite it as "${L:?}"/* or use a literal path|
+    assert message =~ "The user was not asked and did not decline it"
+    # Declining for the user would stop Claude's turn with it.
+    refute context.delete_answer["interrupt"]
+    context
+  end
+
+  step "the user is not asked to approve it", context do
+    # The runtime answered Claude in the same step it would have asked in.
+    :sys.get_state(runtime(context))
+    stream = World.stream(context, @thread)
+    refute Enum.any?(StreamState.list(stream, "turn-item"), &(&1["type"] == "approval_request"))
+    assert [] = StreamState.list(stream, "runtime-request")
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+    context
+  end
+
+  step "the user is asked to approve it, with Claude's reason", context do
+    request = World.await_request(context, @thread)
+    assert request["status"] == "pending"
+    assert approval_item(context)["reason"] =~ "possibly-empty variable path"
+    context
+  end
+
   step "the user can only decline or approve it", context do
     assert ["decline", "accept"] = Enum.map(context.approval["options"], & &1["decision"])
     context

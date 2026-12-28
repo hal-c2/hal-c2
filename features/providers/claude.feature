@@ -2891,6 +2891,27 @@ Feature: Claude
     Then the user can only decline or approve it
     And there is no way to always allow it for the session
 
+  # Claude Code's check on a delete whose variable may be empty names the spelling it lets
+  # through. Claude writes it that way itself, and its checks read the new command.
+  @mc @plugin-claude @priority-high
+  Scenario Outline: A delete Claude's safety check wants spelled more safely does not wait for the user
+    Given a Claude thread in <mode>
+    When Claude's safety check stops a delete and names a safer way to write it
+    Then Claude is told how to write it, and that the user did not decline it
+    And the user is not asked to approve it
+
+    Examples:
+      | mode            |
+      | Full access     |
+      | Supervised mode |
+
+  @mc @plugin-claude
+  Scenario: A delete Claude sends again unchanged waits for the user
+    Given a Claude thread in Full access
+    When Claude's safety check stops a delete and names a safer way to write it
+    And Claude sends the same delete again
+    Then the user is asked to approve it, with Claude's reason
+
   # Upstream #22546: an agent reading the thread over MCP sees the approval's reason too.
   @mc @plugin-claude
   Scenario: An agent reading a thread sees why Claude asked for approval
