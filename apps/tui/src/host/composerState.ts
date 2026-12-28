@@ -1661,7 +1661,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const failure = refused === OFFLINE_REASON && !options.offline?.() ? undefined : refused;
     const notice =
       failure !== undefined
-        ? `Not sent: ${failure}`
+        ? `Not sent: ${failure}${failedUpload ? " ↻ uploads it again." : ""}`
         : draft.editing
           ? "editing queued message · Esc to cancel"
           : failedUpload
