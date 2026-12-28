@@ -42,6 +42,8 @@
 #   apps/server/src/pullRequest/gitHubPullRequestJson.ts (toCanWrite, toCanTriage, reviewer and label candidates)
 #   apps/server/src/pullRequest/GitLabPullRequestProvider.ts, GitLabPullRequestCli.ts
 #   apps/server/src/pullRequest/BitbucketPullRequestProvider.ts, BitbucketPullRequestApi.ts
+#   https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/, https://developer.atlassian.com/cloud/bitbucket/rest/api-group-repositories/
+#   https://docs.gitlab.com/api/merge_requests/, https://docs.gitlab.com/api/projects/, https://docs.gitlab.com/user/project/merge_requests/drafts/
 #   apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts, AzureDevOpsPullRequestCli.ts
 #   apps/server/src/pullRequest/ForgejoPullRequestProvider.ts
 #   packages/client-runtime/src/state/pullRequests.ts (reviewer and label edits update the open pull request and menus)
@@ -170,7 +172,7 @@ Feature: Acting on a pull request
     When the user merges a GitLab merge request
     Then the MC reads the merge request again to show it merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Bitbucket cannot reopen a declined pull request
     Given a Bitbucket pull request that was declined
     When the user looks at its actions
@@ -1504,26 +1506,26 @@ Feature: Acting on a pull request
       | GitLab       |
       | Azure DevOps |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Closing a Bitbucket pull request declines it
     Given an open pull request on Bitbucket
     When the user closes it
     Then the pull request is declined
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket reader can still decline, comment and review but not merge
     Given a Bitbucket pull request in a repository where the configured account can only read
     When the user looks at its actions
     Then merging is not offered
     But declining, commenting and reviewing are offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Bitbucket's retired permission lookup is read as granted
     Given Bitbucket no longer answers the repository permission lookup
     When the user looks at the actions of a Bitbucket pull request
     Then merging is offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket permission lookup that is refused reads as granted
     Given Bitbucket answers the workspace's repository permission lookup with <status>
     When the user looks at the actions of a Bitbucket pull request
@@ -1536,7 +1538,7 @@ Feature: Acting on a pull request
       | 404    |
       | 410    |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket permission lookup that fails for any other reason is reported
     Given Bitbucket refuses the repository permission lookup with an authentication failure
     When the user looks at the actions of a Bitbucket pull request

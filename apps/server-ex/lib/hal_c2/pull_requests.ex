@@ -26,6 +26,7 @@ defmodule HalC2.PullRequests do
 
   alias HalC2.PullRequests.{
     Azure,
+    Bitbucket,
     Branches,
     Forgejo,
     GitHub,
@@ -1227,8 +1228,7 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  # A GitLab merge request is read once for its detail and its checks; who is signed in
-  # there is not asked, as nothing it lets a reader do is served yet.
+  # Who is signed in is asked on GitHub alone.
   def detail(ref) do
     if ref_kind(ref) == "forgejo", do: forgejo("detail", ref), else: host_detail(ref)
   end
@@ -1256,6 +1256,7 @@ defmodule HalC2.PullRequests do
                case project.kind do
                  "gitlab" -> GitLab.capabilities(detail["viewerPermissions"]["verdicts"])
                  "azure-devops" -> Azure.capabilities()
+                 "bitbucket" -> Bitbucket.capabilities()
                  _ -> GitHub.capabilities()
                end,
              "projectId" => project.id,
@@ -1267,7 +1268,7 @@ defmodule HalC2.PullRequests do
            |> put_present("viewer", login_of(identity))}
         end
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "bitbucket"]
     )
   end
 
@@ -1287,6 +1288,7 @@ defmodule HalC2.PullRequests do
         case project.kind do
           "gitlab" -> GitLab.detail(project, ctx.number)
           "azure-devops" -> Azure.detail(project, ctx.number)
+          "bitbucket" -> Bitbucket.detail(project, ctx.number)
           _ -> GitHub.detail(ctx)
         end
 
@@ -1459,6 +1461,9 @@ defmodule HalC2.PullRequests do
         %{kind: "azure-devops"} = project, ctx ->
           Azure.checks(project, ctx.number)
 
+        %{kind: "bitbucket"} = project, ctx ->
+          Bitbucket.checks(project, ctx.number)
+
         %{kind: "forgejo"}, ctx ->
           Forgejo.checks(ctx)
 
@@ -1466,7 +1471,7 @@ defmodule HalC2.PullRequests do
           with {:ok, detail, _at} <- read_detail(project, ctx, ref),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
-      ["github", "gitlab", "azure-devops", "forgejo"]
+      ["github", "gitlab", "azure-devops", "forgejo", "bitbucket"]
     )
   end
 
@@ -2082,9 +2087,10 @@ defmodule HalC2.PullRequests do
       fn
         %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input, seen)
         %{kind: "gitlab"} = project, ctx -> gitlab_action(project, ctx, input, seen)
+        %{kind: "bitbucket"} = project, ctx -> bitbucket_action(project, ctx, input, seen)
         _project, ctx -> github_action(ctx, input, seen)
       end,
-      ["github", "azure-devops", "gitlab"]
+      ["github", "azure-devops", "gitlab", "bitbucket"]
     )
   end
 
@@ -2101,6 +2107,13 @@ defmodule HalC2.PullRequests do
   defp gitlab_action(project, ctx, input, seen) do
     unless_lacking(input, GitLab.capabilities(), fn ->
       GitLab.action(project, ctx.number, input["action"], input["mergeMethod"], seen)
+    end)
+  end
+
+  # So does Bitbucket.
+  defp bitbucket_action(project, ctx, input, seen) do
+    unless_lacking(input, Bitbucket.capabilities(), fn ->
+      Bitbucket.action(project, ctx.number, input["action"], input["mergeMethod"], seen)
     end)
   end
 
@@ -2215,10 +2228,13 @@ defmodule HalC2.PullRequests do
                 _, _ -> Forgejo.comment(ctx, input["body"])
               end)
 
+            %{kind: "bitbucket"} = project, ctx ->
+              Bitbucket.comment(project, ctx.number, input["body"])
+
             _project, ctx ->
               GitHub.comment(ctx, input["body"])
           end,
-          ["github", "forgejo"]
+          ["github", "forgejo", "bitbucket"]
         )
     end)
   end
@@ -2237,6 +2253,7 @@ defmodule HalC2.PullRequests do
       case ref_kind(input) do
         "forgejo" -> submit_forgejo_review(input)
         "gitlab" -> submit_gitlab_review(input)
+        "bitbucket" -> submit_bitbucket_review(input)
         _ -> submit_review_on_host(input)
       end
   end
@@ -2253,6 +2270,30 @@ defmodule HalC2.PullRequests do
       end,
       ["gitlab"]
     )
+  end
+
+  # Its own pull request is the only one an account may not approve, which Bitbucket says.
+  # A remark on a line is not sent there yet.
+  defp submit_bitbucket_review(input) do
+    naming = fn seen ->
+      change(
+        input,
+        "submitReview",
+        fn project, ctx ->
+          cond do
+            input["comments"] not in [nil, []] -> unavailable("provider-unsupported", "bitbucket")
+            empty_review?(input) -> refuse("submitReview", @empty_review)
+            true -> Bitbucket.review(project, ctx.number, input, seen)
+          end
+        end,
+        ["bitbucket"]
+      )
+    end
+
+    case SeenCommit.named(input["commitId"]) do
+      {:ok, seen} -> naming.(seen)
+      {:error, detail} -> refuse("submitReview", detail)
+    end
   end
 
   defp empty_review?(input) do
@@ -3369,7 +3410,7 @@ defmodule HalC2.PullRequests do
 
   # `project` with the `:account` its reads are kept under: whom its host is asked as,
   # and the server's port when it has one, or nil where that is not known and nothing
-  # is kept. Azure DevOps, Forgejo and Bitbucket have no cheap way to tell. Worked out
+  # is kept. Azure DevOps and Forgejo have no cheap way to tell. Worked out
   # once for reads that use several keys, as GitLab's runs `glab`.
   defp keyed(%{account: _} = project), do: project
 
@@ -3378,6 +3419,7 @@ defmodule HalC2.PullRequests do
       case project.kind do
         "github" -> HalC2.GitHub.account(project.host)
         "gitlab" -> Hosts.credential(project)
+        "bitbucket" -> HalC2.SourceControl.bitbucket_credential(project.host)
         _ -> nil
       end
 
@@ -3399,8 +3441,8 @@ defmodule HalC2.PullRequests do
        when not (is_integer(number) and number > 0),
        do: refuse(operation, "The merge request number was not a positive whole number.")
 
-  defp number_for(%{kind: "azure-devops"}, number, operation)
-       when not (is_integer(number) and number > 0),
+  defp number_for(%{kind: kind}, number, operation)
+       when kind in ["azure-devops", "bitbucket"] and not (is_integer(number) and number > 0),
        do: refuse(operation, "The pull request number was not a positive whole number.")
 
   defp number_for(_project, number, _operation), do: number
@@ -3560,6 +3602,13 @@ defmodule HalC2.PullRequests do
         else: "#{@azure_requirements[reason]} Azure said: #{said}"
       )
     )
+  end
+
+  # Bitbucket has no tool to install: what is missing is its login.
+  defp provider_error(_operation, {reason, detail}, "bitbucket")
+       when reason in [:missing, :unauthenticated] do
+    reason = if reason == :missing, do: "cli-missing", else: "cli-unauthenticated"
+    unavailable(reason, "bitbucket", detail)
   end
 
   defp provider_error(_operation, {:missing, _}, provider),

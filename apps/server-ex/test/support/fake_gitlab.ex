@@ -26,8 +26,9 @@ defmodule HalC2.Test.FakeGitLab do
   "18.9.0-ee"), `:refs` (false: the merge request reports no diff revisions), `:seat`
   (false: it takes one reviewer, and somebody else is it), `:mr` (fields of the merge
   request beside or over what it has), `:squash_option` (the project's, "default_off";
-  nil: its settings cannot be read), `:pipeline` (`:running`, or `:passed`) and
-  `:stated_head` (true: the project merges only at a stated head).
+  nil: its settings cannot be read), `:pipeline` (`:running`, or `:passed`),
+  `:stated_head` (true: the project merges only at a stated head) and `:token` (the one
+  `glab` holds for the account; without one, what is read is not kept).
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -130,6 +131,7 @@ defmodule HalC2.Test.FakeGitLab do
        squash_option: Keyword.get(opts, :squash_option, "default_off"),
        pipeline: opts[:pipeline] || :passed,
        stated_head: opts[:stated_head] || false,
+       token: opts[:token],
        merged: nil,
        rebased: 0,
        writes: [],
@@ -226,6 +228,10 @@ defmodule HalC2.Test.FakeGitLab do
         {:reply, read(path, body, rest, state), state}
     end
   end
+
+  def handle_call({:glab, ["config", "get", "token" | _], _input}, _from, %{token: token} = state)
+      when is_binary(token),
+      do: {:reply, {0, token <> "\n"}, state}
 
   def handle_call({:glab, args, _input}, _from, state),
     do: {:reply, {1, "fake glab: #{Enum.join(args, " ")}"}, state}

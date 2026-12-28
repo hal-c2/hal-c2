@@ -1,15 +1,15 @@
 defmodule HalC2.Steps.SourceControl.PullRequestActionsHosts do
   @moduledoc """
-  GitLab steps of `features/source-control/pull-request-actions.feature`, and those its
-  outlines share between GitLab and Azure DevOps. GitLab keeps what becomes of the merge
-  request (`HalC2.Test.FakeGitLab`), so a step reads back what it then is; Azure is the
-  fake `az`, whose calls are read.
+  GitLab and Bitbucket steps of `features/source-control/pull-request-actions.feature`, and
+  those its outlines share between GitLab and Azure DevOps. GitLab and Bitbucket keep what
+  becomes of the request (`HalC2.Test.FakeGitLab`, `HalC2.Test.FakeBitbucketPull`), so a
+  step reads back what it then is; Azure is the fake `az`, whose calls are read.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
   alias HalC2.Steps.SourceControl.{PullRequestActionsAzure, Shared}
-  alias HalC2.Test.{FakeGitLab, Mc}
+  alias HalC2.Test.{FakeBitbucketPull, FakeGitLab, Mc}
   alias HalC2.Test.Mc.World
 
   @repository "acme/shop"
@@ -43,6 +43,23 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsHosts do
     |> serve(opts)
   end
 
+  # A project on bitbucket.org with pull request 7, `pull` and `routes` being what
+  # `FakeBitbucketPull.start/2` takes.
+  defp bitbucket(context, pull \\ %{}, routes \\ %{}) do
+    context = World.create_project(context, @repository)
+    root = World.project(context, @repository).root
+    World.git!(root, ["remote", "add", "origin", "git@bitbucket.org:#{@repository}.git"])
+
+    fake = FakeBitbucketPull.start(pull, routes)
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", fake.base)
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "a-token")
+    Map.merge(context, %{pr_repository: @repository, pr_number: 7, bitbucket: fake})
+  end
+
+  # Bitbucket answering the lookup of what the account may do with `answer`.
+  defp permission(context, answer, routes \\ %{}),
+    do: bitbucket(context, %{}, Map.put(routes, FakeBitbucketPull.permission(), answer))
+
   defp act(context, action, extra \\ %{}) do
     input = context |> Shared.pr_ref() |> Map.put("action", action) |> Map.merge(extra)
     {reply, context} = World.call(context, "pullRequests.runAction", input)
@@ -54,8 +71,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsHosts do
   # --- merging ---------------------------------------------------------------------------
 
   step "the user merges a GitLab merge request", context do
-    context = gitlab(context)
+    # Signed in to GitLab, so that what was read is kept.
+    context = gitlab(context, token: "a-token")
     assert Shared.pr_detail!(context)["state"] == "open"
+    FakeGitLab.change(%{"title" => "Renamed meanwhile"})
+    assert Shared.pr_detail!(context)["title"] == "Cart totals"
     act(context, "merge")
   end
 
@@ -233,5 +253,115 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsHosts do
     assert [%{"args" => args}] = World.cli_calls(context, "pr update")
     assert ["repos", "pr", "update", "--id", "7" | change] = args
     change
+  end
+
+  # --- Bitbucket --------------------------------------------------------------------------
+
+  @refusal "You need two approvals to merge into main."
+
+  step "a Bitbucket pull request that was declined", context do
+    bitbucket(context, %{"state" => "DECLINED", "closed_on" => "2030-01-03T10:00:00+00:00"})
+  end
+
+  step "reopening is not offered", context do
+    assert %{"state" => "closed", "capabilities" => can} = Shared.pr_detail!(context)
+    refute "reopen" in can["actions"]
+    refute "reopen" in context.viewer["actions"]
+    # What is not offered is refused, and Bitbucket is not asked for it.
+    assert told(act(context, "reopen")) =~ "cannot"
+    assert FakeBitbucketPull.posts(context.bitbucket) == []
+    context
+  end
+
+  step "an open pull request on Bitbucket", context do
+    context = bitbucket(context)
+    assert Shared.pr_detail!(context)["state"] == "open"
+    context
+  end
+
+  step "the user closes it", context do
+    act(context, "close")
+  end
+
+  step "the pull request is declined", context do
+    assert {:ok, _} = context.reply
+    assert %{"state" => "DECLINED"} = FakeBitbucketPull.now(context.bitbucket)
+    assert [{"/decline", _}] = FakeBitbucketPull.posts(context.bitbucket)
+    assert Shared.pr_detail!(context)["state"] == "closed"
+    context
+  end
+
+  step "a Bitbucket pull request in a repository where the configured account can only read",
+       context do
+    permission(context, {200, %{"values" => [%{"permission" => "read"}]}})
+  end
+
+  step "merging is not offered", context do
+    refute "merge" in context.viewer["actions"]
+    refute Enum.any?(Map.values(Shared.pr_detail!(context)["mergeCapabilities"]))
+    context
+  end
+
+  step "declining, commenting and reviewing are offered", context do
+    assert %{"actions" => ["close"], "comment" => true, "verdicts" => verdicts} = context.viewer
+    assert Enum.sort(verdicts) == ~w(approve comment request-changes)
+
+    # And each can be done.
+    ref = Shared.pr_ref(context)
+    comment = Map.put(ref, "body", "Why?")
+    assert {{:ok, _}, _} = World.call(context, "pullRequests.comment", comment)
+    review = Map.merge(ref, %{"verdict" => "approve", "body" => "", "comments" => []})
+    assert {{:ok, _}, _} = World.call(context, "pullRequests.submitReview", review)
+    assert {:ok, _} = act(context, "close").reply
+
+    assert [{"/comments", %{"content" => %{"raw" => "Why?"}}}, {"/approve", _}, {"/decline", _}] =
+             FakeBitbucketPull.posts(context.bitbucket)
+
+    context
+  end
+
+  step "Bitbucket no longer answers the repository permission lookup", context do
+    permission(context, {410, %{"error" => %{"message" => "This API was removed."}}})
+  end
+
+  step ~r/^Bitbucket answers the workspace's repository permission lookup with (?<status>\d+)$/,
+       %{args: [status]} = context do
+    permission(context, {String.to_integer(status), %{}}, %{
+      (FakeBitbucketPull.pull() <> "/merge") => {403, %{"error" => %{"message" => @refusal}}}
+    })
+  end
+
+  step "Bitbucket refuses the repository permission lookup with an authentication failure",
+       context do
+    permission(context, {401, %{}})
+  end
+
+  step "the user looks at the actions of a Bitbucket pull request", context do
+    {reply, context} = World.call(context, "pullRequests.detail", Shared.pr_ref(context))
+
+    context
+    |> Map.put(:reply, reply)
+    |> Map.put(:asked, HalC2.Test.FakeHttp.requests(context.bitbucket.log))
+  end
+
+  step "merging is offered", context do
+    assert {:ok, detail} = context.reply
+    assert "merge" in detail["viewerPermissions"]["actions"]
+    assert %{"merge" => true, "squash" => true} = detail["mergeCapabilities"]
+    # The lookup was made, and it is its refusal that reads as granted.
+    assert Enum.any?(context.asked, &(&1["path"] == FakeBitbucketPull.permission()))
+    context
+  end
+
+  step "a merge Bitbucket refuses fails with Bitbucket's reason", context do
+    assert told(act(context, "merge")) =~ @refusal
+    assert %{"state" => "OPEN"} = FakeBitbucketPull.now(context.bitbucket)
+    context
+  end
+
+  step "the lookup is reported as failed", context do
+    assert {:error, _, error} = context.reply
+    assert %{"provider" => "bitbucket", "reason" => "cli-unauthenticated"} = error
+    context
   end
 end
