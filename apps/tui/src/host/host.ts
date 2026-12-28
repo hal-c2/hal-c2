@@ -1355,6 +1355,7 @@ export function createHost(options: HostOptions): Host {
         }
       : null,
     appVersion: options.appVersion ?? null,
+    after,
     usageView: options.usageView ?? memoryUsageView(),
     diagrams,
     serverUpdated: () => updateNotice.check(),
