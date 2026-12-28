@@ -1120,7 +1120,7 @@ Feature: Claude
     And a model in the catalog keeps the catalog's window
 
   # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude hides the automatic compaction threshold when disabled
     Given Claude has automatic compaction turned off
     When the user checks context usage
@@ -2222,7 +2222,7 @@ Feature: Claude
     And the thread does not stay busy afterwards
 
   # Upstream #19583: a /compact stopped by the usage limit fails on the limit
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A /compact stopped by the usage limit ends on the limit
     Given the user sent "/compact" to a Claude thread with a queued message after it
     When Claude stops the compaction because the usage limit was reached
@@ -2954,7 +2954,7 @@ Feature: Claude
     And the skills of a disabled plugin are not
 
   # Upstream #18392: a Claude task list vanished from the composer as soon as a turn settled.
-  @backlog @shared @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @plugin-claude
   Scenario: Claude's unfinished task list stays with the composer between turns
     Given a Claude turn ended with tasks still unfinished
     Then the composer still shows the task list
@@ -3052,7 +3052,7 @@ Feature: Claude
     And a Stop hook warning or one that stops the agent continuing is still shown
   # Upstream #17042: a Claude subagent whose agent definition sets its own effort showed the
   # parent's effort, which it might never use.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude subagent shows only an effort it was started with or reported
     Given the agent of "t1" starts a Claude subagent whose agent definition sets its own effort
     And "t1" runs with effort "high"
@@ -3069,7 +3069,7 @@ Feature: Claude
 
   # Upstream #23629: with a maximum effort set in Claude Code's own settings, the composer still
   # offered and showed Max while the turn ran at the lower level.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Effort levels above Claude Code's own maximum are marked as capped
     Given Claude Code's own settings cap the effort at "xhigh"
     When the user opens the effort choices for a Claude model
@@ -3371,7 +3371,7 @@ Feature: Claude
     Then the thread shows those subagents as interrupted
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude subagents show their own reasoning effort
     Given a Claude subagent uses a different effort from its parent without an explicit effort in the Agent call
     When the user inspects the completed subagent
@@ -3391,14 +3391,14 @@ Feature: Claude
     Then the pool's cooldown ends in 5 minutes
 
   # Upstream #26732: include managed Claude skills in the skill menu.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Managed Claude skills take precedence
     Given Claude's system skills include a skill also defined by the user and project
     When the user chooses that skill in the composer
     Then the managed version is offered and used
 
   # Upstream #28024: honor custom Claude thinking choices.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Custom Claude models honour explicit thinking choices
     Given a custom Claude model is absent from the model catalogue
     When the user explicitly enables or disables thinking
@@ -3449,7 +3449,7 @@ Feature: Claude
     Then it can display the structured data without waiting for the missing image
 
   # Upstream #34775: rename the native session when the thread title changes.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A changed thread title reaches the native Claude session
     Given the user renamed a thread with an existing Claude session
     When the next turn starts
@@ -3470,7 +3470,7 @@ Feature: Claude
     Then the new provider starts without requiring a force stop
 
   # Upstream #36879: Claude /rename now retitles the T3 thread.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A successful Claude rename updates the thread title
     When Claude confirms "/rename Fix checkout" in the current thread
     Then the thread is titled "Fix checkout"
