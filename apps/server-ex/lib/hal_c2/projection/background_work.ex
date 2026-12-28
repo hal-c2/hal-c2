@@ -169,6 +169,36 @@ defmodule HalC2.Projection.BackgroundWork do
 
   def check_waits(_thread, _latest_run, _active_run), do: []
 
+  @wakeup "scheduled_wakeup"
+
+  @doc """
+  `provider_thread` with the wakeup its agent scheduled for itself on its roster, or
+  without one. It holds the thread Working, and its process up, as other work does, but
+  refuses no change of model or provider (`busy/1`): the new process forgets it.
+  """
+  @spec put_wakeup(map, boolean) :: map
+  def put_wakeup(provider_thread, scheduled?) do
+    others = Enum.reject(provider_thread["pendingBackgroundTasks"] || [], &wakeup?/1)
+
+    wakeup = %{
+      "taskId" => "claude-scheduled-wakeup",
+      "taskType" => @wakeup,
+      "description" => "Scheduled wakeup"
+    }
+
+    Map.put(
+      provider_thread,
+      "pendingBackgroundTasks",
+      if(scheduled?, do: others ++ [wakeup], else: others)
+    )
+  end
+
+  @doc "The `tasks` a new process would cut short: all but a scheduled wakeup."
+  @spec busy([task]) :: [task]
+  def busy(tasks), do: Enum.reject(tasks, &wakeup?/1)
+
+  defp wakeup?(task), do: task["taskType"] == @wakeup
+
   @doc "The `tasks` that are the thread's own work: all but the pull requests it watches."
   @spec own([task] | nil) :: [task]
   def own(tasks), do: Enum.reject(tasks || [], &(&1["taskType"] == @watch))

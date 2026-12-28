@@ -419,6 +419,28 @@ describe("ServerSettings usage price overrides", () => {
   });
 });
 
+describe("usage model settings", () => {
+  it("maps models by exact ID and clears a mapping with null", () => {
+    expect(decodeServerSettings({}).usageModelAliases).toEqual({});
+    const usageModelAliases = { "  example-preview  ": " claude-opus-5-5 " };
+    expect(decodeServerSettings({ usageModelAliases }).usageModelAliases).toEqual({
+      "example-preview": "claude-opus-5-5",
+    });
+    expect(
+      decodeServerSettingsPatch({ usageModelAliases: { "example-preview": null } })
+        .usageModelAliases,
+    ).toEqual({ "example-preview": null });
+  });
+
+  it("reads a model filter, and drops one it cannot read without failing the settings", () => {
+    const usageModelFilter = { include: [{ provider: "claude", model: "orbit-1" }] };
+    expect(decodeServerSettings({ usageModelFilter }).usageModelFilter).toEqual(usageModelFilter);
+    expect(
+      decodeServerSettings({ usageModelFilter: { include: "orbit-1" } }).usageModelFilter,
+    ).toBeUndefined();
+  });
+});
+
 describe("custom model settings", () => {
   const capabilities = {
     optionDescriptors: [

@@ -278,6 +278,68 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "the checkout of {string} on {string} has more than 200 ignored files including {string}",
+       %{args: [title, _laptop, file]} = context do
+    context = World.create_project(context, title)
+    root = World.project(context, title).root
+    File.write!(Path.join(root, ".gitignore"), "*.log\n.env*\n")
+    names = for i <- 100..350, do: "build-#{i}.log"
+
+    for name <- [file | names] do
+      path = Path.join(root, name)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "KEY=#{name}\n")
+    end
+
+    Mc.ensure(HalC2.ProjectClones)
+    context
+  end
+
+  step "the user opens \"Add to another machine\" and searches ignored files for {string}",
+       %{args: [query]} = context do
+    input = %{"cwd" => World.project(context).root}
+    {opened, context} = World.call(context, "projects.listIgnoredFiles", input)
+
+    {searched, context} =
+      World.call(context, "projects.listIgnoredFiles", Map.put(input, "query", query))
+
+    assert {:ok, opened} = opened
+    assert {:ok, searched} = searched
+    Map.merge(context, %{opened: opened, searched: searched})
+  end
+
+  # What the MC gives a client to copy a selection: each file's text, listed on opening or
+  # found by the search.
+  step "{string} is returned and can be selected alongside previously selected files",
+       %{args: [file]} = context do
+    assert context.opened["truncated"]
+    listed = Enum.map(context.opened["files"], & &1["path"])
+    assert length(listed) == 200
+    refute file in listed
+    assert %{"files" => [%{"path" => ^file}], "truncated" => false} = context.searched
+
+    for path <- [hd(listed), file], reduce: context do
+      context ->
+        {reply, context} =
+          World.call(context, "projects.readFile", %{
+            "cwd" => World.project(context).root,
+            "relativePath" => path
+          })
+
+        text = "KEY=#{path}\n"
+        assert {:ok, %{"contents" => ^text}} = reply
+        context
+    end
+  end
+
+  # The key itself is the desktop's. The MC's part is that a search starts no clone.
+  step "pressing Enter in the ignored-files search field does not submit the clone", context do
+    client = Mc.sub(World.client(context), @clones_sub, clones_shape())
+    {%{"clones" => clones}, client} = Mc.await(client, &(&1["t"] == "projectClones"))
+    assert clones == []
+    World.put_client(context, client)
+  end
+
   # --- checkouts on two machines -----------------------------------------------------
 
   step "{string} on {string} has no Git remote yet and {string} is connected",
@@ -344,28 +406,68 @@ defmodule HalC2.Steps.Files.AddingProjects do
 
   step "a clone of the same repository finishes on {string}", %{args: [_server]} = context do
     dest = Path.join(context.peer.home <> "-fs", "shop")
-    File.mkdir_p!(Path.dirname(dest))
-    peer = Atom.to_string(context.peer.name)
-    followed = Mc.sub(Mc.connect(context.mc), 1, %{"type" => "projectClones", "mc" => peer})
-    {_, followed} = Mc.await(followed, &(&1["t"] == "projectClones"))
 
-    {reply, client} =
-      Mc.call(World.client(context), context.peer.environment, "projectClone.start", %{
-        "projectId" => "shop-on-server",
-        "title" => "shop",
-        "createdAt" => World.iso_from_now(0),
-        "remoteUrl" => "https://example.com/acme/shop.git",
-        "destinationPath" => dest
+    {clone, context} =
+      clone_on_peer(context, "shop", dest, %{"remoteUrl" => "https://example.com/acme/shop.git"})
+
+    assert clone["phase"] == "done"
+    assert File.read!(Path.join(dest, "README.md")) == "shop\n"
+    context
+  end
+
+  step "the checkout of {string} on {string} has the remote {string}",
+       %{args: [title, _laptop, remote]} = context do
+    Map.merge(context, %{checkout: title, checkout_remote: remote})
+  end
+
+  step ~r/^the user adds "(?<title>[^"]+)" to "[^"]+" and chooses (?<protocol>SSH|HTTPS)$/,
+       %{args: [title, protocol]} = context do
+    assert title == context.checkout
+    Map.put(context, :chosen_protocol, String.downcase(protocol))
+  end
+
+  # The client sends the checkout's address as the MC published it, and the protocol.
+  step "{string} clones from {string}", %{args: [_server, address]} = context do
+    title = context.checkout
+
+    bare =
+      CloneGate.repo(
+        Mc.tmp_dir(context.mc, "repos"),
+        %{"README.md" => "shop\n"},
+        Path.join(Mc.tmp_dir(context.mc, "hosted"), "shop.git")
+      )
+
+    # Only `address` leads anywhere: git is let connect to no host, whatever it is given.
+    git_env(%{
+      "url.#{bare}.insteadOf" => address,
+      "protocol.allow" => "never",
+      "protocol.file.allow" => "always"
+    })
+
+    context = context |> server() |> World.create_project(title)
+    laptop = World.project(context, title)
+    World.git!(laptop.root, ["remote", "add", "origin", context.checkout_remote])
+    :ok = HalC2.Projects.identify_repository(laptop.id)
+
+    context =
+      context
+      |> watch_projects()
+      |> await_projects(&(&1[{node_name(), laptop.id}]["repositoryIdentity"] != nil))
+
+    identity = context.watched[{node_name(), laptop.id}]["repositoryIdentity"]
+    dest = Path.join(context.peer.home <> "-fs", title)
+
+    {clone, context} =
+      clone_on_peer(context, title, dest, %{
+        "remoteUrl" => identity["locator"]["remoteUrl"],
+        "protocol" => context.chosen_protocol
       })
 
-    assert {:ok, _} = reply
-
-    Mc.await(followed, fn frame ->
-      frame["t"] == "projectClones" and match?([%{"phase" => "done"}], frame["clones"])
-    end)
-
+    assert %{"phase" => "done", "remoteUrl" => ^address} = clone
     assert File.read!(Path.join(dest, "README.md")) == "shop\n"
-    World.put_client(context, client)
+
+    assert {address <> "\n", 0} == System.cmd("git", ~w(config remote.origin.url), cd: dest)
+    context
   end
 
   step "the new checkout is grouped with {string} straight away", %{args: [title]} = context do
@@ -906,10 +1008,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "the host refuses this machine's SSH key but its HTTPS credentials work", context do
-    hosted = Mc.tmp_dir(context.mc, "hosted")
-    File.mkdir_p!(Path.join(hosted, "acme"))
-    CloneGate.repo(hosted, %{"README.md" => "shop\n"}, Path.join(hosted, "acme/shop.git"))
-    refusing_host(context, hosted)
+    hosting_shop(context)
   end
 
   step "the user clones {string} from GitLab without choosing SSH",
@@ -942,6 +1041,60 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "the user asked to clone over SSH", context do
+    context |> hosting_shop() |> Map.put(:clone_input, %{"protocol" => "ssh"})
+  end
+
+  step "the clone failed for a reason other than its SSH key", context do
+    said = "ssh: connect to host #{SshHost.host()} port 22: Connection refused"
+    context |> hosting_shop(said) |> Map.put(:clone_input, %{})
+  end
+
+  step "the pasted SSH address names a custom port", context do
+    address = "ssh://git@#{SshHost.host()}:2222/acme/shop.git"
+    context |> hosting_shop() |> Map.put(:clone_input, %{"remoteUrl" => address})
+  end
+
+  step "the clone fails", context do
+    context =
+      case context.clone_input do
+        %{"remoteUrl" => _} = pasted -> start_clone(context, pasted, "/home/sam/shop")
+        input -> clone_hosted(context, "acme/shop", input)
+      end
+
+    context = await_clone(context, &(&1["phase"] in ["done", "failed"]), 15_000)
+    assert %{"phase" => "failed", "error" => error} = context.clone_snapshot
+    assert error =~ context.ssh_said
+    assert SshHost.connections(context.ssh_host) == 1
+    context
+  end
+
+  step "the host refuses this machine's SSH key and its HTTPS credentials", context do
+    {:ok, {_ip, port}} =
+      ThousandIsland.listener_info(
+        start_supervised!({Bandit, plug: __MODULE__.Private, port: 0, ip: :loopback})
+      )
+
+    # No credential helper of the machine is asked, or told that these were refused.
+    refusing_host(context, "http://sam:wrong@127.0.0.1:#{port}", nil, %{"credential.helper" => ""})
+  end
+
+  step "the user clones {string} from GitLab", %{args: [repository]} = context do
+    clone_hosted(context, repository, %{})
+  end
+
+  step "the failure gives the SSH refusal followed by why HTTPS failed", context do
+    context = await_clone(context, &(&1["phase"] in ["done", "failed"]), 15_000)
+    assert %{"phase" => "failed", "error" => error} = context.clone_snapshot
+
+    assert [ssh, https] = String.split(error, "Cloning over HTTPS instead also failed: ")
+    assert ssh =~ context.ssh_said
+    assert https =~ "Authentication failed for"
+    refute error =~ "wrong"
+    assert SshHost.connections(context.ssh_host) == 1
+    context
+  end
+
   step "the user cloned {string} over SSH and the host refused this machine's SSH key",
        %{args: [repository]} = context do
     # Over HTTPS it would succeed.
@@ -969,7 +1122,12 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "it is not tried over HTTPS", context do
-    ssh = SshHost.ssh_url("acme/shop")
+    # Over HTTPS it would have succeeded, and its address would now be the HTTPS one.
+    ssh =
+      HalC2.ProjectClones.redact(
+        context[:clone_input]["remoteUrl"] || SshHost.ssh_url("acme/shop")
+      )
+
     assert %{"phase" => "failed", "error" => error, "remoteUrl" => ^ssh} = context.clone_snapshot
     refute error =~ "HTTPS"
     assert File.ls!(context.clone.dest) == []
@@ -1308,6 +1466,46 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "the repository {string} exists in the Azure DevOps project {string}",
+       %{args: [name, project]} = context do
+    checkout = Mc.tmp_dir(context.mc, "checkout")
+    url = "https://dev.azure.com/contoso/#{project}/_git/#{name}"
+
+    found = %{
+      "name" => name,
+      "project" => %{"name" => project},
+      "remoteUrl" => url,
+      "sshUrl" => "git@ssh.dev.azure.com:v3/contoso/#{project}/#{name}",
+      "webUrl" => url
+    }
+
+    asked = "repos show --detect true --repository #{name}"
+
+    # As `az` does: without a project it takes the one of the checkout it runs in.
+    fake_cli(context, "az", [
+      %{"args" => ["#{asked} --project #{project} "], "stdout" => found},
+      %{"args" => ["#{asked} --only-show-errors"], "cwd" => checkout, "stdout" => found}
+    ])
+
+    Map.merge(context, %{azure: found, azure_checkout: checkout})
+  end
+
+  step "the user enters {string} as an Azure DevOps repository",
+       %{args: [repository]} = context do
+    lookup(context, "azure-devops", repository)
+  end
+
+  # What a client asks it with: the repository's name and the addresses to clone.
+  step "the user is asked where to clone {string}", %{args: [repository]} = context do
+    assert_azure(context, repository)
+  end
+
+  step "a bare {string} is looked up in the project of the current checkout",
+       %{args: [name]} = context do
+    context = lookup(context, "azure-devops", name, %{"cwd" => context.azure_checkout})
+    assert_azure(context, context.azure["project"]["name"] <> "/" <> name)
+  end
+
   step "the user looks up the GitHub repository {string}", %{args: [repository]} = context do
     fake_cli(
       context,
@@ -1324,6 +1522,13 @@ defmodule HalC2.Steps.Files.AddingProjects do
     )
 
     lookup(context, "github", repository)
+  end
+
+  step "the lookup is refused without asking GitHub", context do
+    assert {:error, error, _} = context.reply
+    assert inspect(error) =~ "invalid repository name"
+    assert cli_calls() == []
+    context
   end
 
   step "the lookup fails with the host's message", context do
@@ -1403,6 +1608,38 @@ defmodule HalC2.Steps.Files.AddingProjects do
   defp server(context) do
     {mc, peer} = Mc.cluster(context.mc)
     Map.merge(context, %{mc: mc, peer: peer, clients: %{}})
+  end
+
+  # Clones onto the second MC, as a client of the first asks it to, and follows the clone
+  # there to its end: its last snapshot.
+  defp clone_on_peer(context, title, dest, input) do
+    File.mkdir_p!(Path.dirname(dest))
+    peer = Atom.to_string(context.peer.name)
+    followed = Mc.sub(Mc.connect(context.mc), 1, %{"type" => "projectClones", "mc" => peer})
+    {_, followed} = Mc.await(followed, &(&1["t"] == "projectClones"))
+
+    {reply, client} =
+      Mc.call(
+        World.client(context),
+        context.peer.environment,
+        "projectClone.start",
+        Map.merge(input, %{
+          "projectId" => title <> "-on-server",
+          "title" => title,
+          "createdAt" => World.iso_from_now(0),
+          "destinationPath" => dest
+        })
+      )
+
+    assert {:ok, _} = reply
+
+    {%{"clones" => [clone]}, _} =
+      Mc.await(followed, fn frame ->
+        frame["t"] == "projectClones" and
+          match?([%{"phase" => phase}] when phase in ["done", "failed"], frame["clones"])
+      end)
+
+    {clone, World.put_client(context, client)}
   end
 
   defp node_name, do: Atom.to_string(node())
@@ -1570,11 +1807,20 @@ defmodule HalC2.Steps.Files.AddingProjects do
     |> await_clone(&(&1["phase"] == "failed"), 10_000)
   end
 
-  # A GitLab that refuses this machine's key, with its repositories over HTTPS in `hosted`.
-  defp refusing_host(context, hosted) do
-    said = "git@#{SshHost.host()}: Permission denied (publickey)."
+  # A GitLab that fails this machine's SSH with `said`, or else refuses its key, with
+  # "acme/shop" there over HTTPS.
+  defp hosting_shop(context, said \\ nil) do
+    hosted = Mc.tmp_dir(context.mc, "hosted")
+    File.mkdir_p!(Path.join(hosted, "acme"))
+    CloneGate.repo(hosted, %{"README.md" => "shop\n"}, Path.join(hosted, "acme/shop.git"))
+    refusing_host(context, hosted, said)
+  end
+
+  # The same, with its repositories over HTTPS in `hosted`, and `config` for git.
+  defp refusing_host(context, hosted, said \\ nil, config \\ %{}) do
+    said = said || "git@#{SshHost.host()}: Permission denied (publickey)."
     host = SshHost.write(Mc.tmp_dir(context.mc, "ssh-host"), said, hosted <> "/")
-    git_env(host.config)
+    git_env(Map.merge(host.config, config))
 
     for {key, command} <- [glab_command: host.glab, gh_command: host.gh] do
       previous = Application.fetch_env(:hal_c2, key)
@@ -1587,7 +1833,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
       end)
     end
 
-    Map.put(context, :ssh_host, host)
+    Map.merge(context, %{ssh_host: host, ssh_said: said})
   end
 
   defp clone_hosted(context, repository, input) do
@@ -1754,7 +2000,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   defp signed_in(context, "Azure DevOps") do
     fake_cli(context, "az", [
       %{
-        "args" => ["repos show --detect true --repository acme/shop"],
+        "args" => ["repos show --detect true --repository shop --project acme "],
         "stdout" => %{
           "name" => "shop",
           "project" => %{"name" => "acme"},
@@ -1804,12 +2050,33 @@ defmodule HalC2.Steps.Files.AddingProjects do
     end)
   end
 
-  defp lookup(context, provider, repository) do
+  defp assert_azure(context, repository) do
+    %{"remoteUrl" => url, "sshUrl" => ssh} = context.azure
+
+    assert {:ok, %{"nameWithOwner" => ^repository, "url" => ^url, "sshUrl" => ^ssh}} =
+             context.reply
+
+    context
+  end
+
+  # What the fake CLI was asked, a list of arguments a call.
+  defp cli_calls do
+    case File.read(System.fetch_env!("FAKE_GH_LOG")) do
+      {:ok, log} ->
+        for line <- String.split(log, "\n", trim: true), do: JSON.decode!(line)["args"]
+
+      {:error, :enoent} ->
+        []
+    end
+  end
+
+  defp lookup(context, provider, repository, input \\ %{}) do
     {reply, context} =
-      World.call(context, "sourceControl.lookupRepository", %{
-        "provider" => provider,
-        "repository" => repository
-      })
+      World.call(
+        context,
+        "sourceControl.lookupRepository",
+        Map.merge(%{"provider" => provider, "repository" => repository}, input)
+      )
 
     Map.put(context, :reply, reply)
   end

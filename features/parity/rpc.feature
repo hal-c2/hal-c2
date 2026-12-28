@@ -187,6 +187,8 @@ Feature: RPC parity with the TypeScript server
       | subscribePreviewEvents                   | preview           | shape preview                                                             |
       | subscribeDiscoveredLocalServers          | preview           | shape localServers                                                        |
       | device.testHost                          | device            | rpc                                                                       |
+      | device.easAccount                        | device            | rpc                                                                       |
+      | device.simlockIdentity                   | device            | rpc                                                                       |
       | device.list                              | device            | rpc                                                                       |
       | device.configure                         | device            | rpc                                                                       |
       | device.open                              | device            | rpc                                                                       |

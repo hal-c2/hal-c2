@@ -10,9 +10,13 @@ defmodule HalC2.Usage.Aggregator do
   copies are merged (`merge/2`) and a request is priced once all of them are read, in
   `finish/1`. Until then one small tuple is held for each key. Days are wall-clock days in
   the requested IANA zone (UTC when the zone is unknown).
+
+  A record's model is its id, or `{id, rate_id}` when the price table may list its rates
+  under another name. The id is what the filter, the mapping, a custom price and the bucket
+  go by, and what prices it when the table does not list `rate_id`.
   """
 
-  alias HalC2.Usage.{Pricing, Transcripts}
+  alias HalC2.Usage.{Models, Pricing, Transcripts}
 
   @hour_ms 60 * 60 * 1000
   # Every zone's offset and transitions fall on quarter hours, so days are cached per
@@ -22,8 +26,9 @@ defmodule HalC2.Usage.Aggregator do
   @doc """
   `opts`: `:time_zone`, `:since_day`, `:until_day` (ISO dates), `:rates` and
   `:overrides` (`HalC2.Usage.Pricing` tables), `:asked_tiers` (the tier HAL-C2 asked
-  for, by Codex turn id, for records whose rollout recorded none), and for hourly
-  buckets `:window` as `{since_ms, until_ms}`.
+  for, by Codex turn id, for records whose rollout recorded none), `:filter` and
+  `:aliases` (`HalC2.Usage.Models`), and for hourly buckets `:window` as
+  `{since_ms, until_ms}`.
   """
   def new(opts) do
     zone = opts[:time_zone]
@@ -42,6 +47,8 @@ defmodule HalC2.Usage.Aggregator do
       rates: opts[:rates],
       overrides: opts[:overrides] || %{},
       asked_tiers: opts[:asked_tiers] || %{},
+      filter: opts[:filter],
+      aliases: opts[:aliases] || %{},
       days: %{},
       # `{bucket key, record, count}` by dedupe key, or nil for one outside the window.
       seen: %{},
@@ -68,12 +75,16 @@ defmodule HalC2.Usage.Aggregator do
 
   @doc """
   Folds one record in; `{contributed?, acc}`, true for the first copy of a request in the
-  window. `count` is how many responses it stands for: 1 for a transcript's, more for a
-  plugin's already summed hour.
+  window whose model is counted. `count` is how many responses it stands for: 1 for a
+  transcript's, more for a plugin's already summed hour.
   """
-  def add(acc, provider, record, count \\ 1)
+  def add(acc, provider, record, count \\ 1) do
+    if Models.keep?(acc.filter, provider, id(elem(record, 1))),
+      do: fold(acc, provider, mapped(acc, record), count),
+      else: {false, acc}
+  end
 
-  def add(acc, provider, record, count) do
+  defp fold(acc, provider, record, count) do
     {ts, model, _session, _totals, _reported, key, speed, _one_hour} = record
 
     # A Codex turn whose rollout recorded no tier runs at the one HAL-C2 asked for.
@@ -92,7 +103,7 @@ defmodule HalC2.Usage.Aggregator do
 
       _ ->
         {place, acc} = place(acc, ts)
-        bucket = with {day, hour} <- place, do: {day, hour, provider, model}
+        bucket = with {day, hour} <- place, do: {day, hour, provider, id(model)}
 
         cond do
           key != nil ->
@@ -104,6 +115,19 @@ defmodule HalC2.Usage.Aggregator do
           true ->
             {true, put(acc, {bucket, record, count})}
         end
+    end
+  end
+
+  defp id({id, _rate_id}), do: id
+  defp id(id), do: id
+
+  # A mapped model's usage counts as the other model's, at that model's price.
+  defp mapped(%{aliases: aliases}, record) when aliases == %{}, do: record
+
+  defp mapped(acc, record) do
+    case acc.aliases[record |> elem(1) |> id() |> String.trim()] do
+      nil -> record
+      model -> record |> put_elem(1, model) |> put_elem(4, nil)
     end
   end
 
@@ -126,10 +150,19 @@ defmodule HalC2.Usage.Aggregator do
   end
 
   @doc "What `provider`'s `record`, as `add/4` takes it, costs at the aggregator's rates."
-  def cost(acc, provider, record, count), do: acc |> price(provider, record, count) |> elem(0)
+  def cost(acc, provider, record, count),
+    do: acc |> price(provider, mapped(acc, record), count) |> elem(0)
 
   defp price(acc, provider, record, count) do
     {_ts, model, _session, totals, reported, _key, speed, one_hour} = record
+
+    model =
+      case model do
+        {id, _rate_id} when is_map_key(acc.overrides, id) -> id
+        {id, rate_id} -> if Pricing.lookup(acc.rates, rate_id), do: rate_id, else: id
+        id -> id
+      end
+
     # Grok reports a turn's usage as one sum, without how many requests it took.
     requests = if provider != "grok", do: count
     Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed, one_hour, requests)

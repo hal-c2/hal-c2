@@ -19,7 +19,8 @@ defmodule HalC2.Claude.Skills do
   @doc """
   The skills of instance `instance` for a thread in `cwd` (project skills are
   read only when a folder is given), as `ServerProviderSkill` maps, sorted by
-  name. The user's own skill wins over a project skill of the same name.
+  name. A skill the machine's managed policy brings wins over the user's own of the same
+  name, and the user's own over a project's, as in Claude Code.
   """
   @spec discover(String.t(), String.t() | nil, String.t() | nil) :: [map]
   def discover(instance \\ "claudeAgent", cwd \\ nil, config_dir \\ nil) do
@@ -44,7 +45,8 @@ defmodule HalC2.Claude.Skills do
       end
 
     roots =
-      [{Path.join(config_dir, "skills"), "user"}] ++
+      managed_skills() ++
+        [{Path.join(config_dir, "skills"), "user"}] ++
         if(cwd, do: [{Path.join([cwd, ".claude", "skills"]), "project"}], else: []) ++
         added
 
@@ -53,6 +55,14 @@ defmodule HalC2.Claude.Skills do
     |> Kernel.++(plugin_skills(instance, config_dir, cwd, overrides))
     |> Enum.uniq_by(& &1["name"])
     |> Enum.sort_by(& &1["name"])
+  end
+
+  # The skills folder beside the machine's managed settings.
+  defp managed_skills do
+    case managed_settings_path() do
+      nil -> []
+      path -> [{Path.join([Path.dirname(path), ".claude", "skills"]), "user"}]
+    end
   end
 
   @doc """
