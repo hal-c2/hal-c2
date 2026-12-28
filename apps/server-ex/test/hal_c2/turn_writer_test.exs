@@ -466,6 +466,64 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       assert StreamState.get(stream, "run")["run-2"]["sentTokens"] > 3
     end
 
+    # Upstream #28195: the thread did not say that its agent went on from a summary.
+    test "marks the message the new conversation starts with, in place of its model change" do
+      message = %{
+        "id" => "turn-item:user:m-2",
+        "runId" => "run-2",
+        "ordinal" => 4,
+        "type" => "user_message",
+        "selectionChange" => "High → Low"
+      }
+
+      planned = %{
+        "id" => "context-handoff:run-2",
+        "strategy" => "delta_since_target_last_seen",
+        "summaryText" => "a part"
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("t1", :thread, [
+          {"turn-item", message["id"], %{"s" => message}},
+          {"context-handoff", planned["id"], %{"s" => planned}}
+        ])
+
+      fresh = %{thread: "t1", ordinal: 2, merged: nil, moved: nil, restart: nil, text: "next"}
+      ids = %{thread: "t1", run: "run-2", provider_thread: "pt", driver: "codex", message: "m-2"}
+
+      for turn <- [
+            %{ids: ids, text: "next", fresh: fresh},
+            %{ids: ids, text: "next", run_ordinal: 2, fork: %{carried: true, fallback: "history"}}
+          ] do
+        if turn[:fresh],
+          do: HalC2.Orchestration.Handoff.fresh_start(%{fresh_start: true}, turn),
+          else: HalC2.Orchestration.Handoff.not_carried(turn)
+
+        stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("t1"))
+        items = StreamState.get(stream, "turn-item")
+        assert [mark] = for({_, %{"type" => "handoff"} = item} <- items, do: item)
+        assert %{"ordinal" => 4, "runId" => "run-2", "toProviderThreadId" => "pt"} = mark
+        assert mark["id"] < message["id"]
+        refute Map.has_key?(items[message["id"]], "selectionChange")
+
+        assert %{"strategy" => "full_thread_summary", "summaryText" => text} =
+                 StreamState.get(stream, "context-handoff")[mark["contextHandoffId"]]
+
+        assert text =~ "the first ask"
+
+        # The run is taken by its provider after it, as another model's.
+        for {"turn-item", _, patch} <- HalC2.Orchestration.run_taken(stream, "run-2"),
+            do: refute(is_map_key(patch["s"], "selectionChange"))
+
+        drop = [
+          {"turn-item", mark["id"], %{"d" => true}},
+          {"turn-item", message["id"], %{"s" => message}}
+        ]
+
+        {:ok, _} = HalC2.Streams.commit("t1", :thread, drop)
+      end
+    end
+
     test "says a thread with nothing to hand over was handed nothing" do
       {:ok, _} =
         HalC2.Streams.commit("t2", :thread, [
