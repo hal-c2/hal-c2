@@ -39,7 +39,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   alias HalC2.Muse
   alias HalC2.Muse.Children
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UnreadSteers}
+  alias HalC2.Orchestration.{AppliedModel, Entities, FileDiff, NativeSubagent, UnreadSteers}
 
   @state_version 7
   @registry HalC2.Muse.Registry
@@ -1763,17 +1763,23 @@ defmodule HalC2.Muse.ThreadRuntime do
 
       item["kind"] == "toolCall" and name =~ ~r/write|edit|patch/i and
           is_binary(string.(["file_path", "path", "filePath"])) ->
+        path = String.trim(string.(["file_path", "path", "filePath"]))
+        old = string.(["old_string", "old_str", "oldStr", "oldText"])
+        new = string.(["new_string", "new_str", "newStr", "newText", "content"])
+
+        # Muse says what it was asked to change, which a call that completed did. Without
+        # the text it replaced, that may be a new file or all of an old one.
+        change =
+          FileDiff.patch(string.(["diff", "patch", "diffStr"]), %{path: path}) ||
+            (old && new && FileDiff.piece(path, old, new))
+
+        diff = if status == "completed" and change, do: FileDiff.fields([change])
+
         {:file,
-         %{
-           "title" => title,
-           "fileName" => String.trim(string.(["file_path", "path", "filePath"]))
-         }
-         |> put_present("oldStr", string.(["old_string", "old_str", "oldStr", "oldText"]))
-         |> put_present(
-           "newStr",
-           string.(["new_string", "new_str", "newStr", "newText", "content"])
-         )
-         |> put_present("diffStr", string.(["diff", "patch", "diffStr"]))}
+         %{"title" => title, "fileName" => path}
+         |> put_present("oldStr", old)
+         |> put_present("newStr", new)
+         |> Map.merge(FileDiff.ended(status, output, diff))}
 
       item["kind"] == "toolCall" and name =~ ~r/web|browse|fetch/i ->
         query = string.(["query", "url", "pattern"])

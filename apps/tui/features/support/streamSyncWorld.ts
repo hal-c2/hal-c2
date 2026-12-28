@@ -36,10 +36,10 @@ const WAIT_MS = 10_000;
 
 export interface Synced {
   readonly mc: FakeThreadMc;
+  /** The client the terminal runs, for a step to put behind the shell's (`FakeClient.override`). */
+  client: TuiClient;
   /** The cluster's member holding the thread joins (true) or leaves (false) it. */
   readonly setMemberConnected: ((connected: boolean) => Promise<void>) | null;
-  /** The client following the thread. */
-  client: TuiClient;
   /** The app is started again: a client that remembers nothing opens the thread. */
   reopen(): Promise<void>;
   page: TuiThreadPage | null;
@@ -174,8 +174,8 @@ export async function synced(
 
   const state: Synced = {
     mc,
-    setMemberConnected,
     client,
+    setMemberConnected,
     reopen: async () => {
       stop();
       await state.client.dispose();

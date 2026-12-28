@@ -8,10 +8,15 @@
 // the MC unreachable (no socket URL is minted), hold events back, cut a
 // catch-up after its first frame, send a `resync`, and take the thread's MC out
 // of the cluster and back. It records each stream `sub` so steps can check what
-// the client asked for and what it was sent, and each command it was given. The
-// real MC is covered by `mix features` (mc/streams/*.feature).
+// the client asked for and what it was sent, and each command it was given. A
+// window can start inside its first run (`partial`) and grows by `more`, whose
+// answer a slow connection can hold back (`holdPages`). The real MC is covered by
+// `mix features` (mc/streams/*.feature).
 import type { ServerWebSocket } from "bun";
 
+import { ORCHESTRATION_V2_WS_METHODS } from "@hal-c2/contracts";
+
+import type { WindowCut } from "../../../../packages/client-runtime/src/v3/clusterSocket.ts";
 import { applyPatch, type Patch } from "../../../../packages/client-runtime/src/v3/patch.ts";
 
 type Entity = Record<string, unknown>;
@@ -64,9 +69,18 @@ export interface StreamSub {
   readonly offset: number | null;
   readonly handle: string | undefined;
   /** The window the sub asked for (`{items}` or `{floor}`); absent: the whole thread. */
-  readonly window: { readonly items?: number; readonly floor?: number | null } | undefined;
+  readonly window:
+    | {
+        readonly items?: number;
+        readonly floor?: number | null;
+        readonly partial?: boolean;
+        readonly cut?: WindowCut;
+      }
+    | undefined;
   /** The first run (ordinal) the snapshot held: null is the thread's start. */
   floor?: number | null;
+  /** The turn items each `more` asked for, and the rows its page brought, as `kind:id`. */
+  readonly pages: Array<{ readonly items: number; readonly rows: ReadonlyArray<string> }>;
   /** The snapshot's rows, as `kind:id`. */
   rows?: string[];
   /** "snapshot": the whole thread; "events": what came after the offset; "refused". */
@@ -81,6 +95,14 @@ interface Live {
   readonly sub: StreamSub;
   /** The newest sequence this subscription was sent. */
   at: number;
+  /** What it holds of the thread; absent: all of it. */
+  window?: Window;
+}
+
+/** Where a client's thread starts: a run, and with `cut` a place inside it. */
+interface Window {
+  readonly floor: number | null;
+  readonly cut?: WindowCut | undefined;
 }
 
 interface SocketData {
@@ -117,6 +139,14 @@ export interface FakeThreadMc {
   reachable(): void;
   /** The next resumed sub is sent its first event, and nothing more until the sockets drop. */
   cutNextCatchUp(): void;
+  /** Pages asked for from now on are on their way until they are let through. */
+  holdPages(): void;
+  /** How many pages are on their way. */
+  readonly held: number;
+  /** Lets the pages on their way arrive; the ones asked for after them are held again. */
+  releaseHeld(): void;
+  /** Lets every page through from now on. */
+  releasePages(): void;
   /** Tell each live stream subscription to resync from what it was sent. */
   resync(): void;
   /** The thread's MC leaves the cluster (false) or rejoins it (true). */
@@ -136,6 +166,8 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   let unreachable = false;
   let online = true;
   let cutNext = false;
+  /** The pages held back; null while they go out at once. */
+  let heldPages: Array<() => void> | null = null;
   let ticket = 0;
   const waiters = new Set<() => void>();
   const changed = () => {
@@ -145,11 +177,19 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   const head = () => log.at(-1)?.[0] ?? 100;
   const send = (ws: ServerWebSocket<SocketData>, frame: unknown) => ws.send(JSON.stringify(frame));
 
-  // What the MC's `Streams.View` does for a window (view.ex `tail` and `in_window?`): the
-  // floor is the ordinal of the oldest of the newest runs that together hold `items`
-  // turn items (null: every run), and a turn item, message or node is held when its run is
-  // at or above the floor, a queued run whatever its ordinal, a rolled-back one never.
-  const windowFloor = (rows: ReadonlyArray<ThreadRow>, items: number): number | null => {
+  // What the MC's `Streams.View` does for a window (view.ex `take` and `in_window?`): the
+  // floor is the ordinal of the oldest of the newest runs before `held` that together hold
+  // `items` turn items (null: every run), and a turn item, message or node is held when its
+  // run is at or above the floor, a queued run whatever its ordinal, a rolled-back one never.
+  // For a client that understands it, a run with more than `items` of its own is cut to its
+  // newest, and one already cut grows by the next ones. A row's place stands for the event
+  // that created it.
+  const take = (
+    rows: ReadonlyArray<ThreadRow>,
+    items: number,
+    partial: boolean,
+    held?: Window,
+  ): Window => {
     const counts = new Map<unknown, number>();
     for (const [kind, , entity] of rows) {
       if (kind === "turn-item") counts.set(entity.runId, (counts.get(entity.runId) ?? 0) + 1);
@@ -157,20 +197,52 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     const runs = rows
       .filter(([kind, , run]) => kind === "run" && run.status !== "rolled_back")
       .map(([, id, run]) => ({ id, ordinal: Number(run.ordinal ?? 0) }))
+      .filter((run) => typeof held?.floor !== "number" || run.ordinal < held.floor)
       .sort((a, b) => b.ordinal - a.ordinal);
+    if (held?.cut) {
+      const cut = cutRun(rows, held.cut.run, items, held.cut);
+      return cut ? { ...held, cut } : { floor: runs.length === 0 ? null : held.floor };
+    }
     let count = 0;
     for (const [at, run] of runs.entries()) {
-      count += counts.get(run.id) ?? 0;
-      if (count >= items) return at === runs.length - 1 ? null : run.ordinal;
+      const own = counts.get(run.id) ?? 0;
+      const cut = partial && own > items ? cutRun(rows, run.id, items - count) : undefined;
+      if (cut) return { floor: run.ordinal, cut };
+      count += own;
+      if (count >= items) return { floor: at === runs.length - 1 ? null : run.ordinal };
     }
-    return null;
+    return { floor: null };
   };
 
-  const inWindow = (rows: ReadonlyArray<ThreadRow>, floor: number | null, row: ThreadRow) => {
+  const isUsers = ([, , entity]: ThreadRow) =>
+    entity.role === "user" || entity.type === "user_message";
+  const leftOut = (cut: WindowCut, row: ThreadRow, at: number) =>
+    row[2].runId === cut.run && at < cut.from && !isUsers(row) && !cut.keep.includes(row[1]);
+
+  const cutRun = (
+    rows: ReadonlyArray<ThreadRow>,
+    run: string,
+    items: number,
+    held?: WindowCut,
+  ): WindowCut | undefined => {
+    const own = (row: ThreadRow) => row[0] === "turn-item" && row[2].runId === run;
+    const before = rows.flatMap((row, at) =>
+      own(row) && !isUsers(row) && (held === undefined || leftOut(held, row, at)) ? [at] : [],
+    );
+    if (before.length <= items) return undefined;
+    const from = before[before.length - items]!;
+    const keep = rows.flatMap((row, at) =>
+      own(row) && at >= from && row[2].messageId ? [String(row[2].messageId)] : [],
+    );
+    return { run, from, keep, items: before.length - items };
+  };
+
+  const inWindow = (rows: ReadonlyArray<ThreadRow>, { floor, cut }: Window, row: ThreadRow) => {
     if (!["turn-item", "message", "node"].includes(row[0])) return true;
     const run = rows.find(([kind, id]) => kind === "run" && id === row[2].runId)?.[2];
     if (run === undefined) return true;
     if (run.status === "rolled_back") return false;
+    if (cut && leftOut(cut, row, rows.indexOf(row))) return false;
     return run.status === "queued" || floor === null || Number(run.ordinal ?? 0) >= floor;
   };
 
@@ -204,6 +276,7 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
       window,
       answer: resumes ? "events" : "snapshot",
       sent: [],
+      pages: [],
     };
     subs.push(sub);
     for (const entry of live) if (entry.ws === ws && entry.id === id) live.delete(entry);
@@ -213,15 +286,15 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
       return;
     }
     const entry: Live = { ws, id, sub, at: resumes ? offset : head() };
+    if (window) entry.window = { floor: window.floor ?? null, cut: window.cut };
     if (!resumes) {
-      let rows = snapshotRows();
-      let floor: number | null | undefined;
-      if (window !== undefined) {
-        floor =
-          window.items === undefined ? (window.floor ?? null) : windowFloor(rows, window.items);
-        rows = rows.filter((row) => inWindow(rows, floor!, row));
-        sub.floor = floor;
+      const all = snapshotRows();
+      if (window?.items !== undefined) {
+        entry.window = take(all, window.items, window.partial === true);
       }
+      const holds = entry.window;
+      const rows = holds ? all.filter((row) => inWindow(all, holds, row)) : all;
+      if (holds) sub.floor = holds.floor;
       sub.rows = rows.map(([kind, rowId]) => `${kind}:${rowId}`);
       send(ws, {
         t: "snapshot",
@@ -231,7 +304,8 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
         done: true,
         offset: head(),
         at: Date.now(),
-        ...(floor === undefined ? { floor: null } : { floor }),
+        floor: null,
+        ...holds,
         handle: HANDLE,
       });
     }
@@ -245,6 +319,24 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     sendEvents(entry, missing);
     send(ws, { t: "live", id, offset: entry.at });
     live.add(entry);
+  };
+
+  /** The next `items` before what a subscription holds: the rest of its first run, or runs. */
+  const sendPage = (entry: Live, items: number) => {
+    const held = entry.window;
+    if (!held || !live.has(entry)) return;
+    const all = snapshotRows();
+    const next = take(all, items, entry.sub.window?.partial === true, held);
+    const rows = all.filter((row, at) => {
+      if (!["turn-item", "message", "node"].includes(row[0])) return false;
+      const before = held.cut
+        ? row[2].runId === held.cut.run && at < held.cut.from
+        : !inWindow(all, held, row);
+      return before && inWindow(all, next, row);
+    });
+    entry.window = next;
+    entry.sub.pages.push({ items, rows: rows.map(([kind, rowId]) => `${kind}:${rowId}`) });
+    send(entry.ws, { t: "page", id: entry.id, rows, done: true, offset: entry.at, ...next });
   };
 
   const server = Bun.serve<SocketData>({
@@ -286,12 +378,17 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
             send(ws, { t: "rpc.error", id, error: "unsupported" });
           }
         }
+        if (frame.t === "more") {
+          const entry = [...live].find((one) => one.ws === ws && one.id === frame.id);
+          const answer = () => entry && sendPage(entry, Number(frame.items));
+          if (heldPages) heldPages.push(answer);
+          else answer();
+        }
         if (frame.t === "unsub") {
           for (const entry of live)
             if (entry.ws === ws && entry.id === frame.id) live.delete(entry);
-          changed();
         }
-        if (frame.t !== "sub" || typeof frame.id !== "number") return;
+        if (frame.t !== "sub" || typeof frame.id !== "number") return changed();
         const shape = frame.shape as Entity;
         if (shape.type === "config") {
           const environment = String(shape.environment ?? options.environmentId);
@@ -339,6 +436,22 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     },
     reachable: () => {
       unreachable = false;
+    },
+    holdPages: () => {
+      heldPages ??= [];
+    },
+    releaseHeld: () => {
+      for (const answer of heldPages?.splice(0) ?? []) answer();
+      changed();
+    },
+    releasePages: () => {
+      const held = heldPages ?? [];
+      heldPages = null;
+      for (const answer of held) answer();
+      changed();
+    },
+    get held() {
+      return heldPages?.length ?? 0;
     },
     cutNextCatchUp: () => {
       cutNext = true;

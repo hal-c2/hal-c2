@@ -12,6 +12,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationThread,
+  ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -113,6 +114,14 @@ import {
   type ThreadPick,
   type ModelOptionState,
 } from "../models.ts";
+import { withoutFileLinks } from "../fileMentions.ts";
+import {
+  matchModels,
+  modelChip,
+  modelMentions,
+  modelsIn,
+  type ModelMention,
+} from "../modelMentions.ts";
 import {
   newThreadValidationMessage,
   resolveInitialBranch,
@@ -160,6 +169,8 @@ import {
   type DraftFile,
   type DraftMessage,
 } from "./draft.ts";
+import { openMentionMenu } from "./mentionMenu.ts";
+import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -273,6 +284,8 @@ export interface ComposerOptions {
   }) => void;
   /** A message began or stopped waiting for its files, or one of them moved on. */
   readonly onUploads?: () => void;
+  /** The models a message can name changed. */
+  readonly onModels?: () => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -420,6 +433,8 @@ export interface TuiComposerState {
   readonly caption: StyledText;
   /** Files referenced with "@", as chips (a click removes one, and its `@path` from the text). */
   readonly references: ReadonlyArray<{ readonly path: string; readonly label: string }>;
+  /** Models the text names, as chips (a click removes one, and its reference from the text). */
+  readonly models: ReadonlyArray<{ readonly token: string; readonly label: string }>;
   /** Context chips (terminal output, diff notes): a click removes one before sending. */
   readonly contexts: ReadonlyArray<{
     readonly id: string;
@@ -596,6 +611,9 @@ interface NewDraft {
   readonly sending?: boolean;
 }
 
+/** What opens a menu of what the prompt can name, typed at a word's start. */
+type Trigger = "/" | "$" | "@" | "#";
+
 interface SelectOption {
   readonly label: string;
   readonly description: string;
@@ -656,6 +674,10 @@ export interface PickRequest {
    * asker adds the rest with the menu's `PickUpdate`.
    */
   readonly onSearch?: (query: string) => void;
+  /** The asker lists what each search finds itself, in `onSearch`: nothing is narrowed here. */
+  readonly listsOwn?: boolean;
+  /** What the list reads with nothing in it, searched or not. */
+  readonly emptyText?: string;
   /** Each option's value is a project, which can be pinned from its row. */
   readonly projects?: boolean;
   /** Listed last while the search field is empty, and never found by a search. */
@@ -664,7 +686,7 @@ export interface PickRequest {
 
 /** Replaces an open picker's status and options (`Composer.pick`). */
 export type PickUpdate = (
-  next: Pick<PickRequest, "status" | "options"> & { readonly title?: string },
+  next: Pick<PickRequest, "status" | "options" | "emptyText"> & { readonly title?: string },
 ) => void;
 
 let citationSeq = 0;
@@ -746,6 +768,8 @@ export interface Composer {
   readonly cannotResume: (instanceId: string) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
+  /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
+  readonly modelLabel: (reference: string) => string | null;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -1168,6 +1192,11 @@ export function createComposer(options: ComposerOptions): Composer {
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  let named = {
+    options: modelOptions,
+    providers,
+    byToken: new Map<string, ModelMention>() as ReadonlyMap<string, ModelMention>,
+  };
   /**
    * Each instance and folder whose own skills and commands were asked for:
    * whether the read is still out, whether the MC kept what it read, and
@@ -1225,6 +1254,18 @@ export function createComposer(options: ComposerOptions): Composer {
     (
       withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
     ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
+  /** The models a message can name, by what it holds; read again when one of the lists changes. */
+  const namedModels = () => {
+    if (named.options !== modelOptions || named.providers !== providers) {
+      const mentions = modelMentions(modelOptions, providers);
+      named = {
+        options: modelOptions,
+        providers,
+        byToken: new Map(mentions.map((mention) => [mention.token, mention])),
+      };
+    }
+    return named.byToken;
+  };
   /** The provider behind the model the next turn runs on. */
   const activeProvider = () =>
     providers.find((candidate) => candidate.instanceId === activeModel()?.instanceId);
@@ -1437,12 +1478,12 @@ export function createComposer(options: ComposerOptions): Composer {
         (message) =>
           message.role === "user" && message.text.trim().length > 0 && !sentByOther(message),
       )
-      .map((message) => message.text);
+      .map((message) => withoutFileLinks(message.text));
     const index = (recalling ? recall!.index : sent.length) + (direction === "previous" ? -1 : 1);
     if (index < 0) return recalling;
-    const text = sent[index] ?? "";
+    const { text, references } = sent[index] ?? { text: "", references: [] };
     recall = index < sent.length ? { key, index, text } : null;
-    setDraft(key, (draft) => ({ ...draft, text }));
+    setDraft(key, (draft) => ({ ...draft, text, references }));
     return true;
   };
   const threadInteraction = (detail: RunsOn) =>
@@ -1601,6 +1642,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const id = current.selection.id;
     if (current.detail?.id === id) return current.detail.projectId;
     return current.shell?.threads.find((thread) => thread.id === id)?.projectId ?? null;
+  };
+  /** The project the prompt is written in. */
+  const promptProjectId = (): string | null => {
+    const page = openPage();
+    return newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId();
   };
   const pageModel = (page: ComposerPage): ModelSelection | null => {
     const chosen = pageChoices.get(page.key)?.modelSelection;
@@ -1856,6 +1902,10 @@ export function createComposer(options: ComposerOptions): Composer {
       path,
       label: clip(`@${path}`, 28),
     }));
+    const models = modelsIn(draft.text, namedModels()).map((model) => ({
+      token: model.token,
+      label: modelChip(model),
+    }));
     const contexts = (draft.contexts ?? []).map((record) => ({
       id: record.contextId as string,
       kind: record.kind as string,
@@ -1923,7 +1973,8 @@ export function createComposer(options: ComposerOptions): Composer {
         (fallback ? fallback.lines.length + 1 : 0) +
         limitLines.length +
         (freshNotice ? 1 : 0),
-      references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
+      references:
+        references.length + models.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
       4 +
@@ -1971,9 +2022,7 @@ export function createComposer(options: ComposerOptions): Composer {
         description: RUNTIME_MODE_META[mode].description,
       })),
       namesAccess: !!newDraft || !!page || !!detail,
-      ...sandboxIn(
-        newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId(),
-      ),
+      ...sandboxIn(promptProjectId()),
       compact,
       rows: rowsOverride ?? autoRows(draft.text),
       surfaceWidth,
@@ -1988,6 +2037,7 @@ export function createComposer(options: ComposerOptions): Composer {
               : chunk(placeholder, { fg: palette.dim }),
           ),
       references,
+      models,
       contexts,
       citations,
       visibleAttachments: attachments.slice(0, visibleCount),
@@ -2367,7 +2417,7 @@ export function createComposer(options: ComposerOptions): Composer {
               ? "No models found"
               : picker.query && picker.request?.noMatchText
                 ? picker.request.noMatchText
-                : "nothing to choose",
+                : (picker.request?.emptyText ?? "nothing to choose"),
           rows: selectRows(picker),
           ...detailState(picker),
         }
@@ -2403,6 +2453,7 @@ export function createComposer(options: ComposerOptions): Composer {
       : 0;
   /** A choice's options whose label or description holds the query (all of them when empty). */
   const narrow = (spec: PickRequest, query: string): SelectOption[] => {
+    if (spec.listsOwn) return spec.options.map(selectOption);
     const needle = query.trim().toLowerCase();
     return spec.options
       .filter(
@@ -2425,7 +2476,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const needle = query.trim().toLowerCase();
-    const matches = narrow(spec, query);
+    const matches = spec.listsOwn ? [] : narrow(spec, query);
     picker = {
       ...picker,
       query,
@@ -2447,9 +2498,14 @@ export function createComposer(options: ComposerOptions): Composer {
   let lastChrome = 0;
   let lastSelect = "";
   let lastPickerRows = 0;
+  let shownModels = named;
   const publish = () => {
     uploads.sync();
     const composer = composerState();
+    if (named !== shownModels) {
+      shownModels = named;
+      options.onModels?.();
+    }
     // Previews compare by size: stringifying their bytes on every keystroke is costly.
     const composerJson = JSON.stringify(composer, (_key, value: unknown) =>
       value instanceof Uint8Array ? value.byteLength : value,
@@ -2542,7 +2598,11 @@ export function createComposer(options: ComposerOptions): Composer {
       // Closed, or another choice took its place: nothing to update.
       if (!picker || picker.request !== asked) return;
       const under = picker.options[picker.index]?.value;
-      asked = { ...asked, options: next.options };
+      asked = {
+        ...asked,
+        options: next.options,
+        ...(next.emptyText === undefined ? {} : { emptyText: next.emptyText }),
+      };
       const listed = narrow(asked, picker.query ?? "");
       const kept = listed.findIndex((option) => option.value === under && !option.disabled);
       picker = {
@@ -4501,7 +4561,10 @@ export function createComposer(options: ComposerOptions): Composer {
         title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
         options: queuedMessages.map((m, at) => ({
           label: `${at + 1}. ${
-            drawnMessageText(m.message).split("\n", 1)[0]!.trim().slice(0, 80) ||
+            withoutFileLinks(drawnMessageText(m.message))
+              .text.split("\n", 1)[0]!
+              .trim()
+              .slice(0, 80) ||
             (m.message.attachments ?? []).map(({ name }) => name).join(", ") ||
             "(no text)"
           }`,
@@ -5123,13 +5186,20 @@ export function createComposer(options: ComposerOptions): Composer {
   const referencesIn = (draft: Draft) =>
     (draft.references ?? []).filter((path) => draft.text.includes(`@${path}`));
 
-  /** The trigger just typed: "/" opening the prompt, "$" or "@" opening a word. */
-  const typedTrigger = (before: string, text: string): "/" | "$" | "@" | null => {
+  /** The models a message can name, those the user hid left out. */
+  const mentionable = () =>
+    modelMentions(
+      modelOptions.filter(({ instanceId, model }) => !isModelHidden(settings, instanceId, model)),
+      providers,
+    );
+
+  /** The trigger just typed: "/" opening the prompt, "$", "@" or "#" opening a word. */
+  const typedTrigger = (before: string, text: string): Trigger | null => {
     if (text.length !== before.length + 1 || !text.startsWith(before)) return null;
     const typed = text.at(-1);
     // A slash after other text still opens a menu, of skills (see `midLine`).
     if (typed === "/") return before === "" || /\s$/.test(before) ? "/" : null;
-    if (typed !== "$" && typed !== "@") return null;
+    if (typed !== "$" && typed !== "@" && typed !== "#") return null;
     return before === "" || /\s$/.test(before) ? typed : null;
   };
 
@@ -5144,46 +5214,47 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /**
-   * "/" lists the provider's commands, "$" its skills and "@" the workspace's
-   * files, each in a searchable picker. Esc leaves the character as typed.
+   * "/" lists the provider's commands, "$" its skills, "@" the workspace's files and
+   * the models and "#" the project's open pull requests, each in a searchable picker.
+   * Esc leaves the character as typed.
    */
-  const openTriggerPicker = (trigger: "/" | "$" | "@") => {
+  const openTriggerPicker = (trigger: Trigger) => {
+    if (trigger === "#") {
+      const projectId = promptProjectId();
+      if (projectId === null) return;
+      openPullRequestMenu({
+        pick,
+        list: () => track(client.listPullRequests(ProjectId.make(projectId))),
+        onChoose: (link) => completeTrigger("#", link),
+      });
+      return;
+    }
     // A "/" after other text on the draft (not its start) searches skills by name.
     const midLine = trigger === "/" && draftFor(target()).text.trim() !== "/";
     const model = activeModel();
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
-      const key = target();
       // On a page, "@agent" leads the list: an ask, not a file.
-      const asking = openPage() !== null && draftFor(key).text === "@";
-      const offer = (entries: Awaited<ReturnType<TuiClient["listEntries"]>>) => {
-        // Nothing to offer, or the user typed on (or left) meanwhile: the "@" stays text.
-        const listed = entries.filter((entry) => entry.ignored !== true);
-        if (
-          (listed.length === 0 && !asking) ||
-          target() !== key ||
-          !draftFor(key).text.endsWith("@")
-        ) {
-          return;
-        }
-        if (picker !== null) return;
-        pick({
-          title: "files",
-          searchable: true,
-          options: [
-            ...(asking
-              ? [{ label: "@agent", description: "Ask an agent about this page", value: "" }]
-              : []),
-            ...listed.map((entry) => ({
-              label: entry.kind === "directory" ? `${entry.path}/` : entry.path,
-              value: entry.path,
-            })),
-          ],
-          onChoose: (path) =>
-            path === "" ? completeTrigger("@", "@agent") : completeTrigger("@", `@${path}`, path),
-        });
-      };
-      void track(client.listEntries(composerCwd()).then(offer, () => offer([])));
+      const asking = openPage() !== null && draftFor(target()).text === "@";
+      const cwd = composerCwd();
+      openMentionMenu({
+        pick,
+        search: (query, limit) => track(client.searchEntries(cwd, query, limit)),
+        above: (query) => [
+          ...(asking && "@agent".includes(query.toLowerCase())
+            ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
+            : []),
+          ...matchModels(mentionable(), query).map((model) => ({
+            label: modelChip(model),
+            description: model.provider,
+            value: model.token,
+          })),
+        ],
+        onChoose: (value) =>
+          value.startsWith("@") && !(asking && value === "@agent")
+            ? completeTrigger("@", value, value.slice(1))
+            : completeTrigger("@", value),
+      });
       return;
     }
     // A provider with no commands (or skills) opens nothing: the character is just text.
@@ -5317,12 +5388,21 @@ export function createComposer(options: ComposerOptions): Composer {
     });
   };
 
-  /** Drop a reference chip and its `@path` from the text (the last one without a path). */
-  const removeReference = (path: unknown) => {
+  /**
+   * Drop a file's or a model's chip and what names it in the text (the last one, files
+   * first, without a `path` or a `token`).
+   */
+  const removeReference = (payload: unknown) => {
     setDraft(target(), (draft) => {
-      const shown = referencesIn(draft);
-      const gone = typeof path === "string" ? path : shown.at(-1);
-      if (gone === undefined) return draft;
+      const path = field(payload, "path");
+      const token = field(payload, "token");
+      const gone = typeof path === "string" ? path : token ? undefined : referencesIn(draft).at(-1);
+      if (gone === undefined) {
+        const model =
+          typeof token === "string" ? token : modelsIn(draft.text, namedModels()).at(-1)?.token;
+        if (model === undefined) return draft;
+        return { ...draft, text: draft.text.replace(`${model} `, "").replace(model, "") };
+      }
       return {
         ...draft,
         references: (draft.references ?? []).filter((candidate) => candidate !== gone),
@@ -5512,7 +5592,7 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       }
       case "composer.reference.remove":
-        removeReference(field(payload, "path"));
+        removeReference(payload);
         return true;
       case "composer.context.remove": {
         const id = field(payload, "id");
@@ -5973,6 +6053,10 @@ export function createComposer(options: ComposerOptions): Composer {
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       return provider && providerName(provider);
     },
+    modelLabel: (reference) => {
+      const model = namedModels().get(reference);
+      return model ? modelChip(model) : null;
+    },
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
@@ -5988,7 +6072,7 @@ export function createComposer(options: ComposerOptions): Composer {
       restore: async (threadId, prompt, images) => {
         const key = threadTarget(threadId);
         const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
-        give({ text: prompt, images: [] });
+        give({ ...withoutFileLinks(prompt), images: [] });
         const loads = images.map(() => startImageLoad(key));
         for (const [at, file] of images.entries()) {
           try {
@@ -6053,7 +6137,9 @@ export function createComposer(options: ComposerOptions): Composer {
         canTakeBack: uploads
           .outgoing()
           .some(({ lane, sending: gone }) => lane === detail?.id && !gone),
-        referenceCount: referencesIn(draftFor(target())).length,
+        referenceCount:
+          referencesIn(draftFor(target())).length +
+          modelsIn(draftFor(target()).text, namedModels()).length,
       };
     },
   };

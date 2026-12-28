@@ -11,6 +11,7 @@ import type { OrchestrationShellSnapshot } from "../../../src/connection.ts";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 
 import { step } from "../../steps.ts";
+import { fileLink } from "../../../src/fileMentions.ts";
 import { formatAssistantCitationLink } from "../../../src/citation.ts";
 import type { World } from "../world.ts";
 import { pasteText, settle } from "../world.ts";
@@ -62,8 +63,10 @@ const QUOTE = {
   comment: "add it",
 } as never;
 
+/** `@src/cart.ts` as a message carries it. */
+const MENTION = fileLink("src/cart.ts");
 const RICH_TEXT = [
-  "check @src/cart.ts",
+  `check ${MENTION}`,
   formatComposerContextReference(NOTE),
   formatAssistantCitationLink(QUOTE),
 ].join("\n\n");
@@ -176,7 +179,7 @@ step(
       string,
       ReadonlyArray<{ id: string }>,
     ];
-    expect(text).toBe(RICH_TEXT.replace("check @src/cart.ts", EDITED));
+    expect(text).toBe(RICH_TEXT.replace(MENTION, `${MENTION} and the totals`));
     expect(attachments.map((entry) => entry.id)).toEqual([RICH.attachments[0]!.id]);
     expect(JSON.stringify(callsTo(ctx, "sendReply")[0]!.args)).toContain("Check the expiry too.");
     expect(callsTo(ctx, "editQueued")).toHaveLength(0);

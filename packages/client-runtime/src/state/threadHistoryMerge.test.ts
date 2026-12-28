@@ -17,6 +17,7 @@ describe("threadHistoryMerge", () => {
       shouldShowLoadEarlierControl({
         historyCursor: "c",
         hasMoreHistory: true,
+        partialRun: null,
         loading: false,
         error: null,
         expanded: false,
@@ -27,6 +28,7 @@ describe("threadHistoryMerge", () => {
       shouldShowLoadEarlierControl({
         historyCursor: null,
         hasMoreHistory: false,
+        partialRun: null,
         loading: false,
         error: "Could not load earlier activity.",
         expanded: true,
@@ -37,6 +39,7 @@ describe("threadHistoryMerge", () => {
       shouldShowLoadEarlierControl({
         historyCursor: null,
         hasMoreHistory: false,
+        partialRun: null,
         loading: false,
         error: null,
         expanded: false,

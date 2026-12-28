@@ -1414,6 +1414,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
     diffStr: Schema.optional(Schema.String),
+    /** Whether `getFileChangeDiff` has this change's diff; `status` says if it was made. */
+    hasDiff: Schema.optional(Schema.Boolean),
+    /** What the tool said of a change that failed. */
+    failure: Schema.optional(Schema.String),
     oldStr: Schema.optional(Schema.String),
     newStr: Schema.optional(Schema.String),
     changes: Schema.optional(Schema.Array(OrchestrationV2FileChangeDetail)),
@@ -2263,6 +2267,10 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
     diffStr: Schema.optional(Schema.String),
+    /** Whether `getFileChangeDiff` has this change's diff; `status` says if it was made. */
+    hasDiff: Schema.optional(Schema.Boolean),
+    /** What the tool said of a change that failed. */
+    failure: Schema.optional(Schema.String),
     oldStr: Schema.optional(Schema.String),
     newStr: Schema.optional(Schema.String),
     changes: Schema.optional(Schema.Array(OrchestrationV2FileChangeDetail)),
@@ -3242,6 +3250,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   getCommandOutput: "orchestration.getCommandOutput",
+  getFileChangeDiff: "orchestration.getFileChangeDiff",
   searchThread: "orchestration.searchThread",
   searchThreads: "orchestration.searchThreads",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
@@ -3405,6 +3414,17 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
+/**
+ * The run at the start of a bounded window, when the window starts inside it: it is
+ * known, and `missingItems` of its turn items come with the earlier history. Absent
+ * when every run the window holds is whole.
+ */
+export const OrchestrationV2PartialRun = Schema.Struct({
+  runId: RunId,
+  missingItems: NonNegativeInt,
+});
+export type OrchestrationV2PartialRun = typeof OrchestrationV2PartialRun.Type;
+
 export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   projection: OrchestrationV2ThreadProjection,
@@ -3415,6 +3435,7 @@ export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
    */
   historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+  partialRun: Schema.optionalKey(OrchestrationV2PartialRun),
   /**
    * Max local turn ordinal from the authoritative full projection at snapshot
    * time. Optional for backward-compatible warm cache entries.
@@ -3437,6 +3458,7 @@ export const OrchestrationV2ThreadStreamItem = Schema.Union([
      */
     historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
     hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+    partialRun: Schema.optionalKey(OrchestrationV2PartialRun),
     latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
     payloadBudgetExceeded: Schema.optionalKey(Schema.Boolean),
   }),
@@ -3520,6 +3542,25 @@ export const OrchestrationV2GetCommandOutputResult = Schema.Struct({
 });
 export type OrchestrationV2GetCommandOutputResult =
   typeof OrchestrationV2GetCommandOutputResult.Type;
+
+/**
+ * The unified diff of one tool call, for a `file_change` item with `hasDiff`: every file of the
+ * call, each under its own `diff --git` header. It is what the call changed only once the item is
+ * `completed`; until then, and for one that failed or was stopped, it is what the call set out to
+ * change, and a client says so. An item without `hasDiff` is answered with an error.
+ */
+export const OrchestrationV2GetFileChangeDiffInput = Schema.Struct({
+  threadId: ThreadId,
+  itemId: TurnItemId,
+});
+export type OrchestrationV2GetFileChangeDiffInput =
+  typeof OrchestrationV2GetFileChangeDiffInput.Type;
+
+export const OrchestrationV2GetFileChangeDiffResult = Schema.Struct({
+  diff: Schema.String,
+});
+export type OrchestrationV2GetFileChangeDiffResult =
+  typeof OrchestrationV2GetFileChangeDiffResult.Type;
 
 export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
   threadId: ThreadId,
@@ -3636,6 +3677,10 @@ export const OrchestrationV2RpcSchemas = {
   getCommandOutput: {
     input: OrchestrationV2GetCommandOutputInput,
     output: OrchestrationV2GetCommandOutputResult,
+  },
+  getFileChangeDiff: {
+    input: OrchestrationV2GetFileChangeDiffInput,
+    output: OrchestrationV2GetFileChangeDiffResult,
   },
   getArchivedShellSnapshot: {
     input: Schema.Struct({}),

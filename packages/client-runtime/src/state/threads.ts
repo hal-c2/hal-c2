@@ -29,6 +29,7 @@ import { endedOnMc } from "./finishedWork.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import {
   ThreadHistoryController,
+  type ThreadHistoryGoal,
   type ThreadHistoryLoadEarlierResult,
 } from "./threadHistoryController.ts";
 import {
@@ -71,6 +72,7 @@ function historyMetaFromCachedSnapshot(
   return {
     historyCursor,
     hasMoreHistory,
+    partialRun: snapshot.partialRun ?? null,
     loading: false,
     error: null,
     // Cache never stores expanded progressive history (load-earlier growth).
@@ -93,6 +95,7 @@ function snapshotToPersist(
       projection,
       historyCursor: history.historyCursor,
       hasMoreHistory: history.hasMoreHistory,
+      ...(history.partialRun === null ? {} : { partialRun: history.partialRun }),
       latestLocalTurnOrdinal: history.latestLocalTurnOrdinal,
     };
   }
@@ -434,6 +437,24 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     );
   });
 
+  const requestEarlier = Effect.gen(function* () {
+    const session = yield* SubscriptionRef.get(supervisor.session);
+    return yield* Option.match(session, {
+      onNone: () =>
+        Effect.fail(new EarlierTurnsUnavailableError({ message: "Environment is not connected." })),
+      onSome: (value) =>
+        value.loadEarlierThread === undefined
+          ? Effect.fail(
+              new EarlierTurnsUnavailableError({
+                message: "This environment cannot page earlier activity.",
+              }),
+            )
+          : value.loadEarlierThread(threadId),
+    });
+  });
+  // The load-earlier that is out: the cursor it started from and how far it goes.
+  let earlierWanted: { readonly from: string; readonly goal: ThreadHistoryGoal } | undefined;
+
   type EventItem = Extract<OrchestrationV2ThreadStreamItem, { kind: "event" }>;
   const applyEventsLocked = Effect.fn("EnvironmentThreadState.applyEventsLocked")(function* (
     items: ReadonlyArray<EventItem>,
@@ -571,6 +592,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         item.historyCursor !== undefined ||
         item.hasMoreHistory !== undefined ||
         item.latestLocalTurnOrdinal !== undefined;
+      // A page that stops partway through a run, or only reached the start of the one
+      // the request began inside, is followed by the next.
+      const goesOn =
+        previous.loading &&
+        earlierWanted !== undefined &&
+        item.hasMoreHistory === true &&
+        (item.partialRun !== undefined ||
+          (earlierWanted.goal === "turns" && item.historyCursor === earlierWanted.from));
+      const asked = goesOn ? yield* requestEarlier.pipe(Effect.result) : undefined;
       // Bounded socket fallbacks carry their cursor. Legacy-compatible full
       // snapshots omit these fields and still replace progressive state.
       yield* setThread(
@@ -580,8 +610,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               history: {
                 historyCursor: item.historyCursor ?? null,
                 hasMoreHistory: item.hasMoreHistory ?? false,
-                loading: false,
-                error: null,
+                partialRun: item.partialRun ?? null,
+                loading: asked !== undefined && Result.isSuccess(asked),
+                error:
+                  asked !== undefined && Result.isFailure(asked)
+                    ? formatHistoryError(asked.failure)
+                    : null,
                 // A snapshot that answers a load-earlier, or follows one, holds paged turns.
                 expanded: previous.expanded || previous.loading,
                 latestLocalTurnOrdinal: item.latestLocalTurnOrdinal ?? null,
@@ -616,10 +650,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     );
   });
 
-  // Asks the MC for the turns before the thread's window. They arrive on the thread
+  // Asks the MC for what comes before the thread's window. It arrives on the thread
   // subscription as a snapshot of the longer thread, whose history meta ends the
-  // loading; only a request that could not be made is answered here.
-  const loadEarlier = Effect.fn("EnvironmentThreadState.loadEarlier")(function* () {
+  // loading or, short of the `goal`, asks for the page before (`applyItemLocked`);
+  // only a request that could not be made is answered here.
+  const loadEarlier = Effect.fn("EnvironmentThreadState.loadEarlier")(function* (
+    goal: ThreadHistoryGoal,
+  ) {
     const current = yield* SubscriptionRef.get(state);
     if (
       current.status === "deleted" ||
@@ -635,26 +672,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     // A snapshot that moves the cursor while the request is out has answered it.
     const requestCursor = current.history.historyCursor;
+    earlierWanted = { from: requestCursor, goal };
     yield* patchHistoryMeta((history) =>
       isActiveHistoryRequestCursor(requestCursor, history)
         ? { ...history, loading: true, error: null }
         : history,
     );
 
-    const session = yield* SubscriptionRef.get(supervisor.session);
-    const request = Option.match(session, {
-      onNone: () =>
-        Effect.fail(new EarlierTurnsUnavailableError({ message: "Environment is not connected." })),
-      onSome: (value) =>
-        value.loadEarlierThread === undefined
-          ? Effect.fail(
-              new EarlierTurnsUnavailableError({
-                message: "This environment cannot page earlier activity.",
-              }),
-            )
-          : value.loadEarlierThread(threadId),
-    });
-    const result = yield* request.pipe(Effect.result);
+    const result = yield* requestEarlier.pipe(Effect.result);
     if (Result.isSuccess(result))
       return { _tag: "requested" } satisfies ThreadHistoryLoadEarlierResult;
 
@@ -702,7 +727,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   if (Option.isSome(historyController)) {
     const scope = yield* Scope.Scope;
     const registration = yield* historyController.value.register(environmentId, threadId, {
-      loadEarlier: () => loadEarlier().pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
+      loadEarlier: (goal) =>
+        loadEarlier(goal).pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
       adoptEnded,
     });
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
@@ -795,6 +821,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     ? {
                         historyCursor: httpResult.history.historyCursor,
                         hasMoreHistory: httpResult.history.hasMoreHistory,
+                        partialRun: null,
                         loading: false,
                         error: null,
                         expanded: false,
@@ -874,6 +901,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 export {
   ThreadHistoryController,
   threadHistoryControllerLayer,
+  type ThreadHistoryGoal,
 } from "./threadHistoryController.ts";
 export type { ThreadHistoryMeta } from "./threadHistoryMerge.ts";
 export { ThreadSnapshotLoader } from "./threadSnapshot.ts";
