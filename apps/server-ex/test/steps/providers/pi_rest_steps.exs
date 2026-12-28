@@ -378,11 +378,11 @@ defmodule HalC2.Steps.Providers.PiRest do
 
   defp steer_mark(state) do
     message = Enum.find(StreamState.list(state, "message"), &(&1["text"] == "use the other file"))
-    message && {:mark, message["steer"]}
+    message && {:mark, message["steer"], message["steerWaiting"]}
   end
 
   step "the steer shows as waiting until Pi reads it", context do
-    assert steer_mark(stream(context)) == {:mark, "waiting"}
+    assert steer_mark(stream(context)) == {:mark, nil, true}
     assert for(%{"delivered" => text} <- FakeAcp.log(context), do: text) == []
     allow(context, "read")
     context
@@ -390,7 +390,7 @@ defmodule HalC2.Steps.Providers.PiRest do
 
   step "it shows as steered once Pi reads it", context do
     World.await_stream(World.thread_id(context, context.thread), fn state ->
-      if steer_mark(state) == {:mark, nil}, do: :read
+      if steer_mark(state) == {:mark, nil, nil}, do: :read
     end)
 
     # The turn still runs: it was the reading that took the mark off.
@@ -913,13 +913,13 @@ defmodule HalC2.Steps.Providers.PiRest do
     levels =
       for %{"type" => "system_notice"} = item <- StreamState.list(stream(context), "turn-item"),
           into: %{},
-          do: {item["message"], item["level"]}
+          do: {item["message"], {item["level"], item["tone"]}}
 
     assert levels == %{
-             "info notice" => "info",
-             "warning notice" => "warning",
-             "error notice" => "error",
-             "plain notice" => "info"
+             "info notice" => {nil, "info"},
+             "warning notice" => {nil, "warning"},
+             "error notice" => {"error", nil},
+             "plain notice" => {nil, "info"}
            }
 
     context
