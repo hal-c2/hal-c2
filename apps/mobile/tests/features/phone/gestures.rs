@@ -316,13 +316,7 @@ pub fn register(steps: &mut Steps) {
             row.insert("activeRunId".into(), json!("r1"));
             row.insert("status".into(), json!("running"));
         })?;
-        world.wait_until(
-            |world| {
-                row_now(world, THREAD)
-                    .is_some_and(|row| world.text_of(row, "statusWord").starts_with("Working"))
-            },
-            |world| format!("{THREAD} at work: {}", screen(world)),
-        )
+        super::home::unfold_working(world, THREAD)
     });
 
     // Swipes.

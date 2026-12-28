@@ -61,7 +61,7 @@ fn rows_of(world: &World, title: &str) -> Vec<String> {
 
 /// A running thread moves into the Working section, which starts folded
 /// (threads/sidebar-list.feature); the user unfolds it to see the row.
-fn unfold_working(world: &mut World, title: &str) -> Outcome {
+pub(super) fn unfold_working(world: &mut World, title: &str) -> Outcome {
     // The section first: until the row moves there, it is still listed
     // where it was, and would fold away with the section.
     world.wait_until(
