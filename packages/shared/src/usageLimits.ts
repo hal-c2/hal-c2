@@ -128,13 +128,15 @@ export interface LimitAccount {
 
 /**
  * Every account with usable windows across the connected environments, one
- * entry per distinct account. The freshest reads supply windows and credits;
- * native instances supply names and environment labels.
+ * entry per distinct account. The freshest reads supply windows and credits, and
+ * the freshest one that names a plan supplies the plan; native instances supply
+ * names and environment labels.
  */
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
+  const planSources = new Map<string, LimitAccount>();
   const merge = (key: string, next: LimitAccount) => {
     // Redeeming through a hub also clears the routing cooldown that hub holds
     // for the account. Redeeming natively against the same subscription resets
@@ -159,6 +161,15 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     ) {
       creditSources.set(key, next);
     }
+    // A read that names no plan says nothing about it, however fresh.
+    const previousPlan = planSources.get(key);
+    if (
+      next.plan &&
+      (!previousPlan ||
+        Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt))
+    ) {
+      planSources.set(key, next);
+    }
     const previous = accounts.get(key);
     if (!previous) {
       accounts.set(key, next);
@@ -181,7 +192,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     accounts.set(key, {
       ...previous,
       displayName: previous.displayName ?? next.displayName,
-      plan: previous.plan ?? next.plan,
+      plan: planSources.get(key)?.plan,
       accentColor: previous.accentColor ?? next.accentColor,
       environments,
       // A hub only names the account when no environment has it natively.
@@ -299,7 +310,15 @@ export function collectLimitNotices(presentations: LimitPresentations): readonly
 
 export interface LimitPoolMember {
   readonly account: LimitAccount;
+  /**
+   * The account's window; of a session its spent weekly allowance blocks, what the user can
+   * have of it: all used, back when `resetsAt` says (absent when unknown), with no pace.
+   */
   readonly window: ServerProviderUsageWindow;
+  /** The account's weekly allowance is spent, so nothing of this session can be used. */
+  readonly weeklySpent: boolean;
+  /** Points of the account's own window its next reset hands back. */
+  readonly restores: number;
 }
 
 /**
@@ -323,7 +342,7 @@ export interface LimitPoolWindow {
   readonly resets: ReadonlyArray<{
     readonly member: LimitPoolMember;
     readonly at: number;
-    /** Points of the pool the reset restores: the member's used share over the member count. */
+    /** Points of the pool the reset restores: what the member gets back over the member count. */
     readonly restoresPercent: number;
   }>;
 }
@@ -353,6 +372,9 @@ const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
  * no account reports a session window, use the first window by kind instead.
  * Missing reset times sort last, with account names and keys breaking ties.
  * Each window's reset list still follows its own clock.
+ *
+ * An account that spent its whole weekly allowance has no session quota to use, so
+ * its session counts as empty until the weekly reset.
  */
 export function collectLimitPools(
   accounts: readonly LimitAccount[],
@@ -365,13 +387,16 @@ export function collectLimitPools(
     else byDriver.set(account.driver, [account]);
   }
   return [...byDriver].map(([driver, members]) => {
+    const usable = new Map(members.map((account) => [account, usableWindows(account, now)]));
+    const windowsOf = (account: LimitAccount) => usable.get(account)!;
     const orderWindow = members
-      .flatMap((account) => account.limits.windows)
+      .flatMap(windowsOf)
+      .map((member) => member.window)
       .sort((left, right) => WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind])[0];
     const orderReset = (account: LimitAccount) => {
-      const window = account.limits.windows.find(
-        (window) => window.kind === orderWindow?.kind && window.id === orderWindow.id,
-      );
+      const window = windowsOf(account).find(
+        ({ window }) => window.kind === orderWindow?.kind && window.id === orderWindow.id,
+      )?.window;
       return (window ? resetMillis(window) : null) ?? Number.POSITIVE_INFINITY;
     };
     const sorted = [...members].sort(
@@ -380,7 +405,7 @@ export function collectLimitPools(
         accountSortName(left).localeCompare(accountSortName(right)) ||
         left.key.localeCompare(right.key),
     );
-    return { driver, accounts: sorted, windows: poolWindows(sorted, now) };
+    return { driver, accounts: sorted, windows: poolWindows(sorted, windowsOf, now) };
   });
 }
 
@@ -388,14 +413,62 @@ function accountSortName(account: LimitAccount): string {
   return (account.displayName ?? account.email ?? account.key).toLowerCase();
 }
 
-function poolWindows(accounts: readonly LimitAccount[], now: number): readonly LimitPoolWindow[] {
+/**
+ * The weekly window that stops every model of the account. A weekly limit of one model
+ * (Claude's `seven_day_opus`) stops that model alone.
+ */
+const isWholeWeek = (window: ServerProviderUsageWindow) =>
+  window.kind === "weekly" && !window.id.startsWith("seven_day_");
+
+/**
+ * The account's windows as they can be used: a session is empty while the account's weekly
+ * allowance is spent. What is left of it comes back at the weekly reset, all of it when the
+ * session resets by then; a session that is itself spent past that comes back at its own.
+ */
+function usableWindows(account: LimitAccount, now: number): readonly LimitPoolMember[] {
+  const weeks = account.limits.windows.filter(
+    (window) => isWholeWeek(window) && window.usedPercent >= 100,
+  );
+  const future = (window: ServerProviderUsageWindow) => {
+    const at = resetMillis(window);
+    return at !== null && at > now ? at : null;
+  };
+  return account.limits.windows.map((window) => {
+    if (window.kind !== "session" || weeks.length === 0)
+      return { account, window, weeklySpent: false, restores: window.usedPercent };
+    const blocked = weeks.map(future);
+    // With no reset known, or one already past, when the session is back is not known.
+    const weeklyReset = blocked.includes(null) ? null : Math.max(...(blocked as number[]));
+    const ownReset = future(window);
+    const left = remainingPercent(window);
+    const outlasts = weeklyReset !== null && (ownReset === null || ownReset > weeklyReset);
+    const at = left === 0 && outlasts ? ownReset : weeklyReset;
+    const { resetsAt: _resets, windowDurationMins: _length, ...rest } = window;
+    return {
+      account,
+      window: {
+        ...rest,
+        usedPercent: 100,
+        ...(at === null ? {} : { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(at)) }),
+      },
+      weeklySpent: true,
+      restores: outlasts && left > 0 ? left : 100,
+    };
+  });
+}
+
+function poolWindows(
+  accounts: readonly LimitAccount[],
+  windowsOf: (account: LimitAccount) => readonly LimitPoolMember[],
+  now: number,
+): readonly LimitPoolWindow[] {
   const byKey = new Map<string, LimitPoolMember[]>();
   for (const account of accounts) {
-    for (const window of account.limits.windows) {
-      const key = `${window.kind}:${window.id}`;
+    for (const member of windowsOf(account)) {
+      const key = `${member.window.kind}:${member.window.id}`;
       const list = byKey.get(key);
-      if (list) list.push({ account, window });
-      else byKey.set(key, [{ account, window }]);
+      if (list) list.push(member);
+      else byKey.set(key, [member]);
     }
   }
   const pools = [...byKey.values()].map((members): LimitPoolWindow => {
@@ -421,7 +494,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
               {
                 member,
                 at,
-                restoresPercent: Math.round(member.window.usedPercent / members.length),
+                restoresPercent: Math.round(member.restores / members.length),
               },
             ];
       })

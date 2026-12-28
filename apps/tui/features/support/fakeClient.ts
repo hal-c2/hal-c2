@@ -365,6 +365,8 @@ export function fakeClient({
   /** The shell snapshot the client last delivered (or will deliver on connect). */
   readonly latestShell: () => OrchestrationShellSnapshot;
   readonly subscribedThreadIds: string[];
+  /** The threads something reads live right now. */
+  readonly followedThreadIds: () => string[];
   /** Every command the client was asked to run, in order (subscriptions and reads excluded). */
   readonly calls: FakeClientCall[];
   readonly emitTerminalMetadata: (event: TerminalMetadataStreamEvent) => void;
@@ -761,6 +763,7 @@ export function fakeClient({
       shellSubscriber?.(snapshot);
     },
     subscribedThreadIds,
+    followedThreadIds: () => [...threadSubscribers.keys()],
     emitTerminalMetadata: (event) => terminalMetadataSubscriber?.(event),
     terminals,
     emitThread,

@@ -36,6 +36,8 @@ export type SectionItem =
   | {
       readonly kind: "heading";
       readonly text: string;
+      /** Dim for figures that are being read again. */
+      readonly tone?: "dim";
       /** A line wider than the pane: shown through the page's sideways window. */
       readonly scroll?: boolean;
     }
@@ -316,7 +318,7 @@ function paint(
       });
     } else if (item.kind === "heading") {
       const text = item.scroll === true ? `  ${item.text}` : item.text;
-      const line = styled(chunk(clip(text, width), { fg: THEME.accent }));
+      const line = styled(chunk(clip(text, width), { fg: THEME[item.tone ?? "accent"] }));
       painted.push({
         id: `heading-${index}`,
         selectable: false,
