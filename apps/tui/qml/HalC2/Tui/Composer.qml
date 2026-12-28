@@ -38,10 +38,10 @@ Item {
         if (auxMode === "rename") renameInput.text = Shell.state.overlay.title
         if (auxMode === "join") joinInput.text = ""
     }
-    // Each commit prompt starts with an empty message, and keeps it while its file
-    // picker is open.
+    // Each commit prompt starts with an empty message, or the one a failed commit was
+    // given, and keeps it while its file picker is open.
     readonly property int commitSeq: Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.seq : 0
-    onCommitSeqChanged: commitInput.text = ""
+    onCommitSeqChanged: commitInput.text = Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.message : ""
     // One question can follow another without the mode changing.
     readonly property int askSeq: Shell.state.ask !== null ? Shell.state.ask.seq : 0
     onAskSeqChanged: if (Shell.state.ask !== null) askInput.text = Shell.state.ask.value
