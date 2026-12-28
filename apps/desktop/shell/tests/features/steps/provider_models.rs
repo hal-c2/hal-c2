@@ -1047,6 +1047,17 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user copies the options of that model into a custom model",
         |world, _, _| {
+            // Claude is listed before its models are; copying from one not listed does nothing.
+            wait_for_entry(
+                world,
+                "Claude",
+                |_, found| {
+                    found["copyFrom"].as_array().is_some_and(|models| {
+                        models.iter().any(|m| m["slug"] == json!("claude-opus"))
+                    })
+                },
+                "to offer claude-opus to copy from",
+            )?;
             act(
                 world,
                 "modelDraft",
