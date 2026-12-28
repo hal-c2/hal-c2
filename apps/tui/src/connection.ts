@@ -5,6 +5,7 @@
 import * as NodeFS from "node:fs";
 
 import {
+  type ChatAttachment,
   type ClusterInvite,
   type ClusterInviteInput,
   type ClusterStatus,
@@ -237,7 +238,7 @@ export function buildThreadReplyTurn(input: {
   readonly thread: Pick<OrchestrationThread, "id" | "runtimeMode" | "interactionMode">;
   readonly messageId: MessageId;
   readonly text: string;
-  readonly attachments: ReadonlyArray<UploadChatImageAttachment>;
+  readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly selectionBase?: number;
   readonly context?: OrchestrationMessageContext;
@@ -700,7 +701,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly sendReply: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode" | "interactionMode">,
     text: string,
-    attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    /** One the MC already has goes by its id. */
+    attachments?: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>,
     /** Only the user's pick: with none the turn runs on the thread's own selection. */
     modelSelection?: ModelSelection,
     /** The typed payloads behind the message's context references (terminal output, diff notes). */
@@ -742,8 +744,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     runId: string,
     activeRunId: string | null,
   ) => Promise<void>;
-  /** Saves a queued message's new text in its place in line (`queued-run.edit`). */
-  readonly editQueued: (threadId: ThreadId, runId: string, text: string) => Promise<void>;
+  /**
+   * Saves a queued message's new text in its place in line (`queued-run.edit`). `edit` also
+   * replaces its attachments and context; without it both stay as they are.
+   */
+  readonly editQueued: (
+    threadId: ThreadId,
+    runId: string,
+    text: string,
+    edit?: Parameters<typeof editQueuedRun>[0]["edit"],
+  ) => Promise<void>;
   /** Drops a queued message (`queued-run.cancel`). */
   readonly removeQueued: (threadId: ThreadId, runId: string) => Promise<void>;
   /**
@@ -1381,9 +1391,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ).pipe(Effect.asVoid),
       ),
 
-    editQueued: (threadId, runId, text) =>
+    editQueued: (threadId, runId, text, edit) =>
       runtime.runPromise(
-        editQueuedRun({ threadId, runId: RunId.make(runId), text }).pipe(Effect.asVoid),
+        editQueuedRun({
+          threadId,
+          runId: RunId.make(runId),
+          text,
+          ...(edit === undefined ? {} : { edit }),
+        }).pipe(Effect.asVoid),
       ),
 
     removeQueued: (threadId, runId) =>

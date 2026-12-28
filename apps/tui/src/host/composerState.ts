@@ -8,6 +8,7 @@ import {
   type AssistantCitation,
   type EffortDisplay,
   type KnownComposerContextRecord,
+  type MessageId,
   type ModelSelection,
   type OrchestrationThread,
   type ProviderInteractionMode,
@@ -20,7 +21,6 @@ import {
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
-import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
 import { resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
@@ -55,7 +55,6 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
-import { formatAssistantCitationLink } from "../citation.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { type TuiQueuedMessage, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
@@ -113,9 +112,25 @@ import type { Store } from "../store.ts";
 import { formatUpcomingTimestamp, type TimestampFormat } from "../timestampFormat.ts";
 import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
-import { promptAfter } from "../rewind.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
+import {
+  afterEdit,
+  attachmentCount,
+  contentOf,
+  draftOfMessage,
+  editChanges,
+  EMPTY_DRAFT,
+  giveTo,
+  holdsAnything,
+  mergeDrafts,
+  messageOf,
+  withoutAttachment,
+  withoutSent,
+  type Draft,
+  type DraftCitation,
+  type DraftContent,
+} from "./draft.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -428,60 +443,6 @@ export interface TuiSelectState {
   readonly detailMore: string;
 }
 
-/** A quoted part of a reply, held on the draft until the message is sent. */
-export interface DraftCitation {
-  readonly id: string;
-  readonly citation: AssistantCitation;
-}
-
-interface Returned {
-  readonly text: string;
-  readonly contexts: ReadonlyArray<KnownComposerContextRecord>;
-}
-
-/** Two drafts of one prompt as one, `first` above `second`, with what both carry. */
-export function mergeDrafts(first: Draft, second: Draft): Draft {
-  return {
-    text: promptAfter(first.text, second.text),
-    images: [...first.images, ...second.images],
-    references: [...new Set([...(first.references ?? []), ...(second.references ?? [])])],
-    contexts: [...(first.contexts ?? []), ...(second.contexts ?? [])],
-    citations: [...(first.citations ?? []), ...(second.citations ?? [])],
-  };
-}
-
-/**
- * The draft an ended edit of a queued message leaves: `text`, then what was given
- * to the draft meanwhile. Context chips stay, so none given back is lost.
- */
-function afterEdit({ editing, contexts = [] }: Draft, text: string): Draft {
-  return {
-    text: promptAfter(text, editing?.returned?.text ?? ""),
-    images: [],
-    contexts: [...contexts, ...(editing?.returned?.contexts ?? [])],
-  };
-}
-
-export interface Draft {
-  /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
-  readonly references?: ReadonlyArray<string>;
-  /** Context picked elsewhere (terminal output, a note on a diff line), sent with the reply. */
-  readonly contexts?: ReadonlyArray<KnownComposerContextRecord>;
-  /** Parts of earlier replies to quote: each goes in the message as a citation link. */
-  readonly citations?: ReadonlyArray<DraftCitation>;
-  readonly text: string;
-  readonly images: ReadonlyArray<ComposerImageAttachment>;
-  /** Set while a queued message is edited in the prompt: sending saves it, in its place. */
-  readonly editing?: {
-    readonly runId: string;
-    readonly stashed: string;
-    /** The message as queued, to tell an untouched edit from a changed one. */
-    readonly original: string;
-    /** Given to the draft while the edit was open; added when it ends. */
-    readonly returned?: Returned | undefined;
-  };
-}
-
 /** The text a composer holds unsent: a later one on the same environment starts with it. */
 export interface KeptDrafts {
   readonly drafts: ReadonlyMap<string, Draft>;
@@ -608,8 +569,7 @@ export type PickUpdate = (
 ) => void;
 
 let citationSeq = 0;
-
-const EMPTY_DRAFT: Draft = { text: "", images: [] };
+const nextCitationId = () => `citation-${(citationSeq += 1)}`;
 
 const BAR_HEIGHTS = "▁▂▃▄▅▆▇█";
 /** `count` bars rising to full height, one cell each. */
@@ -1153,7 +1113,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const next = update(draftFor(key));
     if (
       next.text.length === 0 &&
-      next.images.length === 0 &&
+      attachmentCount(next) === 0 &&
       !next.contexts?.length &&
       !next.citations?.length &&
       !next.editing
@@ -1548,18 +1508,26 @@ export function createComposer(options: ComposerOptions): Composer {
         mode === "userInput" ||
         mode === "pagePrompt") &&
       !switchPending;
-    const attachments = draft.images.map((image): TuiComposerAttachment => ({
-      id: image.relativePath,
-      name: image.upload.name,
-      label: clip(image.upload.name, ATTACHMENT_CHIP_WIDTH - 2),
-      image: options.inlineImages ? { source: image.preview.source } : null,
-    }));
+    const attachments = [
+      ...(draft.stored ?? []).map(({ attachment }): TuiComposerAttachment => ({
+        id: attachment.id,
+        name: attachment.name,
+        label: clip(printable(attachment.name), ATTACHMENT_CHIP_WIDTH - 2),
+        image: null,
+      })),
+      ...draft.images.map((image): TuiComposerAttachment => ({
+        id: image.relativePath,
+        name: image.upload.name,
+        label: clip(image.upload.name, ATTACHMENT_CHIP_WIDTH - 2),
+        image: options.inlineImages ? { source: image.preview.source } : null,
+      })),
+    ];
     const visibleCount = Math.max(
       1,
       Math.min(4, Math.floor(surfaceWidth / (ATTACHMENT_CHIP_WIDTH + 1))),
     );
     const hiddenCount = Math.max(0, attachments.length - visibleCount);
-    const hasText = draft.text.length > 0 || draft.images.length > 0;
+    const hasText = draft.text.length > 0 || attachmentCount(draft) > 0;
     const context = page ? pageContext(page) : composerContext(detail);
     const references = referencesIn(draft).map((path) => ({
       path,
@@ -1632,10 +1600,7 @@ export function createComposer(options: ComposerOptions): Composer {
         (newDraft !== null || page !== null || detail !== null) &&
         !replyPending &&
         !sendingDraft() &&
-        (draft.text.trim().length > 0 ||
-          draft.images.length > 0 ||
-          (draft.contexts?.length ?? 0) > 0 ||
-          (draft.citations?.length ?? 0) > 0),
+        holdsAnything(draft),
       isRunning: working,
       isSendBusy: replyPending || sendingDraft(),
       isSending: (replyPending && replyKey === key) || (sendingDraft() && key === NEW_TARGET),
@@ -3436,28 +3401,48 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── Replies ──────────────────────────────────────────────────────────────
 
+  /** The machine a thread is on, by its id in the cluster; this environment outside one. */
+  const threadMachine = (threadId: string): string | null => {
+    const { shell } = store.getState();
+    const label = shell?.threads.find((thread) => thread.id === threadId)?.machine;
+    const id = shell?.machines?.find((machine) => machine.label === label)?.id;
+    const home = shell?.machines?.[0]?.id;
+    // Home is named the same whether or not the environment is in a cluster (`machineOf`).
+    return id === undefined || id === home ? (options.environmentId?.() ?? home ?? null) : id;
+  };
+
+  /**
+   * Why a recovered file cannot go with the message, or null: the thread moved to another
+   * machine since, and no message took the file along.
+   */
+  const leftElsewhere = (detail: OrchestrationThread, draft: DraftContent): string | null => {
+    const here = threadMachine(detail.id);
+    const travelled = new Set(
+      detail.messages.flatMap((message) => (message.attachments ?? []).map((file) => file.id)),
+    );
+    const left = (draft.stored ?? []).filter(
+      ({ attachment, heldBy }) =>
+        heldBy !== null && heldBy !== here && !travelled.has(attachment.id),
+    );
+    if (left.length === 0) return null;
+    const names = left.map(({ attachment }) => printable(attachment.name)).join(", ");
+    return `${names} was uploaded to another machine. Remove it, or attach it again, then send.`;
+  };
+
   const sendReply = (dispatchMode?: "queue") => {
     if (replyPending) return;
     const detail = selectedDetail();
     const key = target();
     const draft = draftFor(key);
     const typed = draft.text.trim();
-    const contexts = draft.contexts ?? [];
-    const citations = draft.citations ?? [];
-    if (
-      typed.length === 0 &&
-      draft.images.length === 0 &&
-      contexts.length === 0 &&
-      citations.length === 0
-    )
-      return;
+    if (!holdsAnything(draft)) return;
     if (!detail || !key) {
       store.setStatus(
         `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
       );
       return;
     }
-    if (draft.editing && typed.length > 0) {
+    if (draft.editing) {
       saveQueuedEdit(detail.id, key, draft);
       return;
     }
@@ -3479,19 +3464,19 @@ export function createComposer(options: ComposerOptions): Composer {
       publish();
       return;
     }
-    // Each context record is named in the text by its reference link, after what was typed;
-    // the record itself (the terminal output, the diff lines and the note) rides on the message.
-    const references = contexts.map((record) => formatComposerContextReference(record)).join(" ");
-    // A quoted reply is only a link, which holds all of it (the desktop's way).
-    const quotes = citations.map(({ citation }) => formatAssistantCitationLink(citation)).join(" ");
-    const body = [typed, references, quotes].filter((part) => part.length > 0).join("\n\n");
-    const text = body;
+    const left = leftElsewhere(detail, draft);
+    if (left) {
+      sendFailures.set(key, left);
+      store.setStatus(`Not sent: ${left}`, "error");
+      publish();
+      return;
+    }
+    const { text, attachments, context } = messageOf(draft);
     // "/usage-limits" is answered here, from what the MC knows: no turn runs for it.
     const provider = activeProvider();
     if (
-      contexts.length === 0 &&
-      citations.length === 0 &&
-      draft.images.length === 0 &&
+      text === typed &&
+      attachments.length === 0 &&
       isUsageLimitsCommand(typed) &&
       provider &&
       hasProviderUsageLimits(provider.driver, providers, usageSources)
@@ -3562,9 +3547,9 @@ export function createComposer(options: ComposerOptions): Composer {
           return client.sendReply(
             { ...detail, interactionMode: threadInteraction(detail) },
             text,
-            submitted.images.map((image) => image.upload),
+            attachments,
             sent?.selection,
-            contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
+            context,
             base,
             declined ? "steer" : dispatchMode,
           );
@@ -3578,12 +3563,7 @@ export function createComposer(options: ComposerOptions): Composer {
             replyPending = false;
             rememberModel(threadModel(detail));
             // Clear only what was sent; text typed while sending stays.
-            setDraft(key, (current) => ({
-              text: current.text.startsWith(submitted.text)
-                ? current.text.slice(submitted.text.length).replace(/^\s+/, "")
-                : current.text,
-              images: current.images.filter((image) => !submitted.images.includes(image)),
-            }));
+            setDraft(key, (current) => withoutSent(current, submitted));
             if (kind === "warning" || kind === "error")
               store.setStatus(`Reply sent. ${said}`, kind);
             else store.setStatus("Reply sent.", "success");
@@ -3658,12 +3638,7 @@ export function createComposer(options: ComposerOptions): Composer {
             return;
           }
           // Clear only what was sent; text typed while sending stays.
-          setDraft(key, (current) => ({
-            text: current.text.startsWith(submitted.text)
-              ? current.text.slice(submitted.text.length).replace(/^\s+/, "")
-              : current.text,
-            images: current.images.filter((image) => !submitted.images.includes(image)),
-          }));
+          setDraft(key, (current) => withoutSent(current, submitted));
         }),
     );
   };
@@ -3731,7 +3706,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     const queuedMessages = detail.messages.flatMap((m) => {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
-      return queued ? [{ text: m.text, runId: queued.runId }] : [];
+      return queued ? [{ text: m.text, runId: queued.runId, message: m }] : [];
     });
     // Without a row to act on (the palette, the leader keys) more than one queued message asks
     // which; the row controls name theirs.
@@ -3752,14 +3727,15 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (kind === "edit") {
-      const key = target();
-      setDraft(key, (draft) => ({
-        ...draft,
-        text: picked.text,
+      const original = draftOfMessage(picked.message, threadMachine(detail.id), nextCitationId);
+      setDraft(target(), (draft) => ({
+        ...original,
         editing: {
           runId: picked.runId,
-          stashed: draft.editing?.stashed ?? draft.text,
-          original: picked.text,
+          messageId: picked.message.id,
+          original,
+          // Another message's edit gives way to this one; the draft under it stays there.
+          stashed: draft.editing?.stashed ?? contentOf(draft),
           returned: draft.editing?.returned,
         },
       }));
@@ -3809,7 +3785,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // The message being edited left the queue (the MC sent it, or it was removed elsewhere): the
   // edit ends and is never sent as a new message. A changed edit over an empty draft is kept
-  // in the prompt, as nothing else holds it; otherwise the draft typed before comes back.
+  // whole in the prompt, as nothing else holds it; otherwise the draft typed before comes back.
   const endVanishedEdit = (detail: OrchestrationThread | null) => {
     if (!detail) return;
     const key = threadTarget(detail.id);
@@ -3819,9 +3795,10 @@ export function createComposer(options: ComposerOptions): Composer {
       (m) => (m as { queued?: TuiQueuedMessage }).queued?.runId === editing.runId,
     );
     if (stillQueued) return;
-    const draft = draftFor(key);
-    const keep = editing.stashed === "" && draft.text.trim() !== editing.original.trim();
-    setDraft(key, (current) => afterEdit(current, keep ? current.text : editing.stashed));
+    const edit = contentOf(draftFor(key));
+    const changed = editChanges(edit, editing.original);
+    const keep = !holdsAnything(editing.stashed) && (changed.text || changed.parts);
+    setDraft(key, (current) => afterEdit(current, keep ? edit : editing.stashed));
     store.setStatus(
       keep
         ? "The queued message is no longer queued. Your unsaved edit was kept in the prompt."
@@ -3839,27 +3816,32 @@ export function createComposer(options: ComposerOptions): Composer {
     draft: Draft,
   ) => {
     const editing = draft.editing!;
-    const text = draft.text.trim();
-    // The text is kept to be sent next, and the draft goes back to what it was.
+    const edit = contentOf(draft);
+    const { text, attachments, context } = messageOf(edit);
+    const parts = editChanges(edit, editing.original).parts
+      ? {
+          messageId: editing.messageId as MessageId,
+          attachments,
+          context: context ?? { version: 1 as const, records: [] },
+        }
+      : undefined;
+    // The edit is kept to be sent next, and the draft goes back to what it was.
     setDraft(key, (current) => afterEdit(current, editing.stashed));
     editSaves = editSaves.then(() =>
       track(
-        client.editQueued(threadId, editing.runId, text).then(
+        client.editQueued(threadId, editing.runId, text, ...(parts ? [parts] : [])).then(
           () => store.setStatus("Queued message saved.", "success"),
           (error: unknown) => {
-            // Back in the prompt, still the edit, so nothing typed is lost.
-            // What was given to the draft goes back to waiting, out of the edit.
-            const contexts = editing.returned?.contexts ?? [];
-            setDraft(key, (current) => ({
-              ...current,
-              text,
-              contexts: (current.contexts ?? []).filter((record) => !contexts.includes(record)),
-              editing: {
-                ...editing,
-                stashed: current.text,
-                returned: { text: "", contexts },
-              },
-            }));
+            // Back in the prompt, still the edit, so nothing written is lost. An edit begun
+            // since keeps the prompt: this one joins the draft under it.
+            setDraft(key, (current) =>
+              current.editing
+                ? giveTo(current, edit)
+                : {
+                    ...edit,
+                    editing: { ...editing, stashed: contentOf(current), returned: undefined },
+                  },
+            );
             store.setStatus(
               `Could not save the edited queued message. ${errorText(error)}`,
               "error",
@@ -3924,14 +3906,15 @@ export function createComposer(options: ComposerOptions): Composer {
       }
       const draft = draftFor(NEW_TARGET);
       // Esc clears the task first; an empty draft closes.
-      if (draft.text.length > 0 || draft.images.length > 0) setDraft(NEW_TARGET, () => EMPTY_DRAFT);
+      if (draft.text.length > 0 || attachmentCount(draft) > 0)
+        setDraft(NEW_TARGET, () => EMPTY_DRAFT);
       else closeNewThread();
       return;
     }
     if (cancelQueuedEdit()) return;
     const key = target();
     const draft = draftFor(key);
-    if (draft.text.length > 0 || draft.images.length > 0) {
+    if (draft.text.length > 0 || attachmentCount(draft) > 0) {
       setDraft(key, () => EMPTY_DRAFT);
       return;
     }
@@ -3963,7 +3946,7 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Answer the pending question before attaching an image.", "warning");
       return false;
     }
-    if (draftFor(key).images.length + imageLoads >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+    if (attachmentCount(draftFor(key)) + imageLoads >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
       store.setStatus(
         `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} images.`,
         "warning",
@@ -3975,7 +3958,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const addImage = (key: string, image: ComposerImageAttachment) =>
     setDraft(key, (current) =>
-      current.images.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
+      attachmentCount(current) >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
       current.images.some((entry) => entry.relativePath === image.relativePath)
         ? current
         : { ...current, images: [...current.images, image] },
@@ -4082,16 +4065,10 @@ export function createComposer(options: ComposerOptions): Composer {
     return true;
   };
 
-  const removeAttachment = (id: unknown) => {
-    const key = target();
-    setDraft(key, (draft) => {
-      const images =
-        typeof id === "string"
-          ? draft.images.filter((image) => image.relativePath !== id)
-          : draft.images.slice(0, -1);
-      return { ...draft, images };
-    });
-  };
+  const removeAttachment = (id: unknown) =>
+    setDraft(target(), (draft) =>
+      withoutAttachment(draft, typeof id === "string" ? id : undefined),
+    );
 
   // ── Context by trigger character ─────────────────────────────────────────
 
@@ -4320,7 +4297,7 @@ export function createComposer(options: ComposerOptions): Composer {
           const edited = normalizeEditedPrompt(await NodeFSP.readFile(file, "utf8"));
           const slots = Math.max(
             0,
-            PROVIDER_SEND_TURN_MAX_ATTACHMENTS - draftFor(key).images.length,
+            PROVIDER_SEND_TURN_MAX_ATTACHMENTS - attachmentCount(draftFor(key)),
           );
           const lines = findPromptImagePathLines(
             edited,
@@ -4799,10 +4776,9 @@ export function createComposer(options: ComposerOptions): Composer {
     },
     addCitation: (citation) => {
       if (newDraft || openPage() || !selectedDetail()) return false;
-      citationSeq += 1;
       setDraft(target(), (draft) => ({
         ...draft,
-        citations: [...(draft.citations ?? []), { id: `citation-${citationSeq}`, citation }],
+        citations: [...(draft.citations ?? []), { id: nextCitationId(), citation }],
       }));
       return true;
     },
@@ -4831,21 +4807,9 @@ export function createComposer(options: ComposerOptions): Composer {
           }
         : null,
     giveBack: (threadId, text, records) =>
-      setDraft(threadTarget(threadId), (draft) => {
-        const { editing } = draft;
-        if (!editing) {
-          return {
-            ...draft,
-            text: promptAfter(draft.text, text),
-            contexts: [...(draft.contexts ?? []), ...records],
-          };
-        }
-        const returned = {
-          text: promptAfter(editing.returned?.text ?? "", text),
-          contexts: [...(editing.returned?.contexts ?? []), ...records],
-        };
-        return { ...draft, editing: { ...editing, returned } };
-      }),
+      setDraft(threadTarget(threadId), (draft) =>
+        giveTo(draft, { text, images: [], contexts: records }),
+      ),
     // An MC that does not say (`resumesStoppedTurns` absent) is asked, and answers itself.
     cannotResume: (instanceId) =>
       providers.some(
@@ -4858,17 +4822,19 @@ export function createComposer(options: ComposerOptions): Composer {
             provider.instanceId === instanceId && provider.supportsConversationRollback === false,
         ),
       pending: () => imageLoads > 0,
-      attachments: (threadId) => draftFor(threadTarget(threadId)).images.length,
+      attachments: (threadId) => attachmentCount(draftFor(threadTarget(threadId))),
       restore: async (threadId, prompt, images) => {
         const key = threadTarget(threadId);
-        setDraft(key, (draft) => ({ ...draft, text: promptAfter(draft.text, prompt) }));
+        const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
+        give({ text: prompt, images: [] });
         imageLoads += images.length;
         for (const file of images) {
           try {
-            addImage(
-              key,
-              await prepareComposerImageBytes(file.name, file.mimeType, file.bytes, decode),
-            );
+            const { name, mimeType, bytes } = file;
+            give({
+              text: "",
+              images: [await prepareComposerImageBytes(name, mimeType, bytes, decode)],
+            });
           } catch (error) {
             store.setStatus(`${file.name}: ${errorText(error)}`, "warning");
           } finally {
@@ -4912,7 +4878,7 @@ export function createComposer(options: ComposerOptions): Composer {
             : detail
               ? threadInteraction(detail)
               : "default",
-        attachmentCount: draftFor(target()).images.length,
+        attachmentCount: attachmentCount(draftFor(target())),
         referenceCount: referencesIn(draftFor(target())).length,
       };
     },

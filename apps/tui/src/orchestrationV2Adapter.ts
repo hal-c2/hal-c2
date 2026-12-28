@@ -1229,6 +1229,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
           }
         : { text: printableEntity(message).text }),
       attachments: message.attachments,
+      // What the text's context links name, for an edit of a queued message to send again.
+      ...(message.role === "user" && message.context ? { context: message.context } : {}),
       turnId: message.runId as unknown as OrchestrationThread["messages"][number]["turnId"],
       streaming: message.streaming,
       createdAt: iso(message.createdAt),
