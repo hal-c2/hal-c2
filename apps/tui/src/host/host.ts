@@ -91,6 +91,7 @@ import { createPalette, type PaletteCommand } from "./paletteState.ts";
 import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.ts";
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
+import { leavingOutRemovedProjects } from "./removedProjects.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { createMachineList } from "./sections/shared.ts";
 import { createVisits } from "./visits.ts";
@@ -412,7 +413,8 @@ const SHOWN_WITH_THE_THREADS = new Set([
 ]);
 
 export function createHost(options: HostOptions): Host {
-  const { client, log } = options;
+  const { log } = options;
+  const client = leavingOutRemovedProjects(options.client);
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, {
     now,
