@@ -1252,8 +1252,10 @@ export function createComposer(options: ComposerOptions): Composer {
   const sendingDraft = () => newDraft?.sending === true;
   /** A first message that was not sent, waiting for the draft it goes back into. */
   let unsent: Draft | null = options.kept?.unsent ?? null;
-  /** The threads being made, a draft closed meanwhile included. */
-  /** Of those, the ones without files: under no ids of their own, they cannot be asked for again. */
+  /**
+   * The threads being made without files, a draft closed meanwhile included: under no ids of
+   * their own, they cannot be asked for again.
+   */
   let creating = 0;
   let switchPending = false;
   let draftCount = 0;
@@ -5742,7 +5744,7 @@ export function createComposer(options: ComposerOptions): Composer {
           };
         }),
     sending: () => replyPending || creating > 0 || uploads.outgoing().length > 0,
-    mustAnswer: () => creating > 0 || (replyPending && direct === null),
+    mustAnswer: () => creating > 0 || savingEdits.size > 0 || (replyPending && direct === null),
     draft: () =>
       newDraft
         ? {
