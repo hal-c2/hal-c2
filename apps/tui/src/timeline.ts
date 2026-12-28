@@ -3,6 +3,7 @@ import type {
   OrchestrationMessage,
   OrchestrationThread,
 } from "@hal-c2/contracts";
+import type { TuiThreadExtras } from "./orchestrationV2Adapter.ts";
 import { deriveWorkLogEntries, type WorkLogEntry } from "./worklog.ts";
 
 // Build the conversation timeline the way the web UI does: messages interleaved
@@ -391,9 +392,12 @@ export function isWorking(detail: OrchestrationThread): boolean {
  * When the working timer counts from: when the agent began the turn, or the
  * message that asked for it while the agent's session is still starting
  * (deriveActiveWorkStartedAt), so the timer does not blink out meanwhile. Not
- * the message once begun: a queued message keeps the time it was queued.
+ * the message once begun: a queued message keeps the time it was queued. Work a
+ * wake or the agent's own message goes on with counts from its first run.
  */
 export function workingStartedAt(detail: OrchestrationThread): string | null {
+  const since = (detail as OrchestrationThread & TuiThreadExtras).workingSince;
+  if (since) return since;
   const turn = detail.latestTurn;
   return turn?.startedAt ?? turn?.requestedAt ?? null;
 }

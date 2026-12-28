@@ -27,6 +27,7 @@ import {
 } from "./sidebar.logic.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
+import { continueWorkingSince } from "./orchestrationV2Adapter.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -358,7 +359,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     },
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
-        const nextShell = shell;
+        const nextShell = continueWorkingSince(state.shell, shell);
         state = {
           ...state,
           shell: nextShell,

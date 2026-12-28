@@ -95,6 +95,24 @@ describe("Sidebar V2 row model", () => {
     ).toBe(wakeAt);
   });
 
+  it("lists a delegated subagent's thread only while it is open", () => {
+    const threads = shell([
+      thread("parent", "p1"),
+      thread("worker", "p1", {
+        lineage: {
+          rootThreadId: "parent",
+          parentThreadId: "parent",
+          relationshipToParent: "subagent",
+        } as unknown as OrchestrationThreadShell["lineage"],
+      }),
+    ]);
+    const ids = (selected: string | null, filter = "") =>
+      build(threads, { selected, filter }).map((row) => row.id as string);
+    expect(ids("parent")).toEqual(["parent"]);
+    expect(ids("parent", "worker")).toEqual([]);
+    expect(ids("worker").sort()).toEqual(["parent", "worker"]);
+  });
+
   it("schedules an idle refresh so relative-time labels stay current", () => {
     const nowMs = Date.parse(NOW) + 12_345;
     expect(nextSidebarRefreshAt(shell([thread("active", "p1")]), nowMs)).toBe(
