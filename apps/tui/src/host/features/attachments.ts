@@ -64,10 +64,11 @@ export function createAttachmentsFeature(kit: FeatureKit, options: AttachmentsOp
         text === null
           ? { note: "This file is no text, which is all a terminal can show. Download it instead." }
           : { text: printableSource(text), truncated };
-      kit.dispatch("files.document", { name, ...shown });
       if (truncated && text !== null)
         kit.status(`Only the first 1 MB of ${name} is shown. Download it to read all.`, "warning");
       else kit.status("");
+      // Last: the viewer says so when it holds an edit and stays with that.
+      kit.dispatch("files.document", { name, ...shown });
     } catch (error) {
       if (wanted()) kit.status(`Could not open ${name}: ${errorText(error)}`, "error");
     }

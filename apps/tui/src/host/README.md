@@ -222,6 +222,12 @@ A timeline line with `image` is an attachment preview (`columns` × `rows`
 cells, encoded `source`); its link line reads the URL, "resolving link…" or
 "link unavailable". Previews that failed (network error, over the byte limit)
 and unavailable links are retried when the thread is shown again.
+A file sent without words is a card (`sentAttachments.ts`): `attachment.open {id?}` reads its
+start and shows it with `files.document {name, text? note? truncated?}`, `attachment.download
+{id?}` writes it to the downloads folder. Both ask which one without an `id`, and nothing of a
+file is fetched before.
+A message of only images is copied as those images (`copiedImages.ts`): the clipboard holds
+text, and `composer.paste` attaches them while that text is the last thing copied here.
 A line with `tiles` holds the images of a message without words, side by side,
 each cropped into its `columns` × `rows` box; `source` is null while one loads.
 `imageViewer` (null when closed) is one preview fitted inside the terminal
