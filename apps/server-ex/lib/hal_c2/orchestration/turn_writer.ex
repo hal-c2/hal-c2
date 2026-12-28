@@ -705,6 +705,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   Opens questions for the user (`OrchestrationV2UserInputQuestion`s): a pending
   `user_input` request and its waiting `user_input_request` item. Answers arrive
   through `resolve_request/4` like approvals. Returns `{state, request_id}`.
+
+  In a thread launched with nobody to answer (`HalC2.Plugins.Host.launch_thread/4`'s
+  `:unattended`) the question is dismissed at once, and the provider gets the reason
+  where its protocol has room for one.
   """
   def open_question(state, native, questions), do: open(state, native, {:questions, questions})
 
@@ -749,10 +753,11 @@ defmodule HalC2.Orchestration.TurnWriter do
       end
 
     async? = match?({:async_questions, _}, what)
+    refusal = refusal(state, what)
 
     commit(state, fn stream ->
       [
-        if(not unanswerable?(what), do: woken_by_request(stream, state.thread_id, at)),
+        if(refusal == nil, do: woken_by_request(stream, state.thread_id, at)),
         Orchestration.create(
           "node",
           node_id,
@@ -804,18 +809,20 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # A worker's request goes to the agent that delegated it too, which answers for it
     # (`Delegation.request_opened/2`), apart from this process so it cannot stall it.
-    # Questions nobody could answer are shown to no one, so nobody would close them:
-    # they are dismissed at once instead, which tells the provider no and settles the
-    # request, apart from this process, whose runtime takes the dismissal.
+    # Questions nobody could answer, or nobody is there to answer, would never be
+    # closed: they are dismissed at once instead, which tells the provider no and
+    # settles the request, apart from this process, whose runtime takes the dismissal.
     thread_id = state.thread_id
 
-    if unanswerable?(what) do
+    if refusal do
       Task.start(fn ->
-        Orchestration.dispatch(%{
-          "type" => "thread.user-input.dismiss",
-          "threadId" => thread_id,
-          "requestId" => request_id
-        })
+        Orchestration.dispatch(
+          Map.merge(refusal, %{
+            "type" => "thread.user-input.dismiss",
+            "threadId" => thread_id,
+            "requestId" => request_id
+          })
+        )
       end)
     else
       Task.start(fn -> HalC2.Orchestration.Delegation.request_opened(thread_id, request_id) end)
@@ -852,10 +859,34 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   def answerable_question?(_question), do: false
 
-  defp unanswerable?({tag, questions}) when tag in [:questions, :async_questions],
-    do: not Enum.any?(List.wrap(questions), &answerable_question?/1)
+  # What dismisses a request as it opens, or nil for one the user is asked: questions
+  # with no answer to give, and any question of a run nobody watches, whose `"reason"`
+  # tells the agent what to do instead. A run the user wrote into, starting or steering
+  # it, asks them like any other. Approvals follow the thread's access mode.
+  defp refusal(state, {tag, questions}) when tag in [:questions, :async_questions] do
+    cond do
+      not Enum.any?(List.wrap(questions), &answerable_question?/1) -> %{}
+      instead = unattended(state) -> %{"reason" => "Nobody is here to answer. " <> instead}
+      true -> nil
+    end
+  end
 
-  defp unanswerable?(_what), do: false
+  defp refusal(_state, _what), do: nil
+
+  defp by_user?(message), do: message["role"] == "user" and message["createdBy"] == "user"
+
+  defp unattended(%{thread_id: thread_id, turn: %{ids: ids}}) do
+    HalC2.Streams.read(thread_id, fn stream ->
+      with %{"plugin" => %{"unattended" => instead}} when is_binary(instead) <-
+             StreamState.get(stream, "thread")[thread_id],
+           messages = StreamState.list(stream, "message"),
+           false <- Enum.any?(messages, &(&1["runId"] == ids.run and by_user?(&1))) do
+        instead
+      else
+        _ -> nil
+      end
+    end)
+  end
 
   @doc """
   Closes the requests a runtime still holds as its provider session ends, before the
