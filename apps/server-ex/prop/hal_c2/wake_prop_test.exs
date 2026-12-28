@@ -9,6 +9,10 @@ defmodule HalC2.WakePropTest do
   - a thread archived or deleted is never sent the wake, and the wake is dropped;
   - otherwise the wake is tried until the engine takes it, at most ten times, waiting
     `retry_delay/1` of each failed attempt in turn; ten refusals drop it;
+  - a wake its sender no longer wants (`wanted`) is not tried again, and is dropped;
+  - a wake stopped with its supervisor while the engine has a try of it, waiting for git
+    or not, ends then: that try was its last, however many failed before it. So does one
+    sent while no `Wake` runs, with the streams;
   - every try of one wake is the same `message.dispatch`: one message id and command id,
     queued behind the running turn, from the agent by way of the provider;
   - a wake steered into a running turn (Codex's goal runs) is steered until the engine
@@ -21,6 +25,7 @@ defmodule HalC2.WakePropTest do
     refused; one of a subagent still at work, or put away, is no task;
   - deleting a subagent at work ends its task, failed for want of the run its wake asked
     for (`Delegation.child_gone/1`); deleting any other thread, or archiving, ends none;
+  - it says once how it ended, sent (`on_sent`) or dropped (`on_dropped`);
   - `drain/0` returns only once every wake on its way has been sent or dropped.
 
   `begin_work/3`, whose work may end as its wait does, answers with how the work ended or
@@ -206,8 +211,19 @@ defmodule HalC2.WakePropTest do
           do: [],
           else: [
             {2, {:call, __MODULE__, :archive, [oneof(live)]}},
+            {2,
+             {:call, __MODULE__, :unwanted, [state.next, oneof(live), refusals(), range(0, 4)]}},
             {2, {:call, __MODULE__, :unarchive, [oneof(live)]}},
             {1, {:call, __MODULE__, :delete, [oneof(live)]}},
+            {1,
+             {:call, __MODULE__, :stopped,
+              [
+                state.next,
+                oneof(live),
+                resize(2, list(oneof([:error, :raise]))),
+                oneof([:git, :engine]),
+                oneof([Wake, HalC2.Streams])
+              ]}},
             {3,
              {:call, __MODULE__, :ran,
               [state.next, oneof(live), oneof(@instances), oneof([nil, "flow-a", "flow-b"])]}}
@@ -252,6 +268,11 @@ defmodule HalC2.WakePropTest do
   def precondition(state, {:call, _, :wakes, [n | _]}), do: n == state.next
   def precondition(state, {:call, _, :task_ends, []}), do: state.at_work
 
+  def precondition(state, {:call, _, :stopped, [n, thread, _, _, _]}),
+    do: n == state.next and thread not in state.away
+
+  def precondition(state, {:call, _, :unwanted, [n, _, _, _]}), do: n == state.next
+
   def precondition(state, {:call, _, :ran, [n, thread, _, _]}),
     do: n == state.next and thread not in state.deleted
 
@@ -265,6 +286,16 @@ defmodule HalC2.WakePropTest do
     }
 
   def next_state(state, _result, {:call, _, :task_ends, []}), do: %{state | at_work: false}
+
+  # Its task, if it is one, was open before the message went out.
+  def next_state(state, _result, {:call, _, :stopped, [_, thread, _, _, _]}),
+    do: %{
+      state
+      | next: state.next + 1,
+        at_work: state.at_work or task(state, thread, []) == ["running"]
+    }
+
+  def next_state(state, _result, {:call, _, :unwanted, _}), do: %{state | next: state.next + 1}
 
   def next_state(state, _result, {:call, _, :wakes, [_, wakes]}),
     do: %{state | next: state.next + length(wakes)}
@@ -305,6 +336,20 @@ defmodule HalC2.WakePropTest do
       Enum.all?(Enum.zip(expected, outcomes), fn {w, o} -> kept?(state, w, o) end)
   end
 
+  def postcondition(state, {:call, _, :stopped, [_, thread, refusals, _, _]}, result),
+    do: result == {length(refusals) + 1, :shutdown, task(state, thread, [])}
+
+  def postcondition(state, {:call, _, :unwanted, [_, thread, refusals, wanted]}, result) do
+    needed = length(refusals) + 1
+
+    result ==
+      cond do
+        thread in state.away -> {0, [:dropped]}
+        needed <= min(wanted, @tries) -> {needed, [:sent]}
+        true -> {min(wanted, @tries), [:dropped]}
+      end
+  end
+
   # The tasks open before the delete, as they stand after it.
   def postcondition(%{at_work: at_work}, {:call, _, :delete, [thread]}, ended) do
     ended ==
@@ -320,7 +365,7 @@ defmodule HalC2.WakePropTest do
   defp kept?(state, {_n, thread, instance, refusals, origin, steer}, %{
          tries: tries,
          pauses: pauses,
-         dropped: dropped
+         ended: ended
        }) do
     # Its run is on the model of the latest run on the instance that woke, or of the
     # latest run when that instance has none.
@@ -341,16 +386,18 @@ defmodule HalC2.WakePropTest do
 
     cond do
       thread in state.away ->
-        tries == [] and dropped
+        tries == [] and ended == [:dropped]
 
       length(refusals) >= @tries ->
         length(tries) == @tries and one_wake?(tries, thread, selection) and
-          modes?(tries, refusals, steer) and carries?(tries, carried) and dropped and
+          modes?(tries, refusals, steer) and carries?(tries, carried) and
+          ended == [:dropped] and
           pauses == Enum.to_list(0..(@tries - 2))
 
       true ->
         length(tries) == length(refusals) + 1 and one_wake?(tries, thread, selection) and
-          modes?(tries, refusals, steer) and carries?(tries, carried) and not dropped and
+          modes?(tries, refusals, steer) and carries?(tries, carried) and
+          ended == [:sent] and
           pauses == Enum.to_list(0..(length(refusals) - 1)//1)
     end
   end
@@ -442,7 +489,8 @@ defmodule HalC2.WakePropTest do
         instance: instance,
         follow_up: thread == @child,
         origin_run_ids: origin && Enum.map(origin, &"run:#{&1}"),
-        on_dropped: fn -> send(parent, {:dropped, text}) end
+        on_sent: fn -> send(parent, {:ended, text, :sent}) end,
+        on_dropped: fn -> send(parent, {:ended, text, :dropped}) end
       )
     end
 
@@ -457,14 +505,36 @@ defmodule HalC2.WakePropTest do
           for({{:try, ^text}, command} <- :ets.lookup(__MODULE__, {:try, text}), do: command),
         pauses:
           for({{:pause, ^text}, attempt} <- :ets.lookup(__MODULE__, {:pause, text}), do: attempt),
-        dropped:
-          receive do
-            {:dropped, ^text} -> true
-          after
-            0 -> false
-          end,
+        ended: ended(text),
         tasks: added
       }
+    end
+  end
+
+  # Wakes `thread` for something that matters for `wanted` tries. Answers how often the wake
+  # was tried and how it ended.
+  def unwanted(n, thread, refusals, wanted) do
+    text = "wake #{n}"
+    parent = self()
+    :ets.insert(__MODULE__, {{:script, text}, refusals})
+    tries = fn -> length(:ets.lookup(__MODULE__, {:try, text})) end
+
+    Wake.deliver(thread, %{"text" => text},
+      wanted: fn -> tries.() < wanted end,
+      on_sent: fn -> send(parent, {:ended, text, :sent}) end,
+      on_dropped: fn -> send(parent, {:ended, text, :dropped}) end
+    )
+
+    :ok = Wake.drain()
+    {tries.(), ended(text)}
+  end
+
+  # Every ending the wake told of, so one told twice is seen too.
+  defp ended(text) do
+    receive do
+      {:ended, ^text, how} -> [how | ended(text)]
+    after
+      0 -> []
     end
   end
 
@@ -535,6 +605,40 @@ defmodule HalC2.WakePropTest do
   def archive(thread), do: put_away(thread, "thread.archive")
   def unarchive(thread), do: put_away(thread, "thread.unarchive")
 
+  # Wakes `thread`, whose engine refuses the wake as told and then has it, `where` it is
+  # when `service` stops. Answers how often the wake was tried and how it ended, once the
+  # service is back, and the tasks it added to the caller.
+  def stopped(n, thread, refusals, where, service) do
+    text = "wake #{n}"
+    before = tasks()
+    :ets.insert(__MODULE__, {{:script, text}, refusals})
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :held, [self(), where]})
+    if service != Wake, do: :ok = HalC2.Prop.stop_service(Wake)
+
+    {:ok, pid} = Wake.deliver(thread, %{"text" => text}, follow_up: thread == @child)
+    ref = Process.monitor(pid)
+
+    receive do
+      {:held, ^text} -> :ok
+    after
+      30_000 -> raise "the wake was never tried"
+    end
+
+    :ok = HalC2.Prop.restart_service(service)
+
+    ending =
+      receive do
+        {:DOWN, ^ref, _, _, reason} -> reason
+      after
+        30_000 -> raise "the stopped wake goes on"
+      end
+
+    if service != Wake, do: :ok = HalC2.Prop.start_service(Wake)
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :engine, []})
+    added = for {id, status} <- tasks(), not Map.has_key?(before, id), do: status
+    {length(:ets.lookup(__MODULE__, {:try, text})), ending, added}
+  end
+
   # A deleted subagent's task ends behind the reply.
   def delete(thread) do
     open = for {id, "running"} <- tasks(), do: id
@@ -546,7 +650,11 @@ defmodule HalC2.WakePropTest do
   # Returns once the work the streams' commands left behind their replies is done.
   defp settled do
     for pid <- Task.Supervisor.children(HalC2.Streams.Tasks), ref = Process.monitor(pid) do
-      receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        30_000 -> raise "a command's work goes on behind its reply"
+      end
     end
 
     :ok
@@ -571,6 +679,19 @@ defmodule HalC2.WakePropTest do
       nil -> {:ok, :sent}
       :error -> {:error, "refused"}
       :raise -> raise "refused"
+    end
+  end
+
+  @doc false
+  # Has the wake once its scripted refusals are spent, and tells `parent`.
+  def held(parent, where, %{"text" => text} = command) do
+    with {:ok, :sent} <- engine(command) do
+      hold = fn ->
+        send(parent, {:held, text})
+        Process.sleep(60_000)
+      end
+
+      if where == :git, do: HalC2.Git.within(60_000, hold), else: hold.()
     end
   end
 

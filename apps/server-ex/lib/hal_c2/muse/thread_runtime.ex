@@ -2217,14 +2217,17 @@ defmodule HalC2.Muse.ThreadRuntime do
     %{state | requests: Map.put(state.requests, request_id, request)}
   end
 
-  # Muse cannot leave a question unanswered: a dismissed one tells it so, and the turn
-  # goes on.
-  defp question_answers(questions, %{"dismissed" => true}) when is_list(questions),
+  # Muse cannot leave a question unanswered: a dismissed one tells it so, or why, and the
+  # turn goes on.
+  defp question_answers(questions, %{"dismissed" => true} = response) when is_list(questions),
     do:
       {:ok,
        for(
          %{"id" => id} <- questions,
-         do: %{"questionId" => id, "freeText" => "The user dismissed the question."}
+         do: %{
+           "questionId" => id,
+           "freeText" => response["reason"] || "The user dismissed the question."
+         }
        )}
 
   defp question_answers(questions, response), do: answers(questions, response["answers"])

@@ -322,8 +322,27 @@ defmodule HalC2.Orchestration.Rollback do
            :ok <- check_isolated(plan),
            :ok <- check_placed(others.unplaced),
            :ok <- check_unclaimed(plan, others.holds),
+           :ok <- check_out(plan),
            do: rewound(plan)
     end)
+  end
+
+  # The worktree may have lost its checkout, or be gone, and git restores nothing there
+  # until it has one again. Whoever shares it is asked about once more then: git could not
+  # tell of the folders inside one that was gone.
+  defp check_out(plan) do
+    case Orchestration.restore_checkout(plan.thread_id) do
+      :there ->
+        :ok
+
+      :made ->
+        check_isolated(plan)
+
+      {:error, %{"message" => message}} ->
+        {:error,
+         "The files were not restored: the worktree has no git checkout. #{message} Your " <>
+           "files are as they were. Rewind the conversation without restoring files instead."}
+    end
   end
 
   defp rewound(plan) do
@@ -392,7 +411,7 @@ defmodule HalC2.Orchestration.Rollback do
       Enum.any?(runs, &(&1["status"] in @active)) ->
         {:error, @own_turn}
 
-      checkpoint == nil or checkpoint["status"] != "ready" ->
+      not target?(state, checkpoint, runs, restores?(command)) ->
         {:error, "Checkpoint #{command["checkpointId"]} cannot be restored."}
 
       scope == nil or scope["id"] != command["scopeId"] ->
@@ -408,7 +427,7 @@ defmodule HalC2.Orchestration.Rollback do
         {:error, refusal}
 
       true ->
-        target = checkpoint["appRunOrdinal"] || 0
+        target = run_ordinal(state, checkpoint, runs)
         later = Enum.filter(runs, &(&1["ordinal"] > target and &1["status"] in @finished))
         ordinals = MapSet.new(later, & &1["ordinal"])
 
@@ -455,8 +474,10 @@ defmodule HalC2.Orchestration.Rollback do
              |> get_in(["nativeTurnRef", "nativeId"]),
            head: get_in(resumed, ["nativeTurnRef", "nativeId"]),
            # The native thread was given the thread's earlier conversation for a turn it
-           # drops, which its Codex cannot take back: it is left for a new one.
-           leaves: Enum.any?(native.dropped, &(&1["givenHistory"] == true)),
+           # drops, which its Codex cannot take back: it is left for a new one. One marked
+           # `noInput` was given nothing; the mark is for an MC that does not know that.
+           leaves:
+             Enum.any?(native.dropped, &(&1["givenHistory"] == true and &1["noInput"] != true)),
            # The conversation the head is in, for a provider whose thread can go on in a
            # new one (Claude's `/clear`); nil for a turn that did not record it.
            head_thread: head_thread,
@@ -470,10 +491,48 @@ defmodule HalC2.Orchestration.Rollback do
              |> StreamState.list("checkpoint")
              |> Enum.filter(
                &(&1["scopeId"] == scope["id"] and &1["status"] == "ready" and
-                   (&1["appRunOrdinal"] || 0) > target)
+                   run_ordinal(state, &1, runs) > target)
              )
          }}
     end
+  end
+
+  # Whether a rewind can go back to `checkpoint`: to the start, or to a run still standing.
+  # Restoring files needs the files it saved; the conversation alone does without, as
+  # outside git, where no checkpoint has any (upstream #18379).
+  defp target?(_state, nil, _runs, _restore), do: false
+  defp target?(_state, %{"status" => "stale"}, _runs, _restore), do: false
+  defp target?(_state, %{"status" => status}, _runs, true) when status != "ready", do: false
+
+  defp target?(state, checkpoint, runs, _restore) do
+    ordinal = run_ordinal(state, checkpoint, runs)
+    ordinal == 0 or Enum.any?(runs, &(&1["ordinal"] == ordinal and &1["status"] in @finished))
+  end
+
+  # The run a checkpoint was taken after, 0 for the thread's start. A baseline names none
+  # (`HalC2.Checkpoint.baselines/6`): it was taken after the last run begun by its place,
+  # whose own checkpoint it was recorded over when that had no files. A fork's start has
+  # the place of the last run it was forked with, which is not a run of its own.
+  defp run_ordinal(_state, %{"appRunOrdinal" => ordinal}, _runs) when is_integer(ordinal),
+    do: ordinal
+
+  defp run_ordinal(state, checkpoint, runs) do
+    place = checkpoint["ordinalWithinScope"] || 0
+
+    last =
+      runs
+      |> Enum.filter(&(&1["ordinal"] <= place and &1["status"] not in ~w(queued cancelled)))
+      |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+
+    if last != nil and own_run?(state, last, checkpoint["scopeId"]),
+      do: last["ordinal"],
+      else: 0
+  end
+
+  # Not one copied into the thread by a fork, whose node keeps the scope of its source.
+  defp own_run?(state, run, scope_id) do
+    node = run["rootNodeId"] && StreamState.fetch(state, "node", run["rootNodeId"])
+    node["checkpointScopeId"] in [nil, scope_id]
   end
 
   # The native thread a Codex rewind works in, the turns it drops there and, when that
@@ -505,12 +564,15 @@ defmodule HalC2.Orchestration.Rollback do
   # How many of the user's messages the `dropped` turns of the runs `later` gave the
   # provider, which is what a Codex that drops by count counts. A run gave its own
   # once, however many turns it took (each retry of an overloaded one is another), and
-  # none when it only had Codex go on with its goal. What the user steered it to counts
-  # too, but only in a run that completed: a stopped or failed one may hold a steer Codex
-  # never read. Too few leaves some of a dropped turn; too many drops one the user kept.
+  # none when it only had Codex go on with its goal or, sent no input, with a stopped turn
+  # (`noInput`; a Resume that had to hand Codex the conversation is a message). What the user
+  # steered it to counts too, but only in a run that completed: a stopped or failed one
+  # may hold a steer Codex never read. Too few leaves some of a dropped turn; too many
+  # drops one the user kept.
   defp user_messages(state, later, dropped) do
     ordinals = MapSet.new(dropped, & &1["ordinal"])
     runs = for run <- later, run["ordinal"] in ordinals, into: %{}, do: {run["id"], run}
+    silent = for %{"noInput" => true} = turn <- dropped, into: MapSet.new(), do: turn["ordinal"]
 
     state
     |> StreamState.run_rows(Map.keys(runs))
@@ -520,7 +582,7 @@ defmodule HalC2.Orchestration.Rollback do
         own = id == run["userMessageId"]
 
         cond do
-          own and goal_resumed?(message) -> count - 1
+          own and (goal_resumed?(message) or run["ordinal"] in silent) -> count - 1
           own or run["status"] != "completed" or message["steer"] != nil -> count
           true -> count + 1
         end

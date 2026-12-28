@@ -258,8 +258,27 @@ fn tomorrow_at_nine(now: DateTime<Utc>) -> DateTime<Utc> {
     Utc.from_utc_datetime(&day.and_time(NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default()))
 }
 
+/// The time on a day of the week the scenarios' clock starts in (Wednesday
+/// 23 September 2026).
+pub fn weekday_at(day: &str, hour: &str, minute: &str) -> DateTime<Utc> {
+    let mut date = Utc
+        .with_ymd_and_hms(2026, 9, 21, 0, 0, 0)
+        .single()
+        .unwrap_or_default()
+        .date_naive();
+    for _ in 0..7 {
+        if date.weekday().to_string() == day[..3] {
+            break;
+        }
+        date = date.succ_opt().unwrap_or(date);
+    }
+    let time = NaiveTime::from_hms_opt(hour.parse().unwrap_or(0), minute.parse().unwrap_or(0), 0)
+        .unwrap_or_default();
+    Utc.from_utc_datetime(&date.and_time(time))
+}
+
 /// Snoozed from an hour ago until tomorrow at nine.
-fn snooze_until_tomorrow(world: &mut World, thread: &str) -> Outcome {
+pub fn snooze_until_tomorrow(world: &mut World, thread: &str) -> Outcome {
     let until = iso(tomorrow_at_nine(world.now()));
     let since = iso(world.now() - Duration::hours(1));
     let key = key_of(world, thread)?;
@@ -267,6 +286,40 @@ fn snooze_until_tomorrow(world: &mut World, thread: &str) -> Outcome {
         row.insert("snoozedUntil".into(), json!(until));
         row.insert("snoozedAt".into(), json!(since));
     })
+}
+
+/// The thread woke from a snooze an hour ago, while the window showed
+/// something else.
+pub fn woke_unseen(world: &mut World, thread: &str) -> Outcome {
+    project_thread_commands(world);
+    let key = key_of(world, thread)?;
+    let now = world.now();
+    // A thread the window shows is visited the moment it wakes, so the
+    // marker only stays on one the user is not looking at. desktop-qt
+    // reads its row in-process before that visit; here the row crosses a
+    // socket, so the window looks elsewhere first.
+    if super::thread_menu::route_thread(world) == key {
+        world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
+        world.wait_for_with(
+            |w| super::thread_menu::route_thread(w) != key,
+            |_| format!("the window to leave {key}"),
+        )?;
+    }
+    let id = id_in(&key).to_owned();
+    let row = world
+        .mc
+        .threads
+        .entry(id.clone())
+        .or_insert_with(|| json!({}));
+    row["snoozedAt"] = json!(iso(now - Duration::hours(3)));
+    row["snoozedUntil"] = json!(iso(now - Duration::hours(1)));
+    row["lastVisitedAt"] = json!(iso(now - Duration::hours(4)));
+    let row = row.clone();
+    world.mc.send_row(&id, &row);
+    world.wait_for_with(
+        |w| row_of(w, &key).is_some_and(|r| word_of(&r) == "Woke"),
+        |w| format!("the row to say Woke; it is {}", shown_row(w, &key)),
+    )
 }
 
 fn active_projects(world: &World) -> BTreeSet<String> {
@@ -866,26 +919,10 @@ pub fn register(steps: &mut Steps) {
     });
 
     // Snoozing.
-    // A day of the week the scenarios' clock starts in (Wednesday 23
-    // September 2026).
     steps.step(
         "the local time is (\\w+day) (\\d+):(\\d+)",
         |world, c, _| {
-            let mut date = Utc
-                .with_ymd_and_hms(2026, 9, 21, 0, 0, 0)
-                .single()
-                .unwrap_or_default()
-                .date_naive();
-            for _ in 0..7 {
-                if date.weekday().to_string() == c[0][..3] {
-                    break;
-                }
-                date = date.succ_opt().unwrap_or(date);
-            }
-            let time =
-                NaiveTime::from_hms_opt(c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0), 0)
-                    .unwrap_or_default();
-            world.set_time(Utc.from_utc_datetime(&date.and_time(time)));
+            world.set_time(weekday_at(&c[0], &c[1], &c[2]));
             Ok(())
         },
     );
@@ -941,35 +978,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(&format!("{Q} woke from a snooze"), |world, c, _| {
-        project_thread_commands(world);
-        let key = key_of(world, &c[0])?;
-        let now = world.now();
-        // A thread the window shows is visited the moment it wakes, so the
-        // marker only stays on one the user is not looking at. desktop-qt
-        // reads its row in-process before that visit; here the row crosses a
-        // socket, so the window looks elsewhere first.
-        if super::thread_menu::route_thread(world) == key {
-            world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
-            world.wait_for_with(
-                |w| super::thread_menu::route_thread(w) != key,
-                |_| format!("the window to leave {key}"),
-            )?;
-        }
-        let id = id_in(&key).to_owned();
-        let row = world
-            .mc
-            .threads
-            .entry(id.clone())
-            .or_insert_with(|| json!({}));
-        row["snoozedAt"] = json!(iso(now - Duration::hours(3)));
-        row["snoozedUntil"] = json!(iso(now - Duration::hours(1)));
-        row["lastVisitedAt"] = json!(iso(now - Duration::hours(4)));
-        let row = row.clone();
-        world.mc.send_row(&id, &row);
-        world.wait_for_with(
-            |w| row_of(w, &key).is_some_and(|r| word_of(&r) == "Woke"),
-            |w| format!("the row to say Woke; it is {}", shown_row(w, &key)),
-        )
+        woke_unseen(world, &c[0])
     });
     steps.step("the user dismisses its woke marker", |world, _, _| {
         let active = sidebar(world)["active"]

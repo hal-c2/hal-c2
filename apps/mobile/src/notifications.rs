@@ -42,7 +42,6 @@ use std::rc::Rc;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::controller::{self, Controller, Init, Me};
 use hal_c2_shell::controllers::alerts::{AlertController, MUTED_KEY};
-use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::Mc;
@@ -53,6 +52,7 @@ use ljos::prelude::{Engine, Value};
 use serde_json::{Map, json};
 
 use crate::pairing;
+use crate::pending_thread;
 use crate::push_inbox::{self, ActivityRow, Device, Inbox};
 use crate::push_system::{Permission, PushSystem, device_push_system};
 
@@ -150,9 +150,6 @@ pub struct Notifications {
     registered: Json,
     /// The activity last put up from the shell's rows.
     activity: Json,
-    /// The thread a tapped notification asked for, until the phone
-    /// has it.
-    pending: String,
 }
 
 impl Controller for Notifications {
@@ -213,7 +210,6 @@ impl Controller for Notifications {
             move |engine| {
                 me.run(engine, move |c: &mut Notifications, engine| {
                     c.update_activity(engine, false);
-                    c.open_pending(engine);
                 });
             }
         });
@@ -249,7 +245,6 @@ impl Controller for Notifications {
             message: String::new(),
             registered: Json::Null,
             activity: Json::Null,
-            pending: String::new(),
         }
     }
 
@@ -474,7 +469,7 @@ impl Notifications {
         }
         self.registered = Json::Null;
         self.activity = Json::Null;
-        self.pending.clear();
+        pending_thread::forget(engine);
         let distributor = self
             .inbox_value("distributor")
             .as_str()
@@ -654,27 +649,6 @@ impl Notifications {
         self.system.show(&effects);
     }
 
-    fn open_pending(&mut self, engine: &Engine) {
-        if self.pending.is_empty() {
-            return;
-        }
-        // A notification from before the thread moved opens it where
-        // it lives now.
-        let key = store::with(engine, |store| {
-            let key = store.located(&self.pending);
-            store.thread(&key).map(|_| key)
-        });
-        let Some(key) = key else {
-            return;
-        };
-        self.pending.clear();
-        controller::with::<Navigation, _>(engine, |navigation, engine| {
-            if *navigation.route() != Route::Thread(key.clone()) {
-                navigation.open(engine, Route::Thread(key));
-            }
-        });
-    }
-
     fn device(&self) -> Device {
         Device {
             now: self.system.now(),
@@ -746,10 +720,7 @@ pub fn open_link(engine: &Engine, received: &str) {
         pairing::offer_link(engine, received);
         return;
     }
-    controller::with::<Notifications, _>(engine, |notifications, engine| {
-        notifications.pending = format!("{environment}:{thread}");
-        notifications.open_pending(engine);
-    });
+    pending_thread::open(engine, &format!("{environment}:{thread}"));
 }
 
 #[cfg(test)]

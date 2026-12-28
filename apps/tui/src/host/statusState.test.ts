@@ -15,6 +15,7 @@ const row = (overrides: Partial<TuiStatusRowInput>) =>
     sourceControlOpen: false,
     working: false,
     draft: false,
+    reconnecting: false,
     pinnedError: null,
     ...overrides,
   });

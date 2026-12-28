@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
@@ -9,13 +11,19 @@ import {
   shell,
   thread,
 } from "../../features/support/fakeClient.ts";
-import type { OrchestrationShellSnapshot } from "../connection.ts";
+import {
+  buildTuiRuntime,
+  makeTuiClient,
+  type OrchestrationShellSnapshot,
+  type TuiClient,
+  type TuiRuntime,
+} from "../connection.ts";
 import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
 
-function boot(columns = 140) {
+function boot(columns = 140, options: Partial<Parameters<typeof createHost>[0]> = {}) {
   const fake = fakeClient();
   const logged: string[] = [];
   const host = createHost({
@@ -23,6 +31,7 @@ function boot(columns = 140) {
     size: { columns, rows: 40 },
     log: (message) => logged.push(message),
     now: () => NOW,
+    ...options,
   });
   return { ...fake, host, logged, get: (key: string) => host.state.get(key) as any };
 }
@@ -156,7 +165,7 @@ describe("createHost", () => {
     host.destroy();
   });
 
-  it("opens the thread a reply links to, and says when it is gone", () => {
+  it("opens the thread a reply links to, and says when it is gone", async () => {
     const { host, connect, emitShell, emitThread, get } = boot();
     connect();
     const row = { updatedAt: NOW, session: null, latestTurn: null };
@@ -192,12 +201,182 @@ describe("createHost", () => {
     ]);
 
     host.dispatch("link.open", linked[1].payload);
-    expect(get("status")).toMatchObject({ text: "Thread no longer available." });
+    // The list may not have it yet, so its MC is asked, with the open thread left as it is.
+    expect(get("status")).toEqual({ kind: "busy", text: "Looking for the thread…" });
+    expect(get("page")).toMatchObject({ kind: "thread", title: "Thread one" });
+    await host.settled();
+    expect(get("status")).toEqual({ kind: "warning", text: "Thread no longer available." });
     expect(get("page")).toMatchObject({ kind: "thread", title: "Thread one" });
 
     host.dispatch("link.open", linked[0].payload);
     expect(get("sidebar").activeThreadKey).toBe("local:t2");
     host.destroy();
+  });
+
+  describe("a link to a thread the list does not have", () => {
+    /** Reading "Thread one", the user follows a link whose MC has not answered yet. */
+    const follow = (findThread?: TuiClient["findThread"]) => {
+      const timers: Array<{ ms: number; run: () => void; cancelled: boolean }> = [];
+      const answer = Promise.withResolvers<"open" | "archived" | "missing">();
+      const started = boot(140, {
+        after: (ms, run) => {
+          const timer = { ms, run, cancelled: false };
+          timers.push(timer);
+          return () => void (timer.cancelled = true);
+        },
+      });
+      const { host, connect, emitShell, emitThread, override, get } = started;
+      override(
+        "findThread",
+        findThread ??
+          ((_threadId, _environmentId, signal) =>
+            new Promise((resolve, reject) => {
+              answer.promise.then(resolve, reject);
+              signal!.addEventListener("abort", () => reject(signal!.reason));
+            })),
+      );
+      connect();
+      const row = { updatedAt: NOW, session: null, latestTurn: null };
+      emitShell(
+        shell([
+          { id: "t1", projectId: "p1", title: "Thread one", ...row },
+          { id: "t2", projectId: "p1", title: "Thread two", ...row },
+        ] as unknown as OrchestrationShellSnapshot["threads"]),
+      );
+      host.dispatch("thread.open", { key: "local:t1" });
+      emitThread(thread());
+      host.dispatch("link.open", { url: "hal-c2://thread/env-other/t9" });
+      expect(get("status")).toEqual({ kind: "busy", text: "Looking for the thread…" });
+      const waiting = () => timers.filter((timer) => !timer.cancelled);
+      expect(waiting()).toHaveLength(1);
+      return { ...started, answer, waiting };
+    };
+
+    it("ends when the MC does not answer, and a late answer moves nobody", async () => {
+      const { host, get, answer, waiting } = follow();
+      waiting()[0]!.run();
+      await host.settled();
+      const ended = {
+        kind: "warning",
+        text: "No answer about that thread. Open the link again to retry.",
+      };
+      expect(get("status")).toEqual(ended);
+      expect(get("page")).toMatchObject({ kind: "thread", threadId: "t1" });
+
+      answer.resolve("open");
+      await host.settled();
+      expect(get("status")).toEqual(ended);
+      expect(get("page")).toMatchObject({ kind: "thread", threadId: "t1" });
+      host.destroy();
+    });
+
+    describe("while the MC cannot be reached", () => {
+      /** The real client with no MC to answer it; `until` waits for how many fibers it runs. */
+      const offline = () => {
+        const runtime = buildTuiRuntime({
+          origin: "http://127.0.0.1:1",
+          bearerToken: "fake-bearer",
+          mintSocketUrl: () => Promise.reject(new Error("the MC cannot be reached")),
+          logPath: NodePath.join(
+            process.env.TMPDIR ?? NodeOS.tmpdir(),
+            `tui-offline-${process.pid}.log`,
+          ),
+          environmentId: "env-other",
+          orchestrationProtocolVersion: 3,
+        });
+        let running = 0;
+        const waiters = new Set<() => void>();
+        const changed = () => waiters.forEach((waiter) => waiter());
+        const client = makeTuiClient({
+          runFork: (effect: never) => {
+            const fiber = runtime.runFork(effect);
+            running += 1;
+            fiber.addObserver(() => {
+              running -= 1;
+              changed();
+            });
+            changed();
+            return fiber;
+          },
+          runSync: runtime.runSync,
+          runPromise: runtime.runPromise,
+          dispose: runtime.dispose,
+        } as unknown as TuiRuntime);
+        const until = (count: number) =>
+          new Promise<void>((resolve) => {
+            const waiter = () => {
+              if (running !== count) return;
+              waiters.delete(waiter);
+              resolve();
+            };
+            waiters.add(waiter);
+            waiter();
+          });
+        return { client, until };
+      };
+
+      it.each([
+        ["time runs out", (started: ReturnType<typeof follow>) => started.waiting()[0]!.run()],
+        [
+          "the user opens another thread",
+          (started: ReturnType<typeof follow>) =>
+            started.host.dispatch("thread.open", { key: "local:t2" }),
+        ],
+      ])("leaves nothing listening for it when %s", async (_how, giveUp) => {
+        const { client, until } = offline();
+        const started = follow(client.findThread);
+        // The thread itself, kept warm for the next look, and the look at it.
+        await until(2);
+        giveUp(started);
+        await until(1);
+        await started.host.settled();
+        expect(started.get("status").text).not.toBe("Looking for the thread…");
+        started.host.destroy();
+        await client.dispose();
+      });
+    });
+
+    it("ends the same when asking fails", async () => {
+      const { host, get, answer, waiting } = follow();
+      answer.reject(new Error("socket closed"));
+      await host.settled();
+      expect(get("status").text).toBe("No answer about that thread. Open the link again to retry.");
+      expect(waiting()).toEqual([]);
+      host.destroy();
+    });
+
+    it("is not looked for any more once the user opens another thread", async () => {
+      const { host, get, answer, waiting } = follow();
+      host.dispatch("thread.open", { key: "local:t2" });
+      expect(get("status")).toEqual({ kind: "info", text: "1 project(s) · 2 thread(s)" });
+      expect(waiting()).toEqual([]);
+      answer.resolve("open");
+      await host.settled();
+      expect(get("page")).toMatchObject({ kind: "thread", threadId: "t2" });
+      host.destroy();
+    });
+
+    it("stays looked for while the list changes around the open thread", async () => {
+      const { host, get, answer, emitShell, latestShell } = follow();
+      emitShell({ ...latestShell(), threads: [...latestShell().threads] });
+      answer.resolve("missing");
+      await host.settled();
+      expect(get("status").text).toBe("Thread no longer available.");
+      host.destroy();
+    });
+
+    it("leaves a new thread's draft begun meanwhile as it is", async () => {
+      const { host, get, answer } = follow();
+      host.dispatch("thread.new");
+      host.dispatch("composer.text.set", { text: "Add tax to the cart" });
+      expect(get("page")).toMatchObject({ kind: "draft" });
+      answer.resolve("open");
+      await host.settled();
+      expect(get("page")).toMatchObject({ kind: "draft" });
+      expect(get("composer").text).toBe("Add tax to the cart");
+      expect(get("status").text).not.toBe("Looking for the thread…");
+      host.destroy();
+    });
   });
 
   // The palette leaves the mode at "compose" when it closes, over a diff still open.

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - This transport runs without an Effect runtime.
+// @effect-diagnostics globalTimers:off globalRandom:off - This transport runs without an Effect runtime.
 /* oxlint-disable unicorn/prefer-add-event-listener -- The socket owns its handlers. */
 
 /**
@@ -12,6 +12,8 @@
  * refused with `error` because its MC is out of the cluster is asked again, from
  * its offset, once the MC says on the shell that that MC is back (`shell.mc`).
  */
+
+import { retryDelayMs } from "../connection/backoff.ts";
 
 /** The protocol this client speaks; the MC's `HalC2.Web.Protocol.version()` and Qt's `McClient::kProtocol`. */
 export const CLUSTER_SOCKET_PROTOCOL = 3;
@@ -142,11 +144,14 @@ export type Shape =
 /** A failed RPC or subscription; `detail` is the contract error as `{_tag, ...fields}`. */
 export class ClusterRpcError extends Error {
   readonly detail: unknown;
-  constructor(message: string, detail: unknown) {
-    super(message);
+  constructor(message: string, detail: unknown, options?: ErrorOptions) {
+    super(message, options);
     this.detail = detail;
   }
 }
+
+/** The socket was not connected, or dropped before the MC answered: a call may still have run. */
+export class ClusterDisconnectedError extends Error {}
 
 /** A server frame addressed to one subscription (`id` already stripped of meaning). */
 export type ShapeFrame = Record<string, unknown> & { readonly t: string };
@@ -154,6 +159,8 @@ export type ShapeFrame = Record<string, unknown> & { readonly t: string };
 export interface ClusterSocketStatus {
   readonly connected: boolean;
   readonly mc: string | null;
+  /** The socket was given up because the MC left its pings unanswered. */
+  readonly silent?: boolean;
 }
 
 interface Subscription {
@@ -214,19 +221,28 @@ export interface ClusterSocketOptions {
   readonly url: string;
   readonly createSocket?: (url: string) => SocketLike;
   readonly onStatus?: (status: ClusterSocketStatus) => void;
-  readonly retryDelaysMs?: ReadonlyArray<number>;
+  /** The first wait before reconnecting (500 ms); later ones back off (`retryDelayMs`). */
+  readonly firstRetryMs?: number;
   /**
    * Reconnect after a drop (default). Off when the URL carries a single-use ticket:
    * the owner then reconnects with a fresh URL instead.
    */
   readonly reconnect?: boolean;
   readonly pingIntervalMs?: number;
+  /** Pings in a row the MC may leave unanswered before the socket is given up. */
+  readonly silentPings?: number;
 }
 
 const OPEN = 1;
 
-/** How often a socket pings its MC. It waits on no answer: a slow MC is never asked again. */
+/** How often a socket pings its MC. */
 export const PING_INTERVAL_MS = 25_000;
+
+/**
+ * Pings in a row an MC may leave unanswered. It answers them beside slow work, and anything
+ * it sends counts, so a slow MC is waited for; one that sends nothing this long is gone.
+ */
+export const SILENT_PINGS = 2;
 
 export class ClusterSocket {
   private socket: SocketLike | null = null;
@@ -242,6 +258,8 @@ export class ClusterSocket {
   private mc: string | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  // Pings sent since the MC was last heard.
+  private unanswered = 0;
   private closed = false;
   // Subscriptions go out only after the MC's hello; until then they are queued.
   private ready = false;
@@ -258,7 +276,7 @@ export class ClusterSocket {
    * before the reply.
    */
   call(environment: string, method: string, payload: unknown): Promise<unknown> {
-    if (!this.ready) return Promise.reject(new Error("not connected"));
+    if (!this.ready) return Promise.reject(new ClusterDisconnectedError("not connected"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.calls.set(id, { resolve, reject });
@@ -367,6 +385,7 @@ export class ClusterSocket {
     this.socket = socket;
     this.parts.clear();
     socket.onmessage = (event) => {
+      this.unanswered = 0;
       const message = this.whole(String(event.data));
       if (message !== null) this.onMessage(message);
     };
@@ -452,18 +471,18 @@ export class ClusterSocket {
     }
   }
 
-  private onClose(socket: SocketLike): void {
+  private onClose(socket: SocketLike, silent = false): void {
     if (socket !== this.socket) return;
     this.socket = null;
     this.ready = false;
-    for (const call of this.calls.values()) call.reject(new Error("disconnected"));
+    for (const call of this.calls.values()) {
+      call.reject(new ClusterDisconnectedError("disconnected"));
+    }
     this.calls.clear();
     this.stopPing();
-    this.options.onStatus?.({ connected: false, mc: this.mc });
+    this.options.onStatus?.({ connected: false, mc: this.mc, ...(silent ? { silent } : {}) });
     if (this.closed || this.options.reconnect === false) return;
-    const delays = this.options.retryDelaysMs ?? [500, 1_000, 2_000, 4_000, 8_000];
-    const delay = delays[Math.min(this.attempt, delays.length - 1)] ?? 8_000;
-    this.attempt++;
+    const delay = retryDelayMs(this.options.firstRetryMs ?? 500, this.attempt++, Math.random());
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.connect();
@@ -518,10 +537,18 @@ export class ClusterSocket {
 
   private startPing(): void {
     this.stopPing();
-    this.pingTimer = setInterval(
-      () => this.send({ t: "ping" }),
-      this.options.pingIntervalMs ?? PING_INTERVAL_MS,
-    );
+    this.unanswered = 0;
+    this.pingTimer = setInterval(() => {
+      const { socket } = this;
+      if (socket !== null && this.unanswered >= (this.options.silentPings ?? SILENT_PINGS)) {
+        // Its own close event can take as long again, or never come.
+        this.onClose(socket, true);
+        socket.close();
+        return;
+      }
+      this.unanswered++;
+      this.send({ t: "ping" });
+    }, this.options.pingIntervalMs ?? PING_INTERVAL_MS);
   }
 
   private stopPing(): void {

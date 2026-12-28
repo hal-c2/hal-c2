@@ -38,6 +38,11 @@ Dialog {
     onRemovalChanged: removal !== null ? open() : close()
     onRejected: Shell.dispatch("project.remove.cancel")
 
+    SystemBack {
+        active: dialog.opened
+        onInvoked: dialog.reject()
+    }
+
     Overlay.modal: ShellScrim {
         answersBack: true
     }

@@ -15,7 +15,7 @@ use crate::world::World;
 use crate::{expect, fail};
 
 /// The archive page's row for the thread titled `title`.
-fn archived_row(world: &World, title: &str) -> Option<ljos::prelude::ObjectId> {
+pub(super) fn archived_row(world: &World, title: &str) -> Option<ljos::prelude::ObjectId> {
     world.find_where(|engine, item| {
         engine
             .to_js_string(&engine.read_by_name(item, "objectName"))
@@ -97,6 +97,10 @@ pub fn register(steps: &mut Steps) {
         unavailable(world, "archive")
     });
     steps.surface_step("the user tries to archive the thread", |world, _, _| {
+        // The phone's own feature reaches it by a swipe.
+        if world.part::<super::Scenario>().file == super::gestures::FILE {
+            return super::gestures::try_archive(world);
+        }
         open_menu(world, "Old spike")?;
         pick(world, "archive")
     });

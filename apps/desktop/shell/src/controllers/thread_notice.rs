@@ -18,10 +18,17 @@
 //! - A settled thread says so, and can be un-settled from there, as the
 //!   web's parked-thread banner did (features/threads/settle.feature).
 //!   Sending a message un-settles it too; the MC does that.
+//! - A snoozed thread says so, and wakes from there; at its wake time the
+//!   notice turns into the woke one by itself
+//!   (features/threads/snooze.feature).
+//! - A thread that woke says so until the user dismisses it, or sends a
+//!   message (the MC ends the snooze). Opening the thread acknowledges the
+//!   wake in the thread list, so the wake seen on opening is kept here.
 //!
 //! Publishes `threadNotice`: null, or {threadKey, kind ("stop",
-//! "background" or "settled"), title, description, actionLabel (empty:
-//! no action), busy}.
+//! "background", "settled", "snoozed" or "woke"), title, label (the title
+//! in a word or two, where there is little room), description, actionLabel
+//! (empty: no action), busy}.
 //!
 //! Registers `thread.forceStop`, the keybinding command, the Thread menu's
 //! Force Stop and the palette's: it runs `threadNotice.forceStop`, and is
@@ -33,7 +40,9 @@
 //! reading "Stopping..." until that work ends or the wait is over.
 //! `threadNotice.unsettle` un-settles the open thread; while the MC
 //! answers, the notice reads "Un-settling..." for that thread only; a
-//! refusal is a toast, and the thread stays settled.
+//! refusal is a toast, and the thread stays settled. `threadNotice.wake`
+//! wakes the open thread, and `threadNotice.dismissWoke` puts its woke
+//! notice away, both as the thread's row does (Sidebar).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -53,6 +62,7 @@ use crate::controllers::toasts::Toasts;
 use crate::json::Json;
 use crate::keybindings::command_label;
 use crate::mc::Mc;
+use crate::sidebar_model as model;
 use crate::store;
 use crate::thread_view::run_stop::{self, RunStop};
 use crate::thread_view::timeline::Out;
@@ -87,6 +97,13 @@ pub struct ThreadNotice {
     force_stopping: HashSet<String>,
     /// The timelines whose turn changes republish.
     observed: HashSet<ObjectId>,
+    /// The wake each opened thread had and whether the user dismissed it,
+    /// by thread key, for as long as the thread has that wake.
+    woke: HashMap<String, (String, bool)>,
+    /// The open thread, while it is snoozed.
+    asleep: Option<String>,
+    /// Publishes again at the open thread's wake time.
+    wake_timer: Option<crate::schedule::Schedule>,
 }
 
 fn later(
@@ -114,6 +131,18 @@ fn settled(engine: &Engine, key: &str) -> bool {
             s.capabilities(&thread.environment_id).settlement
                 && thread.settled_override.as_deref() == Some("settled")
         })
+    })
+}
+
+/// When the thread is snoozed until, in ms; none for one that is awake.
+fn snoozed_until(engine: &Engine, key: &str) -> Option<i64> {
+    let now = sidebar::now_ms(engine);
+    store::with(engine, |s| {
+        let thread = s.thread(key)?;
+        if !model::effective_snoozed(&thread, now) {
+            return None;
+        }
+        model::parse_iso(thread.snoozed_until.as_deref())
     })
 }
 
@@ -206,11 +235,76 @@ impl ThreadNotice {
         self.publish(engine);
     }
 
-    fn publish(&self, engine: &Engine) {
+    /// Whether the open thread `key` still says it woke: the wake it was
+    /// opened with, which opening it acknowledged, or the one it had while
+    /// open (`watched`), until dismissed.
+    fn woke(&mut self, engine: &Engine, key: &str, watched: bool) -> bool {
+        let now = sidebar::now_ms(engine);
+        let (wake, unseen) = store::with(engine, |s| {
+            let Some(thread) = s.thread(key) else {
+                return (None, false);
+            };
+            // As in the thread list: no marker without visit tracking, nor
+            // on a thread settled by hand.
+            if !s.capabilities(&thread.environment_id).visited_tracking
+                || thread.settled_override.as_deref() == Some("settled")
+            {
+                return (None, false);
+            }
+            (
+                model::woke_at(&thread, now),
+                model::visible_woke_at(&thread, now).is_some(),
+            )
+        });
+        let Some(wake) = wake else {
+            self.woke.remove(key);
+            return false;
+        };
+        match self.woke.get(key) {
+            Some((kept, dismissed)) if *kept == wake => !dismissed,
+            // Being open visits a thread, so a wake seen happen may already
+            // count as seen.
+            _ if unseen || watched => {
+                self.woke.insert(key.to_owned(), (wake, false));
+                true
+            }
+            _ => {
+                self.woke.remove(key);
+                false
+            }
+        }
+    }
+
+    /// Publishes again once the open thread, snoozed `until`, wakes.
+    fn wait_for_wake(&mut self, engine: &Engine, until: Option<i64>) {
+        crate::schedule::clear(engine, &mut self.wake_timer);
+        let Some(until) = until else {
+            return;
+        };
+        let me = self.me.clone();
+        self.wake_timer = Some(crate::controller::after(
+            engine,
+            "thread notice wake",
+            Duration::from_millis((until - sidebar::now_ms(engine)).max(1).unsigned_abs()),
+            move |engine| {
+                me.run(engine, |c, e| {
+                    c.wake_timer = None;
+                    c.publish(e);
+                });
+            },
+        ));
+    }
+
+    fn publish(&mut self, engine: &Engine) {
         if !self.active {
             return;
         }
         let key = open_key(engine);
+        let snoozed = snoozed_until(engine, &key);
+        self.wait_for_wake(engine, snoozed);
+        let watched = self.asleep.take().is_some_and(|asleep| asleep == key);
+        let woke = self.woke(engine, &key, watched);
+        self.asleep = snoozed.is_some().then(|| key.clone());
         let stop = run_stop(engine, &key);
         let forceable = stop.as_ref().is_some_and(|stop| stop.unresponsive)
             && !self.force_stopping.contains(&key);
@@ -239,6 +333,7 @@ impl ThreadNotice {
                     "threadKey": key,
                     "kind": "stop",
                     "title": title,
+                    "label": title,
                     "description": description,
                     "actionLabel": action,
                     "busy": busy,
@@ -249,17 +344,19 @@ impl ThreadNotice {
         let tasks = background_tasks(engine, &key);
         if !tasks.is_empty() {
             let busy = self.stopping.contains_key(&key);
+            let title = if tasks.len() == 1 {
+                "Waiting on background task".to_owned()
+            } else {
+                format!("Waiting on {} background tasks", tasks.len())
+            };
             self.bridge.publish(
                 engine,
                 "threadNotice",
                 json!({
                     "threadKey": key,
                     "kind": "background",
-                    "title": if tasks.len() == 1 {
-                        "Waiting on background task".to_owned()
-                    } else {
-                        format!("Waiting on {} background tasks", tasks.len())
-                    },
+                    "title": title,
+                    "label": title,
                     "description": tasks.join(", "),
                     "actionLabel": if busy { "Stopping..." } else { "Stop" },
                     "busy": busy,
@@ -268,7 +365,30 @@ impl ThreadNotice {
             return;
         }
         if !settled(engine, &key) {
-            self.bridge.publish(engine, "threadNotice", Json::Null);
+            let said = if snoozed.is_some() {
+                json!({
+                    "threadKey": key,
+                    "kind": "snoozed",
+                    "title": "This thread is snoozed",
+                    "label": "Snoozed",
+                    "description": "Send a message to wake it",
+                    "actionLabel": "Wake now",
+                    "busy": false,
+                })
+            } else if woke {
+                json!({
+                    "threadKey": key,
+                    "kind": "woke",
+                    "title": "Thread woke from snooze",
+                    "label": "Woke from snooze",
+                    "description": "Send a message to continue",
+                    "actionLabel": "Dismiss",
+                    "busy": false,
+                })
+            } else {
+                Json::Null
+            };
+            self.bridge.publish(engine, "threadNotice", said);
             return;
         }
         let busy = self.pending.contains(&key);
@@ -279,6 +399,7 @@ impl ThreadNotice {
                 "threadKey": key,
                 "kind": "settled",
                 "title": "This thread is settled",
+                "label": "Settled",
                 "description": "Send a message to unsettle",
                 "actionLabel": if busy { "Un-settling..." } else { "Un-settle" },
                 "busy": busy,
@@ -429,6 +550,9 @@ impl Controller for ThreadNotice {
             stopping: HashMap::new(),
             force_stopping: HashSet::new(),
             observed: HashSet::new(),
+            woke: HashMap::new(),
+            asleep: None,
+            wake_timer: None,
         }
     }
 
@@ -468,6 +592,31 @@ impl Controller for ThreadNotice {
         if action == "threadNotice.stop" {
             let key = open_key(engine);
             self.stop(engine, &key);
+            return true;
+        }
+        if action == "threadNotice.wake" {
+            let key = open_key(engine);
+            if snoozed_until(engine, &key).is_some() {
+                self.bridge
+                    .dispatch(engine, "thread.unsnooze", json!({"key": key}));
+            }
+            return true;
+        }
+        if action == "threadNotice.dismissWoke" {
+            let key = open_key(engine);
+            let unseen = store::with(engine, |s| {
+                s.thread(&key).is_some_and(|thread| {
+                    model::visible_woke_at(&thread, sidebar::now_ms(engine)).is_some()
+                })
+            });
+            if let Some((_, dismissed)) = self.woke.get_mut(&key) {
+                *dismissed = true;
+            }
+            if unseen {
+                self.bridge
+                    .dispatch(engine, "thread.wokeDismiss", json!({"key": key}));
+            }
+            self.publish(engine);
             return true;
         }
         if action != "threadNotice.unsettle" {

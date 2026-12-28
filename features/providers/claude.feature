@@ -1746,14 +1746,14 @@ Feature: Claude
     Then the subagent stays completed with "3 files"
 
   # Upstream #20856: workflow members stream their thinking and tool calls into their threads
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude workflow member's thread shows its work in order
     Given a Claude workflow is running with an agent "researcher"
     When "researcher" thinks, calls tools and replies
     Then the thread of "researcher" shows its thinking, its tool calls with their results and its replies in the order they happened
 
   # Upstream #20856: a member's tool call still open when it settles is marked interrupted
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A workflow member's tool call left open when it finishes is marked interrupted
     Given the Claude workflow agent "researcher" has a tool call that has not returned
     When "researcher" finishes
@@ -2379,7 +2379,7 @@ Feature: Claude
     Then both blocks show as collapsed thoughts with the tool calls
     And neither shows as text addressed to the user
 
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Claude skill calls show the skill name
     When Claude calls a skill
     Then the row reads "Skill: <name>"
@@ -3295,14 +3295,14 @@ Feature: Claude
     Then the user sees how long it has been running
 
   # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: An explicit Claude compaction window overrides the environment
     Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user sets Auto-compact after to 180000 and starts Claude
     Then Claude and the context meter both use 180000 tokens
 
   # Upstream #23831: show self-resumed Claude subagents as running.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A Claude subagent can resume while its parent is idle
     Given a background subagent reported completion while waiting
     When Claude resumes it under its original task while the parent is idle
@@ -3311,8 +3311,8 @@ Feature: Claude
 
   # Upstream #36526: resume stopped provider threads natively. Claude starts again on its
   # saved session, at the last entry before the markers the stop left
-  # (hal-c2/hal-c2#2717). Desktop and mobile offer Resume; neither has run this scenario yet.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  # (hal-c2/hal-c2#2717). Desktop and mobile offer Resume.
+  @shared @priority-high
   Scenario: Claude resumes a stopped thread from its last valid entry
     When the user resumes an interrupted Claude turn whose input was accepted
     Then Claude continues from the last valid history entry without interruption markers or another user message
@@ -3339,7 +3339,7 @@ Feature: Claude
     Then the resume fails, asking for a message to continue
 
   # Upstream #36569: background subagents stop running when their Claude session is released.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Releasing a Claude session ends its background subagents
     When the MC releases a Claude session with background subagents still running
     Then the thread shows those subagents as interrupted
@@ -3386,9 +3386,8 @@ Feature: Claude
 
   # Upstream #36384: Claude can show a full draft before asking a question.
   # The MC shows the draft as Claude's own assistant message, which the clients already
-  # render as Markdown in the timeline above the question card; their runners have no
-  # steps for it yet.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile
+  # render as Markdown in the timeline above the question card.
+  @mc @shared @priority-high
   Scenario: Claude can show a full draft before asking a question
     Given Claude has a Markdown draft the user needs to review during a turn
     When Claude sends it with send_to_user before asking a question

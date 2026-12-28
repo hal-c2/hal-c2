@@ -73,6 +73,7 @@ composer/context-references.feature: Each skill is offered once, and only if the
 composer/context-references.feature: Enter or Tab takes the highlighted suggestion [Enter]
 composer/context-references.feature: Enter or Tab takes the highlighted suggestion [Tab]
 composer/context-references.feature: Equally good matches list built-in commands, then provider commands, then skills
+composer/context-references.feature: Markdown punctuation stays literal in a file mention
 composer/context-references.feature: Part of an assistant response can be quoted with a comment
 composer/context-references.feature: Provider commands only apply at the start of a message [/compact, the provider command "compact" is offered]
 composer/context-references.feature: Provider commands only apply at the start of a message [please /compact, no provider command is offered]
@@ -114,6 +115,7 @@ composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothi
 composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothing [Ctrl+Up]
 composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothing [Shift+Up]
 composer/editors-and-keys.feature: A nested list item keeps its indentation on the next line
+composer/editors-and-keys.feature: A new line after closed formatting starts plain
 composer/editors-and-keys.feature: A new line in a list item drops the spaces after the caret
 composer/editors-and-keys.feature: A prompt cannot be stashed while its files are uploading
 composer/editors-and-keys.feature: A prompt that cannot be kept in the stash stays in the composer
@@ -171,6 +173,9 @@ composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [A, t
 composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [w, the cursor moves to "world"]
 composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [x, the draft reads "ello world"]
 composer/editors-and-keys.feature: One undo undoes one action
+composer/editors-and-keys.feature: Pasted links and paths keep literal underscores
+composer/editors-and-keys.feature: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end [CRLF]
+composer/editors-and-keys.feature: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end [CR]
 composer/editors-and-keys.feature: Recalling earlier prompts skips messages the user did not type
 composer/editors-and-keys.feature: Select All in the draft's right-click menu selects the whole draft
 composer/editors-and-keys.feature: Stashed prompts are still there after a restart
@@ -2253,6 +2258,7 @@ providers/claude.feature: A Claude approval that may not be remembered offers no
 providers/claude.feature: A Claude command approval shows the command, not Claude's description of it
 providers/claude.feature: A Claude monitor shows as background work, not as a command
 providers/claude.feature: A Claude monitor stays listed while the next turn runs
+providers/claude.feature: A Claude subagent can resume while its parent is idle
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
 providers/claude.feature: A nested proxy error cannot set the pool's cooldown
 providers/claude.feature: A proxy cooldown uses the outer reset
@@ -2261,8 +2267,12 @@ providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: An explicit Claude compaction window overrides the environment
+providers/claude.feature: Claude can show a full draft before asking a question
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
+providers/claude.feature: Claude resumes a stopped thread from its last valid entry
+providers/claude.feature: Claude skill calls show the skill name
 providers/claude.feature: Claude's context meter follows its environment window
+providers/claude.feature: Releasing a Claude session ends its background subagents
 providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
@@ -4313,11 +4323,16 @@ threads/snooze.feature: A snoozed thread wakes early when it needs the user [the
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
+threads/snooze.feature: A thread that woke says so in the conversation until dismissed
 threads/snooze.feature: A thread with a running agent can be snoozed
+threads/snooze.feature: A wake that fails is reported
+threads/snooze.feature: An open snoozed thread says it woke when its wake time comes
+threads/snooze.feature: An open snoozed thread says so and can be woken there
 threads/snooze.feature: Dismissing the woke marker
 threads/snooze.feature: No more than eight snooze options can be added
 threads/snooze.feature: On Sunday "next week" and "tomorrow" are the same choice
 threads/snooze.feature: Opening a woken thread clears its woke marker
+threads/snooze.feature: Sending a message clears the woke notice
 threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]
@@ -4444,6 +4459,11 @@ timeline/markdown.feature: A GitHub alert shows its kind [WARNING, Warning]
 timeline/markdown.feature: A Mermaid diagram being written is drawn once it is finished
 timeline/markdown.feature: A Mermaid diagram in a reply is drawn
 timeline/markdown.feature: A Mermaid diagram that cannot be drawn shows its source and says why
+timeline/markdown.feature: A bare address with a port or a one-word host in a reply is one link [http://devbox:3000/api]
+timeline/markdown.feature: A bare address with a port or a one-word host in a reply is one link [http://localhost:5173]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://example.com/a_b_]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://example.com/foo_]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://localhost/a~]
 timeline/markdown.feature: A code block is coloured only when its fence names a language [, as plain text]
 timeline/markdown.feature: A code block is coloured only when its fence names a language [exs, coloured as Elixir]
 timeline/markdown.feature: A code block is coloured only when its fence names a language [klingon, as plain text]
@@ -4464,6 +4484,11 @@ timeline/markdown.feature: A link in a reply is a file only when its destination
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [mailto:dev@example.com, not a file link]
 timeline/markdown.feature: A link to a script is not a link
 timeline/markdown.feature: A linked image opens as a preview
+timeline/markdown.feature: A network path outside the project is never looked up [embeds an image from, \\\\attacker.test\share\cat.jpg, the image is blocked]
+timeline/markdown.feature: A network path outside the project is never looked up [embeds an image from, file://attacker.test/share/cat.jpg, the image is blocked]
+timeline/markdown.feature: A network path outside the project is never looked up [links to, //attacker.test/share/notes.md, it is not a file link and nothing is read]
+timeline/markdown.feature: A network path outside the project is never looked up [links to, /\\attacker.test\share\notes.md, it is not a file link and nothing is read]
+timeline/markdown.feature: A one-letter link scheme cannot open a local Windows file
 timeline/markdown.feature: A reply being written keeps what is already shown
 timeline/markdown.feature: A reply shows its formatting
 timeline/markdown.feature: A reply's right-click menu cannot change the reply
@@ -4473,15 +4498,31 @@ timeline/markdown.feature: A table right under a line of text is shown as a tabl
 timeline/markdown.feature: A table right under a line of text is shown as a table [inside a quote]
 timeline/markdown.feature: A table's rows grow to fit their wrapped cells
 timeline/markdown.feature: A user message keeps its line breaks
+timeline/markdown.feature: An image alone on its line is shown below its label
+timeline/markdown.feature: An image inside a sentence stays in the sentence
+timeline/markdown.feature: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
+timeline/markdown.feature: Bare URLs end before Chinese and Japanese punctuation
+timeline/markdown.feature: Character references in a reply are shown as their characters
 timeline/markdown.feature: Code follows the theme without being read again
 timeline/markdown.feature: Inline code stays whole and reads as written
 timeline/markdown.feature: Line wrap in a code block can be turned off and on
 timeline/markdown.feature: Markup in a message is shown as it was written
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [http://localhost:3000, ,]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com, 。]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, ...]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, .]
 timeline/markdown.feature: Select All in a code block's right-click menu selects its code
+timeline/markdown.feature: Single tildes survive in sent paths
+timeline/markdown.feature: Streamed replies keep updating after a line that starts with inline triple-backtick code
 timeline/markdown.feature: Table cells can be collapsed and expanded
 timeline/markdown.feature: The user copies a code block
 timeline/markdown.feature: The user copies a table [CSV]
 timeline/markdown.feature: The user copies a table [Markdown]
+timeline/markdown.feature: Windows Markdown link and image destinations keep path separators beside ampersands
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [A \*literal\* star, A *literal* star]
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [Look in C:\Users\me\.t3\data, Look in C:\Users\me\.t3\data]
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [Open C:\a\_b, Open C:\a\_b]
+timeline/markdown.feature: Windows paths stay intact in links and images
 timeline/notifications.feature: A newer alert for a thread replaces its older one
 timeline/notifications.feature: A notification's action runs it
 timeline/notifications.feature: A system notification is not shown without permission
@@ -4689,6 +4730,8 @@ timeline/runs-and-queue.feature: The thread shows how full the context window is
 timeline/runs-and-queue.feature: The user dismisses a thread's error
 timeline/runs-and-queue.feature: The user installs or signs in to the provider from the thread
 timeline/runs-and-queue.feature: Work started after a stop does not keep it pending
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user presses "Scroll to end" in "Fix checkout"]
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user switches to "Fix checkout"]
 timeline/scrolling-and-links.feature: A bare web address in a message can be opened
 timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-click [https://example.com/docs, holding Ctrl (Cmd on macOS), "https://example.com/docs" is opened]
 timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-click [https://example.com/docs, without holding Ctrl, nothing is opened]
@@ -4697,10 +4740,24 @@ timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-cli
 timeline/scrolling-and-links.feature: A link's menu in a reply opens or copies it [https://example.com/docs, Open link, Copy link, https://example.com/docs, "https://example.com/docs" opens in the system browser]
 timeline/scrolling-and-links.feature: A link's menu in a reply opens or copies it [src/cart.ts:12:3, Open file, Copy path, src/cart.ts, the Files tab shows "src/cart.ts" at line 12]
 timeline/scrolling-and-links.feature: A long thread opens as its newest turns
+timeline/scrolling-and-links.feature: A running thread opens at its latest output while its messages are still loading
+timeline/scrolling-and-links.feature: A thread following a fast reply still follows after the user <leaves> [opens Settings]
+timeline/scrolling-and-links.feature: A thread following a fast reply still follows after the user <leaves> [switches to another thread]
 timeline/scrolling-and-links.feature: A thread that does not fill the view loads earlier turns by itself
+timeline/scrolling-and-links.feature: A thread the user left at its end opens following new output
+timeline/scrolling-and-links.feature: Another scroll cancels a Home that is still loading
+timeline/scrolling-and-links.feature: Another thread opens at its end however far the last was scrolled
 timeline/scrolling-and-links.feature: Earlier turns load when the user reaches the top
+timeline/scrolling-and-links.feature: Home on a partly loaded thread brings the thread's first message into view
+timeline/scrolling-and-links.feature: Home stops asking for earlier turns the MC refuses
+timeline/scrolling-and-links.feature: Home while earlier turns are loading still goes to the thread's first message
+timeline/scrolling-and-links.feature: Page Up and Page Down from the composer scroll the conversation
+timeline/scrolling-and-links.feature: Scrolling across a wide table keeps following the reply
 timeline/scrolling-and-links.feature: Scrolling away stops the view from following
+timeline/scrolling-and-links.feature: Switching threads shows only the chosen thread's messages
 timeline/scrolling-and-links.feature: The end of the thread holds still while nothing new is written
+timeline/scrolling-and-links.feature: The keyboard pages through the conversation
+timeline/scrolling-and-links.feature: The scroll-to-end control is a button
 timeline/scrolling-and-links.feature: The user cites part of a reply in the next message
 timeline/scrolling-and-links.feature: The user returns to the end of the thread
 timeline/scrolling-and-links.feature: The view follows new output while the user is at the end

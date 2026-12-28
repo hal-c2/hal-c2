@@ -47,7 +47,9 @@ Feature: Approvals, questions and plans
     Then the request is resolved with decision accept
     And the approval item is completed
 
-  # Codex has no "always"; both servers send it acceptForSession instead.
+  # Codex is told to accept a command once even when the user allows it for longer: it would
+  # keep an acceptForSession past the access mode the user gave it in, and could not be told
+  # to forget. HAL-C2 remembers the allowance (providers/permission-modes.feature).
   @mc
   Scenario Outline: Every approval decision reaches the provider
     Given the provider asked for approval of a command
@@ -58,8 +60,8 @@ Feature: Approvals, questions and plans
     Examples:
       | decision         | received         |
       | accept           | accept           |
-      | acceptForSession | acceptForSession |
-      | acceptAlways     | acceptForSession |
+      | acceptForSession | accept           |
+      | acceptAlways     | accept           |
       | decline          | decline          |
       | cancel           | cancel           |
 

@@ -248,6 +248,16 @@ const mcTarget = (
   local: false,
 });
 
+/** What the MC at `origin` says of itself; rejects when it does not answer. */
+export const describeMc = (origin: string, io: Io = {}) =>
+  runHttp(
+    fetchRemoteEnvironmentDescriptor({
+      httpBaseUrl: origin,
+      timeoutMs: io.timeoutMs ?? ANSWER_TIMEOUT_MS,
+    }),
+    io,
+  );
+
 /**
  * The MC among `origins`, by its descriptor, not signed in yet. Only an origin
  * that does not answer at all passes the question on to the next: an answer of
@@ -257,13 +267,7 @@ async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget>
   let failure: EnvironmentError | undefined;
   for (const origin of origins) {
     try {
-      const descriptor = await runHttp(
-        fetchRemoteEnvironmentDescriptor({
-          httpBaseUrl: origin,
-          timeoutMs: io.timeoutMs ?? ANSWER_TIMEOUT_MS,
-        }),
-        io,
-      );
+      const descriptor = await describeMc(origin, io);
       const blocked = orchestrationProtocolCompatibilityError(descriptor);
       if (blocked) throw new EnvironmentError("incompatible", blocked.detail);
       return mcTarget(origin, "", descriptor);

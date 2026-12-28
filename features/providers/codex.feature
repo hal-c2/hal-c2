@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
+#   https://github.com/hal-c2/hal-c2/issues/4306 (approving extra permissions granted nothing)
 #   https://github.com/hal-c2/hal-c2/issues/4054 (a message sent just as the app-server exited was lost)
 #   https://github.com/hal-c2/hal-c2/issues/3562 (a ChatGPT sign-in cancelled while Codex checked it kept the login Codex wrote)
 #   https://github.com/pingdotgg/t3code/pull/36526
@@ -199,6 +200,17 @@ Feature: Codex
       | change a file                 |
       | widen its sandbox permissions |
 
+  # hal-c2#4306: Codex takes the access itself as the answer, so an approval that sent only a
+  # decision granted nothing. Codex would keep a session's grant in every later access mode.
+  @mc
+  Scenario: Extra permissions the user approves for Codex last until the turn ends
+    Given the thread runs Codex with approval required
+    When Codex asks to widen its sandbox permissions
+    Then the approval says it allows Codex to use the network until the turn ends
+    And approving it lets Codex use the network in that turn and in no later one
+
+  # HAL-C2 remembers what was allowed for the session, and Codex is told to accept it once:
+  # Codex would remember it in every access mode (providers/permission-modes.feature).
   Scenario Outline: Codex approval decisions keep their scope
     Given Codex asked to run a command
     When the user answers <decision>
@@ -793,7 +805,8 @@ Feature: Codex
     And screen readers announce the notice
 
   # Upstream #23361: ChatGPT Business usage limits offer a copyable admin request.
-  @backlog @shared
+  # Client-only: the feature's @mc has no notice to show, so the MC keeps @backlog-mc.
+  @shared @backlog-mc @backlog-desktop @backlog-mobile
   Scenario: Copying the request for a workspace admin confirms it
     Given a turn stopped at a ChatGPT Business workspace limit
     When the user chooses "Copy request for admin"
@@ -1230,6 +1243,8 @@ Feature: Codex
     When Codex asks without a reason to approve that change, naming no files
     Then the approval lists "src/cart.ts" to edit and "src/old.ts" to delete
 
+  # Allowed for the session, a command is still approved once: an approved_for_session would
+  # outlive the access mode it was given in (providers/permission-modes.feature).
   @mc
   Scenario Outline: An older Codex's approval requests are answered too
     Given a Codex that asks for approvals in its older form
@@ -1237,13 +1252,13 @@ Feature: Codex
     Then Codex is told "<answer>"
 
     Examples:
-      | action        | decision              | answer               |
-      | run a command | allow once            | approved             |
-      | run a command | allow for the session | approved_for_session |
-      | run a command | decline               | denied               |
-      | run a command | cancel                | abort                |
-      | apply a patch | allow once            | approved             |
-      | apply a patch | cancel                | abort                |
+      | action        | decision              | answer   |
+      | run a command | allow once            | approved |
+      | run a command | allow for the session | approved |
+      | run a command | decline               | denied   |
+      | run a command | cancel                | abort    |
+      | apply a patch | allow once            | approved |
+      | apply a patch | cancel                | abort    |
 
   @mc
   Scenario: HAL-C2 introduces itself to Codex by name
@@ -1512,7 +1527,9 @@ Feature: Codex
     When the user stops the turn and 10 seconds pass
     Then the stop fails with "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
 
-  @mc
+  # Dropped with upstream #36331: Codex may still be running the turn, so it goes on until
+  # Codex or a Force stop ends it ("An acknowledged Codex Stop still needs a turn completion").
+  @dropped @mc
   Scenario: A Codex turn that does not stop within 10 seconds is settled as interrupted
     Given the user stopped a running Codex turn
     When Codex has not ended the turn after 10 seconds
@@ -1613,8 +1630,9 @@ Feature: Codex
       | is itself a Codex subagent   |
 
   # Upstream #21787: a running Codex kept its launch-time sign-in and failed with expired tokens
-  # once the saved sign-in was renewed.
-  @backlog @priority-low
+  # once the saved sign-in was renewed. Codex renews its own login here. A sign-in to another
+  # account stops the instance's idle Codexes at once, and a busy one as its turn ends.
+  @priority-low
   Scenario: A Codex turn keeps working after its ChatGPT sign-in is renewed
     Given a Codex turn is running on a ChatGPT sign-in
     When the sign-in's token expires and is renewed
@@ -2095,13 +2113,13 @@ Feature: Codex
     And the real OAuth callback still completes sign-in
 
   # Upstream #34771: Codex MCP servers that failed to start were silent unless the user checked logs.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex MCP server that fails to start shows a notice in the thread
     Given a Codex thread starts a turn with a configured MCP server that fails to start
     Then the thread shows a notice naming the failed MCP server and its error
 
   # Upstream #34862: Codex native subagent rows showed no live progress while the child ran tools.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A Codex subagent row shows the child's current command while running
     Given Codex spawned a native subagent that is running "cargo test"
     Then the subagent row shows the child's current command progress
@@ -2204,8 +2222,10 @@ Feature: Codex
     When the user runs a turn and checks usage
     Then the session and usage for that turn come from the configured CODEX_HOME
 
-  # Upstream #36526: resume stopped provider threads natively.
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. Codex runs a turn with no
+  # input on the thread as it stands since 0.133, older than any the MC runs a turn on
+  # (hal-c2/hal-c2#2717). Desktop and mobile offer Resume; neither has run this scenario yet.
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Codex resumes a stopped thread without a new user message
     When the user resumes a stopped Codex turn whose input was accepted
     Then Codex continues its saved session with an empty prompt
@@ -2217,11 +2237,9 @@ Feature: Codex
     Then the waiting run fails
     And the next run starts a fresh app-server with the current settings
 
-  # Upstream #36331: an acknowledged Codex Stop still needs a turn completion.
-  # The MC still settles such a turn as interrupted after 10 seconds ("A Codex turn that does
-  # not stop within 10 seconds is settled as interrupted"), and its left-over turn handling in
-  # mc/orchestration/runs.feature builds on that; this replaces both.
-  @backlog @shared @priority-high
+  # Upstream #36331: an acknowledged Codex Stop still needs a turn completion. Desktop and
+  # mobile offer Force stop as for any agent; neither has run this scenario yet.
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An acknowledged Codex Stop still needs a turn completion
     Given Codex acknowledges Stop but never reports that the turn ended
     When the stop deadline expires
@@ -2305,7 +2323,7 @@ Feature: Codex
     Then text generation completes without failing on the MCP server launch arguments
 
   # Upstream #27928: Codex turns omitted cyberAccessProgram so users could not keep ordinary chats on Standard or choose an advertised Daybreak program.
-  @backlog @mc @desktop @plugin-codex
+  @mc @desktop @plugin-codex @backlog-desktop
   Scenario: Daybreak-eligible Codex models expose a Cyber Access choice and send it on every turn
     Given a catalog Codex model advertises Daybreak cyber access programs
     When the user selects that model for a thread

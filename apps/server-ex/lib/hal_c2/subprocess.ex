@@ -1149,8 +1149,13 @@ defmodule HalC2.Subprocess do
     if lines != [], do: send(reader.owner, {:subprocess_stderr, self(), lines})
 
     if reader.tail,
-      do: {:receive, %{stderr_tail: true}, 10_000, reader},
+      do: {:receive, %{stderr_tail: true, stderr_written: true}, 10_000, reader},
       else: {:done, :ok}
+  end
+
+  def step(%{kind: :stderr} = reader, {:message, {:stderr_written, from, ref}}) do
+    send(from, {ref, Map.get(reader, :written, byte_size(reader.tail))})
+    {:receive, %{stderr_tail: true, stderr_written: true}, 10_000, reader}
   end
 
   def step(%{kind: :stderr} = reader, {:message, {:stderr_tail, from, ref}}) do
@@ -1289,6 +1294,7 @@ defmodule HalC2.Subprocess do
   defp keep_tail(reader, data) do
     kept = reader.tail <> data
     size = byte_size(kept)
+    reader = Map.put(reader, :written, Map.get(reader, :written, 0) + byte_size(data))
 
     if size > @kept_bytes do
       last = :binary.copy(binary_part(kept, size - @kept_bytes, @kept_bytes))
@@ -1321,25 +1327,44 @@ defmodule HalC2.Subprocess do
     kept |> redacted(byte_size(kept) >= @kept_bytes) |> last_lines(lines)
   end
 
-  def stderr_tail(%__MODULE__{errors: errors}, timeout, lines) when is_pid(errors) do
+  def stderr_tail(%__MODULE__{errors: errors}, timeout, lines) when is_pid(errors),
+    do: errors |> ask_errors(:stderr_tail, timeout, "") |> last_lines(lines)
+
+  def stderr_tail(_sub, _timeout, _lines), do: ""
+
+  @doc """
+  How many bytes a program started with `:stderr_tail` wrote to stderr: so far, for one
+  the MC keeps running across its own stop. Any other is asked about once it has ended,
+  before `stderr_tail/3`, whose answer is its reader's last.
+  """
+  @spec stderr_written(t, timeout) :: non_neg_integer
+  def stderr_written(sub, timeout \\ 1_000)
+
+  def stderr_written(%__MODULE__{durable: %{dir: dir}}, _timeout),
+    do: Durable.stderr_counter(dir).()
+
+  def stderr_written(%__MODULE__{errors: errors}, timeout) when is_pid(errors),
+    do: ask_errors(errors, :stderr_written, timeout, 0)
+
+  def stderr_written(_sub, _timeout), do: 0
+
+  defp ask_errors(errors, question, timeout, unknown) do
     ref = Process.monitor(errors)
-    send(errors, {:stderr_tail, self(), ref})
+    send(errors, {question, self(), ref})
 
     receive do
-      {^ref, tail} ->
+      {^ref, answer} ->
         Process.demonitor(ref, [:flush])
-        last_lines(tail, lines)
+        answer
 
       {:DOWN, ^ref, :process, _, _} ->
-        ""
+        unknown
     after
       timeout ->
         Process.demonitor(ref, [:flush])
-        ""
+        unknown
     end
   end
-
-  def stderr_tail(_sub, _timeout, _lines), do: ""
 
   # Of redacted text, as a cut or a dropped line can leave a secret nothing recognizes.
   defp last_lines(text, lines) do

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Ljos
 import HalC2.Shell
 import HalC2.Bricks
 
@@ -19,6 +20,19 @@ ShellWindow {
     id: root
 
     touch: true
+
+    // Android's back gesture, button or key (SystemBack says how it comes).
+    // Off where there is no step back, where the system takes it and leaves
+    // the app. The first `Back` made here, so every popup's own goes before it,
+    // and ShellWindow's questions are `asking`. A popup with none keeps the
+    // screen under it where it is.
+    Back {
+        enabled: !root.asking && (root.canStepBack || root.popupHoldsKeys)
+        onInvoked: {
+            if (root.popupOpen || !root.popupHoldsKeys)
+                root.stepBack();
+        }
+    }
 
     readonly property var pairing: Shell.state.pairing ?? null
     // `connection` still says connecting once an environment is forgotten, so
@@ -207,16 +221,6 @@ ShellWindow {
     Material.primary: Theme.palette.color("accent", "#2563eb")
     Material.background: Theme.palette.color("toolbar", "#0b0b0d")
     Material.foreground: Theme.palette.color("text", "#e4e4e7")
-
-    // Android's back gesture or key. Off where there is no step back, where
-    // the system takes it and leaves the app.
-    Shortcut {
-        sequences: ["Back"]
-        // Ljós leaves this one its keys while a popup of a window built on
-        // ShellWindow is open, so it yields to a question's own back.
-        enabled: root.canStepBack && !root.asking
-        onActivated: root.stepBack()
-    }
 
     ColumnLayout {
         objectName: "mobileContent"

@@ -168,7 +168,13 @@ defmodule HalC2.Orchestration.RecoveryTest do
       message = %{"id" => "#{run}-m", "runId" => run, "text" => "q#{i}"}
 
       message =
-        if i == 1, do: Map.merge(message, %{"streaming" => true, "steer" => %{}}), else: message
+        case i do
+          1 -> Map.merge(message, %{"streaming" => false, "steerWaiting" => true})
+          # Saved by an MC from before `steerWaiting`.
+          2 -> Map.put(message, "steer", "waiting")
+          3 -> Map.put(message, "streaming", true)
+          _ -> message
+        end
 
       {:ok, _} =
         HalC2.Streams.commit("t9", :thread, [
@@ -182,11 +188,15 @@ defmodule HalC2.Orchestration.RecoveryTest do
     end
 
     state = HalC2.Streams.state("t9")
-    assert state.floor != nil and StreamState.get(state, "message")["r1-m"] == nil
+    assert state.floor != nil
+    for i <- 1..3, do: assert(StreamState.get(state, "message")["r#{i}-m"] == nil)
 
-    assert {1, nil} = Recovery.settle("t9")
-    message = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r1-m")
-    assert message["streaming"] == false and not Map.has_key?(message, "steer")
+    assert {3, nil} = Recovery.settle("t9")
+    waiting = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r1-m")
+    assert waiting["text"] == "q1" and not Map.has_key?(waiting, "steerWaiting")
+    saved = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r2-m")
+    assert saved["text"] == "q2" and not Map.has_key?(saved, "steer")
+    assert StreamState.fetch(HalC2.Streams.state("t9"), "message", "r3-m")["streaming"] == false
   end
 
   # A held run that a newer message passed is numbered above the run that passed it.
@@ -353,6 +363,43 @@ defmodule HalC2.Orchestration.RecoveryTest do
     assert StreamState.get(state, "turn-item")["i1"]["status"] == "interrupted"
     assert StreamState.get(state, "thread")["t4"]["restartNote"] =~ "npm run dev"
     assert Recovery.end_orphaned_work("t4") == 0
+  end
+
+  # What a Codex subagent runs now goes with it; Claude's progress sums up its work.
+  test "a dead process's Codex subagent no longer shows the command it ran" do
+    at = "2026-09-23T10:00:00.000Z"
+
+    subagent = fn driver ->
+      {"turn-item", driver,
+       %{
+         "s" => %{
+           "id" => driver,
+           "runId" => "r1",
+           "type" => "subagent",
+           "origin" => "provider_native",
+           "driver" => driver,
+           "progress" => "mix test",
+           "status" => "running",
+           "ordinal" => 0
+         }
+       }}
+    end
+
+    {:ok, _} =
+      HalC2.Streams.commit("t5", :thread, [
+        {"thread", "t5",
+         %{"s" => %{"id" => "t5", "title" => "Child", "createdAt" => at, "updatedAt" => at}}},
+        {"run", "r1",
+         %{"s" => %{"id" => "r1", "ordinal" => 1, "status" => "completed", "completedAt" => at}}},
+        subagent.("codex"),
+        subagent.("claudeAgent")
+      ])
+
+    assert Recovery.end_orphaned_work("t5") == 2
+    rows = StreamState.get(HalC2.Streams.Server.state(HalC2.Streams.ensure("t5")), "turn-item")
+    assert %{"codex" => codex, "claudeAgent" => %{"progress" => "mix test"}} = rows
+    assert codex["status"] == "interrupted"
+    refute is_map_key(codex, "progress")
   end
 
   test "a delegated task is left running at boot, as it settles with its own thread" do

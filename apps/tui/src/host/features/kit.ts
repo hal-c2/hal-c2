@@ -6,7 +6,8 @@ import type { TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import type { StatusKind, Store } from "../../store.ts";
 import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
-import type { DraftCitation, PickRequest, PickUpdate } from "../composerState.ts";
+import type { PickRequest, PickUpdate } from "../composerState.ts";
+import type { DraftCitation } from "../draft.ts";
 import type { TuiMode } from "../layoutState.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
@@ -67,6 +68,8 @@ export interface FeatureKit {
   readonly showDiff: (review: DiffReview) => void;
   /** The host's clock (tests pin it). */
   readonly nowMs: () => number;
+  /** Run `run` after `ms`, returning its cancel (tests fire it by hand). */
+  readonly after: (ms: number, run: () => void) => () => void;
   /** Run another host action (a palette command, a chord's action). */
   readonly dispatch: (action: string, payload?: unknown) => boolean;
   /** Keep a request in `host.settled()` until it lands. */

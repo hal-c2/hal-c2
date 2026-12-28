@@ -6,10 +6,10 @@ defmodule HalC2.ResumePropTest do
   with nothing new to say.
 
   The promise: on a provider that goes on with stopped turns
-  (`Entities.resumes?/2`: Claude and OpenCode 1), a resume is taken exactly when it names
+  (`Entities.resumes?/2`: Claude, Codex and OpenCode 1), a resume is taken exactly when it names
   the thread's latest run and that was stopped after the provider took it up. It then
   starts one more run, whose turn reaches the provider with no input, and shows no
-  message of the user's. On one that cannot (Codex, Grok, OpenCode 2), and on any
+  message of the user's. On one that cannot (Grok, OpenCode 2), and on any
   provider otherwise, a resume is refused and changes nothing.
 
   On Claude, a subagent left running can start background work of its own between
@@ -40,7 +40,7 @@ defmodule HalC2.ResumePropTest do
     "opencode-2" => "default",
     "grok" => "default"
   }
-  @resumes ["claudeAgent", "opencode"]
+  @resumes ["claudeAgent", "codex", "opencode"]
   @wait_ms 10_000
 
   setup_all do

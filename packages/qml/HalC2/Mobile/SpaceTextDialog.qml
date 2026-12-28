@@ -50,10 +50,9 @@ Dialog {
     }
 
     // As SpaceSheet's: the system's back cancels it.
-    Shortcut {
-        sequences: ["Back"]
-        enabled: dialog.opened
-        onActivated: dialog.reject()
+    SystemBack {
+        active: dialog.opened
+        onInvoked: dialog.reject()
     }
     header: Label {
         text: dialog.title

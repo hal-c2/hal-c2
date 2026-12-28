@@ -81,6 +81,8 @@ export function fixture(ctx: SettingsWorld): SettingsFixture {
     documents: new Map(),
   };
   ctx.settingsFixture = created;
+  mc(ctx).capabilitiesOf = (environmentId) =>
+    created.links.find((link) => link.id === environmentId && link.online)?.capabilities ?? null;
   mc(ctx).on("hal-c2.readSettings", (_payload, environmentId) => {
     const document = documentOf(ctx, environmentId ?? "");
     return { settings: document.settings, version: document.version };

@@ -145,6 +145,12 @@ defmodule HalC2.Plugins.Host do
   def provider_plan_label(_driver, _plan), do: nil
 
   @doc """
+  The `workspaceId` of a usage limit source's account in the provider's own workspace
+  `id` (Codex's `chatgpt_account_id`), as the same account signed in here has it.
+  """
+  def workspace_id(id), do: HalC2.ProviderUsageLimits.workspace_id(id)
+
+  @doc """
   The sources plugin `id` reports changed outside a limits read (the user
   edited them on its page): read every plugin's sources again soon
   (`HalC2.UsageLimitSources`).
@@ -1109,7 +1115,11 @@ defmodule HalC2.Plugins.Host do
   thread list. `sandboxed: true` runs its agent in the sandbox `open_sandbox/3`
   made for it, and never on this machine; the plugin must have opened that sandbox
   itself. `tools: :plugin` gives its agent only the tools the plugin offers agents
-  (`agentTools`), never the rest of HAL-C2's (`HalC2.Mcp.for_agent/2`). A plugin
+  (`agentTools`), never the rest of HAL-C2's (`HalC2.Mcp.for_agent/2`).
+  `unattended: instead` says nobody watches the thread: a question its agent asks the
+  user is refused at once with "Nobody is here to answer." and `instead`, what the agent
+  is to do instead, unless the user wrote into the run it works on. Approvals are asked
+  as `runtimeMode` has them. A plugin
   whose manifest has `threadsStay` (`HalC2.Plugins.threads_stay?/1`,
   which asks the version that runs first) has its threads marked `"stays"`: its sandbox,
   credentials and checkout for them do not travel, so a moved thread would run without
@@ -1140,6 +1150,8 @@ defmodule HalC2.Plugins.Host do
           else: mark
 
       mark = if Plugins.threads_stay?(id), do: Map.put(mark, "stays", true), else: mark
+      instead = opts[:unattended]
+      mark = if is_binary(instead), do: Map.put(mark, "unattended", instead), else: mark
 
       input
       |> Map.merge(%{"createdBy" => "system", "creationSource" => "server"})
@@ -1383,6 +1395,19 @@ defmodule HalC2.Plugins.Host do
     else
       _ -> nil
     end
+  end
+
+  @doc """
+  The MCP servers of the live agent session of a thread the plugin started, and what
+  state the agent says each is in, for a log: `{:ok, [%{"name" => name, "state" =>
+  state}]}`, never an address, header, argument or error. `{:error, why}` without a live
+  session, for an agent that does not say, or one that does not answer within seconds
+  (`HalC2.Orchestration.McpServers`). Needs `threads:organize`.
+  """
+  def mcp_servers(id, thread_id) do
+    with :ok <- permit(id, "threads:organize"),
+         :ok <- own_thread(id, thread_id),
+         do: HalC2.Orchestration.McpServers.states(thread_id)
   end
 
   # One still queued, or cancelled in the queue, never ran; one that failed before its

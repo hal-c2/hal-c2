@@ -22,7 +22,7 @@ import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSett
 import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
-import { movePromptCursorToEnd } from "./host/promptCursor.ts";
+import { movePromptCursorToEnd, pasteAtPromptCursor } from "./host/promptCursor.ts";
 import {
   PLUGINS_DIR,
   readUserConfig,
@@ -36,6 +36,7 @@ import {
   findLocalMc,
   LaunchError,
   type McTarget,
+  describeMc,
   parseLaunchArgs,
   resolveMcDirs,
 } from "./mcDiscovery.ts";
@@ -229,6 +230,7 @@ async function main(): Promise<void> {
       environmentId,
       orchestrationProtocolVersion,
       mintSocketUrl: makeHttpSocketTicketMinter({ origin, bearerToken }),
+      describe: () => describeMc(origin),
       logPath,
     });
     renderer.keyInput.on("keypress", quitWhileShellLoads);
@@ -249,6 +251,7 @@ async function main(): Promise<void> {
       promptCursorToEnd: (text) => {
         if (shellRoot) movePromptCursorToEnd(shellRoot, text);
       },
+      pasteAtPromptCursor: (text) => (shellRoot ? pasteAtPromptCursor(shellRoot, text) : null),
       features: {
         saveKeymap: (action, chord) => saveKeymapRebind(configDir, action, chord),
         resetKeymap: () => resetKeymapFile(configDir),

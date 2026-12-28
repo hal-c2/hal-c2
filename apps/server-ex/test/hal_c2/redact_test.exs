@@ -145,4 +145,12 @@ defmodule HalC2.RedactTest do
       assert shown["sourceControlHosts"]["git.example.com"]["note"] =~ "git.example.com/a.git"
     end
   end
+
+  test "the token in a webhook's and a review gateway's path is redacted, the rest kept" do
+    assert Redact.text("POST http://mc.example/hooks/scheduled-tasks/task-1/s3cret?keep=visible") ==
+             "POST http://mc.example/hooks/scheduled-tasks/task-1/[REDACTED]?keep=visible"
+
+    assert Redact.text("/review-proxy/s3cret/v1/messages") ==
+             "/review-proxy/[REDACTED]/v1/messages"
+  end
 end

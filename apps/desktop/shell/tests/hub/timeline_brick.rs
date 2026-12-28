@@ -495,7 +495,7 @@ fn places(shown: &str) -> std::collections::HashMap<String, f64> {
 }
 
 /// The turns before the ones loaded, arriving while the reader is at the
-/// top of a long thread (Home), go in above it and leave what is on screen
+/// top of a long thread (Page Up), go in above it and leave what is on screen
 /// where it is, frame after frame, while the rows above settle their
 /// heights (features/timeline/timeline.feature).
 #[test]
@@ -506,10 +506,22 @@ fn earlier_turns_leave_the_rows_in_view_in_place() {
     let (root, window) = probe(&hub);
     frames(&hub, root, 2000, &mut Vec::new());
     hub.engine.invoke_by_name(root, "focusRows", &[]).unwrap();
-    assert!(
-        window.key(&KeyEvent::press(key::HOME)),
-        "the rows took Home"
-    );
+    // Once more at the top asks for the turns before.
+    let at_top = |hub: &Hub| {
+        let rows = object(hub, root, "rows");
+        num(hub, rows, "contentY") < num(hub, rows, "originY")
+    };
+    for _ in 0..60 {
+        let done = at_top(&hub);
+        assert!(
+            window.key(&KeyEvent::press(key::PAGE_UP)),
+            "the rows took Page Up"
+        );
+        frames(&hub, root, 50, &mut Vec::new());
+        if done {
+            break;
+        }
+    }
     frames(&hub, root, 500, &mut Vec::new());
     let before = frame(&hub, root);
     assert!(

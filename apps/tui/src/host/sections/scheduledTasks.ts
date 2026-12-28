@@ -1008,47 +1008,50 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     host.refresh();
   };
 
-  /** The base branch picker: the project's branches, narrowed by what the user types. */
-  const pickBranch = (query: string) => {
+  /**
+   * The base branch picker: the project's branches, narrowed by what the user types. They are
+   * read once, as it opens; only a list the MC cut short is searched by the MC.
+   */
+  const pickBranch = () => {
     if (!editor) return;
     const cwd = projects().find((project) => project.id === editor!.draft.projectId)?.workspaceRoot;
-    const asked = ++branchGeneration;
-    const show = (names: ReadonlyArray<string>, loading: boolean) =>
-      pick({
-        title: "Base branch",
-        filter: { query, set: pickBranch },
-        loading,
-        options: names.map((name) => ({
-          label: name,
-          run: () => {
-            change({ baseRef: name });
-            picked();
-            host.select("field-baseRef");
-          },
-        })),
-      });
-    show([], true);
-    if (!cwd) {
-      show([], false);
-      return;
-    }
-    void host.track(
-      client.listRefs(cwd).then(
-        (result) => {
-          if (asked !== branchGeneration || picker?.title !== "Base branch") return;
-          const needle = query.toLowerCase();
-          show(
-            result.refs
-              .map((ref) => ref.name)
-              .filter((name) => name.toLowerCase().includes(needle)),
-            false,
-          );
-        },
-        () => {
-          if (asked === branchGeneration && picker?.title === "Base branch") show([], false);
-        },
-      ),
-    );
+    const read = cwd ? client.listRefs(cwd) : Promise.resolve(null);
+    const narrow = (query: string) => {
+      const asked = ++branchGeneration;
+      const typed = query.trim();
+      const show = (names: ReadonlyArray<string>, loading = false) =>
+        pick({
+          title: "Base branch",
+          filter: { query, set: narrow },
+          loading,
+          options: names.map((name) => ({
+            label: name,
+            run: () => {
+              change({ baseRef: name });
+              picked();
+              host.select("field-baseRef");
+            },
+          })),
+        });
+      const found = (names: ReadonlyArray<string>) => {
+        if (asked === branchGeneration && picker?.title === "Base branch") show(names);
+      };
+      show([], true);
+      void host.track(
+        read
+          .then((all) => (cwd && typed && all?.nextCursor ? client.listRefs(cwd, typed) : all))
+          .then(
+            (result) =>
+              found(
+                (result?.refs ?? [])
+                  .map((ref) => ref.name)
+                  .filter((name) => name.toLowerCase().includes(typed.toLowerCase())),
+              ),
+            () => found([]),
+          ),
+      );
+    };
+    narrow("");
   };
 
   const threadTitle = (id: string) =>
@@ -1304,7 +1307,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         id: "field-baseRef",
         label: "Base branch",
         value: draft.baseRef,
-        run: () => pickBranch(""),
+        run: pickBranch,
       });
       items.push({
         kind: "row",

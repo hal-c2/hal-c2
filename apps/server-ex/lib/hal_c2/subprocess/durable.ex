@@ -1187,6 +1187,32 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   @doc """
+  A function that tells, once, how many bytes the program of `dir` had written to stderr
+  when it is called, 0 when that was not kept. It also tells it of a program stopped since,
+  whose dir is gone (`stop/2`), and is for the process that asked for it.
+  """
+  # Reads only the size of the fixed `err` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec stderr_counter(Path.t()) :: (-> non_neg_integer)
+  def stderr_counter(dir) do
+    case File.open(Path.join(dir, "err"), [:read, :raw]) do
+      {:ok, file} ->
+        fn ->
+          written = :file.position(file, :eof)
+          File.close(file)
+
+          case written do
+            {:ok, size} -> size
+            _error -> 0
+          end
+        end
+
+      _none ->
+        fn -> 0 end
+    end
+  end
+
+  @doc """
   Kills the program of `dir` (and its systemd scope, if any) at once and removes the
   dir. `{:error, reason}` when the scope could not be stopped: the dir is then kept,
   marked, and program starts are refused until a reap stops it (`retry_unstopped/0`), or,

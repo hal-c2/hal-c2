@@ -10,7 +10,7 @@ use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::palette::Palette;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::json::Json;
-use ljos::item::{KeyEvent, Modifiers, MouseButtons, key};
+use ljos::item::{KeyEvent, Modifiers, MouseButtons, highlights, key};
 use ljos::prelude::{ObjectId, Value as QmlValue};
 use serde_json::{Value, json};
 
@@ -296,6 +296,75 @@ fn toasts(world: &World) -> Vec<Json> {
         .cloned()
         .unwrap_or_default()
 }
+
+/// How much of `word` in the editor `input` is drawn with `format`, which
+/// reads one of the highlighter's spans.
+fn drawn(
+    world: &World,
+    brick: Brick,
+    input: ObjectId,
+    word: &str,
+    format: impl Fn(&ljos::item::HighlightSpan) -> bool,
+) -> Option<usize> {
+    let text = brick.text_of(world, input, "text");
+    let start = text.find(word)?;
+    let wanted = start..start + word.len();
+    Some(
+        highlights(world.engine(), input)
+            .unwrap_or_default()
+            .iter()
+            .filter(|span| format(span))
+            .map(|span| {
+                let from = span.range.start.max(wanted.start);
+                let to = span.range.end.min(wanted.end);
+                to.saturating_sub(from)
+            })
+            .sum(),
+    )
+}
+
+/// Whether every character of `word` is drawn in the code face.
+fn drawn_as_code(world: &World, brick: Brick, input: ObjectId, word: &str) -> bool {
+    drawn(world, brick, input, word, |span| span.family.is_some()) == Some(word.len())
+}
+
+/// Whether `word` is drawn as the editor's own text: nothing of it is
+/// emphasized, struck through or in the code face.
+fn drawn_plain(world: &World, brick: Brick, input: ObjectId, word: &str) -> bool {
+    let formatted = drawn(world, brick, input, word, |span| {
+        span.weight.is_some() || span.italic || span.strikeout || span.family.is_some()
+    });
+    formatted == Some(0)
+}
+
+/// The line endings a paste may carry.
+fn line_ending(name: &str) -> Outcome<&'static str> {
+    Ok(match name {
+        "CRLF" => "\r\n",
+        "CR" => "\r",
+        "LF" => "\n",
+        other => fail!("no paste has {other} line endings"),
+    })
+}
+
+/// The two paragraphs a paste of `ending` line endings carries, and what
+/// the draft must read once it is in.
+fn two_paragraphs(ending: &str) -> (String, String) {
+    let text = |between: &str| format!("first paragraph{between}{between}second paragraph");
+    (text(ending), text("\n"))
+}
+
+/// The line endings the scenario pasted, for the steps that read the draft
+/// after.
+#[derive(Default)]
+struct Pasted(String);
+
+/// A pasted link and path whose underscores pair up inside a word, which
+/// Markdown does not read as emphasis.
+const UNDERSCORED: [&str; 2] = [
+    "https://example.com/report__final__v2.pdf",
+    "src/report__final__v2.py",
+];
 
 pub fn register(steps: &mut Steps) {
     // Sending with Enter (drafting-and-sending.feature).
@@ -1614,6 +1683,153 @@ pub fn register(steps: &mut Steps) {
         expect!(typed == "fix the tax line", "the editor reads \"{typed}\"");
         Ok(())
     });
+
+    // Pasting: what arrives is text, not markup (#27280, #36285, #36363).
+    steps.step(
+        &format!(
+            "the user pastes text containing {Q} line endings and a blank line between two paragraphs"
+        ),
+        |world, c, _| {
+            composer_brick(world)?;
+            let (pasted, _) = two_paragraphs(line_ending(&c[0])?);
+            world.set_clipboard(&pasted);
+            expect!(
+                press_in_composer(world, "Ctrl+V")?,
+                "the composer did not take Ctrl+V"
+            );
+            world.part::<Pasted>().0 = c[0].clone();
+            settle_composer(world)
+        },
+    );
+    steps.step(
+        "the draft keeps the blank line between the two paragraphs",
+        |world, _, _| {
+            settle_composer(world)?;
+            let ending = line_ending(&world.part::<Pasted>().0.clone())?;
+            let (_, wanted) = two_paragraphs(ending);
+            let typed = editor_text(world)?;
+            let draft = draft(world, &target(world));
+            expect!(
+                typed == wanted && draft == wanted,
+                "the editor reads {typed:?}, the draft {draft:?}"
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "typing next appends after the pasted text",
+        |world, _, _| {
+            let ending = line_ending(&world.part::<Pasted>().0.clone())?;
+            let (_, pasted) = two_paragraphs(ending);
+            type_in_composer(world, " next")?;
+            settle_composer(world)?;
+            let typed = editor_text(world)?;
+            let draft = draft(world, &target(world));
+            let wanted = format!("{pasted} next");
+            expect!(
+                typed == wanted && draft == wanted,
+                "the editor reads {typed:?}, the draft {draft:?}"
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "the user just closed inline code or bold text",
+        |world, _, _| {
+            composer_brick(world)?;
+            type_in_composer(world, "**careful** with `npm test`")?;
+            settle_composer(world)?;
+            let (brick, input) = editor(world)?;
+            world.wait_for("the closed formatting to be drawn", move |w| {
+                drawn_bold(w, brick, input, "careful") && drawn_as_code(w, brick, input, "npm test")
+            })
+        },
+    );
+    steps.step(
+        "the user presses Shift\\+Return and types more text",
+        |world, _, _| {
+            expect!(
+                press_in_composer(world, "Shift+Return")?,
+                "the composer did not take Shift+Return"
+            );
+            type_in_composer(world, "and then plainly")?;
+            settle_composer(world)
+        },
+    );
+    steps.step(
+        "the new line is plain and the previous formatting remains",
+        |world, _, _| {
+            let (brick, input) = editor(world)?;
+            let typed = editor_text(world)?;
+            expect!(
+                typed == "**careful** with `npm test`\nand then plainly",
+                "the editor reads {typed:?}"
+            );
+            expect!(
+                drawn_plain(world, brick, input, "and then plainly"),
+                "the new line carries the formatting of the one before it"
+            );
+            expect!(
+                drawn_bold(world, brick, input, "careful")
+                    && drawn_as_code(world, brick, input, "npm test"),
+                "the first line lost its formatting"
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "the user pastes a URL and path containing paired underscores",
+        |world, _, _| {
+            composer_brick(world)?;
+            let pasted = format!("see {} and {}", UNDERSCORED[0], UNDERSCORED[1]);
+            world.set_clipboard(&pasted);
+            expect!(
+                press_in_composer(world, "Ctrl+V")?,
+                "the composer did not take Ctrl+V"
+            );
+            settle_composer(world)?;
+            let typed = editor_text(world)?;
+            expect!(typed == pasted, "the editor reads {typed:?}");
+            Ok(())
+        },
+    );
+    steps.step("the user reopens the draft", |world, _, _| {
+        settle_composer(world)?;
+        let here = target(world);
+        let elsewhere = other_thread(world)?;
+        look(world, &elsewhere)?;
+        settle_composer(world)?;
+        look(world, &here)?;
+        settle_composer(world)
+    });
+    steps.step(
+        "both strings retain every underscore as literal text",
+        |world, _, _| {
+            let wanted = format!("see {} and {}", UNDERSCORED[0], UNDERSCORED[1]);
+            let (shown, reads) = (wanted.clone(), wanted.clone());
+            world.wait_for_with(
+                move |w| shown_editor_text(w) == shown,
+                move |w| {
+                    format!(
+                        "the draft to read {reads:?}; it reads {:?}",
+                        shown_editor_text(w)
+                    )
+                },
+            )?;
+            let draft = draft(world, &target(world));
+            expect!(draft == wanted, "the shell's draft reads {draft:?}");
+            let (brick, input) = editor(world)?;
+            for string in UNDERSCORED {
+                expect!(
+                    drawn_plain(world, brick, input, string),
+                    "{string} is not drawn as it was pasted"
+                );
+            }
+            Ok(())
+        },
+    );
 }
 
 /// The composer brick, when a step put it on screen.

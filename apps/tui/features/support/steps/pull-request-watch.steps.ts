@@ -18,6 +18,8 @@ import { addItem, startRun, sync, turns, type TurnWorld } from "../turnWorld.ts"
 import { boot, snapshot, useClient, type World } from "../world.ts";
 
 const at = DateTime.makeUnsafe(new Date("2026-09-23T09:00:00.000Z"));
+/** The user looks 26 hours after the runs ended: checks can wait on a person for days. */
+const LOOKED_AT_MS = Date.parse("2026-09-24T11:00:00.000Z");
 
 /** The thread the user looks at meanwhile, so the watched ones can alert. */
 const VIEWED = "Notes";
@@ -133,6 +135,7 @@ async function push(ctx: WatchWorld): Promise<void> {
 
 async function watch(ctx: WatchWorld, watched: Watched[]): Promise<void> {
   ctx.watched = watched;
+  ctx.nowMs = LOOKED_AT_MS;
   useClient(ctx);
   await boot(ctx);
   ctx.fake!.connect();
@@ -152,7 +155,7 @@ const completions = (ctx: World) =>
 function expectWaiting(ctx: World, title: string): void {
   const listed = listedRow(ctx, title);
   expect(listed?.thread.section).toBe("working");
-  expect(listed?.thread.statusLabel).toBe("Waiting");
+  expect(listed?.thread.statusLabel).toBe("Waiting 1d 2h");
 }
 
 step(
@@ -196,7 +199,7 @@ step("the last check finishes or needs human approval", async (ctx: WatchWorld) 
 step("the thread returns to the inbox with a completion alert", async (ctx: WatchWorld) => {
   for (const { title } of ctx.watched!) {
     expect(listedRow(ctx, title)?.thread.section).toBe("active");
-    expect(listedRow(ctx, title)?.thread.statusLabel).not.toBe("Waiting");
+    expect(listedRow(ctx, title)?.thread.statusLabel ?? "").not.toContain("Waiting");
   }
   expect(completions(ctx)).toEqual(["Cart totals", "Tax fix"]);
   const screen = await snapshot(ctx);

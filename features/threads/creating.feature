@@ -224,7 +224,7 @@ Feature: Creating threads
     And no second thread is created
 
   # Upstream #19724: a thread the sidebar had not listed yet sent its link back to the start page.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A just-created thread opens before the thread list has it
     Given another client has just created the thread "Fix checkout"
     And the thread list here does not show "Fix checkout" yet
@@ -234,9 +234,10 @@ Feature: Creating threads
 
   # Upstream #27722: a new thread read before its creation landed was taken for deleted, and that
   # was remembered, so its conversation stayed blank. The shared client runtime no longer remembers
-  # a first-read 404 (packages/client-runtime/src/state/threads-sync.test.ts); no surface's runner
-  # serves a 404 thread read yet, so each stays backlog until its steps do.
-  @backlog @shared @priority-high
+  # a first-read 404 (packages/client-runtime/src/state/threads-sync.test.ts); the desktop's
+  # and the phone's runners serve no 404 thread read yet, so both stay backlog until their steps do.
+  # The TUI reads threads over the socket, where a thread not made yet is an empty snapshot.
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A new thread read too early is asked for again
     Given the client asked for the new thread "Fix checkout" before the MC had created it
     And the MC answered that it does not exist

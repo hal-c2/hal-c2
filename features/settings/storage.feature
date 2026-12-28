@@ -27,7 +27,9 @@
 #   https://github.com/pingdotgg/t3code/pull/16231
 #   https://github.com/pingdotgg/t3code/pull/22575
 #   https://github.com/pingdotgg/t3code/pull/22713
-#   apps/server-ex/lib/hal_c2/storage_cleanup.ex (hourly sweep, worktree rules, browser artifacts)
+#   apps/server-ex/lib/hal_c2/storage_cleanup.ex (hourly sweep, worktree rules, merged branches, browser artifacts)
+#   apps/server-ex/lib/hal_c2/vcs.ex (delete_merged_branch, restore_worktree)
+#   https://github.com/hal-c2/hal-c2/issues/1183
 #   apps/server/src/storageCleanup.ts (deletion effects finished, symbolic links, numbered rotations, settings re-read, independent steps)
 #   apps/server/src/workspace/workspaceLease.ts (removal and terminal start share one lease per folder)
 #   apps/web/src/components/settings/StorageSettings.tsx (project worktree modes, retention limits and default)
@@ -41,6 +43,9 @@
 #   https://github.com/pingdotgg/t3code/pull/26593
 #   https://github.com/pingdotgg/t3code/pull/35397
 #   https://github.com/pingdotgg/t3code/pull/24963
+#   https://github.com/hal-c2/hal-c2/issues/3996
+#   apps/server-ex/lib/hal_c2/thread_directories.ex (registered directories)
+#   apps/server-ex/lib/hal_c2/drives.ex (free space, waking a thread below its limit)
 
 Feature: Storage cleanup
   The MC can remove worktrees and old files it created so disk use does not
@@ -405,6 +410,51 @@ Feature: Storage cleanup
       Then the worktree is kept
       And its pull request was not read
 
+    # The host's proof of the merge is the one the rule for merged worktrees asks for.
+    @mc @priority-high
+    Scenario: A merged branch goes with its worktree, and both come back with the commits
+      Given the user turned on deleting merged worktrees and merged branches
+      And a thread's pull request was squash merged at its worktree's current head and its session has stopped
+      When the MC sweeps storage
+      Then the worktree is removed
+      And its branch is deleted on this machine but not on the remote
+      When the remote deletes the merged branch
+      And the user sends the thread a new message
+      Then its worktree is checked out again from the branch
+      And it has the commits the branch had
+
+    @mc
+    Scenario: The merged branch a removed worktree left behind is deleted
+      Given a thread's worktree is gone and its branch was squash merged at its last commit
+      And the user turned on deleting merged branches
+      When the MC sweeps storage
+      Then its branch is deleted on this machine but not on the remote
+
+    @mc @priority-high
+    Scenario Outline: A merged branch someone may still need is kept
+      Given a thread's worktree is gone and its branch was squash merged at its last commit
+      But <situation>
+      And the user turned on deleting merged branches
+      When the MC sweeps storage
+      Then the branch is kept as it is with the reason "<reason>"
+
+      Examples:
+        | situation                                        | reason                  |
+        | the branch got a later commit                    | Not merged              |
+        | the branch is checked out in a folder of the user | It is checked out      |
+        | another thread is on the branch                  | Another thread is on it |
+        | the branch is the project's default branch       | It is a default branch  |
+
+    # hal-c2#1183: the names of the ignored files alone, however harmless the files, ran into the
+    # limit on what the sweep reads from Git, on every sweep.
+    @mc
+    Scenario: A long list of ignored files does not keep a worktree
+      Given the user turned on deleting worktrees idle for 8 days
+      And "Keep worktrees with local changes" is set to "Uncommitted changes"
+      And an idle thread's worktree holds ignored files whose names take over 64 KB
+      When the MC sweeps storage
+      Then the worktree is removed
+
     # Upstream #17909: with no local record of the remote's default branch, cleanup asks the remote
     # for it once per sweep and never guesses "main" or "master".
     @mc @priority-high
@@ -688,6 +738,157 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the stale worktree is removed instead of being held as pending work
 
+  # Issue #3996: an agent's build directories on another drive filled it, and nothing knew whose they were.
+  Rule: A thread's directories are known, and go once its work is over
+
+    @mc
+    Scenario: An agent registers a directory to its thread
+      Given a thread "build" whose agent is at work in a worktree
+      When its agent registers a directory holding 3 files of 1,000 bytes
+      Then the thread's directories are its worktree, its temporary folder and the registered one
+      And the registered one's size counts at least those 3,000 bytes
+      And registering it again changes nothing
+
+    @mc
+    Scenario: Taking a registration back deletes nothing
+      Given a thread "build" whose agent registered a directory with a file in it
+      When its agent takes the registration back
+      Then the directory is no longer among the thread's directories
+      And the directory still holds its file
+
+    @mc
+    Scenario Outline: A directory that is not the thread's own is refused
+      Given a thread "build" whose agent is at work in a worktree
+      When its agent tries to register <directory>
+      Then the registration is refused because <reason>
+      And nothing is registered
+
+      Examples:
+        | directory                                        | reason                                     |
+        | the root of the filesystem                       | it is the root of the filesystem           |
+        | the user's home folder                           | it is a home folder                        |
+        | the folder holding the user's home folder        | it holds a home folder                     |
+        | the MC's data folder                             | it belongs to HAL-C2                       |
+        | the folder holding the installed MC's folders    | it holds a folder of HAL-C2                |
+        | the installed MC's data folder                   | it belongs to HAL-C2                       |
+        | the project's checkout                           | it is a project's checkout                 |
+        | the folder holding the project's checkout        | it holds a project's checkout              |
+        | a link to the project's checkout                 | it is a project's checkout                 |
+        | a mount point                                    | it is a mount point                        |
+        | a directory of another user                      | it belongs to another user                 |
+        | a directory inside one another thread registered | it overlaps a directory of another thread  |
+        | a directory holding another thread's worktree    | it overlaps a directory of another thread  |
+        | a file                                           | it is not a directory                      |
+        | a relative path                                  | it is not an absolute path                 |
+
+    @mc
+    Scenario: Registered directories go once every linked pull request is merged or closed
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      When the MC sweeps storage
+      Then the registered directory is deleted
+      And it is no longer among the thread's directories
+
+    @mc
+    Scenario: The rule is off until the user turns it on, and what would go can be read first
+      Given an idle thread "build" with a registered directory, a merged pull request and a closed one
+      When the MC sweeps storage
+      Then the registered directory is kept with its files
+      And the list says it stays because the rule is off
+      When the user turns on deleting registered directories
+      Then the registered directory is deleted
+
+    @mc
+    Scenario Outline: A registered directory stays while something may still need it
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      But <exception>
+      When the MC sweeps storage
+      Then the registered directory is kept with its files
+      And the list says it stays because <reason>
+
+      Examples:
+        | exception                                           | reason                                          |
+        | a third linked pull request is open                 | a linked pull request is not merged or closed   |
+        | the thread has no linked pull request               | the thread has no linked pull request           |
+        | the thread's agent is at work                       | the thread still has work                       |
+        | the thread waits on a background command            | the thread still has work                       |
+        | a subagent of the thread is at work                 | the thread still has work                       |
+        | a terminal is open in the directory                 | a terminal is open in it                        |
+        | the directory is a git checkout with changes        | a git checkout in it has changes                |
+        | the directory holds a git checkout with a commit not pushed anywhere | a git checkout in it has unpushed commits |
+        | another directory took its place                    | another directory took its place                |
+        | a link took its place                               | it is no longer a directory                     |
+        | the folder holding it became a project              | it is inside a project's checkout               |
+
+    @mc
+    Scenario: Deleting a registered directory leaves what its links lead to
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      But the directory holds a link to a folder outside it
+      When the MC sweeps storage
+      Then the registered directory is deleted
+      And the folder outside it still holds its files
+
+    @mc
+    Scenario: A folder nobody registered is unknown and stays
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      And a folder beside it that no thread registered
+      When an agent asks about both folders
+      Then the registered one will go, and the one beside it is unknown and will not
+      When the MC sweeps storage
+      Then the registered directory is deleted
+      And the folder beside it still holds its files
+
+    @mc
+    Scenario: An agent reads the free space of each drive that holds a thread's directories
+      Given a thread "build" whose agent registered a directory with a file in it
+      When its agent lists the drives
+      Then the drive holding the registered directory is listed with its size and free space
+
+    @mc
+    Scenario: A drive falling below its limit wakes the thread that asked, once
+      Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
+      And a thread "other" that did not ask
+      When the drive falls to 40 GB free, and then to 30 GB
+      Then "build" was woken once, told of the drive, its 40 GB free and the limit
+      And "other" was not woken
+      When the drive recovers to 90 GB free and falls to 20 GB
+      Then "build" was woken a second time
+
+    @mc
+    Scenario: A thread that stops watching a drive is left alone
+      Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
+      When its agent stops watching the drive
+      And the drive falls to 40 GB free
+      Then "build" was not woken
+
+    @shared @backlog
+    Scenario: The user turns the rule for registered directories on
+      Given the rule deleting registered directories is off
+      When the user turns it on in storage settings
+      Then the machine deletes a thread's registered directories once its pull requests are merged or closed
+
+    @shared @backlog
+    Scenario: Storage settings list which registered directories will go
+      Given one registered directory that will go and one that stays
+      When the user opens storage settings
+      Then each shows its thread, its size and whether it will go
+      And the one that stays says why
+
+    @shared @backlog
+    Scenario: A thread shows the total size of its directories
+      Given a thread with a worktree of 2 GB and a registered directory of 5 GB
+      When the user opens the thread's details
+      Then they say its directories take 7 GB
+
+    @shared @backlog
+    Scenario: A drive below its limit shows on every client
+      Given a drive with a limit of 50 GB
+      When it falls to 40 GB free
+      Then the user sees which machine's drive is low and that it has 40 GB free
+
   Rule: Storage settings
 
     @shared @priority-low
@@ -779,6 +980,14 @@ Feature: Storage cleanup
       Given the selected machine supports storage cleanup but not per-project worktree cleanup
       When the user opens storage settings for project "api"
       Then the user is told to update the selected machines to configure project worktree cleanup
+
+    @desktop @backlog
+    Scenario: The user turns on deleting merged branches
+      When the user opens storage settings
+      Then deleting merged branches is off
+      And it says that a thread used again gets its branch and commits back
+      When the user turns on deleting merged branches
+      Then the machine deletes the local branch of a merged pull request and leaves the remote's
 
     @desktop
     Scenario Outline: A project chooses how its worktrees are cleaned up

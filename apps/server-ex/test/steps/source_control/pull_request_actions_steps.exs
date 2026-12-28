@@ -978,6 +978,251 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
     context
   end
 
+  # --- a server of the checkout's own (#4263) --------------------------------------------
+
+  @enterprise "github.acme.dev"
+  @forgejo "forgejo.acme.dev"
+
+  # The checkout's origin is on a GitHub server of its own, as `gh auth login --hostname`
+  # leaves it: only then does the MC take the host for a GitHub Enterprise one.
+  step "the checkout's {string} is on a GitHub of its own", %{args: [repository]} = context do
+    context = World.github_project(context, repository)
+    root = World.project(context, repository).root
+    remotes = System.get_env("HAL_C2_FAKE_REMOTES")
+
+    for name <- [repository, "forks/web"] do
+      bare = Path.join([remotes, "@#{@enterprise}", "#{name}.git"])
+      File.mkdir_p!(Path.dirname(bare))
+      World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
+      World.git!(root, ["push", "-q", bare, "main"])
+    end
+
+    World.git!(root, ["remote", "set-url", "origin", "git@#{@enterprise}:#{repository}.git"])
+
+    context
+    |> World.gh_sign_in_enterprise(@enterprise)
+    |> Map.merge(%{cwd: root, checkout: repository})
+  end
+
+  # Pull request 42 comes from "forks/web" on the same server. `gh` answers for the fork
+  # only under that server's name: a repository named without one is github.com's.
+  step "pull request 42 comes from a fork on that GitHub", context do
+    root = context.cwd
+    remotes = System.get_env("HAL_C2_FAKE_REMOTES")
+    branch = "feature/web"
+    fork = Path.join([remotes, "@#{@enterprise}", "forks/web.git"])
+    own = Path.join([remotes, "@#{@enterprise}", "#{context.checkout}.git"])
+
+    World.git!(root, ["checkout", "-q", "-b", branch])
+    head = World.commit!(root, %{"web.txt" => "the fork\n"}, "The fork's work")
+    World.git!(root, ["push", "-q", fork, "HEAD:refs/heads/#{branch}"])
+    World.git!(root, ["push", "-q", own, "HEAD:refs/pull/42/head"])
+    World.git!(root, ~w(checkout -q main))
+    World.git!(root, ["branch", "-q", "-D", branch])
+
+    context
+    |> World.cli_rules([
+      %{
+        "args" => ["pr view 42 "],
+        "stdout" => %{
+          "number" => 42,
+          "title" => "Web work",
+          "url" => "https://#{@enterprise}/#{context.checkout}/pull/42",
+          "baseRefName" => "main",
+          "headRefName" => branch,
+          "state" => "OPEN",
+          "isCrossRepository" => true,
+          "headRepository" => %{"name" => "web", "nameWithOwner" => "forks/web"},
+          "headRepositoryOwner" => %{"login" => "forks"},
+          "headRefOid" => head
+        }
+      },
+      %{
+        "args" => ["repo view #{@enterprise}/forks/web "],
+        "stdout" => %{
+          "nameWithOwner" => "forks/web",
+          "url" => "https://#{@enterprise}/forks/web",
+          "sshUrl" => "git@#{@enterprise}:forks/web.git"
+        }
+      },
+      %{
+        "args" => ["pr checkout 42"],
+        "run" =>
+          "git fetch -q origin +refs/pull/42/head:refs/remotes/origin/pr/42 && " <>
+            "git checkout -q -b #{branch} refs/remotes/origin/pr/42"
+      }
+    ])
+    |> Map.merge(%{pr_head: head, pr_branch: branch})
+  end
+
+  step "the branch holds the pull request's commit from the fork", context do
+    assert {:ok, %{"isOnPullRequestHead" => true} = prepared} = context.reply
+    assert World.git!(context.cwd, ~w(rev-parse HEAD)) == context.pr_head
+    Map.put(context, :prepared, prepared)
+  end
+
+  step "it tracks the fork on that GitHub", context do
+    branch = context.prepared["branch"]
+    remote = World.git!(context.cwd, ["config", "branch.#{branch}.remote"])
+
+    assert World.git!(context.cwd, ["config", "remote.#{remote}.url"]) ==
+             "git@#{@enterprise}:forks/web.git"
+
+    assert World.git!(context.cwd, ~w(rev-parse @{upstream})) == context.pr_head
+    context
+  end
+
+  # The checkout's origin is a Forgejo on the server's own port-less address, reached
+  # through the fake remotes: `insteadOf` serves each port from a mirror of its own.
+  step "the checkout's {string} is on a Forgejo at forgejo.acme.dev",
+       %{args: [repository]} = context do
+    context = World.github_project(context, repository)
+    root = World.project(context, repository).root
+    remotes = System.get_env("HAL_C2_FAKE_REMOTES")
+
+    for port <- ["", ":8443"] do
+      mirror = Path.join([remotes, "https#{port}", "#{repository}.git"])
+      File.mkdir_p!(Path.dirname(mirror))
+      World.git!(remotes, ["init", "-q", "--bare", "-b", "main", mirror])
+      World.git!(root, ["push", "-q", mirror, "main"])
+
+      World.git!(root, [
+        "config",
+        "url.#{remotes}/https#{port}/.insteadOf",
+        "https://#{@forgejo}#{port}/"
+      ])
+    end
+
+    World.git!(root, ["remote", "set-url", "origin", "https://#{@forgejo}/#{repository}.git"])
+    Map.merge(context, %{cwd: root, checkout: repository})
+  end
+
+  # Only the server on port 8443 holds the pull request, and only it is signed in to: a
+  # read sent to the port-less address has no credential for it.
+  step ~r/^pull request 42 of "(?<repository>[^"]+)" is on the Forgejo at forgejo\.acme\.dev:8443, the only one signed in to$/,
+       %{args: [repository]} = context do
+    root = context.cwd
+    remotes = System.get_env("HAL_C2_FAKE_REMOTES")
+    branch = "feature/web"
+    mirror = Path.join([remotes, "https:8443", "#{repository}.git"])
+
+    World.git!(root, ["checkout", "-q", "-b", branch])
+    head = World.commit!(root, %{"web.txt" => "the pull request\n"}, "The pull request")
+
+    World.git!(root, ["push", "-q", mirror, "HEAD:refs/heads/#{branch}", "HEAD:refs/pull/42/head"])
+
+    World.git!(root, ~w(checkout -q main))
+    World.git!(root, ["branch", "-q", "-D", branch])
+
+    pr = %{
+      "number" => 42,
+      "title" => "Web work",
+      "html_url" => "https://#{@forgejo}:8443/#{repository}/pulls/42",
+      "state" => "open",
+      "merged" => false,
+      "base" => %{"ref" => "main", "repo" => %{"full_name" => repository}},
+      "head" => %{"ref" => branch, "sha" => head, "repo" => %{"full_name" => repository}}
+    }
+
+    context
+    |> Shared.forgejo_api(
+      %{"/api/v1/repos/#{repository}/pulls/42" => {200, pr}},
+      "#{@forgejo}:8443"
+    )
+    |> Map.merge(%{pr_head: head, pr_branch: branch})
+  end
+
+  step "the user checks out pull request 42 by its forgejo.acme.dev:8443 URL in this repository",
+       context do
+    {reply, context} =
+      World.call(context, "git.preparePullRequestThread", %{
+        "cwd" => context.cwd,
+        "reference" => "https://#{@forgejo}:8443/#{context.checkout}/pulls/42",
+        "mode" => "local"
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  # The checkout reaches the same Forgejo over SSH on a port of its own. An SSH remote
+  # carries no web port, so nothing about it says which port the server's pages are on.
+  step "the checkout's {string} is on a Forgejo reached over SSH on port 2222",
+       %{args: [repository]} = context do
+    context = World.github_project(context, repository)
+    root = World.project(context, repository).root
+    remotes = System.get_env("HAL_C2_FAKE_REMOTES")
+    bare = Path.join([remotes, "@#{@forgejo}:2222", "#{repository}.git"])
+
+    File.mkdir_p!(Path.dirname(bare))
+    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
+    World.git!(root, ["push", "-q", bare, "main"])
+
+    # Only the server on port 2222 is served from this mirror; the fake remotes' own
+    # "acme/web.git", which the port-less address reaches, is another server's.
+    World.git!(root, [
+      "config",
+      "url.#{remotes}/@#{@forgejo}:2222/.insteadOf",
+      "ssh://git@#{@forgejo}:2222/"
+    ])
+
+    World.git!(root, ["remote", "set-url", "origin", ssh_remote(repository)])
+
+    Map.merge(context, %{cwd: root, checkout: repository, forgejo_bare: bare})
+  end
+
+  defp ssh_remote(repository), do: "ssh://git@#{@forgejo}:2222/#{repository}.git"
+
+  step "pull request 42 of {string} is on that Forgejo, whose web address names port 8443",
+       %{args: [repository]} = context do
+    root = context.cwd
+    branch = "feature/web"
+
+    World.git!(root, ["checkout", "-q", "-b", branch])
+    head = World.commit!(root, %{"web.txt" => "the pull request\n"}, "The pull request")
+
+    World.git!(root, [
+      "push",
+      "-q",
+      context.forgejo_bare,
+      "HEAD:refs/heads/#{branch}",
+      "HEAD:refs/pull/42/head"
+    ])
+
+    World.git!(root, ~w(checkout -q main))
+    World.git!(root, ["branch", "-q", "-D", branch])
+
+    pr = %{
+      "number" => 42,
+      "title" => "Web work",
+      "html_url" => "https://#{@forgejo}:8443/#{repository}/pulls/42",
+      "state" => "open",
+      "merged" => false,
+      "base" => %{"ref" => "main", "repo" => %{"full_name" => repository}},
+      "head" => %{"ref" => branch, "sha" => head, "repo" => %{"full_name" => repository}}
+    }
+
+    routes = %{
+      "/api/v1/repos/#{repository}/pulls/42" => {200, pr},
+      "/api/v1/repos/#{repository}" =>
+        {200,
+         %{
+           "full_name" => repository,
+           "clone_url" => "https://#{@forgejo}:8443/#{repository}.git",
+           "ssh_url" => ssh_remote(repository)
+         }}
+    }
+
+    context
+    |> Shared.forgejo_api(routes, "#{@forgejo}:8443")
+    |> Map.merge(%{pr_head: head, pr_branch: branch})
+  end
+
+  step "the checkout kept its own remote on port 2222, and gained no other", context do
+    assert World.git!(context.cwd, ~w(remote)) == "origin"
+    assert World.git!(context.cwd, ~w(config remote.origin.url)) == ssh_remote(context.checkout)
+    context
+  end
+
   step ~r/^the repository has (?<state>uncommitted changes to tracked files|the pull request's branch (?:with commits not yet pushed|behind the pull request|with commits of its own and the pull request has moved on))$/,
        %{args: [state]} = context do
     context = HalC2.Steps.SourceControl.PullRequestThreads.answer_view(context)

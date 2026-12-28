@@ -116,11 +116,18 @@ defmodule HalC2.Steps.Providers.PermissionModes do
 
   step "the agent runs a routine action", context do
     %{instance: instance, fields: fields} = context.pending_launch
+    context = context |> Map.delete(:pending_launch) |> Map.put(:instance, instance)
 
-    context
-    |> Map.delete(:pending_launch)
-    |> Map.put(:instance, instance)
-    |> World.launch_on(@thread, instance, "approve", fields)
+    case instance do
+      # Cursor's own agent program, whose sandbox stops the command first.
+      "cursor" ->
+        context
+        |> HalC2.Steps.Providers.Cursor.signed_in()
+        |> World.launch_on(@thread, instance, "run it sandboxed", fields)
+
+      _ ->
+        World.launch_on(context, @thread, instance, "approve", fields)
+    end
   end
 
   step "the provider's automatic reviewer approves it", context do
@@ -147,10 +154,25 @@ defmodule HalC2.Steps.Providers.PermissionModes do
                  World.provider_log(context, "claude"),
                  &(get_in(&1, ["in", "type"]) == "control_response")
                )
+
+      # Cursor reviews what its sandbox stopped, and then runs it.
+      "cursor" ->
+        assert %{"autoReview" => true, "sandbox" => true, "agentRetries" => true} =
+                 context |> HalC2.Test.AcpFixtures.log("cursor-cursor") |> agent_made()
+
+        assert %{"output" => output} =
+                 context
+                 |> World.entities(@thread, "turn-item")
+                 |> Enum.filter(&(&1["type"] == "command_execution"))
+                 |> List.last()
+
+        assert output =~ "200 ok"
     end
 
     context
   end
+
+  defp agent_made(log), do: log |> Enum.filter(&(&1["event"] == "agent")) |> List.last()
 
   step "the user is asked, as in supervised", context do
     assert %{"kind" => "command", "status" => "pending"} = World.await_request(context, @thread)
@@ -309,16 +331,13 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     context
   end
 
-  step ~r/^the provider receives (?<received>accept|accept for the session|decline|allow|a denial saying "(?<message>[^"]*)"|its allow-always option|its reject-once option)$/,
+  step ~r/^the provider receives (?<received>accept|decline|allow|a denial saying "(?<message>[^"]*)"|its allow-always option|its reject-once option)$/,
        %{args: [received | rest]} = context do
     World.await_idle(context, @thread)
 
     case received do
       "accept" ->
         assert codex_decision(context) == "accept"
-
-      "accept for the session" ->
-        assert codex_decision(context) == "acceptForSession"
 
       "decline" ->
         assert codex_decision(context) == "decline"
@@ -880,6 +899,191 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     |> Map.put(:current_thread, "Other")
   end
 
+  # --- a Codex session's allowances ------------------------------------------------------
+
+  # Each command is another one, so none is allowed for being the one the user answered.
+  step "a supervised Codex thread", context do
+    supervised_codex(context)
+  end
+
+  step "the user chooses {string} for a command", %{args: [choice]} = context do
+    assert choice == "Always allow this session"
+    always_allow(context, "approve running `ls lib`", "command")
+  end
+
+  step "later commands in that Codex session run without asking", context do
+    context
+    |> runs_unasked("approve running `ls test`")
+    |> runs_unasked("approve running `mix compile`")
+  end
+
+  step "a file change still asks until the user always allows file changes too", context do
+    context
+    |> always_allow("approve file again", "file-change")
+    |> runs_unasked("approve file again")
+    |> runs_unasked("approve running `ls prop`")
+  end
+
+  step "the user always allowed commands in a supervised Codex thread", context do
+    context
+    |> supervised_codex()
+    |> always_allow("approve running `ls lib`", "command")
+    |> runs_unasked("approve running `ls test`")
+  end
+
+  step "a turn runs in another access mode and the thread returns to supervised", context do
+    set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => "auto-accept-edits"})
+    context = run_turn(context, "hello")
+    assert %{"sandboxPolicy" => %{"type" => "workspaceWrite"}} = last_turn_start(context)
+    set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => "approval-required"})
+    context
+  end
+
+  step "the next command asks again", context do
+    {context, request} = asks(context, "approve running `ls docs`", "command")
+    answer(context, request, "accept")
+    context
+  end
+
+  step "changing the access mode away and back between turns ends the allowance", context do
+    context =
+      context
+      |> always_allow("approve running `ls src`", "command")
+      |> runs_unasked("approve running `ls lib/src`")
+
+    away_and_back(context)
+    {context, request} = asks(context, "approve running `ls docs/user`", "command")
+    Map.put(context, :request, request)
+  end
+
+  # The approval still open is answered once the user has moved the thread to another mode,
+  # and another once they have moved it back as well.
+  step "an approval answered after the mode changed does not bring the allowance back",
+       context do
+    set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => "full-access"})
+    answer(context, context.request, "acceptForSession")
+    set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => "approval-required"})
+    {context, request} = asks(context, "approve running `ls config`", "command")
+    away_and_back(context)
+    answer(context, request, "acceptForSession")
+    {context, request} = asks(context, "approve running `ls config/dev`", "command")
+    answer(context, request, "accept")
+    context
+  end
+
+  # The very same request each time: the one Codex could remember by itself.
+  @codex_acts %{
+    "run one command" => {"approve running `ls lib`", "command"},
+    "change one file" => {"approve file again", "file-change"}
+  }
+
+  step ~r/^the user always allows Codex to (?<act>run one command|change one file)$/,
+       %{args: [act]} = context do
+    {text, kind} = @codex_acts[act]
+    always_allow(context, text, kind)
+  end
+
+  step ~r/^Codex may (?<act>run one command|change one file) again without asking$/,
+       %{args: [act]} = context do
+    runs_unasked(context, elem(@codex_acts[act], 0))
+  end
+
+  step ~r/^once the access mode was changed away and back, Codex asks to (?<act>run one command|change one file) again$/,
+       %{args: [act]} = context do
+    away_and_back(context)
+    {text, kind} = @codex_acts[act]
+    {context, request} = asks(context, text, kind)
+    answer(context, request, "accept")
+    context
+  end
+
+  defp away_and_back(context) do
+    for mode <- ~w(full-access approval-required),
+        do: set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => mode})
+  end
+
+  step "the allowance is forgotten when the thread's Codex session is released", context do
+    context =
+      context
+      |> always_allow("approve running `ls priv`", "command")
+      |> runs_unasked("approve running `ls rel`")
+
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    {context, request} = asks(context, "approve running `ls apps`", "command")
+    answer(context, request, "accept")
+    context
+  end
+
+  defp supervised_codex(context) do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "codex", "hello", %{"runtimeMode" => "approval-required"})
+
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  # The agent is told `text`, asks the user about it, and the user always allows it.
+  defp always_allow(context, text, kind) do
+    {context, request} = asks(context, text, kind)
+    answer(context, request, "acceptForSession")
+    context
+  end
+
+  # The agent is told `text` and waits on the user: the open request.
+  defp asks(context, text, kind) do
+    known = approvals(context)
+    context = World.post_message(context, @thread, text)
+    request = World.await_request(context, @thread)
+    assert request["kind"] == kind
+    refute request["id"] in known
+    {context, request}
+  end
+
+  # The agent is told `text`, and its request is accepted without the user seeing one.
+  defp runs_unasked(context, text) do
+    known = approvals(context)
+    decisions = codex_decisions(context)
+    context = World.post_message(context, @thread, text)
+
+    World.await_value(context, @thread, fn state ->
+      assert Enum.map(StreamState.list(state, "runtime-request"), & &1["id"]) -- known == [],
+             "the user was asked about #{text}"
+
+      match?(
+        %{"status" => "completed"},
+        state |> StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
+      ) and length(StreamState.list(state, "run")) == length(turn_starts(context))
+    end)
+
+    # For this one time: Codex keeps nothing of it past the mode it was allowed in.
+    assert codex_decisions(context) == decisions ++ ["accept"]
+    context
+  end
+
+  defp approvals(context),
+    do: for(r <- World.entities(context, @thread, "runtime-request"), do: r["id"])
+
+  # What the MC answered each of Codex's approvals with, oldest first.
+  defp codex_decisions(context) do
+    for %{"in" => %{"id" => "approval-1", "result" => %{"decision" => decision}}} <-
+          World.provider_log(context, "codex"),
+        do: decision
+  end
+
+  defp answer(context, request, decision) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "runtime-request.respond",
+        "threadId" => World.thread_id(context, @thread),
+        "requestId" => request["id"],
+        "decision" => decision
+      })
+
+    World.await_idle(context, @thread)
+  end
+
   # --- Antigravity ------------------------------------------------------------------------------
 
   # Antigravity is the scripted agent, which asks about a command when told "approve".
@@ -898,13 +1102,32 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     ]
   }
 
-  step ~r/^an? Antigravity thread in (?<mode>auto|full access)$/, %{args: [mode]} = context do
+  step ~r/^an? Antigravity thread in (?<mode>auto-accept edits|auto|full access)$/,
+       %{args: [mode]} = context do
+    antigravity_thread(context, mode)
+  end
+
+  # `HalC2.Steps.Providers.AntigravityShows` has the supervised step.
+  @doc false
+  def antigravity_thread(context, mode) do
     context
     |> HalC2.Steps.Providers.AntigravityFixture.install([@antigravity_approve | FakeAcp.turns()])
     |> Map.put(:pending_launch, %{
       instance: "antigravity",
       fields: %{"runtimeMode" => @modes[mode], "model" => "fake/one"}
     })
+  end
+
+  # The mode the session is set to before its first message.
+  step ~r/^Antigravity runs in its (?<mode>default|auto_edit|yolo) mode$/,
+       %{args: [mode]} = context do
+    sent =
+      for %{"recv" => %{"method" => method} = message} <- FakeAcp.log(context, "antigravity"),
+          method in ["session/set_mode", "session/prompt"],
+          do: {method, message["params"]["modeId"]}
+
+    assert sent == [{"session/set_mode", mode}, {"session/prompt", nil}]
+    context
   end
 
   step "Antigravity sends its own approval request", context do

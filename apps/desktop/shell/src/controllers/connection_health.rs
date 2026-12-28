@@ -11,6 +11,8 @@
 //!    state,           the icon: connecting | ready | retrying | offline |
 //!                     needsPairing | blocked
 //!    status,          a word or two: "Connected", "Reconnecting", ...
+//!    label,           the environment's name
+//!    unsupported,     blocked by the version the environment speaks
 //!    title, detail,   a sentence each for the tooltip and the panel; empty
 //!                     while connected
 //!    settling,        a reconnect younger than the grace (set_grace), which
@@ -817,6 +819,8 @@ impl ConnectionHealth {
                 "state": state,
                 "status": words,
                 "title": title,
+                "label": label(),
+                "unsupported": status.phase == Phase::Blocked && status.blocked_protocol.is_some(),
                 "detail": detail,
                 "settling": settling,
                 "traceId": if connected { "" } else { status.failure_trace_id.as_str() },

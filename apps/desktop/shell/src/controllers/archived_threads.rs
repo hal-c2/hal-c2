@@ -16,7 +16,8 @@
 //!
 //! Actions: `archivedThreads.refresh`, `.unarchive {environmentId,
 //! threadId}`, `.delete {environmentId, threadId}` (asks first when the
-//! user wants deletes confirmed). The palette's "archivedThreads.open"
+//! user wants deletes confirmed), `.menu {environmentId, threadId, x, y}`
+//! (both of them, for a long press). The palette's "archivedThreads.open"
 //! opens the section.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -29,7 +30,7 @@ use serde_json::json;
 use crate::bridge::Bridge;
 use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
-use crate::controllers::menus::Menus;
+use crate::controllers::menus::{Item, Menus};
 use crate::controllers::navigation::SETTINGS_ROUTE;
 use crate::controllers::navigation::{ARCHIVED_SECTION, Navigation, Route, at_section};
 use crate::controllers::settings::Settings;
@@ -185,6 +186,30 @@ impl Controller for ArchivedThreads {
         match action {
             "archivedThreads.refresh" => self.load(engine),
             _ if environment_id.is_empty() || thread_id.is_empty() => {}
+            "archivedThreads.menu" => {
+                let mut unarchive = Item::new("unarchive", "Unarchive");
+                unarchive.icon = "archive-restore".into();
+                let mut delete = Item::new("delete", "Delete");
+                delete.icon = "trash".into();
+                delete.destructive = true;
+                let thread = json!({"environmentId": environment_id, "threadId": thread_id});
+                let at = |axis: &str| payload.get(axis).and_then(Json::as_f64).unwrap_or(0.0);
+                controller::with::<Menus, _>(engine, |menus, engine| {
+                    menus.open(
+                        engine,
+                        at("x"),
+                        at("y"),
+                        vec![unarchive, delete],
+                        move |engine, id| {
+                            Bridge::of(engine).dispatch(
+                                engine,
+                                &format!("archivedThreads.{id}"),
+                                thread.clone(),
+                            );
+                        },
+                    );
+                });
+            }
             "archivedThreads.unarchive" => self.act(
                 engine,
                 &environment_id,

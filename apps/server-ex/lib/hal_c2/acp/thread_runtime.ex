@@ -31,14 +31,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   import HalC2.Acp.ClientPolicy, only: [contained?: 1]
   import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
-  import HalC2.Orchestration.TurnWriter
+  import HalC2.Orchestration.TurnWriter, except: [flush: 1, flush: 2]
 
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
-  alias HalC2.Orchestration.ToolImages
+  alias HalC2.Orchestration.{ToolImages, TurnWriter}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
@@ -48,7 +48,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.ModelOptions
   alias HalC2.Acp.OpenCode
-  alias HalC2.Acp.{OwnTools, Progress, PromptErrors, SessionOpening, SessionSignIn}
+  alias HalC2.Acp.{OwnTools, Progress, PromptErrors, PromptUsage, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
   @state_version 29
@@ -131,6 +131,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure(turn.ids.instance) |> GenServer.call({:start_turn, turn}, 120_000)
+
+  @doc """
+  The queued run of the message `message_id` was cancelled. When it was to show a reply of
+  OpenCode's own, that reply waits no longer.
+  """
+  @spec queued_run_cancelled(String.t(), String.t()) :: :ok
+  def queued_run_cancelled(thread_id, message_id) do
+    pid = Process.whereis(@registry) && lookup(thread_id)
+    if pid, do: send(pid, {:wake_refused, message_id})
+    :ok
+  end
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | :held | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -429,6 +440,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:#{driver}:#{turn.ids.run}")
     # Its messages start in segment 0; a tool starts the next (`next_segment/2`).
     turn = carried(%{turn | ids: ids}) |> Map.put(:segment, 0)
+    # One that ended can have said more since, and is let go here.
+    state = write_children(state)
     # Subagents still working in the background carry over; the rest were this turn's.
     subagents = Map.filter(state.subagents, fn {_, e} -> background?(e) and not e.done end)
 
@@ -696,9 +709,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       {{:question, rpc_id, params}, requests} ->
         {answer, status} =
-          if response["dismissed"] || !is_map(response["answers"]),
-            do: {%{"outcome" => "cancelled"}, "cancelled"},
-            else: {xai_answers(params, response["answers"]), "resolved"}
+          cond do
+            # Grok's cancel says nothing: why goes as each question's own answer.
+            reason = response["reason"] -> {xai_refusal(params, reason), "cancelled"}
+            is_map(response["answers"]) -> {xai_answers(params, response["answers"]), "resolved"}
+            true -> {%{"outcome" => "cancelled"}, "cancelled"}
+          end
 
         Connection.respond(state.conn, rpc_id, {:ok, answer})
 
@@ -1321,6 +1337,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_info({:opencode_asks, conn, event}, %{conn: conn} = state),
     do: {:noreply, child_ask(event, state)}
 
+  def handle_info({:wake_refused, message_id}, state),
+    do: {:noreply, drop_reply(state, message_id)}
+
   def handle_info(:kimi_wire, %{wire: %{} = wire} = state),
     do: {:noreply, read_wire(%{state | wire: %{wire | timer: nil}})}
 
@@ -1873,16 +1892,21 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp prompt_usage(state, _result), do: state
 
-  # What an OpenCode turn used, with how much of the turn that counts. Subagents, this
-  # turn's and those still working from an earlier one, are named but not counted.
+  # What an OpenCode or a registry agent's turn used, with how much of the turn that
+  # counts. Subagents, this turn's and those still working from an earlier one, are named
+  # but not counted.
   defp turn_usage(%{turn: %{ids: ids}} = state, result, status) do
-    if HalC2.Acp.driver(state.agent) == "opencode" do
-      reported = with {:ok, %{"usage" => usage}} <- result, do: usage
+    reported = with {:ok, %{"usage" => usage}} <- result, do: usage
 
-      usage =
-        reported
-        |> OpenCode.turn_usage(Map.get(state, :opencode), status)
-        |> Map.put("hasSubagents", state.subagents != %{})
+    usage =
+      cond do
+        opencode?(state) -> OpenCode.turn_usage(reported, Map.get(state, :opencode), status)
+        registry?(state) -> PromptUsage.turn(state.agent_id, reported, status)
+        true -> nil
+      end
+
+    if usage do
+      usage = Map.put(usage, "hasSubagents", state.subagents != %{})
 
       commit(state, fn stream ->
         [
@@ -2137,7 +2161,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   @impl true
   def terminate(reason, %{turn: turn} = state) when turn != nil do
     Registry.unregister(@registry, state.thread_id)
-    state = ClientAccess.stop(state)
+    state = state |> ClientAccess.stop() |> leave_children()
     Durable.leaving(state, &flush(&1, :timer))
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
@@ -2159,7 +2183,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def terminate(reason, state) do
     Registry.unregister(@registry, state.thread_id)
-    state = ClientAccess.stop(state)
+    state = state |> ClientAccess.stop() |> leave_children()
     Durable.leaving(state, &flush(&1, :timer))
     # A form can wait on the user after its turn ended.
     session_stopped(state, reason)
@@ -3431,7 +3455,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # The model those options go with: the one they name, else the session's.
     model =
       Enum.find_value(options, &(&1["id"] == "model" && &1["currentValue"])) ||
-        get_in(result, ["models", "currentModelId"]) || state.model
+        current_model(result) || state.model
 
     # A session that opens without a word on its options leaves what others said.
     if Enum.any?(["configOptions", "modes", "models"], &result[&1]),
@@ -3461,6 +3485,10 @@ defmodule HalC2.Acp.ThreadRuntime do
           )
     }
   end
+
+  # The model an older agent names outside its options. Anything but an object names none.
+  defp current_model(%{"models" => %{} = models}), do: models["currentModelId"]
+  defp current_model(_result), do: nil
 
   defp set_options(state, turn) do
     if opencode?(state), do: opencode_options(state, turn), else: agent_options(state, turn)
@@ -5334,7 +5362,8 @@ defmodule HalC2.Acp.ThreadRuntime do
               sub
           end
 
-        %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub})}
+        state = %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub})}
+        if is_map_key(sub, :held), do: flush_soon(state), else: state
 
       nil ->
         %{state | orphans: Map.update(state.orphans, session, [update], &(&1 ++ [update]))}
@@ -5424,13 +5453,38 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp child_text(sub, message_id, text) do
     key = message_id || "segment-#{Map.get(sub, :segment, 0)}"
-    chunks = Map.update(Map.get(sub, :chunks, %{}), key, text, &(&1 <> text))
+    native = "cursor-task-message:#{key}"
+    chunks = Map.get(sub, :chunks, %{})
+    whole = Map.get(chunks, key, "") <> text
+    sub = Map.put(sub, :chunks, Map.put(chunks, key, whole))
 
-    sub
-    |> Map.put(:chunks, chunks)
-    |> NativeSubagent.item("cursor-task-message:#{key}", "assistant_message", "completed", %{
-      "text" => chunks[key]
-    })
+    # A message shows as it starts. The rest is written on the flush timer, as the
+    # parent's own text is: a write for every chunk sends each client that many.
+    if is_map_key(chunks, key),
+      do: NativeSubagent.hold(sub, native, whole),
+      else: NativeSubagent.item(sub, native, "assistant_message", "completed", %{"text" => whole})
+  end
+
+  # Writes the turn's buffered text (`TurnWriter.flush/2`) and what the subagents said
+  # since the last write. They share the flush timer, which the first may cancel.
+  defp flush(state, how \\ :all), do: state |> write_children() |> TurnWriter.flush(how)
+
+  defp write_children(state) do
+    subagents =
+      Map.new(state.subagents, fn {id, entry} ->
+        {id, %{entry | sub: NativeSubagent.write_held(entry.sub)}}
+      end)
+
+    %{state | subagents: subagents}
+  end
+
+  # The same as the runtime stops, whatever stops it: nothing else has this text, and what
+  # ends its subagents then may be the thread's record alone (`settle_children/2`). A
+  # thread that takes no more writes does not keep the rest of the stop from happening.
+  defp leave_children(state) do
+    write_children(state)
+  catch
+    _, _ -> state
   end
 
   @doc false
@@ -6168,6 +6222,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A run of the thread's for what has ended since its last turn. `opts` are the wake's own.
   defp wake(state, opts \\ []) do
     thread = state.thread_id
+    runtime = self()
     finished = if state.finished == [], do: ["a subagent"], else: state.finished
 
     Orchestration.Wake.deliver(
@@ -6183,7 +6238,10 @@ defmodule HalC2.Acp.ThreadRuntime do
       [
         instance: state.last_ids && Entities.instance(state.last_ids),
         origin_run_id: state.last_ids && state.last_ids.run,
-        on_dropped: fn -> Orchestration.Delegation.work_ended(thread) end
+        on_dropped: fn ->
+          send(runtime, {:wake_refused, opts[:message_id]})
+          Orchestration.Delegation.work_ended(thread)
+        end
       ] ++ opts
     )
 
@@ -7545,11 +7603,42 @@ defmodule HalC2.Acp.ThreadRuntime do
   # While a turn runs, its prompt is in the session too and the reply is part of it.
   defp reply_begun(%{turn: nil} = state, message) do
     id = Entities.new_id("message")
+    state = drop_ended_replies(state)
     replies = OpenCode.Replies.woken(replies(state), message, id)
     wake(%{state | replies: replies}, message_id: id)
   end
 
   defp reply_begun(state, _message), do: state
+
+  # The run of the reply `id` will not start. What the reply asked is turned down, as the
+  # agent waits for the answer.
+  defp drop_reply(state, id) do
+    {asked, replies} = OpenCode.Replies.drop(replies(state), id)
+
+    for request <- asked,
+        do:
+          Connection.respond(
+            state.conn,
+            request,
+            {:ok, %{"outcome" => %{"outcome" => "cancelled"}}}
+          )
+
+    %{state | replies: replies}
+  end
+
+  # A run can also end before this runtime was asked for it (its provider was turned off,
+  # its checkout failed), of which nothing is sent here.
+  defp drop_ended_replies(state) do
+    case replies(state).waiting do
+      [] ->
+        state
+
+      waiting ->
+        runs = HalC2.StreamState.list(HalC2.Streams.state(state.thread_id), "run")
+        over = for %{"completedAt" => at} = run when at != nil <- runs, do: run["userMessageId"]
+        for(%{id: id} <- waiting, id in over, do: id) |> Enum.reduce(state, &drop_reply(&2, &1))
+    end
+  end
 
   defp reply_ended(state, ending) do
     showing? = state.turn != nil
@@ -7585,6 +7674,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp begin_turn(%{server: nil} = state, turn), do: prompt(state, turn)
 
   defp begin_turn(state, turn) do
+    state = drop_ended_replies(state)
+
     case OpenCode.Replies.begin(replies(state), turn.ids[:message]) do
       {:show, reply, replies} ->
         turn = Map.delete(turn, :resend)
@@ -7931,6 +8022,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       }
     end
   end
+
+  defp xai_refusal(params, reason),
+    do: xai_answers(params, Map.new(params["questions"] || [], &{&1["question"], reason}))
 
   # The labels chosen for each question, by question text, in the order Grok asked;
   # free text is "Other" with the text as a note. The chosen option's preview goes

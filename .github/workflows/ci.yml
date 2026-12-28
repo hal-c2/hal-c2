@@ -910,13 +910,16 @@ jobs:
           MIX_ENV: test
         run: mix compile
 
-      # Usually 7 to 10 minutes. The runner's per-scenario timeout cannot stop a
-      # scenario that never yields; this can, and the last (start) line names it.
+      # Three processes on the runner's four cores: all the files in a single process had
+      # grown to the 15 minutes allowed here. The runner's per-scenario timeout cannot stop
+      # a scenario that never yields; this limit can, and that process's last (start) line
+      # names it.
       - name: "@tui and @shared scenarios"
         timeout-minutes: 15
         working-directory: apps/tui
         env:
           MISE_CONFIG_ROOT: ${{ github.workspace }}
+          TUI_JOBS: 3
         run: ../../mise-tasks/features/tui/all
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their

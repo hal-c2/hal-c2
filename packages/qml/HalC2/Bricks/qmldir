@@ -70,6 +70,7 @@ ShellToolTip 1.0 ShellToolTip.qml
 ShellEmptyState 1.0 ShellEmptyState.qml
 Sidebar 1.0 Sidebar.qml
 SidebarThreadRow 1.0 SidebarThreadRow.qml
+RowSwipe 1.0 RowSwipe.qml
 SidebarProjectHeader 1.0 SidebarProjectHeader.qml
 HalC2Wordmark 1.0 HalC2Wordmark.qml
 StagePill 1.0 StagePill.qml
@@ -202,6 +203,7 @@ singleton PluginRegistry 1.0 PluginRegistry.qml
 singleton Format 1.0 Format.qml
 PluginsSettings 1.0 PluginsSettings.qml
 ShellTabs 1.0 ShellTabs.qml
+SystemBack 1.0 SystemBack.qml
 PluginPages 1.0 PluginPages.qml
 PluginPage 1.0 PluginPage.qml
 PluginPart 1.0 PluginPart.qml

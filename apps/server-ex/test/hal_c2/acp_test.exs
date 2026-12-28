@@ -21,6 +21,11 @@ defmodule HalC2.AcpTest do
            ] = HalC2.Acp.session_models(session)
   end
 
+  test "a session whose models are no object offers none" do
+    for models <- [[%{"modelId" => "k3", "name" => "K3"}], [], "k3", 3, nil],
+        do: assert(HalC2.Acp.session_models(%{"models" => models}) == [])
+  end
+
   test "a model config option takes precedence over the older model list" do
     session = %{
       "configOptions" => [

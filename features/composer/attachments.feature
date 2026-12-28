@@ -309,10 +309,13 @@ Feature: Attaching images and files to a message
     When the user sends it
     Then the provider receives the saved path of each of the four files
 
-  # Upstream #21355: an SVG was refused as an unsupported image.
-  @backlog @mc @shared
+  # Upstream #21355: an SVG was refused as an unsupported image. The MC takes it as an image
+  # attachment, so a client draws its picture, and hands the agent its saved path rather than
+  # the drawing inline, since no model reads an SVG as a picture. Choosing, pasting and
+  # dropping reach the MC as the same upload; the Ljós runners have no steps for the three yet.
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: An SVG is attached as a file the agent reads by its path
-    When the user <adds> "diagram.svg"
+    When the user <adds> "diagram.svg" to attach
     Then "diagram.svg" is attached as a file showing a picture of the drawing
     And the agent receives its saved path
 
@@ -333,7 +336,7 @@ Feature: Attaching images and files to a message
     Then the script does not run
 
   # Upstream #21355
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An SVG whose picture cannot be drawn shows as a file
     Given the picture of the attached "broken.svg" cannot be drawn
     Then "broken.svg" shows as a file that still opens
@@ -349,7 +352,7 @@ Feature: Attaching images and files to a message
   Scenario: An image in a format no provider reads is refused, not attached as a file
     When the user attaches the image "scan.tiff"
     Then nothing is attached
-    And the user is told "'scan.tiff' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images."
+    And the user is told "'scan.tiff' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, SVG, or WebP images."
 
   @backlog @desktop
   Scenario Outline: An image the system gives no type for is recognised by its name
@@ -867,7 +870,7 @@ Feature: Attaching images and files to a message
     Then the agent reads the literal "_x000D_" in that cell
 
   # Upstream #35528: pasted images stay at their original insertion point.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A pasted image keeps its place while the user types
     When the user pastes an image and types "hello" before it finishes loading
     Then the image precedes "hello" and typing continues after "hello"

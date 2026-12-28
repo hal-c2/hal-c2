@@ -767,6 +767,110 @@ defmodule HalC2.VcsTest do
     end
   end
 
+  # Upstream #19686, for the actions beside the pull: git can fail with the checkout
+  # already changed, and only a fresh read shows what it left.
+  describe "an action that fails part-way has the checkout's watcher read it again" do
+    # Git writes the files it can before the one its filter refuses, and stays on the
+    # branch it was on.
+    test "a switch", %{repo: repo} do
+      git!(repo, ~w(checkout -q -b other))
+      File.write!(Path.join(repo, ".gitattributes"), "z.txt filter=broken\n")
+      for name <- ~w(b.txt z.txt), do: File.write!(Path.join(repo, name), name)
+      git!(repo, ~w(add .))
+      commit!(repo, "other")
+      git!(repo, ~w(checkout -q main))
+
+      for {key, value} <- [smudge: "false", clean: "cat", required: "true"],
+          do: git!(repo, ["config", "filter.broken.#{key}", value])
+
+      assert %{"hasWorkingTreeChanges" => false} = watch(repo)
+
+      assert {:error, %{"operation" => "vcs.switchRef"}} =
+               Vcs.switch_ref(%{"cwd" => repo, "refName" => "other"})
+
+      assert HalC2.Git.current_branch(repo) == "main"
+
+      read_again(repo)
+
+      assert_received {:hal_c2_vcs, ^repo,
+                       %{"local" => %{"hasWorkingTreeChanges" => true} = local}}
+
+      assert "b.txt" in Enum.map(local["workingTree"]["files"], & &1["path"])
+    end
+
+    # A checkout hook that fails leaves the worktree git made. The folder was watched
+    # while it was no checkout yet.
+    test "a new worktree", %{repo: repo, tmp_dir: dir} do
+      hooks = Path.join(dir, "hooks")
+      File.mkdir_p!(hooks)
+      File.write!(Path.join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
+      File.chmod!(Path.join(hooks, "post-checkout"), 0o755)
+      git!(repo, ["config", "core.hooksPath", hooks])
+      path = Path.join(dir, "worktree")
+      File.mkdir_p!(path)
+      assert %{"isRepo" => false} = watch(path)
+
+      assert {:error, %{"operation" => "vcs.createWorktree"}} =
+               Vcs.create_worktree(%{
+                 "cwd" => repo,
+                 "refName" => "main",
+                 "newRefName" => "feature",
+                 "path" => path
+               })
+
+      read_again(path)
+      assert_received {:hal_c2_vcs, ^path, %{"local" => %{"refName" => "feature"}}}
+    end
+
+    # Git deletes what it can of a worktree before it reports what it could not.
+    test "a worktree removal", %{repo: repo, tmp_dir: dir} do
+      path = Path.join(dir, "worktree")
+      git!(repo, ["worktree", "add", "-q", "-b", "feature", path])
+      assert %{"hasWorkingTreeChanges" => false} = watch(path)
+
+      cut_short(dir, ~s|*"worktree remove"*) for last; do :; done; rm "$last/a.txt"|)
+
+      assert {:error, %{"operation" => "vcs.removeWorktree"}} =
+               Vcs.remove_worktree(%{"cwd" => repo, "path" => path})
+
+      read_again(path)
+      assert_received {:hal_c2_vcs, ^path, %{"local" => %{"hasWorkingTreeChanges" => true}}}
+    end
+
+    test "an init", %{tmp_dir: dir} do
+      fresh = Path.join(dir, "fresh")
+      File.mkdir_p!(fresh)
+      assert %{"isRepo" => false} = watch(fresh)
+      cut_short(dir, ~s|*" init") git "$@"|)
+
+      assert {:error, %{"operation" => "vcs.init"}} = Vcs.init(%{"cwd" => fresh})
+
+      read_again(fresh)
+      assert_received {:hal_c2_vcs, ^fresh, %{"local" => %{"isRepo" => true}}}
+    end
+  end
+
+  # Watches `cwd` and answers the status its first read found, with that read over.
+  # No timed fetch: it would read the checkout whether or not an action asked.
+  defp watch(cwd) do
+    :ok =
+      HalC2.Settings.update(&Map.put(&1, "backgroundActivity", %{"profile" => "battery-saver"}))
+
+    %{"local" => local} = HalC2.Vcs.Watch.subscribe(cwd, self())
+    read_again(cwd)
+    flush_vcs(cwd)
+    local
+  end
+
+  # Ends the reads of `cwd` already asked for.
+  defp read_again(cwd), do: HalC2.Test.VcsWatch.settle_cwd(cwd)
+
+  # A git that does `run` in place of the command its `case` pattern matches, then fails.
+  defp cut_short(dir, run) do
+    stand_in(Path.join(dir, "git-cut-short"), run <> "; exit 128;;")
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+  end
+
   test "refs: current first, remote mirrors hidden, remote-only branches trackable", %{
     repo: repo,
     other: other
@@ -995,6 +1099,112 @@ defmodule HalC2.VcsTest do
     File.rm_rf!(path)
     assert {:ok, _} = Vcs.restore_worktree(repo, "fix/cart", path)
     assert git!(path, ~w(rev-parse HEAD)) == local
+  end
+
+  describe "a worktree folder left without its checkout" do
+    setup %{repo: repo} do
+      path = Path.join(HalC2.WorktreeLocation.default(), "repo/left")
+      git!(repo, ["worktree", "add", "-q", "-b", "left", path])
+      commit!(path, "work", ~w(--allow-empty))
+      File.write!(Path.join(path, "a.txt"), "edited\n")
+      File.write!(Path.join(path, "new.txt"), "new\n")
+      head = git!(path, ~w(rev-parse HEAD))
+      File.rm!(Path.join(path, ".git"))
+      {:ok, path: path, head: head}
+    end
+
+    test "gets one around the files in it", %{repo: repo, path: path, head: head} do
+      assert Vcs.leftover?(path, "left")
+
+      assert {:ok, %{"worktree" => %{"path" => ^path}}} =
+               Vcs.reattach_worktree(repo, "left", path)
+
+      refute Vcs.leftover?(path, "left")
+      assert git!(path, ~w(rev-parse HEAD)) == head
+      assert git!(path, ~w(symbolic-ref --short HEAD)) == "left\n"
+      assert git!(path, ~w(status --porcelain)) == " M a.txt\n?? new.txt\n"
+      assert_alone(repo, path)
+    end
+
+    test "gets a branch that is gone again too", %{repo: repo, path: path} do
+      git!(repo, ~w(worktree prune))
+      git!(repo, ~w(branch -D left))
+      assert {:ok, _} = Vcs.reattach_worktree(repo, "left", path)
+      assert git!(path, ~w(symbolic-ref --short HEAD)) == "left\n"
+      assert File.read!(Path.join(path, "a.txt")) == "edited\n"
+    end
+
+    test "is as it was when the branch is checked out elsewhere",
+         %{repo: repo, path: path, tmp_dir: dir} do
+      git!(repo, ~w(worktree prune))
+      git!(repo, ["worktree", "add", "-q", Path.join(dir, "taken"), "left"])
+      assert {:error, _} = Vcs.reattach_worktree(repo, "left", path)
+      assert_as_it_was(path)
+      assert git!(repo, ~w(worktree list --porcelain)) =~ "taken"
+    end
+
+    # The checkout has moved in by then, and has to move out again.
+    test "is as it was when git does not take the checkout in its new place",
+         %{repo: repo, path: path, tmp_dir: dir} do
+      stand_in(Path.join(dir, "git-refusing"), ~s|*"worktree repair"*) exit 1;;|)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+      assert {:error, _} = Vcs.reattach_worktree(repo, "left", path)
+      assert_as_it_was(path)
+      refute git!(repo, ~w(worktree list --porcelain)) =~ "refs/heads/left"
+      assert git!(repo, ~w(branch --list left)) =~ "left"
+    end
+
+    # The storage sweep's deletion keeps a merged branch's commits, which may be nowhere else.
+    test "leaves a merged branch that came back for it, when git does not take the checkout",
+         %{repo: repo, path: path, head: head, tmp_dir: dir} do
+      git!(repo, ~w(worktree prune))
+      assert :ok = Vcs.delete_merged_branch(repo, "left", String.trim(head))
+      assert git!(repo, ~w(branch --list left)) == ""
+
+      stand_in(Path.join(dir, "git-refusing"), ~s|*"worktree repair"*) exit 1;;|)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+      assert {:error, _} = Vcs.reattach_worktree(repo, "left", path)
+      assert_as_it_was(path)
+      assert git!(repo, ~w(rev-parse left)) == head
+    end
+
+    test "takes over from an MC that stopped halfway", %{repo: repo, path: path} do
+      git!(repo, ~w(worktree prune))
+      beside = path <> ".hal-c2-checkout"
+      git!(repo, ["worktree", "add", "-q", "--no-checkout", "--lock", beside, "left"])
+      assert {:ok, _} = Vcs.reattach_worktree(repo, "left", path)
+      assert git!(path, ~w(status --porcelain)) == " M a.txt\n?? new.txt\n"
+      assert_alone(repo, path)
+    end
+
+    test "is told from a folder of a checkout, and from one that is gone",
+         %{repo: repo, path: path} do
+      # In a checkout around the worktrees folder, and in the project's own.
+      git!(Path.dirname(HalC2.WorktreeLocation.default()), ~w(init -q))
+      assert Vcs.leftover?(path, "left")
+      inside = Path.join(repo, ".worktrees/left")
+      File.mkdir_p!(inside)
+      File.write!(Path.join(inside, "new.txt"), "new\n")
+      assert Vcs.leftover?(inside, "left")
+
+      refute Vcs.leftover?(inside, "main")
+      git!(repo, ~w(add .worktrees))
+      refute Vcs.leftover?(inside, "left")
+      refute Vcs.leftover?(repo, "left")
+      refute Vcs.leftover?(Path.join(repo, "gone"), "left")
+    end
+
+    defp assert_as_it_was(path) do
+      assert Enum.sort(File.ls!(path)) == ~w(a.txt new.txt)
+      assert File.read!(Path.join(path, "a.txt")) == "edited\n"
+      refute File.exists?(path <> ".hal-c2-checkout")
+    end
+
+    defp assert_alone(repo, path) do
+      refute File.exists?(path <> ".hal-c2-checkout")
+      refute git!(repo, ~w(worktree list --porcelain)) =~ ~r/^(locked|prunable)/m
+      assert git!(repo, ~w(worktree list)) =~ path <> " "
+    end
   end
 
   # Git resolves a relative path against the repository, and so do the MC's checks.

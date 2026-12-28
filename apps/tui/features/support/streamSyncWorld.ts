@@ -57,7 +57,7 @@ export interface SyncWorld extends TurnWorld {
 const encodeProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjection));
 
 /** The thread as entity rows, as the MC's snapshot carries them. */
-function threadRows(ctx: SyncWorld): ThreadRow[] {
+export function threadRows(ctx: TurnWorld): ThreadRow[] {
   const fixture = ctx.turns!;
   // Agent messages as the MC keeps them: the turn fixture leaves who made them out.
   fixture.messages.forEach((entry, index) => {
@@ -74,6 +74,24 @@ function threadRows(ctx: SyncWorld): ThreadRow[] {
   }
   return rows;
 }
+
+/** The client the terminal runs, connected to the fake MC at `mc`. */
+export const connectTo = (mc: FakeThreadMc, environmentId: string): TuiClient =>
+  makeTuiClient(
+    buildTuiRuntime({
+      origin: mc.origin,
+      bearerToken: "fake-bearer",
+      mintSocketUrl: () => mc.mintSocketUrl(),
+      logPath: NodePath.join(
+        process.env.TMPDIR ?? NodeOS.tmpdir(),
+        `tui-stream-sync-${process.pid}.log`,
+      ),
+      reconnectDelay: "20 millis",
+      environmentId,
+      orchestrationProtocolVersion: 3,
+    }),
+    mc.origin,
+  );
 
 /** Reply text of `count` paragraphs, numbered from `from`. */
 export const replyText = (count: number, from = 1) =>
@@ -99,22 +117,7 @@ export async function synced(
     mc: cluster ? "workshop@fake" : "home@fake",
   });
   const waiters = new Set<() => void>();
-  const connect = (environmentId: string) =>
-    makeTuiClient(
-      buildTuiRuntime({
-        origin: mc.origin,
-        bearerToken: "fake-bearer",
-        mintSocketUrl: () => mc.mintSocketUrl(),
-        logPath: NodePath.join(
-          process.env.TMPDIR ?? NodeOS.tmpdir(),
-          `tui-stream-sync-${process.pid}.log`,
-        ),
-        reconnectDelay: "20 millis",
-        environmentId,
-        orchestrationProtocolVersion: 3,
-      }),
-      mc.origin,
-    );
+  const connect = (environmentId: string) => connectTo(mc, environmentId);
 
   let client: TuiClient;
   let setMemberConnected: Synced["setMemberConnected"] = null;

@@ -548,6 +548,11 @@ for line in sys.stdin:
         boot = os.environ.get("FAKE_CLAUDE_BOOT_HOLD")
         while sub == "initialize" and boot and not os.path.exists(boot):
             time.sleep(0.02)
+        # FAKE_CLAUDE_MCP_STATUS: what it says of its MCP servers, as JSON.
+        if sub == "mcp_status" and os.environ.get("FAKE_CLAUDE_MCP_STATUS"):
+            status = json.loads(os.environ["FAKE_CLAUDE_MCP_STATUS"])
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": status}})
+            continue
         # The MCP servers the host hands over stdin. Claude expands ${VAR} in their
         # headers from its environment, which CLAUDE_CODE_SUBPROCESS_ENV_SCRUB empties.
         # FAKE_CLAUDE_MCP_LOG gets each set's servers, expanded, as one JSON line;
@@ -585,6 +590,21 @@ for line in sys.stdin:
                       "content": [{"type": "text", "text": f"Async agent launched successfully.\nagentId: task-{tool}"}]}]}})
                 send({"type": "system", "subtype": "task_updated", "session_id": session, "task_id": f"task-{tool}", "patch": {"is_backgrounded": True}})
                 threading.Thread(target=finish_survey, args=(tool,), daemon=True).start()
+            continue
+        # FAKE_CLAUDE_STOP_TASKS names a file each task asked to stop is appended to. The
+        # file of that name with ".ends" holds, by task, the notice of how it ended, as
+        # JSON, or a list of what it says, the notice last; a task it does not name is
+        # answered for, but never said to have ended.
+        stop_tasks = os.environ.get("FAKE_CLAUDE_STOP_TASKS")
+        if sub == "stop_task" and stop_tasks:
+            task = msg["request"]["task_id"]
+            with open(stop_tasks, "a") as f:
+                f.write(f"{task}\n")
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
+            ends = json.load(open(stop_tasks + ".ends")) if os.path.exists(stop_tasks + ".ends") else {}
+            said = ends.get(task, [])
+            for frame in said if isinstance(said, list) else [said]:
+                send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": task, **frame})
             continue
         if sub == "set_permission_mode":
             mode = msg["request"]["mode"]

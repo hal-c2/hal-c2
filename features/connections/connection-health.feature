@@ -416,7 +416,7 @@ Feature: Connection health
     And nothing said it was connected
 
   # Upstream #18155: what a connecting environment is asked for stays loading, not failed.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An environment that is still connecting is not shown as failing
     Given the user opens Usage while an environment is connecting
     When the connection is handed over to a new session
@@ -687,7 +687,7 @@ Feature: Connection health
       | an older protocol than the client | update HAL-C2 on that environment    |
 
   # Upstream #15052: an incompatible host is retried once it is compatible instead of being switched off for good
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A blocked environment connects by itself once it is compatible again
     Given the connection to "server" was blocked because its MC speaks an older protocol
     When "server" is updated to a protocol the client speaks
@@ -868,20 +868,20 @@ Feature: Connection health
     Then the thread says "studio is reconnecting"
     And no notice says "Finishing an update"
 
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Reconnects back off with jitter
     Given the connection to an environment drops
     When the client retries
     Then waits grow with random jitter so clients do not retry in lockstep
     And an authorization or unsupported-version failure does not retry on the same session
 
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A false offline report does not replace a healthy connection
     Given the connection is working
     When the device reports being offline then online
     Then the existing connection is kept
 
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Failed subscriptions retry with growing delay
     Given a subscription keeps failing for an expected reason
     Then its retries double up to 30 seconds
@@ -889,7 +889,7 @@ Feature: Connection health
 
   # Upstream #31071: a frame that failed to decode ended a thread's subscription for good.
   # Upstream #25919: a thread whose live subscription breaks now resubscribes with backoff instead of staying blank.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A thread whose subscription breaks resubscribes instead of staying blank
     Given the user is reading thread "t1"
     When the subscription to "t1" breaks on something it cannot read
@@ -903,13 +903,13 @@ Feature: Connection health
     When the thread would show "<environment> disconnected." followed by a network hint
     Then it is treated as a connection problem and not shown as an error on the thread
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Closing a busy stream does not drop the connection
     Given the client is receiving a fast stream
     When the user switches away and the stream is closed
     Then the connection keeps reading replies and heartbeats and does not reconnect
 
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A connection lost to silence says so
     Given the client's ping to an MC went unanswered
     When the connection is dropped
@@ -918,7 +918,7 @@ Feature: Connection health
 
   # Upstream #23194: while an environment reconnected, the chat's banner had no way to retry
   # before the next automatic attempt.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The user can retry an environment that is reconnecting
     Given the environment of the open thread lost its connection and is reconnecting
     Then the chat offers "Retry now"
@@ -926,14 +926,14 @@ Feature: Connection health
     Then the environment tries to connect at once
     But "Retry now" is not offered while the environment connects for the first time
   # Upstream #24309: a single slow foreground health probe dropped a healthy session on a busy MC.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A slow foreground health probe does not drop a live session
     Given the client is connected to a busy MC
     When the user returns to the app and one foreground health probe takes longer than expected
     Then the live session stays connected without tearing down or reconnecting
 
   # Upstream #24761: a message sent as the socket closed lost its optimistic row and risked duplicating on retry.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A message sent as the socket drops is retried with the same command identity
     Given the user sends a message in "t1" just as the socket closes
     When the client reconnects and retries the send

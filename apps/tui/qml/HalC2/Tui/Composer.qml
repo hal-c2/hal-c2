@@ -174,6 +174,29 @@ Item {
             }
         }
 
+        // A subagent waits on the user: its request is answered in its own thread.
+        Item {
+            objectName: "composerChildRequest"
+            visible: dock.model.childRequest !== null
+            flexDirection: "row"
+            height: 1
+            flexShrink: 0
+            Text {
+                flexShrink: 0
+                wrapMode: "none"
+                text: dock.model.childRequest ? "⚠ " + dock.model.childRequest.text + " " : ""
+                color: Theme.colors.warning
+            }
+            Text {
+                objectName: "composerChildRequestOpen"
+                flexShrink: 0
+                wrapMode: "none"
+                text: dock.model.childRequest ? "[" + dock.model.childRequest.open + "]" : ""
+                color: Theme.colors.accent
+                onMouseDown: Shell.dispatch("thread.open", { key: dock.model.childRequest.key })
+            }
+        }
+
         // The new thread starts on the fallback model: why, and the way back to the default
         // (palette commands too).
         Item {
@@ -408,9 +431,7 @@ Item {
                     { name: "kpenter", action: "submit" },
                     { name: "linefeed", action: "submit" }
                 ]
-                placeholderText: dock.question.multiSelect
-                    ? "pick an option above, or type your own, then Enter"
-                    : "Type your own answer, or leave blank to use the selected option"
+                placeholderText: dock.question.answerPlaceholder ?? ""
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text
                 focusedColor: Theme.colors.text

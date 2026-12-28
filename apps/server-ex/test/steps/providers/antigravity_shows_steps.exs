@@ -157,7 +157,15 @@ defmodule HalC2.Steps.Providers.AntigravityShows do
   @cart "export const rate = 0.2;\nexport const fee = 1;\nexport const cap = 9;\n"
   @edited String.replace(@cart, "fee = 1", "fee = 2")
 
+  # Outside Antigravity's own feature, which installs it first, the thread starts with the
+  # user's message.
   step "an Antigravity thread in supervised", context do
+    if context[:provider],
+      do: supervised_thread(context),
+      else: HalC2.Steps.Providers.PermissionModes.antigravity_thread(context, "supervised")
+  end
+
+  defp supervised_thread(context) do
     path = Path.join(World.project(context).root, "src/cart.ts")
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, @cart)

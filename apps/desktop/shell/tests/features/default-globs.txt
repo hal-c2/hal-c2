@@ -14,18 +14,8 @@ timeline/tool-calls.feature
 timeline/runs-and-queue.feature
 timeline/plans-and-subagents.feature
 timeline/markdown.feature
-timeline/scrolling-and-links.feature:A bare web address*
-timeline/scrolling-and-links.feature:A link in a reply opens only*
-timeline/scrolling-and-links.feature:A link's menu in a reply*
-timeline/scrolling-and-links.feature:A long thread opens*
-timeline/scrolling-and-links.feature:Earlier turns load*
-timeline/scrolling-and-links.feature:A thread that does not fill*
-timeline/scrolling-and-links.feature:The view follows new output*
-timeline/scrolling-and-links.feature:The end of the thread holds still*
-timeline/scrolling-and-links.feature:Scrolling away stops the view*
-timeline/scrolling-and-links.feature:The user returns to the end*
+timeline/scrolling-and-links.feature
 connections/local-cache.feature
-timeline/scrolling-and-links.feature:The user cites part of a reply*
 navigation/environment-themes.feature
 navigation/windows.feature:The window title follows*
 navigation/windows.feature:A second window works on its own
@@ -168,6 +158,7 @@ composer/context-references.feature:A bare currency sign*
 composer/context-references.feature:Closing the suggestions*
 composer/context-references.feature:A provider command is put into the draft*
 composer/context-references.feature:A thread offers the skills and commands of the folder*
+composer/context-references.feature:Markdown punctuation stays literal in a file mention
 composer/queue-and-steer.feature:A held queue*
 composer/queue-and-steer.feature:A resume that the MC refuses*
 composer/queue-and-steer.feature:A resume while reconnecting*

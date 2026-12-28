@@ -752,7 +752,7 @@ Feature: Checkpoints, diffs and rewinding
     And rolling back the turn removes it
   # Upstream #18379: a thread in a folder that is not a git repository could not rewind its
   # conversation, because its checkpoints held no files.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A thread outside git rewinds its conversation without its files
     Given thread "t2" works in a folder that is not a git repository
     And runs 1 and 2 of "t2" completed
@@ -778,7 +778,7 @@ Feature: Checkpoints, diffs and rewinding
   # Upstream #35194: rewinding with file restore failed when a managed worktree folder still
   # existed without its ".git" checkout, and had to verify isolation before removing leftover
   # files so a shared workspace is never wiped.
-  @backlog @mc
+  @mc
   Scenario: File-restoring rewind recreates an isolated worktree folder that lost its checkout
     Given runs 1 and 2 of "t1" completed with checkpoints in its isolated managed worktree
     And the worktree folder still exists on disk without its ".git" checkout
@@ -787,7 +787,7 @@ Feature: Checkpoints, diffs and rewinding
 
   # Upstream #35194: when another thread shares a leftover worktree folder without ".git",
   # file-restoring rewind must reject before touching leftover files.
-  @backlog @mc
+  @mc
   Scenario: File-restoring rewind refuses a shared leftover worktree folder without deleting files
     Given thread "t2" shares the managed worktree path of "t1"
     And the worktree folder exists without ".git" and holds an unsaved file
@@ -798,7 +798,7 @@ Feature: Checkpoints, diffs and rewinding
   # Upstream #35291: when recreating a leftover managed worktree folder failed during file-
   # restoring rewind, the folder's untracked files had already been deleted; it is now set aside
   # and restored if recreation fails or is interrupted.
-  @backlog @mc
+  @mc
   Scenario: A failed file-restoring rewind puts a leftover worktree folder back
     Given runs 1 and 2 of "t1" completed in its isolated managed worktree
     And the worktree folder exists without ".git" and holds an untracked file

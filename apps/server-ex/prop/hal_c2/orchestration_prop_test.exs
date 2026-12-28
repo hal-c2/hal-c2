@@ -65,6 +65,8 @@ defmodule HalC2.OrchestrationPropTest do
   instead. A message still queued, the MC's own and a steer Codex refuses close none.
   A question no one could answer (Codex asks with no question in it) is shown to no
   one, so the MC dismisses it at once: it is cancelled and the turn does not wait on it.
+  So is any question in a thread its plugin says nobody watches (`@unattended`), except
+  in a run the user started: who writes there is there to answer (#4224).
 
   A turn that cannot read the thread's state on any try of its start, as a locked
   store fails it, fails its run, and the queue behind it goes on (#35013). Its
@@ -138,6 +140,8 @@ defmodule HalC2.OrchestrationPropTest do
   @moduletag timeout: :infinity
 
   @plugin "prop-plugin"
+  # The thread its plugin says nobody watches.
+  @unattended "t1"
   @threads ~w(t1 t2)
   @instances ~w(codex codex-work)
   @ended [:completed, :failed, :interrupted]
@@ -159,86 +163,7 @@ defmodule HalC2.OrchestrationPropTest do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            home = HalC2.Prop.scratch_home("orchestration")
-            work = Path.join(home, "work")
-            File.mkdir_p!(work)
-            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-            Process.put(:work, work)
-            log = Path.join(home, "codex-requests.log")
-            Process.put(:codex_log, log)
-            Process.put(:reject_steer, Path.join(home, "reject-steer"))
-            Process.put(:hold_steer, Path.join(home, "hold-steer"))
-            Process.put(:hold_interrupt, Path.join(home, "hold-interrupt"))
-            Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
-            Process.put(:refused_steers, [])
-            Process.put(:steer_log, {0, []})
-            # The plugin starts enabled each run; a run that ended with it gone must not leak.
-            Process.put(:gone, false)
-            Process.put(:gave_up, false)
-
-            Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
-
-            Application.put_env(:hal_c2, :codex_command, [
-              "env",
-              "FAKE_CODEX_LOG=#{log}",
-              "FAKE_CODEX_REJECT_STEER=#{Process.get(:reject_steer)}",
-              "FAKE_CODEX_HOLD_STEER=#{Process.get(:hold_steer)}",
-              "FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{Process.get(:ignore_interrupt)}",
-              "python3",
-              "-u",
-              @fake_codex
-            ])
-
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams,
-              HalC2.Shell,
-              HalC2.Orchestration.TurnWatch,
-              HalC2.Orchestration.Effects,
-              {Registry, keys: :unique, name: HalC2.Codex.Registry},
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
-                id: :claude_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
-                id: :acp_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
-                id: :pi_registry
-              ),
-              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-              HalC2.Settings,
-              HalC2.Plugins
-            ])
-
-            # A call behind the plugin host's first scan: Codex runs as the bundled plugin
-            # it is on an MC, so its runtime is the plugin's module.
-            _ = :sys.get_state(HalC2.Plugins, 60_000)
-
-            # Each instance's fake Codex names its threads and turns after the instance and
-            # cannot resume another's thread, as a Codex in another home cannot.
-            named = &[%{"name" => "FAKE_CODEX_INSTANCE", "value" => &1}]
-
-            {:ok, _} =
-              HalC2.Settings.put(
-                %{
-                  "providerInstances" => %{
-                    "codex" => %{"environment" => named.("codex")},
-                    "codex-work" => %{
-                      "driver" => "codex",
-                      "enabled" => true,
-                      "environment" => named.("codex-work")
-                    },
-                    @disabled => %{"driver" => "codex", "enabled" => false}
-                  }
-                },
-                elem(HalC2.Settings.get(), 1)
-              )
-
-            subscribe()
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            File.rm(Process.get(:hold_interrupt))
-            HalC2.Prop.stop_services()
-            Application.delete_env(:hal_c2, :bundled_plugins)
+            {history, state, result} = run_case(cmds)
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -248,6 +173,147 @@ defmodule HalC2.OrchestrationPropTest do
         )
       end
     end
+  end
+
+  # #4224: a question in a run nobody watches is refused as it is asked and the turn goes
+  # on, whichever way it is asked; once the user writes there, their run asks as any does,
+  # as does a run of the MC's own in a thread somebody watches.
+  test "a question where nobody watches is refused at once, and one in the user's run is asked" do
+    state =
+      replay([
+        {:create, ["t1"]},
+        {:send, ["t1", "m1", :notice, "codex"]},
+        {:ask, ["t1", :live, "ask-1"]},
+        {:ask, ["t1", :message, "ask-2"]},
+        {:interrupt, ["t1"]},
+        {:send, ["t1", "m2", :auto, "codex"]},
+        {:ask, ["t1", :live, "ask-3"]},
+        {:create, ["t2"]},
+        {:send, ["t2", "m3", :notice, "codex"]},
+        {:ask, ["t2", :live, "ask-4"]}
+      ])
+
+    assert %{"ask-1" => %{status: "cancelled"}, "ask-2" => %{status: "cancelled"}} =
+             state.threads["t1"].requests
+
+    assert state.threads["t1"].requests["ask-3"].status == "pending"
+    assert state.threads["t2"].requests["ask-4"].status == "pending"
+  end
+
+  # A question the provider waited on expires with its session, however that is lost, and
+  # an answer after says so.
+  test "a question expires with the session that asked it" do
+    replay([
+      {:create, ["t2"]},
+      {:send, ["t2", "m1", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-1"]},
+      {:end_stream, ["t2"]},
+      {:answer, ["t2", "ask-1", :full]},
+      {:send, ["t2", "m2", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-2"]},
+      {:crash, ["t2"]},
+      {:answer, ["t2", "ask-2", :full]},
+      {:send, ["t2", "m3", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-3"]},
+      {:plugin, [:gave_up]}
+    ])
+  end
+
+  defp replay(steps) do
+    Process.flag(:trap_exit, true)
+
+    cmds =
+      for {{name, args}, i} <- Enum.with_index(steps, 1),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    {history, state, result} = run_case(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+    state
+  end
+
+  # The commands against services of their own.
+  defp run_case(cmds) do
+    home = HalC2.Prop.scratch_home("orchestration")
+    work = Path.join(home, "work")
+    File.mkdir_p!(work)
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+    Process.put(:work, work)
+    log = Path.join(home, "codex-requests.log")
+    Process.put(:codex_log, log)
+    Process.put(:reject_steer, Path.join(home, "reject-steer"))
+    Process.put(:hold_steer, Path.join(home, "hold-steer"))
+    Process.put(:hold_interrupt, Path.join(home, "hold-interrupt"))
+    Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
+    Process.put(:refused_steers, [])
+    Process.put(:steer_log, {0, []})
+    # The plugin starts enabled each run; a run that ended with it gone must not leak.
+    Process.put(:gone, false)
+    Process.put(:gave_up, false)
+
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+
+    Application.put_env(:hal_c2, :codex_command, [
+      "env",
+      "FAKE_CODEX_LOG=#{log}",
+      "FAKE_CODEX_REJECT_STEER=#{Process.get(:reject_steer)}",
+      "FAKE_CODEX_HOLD_STEER=#{Process.get(:hold_steer)}",
+      "FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{Process.get(:ignore_interrupt)}",
+      "python3",
+      "-u",
+      @fake_codex
+    ])
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      HalC2.Shell,
+      HalC2.Orchestration.TurnWatch,
+      HalC2.Orchestration.Effects,
+      {Registry, keys: :unique, name: HalC2.Codex.Registry},
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
+        id: :claude_registry
+      ),
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
+        id: :acp_registry
+      ),
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
+        id: :pi_registry
+      ),
+      {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+      HalC2.Settings,
+      HalC2.Plugins
+    ])
+
+    # A call behind the plugin host's first scan: Codex runs as the bundled plugin
+    # it is on an MC, so its runtime is the plugin's module.
+    _ = :sys.get_state(HalC2.Plugins, 60_000)
+
+    # Each instance's fake Codex names its threads and turns after the instance and
+    # cannot resume another's thread, as a Codex in another home cannot.
+    named = &[%{"name" => "FAKE_CODEX_INSTANCE", "value" => &1}]
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{
+          "providerInstances" => %{
+            "codex" => %{"environment" => named.("codex")},
+            "codex-work" => %{
+              "driver" => "codex",
+              "enabled" => true,
+              "environment" => named.("codex-work")
+            },
+            @disabled => %{"driver" => "codex", "enabled" => false}
+          }
+        },
+        elem(HalC2.Settings.get(), 1)
+      )
+
+    subscribe()
+    ran = run_commands(__MODULE__, cmds)
+    File.rm(Process.get(:hold_interrupt))
+    HalC2.Prop.stop_services()
+    Application.delete_env(:hal_c2, :bundled_plugins)
+    ran
   end
 
   # --- model ----------------------------------------------------------------------
@@ -519,6 +585,17 @@ defmodule HalC2.OrchestrationPropTest do
           {t, m, :promote, nil}
         end
 
+    # Runs nobody watches are few: their questions are favoured.
+    unwatched = for t <- running, nobody_there?(t, threads[t], running(threads[t])), do: t
+
+    on_unwatched =
+      if unwatched == [],
+        do: [],
+        else: [
+          {20,
+           {:call, __MODULE__, :ask, [oneof(unwatched), oneof([:live, :message]), "ask-#{next}"]}}
+        ]
+
     on_running =
       if running == [],
         do: [],
@@ -569,6 +646,7 @@ defmodule HalC2.OrchestrationPropTest do
           {14,
            {:call, __MODULE__, :ask,
             [oneof(running), oneof([:live, :message, :unanswerable]), "ask-#{next}"]}}
+          | on_unwatched
         ]
 
     asked = for {t, thread} <- threads, rid <- Map.keys(thread.requests), do: {t, rid}
@@ -943,6 +1021,11 @@ defmodule HalC2.OrchestrationPropTest do
     |> close_requests()
   end
 
+  # Whether the thread is one nobody watches and the run is not the user's. A message the
+  # user steers with needs no looking for: the fake ends the turn it reaches.
+  defp nobody_there?(tid, thread, run),
+    do: tid == @unattended and Map.get(thread.messages[run.msg], :ours, false)
+
   defp step(state, _result, {:call, _, :ask, [tid, kind, rid]}) do
     run = running(state.threads[tid])
 
@@ -953,7 +1036,7 @@ defmodule HalC2.OrchestrationPropTest do
 
       # One no one could answer is dismissed as it is asked.
       request =
-        if kind == :unanswerable,
+        if kind == :unanswerable or nobody_there?(tid, thread, run),
           do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
           else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
 
@@ -1066,7 +1149,7 @@ defmodule HalC2.OrchestrationPropTest do
         th = Map.put(th, :gone, gone)
 
         if gone and running(th) != nil,
-          do: {t, th |> end_running(:failed) |> start_next()},
+          do: {t, th |> lose_session() |> start_next()},
           else: {t, th}
       end)
 
@@ -1313,7 +1396,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, _result, {:call, _, :interrupt_unknown, _args}), do: state
 
   defp step(state, _result, {:call, _, :crash, [tid]}),
-    do: update(state, tid, &(&1 |> end_running(:failed) |> start_next()))
+    do: update(state, tid, &(&1 |> lose_session() |> start_next()))
 
   # The provider's stream ending mid-turn fails the run, as its runtime crashing does.
   defp step(state, result, {:call, module, :end_stream, [tid]}),
@@ -1323,8 +1406,8 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, result, {:call, module, :end_stream_leaving, [_tid]}),
     do: step(state, result, {:call, module, :restart, []})
 
-  # The user's Stop settles a run nothing drives as it settles any run, and so does the
-  # runtime's deadline for one Codex took and never ended (#30695). It holds the whole
+  # The user's Stop settles a run nothing drives as it settles any run, and so does their
+  # Force stop of one Codex took the stop of and never ended. It holds the whole
   # queue: nothing starts until they resume it or send.
   defp step(state, _result, {:call, _, fun, [tid]}) when fun in [:stop_undriven, :stop_stalled],
     do: update(state, tid, &(&1 |> hold_queue() |> end_running(:interrupted) |> start_next()))
@@ -1859,6 +1942,9 @@ defmodule HalC2.OrchestrationPropTest do
     request = state.threads[tid].requests[rid]
 
     cond do
+      request[:with_session] ->
+        {:error, "Provider session failed before this runtime request was resolved."}
+
       request.status == "expired" ->
         {:error, "The server restarted before this runtime request was resolved."}
 
@@ -2097,6 +2183,23 @@ defmodule HalC2.OrchestrationPropTest do
   defp end_running(thread, status),
     do: set_runs(thread, &if(&1.status == :running, do: %{&1 | status: status}, else: &1))
 
+  # The running turn fails with its provider's session, and a question the provider
+  # waited on expires with it (`TurnWriter.close_requests/3`).
+  defp lose_session(thread) do
+    run = running(thread)
+
+    requests =
+      Map.new(thread.requests, fn
+        {rid, %{kind: :live, status: "pending"} = request} when request.run == run.msg ->
+          {rid, Map.merge(request, %{status: "expired", with_session: true})}
+
+        other ->
+          other
+      end)
+
+    end_running(%{thread | requests: requests}, :failed)
+  end
+
   defp cancel_queue(thread) do
     queued = MapSet.new(thread.queue)
 
@@ -2295,7 +2398,9 @@ defmodule HalC2.OrchestrationPropTest do
       run: msg,
       shown: false,
       notice: mode == :notice,
-      scheduled: mode in [:scheduled, :agent]
+      scheduled: mode in [:scheduled, :agent],
+      # Whether the MC or an agent wrote it. A bound scheduled task's prompt is the user's.
+      ours: mode in [:notice, :agent]
     }
 
     # The MC's own message, a bound scheduled run and another agent's send name no
@@ -2488,10 +2593,13 @@ defmodule HalC2.OrchestrationPropTest do
         "type" => "existing_worktree",
         "worktreePath" => Process.get(:work)
       })
-      |> Orchestration.launch_thread(plugin: %{"id" => @plugin})
+      |> Orchestration.launch_thread(plugin: mark(tid))
       |> reply([])
     end
   end
+
+  defp mark(@unattended), do: %{"id" => @plugin, "unattended" => "Go on without."}
+  defp mark(_tid), do: %{"id" => @plugin}
 
   def send(tid, msg, mode, instance),
     do: deliver(tid, message(tid, msg, mode, instance), mode, instance)
@@ -3016,10 +3124,12 @@ defmodule HalC2.OrchestrationPropTest do
   # The provider asks the user a question in its running turn: one it waits on
   # (`item/tool/requestUserInput`), or one answered by message (an async agent
   # message carrying questions), or one it waits on with no question in it, which
-  # no one could answer: the MC dismisses that one, and the turn must not wait on it.
+  # no one could answer: the MC dismisses that one, and the turn must not wait on it. Nor
+  # on any it asks where nobody watches (`nobody_there?/2`).
   def ask(tid, kind, rid) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
     runtime = :sys.get_state(pid)
+    refused? = kind == :unanswerable or nobody_there?(tid, runtime.turn.ids.run)
 
     case kind do
       :live ->
@@ -3067,7 +3177,7 @@ defmodule HalC2.OrchestrationPropTest do
         )
     end
 
-    if kind == :unanswerable do
+    if refused? do
       await_stream(tid, &(request_of(&1, rid)["status"] not in [nil, "pending"]))
       state = current(tid)
       request = request_of(state, rid)
@@ -3081,6 +3191,15 @@ defmodule HalC2.OrchestrationPropTest do
       await_stream(tid, &(request_of(&1, rid)["status"] == "pending"))
       reply({:ok, %{}}, [])
     end
+  end
+
+  # The same, as the thread's stream has it.
+  defp nobody_there?(tid, run) do
+    tid == @unattended and
+      not Enum.any?(
+        StreamState.list(current(tid), "message"),
+        &(&1["runId"] == run and &1["role"] == "user" and &1["createdBy"] == "user")
+      )
   end
 
   # Answers in text (`:full`), in text linking to context (`:with_context`), or a number
@@ -4155,19 +4274,22 @@ defmodule HalC2.OrchestrationPropTest do
     do: %{"type" => "run.interrupt", "threadId" => tid, "stopDelegated" => true}
 
   # The user stops the running turn and Codex takes the stop but never ends the turn
-  # (the fake ends none while `ignore-interrupt` exists): the runtime settles it as
-  # interrupted at its deadline. Each question the turn waited on closes with it, its
-  # card too, so no client offers an answer to it (upstream #30695).
+  # (the fake ends none while `ignore-interrupt` exists): it goes on until the user's
+  # Force stop (upstream #36331). Each question it waited on closes at the Stop, its card
+  # too, so no client offers an answer to it (upstream #30695).
   def stop_stalled(tid) do
     ending = active_runs(tid)
     File.touch!(Process.get(:ignore_interrupt))
-    Application.put_env(:hal_c2, :codex_interrupt_deadline_ms, 50)
+    [run] = ending
+    {:ok, _} = Orchestration.dispatch(user_stop(tid))
+    state = current(tid)
 
-    {outcome, projection} = reply(Orchestration.dispatch(user_stop(tid)), ending)
+    {outcome, projection} =
+      %{"type" => "run.force-stop", "threadId" => tid, "runId" => run}
+      |> Orchestration.dispatch()
+      |> reply(ending)
 
     File.rm!(Process.get(:ignore_interrupt))
-    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
-    state = current(tid)
 
     cancelled =
       for r <- StreamState.list(state, "runtime-request"), r["status"] == "cancelled", do: r["id"]
