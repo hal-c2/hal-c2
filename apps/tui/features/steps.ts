@@ -15,6 +15,8 @@ interface StepDefinition {
   /** Per parameter: how many regex groups it spans and how to convert the match. */
   readonly params: ReadonlyArray<Parameter>;
   readonly fn: StepFn;
+  /** Made where `step` was called; its stack is read only when someone asks for the place. */
+  readonly made: Error;
 }
 
 const definitions: StepDefinition[] = [];
@@ -59,8 +61,19 @@ export function step<C extends StepContext = any>(pattern: string | RegExp, fn: 
     throw new Error(`duplicate step definition: ${source}`);
   }
   const compiled = typeof pattern === "string" ? compile(pattern) : { regex: pattern, params: [] };
-  definitions.push({ source, fn: fn as StepFn, ...compiled });
+  definitions.push({ source, fn: fn as StepFn, made: new Error("defined here"), ...compiled });
 }
+
+/** The step file and line that define `definition`: "threads.steps.ts:42". */
+function placeOf({ made }: StepDefinition): string {
+  return /([^/\\(]+\.steps\.ts:\d+)/.exec(made.stack ?? "")?.[1] ?? "an unknown file";
+}
+
+/** Every definition matching `text`, each as its file, line and pattern. A step wants just one. */
+export const definitionsOf = (text: string): string[] =>
+  definitions
+    .filter(({ regex }) => regex.test(text))
+    .map((definition) => `${placeOf(definition)}: ${definition.source}`);
 
 export interface StepMatch {
   readonly fn: StepFn;
@@ -69,7 +82,7 @@ export interface StepMatch {
 
 /** The one definition matching `text`; null when none does, a throw when several do. */
 export function matchStep(text: string): StepMatch | null {
-  const matches: Array<StepMatch & { source: string }> = [];
+  const matches: StepMatch[] = [];
   for (const definition of definitions) {
     const match = definition.regex.exec(text);
     if (!match) continue;
@@ -83,12 +96,10 @@ export function matchStep(text: string): StepMatch | null {
         return param.convert(raw ?? "");
       });
     }
-    matches.push({ fn: definition.fn, args, source: definition.source });
+    matches.push({ fn: definition.fn, args });
   }
   if (matches.length > 1) {
-    throw new Error(
-      `ambiguous step "${text}" matches:\n${matches.map((match) => `  ${match.source}`).join("\n")}`,
-    );
+    throw new Error(`ambiguous step "${text}" matches:\n  ${definitionsOf(text).join("\n  ")}`);
   }
   return matches[0] ?? null;
 }
