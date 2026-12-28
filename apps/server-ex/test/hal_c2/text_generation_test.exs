@@ -1470,6 +1470,17 @@ defmodule HalC2.TextGenerationTest do
     assert [%{"id" => "i1"}] = attachments
   end
 
+  test "a regenerated title doesn't read what the MC asks for an image without words" do
+    files = [%{"id" => "i1", "name" => "shot.png"}]
+    # A thread imported from T3 Code has it as the message's text.
+    asked = HalC2.ComposerContext.for_provider("", nil, files)
+
+    assert {"USER:\n[Attachments: shot.png]", ^files} =
+             Prompts.thread_context([
+               %{"role" => "user", "text" => asked, "attachments" => files}
+             ])
+  end
+
   test "a fork's title prompt bounds the inherited history, and a source without history adds none" do
     source = %{"title" => "Sidebar re-renders", "history" => String.duplicate("h", 20_000)}
     prompt = Prompts.thread_title("ok now mobile", "the fork", [], [], "", source)

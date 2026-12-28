@@ -21,7 +21,7 @@ import {
   printableContent,
   printableSource,
 } from "../controlCharacters.ts";
-import { undoByAction } from "./editorUndo.ts";
+import { forgetUndo, undoByAction } from "./editorUndo.ts";
 import { keyedRepeater } from "./keyedRepeater.ts";
 import { timelineText } from "./timelineRuns.ts";
 
@@ -178,7 +178,7 @@ const MASKABLE: ReadonlySet<string> = new Set(["TextInput", "TextField"]);
 
 /**
  * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw
- * (and an editor that undoes by action), and the app's `KeyedRepeater` and `TimelineText`.
+ * (and an editor that undoes by action, within its `document`), and the app's `KeyedRepeater` and `TimelineText`.
  */
 export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   // opentui-qml does not export its text types; an engine knows them by name.
@@ -188,6 +188,12 @@ export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
     return class extends Base {
       constructor(owner: QmlEngine, typeName: string) {
         super(owner, typeName);
+        // Whose text it edits: an undo stays within one `document`.
+        if (name === "TextArea")
+          this.defineProperty("document", {
+            type: "var",
+            onChange: () => forgetUndo(this.renderable as TextareaRenderable),
+          });
         if (!MASKABLE.has(name)) return;
         this.defineProperty("masked", {
           type: "var",

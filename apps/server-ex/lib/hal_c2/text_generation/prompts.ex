@@ -412,6 +412,7 @@ defmodule HalC2.TextGeneration.Prompts do
         text =
           message["text"]
           |> Kernel.||("")
+          |> HalC2.ComposerContext.as_sent(message["attachments"])
           |> HalC2.ComposerContext.plain_citations()
           |> String.trim()
 

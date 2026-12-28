@@ -32,6 +32,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     AppliedModel,
     ContinuationRetry,
     Entities,
+    FileDiff,
     TurnWatch,
     UnreadSteers,
     Unrecorded,
@@ -40,6 +41,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
+  alias HalC2.PullRequests.GitHub
   alias HalC2.Subprocess.Durable
 
   @state_version 4
@@ -3759,7 +3761,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           }
 
         {"item/completed",
-         %{"item" => %{"type" => "fileChange", "id" => native, "changes" => [change | _]}}} ->
+         %{
+           "item" =>
+             %{"type" => "fileChange", "id" => native, "changes" => [_ | _] = changes} = item
+         }} ->
           %{
             entry
             | sub:
@@ -3767,8 +3772,8 @@ defmodule HalC2.Codex.ThreadRuntime do
                   entry.sub,
                   native,
                   "file_change",
-                  "completed",
-                  %{"fileName" => change["path"] || "file", "diffStr" => change["diff"] || ""}
+                  command_status(item),
+                  file_fields(changes)
                 )
           }
 
@@ -6232,7 +6237,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         else:
           state
           |> ensure_item(native, :file, fields)
-          |> finish_item(native, command_status(item), &Map.merge(&1, fields))
+          |> finish_item(native, command_status(item), &FileDiff.put(&1, fields))
 
     Map.put(
       state,
@@ -6376,7 +6381,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # A change's fields: every file it touches is listed on the item (a rename under its
   # new path, with where it came from), not only the first, and `diffStr` carries every
-  # file's diff, as the clients render that one string. None for a change with no files.
+  # file's diff, as the clients render that one string, counted when it reads as a patch.
+  # None for a change with no files.
   defp file_fields([]), do: %{}
 
   defp file_fields(changes) do
@@ -6395,7 +6401,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Enum.map(fn {change, detail} -> file_diff(change, detail) end)
       |> Enum.join()
 
-    %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+    fields = %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+
+    case FileDiff.patch(diff, nil) do
+      {_diff, added, removed} ->
+        Map.merge(fields, %{"additions" => added, "deletions" => removed})
+
+      nil ->
+        fields
+    end
   end
 
   # Codex sends each change's `diff` without file headers: bare `@@` hunks for
@@ -6405,8 +6419,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # an add or delete has none of) and its content becomes a `+`/`-` hunk.
   defp file_diff(change, detail) do
     raw = if is_binary(change["diff"]), do: change["diff"], else: ""
-    path = detail["path"]
-    old = detail["oldPath"] || path
+    # Quoted as git quotes one, so that no path can start a header of its own.
+    new_path = GitHub.quote_path("b/" <> detail["path"])
+    old_path = GitHub.quote_path("a/" <> (detail["oldPath"] || detail["path"]))
 
     body =
       case detail["operation"] do
@@ -6419,9 +6434,9 @@ defmodule HalC2.Codex.ThreadRuntime do
       ""
     else
       """
-      diff --git a/#{old} b/#{path}
-      --- #{if detail["operation"] == "add", do: "/dev/null", else: "a/" <> old}
-      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: "b/" <> path}
+      diff --git #{old_path} #{new_path}
+      --- #{if detail["operation"] == "add", do: "/dev/null", else: old_path}
+      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: new_path}
       """ <> if(String.ends_with?(body, "\n"), do: body, else: body <> "\n")
     end
   end

@@ -9,6 +9,11 @@
 //
 // A row is {kind: "directory" | "file", name, path, depth, additions,
 // deletions, expanded}; a file's path is the one it came with.
+//
+// "/" is the only separator: the paths come from git (`git diff --numstat -z`
+// and `git diff-tree --name-status -z`, HalC2.Checkpoint), which writes "/" on
+// every platform, so a backslash in a path is part of a POSIX file's name and must
+// not split it (upstream #35075).
 
 function byName(a, b) {
     return a.name.localeCompare(b.name);
@@ -37,7 +42,7 @@ function nodesOf(directory) {
 function tree(files) {
     const root = { path: "", directories: new Map(), files: [] };
     for (const file of files) {
-        const segments = String(file.path ?? "").replace(/\\/g, "/").split("/").filter(segment => segment.length > 0);
+        const segments = String(file.path ?? "").split("/").filter(segment => segment.length > 0);
         if (segments.length === 0)
             continue;
         const name = segments.pop();
@@ -91,5 +96,5 @@ function rows(files, allExpanded, overrides) {
 }
 
 function hasFolders(files) {
-    return files.some(file => /[/\\]/.test(String(file.path ?? "")));
+    return files.some(file => String(file.path ?? "").includes("/"));
 }

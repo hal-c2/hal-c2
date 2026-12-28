@@ -38,6 +38,8 @@ interface Fixture {
 
 export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
+  /** What the MC keeps of each file change's diff, by its item. */
+  fileDiffs?: Record<string, string>;
 }
 
 export const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
@@ -155,6 +157,32 @@ export async function sync(ctx: TurnWorld): Promise<void> {
   ctx.thread = next;
   ctx.fake!.emitThread(next, ctx.page);
   await settle();
+}
+
+/**
+ * A file change as the MC sends it: with `hasDiff` and its counts in place of the diff, which
+ * `getFileChangeDiff` answers with.
+ */
+export async function addFileChange(
+  ctx: TurnWorld,
+  diff: string,
+  fields: Fields = {},
+): Promise<string> {
+  const starting = (mark: string) =>
+    diff.split("\n").filter((row) => row.startsWith(mark) && !row.startsWith(mark.repeat(3)));
+  const id = await addItem(ctx, "file_change", {
+    hasDiff: true,
+    additions: starting("+").length,
+    deletions: starting("-").length,
+    ...fields,
+  });
+  ctx.fileDiffs = { ...ctx.fileDiffs, [id]: diff };
+  ctx.fake!.override("getFileChangeDiff", async (_thread, item) => {
+    const kept = ctx.fileDiffs![item];
+    if (kept === undefined) throw new Error("That tool call has no diff in this thread.");
+    return kept;
+  });
+  return id;
 }
 
 /** Change the thread's own fields (interaction mode, …) and stream it. */

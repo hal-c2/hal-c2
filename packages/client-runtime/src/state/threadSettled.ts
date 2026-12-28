@@ -101,49 +101,64 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly pendingUserInputAt?: string | null;
 }
 
-/**
- * Whether the thread waits on a question the user has not snoozed over: one asked before
- * the snooze waits in the snoozed thread, a newer one wakes it (the MC's
- * `Settlement.snoozed?/2`).
- */
-function hasNewQuestion(shell: ThreadSnoozeShell): boolean {
-  if (!shell.hasPendingUserInput) return false;
-  if (shell.snoozedAt == null || shell.pendingUserInputAt == null) return true;
-  return !(Date.parse(shell.pendingUserInputAt) <= Date.parse(shell.snoozedAt));
+/** The thread's last run, under either of the names a shell gives it. */
+function latestRunOf(shell: QueuedThreadShell): SettlementRunLike | null {
+  return shell.latestRun ?? shell.latestTurn ?? null;
 }
 
 /**
- * A snoozed thread "raises its hand" when something happens that outranks
- * the user's snooze: the agent is blocked on them (an approval, or a question
- * asked since), the session failed, or a run completed after the snooze was set — the
- * v1 taste of event-based snooze ("something happened" wakes early).
+ * Whether the row's status is `failed`: the shell carries it on the run
+ * ("error" in the older run vocabulary), and on the runtime for a thread
+ * that has no run to carry it.
+ */
+function threadFailed(shell: QueuedThreadShell): boolean {
+  const latestRun = latestRunOf(shell);
+  if (latestRun !== null) return latestRun.state === "error" || latestRun.status === "failed";
+  const runtime = shell.runtime ?? shell.session ?? null;
+  return runtime?.status === "error" || runtime?.status === "failed";
+}
+
+/**
+ * Whether the pending question is one the user snoozed over: it waits in the
+ * snoozed thread, where a question asked since wakes it.
+ */
+function questionSnoozedOver(shell: ThreadSnoozeShell): boolean {
+  if (!shell.hasPendingUserInput) return false;
+  if (shell.snoozedAt == null || shell.pendingUserInputAt == null) return false;
+  return Date.parse(shell.pendingUserInputAt) <= Date.parse(shell.snoozedAt);
+}
+
+/**
+ * A snoozed thread "raises its hand" when something outranks the user's
+ * snooze: the agent is blocked on them (an approval, or a question asked
+ * since), or a run failed after they snoozed. A run that finished,
+ * was interrupted or cancelled is not that news (upstream #22202), and
+ * neither is a failure the thread already carried when it was snoozed.
  * Raising a hand never clears the server-side snooze fields; it only stops
  * the thread from classifying as snoozed.
+ *
+ * The MC's `HalC2.Orchestration.Settlement.snoozed?/2` decides the same
+ * thing from the same row, and the two have to agree: where they differ the
+ * thread reads active in the client while the MC keeps it shelved.
  */
 export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
-  if (shell.hasPendingApprovals || hasNewQuestion(shell)) return true;
-  const runtime = shell.runtime ?? shell.session ?? null;
-  const latestRun = shell.latestRun ?? shell.latestTurn ?? null;
-  // Only a FRESH failure raises the hand: a thread snoozed while already
-  // failed stays snoozed — that snooze was the user saying "I saw it, not
-  // now". session.updatedAt stamps the status edge, so an error newer than
-  // the snooze is new information.
-  if (
-    (runtime?.status === "error" || runtime?.status === "failed") &&
-    (shell.snoozedAt == null ||
-      (runtime.updatedAt != null && Date.parse(runtime.updatedAt) > Date.parse(shell.snoozedAt)))
-  ) {
+  if ((shell.hasPendingApprovals || shell.hasPendingUserInput) && !questionSnoozedOver(shell)) {
     return true;
   }
-  if (
-    shell.snoozedAt != null &&
-    (latestRun?.state === "completed" || latestRun?.status === "completed") &&
-    latestRun.completedAt != null &&
-    Date.parse(latestRun.completedAt) > Date.parse(shell.snoozedAt)
-  ) {
-    return true;
-  }
-  return false;
+  if (!threadFailed(shell)) return false;
+  // A failure the user never snoozed over.
+  if (shell.snoozedAt == null) return true;
+  const snoozedAt = Date.parse(shell.snoozedAt);
+  const latestRun = latestRunOf(shell);
+  // Only the failure a run ended on after the snooze, and only from a run
+  // that was not already going before it: the user snoozed on whatever that
+  // older run was doing. updatedAt moves with every metadata update, so by
+  // it a rename reads as a fresh failure (upstream #30063); the run's own
+  // times are the ones that say when.
+  if (latestRun?.completedAt == null) return false;
+  if (!(Date.parse(latestRun.completedAt) > snoozedAt)) return false;
+  const beganAt = latestRun.startedAt ?? latestRun.requestedAt ?? null;
+  return beganAt == null || Date.parse(beganAt) > snoozedAt;
 }
 
 /**
@@ -213,17 +228,16 @@ export function threadWokeAt(
   // indicator the user already cleared by visiting (snoozedUntil is newer
   // than that visit's lastVisitedAt).
   if (threadRaisedHandWhileSnoozed(shell)) {
-    const latestRun = shell.latestRun ?? shell.latestTurn ?? null;
-    const runtime = shell.runtime ?? shell.session ?? null;
-    if (
-      shell.snoozedAt != null &&
-      (latestRun?.state === "completed" || latestRun?.status === "completed") &&
-      latestRun.completedAt != null &&
-      Date.parse(latestRun.completedAt) > Date.parse(shell.snoozedAt)
-    ) {
-      return latestRun.completedAt;
+    // The run's failure comes before the question: one the user snoozed
+    // over is older than the snooze and would read as already seen.
+    const sinceTheSnooze = (at: string | null | undefined): at is string =>
+      at != null && (shell.snoozedAt == null || Date.parse(at) > Date.parse(shell.snoozedAt));
+    const ended = latestRunOf(shell)?.completedAt;
+    if (threadFailed(shell) && sinceTheSnooze(ended)) return ended;
+    if (shell.hasPendingUserInput && sinceTheSnooze(shell.pendingUserInputAt)) {
+      return shell.pendingUserInputAt;
     }
-    return runtime?.updatedAt ?? shell.snoozedAt ?? null;
+    return (shell.runtime ?? shell.session ?? null)?.updatedAt ?? shell.snoozedAt ?? null;
   }
   // No raised hand: woke iff the timer elapsed (still-snoozed → null).
   return wakeAtMs <= Date.parse(options.now) ? shell.snoozedUntil : null;

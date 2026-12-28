@@ -16,6 +16,7 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   import HalC2.Mcp.Tools,
     only: [
+      in_turn: 1,
       command_id: 0,
       live: 1,
       message_run: 2,
@@ -27,6 +28,7 @@ defmodule HalC2.Mcp.Tools.Threads do
       machines: 0,
       project_row: 1,
       stream: 1,
+      own_mode: 2,
       text_page: 3,
       thread: 1,
       thread_link: 2,
@@ -135,7 +137,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   def run("create_threads", args, %{row: me} = caller) do
     with :ok <- live(caller),
          :ok <- batch_size(args["threads"]) do
-      parent = thread(me["id"])
+      parent = in_turn(thread(me["id"]))
 
       providers =
         HalC2.Environment.providers_for_targets(
@@ -334,6 +336,7 @@ defmodule HalC2.Mcp.Tools.Threads do
         "senderThreadId" => caller.row["id"],
         "text" => args["message"] || "",
         "attachments" => attachments,
+        "interactionMode" => own_mode(row["id"], caller.row),
         "createdBy" => "agent",
         "creationSource" => "mcp"
       }

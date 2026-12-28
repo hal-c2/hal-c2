@@ -59,6 +59,8 @@ defmodule HalC2.Orchestration.Delegation do
       |> Enum.filter(&(&1["status"] in @active))
       |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end)
 
+    caller = thread && Entities.in_run(thread, run)
+
     with :ok <- task_given(input["task"]),
          :ok <- if(run && run["providerInstanceId"] == instance, do: :ok, else: not_active()),
          :new <- repeated(parent, thread, instance, input),
@@ -66,8 +68,8 @@ defmodule HalC2.Orchestration.Delegation do
          {:ok, runtime} <- mode(thread["runtimeMode"], input["runtimeMode"], :runtime),
          {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, input["runtimeMode"], selection),
          {:ok, interaction} <-
-           mode(thread["interactionMode"], input["interactionMode"], :interaction),
-         {:ok, workspace} <- resolve_workspace(thread, input["workspace"]) do
+           mode(caller["interactionMode"], input["interactionMode"], :interaction),
+         {:ok, workspace} <- resolve_workspace(caller, input["workspace"]) do
       task_id =
         request_task_id(thread["id"], input["clientRequestId"]) ||
           "node:subagent:" <> HalC2.Environment.uuid4()
@@ -146,12 +148,13 @@ defmodule HalC2.Orchestration.Delegation do
              else: {:error, "parent_not_active", "Parent run #{run_id} is not active."}
            ),
          :ok <- parent_node(parent, run, command["parentNodeId"]),
+         caller = Entities.in_run(thread, run),
          {:ok, runtime} <- mode(thread["runtimeMode"], command["runtimeMode"], :runtime),
          {:ok, interaction} <-
-           mode(thread["interactionMode"], command["interactionMode"], :interaction),
+           mode(caller["interactionMode"], command["interactionMode"], :interaction),
          selection = command["modelSelection"] || thread["modelSelection"],
          {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, command["runtimeMode"], selection),
-         {:ok, workspace} <- resolve_workspace(thread, command["workspace"]) do
+         {:ok, workspace} <- resolve_workspace(caller, command["workspace"]) do
       with {:ok, _task_id} <-
              start(thread, run, %{
                "task" => command["task"],

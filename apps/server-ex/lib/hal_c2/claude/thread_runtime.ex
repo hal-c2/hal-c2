@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{AgentFiles, Budget}
+  alias HalC2.Claude.{AgentFiles, Budget, FilePatch}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -1193,7 +1193,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: {:noreply, Durable.save_due(state, &flush(&1, :timer))}
 
   def handle_info({:claude, _session, {:message, message}}, state) do
-    message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
+    stopped = state.turn != nil and state.interrupted
+    message = message |> FilePatch.mark() |> result_meta(stopped) |> arrived()
     message = owing(message, state)
     state = state |> budget(message) |> steer_heard(message) |> activity(message)
     {:noreply, receive_message(message, state)}
@@ -6234,8 +6235,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       {kind, tools} ->
         status = result_status(result)
-        field = result_field(kind)
-        fields = if field, do: %{field => result_text(result["content"])}, else: %{}
+        fields = result_fields(kind, status, result)
 
         fields =
           if kind == :tool,
@@ -6430,11 +6430,14 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp viewed_image_path(_name, _input), do: nil
 
-  # Where a tool's result goes on its item.
-  defp result_field(:command), do: "output"
-  defp result_field(:file), do: "diffStr"
-  defp result_field(:tool), do: "output"
-  defp result_field(_kind), do: nil
+  # What a tool's result puts on its item.
+  defp result_fields(kind, _status, result) when kind in [:command, :tool],
+    do: %{"output" => result_text(result["content"])}
+
+  defp result_fields(:file, status, result),
+    do: FilePatch.ended(status, result_text(result["content"]), result)
+
+  defp result_fields(_kind, _status, _result), do: %{}
 
   # Claude marks a tool call it did not run, one an explicit steer cut short say, in the
   # message's `tool_result_meta`; each result carries its mark, and a call Claude did not
@@ -6564,11 +6567,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           state,
           tool_id,
           status,
-          fn entity ->
-            if field = result_field(kind),
-              do: entity |> Map.put(field, output) |> Map.merge(images),
-              else: entity
-          end,
+          &(&1 |> Map.merge(result_fields(kind, status, result)) |> Map.merge(images)),
           if(kind == :web, do: %{"output" => output}, else: %{})
         )
     end

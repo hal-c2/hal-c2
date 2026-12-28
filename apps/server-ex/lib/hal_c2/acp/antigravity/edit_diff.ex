@@ -7,11 +7,12 @@ defmodule HalC2.Acp.Antigravity.EditDiff do
   """
 
   alias HalC2.Acp.Antigravity.{ClientFiles, Protocol}
-  alias HalC2.PullRequests.GitHub
+  alias HalC2.Orchestration.FileDiff
 
   @max_text 256 * 1024
   @max_diff 64_000
-  @context 3
+  # Room for any file `ClientFiles.before_edit/2` reads, before and after.
+  @max_file 3 * 1024 * 1024
 
   @doc """
   The `file_change` fields of an edit that has not run yet (`diffStr`, a unified diff, and
@@ -30,11 +31,10 @@ defmodule HalC2.Acp.Antigravity.EditDiff do
          {:ok, path, before} <- ClientFiles.before_edit(cwd, requested),
          text = lf(before || ""),
          {:ok, edited} <- replace(text, chunks),
-         ops = ops(lines(text), lines(edited)),
-         {added, removed} when added + removed > 0 <- {count(ops, :ins), count(ops, :del)},
-         diff = header(path, before) <> hunks(ops),
+         change = FileDiff.change(path, before && text, edited, @max_file),
+         %{"diffStr" => diff} = fields <- FileDiff.fields([change]),
          true <- String.length(diff) <= @max_diff do
-      %{"diffStr" => diff, "additions" => added, "deletions" => removed}
+      fields
     else
       _ -> nil
     end
@@ -147,86 +147,5 @@ defmodule HalC2.Acp.Antigravity.EditDiff do
     end
   end
 
-  # --- the diff ---------------------------------------------------------------------
-
   defp lf(text), do: String.replace(text, "\r\n", "\n")
-
-  # Each line with its own end, which the last may not have.
-  defp lines(text), do: Regex.scan(~r/[^\n]*\n|[^\n]+/, text) |> Enum.map(&hd/1)
-
-  # The changed lines among the ones around them, each `{op, line, old_no, new_no}`. What
-  # comes before the first change and after the last is not compared again.
-  defp ops(before, edited) do
-    {head, before, edited} = common(before, edited, [])
-    {tail, before, edited} = common(Enum.reverse(before), Enum.reverse(edited), [])
-    skipped = max(length(head) - @context, 0)
-
-    middle = HalC2.Space.Merge.diff(Enum.reverse(before), Enum.reverse(edited))
-    around = [eq: head |> Enum.take(@context) |> Enum.reverse()]
-
-    {ops, _next} =
-      for(
-        {op, lines} <- around ++ middle ++ [eq: Enum.take(tail, @context)],
-        line <- lines,
-        do: {op, line}
-      )
-      |> Enum.map_reduce({skipped + 1, skipped + 1}, fn {op, line}, {old, new} ->
-        next = {if(op == :ins, do: old, else: old + 1), if(op == :del, do: new, else: new + 1)}
-        {{op, line, old, new}, next}
-      end)
-
-    ops
-  end
-
-  # The lines both start with, last first, and what follows them in each.
-  defp common([line | before], [line | edited], head), do: common(before, edited, [line | head])
-  defp common(before, edited, head), do: {head, before, edited}
-
-  defp count(ops, op), do: Enum.count(ops, &(elem(&1, 0) == op))
-
-  # The clients read a file's paths from its `---` and `+++` lines, quoted as git does.
-  defp header(path, before) do
-    {a, b} = {GitHub.quote_path("a/" <> path), GitHub.quote_path("b/" <> path)}
-    old = if before == nil, do: "/dev/null", else: a
-    "diff --git #{a} #{b}\n--- #{old}\n+++ #{b}\n"
-  end
-
-  # Changes with more than twice the context between them are hunks of their own.
-  defp hunks(ops) do
-    ops
-    |> Enum.chunk_by(&(elem(&1, 0) == :eq))
-    |> split([], [])
-    |> Enum.map_join(&hunk/1)
-  end
-
-  defp split([], hunk, done), do: Enum.reverse([hunk | done])
-
-  defp split([[{:eq, _, _, _} | _] = same | rest], hunk, done)
-       when length(same) > 2 * @context and hunk != [] and rest != [] do
-    next = Enum.take(same, -@context)
-    split(rest, next, [hunk ++ Enum.take(same, @context) | done])
-  end
-
-  defp split([lines | rest], hunk, done), do: split(rest, hunk ++ lines, done)
-
-  defp hunk([{_, _, old, new} | _] = ops) do
-    olds = length(ops) - count(ops, :ins)
-    news = length(ops) - count(ops, :del)
-
-    # A side with no lines is named by the line before it.
-    "@@ -#{if(olds == 0, do: old - 1, else: old)},#{olds} " <>
-      "+#{if(news == 0, do: new - 1, else: new)},#{news} @@\n" <>
-      Enum.map_join(ops, fn {op, line, _, _} -> sign(op) <> ended(line) end)
-  end
-
-  defp sign(:eq), do: " "
-  defp sign(:del), do: "-"
-  defp sign(:ins), do: "+"
-
-  defp ended(line),
-    do:
-      if(String.ends_with?(line, "\n"),
-        do: line,
-        else: line <> "\n\\ No newline at end of file\n"
-      )
 end

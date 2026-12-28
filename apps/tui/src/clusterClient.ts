@@ -548,6 +548,8 @@ export function makeClusterClient(
       clientForThread(threadId).getFullThreadDiff(threadId, toTurnCount),
     getCommandOutput: (threadId, ...rest) =>
       clientForThread(threadId).getCommandOutput(threadId, ...rest),
+    getFileChangeDiff: (threadId, itemId) =>
+      clientForThread(threadId).getFileChangeDiff(threadId, itemId),
     searchThread: (input) => clientForThread(input.threadId).searchThread(input),
     listPreviews: (threadId) => clientForThread(threadId).listPreviews(threadId),
     openPreview: (threadId, url) => clientForThread(threadId).openPreview(threadId, url),

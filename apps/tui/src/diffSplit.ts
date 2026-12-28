@@ -160,8 +160,9 @@ function pathForSection(lines: ReadonlyArray<string>): string {
 function changeOfSection(lines: ReadonlyArray<string>): DiffChange | null {
   for (const line of lines) {
     if (line.startsWith("@@")) break;
-    if (line.startsWith("new file mode ")) return "added";
-    if (line.startsWith("deleted file mode ")) return "deleted";
+    // A tool call's own diff has no mode lines: the missing side says it.
+    if (line.startsWith("new file mode ") || line === "--- /dev/null") return "added";
+    if (line.startsWith("deleted file mode ") || line === "+++ /dev/null") return "deleted";
     if (line.startsWith("rename from ")) return "renamed";
   }
   return null;
