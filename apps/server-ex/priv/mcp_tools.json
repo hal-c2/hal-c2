@@ -4714,7 +4714,7 @@
   },
   {
     "name": "hal_c2_page_list",
-    "description": "List the Spaces of this environment and the pages in each, outside the trash. Pages are shared documents the user and agents write together.",
+    "description": "List the Spaces of this environment and the pages and slide decks in each, outside the trash. They are shared documents the user and agents write together.",
     "inputSchema": {
       "type": "object",
       "properties": { "spaceId": { "type": "string", "description": "Only this Space." } },

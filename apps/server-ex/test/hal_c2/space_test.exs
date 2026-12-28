@@ -6,7 +6,7 @@ defmodule HalC2.SpaceTest do
   use ExUnit.Case
 
   alias HalC2.{Space, Streams}
-  alias HalC2.Space.{Blocks, Decks, ImageFile, Images, Markdown, Order}
+  alias HalC2.Space.{Blocks, Decks, ImageFile, Images, Markdown, Order, PageAgent}
 
   # A one-pixel PNG, as a client sends an image inline.
   @image %{
@@ -295,6 +295,122 @@ defmodule HalC2.SpaceTest do
 
       assert %{"status" => "failed"} = page_agent(space, page)
       assert Path.wildcard(Path.join(HalC2.Attachments.dir(), "*")) == []
+    end
+  end
+
+  describe "the agent asked from a comment or on a deck" do
+    # Launches go to the test and stay open, so an agent asked is still at work.
+    setup do
+      test = self()
+
+      Application.put_env(:hal_c2, :page_agent_launch, fn input ->
+        send(test, {:launched, input})
+        receive do: (:never -> {:ok, nil})
+      end)
+
+      on_exit(fn -> Application.delete_env(:hal_c2, :page_agent_launch) end)
+
+      where = %{project_id: nil, model: nil, runtime_mode: nil, interaction_mode: nil}
+      %{target: fn _ -> {:ok, where} end}
+    end
+
+    test "only words after a leading @agent ask one" do
+      for body <- ["@agent reword this", "  @Agent, reword", "@agent"],
+          do: assert(Space.PageAgent.asks?(body))
+
+      for body <- ["reword this", "ask @agent", "@agents reword", "mail@agent", "", nil],
+          do: refute(Space.PageAgent.asks?(body))
+    end
+
+    test "the comment and the ask are one step, and the agent is told which to answer", ctx do
+      page = page!(ctx.space, "Roadmap")
+      block = block!(ctx.space, page, "Draft")
+      seq = Streams.sequence(Space.stream_id(ctx.space))
+      body = "@agent reword this"
+
+      assert {:ok, comment} =
+               PageAgent.ask_in_comment(ctx.space, page, block, body, Space.user(), ctx.target)
+
+      assert %{"body" => ^body, "blockId" => ^block, "resolvedAt" => nil} = comment
+      assert Streams.sequence(Space.stream_id(ctx.space)) == seq + 2
+
+      assert %{"status" => "running", "request" => "reword this", "commentId" => id} =
+               page_agent(ctx.space, page)
+
+      assert id == comment["id"]
+      assert_receive {:launched, %{"spacePage" => asked_on, "initialMessage" => message}}
+      assert asked_on == %{"spaceId" => ctx.space, "pageId" => page}
+      assert String.starts_with?(message["text"], "reword this\n\n")
+
+      for known <- [
+            "(commentId #{id}) on the block #{block}, which reads:\n\nDraft\n\n",
+            "hal_c2_page_comment_reply",
+            "(pageId #{page})"
+          ],
+          do: assert(message["text"] =~ known)
+    end
+
+    test "an ask that is refused leaves no comment waiting for an agent", ctx do
+      page = page!(ctx.space, "Roadmap")
+
+      ask =
+        &PageAgent.ask_in_comment(ctx.space, page, &1, &2, Space.user(), ctx.target)
+
+      none = fn -> Space.page(ctx.space, page) |> elem(1) |> Map.fetch!(:comments) end
+
+      assert {:error, :invalid, "Say what the agent should do."} = ask.(nil, " @agent ")
+      assert {:error, :not_found, _} = ask.("elsewhere", "@agent reword this")
+      assert none.() == []
+
+      {:ok, _} = PageAgent.ask(ctx.space, page, "tidy", %{}, ctx.target)
+      assert {:error, :invalid, "An agent is already working" <> _} = ask.(nil, "@agent reword")
+      assert none.() == []
+      assert page_agent(ctx.space, page)["request"] == "tidy"
+
+      {:ok, _} = Space.trash_page(ctx.space, page)
+      assert {:error, :trashed, _} = ask.(nil, "@agent reword this")
+    end
+
+    test "a deck has one agent at a time, noted as it edits and gone with the deck", ctx do
+      {:ok, %{"id" => deck}} = Space.create_deck(ctx.space, "Launch")
+      ask = &PageAgent.ask_deck(ctx.space, deck, &1, %{}, ctx.target)
+
+      assert {:ok, %{"deckId" => ^deck, "threadId" => thread, "edited" => false}} =
+               ask.("@agent tighten these")
+
+      assert_receive {:launched, %{"spaceDeck" => asked_on} = input}
+      assert asked_on == %{"spaceId" => ctx.space, "deckId" => deck}
+      refute Map.has_key?(input, "spacePage")
+      assert input["initialMessage"]["text"] =~ "(deckId #{deck})"
+
+      assert {:error, :invalid, "An agent is already working on this deck." <> _} = ask.("again")
+      assert {:error, :invalid, _} = Space.dismiss_page_agent(ctx.space, deck)
+
+      # Someone else's edit is not its own.
+      {:ok, _} = Space.insert_slide(ctx.space, deck, %{}, :last, Space.agent("another"))
+      refute deck_agent(ctx.space, deck)["edited"]
+      {:ok, _} = Space.insert_slide(ctx.space, deck, %{}, :last, Space.agent(thread, "run-1"))
+      assert deck_agent(ctx.space, deck)["edited"]
+
+      {:ok, _} = Space.trash_deck(ctx.space, deck)
+      {:ok, _} = Space.delete_deck(ctx.space, deck)
+      assert deck_agent(ctx.space, deck) == nil
+    end
+
+    test "a deck in the trash or not there has no agent", ctx do
+      {:ok, %{"id" => deck}} = Space.create_deck(ctx.space, "Launch")
+      {:ok, _} = Space.trash_deck(ctx.space, deck)
+      ask = &PageAgent.ask_deck(ctx.space, &1, "tighten these", %{}, ctx.target)
+
+      assert {:error, :trashed, _} = ask.(deck)
+      assert {:error, :not_found, _} = ask.("elsewhere")
+      assert {:error, :not_found, _} = Space.stop_page_agent(ctx.space, deck)
+      refute_received {:launched, _}
+    end
+
+    defp deck_agent(space, deck) do
+      {:ok, state} = Space.state(space)
+      HalC2.StreamState.get(state, "deckAgent")[deck]
     end
   end
 
@@ -617,6 +733,42 @@ defmodule HalC2.SpaceTest do
       assert {:ok, %{"resolvedAt" => nil}} = Space.reopen_comment(space, id)
       assert {:error, :invalid, _} = Space.add_comment(space, page, nil, " ")
     end
+
+    test "an answer joins the thread of the first comment, and resolves with it",
+         %{space: space} do
+      page = page!(space, "Roadmap")
+      block = block!(space, page, "Draft")
+      {:ok, %{"id" => first}} = Space.add_comment(space, page, block, "Why?")
+      {:ok, %{"id" => other}} = Space.add_comment(space, page, block, "And this?")
+      author = Space.agent("thread-1")
+
+      assert {:ok, %{"replyTo" => ^first, "blockId" => ^block, "author" => ^author} = answer} =
+               Space.reply_to_comment(space, first, " Because. ", author)
+
+      assert answer["body"] == "Because."
+
+      # An answer to an answer is in the same thread; one starting `@agent` is only words.
+      assert {:ok, %{"replyTo" => ^first}} =
+               Space.reply_to_comment(space, answer["id"], "@agent go on", author)
+
+      assert page_agent(space, page) == nil
+
+      resolved = fn ->
+        {:ok, %{comments: comments}} = Space.page(space, page)
+        for c <- comments, c["resolvedAt"], into: MapSet.new(), do: c["replyTo"] || c["id"]
+      end
+
+      {:ok, %{"id" => ^first}} = Space.resolve_comment(space, first)
+      assert resolved.() == MapSet.new([first])
+      {:ok, _} = Space.reopen_comment(space, first)
+      assert resolved.() == MapSet.new()
+      refute other in resolved.()
+
+      assert {:error, :invalid, _} = Space.reply_to_comment(space, first, " ", author)
+      assert {:error, :not_found, _} = Space.reply_to_comment(space, "elsewhere", "Hm", author)
+      {:ok, _} = Space.trash_page(space, page)
+      assert {:error, :trashed, _} = Space.reply_to_comment(space, first, "Late", author)
+    end
   end
 
   describe "decks" do
@@ -701,6 +853,26 @@ defmodule HalC2.SpaceTest do
       assert {:ok, _} = Space.update_slide(space, slide["id"], %{"title" => "", "body" => ""})
       assert {:error, :invalid, _} = Space.update_slide(space, slide["id"], %{"title" => 1})
       assert Streams.sequence(Space.stream_id(space)) == seq
+    end
+
+    test "a deck and its slides say who made them and who changed them last", %{space: space} do
+      agent = Space.agent("thread-1")
+      user = Space.user()
+      {:ok, deck} = Space.create_deck(space, "Pitch", agent)
+      assert %{"createdBy" => ^agent, "updatedBy" => ^agent} = deck
+      [slide] = slides(space, deck["id"])
+      assert %{"createdBy" => ^agent, "updatedBy" => ^agent} = slide
+
+      {:ok, slide} = Space.update_slide(space, slide["id"], %{"title" => "One"})
+      assert %{"createdBy" => ^agent, "updatedBy" => ^user} = slide
+      # The words it has already are no edit, so the user's name stays.
+      {:ok, same} = Space.update_slide(space, slide["id"], %{"title" => "One"}, agent)
+      assert same["updatedBy"] == user
+
+      # A deleted slide cannot say who took it, so the deck does.
+      {:ok, _} = Space.delete_slide(space, slide["id"])
+      {:ok, %{deck: deck, slides: []}} = Space.deck(space, deck["id"])
+      assert %{"createdBy" => ^agent, "updatedBy" => ^user} = deck
     end
 
     test "a Space with a deck, even in the trash, is not deleted", %{space: space} do

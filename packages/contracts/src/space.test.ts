@@ -5,11 +5,16 @@ import {
   SpaceAuthor,
   SpaceBlockInsertInput,
   SpaceBlockMoveInput,
+  SpaceComment,
   SpaceCreateInput,
+  SpaceDeck,
+  SpaceDeckAgent,
+  SpaceDeckAskAgentInput,
   SpaceDeckCreateInput,
   SpaceFilesListResult,
   SpacePageAskAgentInput,
   SpacePageScheduleSetInput,
+  SpaceSlide,
   SpaceSlideMoveInput,
 } from "./space.ts";
 
@@ -17,6 +22,11 @@ const decodeCreate = Schema.decodeSync(SpaceCreateInput);
 const decodeMove = Schema.decodeUnknownSync(SpaceBlockMoveInput);
 const decodeAuthor = Schema.decodeUnknownSync(SpaceAuthor);
 const decodeDeck = Schema.decodeUnknownSync(SpaceDeckCreateInput);
+const decodeComment = Schema.decodeUnknownSync(SpaceComment);
+const decodeDeckEntity = Schema.decodeUnknownSync(SpaceDeck);
+const decodeSlide = Schema.decodeUnknownSync(SpaceSlide);
+const decodeDeckAsk = Schema.decodeUnknownSync(SpaceDeckAskAgentInput);
+const decodeDeckAgent = Schema.decodeUnknownSync(SpaceDeckAgent);
 const decodeSlideMove = Schema.decodeUnknownSync(SpaceSlideMoveInput);
 const decodeAsk = Schema.decodeUnknownSync(SpacePageAskAgentInput);
 const decodeInsert = Schema.decodeUnknownSync(SpaceBlockInsertInput);
@@ -70,6 +80,45 @@ describe("Space contracts", () => {
     );
     expect(() => decodeInsert({ ...at, kind: "image", url: "a (b).png" })).toThrow();
     expect(() => decodeInsert({ ...at, kind: "image", url: "space-image:abc" })).toThrow();
+  });
+
+  it("reads comments, decks and slides from an MC that names no thread or author", () => {
+    const at = { createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:00.000Z" };
+    const author = { type: "user" };
+    const comment = { ...at, id: "c", pageId: "p", blockId: null, body: "Why?", author };
+    const first = decodeComment({ ...comment, resolvedAt: null });
+    expect(first).not.toHaveProperty("replyTo");
+    expect(decodeComment({ ...comment, resolvedAt: null, replyTo: "c0" })).toHaveProperty(
+      "replyTo",
+      "c0",
+    );
+    const deck = { ...at, id: "d", spaceId: "s", title: "Pitch", trashedAt: null };
+    expect(decodeDeckEntity(deck)).not.toHaveProperty("updatedBy");
+    const slide = { ...at, id: "x", deckId: "d", title: "One", body: "", order: "i" };
+    expect(decodeSlide(slide)).not.toHaveProperty("updatedBy");
+    const by = { type: "agent", threadId: "t1" };
+    expect(decodeSlide({ ...slide, createdBy: author, updatedBy: by }).updatedBy).toEqual(
+      by as never,
+    );
+  });
+
+  it("asks an agent on a deck as on a page, and names the deck in what it says", () => {
+    const ask = { spaceId: "s", deckId: "d", request: "tighten these" };
+    expect(decodeDeckAsk(ask)).toEqual(ask as never);
+    expect(() => decodeDeckAsk({ ...ask, request: undefined })).toThrow();
+    const agent = {
+      id: "d",
+      deckId: "d",
+      threadId: "t1",
+      request: "tighten these",
+      status: "running",
+      edited: false,
+      error: null,
+      startedAt: "2026-12-28T00:00:00.000Z",
+      endedAt: null,
+    };
+    expect(decodeDeckAgent(agent).deckId as string).toBe("d");
+    expect(() => decodeDeckAgent({ ...agent, deckId: undefined })).toThrow();
   });
 
   it("names the thread of an agent author", () => {

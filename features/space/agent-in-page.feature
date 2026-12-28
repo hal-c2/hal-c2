@@ -391,8 +391,8 @@ Feature: An agent in a page
       When the user asks "tidy this" on the page "Roadmap"
       Then "Roadmap" says its agent cannot reach the page tools
 
-  @backlog @mc @shared
-  Rule: Still to come
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  Rule: Waiting for the user, comments and decks
 
     Scenario: The page says when its agent waits for the user
       Given the agent of "Roadmap" asks the user for an approval
