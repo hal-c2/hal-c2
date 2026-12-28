@@ -4,14 +4,26 @@ import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import type { TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import { THEME } from "../theme.ts";
-import { buildTimelineState, EMPTY_TIMELINE_VIEW, REST_OF_TURN_KEY } from "./timelineState.ts";
+import {
+  buildTimelineState,
+  EMPTY_TIMELINE_VIEW,
+  REST_OF_TURN_KEY,
+  type TimelineInput,
+  type TimelineState,
+} from "./timelineState.ts";
+
+const NOW_MS = Date.parse("2026-12-28T10:00:00.000Z");
 
 /** The background rows under a turn that has ended, each with the action drawn beside it. */
-function leftRunning(
+const leftRunning = (...input: Parameters<typeof idleTimeline>) =>
+  backgroundRows(idleTimeline(...input));
+
+function idleTimeline(
   tasks: NonNullable<TuiThreadExtras["pendingBackgroundTasks"]>,
   subagents: ReadonlyArray<Record<string, unknown>> = [],
+  over: Partial<TimelineInput> = {},
 ) {
-  const { items } = buildTimelineState({
+  return buildTimelineState({
     detail: {
       id: "thread-1",
       messages: [],
@@ -28,10 +40,14 @@ function leftRunning(
     approvalCount: 0,
     view: EMPTY_TIMELINE_VIEW,
     paneWidth: 80,
-    nowMs: Date.parse("2026-12-28T10:00:00.000Z"),
+    nowMs: NOW_MS,
     palette: THEME,
     emptyHint: "",
+    ...over,
   });
+}
+
+function backgroundRows({ items }: TimelineState) {
   const text = (styled: { readonly chunks: ReadonlyArray<{ readonly text: string }> }) =>
     styled.chunks.map((chunk) => chunk.text).join("");
   return items
@@ -61,6 +77,46 @@ describe("work a finished turn left running", () => {
       ["◌ Background work · 1 running", null],
       ["  monitor · Watch the log", null],
     ]);
+  });
+
+  describe("whose launch is loaded", () => {
+    const monitor = (secondsAgo: number) => ({
+      taskId: "tail",
+      taskType: "monitor",
+      description: "Watch the log",
+      launchId: "call-1",
+      startedAt: new Date(NOW_MS - secondsAgo * 1000).toISOString(),
+      command: "tail -f log/dev.log",
+    });
+
+    it("says how long it has run and opens into its command and the way to the launch", () => {
+      expect(leftRunning([monitor(42)])[1]?.[0]).toBe("  monitor · Watch the log · 42s ▸ details");
+      const open = {
+        view: { ...EMPTY_TIMELINE_VIEW, expandedGroups: new Set(["background:tail"]) },
+      };
+      expect(leftRunning([monitor(42)], [], open).map(([text]) => text)).toEqual([
+        "◌ Background work · 1 running",
+        "  monitor · Watch the log · 42s ▾ hide details",
+        "    tail -f log/dev.log",
+        "    ↑ Go to where it was started",
+      ]);
+    });
+
+    it("is drawn again when a clock changes: each second for a minute, then each minute", () => {
+      const refresh = (...tasks: ReadonlyArray<object>) =>
+        idleTimeline(tasks as Parameters<typeof idleTimeline>[0]).backgroundRefreshInMs;
+      expect(refresh(monitor(42.25))).toBe(750);
+      expect(refresh(monitor(90))).toBe(30_000);
+      expect(refresh(monitor(90), monitor(3_595))).toBe(5_000);
+      expect(refresh({ taskId: "tail", taskType: "monitor" })).toBe(0);
+    });
+  });
+
+  it("offers the way to a launch that may be in an older turn", () => {
+    const task = [{ taskId: "tail", taskType: "monitor", description: "Watch the log" }];
+    expect(leftRunning(task, [], { hasOlderTurns: true })[1]?.[0]).toBe(
+      "  monitor · Watch the log ▸ details",
+    );
   });
 
   describe("when it is subagents", () => {
@@ -140,7 +196,7 @@ describe("a turn that is loaded in part", () => {
       approvalCount: 0,
       view: EMPTY_TIMELINE_VIEW,
       paneWidth: 80,
-      nowMs: Date.parse("2026-12-28T10:00:00.000Z"),
+      nowMs: NOW_MS,
       palette: THEME,
       emptyHint: "",
       ...paging,
