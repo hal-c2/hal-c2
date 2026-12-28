@@ -6,6 +6,7 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
+  resolvePastedPath,
 } from "./path.ts";
 
 describe("path helpers", () => {
@@ -52,4 +53,47 @@ describe("path helpers", () => {
       normalizeProjectPathForComparison("/work/notes"),
     );
   });
+});
+
+describe("resolvePastedPath", () => {
+  it.each([
+    ["Finder, a space", "", "'/Users/me/Monarch Money'", "/Users/me/Monarch Money"],
+    ["Finder, an apostrophe", "", "/Users/me/Bob\\'s\\ Stuff", "/Users/me/Bob's Stuff"],
+    ["Finder, a backslash", "", "/Users/me/a\\\\\\ b", "/Users/me/a\\ b"],
+    ["Explorer, a drive", "", '"C:\\Users\\me\\My Code"', "C:\\Users\\me\\My Code"],
+    ["Explorer, a share", "", '"\\\\host\\share\\My Code"', "\\\\host\\share\\My Code"],
+    ["an apostrophe in double quotes", "", '"/Users/me/Bob\'s Stuff"', "/Users/me/Bob's Stuff"],
+    ["a shell, home-relative", "", "~/Bob\\'s\\ Stuff", "~/Bob's Stuff"],
+    ["surrounding whitespace", "", "  '/Users/me/My Code'\n", "/Users/me/My Code"],
+    ["after a prefilled folder", "~/", "~/'/Users/me/My Code'", "/Users/me/My Code"],
+    ["plain, after a prefilled folder", "~/", "~//Users/me/code", "/Users/me/code"],
+    ["after a Windows folder", "C:\\Users\\", 'C:\\Users\\"D:\\My Code"', "D:\\My Code"],
+    ["a shell's quoted apostrophe", "", "'/Users/me/Bob'\\''s Work'", "/Users/me/Bob's Work"],
+    ["after a clone destination", "~/code/repo", "~/code/repo'/a b'", "/a b"],
+  ])("reads the path copied from %s", (_source, previous, next, expected) => {
+    expect(resolvePastedPath(previous, next)).toBe(expected);
+  });
+
+  it.each([
+    ["typing a separator after a folder", "~/", "~//"],
+    ["deleting", "/Users/me/", "/Users/me"],
+    ["pasting a relative folder", "~/", "~/Documents/code"],
+    ["a longer path after a folder", "/Users/me/", "/Users/me/code"],
+    ["quoted text that is no path", "", "'hello world'"],
+    ["a search ending in a quoted path", "", "find '/tmp/repo'"],
+    ["a quote left open", "", "'/Users/me/My Code"],
+    ["a quote inside the quotes", "", "'/Users/me/it's here'"],
+    ["Windows separators", "", "C:\\Users\\me\\code"],
+    ["a Windows dot folder below home", "", "~/code\\.vscode"],
+  ])("keeps %s", (_case, previous, next) => {
+    expect(resolvePastedPath(previous, next)).toBe(next);
+  });
+
+  it.each(["/Users/me/a\\ b", "'/Users/me/My Code'"])(
+    "leaves %s typed one character at a time",
+    (typed) => {
+      const field = [...typed].reduce((text, char) => resolvePastedPath(text, text + char), "");
+      expect(field).toBe(typed);
+    },
+  );
 });

@@ -18,6 +18,7 @@ async function follow(
   const statuses: string[] = [];
   const menus: string[] = [];
   const opened: string[] = [];
+  const written: Array<{ cwd: string; path: string; contents: string }> = [];
   const pending: Array<Promise<unknown>> = [];
   const kit = {
     client: {
@@ -26,6 +27,9 @@ async function follow(
         return readFile(path);
       },
       searchFiles: async () => ({ paths: found, truncated: false }),
+      writeFile: async (cwd: string, path: string, contents: string) => {
+        written.push({ cwd, path, contents });
+      },
     },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
     status: (message: string) => statuses.push(message),
@@ -40,7 +44,7 @@ async function follow(
     },
   }).dispatch("file.edit", { path, line: null, checkouts: ["/one", "/two"] });
   await Promise.all(pending);
-  return { asked, last: statuses.at(-1), menus, opened };
+  return { asked, last: statuses.at(-1), menus, opened, written };
 }
 
 describe("opening a cited file", () => {
@@ -69,6 +73,18 @@ describe("opening a cited file", () => {
       const { asked, opened } = await follow(() => text("plan"), undefined, path);
       expect([...new Set(asked)]).toEqual([read!]);
       expect(opened).toEqual(["plan"]);
+    }
+  });
+
+  it("saves the edit of one outside the project by its full path", async () => {
+    for (const [path, whole] of [
+      ["/tmp/report/menu.md", "/tmp/report/menu.md"],
+      ["../notes/plan.md", "/notes/plan.md"],
+    ]) {
+      const edit = (file: string) => NodeFSP.writeFile(file, "edited");
+      const { last, written } = await follow(() => text("plan"), edit, path);
+      expect(written).toEqual([{ cwd: "/repo", path: whole!, contents: "edited" }]);
+      expect(last).toBe(`Saved ${whole}.`);
     }
   });
 

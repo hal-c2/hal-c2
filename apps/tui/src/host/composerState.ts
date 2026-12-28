@@ -59,7 +59,7 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
-import { printable } from "../controlCharacters.ts";
+import { pathLine, printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
@@ -797,6 +797,8 @@ export interface Composer {
   readonly sending: () => boolean;
   /** One that `kept` cannot carry on with: the user stays until it is answered. */
   readonly mustAnswer: () => boolean;
+  /** The thread was deleted: drops its draft and what waits to be sent there, with their files. */
+  readonly forgetThread: (threadId: string) => void;
   /** Re-derive after a store change (selection, detail, shell). */
   readonly sync: () => void;
   /** Re-derive after a layout change (compact footer). */
@@ -1405,7 +1407,8 @@ export function createComposer(options: ComposerOptions): Composer {
     for (const { lane, content } of uploads.outgoing())
       hold(content, sentThread(lane) ? null : (threadMachine(lane) ?? ""));
     for (const { file, threadId } of options.answers?.files() ?? [])
-      held.push({ file, place: threadMachine(threadId) ?? "" });
+      if (!deleted.has(threadTarget(threadId)))
+        held.push({ file, place: threadMachine(threadId) ?? "" });
     return held;
   };
   const uploads = createUploads({
@@ -1452,8 +1455,18 @@ export function createComposer(options: ComposerOptions): Composer {
     !draft.editing;
   /** What a draft's text named before it was erased: an undo brings the text back. */
   const erased = new Map<string, Pick<Draft, "references" | "linked">>();
+  /** The drafts of threads that are gone: nothing on its way comes back to one. */
+  const deleted = new Set<string>();
+  const forgetThread = (threadId: string) => {
+    const key = threadTarget(threadId);
+    deleted.add(key);
+    for (const { id, lane } of uploads.outgoing()) if (lane === threadId) uploads.takeBack(id);
+    drafts.delete(key);
+    erased.delete(key);
+    publish();
+  };
   const setDraft = (key: string | null, update: (draft: Draft) => Draft) => {
-    if (!key) return;
+    if (!key || deleted.has(key)) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
     if (isBlank(next)) {
@@ -1902,7 +1915,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const context = page ? pageContext(page) : composerContext(detail);
     const references = referencesIn(draft).map((path) => ({
       path,
-      label: clip(`@${path}`, 28),
+      label: clip(pathLine(`@${path}`), 28),
     }));
     const models = modelsIn(draft.text, namedModels()).map((model) => ({
       token: model.token,
@@ -4224,6 +4237,7 @@ export function createComposer(options: ComposerOptions): Composer {
       },
       handBack: (reason) => {
         over();
+        if (deleted.has(key)) return;
         if (startsOver) fresh.add(key);
         setDraft(key, (current) =>
           current.editing ? giveTo(current, content) : mergeDrafts(content, current),
@@ -6097,6 +6111,7 @@ export function createComposer(options: ComposerOptions): Composer {
         }
       },
     },
+    forgetThread,
     sync,
     relayout: publish,
     chromeRows: (overlay) =>

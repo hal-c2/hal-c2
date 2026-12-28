@@ -3,11 +3,12 @@
 import { expect } from "bun:test";
 import { TextAttributes } from "@opentui/core";
 
+import type { TuiAddProjectState } from "../../../src/host/addProjectState.ts";
 import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/composerState.ts";
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
-import { sectionState } from "../settingsWorld.ts";
+import { listedProjects, sectionState } from "../settingsWorld.ts";
 import {
   block,
   cellAt,
@@ -76,13 +77,15 @@ import {
 import type { TuiPluginTabsState } from "../../../src/host/pluginParts.ts";
 import { select } from "./controls.steps.ts";
 
-interface ThreadsWorld extends World {
+export interface ThreadsWorld extends World {
   /** The thread a scenario is about when a step does not name it. */
   subject?: string;
   /** The list order a scenario captured to compare against. */
   order?: string[];
   /** A scenario about a call that read the thread (timeline-tool-calls.steps.ts) archives or deletes it. */
   threadBecomes?: (state: string) => Promise<void>;
+  /** A scenario about what a deletion does, not about its question: the user says yes to it. */
+  saysYes?: boolean;
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -535,14 +538,25 @@ step("the filter is cleared and every thread is listed again", async (ctx: World
   );
 });
 
+/** The threads in the sidebar, or the projects of the Projects settings page open over it. */
 step("only {string} is listed", async (ctx: World, title: string) => {
+  if (sectionState(ctx).open) {
+    expect(listedProjects(ctx).map((name) => name.split(" · ")[0]!)).toEqual([title]);
+    return;
+  }
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-/** A thread in the sidebar, or a row of the palette, the picker (a branch) or the settings page open over it. */
+/**
+ * A thread in the sidebar, or a row of the palette, folder browser, picker (a branch) or settings
+ * page open over it.
+ */
 step("{string} is listed", async (ctx: World, name: string) => {
   const picker = select(ctx);
-  if (palette(ctx).open) {
+  const folders = ctx.host!.state.get("addProject") as TuiAddProjectState;
+  if (folders.open) {
+    expect(folders.rows.map((row) => row.title)).toContain(name);
+  } else if (palette(ctx).open) {
     expect(palette(ctx).commands.map((command) => command.title)).toContain(name);
   } else if (picker.open) {
     expect(picker.options.map((option) => option.label)).toContain(name);
@@ -1119,9 +1133,13 @@ step(/^"([^"]*)" (?:returns to the thread list|is back in the thread list)$/, (c
 
 // --- Delete -----------------------------------------------------------------
 
-step(/^the user deletes (?:the thread )?"([^"]*)"$/, (ctx: World, title) =>
-  fromMenu(ctx, title, "Delete"),
-);
+step(/^the user deletes (?:the thread )?"([^"]*)"$/, async (ctx: ThreadsWorld, title) => {
+  await fromMenu(ctx, title, "Delete");
+  if (!ctx.saysYes) return;
+  expect(overlay(ctx)).toMatchObject({ kind: "confirmDelete", title });
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
 
 step(
   /^the (?:client is asking|user was asked) to confirm deleting "([^"]*)"$/,

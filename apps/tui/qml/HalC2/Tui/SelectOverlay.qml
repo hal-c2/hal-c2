@@ -55,6 +55,14 @@ Rectangle {
             backgroundColor: Theme.colors.bg
             focusedBackgroundColor: Theme.colors.bg
             onTextEdited: Shell.dispatch("select.query.set", { query: text })
+            // The field holds one line, and a file's path can hold more: it is searched whole.
+            Keys.onPaste: (event) => {
+                const pasted = (event.text || "").replace(/^\s+|\s+$/g, "")
+                if (pasted.indexOf("\n") < 0) return
+                event.accepted = true
+                search.text = pasted.replace(/\n/g, "\u240a")
+                Shell.dispatch("select.query.set", { query: pasted })
+            }
             // A focused field keeps Enter from the shell's keys, so it applies itself.
             onAccepted: Shell.dispatch("select.confirm")
         }

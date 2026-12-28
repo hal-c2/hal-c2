@@ -348,7 +348,7 @@ Feature: Exploring project files
 
   # Upstream #23398: on Linux and macOS a backslash in a folder's name was read as a separator,
   # so the folder opened empty or failed to list.
-  @backlog @mc @shared
+  @mc @shared @backlog-mc @backlog-desktop @backlog-mobile
   Scenario Outline: A folder with a backslash in its name lists its files on Linux and macOS
     Given "shop" on a Linux or macOS environment has the folder "<folder>" holding "q3-notes.md"
     When the user expands "<folder>" in the file explorer
@@ -375,7 +375,7 @@ Feature: Exploring project files
     Then every saved expanded folder is restored without overflowing or losing state
 
   # Upstream #36590: recreated folders no longer show deleted files.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A recreated folder shows only its new contents
     Given the user viewed a folder that was deleted and recreated under the same name
     When an old listing arrives after the replacement appears

@@ -188,6 +188,12 @@ thread is deleted, including archived threads and worktrees left by earlier dele
 server waits for sessions and terminals to stop and retries skipped worktrees after restart.
 Existing prompts for deleting a worktree manually remain available when this policy is off.
 
+An agent can register a directory outside its worktree, such as a build folder, to its thread. In the
+terminal client, **Delete registered directories of merged threads** deletes such a directory with
+everything in it once every pull request linked to the thread is merged or closed and the thread has
+no work left. Turning it on also removes those of threads already done. It takes no account of other
+threads or programs using the same directory.
+
 Browser captures and rotated logs have separate retention periods. Expired capture links stop
 working. Current logs, message attachments, and browser profiles are kept.
 

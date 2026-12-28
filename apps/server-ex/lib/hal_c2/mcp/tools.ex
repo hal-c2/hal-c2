@@ -676,8 +676,11 @@ defmodule HalC2.Mcp.Tools do
 
   @nothing_awaited "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool and delegate_task IDs don't go here."
 
+  @no_background_wait "This provider cannot mark background work as awaited."
+
   # Marks the caller's own background work as awaited (or not), so it holds the thread
-  # Working; only adapters that track a background roster can.
+  # Working; only adapters that track a background roster can, and of the ACP agents, which
+  # share one, only OpenCode.
   def run("hal_c2_background_wait", args, %{row: me} = caller) do
     ids =
       for id <- List.wrap(args["taskIds"]), is_binary(id), id = String.trim(id), id != "", do: id
@@ -689,12 +692,15 @@ defmodule HalC2.Mcp.Tools do
         {:error, "invalid_request", "taskIds must list 1 to 20 background task ids."}
 
       not (Code.ensure_loaded?(runtime) and function_exported?(runtime, :await_background, 3)) ->
-        {:error, "invalid_request", "This provider cannot mark background work as awaited."}
+        {:error, "invalid_request", @no_background_wait}
 
       true ->
         waiting = args["waiting"] != false
 
         case runtime.await_background(me["id"], ids, waiting) do
+          :unsupported ->
+            {:error, "invalid_request", @no_background_wait}
+
           # A wait that marks nothing would read as one the agent can end its turn on,
           # and nothing would wake it (upstream #29773). Clearing a mark on work that
           # has ended is no mistake.

@@ -218,3 +218,46 @@ step(
     expect(documentOf(ctx).writes).toEqual([]);
   },
 );
+
+// --- Another profile under the user's own intervals ---------------------------------------------
+
+step("the user set git fetch to every 2 minutes", async (ctx: SettingsWorld) => {
+  documentOf(ctx).settings = {
+    backgroundActivity: {
+      schemaVersion: 1,
+      profile: "custom",
+      baseProfile: "balanced",
+      overrides: { automaticGitFetchInterval: 120_000 },
+    },
+  };
+  await connected(ctx);
+  await runPaletteCommand(ctx, "Background activity");
+  expect(await paneWords(ctx)).toContain("Fetch git every 2 min");
+});
+
+step("the user changes the background profile to performance", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, "Profile");
+  await chooseRow(ctx, "Performance");
+});
+
+step("git fetch is still every 2 minutes", async (ctx: SettingsWorld) => {
+  expect(await paneWords(ctx)).toContain("Fetch git every 2 min");
+  expect(effectivePolicy(readActivity(documentOf(ctx).settings)).automaticGitFetchInterval).toBe(
+    120_000,
+  );
+});
+
+step("the other intervals follow the performance profile", async (ctx: SettingsWorld) => {
+  expect(await paneWords(ctx)).toContain("Profile Custom (advanced), from Performance");
+  expect(providerSeconds(ctx)).toBe(60);
+  // The way back: the profile they are based on, chosen again, sets every interval itself.
+  await chooseRow(ctx, "Profile");
+  expect(await paneWords(ctx)).toContain("resets your intervals");
+  await chooseRow(ctx, "Performance");
+  expect(documentOf(ctx).settings.backgroundActivity).toEqual({
+    schemaVersion: 1,
+    profile: "performance",
+    overrides: {},
+  });
+  expect(await paneWords(ctx)).toContain("Fetch git every 15 sec");
+});
