@@ -6,7 +6,15 @@ import { TOOL_ICONS } from "../../../src/icons.ts";
 import { step } from "../../steps.ts";
 import { findObject, snapshot } from "../world.ts";
 import { project } from "../fakeClient.ts";
-import { clickText, hostState, plain, recorded, settle } from "../threadWorld.ts";
+import {
+  clickText,
+  hostState,
+  openThread,
+  plain,
+  recorded,
+  settle,
+  timelineText,
+} from "../threadWorld.ts";
 import { readsDuration } from "./timeline-streaming.steps.ts";
 import {
   addCommand,
@@ -17,6 +25,7 @@ import {
   linesOf,
   messageItem,
   setItem,
+  setThread,
   settleRun,
   startRun,
   turns,
@@ -1014,6 +1023,244 @@ step(
     expect(colour(result!.text, 0)).not.toEqual(colour(call!.text, 1));
   },
 );
+
+// --- what a call returned, asked for once it opens ------------------------------------------
+
+/** The most of one output the MC answers with (`HalC2.Orchestration.CommandTail`, `ToolResult`). */
+const OUTPUT_LIMIT = 256 * 1024;
+
+interface ReturnsWorld extends CommandWorld {
+  /** What the MC keeps for each call, by its item. */
+  returned?: Record<string, string>;
+}
+
+function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
+  ctx.returned = { ...ctx.returned, ...returned };
+  ctx.fake!.override("getCommandOutput", async (_thread, item) => ({
+    output: ctx.returned![item]!.slice(-OUTPUT_LIMIT),
+    running: false,
+  }));
+}
+
+/** The rows under the newest call's own, `label`, without their indent; none while it is closed. */
+function returnedRows(ctx: TurnWorld, label: string): string[] {
+  const rows = linesOf(lastOf(ctx, "work"));
+  const call = rows.findLastIndex((row) => row.includes(label));
+  expect(call).toBeGreaterThanOrEqual(0);
+  return rows.slice(call + 1).map((row) => row.replace(/^ {4}/, ""));
+}
+
+/** What a click on the newest call's row does. */
+const callAction = (ctx: TurnWorld, label: string) =>
+  lastOf(ctx, "work").lines.findLast((row) => plain(row.text).includes(label))!.action;
+
+step("a finished command whose output was not sent with the thread", async (ctx: ReturnsWorld) => {
+  await startRun(ctx);
+  // More than the MC answers with: what is left of it is its end.
+  const lines = Array.from({ length: 30_000 }, (_, n) => `test ${n + 1} passed`);
+  servesReturned(ctx, { "call-1": `${lines.join("\n")}\n` });
+  expect(ctx.returned!["call-1"]!.length).toBeGreaterThan(OUTPUT_LIMIT);
+  await addCommand(ctx, 1);
+});
+
+step("the user expands the call", async (ctx: ReturnsWorld) => {
+  expect(recorded(ctx, "getCommandOutput")).toHaveLength(0);
+  await clickText(ctx, "bun test cart-1");
+  await settle();
+});
+
+step(
+  "the MC supplies its stored output, limited to {int} KiB per value",
+  async (ctx: ReturnsWorld, limit: number) => {
+    expect(limit * 1024).toBe(OUTPUT_LIMIT);
+    expect(recorded(ctx, "getCommandOutput")).toEqual([[ctx.thread!.id, "call-1"]]);
+    const [earlier, ...rows] = returnedRows(ctx, "bun test cart-1");
+    expect(earlier).toMatch(/^… \d+ earlier lines$/);
+    expect(rows.at(-1)).toBe("test 30000 passed");
+    expect(await snapshot(ctx)).toContain("test 30000 passed");
+    // A tool's result, here one JSON value, is asked for the same way.
+    servesReturned(ctx, { search: '{"issues":["cart tax"]}' });
+    await addItem(ctx, "dynamic_tool", { id: "search", toolName: "tracker.search", input: {} });
+    expect(returnedRows(ctx, "tracker.search")).toEqual([]);
+    await clickText(ctx, "tracker.search");
+    await settle();
+    expect(recorded(ctx, "getCommandOutput").at(-1)).toEqual([ctx.thread!.id, "search"]);
+    expect(returnedRows(ctx, "tracker.search")).toEqual(['{"issues":["cart tax"]}']);
+    expect(await snapshot(ctx)).toContain('{"issues":["cart tax"]}');
+  },
+);
+
+step("a call with nothing more to show does not expand", async (ctx: ReturnsWorld) => {
+  // One the MC keeps nothing for, which only its answer can say.
+  servesReturned(ctx, { ping: "" });
+  await addItem(ctx, "dynamic_tool", { id: "ping", toolName: "tracker.ping", input: {} });
+  // The first click asks the MC, and the second finds a row there is nothing to open.
+  for (const _ of [1, 2]) {
+    await clickText(ctx, "tracker.ping");
+    await settle();
+    expect(returnedRows(ctx, "tracker.ping")).toEqual([]);
+  }
+  expect(callAction(ctx, "tracker.ping")).toBeNull();
+  // One whose kind returns nothing beyond its row.
+  await addItem(ctx, "web_search", { patterns: ["tax rates"] });
+  const asked = recorded(ctx, "getCommandOutput").length;
+  await clickText(ctx, "tax rates");
+  await settle();
+  expect(callAction(ctx, "tax rates")).toBeNull();
+  expect(returnedRows(ctx, "tax rates")).toEqual([]);
+  expect(recorded(ctx, "getCommandOutput")).toHaveLength(asked);
+});
+
+// --- images a tool returned -----------------------------------------------------------------
+
+const imageLink = (id: string) => `https://mc.example/attachments/${id}`;
+
+/**
+ * A call as the MC sends one that returned an image: the image is an attachment of the thread,
+ * the text is kept behind, and no image data is on the item (test/steps/timeline/tool_calls_steps.exs).
+ */
+async function addImageCall(
+  ctx: ReturnsWorld,
+  id: string,
+  toolName: string,
+  text: string,
+  fields: Record<string, unknown> = {},
+) {
+  servesReturned(ctx, { [id]: text });
+  await addItem(ctx, "dynamic_tool", {
+    id,
+    toolName,
+    input: {},
+    ...fields,
+    attachments: [
+      {
+        type: "image",
+        id: "att-tool-image",
+        name: "tool-image-1",
+        mimeType: "image/png",
+        sizeBytes: 70,
+      },
+    ],
+  });
+}
+
+async function openImageThread(ctx: ReturnsWorld, fields: Record<string, unknown> = {}) {
+  await openThread(ctx, undefined, {
+    getAttachmentUrl: async (id) => imageLink(id),
+  });
+  await turns(ctx);
+  await setThread(ctx, fields);
+  await startRun(ctx);
+}
+
+const RETURNED_TEXT = "The page.";
+
+step(
+  /^(?:an agent, over MCP|OpenCode) called a tool that returned text and an image$/,
+  async (ctx: ReturnsWorld) => {
+    await openImageThread(ctx);
+    await addImageCall(ctx, "capture", "browser.capture", RETURNED_TEXT);
+  },
+);
+
+step(
+  /^a subagent of (Codex|Claude) called a tool that returned text and an image$/,
+  async (ctx: ReturnsWorld, agent: string) => {
+    // The subagent's calls are on its own thread, which its row on the parent opens.
+    await openImageThread(ctx, {
+      providerInstanceId: agent === "Codex" ? "codex" : "claudeAgent",
+      lineage: {
+        rootThreadId: "parent",
+        parentThreadId: "parent",
+        relationshipToParent: "subagent",
+      },
+    });
+    await addImageCall(ctx, "capture", "browser.capture", RETURNED_TEXT);
+  },
+);
+
+step("a thread whose Codex tool call kept its image in its output", async (ctx: ReturnsWorld) => {
+  // The MC lists such an image as an attachment of the call when it sends the thread.
+  await openImageThread(ctx);
+  await addImageCall(ctx, "capture", "browser.capture", RETURNED_TEXT);
+});
+
+step("the user inspects the call", async (ctx: ReturnsWorld) => {
+  await clickText(ctx, "browser.capture");
+  await settle();
+});
+
+step("the image is shown beside the tool's text", async (ctx: ReturnsWorld) => {
+  const [text, image, ...rest] = returnedRows(ctx, "browser.capture");
+  expect(text).toBe(RETURNED_TEXT);
+  expect(image).toStartWith("▣ tool-image-1");
+  expect(rest).toHaveLength(0);
+  expect(lastOf(ctx, "work").lines.at(-1)).toMatchObject({
+    action: "link.open",
+    payload: { url: imageLink("att-tool-image") },
+  });
+  const screen = await snapshot(ctx);
+  expect(screen).toContain(RETURNED_TEXT);
+  expect(screen).toContain("▣ tool-image-1");
+});
+
+step(
+  "Claude read {string} in the thread's workspace and got back only the image",
+  async (ctx: ReturnsWorld, path: string) => {
+    await openImageThread(ctx);
+    await addImageCall(ctx, "read", "Read", "", { input: { file_path: path } });
+  },
+);
+
+step("the user opens the call's details", async (ctx: ReturnsWorld) => {
+  await clickText(ctx, "Read");
+  await settle();
+});
+
+step(
+  "the details show neither {string} nor {string}",
+  async (ctx: ReturnsWorld, ...placeholders: string[]) => {
+    // The image is all that is under the call's row.
+    expect(returnedRows(ctx, "Read")).toHaveLength(1);
+    const screen = await snapshot(ctx);
+    for (const placeholder of placeholders) expect(screen).not.toContain(placeholder);
+  },
+);
+
+step(
+  "an agent took a device screenshot or a preview snapshot with an image",
+  async (ctx: ReturnsWorld) => {
+    await openImageThread(ctx);
+    await addImageCall(ctx, "shot", "mcp__hal-c2__device_screenshot", "Took it.");
+  },
+);
+
+step("the user expands its tool row", async (ctx: ReturnsWorld) => {
+  await clickText(ctx, "Take a screenshot of the device");
+  await settle();
+});
+
+step(
+  "the image is shown, also when the output is larger than the {int} KiB the expanded read allows",
+  async (ctx: ReturnsWorld, limit: number) => {
+    const isImage = expect.stringMatching(/^▣ tool-image-1/);
+    expect(returnedRows(ctx, "Take a screenshot of the device")).toEqual(["Took it.", isImage]);
+    // The image is the call's, not part of the text the limit is on.
+    const page = "The page's text. ".repeat((limit * 1024) / 16);
+    expect(page.length).toBeGreaterThan(OUTPUT_LIMIT);
+    await addImageCall(ctx, "page", "mcp__hal-c2__preview_snapshot", page);
+    await clickText(ctx, "Snapshot the preview page");
+    await settle();
+    expect(returnedRows(ctx, "Snapshot the preview page").at(-1)).toEqual(isImage);
+    expect(await snapshot(ctx)).toContain("▣ tool-image-1");
+  },
+);
+
+step("no base64 text is shown", async (ctx: ReturnsWorld) => {
+  // Its text is the MC's, which leaves the image's data out: none is asked for or drawn.
+  expect(timelineText(ctx).join("\n")).not.toMatch(/base64|iVBOR/);
+  expect(await snapshot(ctx)).not.toMatch(/base64|iVBOR/);
+});
 
 // --- output that is itself a JSON object ---------------------------------------------------
 
