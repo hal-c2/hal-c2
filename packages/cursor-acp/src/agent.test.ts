@@ -395,6 +395,44 @@ describe("Cursor over ACP", () => {
     expect(out.find((m) => m.id === 100)).toMatchObject({ result: {} });
   });
 
+  it("gives a probe's model list the longer wait its checks are given", async () => {
+    const open = async (_meta: object) => {
+      const { sdk } = fakeSdk([]);
+      await sdk.store.save(credentials);
+      const answers: Array<() => void> = [];
+      const out: Array<Record<string, unknown>> = [];
+      const acp = makeCursorAcp({
+        host: { env: { HOME: "/nonexistent" } },
+        sdk: {
+          ...sdk,
+          listModels: async (key) => {
+            await new Promise<void>((resolve) => answers.push(resolve));
+            return sdk.listModels(key);
+          },
+        },
+        mode: "full-access",
+        catalogTimeoutMs: 1,
+        write: (m) => out.push(m as never),
+      });
+      const opening = acp.receive({
+        id: 1,
+        method: "session/new",
+        params: { cwd: "/work", _meta },
+      });
+      // Both of the short waits are over by now; the longer one is not.
+      // @effect-diagnostics-next-line globalTimers:off - a plain timer outlasts the agent's own.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (const answer of answers) answer();
+      await opening;
+      return (out.find((m) => m.id === 1) as { result?: any }).result._meta.catalogError;
+    };
+
+    expect(await open({ probe: true })).toBe("timeout");
+    expect(await open({ probe: true, catalogTimeoutMs: 60_000 })).toBeUndefined();
+    // A thread's own session never waits longer.
+    expect(await open({ catalogTimeoutMs: 60_000 })).toBe("timeout");
+  });
+
   it("asks for a model list that timed out once more, for a probe alone", async () => {
     // What each read does, in turn: hang, fail or (when none is left) answer.
     const open = async (reads: Array<"hang" | "fail">, params: object) => {

@@ -285,8 +285,8 @@ export function makeCursorAcp(input: {
    * The model catalog, time-boxed: a refused key and a free-plan account are
    * answers about the sign-in, a hang or a network failure is the catalog's.
    */
-  const catalog = async (key: string, stored: boolean, clearOnFree = true) => {
-    const timeoutMs = input.catalogTimeoutMs ?? 10_000;
+  const catalog = async (key: string, stored: boolean, clearOnFree = true, longerMs = 0) => {
+    const timeoutMs = Math.max(input.catalogTimeoutMs ?? 10_000, longerMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const models = await Promise.race([
@@ -423,11 +423,20 @@ export function makeCursorAcp(input: {
   /**
    * The model picker's options. A `probe` asks for a list that timed out once more, since
    * one slow answer is no outage (upstream #34553); a thread's session never waits twice.
+   * It waits `longerMs` where the user gave Cursor's checks longer (upstream #33275).
    */
-  const modelOption = async (key: string, current: string, stored: boolean, probe: boolean) => {
-    const first = await catalog(key, stored);
+  const modelOption = async (
+    key: string,
+    current: string,
+    stored: boolean,
+    probe: boolean,
+    longerMs: number,
+  ) => {
+    const first = await catalog(key, stored, true, longerMs);
     const { models, catalogError } =
-      probe && first.catalogError === "timeout" ? await catalog(key, stored) : first;
+      probe && first.catalogError === "timeout"
+        ? await catalog(key, stored, true, longerMs)
+        : first;
     // The newest list replaces the last whole: Cursor can give an alias to another model.
     if (catalogError === undefined) {
       variantsByModel.clear();
@@ -489,12 +498,17 @@ export function makeCursorAcp(input: {
     const cwd = String(params.cwd ?? process.cwd());
     const model: ModelSelection = { id: "default" };
     const meta = params._meta as
-      | { readonly probe?: unknown; readonly sessionCwd?: unknown }
+      | {
+          readonly probe?: unknown;
+          readonly sessionCwd?: unknown;
+          readonly catalogTimeoutMs?: unknown;
+        }
       | undefined;
     const probe = meta?.probe === true;
+    const longerMs = probe && typeof meta.catalogTimeoutMs === "number" ? meta.catalogTimeoutMs : 0;
     // Everything that can refuse the session runs before an agent exists, so
     // a refused open never orphans one. The account read is the probe's alone.
-    const { options, catalogError } = await modelOption(key, model.id, stored, probe);
+    const { options, catalogError } = await modelOption(key, model.id, stored, probe, longerMs);
     // Where the session was started, when its thread has moved since (a worktree).
     const storeCwd =
       typeof meta?.sessionCwd === "string" && meta.sessionCwd !== cwd ? meta.sessionCwd : undefined;
