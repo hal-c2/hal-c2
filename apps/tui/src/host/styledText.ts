@@ -54,12 +54,14 @@ export const styled = (...chunks: ReadonlyArray<TextChunk | null | false>): Styl
 export const plainText = (text: StyledText): string => text.chunks.map((c) => c.text).join("");
 
 // GitHub's inline Markdown, one span at a time: an underscore or a `www.` address
-// counts only where no letter or digit runs into it, so snake_case stays a word.
+// counts only where no letter or digit runs into it, so snake_case stays a word. Two
+// underscores in a path are the file's name too (`pkg/__init__.py`, `__tests__/a.ts`).
 const INLINE = new RegExp(
   [
     /\\(?<esc>.)/u.source,
     /(?<ticks>`+)(?<code>[^`]|[^`][\s\S]*?[^`])\k<ticks>(?!`)/u.source,
-    /\*\*(?<strong>[^*\n]+)\*\*|__(?<under>[^_\n]+)__/u.source,
+    /\*\*(?<strong>[^*\n]+)\*\*/u.source,
+    /(?<![\p{L}\p{N}_/])__(?<under>[^_\n]+)__(?![\p{L}\p{N}_/]|\.[\p{L}\p{N}])/u.source,
     /~~(?<struck>[^~\n]+)~~/u.source,
     /\*(?<em>[^*\s][^*\n]*)\*/u.source,
     /(?<![\p{L}\p{N}_])_(?<emu>[^_\s][^_\n]*?)_(?![\p{L}\p{N}_])/u.source,
@@ -265,8 +267,9 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       if (now === UNREACHABLE_LINK || now === GONE_LINK) pushRaw(now, { fg: palette.dim });
       else if (now !== null) pushRaw(now, { fg: palette.accent, underline: true, link: url });
       else if (label === "") push(match[0], {});
-      // An image with no alt text shows its address itself: plain, not reparsed.
-      else if (safe && span.label === "") linked(label, url);
+      // An image with no alt text shows its address itself, and a file mention the file's
+      // name: plain, not reparsed.
+      else if (safe && (span.label === "" || url.split("/").at(-1) === label)) linked(label, url);
       else if (safe) pushInline(label, { fg: palette.accent, underline: true, link: url });
       else pushInline(label, {});
     } else if (span.auto !== undefined) linked(span.auto, span.auto);
@@ -859,42 +862,61 @@ function alertColor(title: string, palette: Palette): RGBA {
 /** Layout rather than text: whitespace, and the lines of tables and quote bars. */
 export const LAYOUT = /[\s\u2500-\u257f]/;
 
+/** A place in lines of text: the line, and the code unit of it. */
+export interface LinePlace {
+  readonly line: number;
+  readonly at: number;
+}
+
+export interface LineSpan {
+  readonly from: LinePlace;
+  /** Just past its end, on the line it ends on. */
+  readonly to: LinePlace;
+}
+
 /**
- * `lines` with the `nth` occurrence of `needle` (text without its layout, matched across line
- * breaks) drawn on `bg`, and the first line it is on; null when it is not there.
+ * Where the `nth` occurrence of `needle` (text without its layout, matched across line breaks)
+ * is in `lines`; null when it is not there.
  */
-export function highlightLines(
-  lines: ReadonlyArray<StyledText>,
+export function findQuote(
+  lines: ReadonlyArray<string>,
   needle: string,
   nth: number,
-  bg: RGBA,
-): { readonly lines: ReadonlyArray<StyledText>; readonly first: number } | null {
+): LineSpan | null {
   let drawn = "";
   // Where each code unit of `drawn` is.
-  const places: Array<{ line: number; part: number; at: number }> = [];
-  lines.forEach((text, line) =>
-    text.chunks.forEach((part, index) => {
-      for (let at = 0; at < part.text.length; at += 1) {
-        if (LAYOUT.test(part.text[at]!)) continue;
-        drawn += part.text[at];
-        places.push({ line, part: index, at });
-      }
-    }),
-  );
+  const places: LinePlace[] = [];
+  lines.forEach((text, line) => {
+    for (let at = 0; at < text.length; at += 1) {
+      if (LAYOUT.test(text[at]!)) continue;
+      drawn += text[at];
+      places.push({ line, at });
+    }
+  });
   let start = drawn.indexOf(needle);
   for (let i = 0; i < nth && start >= 0; i += 1) start = drawn.indexOf(needle, start + 1);
   if (needle === "" || start < 0) return null;
-  const from = places[start]!;
-  const to = places[start + needle.length - 1]!;
-  const out = lines.map((text, line) => {
-    if (line < from.line || line > to.line) return text;
-    const chunks = text.chunks.flatMap((part, index) => {
-      const cells = part.text.length;
-      const before = line === from.line && index < from.part;
-      const after = line === to.line && index > to.part;
-      if (before || after) return [part];
-      const head = line === from.line && index === from.part ? from.at : 0;
-      const tail = line === to.line && index === to.part ? to.at + 1 : cells;
+  const last = places[start + needle.length - 1]!;
+  return { from: places[start]!, to: { line: last.line, at: last.at + 1 } };
+}
+
+/** `text`, line `line` of what `span` is in, with its part of the span drawn on `bg`. */
+export function highlightSpan(
+  text: StyledText,
+  line: number,
+  { from, to }: LineSpan,
+  bg: RGBA,
+): StyledText {
+  if (line < from.line || line > to.line) return text;
+  const start = line === from.line ? from.at : 0;
+  const end = line === to.line ? to.at : Infinity;
+  let at = 0;
+  return {
+    chunks: text.chunks.flatMap((part) => {
+      const head = Math.max(0, start - at);
+      const tail = end - at;
+      at += part.text.length;
+      if (head >= part.text.length || tail <= head) return [part];
       return [
         { ...part, text: part.text.slice(0, head) },
         // Underlined too: a theme's selection colour can be its background.
@@ -906,8 +928,6 @@ export function highlightLines(
         },
         { ...part, text: part.text.slice(tail) },
       ].filter((piece) => piece.text !== "");
-    });
-    return { chunks };
-  });
-  return { lines: out, first: from.line };
+    }),
+  };
 }

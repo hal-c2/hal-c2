@@ -72,6 +72,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`interrupt ${threadId}`);
       return Promise.resolve();
     },
+    searchThread: (input: { readonly threadId: string; readonly query: string }) => {
+      calls.push(`searchThread ${input.threadId} ${input.query}`);
+      return Promise.resolve({ totalMatches: 0 });
+    },
     getServerConfig: () => {
       calls.push("getServerConfig");
       return Promise.resolve({ availableEditors: [], environment: { capabilities } });
@@ -479,8 +483,11 @@ describe("makeClusterClient", () => {
 
     await client.interrupt("beta" as Parameters<TuiClient["interrupt"]>[0]);
     await client.interrupt("alpha" as Parameters<TuiClient["interrupt"]>[0]);
+    await client.searchThread({ threadId: "beta", query: "cart" } as Parameters<
+      TuiClient["searchThread"]
+    >[0]);
 
-    expect(desktop.calls).toEqual(["interrupt beta"]);
+    expect(desktop.calls).toEqual(["interrupt beta", "searchThread beta cart"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
   });
 

@@ -203,8 +203,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   const stopLooking = () => {
     if (!look) return;
     look.end();
-    const { shell, status } = kit.store.getState();
-    if (status === LOOKING) kit.status(shell ? shellSummary(shell) : "");
+    const { shell, status, projectScopeIds } = kit.store.getState();
+    if (status === LOOKING) kit.status(shell ? shellSummary(shell, projectScopeIds) : "");
   };
   const lookForThread = async (link: ThreadLink) => {
     const asking = new AbortController();

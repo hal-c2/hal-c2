@@ -140,7 +140,7 @@ Feature: Moving through a thread and following links
     Then the other thread shows its latest output
 
   # Upstream #19663: a long thread opened from an empty or loading pane stopped well above its end.
-  @shared @backlog-desktop @priority-high
+  @shared @priority-high
   Scenario: Another thread opens at its end however far the last was scrolled
     Given the user has scrolled away from the end of the thread
     When the user opens another thread
@@ -149,7 +149,7 @@ Feature: Moving through a thread and following links
 
   # Upstream #24622: a tall reply that arrived while the user was away left the switched thread,
   # and "Scroll to end", hundreds of pixels short of the end.
-  @shared @backlog-desktop @priority-high
+  @shared @priority-high
   Scenario Outline: <action> lands on the real end of a thread with a tall new reply
     Given "Fix checkout" got a long reply while the user was in another thread
     When <action>
@@ -161,14 +161,14 @@ Feature: Moving through a thread and following links
       | the user presses "Scroll to end" in "Fix checkout"   |
 
   # Upstream #13530: a running thread's placeholder row used to count as content, so its list opened at the start.
-  @shared @backlog-desktop @priority-high
+  @shared @priority-high
   Scenario: A running thread opens at its latest output while its messages are still loading
     Given the user opens a thread whose agent is still working
     When the thread's messages arrive
     Then the view shows the latest output at the end, not the start of the thread
 
   # Upstream #21560: switching threads never shows the previous thread's messages.
-  @shared @backlog-desktop @priority-high
+  @shared @priority-high
   Scenario: Switching threads shows only the chosen thread's messages
     Given the user is reading "Tax fix"
     When the user switches to "Docs" while its messages are still loading
@@ -182,7 +182,7 @@ Feature: Moving through a thread and following links
     Then the same message is at the same place in the view
     And the work the user had opened is still open
 
-  @desktop @backlog @priority-high
+  @desktop @priority-high
   Scenario: A thread the user left at its end opens following new output
     Given the user left the thread "Cart totals" at its end
     When the user comes back to "Cart totals" after the agent wrote more
@@ -191,7 +191,7 @@ Feature: Moving through a thread and following links
 
   # Upstream #17348. Following a fast reply can leave the view a moment behind the end;
   # that lag is not the user scrolling away.
-  @desktop @backlog @priority-high
+  @desktop @priority-high
   Scenario Outline: A thread following a fast reply still follows after the user <leaves>
     Given the agent is writing a long reply quickly in "Cart totals" and the view is following it
     When the user <leaves> and comes back to "Cart totals"
@@ -289,16 +289,14 @@ Feature: Moving through a thread and following links
     Given every turn of the thread is loaded
     Then no way to load earlier turns is offered
 
-  # Proved by tst_Timeline.qml (test_pageKeysScrollTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: The keyboard pages through the conversation
     Given a long thread with the keyboard on it
     When the user presses Page Up, Home, Page Down and End
     Then the view scrolls a page up, to the start, a page down and to the end
     And the view follows new output again once it is at the end
 
-  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Home on a partly loaded thread brings the thread's first message into view
     Given a long thread with earlier turns not loaded yet
     When the user presses Home
@@ -306,16 +304,14 @@ Feature: Moving through a thread and following links
     And the thread's first message is in view
     And End still returns to the end
 
-  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Home while earlier turns are loading still goes to the thread's first message
     Given a long thread with earlier turns not loaded yet
     When the user asks for earlier turns and presses Home before they arrive
     Then the earlier turns are loaded
     And the thread's first message is in view
 
-  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Home stops asking for earlier turns the MC refuses
     Given a long thread with earlier turns not loaded yet
     When the user presses Home and the MC refuses the earlier turns
@@ -323,23 +319,20 @@ Feature: Moving through a thread and following links
     And the user is told why they could not be loaded
     And the view has not moved
 
-  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Another scroll cancels a Home that is still loading
     Given a long thread with earlier turns not loaded yet
     When the user presses Home and then End before the earlier turns arrive
     Then the view stays at the end once the earlier turns arrive
 
-  # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Page Up and Page Down from the composer scroll the conversation
     Given the user is typing a short message in the composer
     When the user presses Page Up
     Then the conversation scrolls a page up
     And the composer keeps the keyboard
 
-  # Proved by tst_Timeline.qml (test_jumpToTheEndIsAKeyboardButton), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: The scroll-to-end control is a button
     Given the user has scrolled away from the end
     Then "Scroll to end" is a raised button the keyboard reaches
@@ -1066,7 +1059,7 @@ Feature: Moving through a thread and following links
     Then the conversation scrolls in the requested direction
 
   # Upstream #24045: horizontal table scrolling preserves timeline follow.
-  @backlog @shared @priority-high
+  @backlog-tui @shared @priority-high
   Scenario: Scrolling across a wide table keeps following the reply
     Given the timeline is following a streaming reply
     When the user scrolls horizontally across a table with a slight upward drift
