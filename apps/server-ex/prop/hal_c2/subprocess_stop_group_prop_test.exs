@@ -10,7 +10,9 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   a session of its own, as a shell with job control moves a background job: with no user
   manager, so no scope to hold it, the stop of the agent that started it, and its exit,
   end it by its mark (upstream #34505), so a scrubbed one, and one of a program stopped
-  in the MC's other ways, is left.
+  in the MC's other ways, is left. On macOS, which `:os_type` stands in for, no mark is
+  read and the stop ends it as the agent's descendant (hal-c2/hal-c2#1483), scrubbed or
+  not; there it is left by the agent's own exit, after which no parent names it.
 
   The stopped program's handle on its group, given the id of a program started after it
   (as a group that took the id once the program was reaped would have, hal-c2/hal-c2#3305),
@@ -60,11 +62,10 @@ defmodule HalC2.SubprocessStopGroupPropTest do
 
   property "a stopped program's group is gone, and no other program's is touched",
     numtests: HalC2.Prop.numtests(20) do
-    forall {helpers, pick, how} <-
-             {resize(3, non_empty(list(helper()))), nat(),
-              oneof([:stop, :git, :clone, :login, :exits, :exited])} do
+    forall {helpers, pick, how, macos?} <- frequency([{3, any_stop()}, {1, moved_on_macos()}]) do
       HalC2.Prop.scratch_home("stop-group")
-      FakeSystemd.install!(probe: {:error, "no bus"})
+      os = if macos?, do: [os_type: {:unix, :darwin}], else: []
+      FakeSystemd.install!([probe: {:error, "no bus"}] ++ os)
       programs = Enum.map(helpers, &start/1)
       stopped = rem(pick, length(programs))
       {sub, pid, helper} = Enum.at(programs, stopped)
@@ -79,8 +80,11 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       # scrubbed helper that started after is not provably its, and is left.
       started_before_seen = Orphans.older?(Orphans.started(helper), handle.seen)
 
+      moved_left? =
+        if macos?, do: how != :stop, else: scrubbed or how in [:git, :clone, :login]
+
       kept =
-        if (moved and (scrubbed or how in [:git, :clone, :login])) or
+        if (moved and moved_left?) or
              (not moved and how in [:login, :exits, :exited] and scrubbed and
                 not started_before_seen),
            do: [helper],
@@ -123,7 +127,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
         IO.puts(
           "helpers {ignores TERM, scrubbed, keeps stdout, moves}: #{inspect(helpers)}, " <>
             "stopped #{stopped} " <>
-            "by #{how}; left running: #{inspect(left)} (kept #{inspect(kept)}), " <>
+            "by #{how}#{if macos?, do: " on macOS"}; left running: #{inspect(left)} (kept #{inspect(kept)}), " <>
             "reused groups signalled: #{inspect(signalled)}, others killed: #{inspect(killed)}"
         )
       )
@@ -131,6 +135,14 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   end
 
   defp helper, do: {boolean(), boolean(), boolean(), boolean()}
+
+  defp any_stop do
+    {resize(3, non_empty(list(helper()))), nat(),
+     oneof([:stop, :git, :clone, :login, :exits, :exited]), boolean()}
+  end
+
+  # What `any_stop/0` rarely draws: the one stop on macOS that ends a helper by its parent.
+  defp moved_on_macos, do: {[{boolean(), boolean(), boolean(), true}], 0, :stop, true}
 
   # Stops `sub` as `how` stops its program, and returns once its group is gone, but for
   # the helpers `kept`.

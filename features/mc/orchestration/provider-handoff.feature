@@ -648,7 +648,7 @@ Feature: Changing model and provider mid-thread
     Then new runs start on the second instance
 
   # Forking and steering already degrade (see forks-and-merge-back and queue-and-steering).
-  @mc @backlog
+  @mc
   Scenario Outline: Capabilities a provider lacks degrade by policy
     Given the provider of "t1" cannot <capability>
     When a command needs it

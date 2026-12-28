@@ -803,8 +803,10 @@ defmodule HalC2.Orchestration do
       plugin_runtime = plugin_runtime(thread_id, run_id)
 
       programs =
-        HalC2.Subprocess.programs(thread_id) ++
-          if(plugin_runtime, do: HalC2.Subprocess.programs_under(plugin_runtime), else: [])
+        HalC2.Subprocess.with_started(
+          HalC2.Subprocess.programs(thread_id) ++
+            if(plugin_runtime, do: HalC2.Subprocess.programs_under(plugin_runtime), else: [])
+        )
 
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)

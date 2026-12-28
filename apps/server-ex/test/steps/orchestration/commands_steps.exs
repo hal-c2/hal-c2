@@ -1021,6 +1021,72 @@ defmodule HalC2.Steps.Orchestration.Commands do
     end
   end
 
+  # --- what a provider lacks is made up for, or refused ------------------------------
+
+  step ~r/^the provider of "(?<thread>[^"]+)" cannot (?<capability>nest checkpoints|rewind natively)$/,
+       %{args: [thread, capability]} = context do
+    case capability do
+      "rewind natively" ->
+        rewind_setup(context, thread)
+
+      # Codex in a git checkout of its own, so that its runs take checkpoints.
+      "nest checkpoints" ->
+        context = context |> World.providers() |> World.worktree_thread("Nested work", "demo")
+        instance = World.thread(context, "Nested work")["modelSelection"]["instanceId"]
+        checkpointing = HalC2.Orchestration.Entities.capabilities(instance)["checkpointing"]
+        assert checkpointing["supportsNestedCheckpointScopes"] == false
+
+        context
+        |> put_in([:threads, thread], World.thread_id(context, "Nested work"))
+        |> Map.put(:ability, "nest checkpoints")
+    end
+  end
+
+  step "a command needs it", context do
+    id = World.thread_id(context, "t1")
+
+    case context.ability do
+      "rewind its conversation" ->
+        context
+        |> Map.put(:runs_before, World.entities(context, "t1", "run"))
+        |> answer(%{
+          "type" => "checkpoint.rollback",
+          "threadId" => id,
+          "scopeId" => context.scope,
+          "checkpointId" => context.checkpoint,
+          "restoreFiles" => false
+        })
+
+      # The run writes the file as its subagent works, in the one worktree they share.
+      "nest checkpoints" ->
+        context = answer(context, policy_message(id, "m1", "write sub.txt and spawn a subagent"))
+        assert {:ok, _} = context.reply
+        World.await_runs(context, "t1", ["completed"])
+        context
+    end
+  end
+
+  step "the engine captures subagent work in the parent's root scope", context do
+    assert [%{"status" => "completed"}] = World.entities(context, "t1", "subagent")
+
+    assert [%{"kind" => "root_run", "parentScopeId" => nil, "id" => scope}] =
+             World.entities(context, "t1", "checkpoint-scope")
+
+    [run] = World.entities(context, "t1", "run")
+    checkpoints = World.entities(context, "t1", "checkpoint")
+    assert Enum.all?(checkpoints, &(&1["scopeId"] == scope))
+    assert taken = Enum.find(checkpoints, &(&1["runId"] == run["id"]))
+    assert ["sub.txt"] = Enum.map(taken["files"], & &1["path"])
+    context
+  end
+
+  step "the engine refuses the rewind and explains the provider cannot roll back", context do
+    assert {:error, message, _detail} = context.reply
+    assert message =~ "Codex cannot rewind its conversation"
+    assert World.entities(context, "t1", "run") == context.runs_before
+    context
+  end
+
   # A provider plugin named as the scenario names it, declaring everything
   # except what this scenario takes away; the thread runs on it.
   defp policy_plugin(context, id, name, missing, source \\ nil) do
