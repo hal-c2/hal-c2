@@ -10,7 +10,7 @@ use super::thread::{have_thread, shown_thread};
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, show};
 use crate::phone::PhoneWorld;
-use crate::steps::stream::FakeStreams;
+use crate::steps::stream::{FakeStreams, followers};
 use crate::world::World;
 
 /// A thread the phone has never heard of.
@@ -157,9 +157,17 @@ pub fn register(steps: &mut Steps) {
         &format!("{Q} is connected and refuses to send {Q}"),
         |world, c, _| {
             the_main(world, &c[0])?;
-            have_thread(world, &c[1]);
             let environment = world.mc.environment_id.clone();
             world.mc.part::<FakeStreams>().offline.insert(environment);
+            // The phone may follow it already, from when it was open before.
+            let id = have_thread(world, &c[1]);
+            for stream in followers(&world.mc, &id) {
+                world
+                    .mc
+                    .send(&json!({"t": "error", "id": stream, "reason": REFUSAL}));
+                world.mc.forget(stream);
+            }
+            world.sync()?;
             expect!(
                 connected(world),
                 "the connection is {}",

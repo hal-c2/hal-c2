@@ -21,7 +21,7 @@ use crate::expect;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::steps::connection_health::{answer, set_protocol};
-use crate::steps::stream::{FakeStreams, add_item, set, settle_run, start_run};
+use crate::steps::stream::{FakeStreams, add_item, settle_run, start_run};
 use crate::steps::thread_menu::{id_in, key_of, project_thread_commands, update_row};
 use crate::steps::thread_settle::NoticeAction;
 use crate::world::World;

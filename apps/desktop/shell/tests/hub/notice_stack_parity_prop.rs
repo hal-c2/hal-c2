@@ -154,13 +154,11 @@ proptest! {
                             on,
                             json!({"usageLimits": {"accounts": []}}),
                         ),
-                        _ => show(
-                            &hub,
-                            "threadNotice",
-                            on && notice > 0,
-                            json!({"kind": ["", "background", "settled", "snoozed", "woke"]
-                                [usize::from(notice)]}),
-                        ),
+                        _ => {
+                            let kinds = ["", "background", "settled", "snoozed", "woke"];
+                            let kind = kinds[usize::from(notice)];
+                            show(&hub, "threadNotice", on && notice > 0, json!({"kind": kind}));
+                        }
                     }
                 }
                 Op::Expand => {

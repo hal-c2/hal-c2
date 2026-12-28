@@ -214,7 +214,7 @@ fn named(action: &str) -> Outcome<(&'static str, &'static str)> {
         "Unpin" => ("unpin", "Unpin thread"),
         "Rename" => ("rename", "Rename"),
         "Regenerate title" => ("regenerate-title", "Regenerate title"),
-        "Copy thread ID" => ("copy-thread-id", "Copy thread ID"),
+        "Copy thread ID" => ("copy-thread-id", "Thread ID"),
         "New thread on branch" => ("new-thread-on-branch", "New thread on cart"),
         "Delete" => ("delete", "Delete"),
         "Archive" => ("archive", "Archive"),
@@ -233,6 +233,17 @@ fn menu_offers(world: &mut World, action: &str) -> Outcome {
         text(&data["label"]).starts_with(label) && data["enabled"] != json!(false),
         "the sheet has {data}"
     );
+    if action.starts_with("Copy ") {
+        let menu = world.state("menu");
+        let under = menu["items"].as_array().into_iter().flatten().find(|item| {
+            let children = item["children"].as_array();
+            children.is_some_and(|c| c.iter().any(|child| child["id"] == id))
+        });
+        expect!(
+            under.is_some_and(|group| group["label"] == "Copy"),
+            "{label} is not under Copy: {menu}"
+        );
+    }
     Ok(())
 }
 
@@ -305,7 +316,13 @@ pub fn register(steps: &mut Steps) {
             row.insert("activeRunId".into(), json!("r1"));
             row.insert("status".into(), json!("running"));
         })?;
-        placed(world, THREAD, "working")
+        world.wait_until(
+            |world| {
+                row_now(world, THREAD)
+                    .is_some_and(|row| world.text_of(row, "statusWord").starts_with("Working"))
+            },
+            |world| format!("{THREAD} at work: {}", screen(world)),
+        )
     });
 
     // Swipes.
@@ -425,11 +442,11 @@ pub fn register(steps: &mut Steps) {
     // A finger that is scrolling.
     steps.step("the user is scrolling the thread list", |world, _, _| {
         fill_list(world)?;
-        let item = row(world, "Thread 9")?;
+        let item = row(world, "Thread 14")?;
         let (_, y) = middle(world, item)?;
         press(world, PHONE.0 - 40.0, y)?;
         slide(world, 0.0, -120.0)?;
-        let now = row_now(world, "Thread 9").map(|row| middle(world, row));
+        let now = row_now(world, "Thread 14").map(|row| middle(world, row));
         let Some(Ok((_, now))) = now else {
             fail!("the row under the finger went: {}", screen(world));
         };
