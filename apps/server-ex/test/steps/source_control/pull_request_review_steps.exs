@@ -1991,6 +1991,56 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     |> Map.put(:commit, sha)
   end
 
+  @first_commit String.duplicate("f1", 20)
+
+  # A commit, and its changes: https://docs.gitlab.com/api/commits/
+  step "a GitLab commit with no parent that changes {string} and does not add it",
+       %{args: [path]} = context do
+    commit = "/repository/commits/#{@first_commit}"
+
+    context
+    |> gitlab_conversation()
+    |> gl_listing("commits", [[gl_commit(@first_commit, "First", 5)]])
+    |> World.cli_rules([
+      %{
+        "cmd" => "glab",
+        "args" => ["#{commit}/diff?per_page=100&page=1"],
+        "stdout" => [gl_file(path, "@@ -1 +1 @@\n-old\n+new\n")]
+      },
+      %{
+        "cmd" => "glab",
+        "args" => ["#{commit} "],
+        "stdout" => %{"id" => @first_commit, "parent_ids" => []}
+      }
+    ])
+    |> Map.put(:commit, @first_commit)
+  end
+
+  step "the user expands the unchanged lines of {string} in that commit",
+       %{args: [path]} = context do
+    {reply, context} =
+      World.call(
+        context,
+        "pullRequests.diffFileContents",
+        Map.merge(context.gitlab.ref, %{
+          "commit" => context.commit,
+          "changeType" => "change",
+          "oldPath" => path,
+          "newPath" => path
+        })
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the user is told the commit reported no parent revision", context do
+    assert {:error, _, %{"detail" => detail}} = context.reply
+    assert detail == "Commit #{context.commit} reported no parent revision."
+    # Neither side was asked for: there is nothing to compare the file with.
+    assert World.cli_calls(context, "/repository/files/") == []
+    context
+  end
+
   step "the user opens the code of that commit", context do
     Map.put(context, :slices, diff_slices(context, %{"commit" => context.commit}))
   end

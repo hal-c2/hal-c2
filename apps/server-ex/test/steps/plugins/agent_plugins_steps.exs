@@ -308,6 +308,24 @@ defmodule HalC2.Steps.Plugins.Fixtures do
     context
   end
 
+  @doc """
+  Has this scenario's MC load a package's modules as an earlier scenario compiled them, for
+  one that many scenarios install as it ships. A source that differs compiles.
+  """
+  def compile_once do
+    Application.put_env(:hal_c2, :plugin_compile_cache, true)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :plugin_compile_cache) end)
+  end
+
+  @doc "`compile_once/0` for the machine `label`, which is given what this VM has compiled."
+  def compile_once(context, label) do
+    on = &HalC2.Test.Machines.on(context, label, &1, &2, &3)
+    on.(Application, :put_env, [:hal_c2, :plugin_compile_cache, true])
+
+    for {{HalC2.Plugins, :compiled, _} = key, modules} <- :persistent_term.get(),
+        do: on.(HalC2.PersistentTerm, :put, [key, modules])
+  end
+
   @doc "Writes `source` (default: the fixture `id`) into the plugins directory and rescans."
   def install(context, id, source \\ nil) do
     File.mkdir_p!(Path.dirname(path(context, id)))

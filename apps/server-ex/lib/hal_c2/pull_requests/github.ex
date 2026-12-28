@@ -2147,11 +2147,15 @@ defmodule HalC2.PullRequests.GitHub do
     String.replace(@permissions_query, "#QUEUE", queue)
   end
 
-  @doc "The host-native stack the pull request is in, or nil; a host without stacks answers 404."
+  @doc """
+  The host-native stack the pull request is in, or nil; a host without stacks answers 404.
+  Any other failure is an error, and so is an answer that cannot be read: neither says the
+  pull request is in no stack.
+  """
   def stack(ctx, details? \\ true) do
     with {:ok, stacks} <- rest(ctx, "stacks?pull_request=#{ctx.number}"),
-         [%{"number" => number} = found | _] when is_integer(number) <- stacks || [],
-         {:ok, found} <-
+         [%{"number" => number} = found | _] when is_integer(number) <- stacks,
+         {:ok, %{"pull_requests" => layers} = found} when is_list(layers) <-
            if(details?, do: rest(ctx, "stacks/#{number}"), else: {:ok, found}) do
       base = if is_map(found["base"]), do: found["base"]["ref"], else: found["base"]
 
@@ -2166,7 +2170,7 @@ defmodule HalC2.PullRequests.GitHub do
          "url" => trimmed(found["html_url"]) || found["url"],
          "base" => base,
          "layers" =>
-           for pr <- found["pull_requests"] || [] do
+           for pr <- layers do
              %{
                "number" => pr["number"],
                "headBranch" => get_in(pr, ["head", "ref"]),
@@ -2178,9 +2182,10 @@ defmodule HalC2.PullRequests.GitHub do
            end
        }}
     else
+      [] -> {:ok, nil}
       {:error, {:not_found, _}} -> {:ok, nil}
       {:error, _} = error -> error
-      _ -> {:ok, nil}
+      _ -> decoded(:error)
     end
   end
 
@@ -2960,19 +2965,26 @@ defmodule HalC2.PullRequests.GitHub do
       "repos/#{owner}/#{name}/contents/#{encoded}?ref=#{encode(revision)}"
     ]
 
-    with {:ok, out} <- gh(ctx.cwd, args, timeout: 60_000) do
-      cond do
-        byte_size(out) > 1024 * 1024 ->
-          {:error, {:failed, "The diff file '#{path}' exceeds the 1 MB expansion limit."}}
+    with {:ok, out} <- gh(ctx.cwd, args, timeout: 60_000), do: expandable(out, path)
+  end
 
-        String.contains?(out, <<0>>) or not String.valid?(out) ->
-          {:error, {:failed, "The diff file '#{path}' is binary."}}
+  @doc "`text`, the file at `path`, when its unchanged lines can be shown: up to 1 MB of text."
+  def expandable(text, path) do
+    cond do
+      byte_size(text) > 1024 * 1024 ->
+        oversized(path)
 
-        true ->
-          {:ok, out}
-      end
+      String.contains?(text, <<0>>) or not String.valid?(text) ->
+        {:error, {:failed, "The diff file '#{path}' is binary."}}
+
+      true ->
+        {:ok, text}
     end
   end
+
+  @doc "Why the file at `path`, over 1 MB, is not shown whole."
+  def oversized(path),
+    do: {:error, {:failed, "The diff file '#{path}' exceeds the 1 MB expansion limit."}}
 
   # As `encodeURIComponent` does, for a path segment or query value.
   defp encode(text), do: URI.encode(text, &URI.char_unreserved?/1)
