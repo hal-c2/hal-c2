@@ -21,6 +21,7 @@ describe("printable", () => {
     ["a colour", "a\x1b[31mb\x1b[0mc", "abc"],
     ["a colour with colons", "a\x1b[38:2::1:2:3mb", "ab"],
     ["a cursor move", "a\x1b[2;5Hb", "ab"],
+    ["a cursor move by a fraction", "a\x1b[1.5Ab", "ab"],
     ["a private mode", "a\x1b[?25lb", "ab"],
     ["a one-character CSI", "a\x9b31mb", "ab"],
     ["a title ended by a bell", "a\x1b]0;title\x07b", "ab"],

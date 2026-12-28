@@ -128,6 +128,20 @@ function solve(base: Oklch, against: Rgb, ratio: number, lighter: boolean): Rgb 
 /** Where white and black text read equally well: a canvas darker than this is a dark one. */
 const DARK_BELOW = 0.179;
 
+/**
+ * `color` (bytes) made lighter on a dark background or darker on a light one until it reads
+ * on it; null when it already does.
+ */
+export function readableOn(
+  color: readonly [number, number, number],
+  background: readonly [number, number, number],
+): readonly [number, number, number] | null {
+  const [text, behind] = [color, background].map((c) => c.map((v) => v * 257) as unknown as Rgb);
+  if (contrast(text!, behind!) >= 4.5) return null;
+  const solved = solve(toOklch(text!), behind!, 4.5, luminance(behind!) < DARK_BELOW);
+  return solved.map(qtByte) as unknown as Rgb;
+}
+
 type Appearance = "light" | "dark";
 
 const palettesOf = (pair: Record<Appearance, Record<string, string>>) => (appearance: Appearance) =>
