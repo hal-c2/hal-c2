@@ -37,7 +37,7 @@ defmodule HalC2.PullRequests.GitHub do
   @detail_fields @list_fields <>
                    ",body,changedFiles,closedAt,isCrossRepository,headRepositoryOwner,headRefOid,autoMergeRequest"
 
-  @actions ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge revert approve-workflows allow-maintainer-edits stop-maintainer-edits)
+  @actions ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge revert approve-workflows allow-maintainer-edits stop-maintainer-edits delete-branch)
   @verdicts ~w(comment approve request-changes)
 
   @doc "What GitHub can do, as `PullRequestCapabilities`. Stack actions are not served."
@@ -87,6 +87,7 @@ defmodule HalC2.PullRequests.GitHub do
         additions deletions changedFiles createdAt updatedAt mergedAt closedAt
         headRefName baseRefName headRefOid isCrossRepository maintainerCanModify
         headRepositoryOwner { login }
+        headRef { id } headRepository { nameWithOwner viewerPermission defaultBranchRef { name } }
         author { login avatarUrl ... on User { id name } }
         autoMergeRequest { mergeMethod }
         viewerCanUpdate viewerDidAuthor viewerCanUpdateBranch
@@ -270,8 +271,41 @@ defmodule HalC2.PullRequests.GitHub do
     repository(owner: $owner, name: $name) {
       mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission
       pullRequest(number: $number) {
-        id isDraft#QUEUE headRefOid mergeStateStatus isCrossRepository state maintainerCanModify viewerCanUpdate viewerDidAuthor }
+        id isDraft#QUEUE headRefOid mergeStateStatus isCrossRepository state maintainerCanModify
+        headRefName headRef { id } headRepository { viewerPermission defaultBranchRef { name } }
+        viewerCanUpdate viewerDidAuthor }
     }
+  }
+  """
+
+  # The branch of a pull request: where it is, what it is at now, and the open pull
+  # requests from it.
+  @branch_query """
+  query($owner: String!, $name: String!, $number: Int!) {
+    repository(owner: $owner, name: $name) {
+      viewerPermission
+      pullRequest(number: $number) {
+        state headRefName headRefOid isCrossRepository
+        headRef { target { oid } associatedPullRequests(states: OPEN, first: 1) { nodes { number } } }
+        headRepository { id nameWithOwner viewerPermission defaultBranchRef { name } }
+      }
+    }
+  }
+  """
+
+  @into_branch_query """
+  query($repository: ID!, $branch: String!) {
+    node(id: $repository) {
+      ... on Repository { pullRequests(baseRefName: $branch, states: OPEN, first: 1) { nodes { number } } }
+    }
+  }
+  """
+
+  # GitHub compares `beforeOid` as it deletes, which an all-zero `afterOid` asks for.
+  # https://docs.github.com/en/graphql/reference/git
+  @delete_branch_mutation """
+  mutation($repository: ID!, $branch: GitRefname!, $last: GitObjectID!, $none: GitObjectID!) {
+    updateRefs(input: { repositoryId: $repository, refUpdates: [{ name: $branch, beforeOid: $last, afterOid: $none }] }) { clientMutationId }
   }
   """
 
@@ -522,7 +556,8 @@ defmodule HalC2.PullRequests.GitHub do
   end
 
   # Whether the rest of the answer stands beside every error: GitHub refuses to show the
-  # app a requested reviewer (a team or user its token may not see), has no head ref to
+  # app a requested reviewer (a team or user its token may not see) or the fork the pull
+  # request came from (an organisation's own sign-in guards it), has no head ref to
   # compare the base with, or no issue of the number typed. What the error names comes
   # back null.
   defp beside_the_answer?(errors),
@@ -530,6 +565,9 @@ defmodule HalC2.PullRequests.GitHub do
 
   defp missing_part?(%{"type" => "NOT_FOUND", "path" => ["repository" | path]}),
     do: path in [["pullRequest", "baseRef", "compare"], ["issueOrPullRequest"]]
+
+  defp missing_part?(%{"type" => "FORBIDDEN", "path" => ["repository", "pullRequest", part | _]}),
+    do: part == "headRepository"
 
   defp missing_part?(_), do: false
 
@@ -1763,6 +1801,7 @@ defmodule HalC2.PullRequests.GitHub do
         )
         |> Map.put(:auto_merge_waits, auto_merge_waits?(repo, pr))
         |> Map.put(:maintainer_edits, maintainer_edits(pr))
+        |> then(&Map.put(&1, :delete_branch, delete_branch?(&1, pr)))
 
       method = merge_method(get_in(pr, ["autoMergeRequest", "mergeMethod"]))
       {checks, approvals} = with_approvals(ctx, pr, checks(raw_checks))
@@ -1795,6 +1834,7 @@ defmodule HalC2.PullRequests.GitHub do
           "autoMergeEnabled" => pr["autoMergeRequest"] != nil
         })
         |> put_present("headSha", item["headSha"])
+        |> put_present("headRepositoryNameWithOwner", pr["headRepository"]["nameWithOwner"])
         |> put_present("behindBy", comparison)
         |> put_present("autoMergeMethod", method)
         |> put_present("workflowApprovalsRequired", approvals)
@@ -1972,6 +2012,25 @@ defmodule HalC2.PullRequests.GitHub do
        do: pr["maintainerCanModify"]
   end
 
+  # Whether the branch a done pull request came from is there to delete. What takes
+  # another read to know is told by `delete_branch/1`.
+  defp delete_branch?(access, pr) do
+    done?(pr) and is_map(pr["headRef"]) and is_map(pr["headRepository"]) and
+      not default_branch?(pr) and branch_writable?(access, pr)
+  end
+
+  defp done?(pr), do: pr["state"] in ["MERGED", "CLOSED"]
+
+  defp default_branch?(pr),
+    do: pr["headRefName"] == pr["headRepository"]["defaultBranchRef"]["name"]
+
+  # A fork's branch is the fork's to let go of, whatever the account may do here.
+  defp branch_writable?(access, pr) do
+    if pr["isCrossRepository"] == false,
+      do: access.can_write,
+      else: up(pr["headRepository"]["viewerPermission"]) in ~w(ADMIN MAINTAIN WRITE)
+  end
+
   # GitHub answers no `viewerPermission` to a GitHub App ("Will return null if
   # authenticated as an GitHub App"), whose own permissions it does not say either: an
   # app is offered what takes write access, and GitHub refuses what it was not given.
@@ -2039,7 +2098,8 @@ defmodule HalC2.PullRequests.GitHub do
             nil -> []
             true -> ["stop-maintainer-edits"]
             false -> ["allow-maintainer-edits"]
-          end,
+          end ++
+          if(Map.get(access, :delete_branch), do: ["delete-branch"], else: []),
       "comment" => true,
       "resolve" => access.can_write or access.did_author,
       "verdicts" => if(access.did_author, do: ["comment"], else: @verdicts),
@@ -2071,6 +2131,7 @@ defmodule HalC2.PullRequests.GitHub do
           |> access(repo, pr["viewerCanUpdate"], pr["viewerDidAuthor"])
           |> Map.put(:auto_merge_waits, auto_merge_waits?(repo, pr))
           |> Map.put(:maintainer_edits, maintainer_edits(pr))
+          |> then(&Map.put(&1, :delete_branch, delete_branch?(&1, pr)))
 
         {:ok, Map.merge(permissions(access), %{"headSha" => trimmed(pr["headRefOid"]), pull: pr})}
       else
@@ -3250,6 +3311,75 @@ defmodule HalC2.PullRequests.GitHub do
   end
 
   defp replied(_action, _pull), do: :ok
+
+  @doc """
+  Deletes the branch a merged or closed pull request came from, in the repository it is in,
+  or says why it was kept. It goes only at the pull request's last commit, which GitHub
+  compares in the request that deletes it, so a push in between keeps it.
+  """
+  def delete_branch(ctx) do
+    with {:ok, data} <- graphql(ctx, @branch_query, vars(ctx)),
+         %{"pullRequest" => %{} = pr} = repo <- data["repository"],
+         nil <- kept(ctx, access(ctx, repo, nil, nil), pr),
+         %{"headRepository" => %{"id" => home}, "headRefName" => branch} <- pr,
+         into = %{"repository" => home, "branch" => branch},
+         {:ok, %{"node" => %{"pullRequests" => %{"nodes" => []}}}} <-
+           graphql(ctx, @into_branch_query, into) do
+      deletion = %{
+        "repository" => home,
+        "branch" => "refs/heads/" <> branch,
+        "last" => pr["headRefOid"],
+        "none" => String.duplicate("0", 40)
+      }
+
+      done(graphql(ctx, @delete_branch_mutation, deletion))
+    else
+      {:error, _} = error ->
+        error
+
+      {:ok, %{"node" => %{"pullRequests" => %{"nodes" => [%{"number" => other} | _]}}}} ->
+        {:error, {:failed, "Pull request ##{other} merges into this branch, so it was kept."}}
+
+      {:ok, _} ->
+        decoded(:error)
+
+      _ ->
+        not_found(ctx)
+    end
+  end
+
+  # Why the branch is not to be deleted, as an error, or nil.
+  defp kept(ctx, access, pr) do
+    branch = ~s("#{pr["headRefName"]}")
+    home = pr["headRepository"]["nameWithOwner"]
+    tip = pr["headRef"]["target"]["oid"]
+
+    why =
+      cond do
+        not done?(pr) ->
+          "Pull request ##{ctx.number} is still open, so #{branch} was kept."
+
+        home == nil or pr["headRef"] == nil ->
+          "#{branch} was not found on GitHub, so nothing was deleted."
+
+        default_branch?(pr) ->
+          "#{branch} is the default branch of #{home}, so it was kept."
+
+        not branch_writable?(access, pr) ->
+          "You need write access to #{home} to delete #{branch}, so it was kept."
+
+        tip == nil or tip != pr["headRefOid"] ->
+          "#{branch} has commits that came after pull request ##{ctx.number}, so it was kept."
+
+        other = List.first(pr["headRef"]["associatedPullRequests"]["nodes"] || []) ->
+          "Pull request ##{other["number"]} is open from #{branch} too, so it was kept."
+
+        true ->
+          nil
+      end
+
+    if why, do: {:error, {:failed, why}}
+  end
 
   @approval_head "headRefOid,headRefName,isCrossRepository,headRepositoryOwner"
 

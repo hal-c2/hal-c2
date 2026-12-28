@@ -72,12 +72,17 @@ defmodule HalC2.PullRequests.GitLab do
   }
   """
 
-  # What the merge request itself does not say: its line counts, and the server's version.
+  # What the merge request itself does not say: its line counts, its source branch's
+  # project and whether the viewer may remove that branch, and the server's version.
   @facts_query """
   query($fullPath: ID!, $iid: String!) {
     metadata { version }
     project(fullPath: $fullPath) {
-      mergeRequest(iid: $iid) { diffStatsSummary { additions deletions } }
+      mergeRequest(iid: $iid) {
+        diffStatsSummary { additions deletions }
+        sourceProject { fullPath }
+        userPermissions { removeSourceBranch }
+      }
     }
   }
   """
@@ -153,7 +158,7 @@ defmodule HalC2.PullRequests.GitLab do
       "diff" => true,
       "comment" => false,
       "reactions" => true,
-      "actions" => @merger_actions ++ @anyones_actions,
+      "actions" => @merger_actions ++ @anyones_actions ++ ["delete-branch"],
       "mergeMethods" => ["merge", "squash"],
       "updateMethods" => ["rebase"],
       "search" => true,
@@ -191,11 +196,14 @@ defmodule HalC2.PullRequests.GitLab do
       )
 
     with {:ok, detail, mr} <- detail do
-      {verdicts, counts} = Map.pop!(facts, "verdicts")
+      {verdicts, facts} = Map.pop!(facts, "verdicts")
+      {removable?, facts} = Map.pop!(facts, "removable")
+      delete = if removable? and detail["state"] != "open", do: ["delete-branch"], else: []
 
       {:ok,
        detail
-       |> Map.merge(counts)
+       |> Map.merge(facts)
+       |> update_in(["viewerPermissions", "actions"], &(&1 ++ delete))
        |> Map.update!("mergeCapabilities", &by_squash_option(&1, squash))
        |> put_in(["viewerPermissions", "verdicts"], verdicts), mr}
     end
@@ -221,7 +229,8 @@ defmodule HalC2.PullRequests.GitLab do
         _ -> %{}
       end
 
-    stats = get_in(data, ["project", "mergeRequest", "diffStatsSummary"]) || %{}
+    mr = data["project"]["mergeRequest"]
+    stats = mr["diffStatsSummary"] || %{}
 
     %{
       "additions" => tally(stats["additions"]),
@@ -230,8 +239,11 @@ defmodule HalC2.PullRequests.GitLab do
         if(version(get_in(data, ["metadata", "version"])) >= @requests_changes,
           do: ["comment", "approve", "request-changes"],
           else: ["comment", "approve"]
-        )
+        ),
+      # GitLab says no once the branch is gone, is protected or has moved on.
+      "removable" => mr["userPermissions"]["removeSourceBranch"] == true
     }
+    |> put_present("headRepositoryNameWithOwner", mr["sourceProject"]["fullPath"])
   end
 
   # `18.9.0-ee` as `{18, 9}`; one that cannot be read is older than any.
@@ -1234,6 +1246,72 @@ defmodule HalC2.PullRequests.GitLab do
         true -> put(project, path(project, number), %{title: String.replace(title, @draft, "")})
       end
     end
+  end
+
+  # The source branch of a done merge request, deleted in the project it is in and only
+  # at the merge request's last commit. GitLab cannot compare a commit as it deletes, only
+  # when the branch was last written: a push after the read here is refused by that.
+  # https://docs.gitlab.com/api/branches/#delete-repository-branch
+  def action(project, number, "delete-branch", _method, _seen) do
+    with {:ok, mr} <- merge_request(project, number),
+         {:ok, path} <- source_branch(mr),
+         {:ok, written} <- last_written(project, path, mr) do
+      since = "If-Unmodified-Since: " <> written
+
+      case glab(project, ["api", path, "--method", "DELETE", "--header", since]) do
+        {:ok, _} ->
+          :ok
+
+        {:error, {_, said}} = error ->
+          if is_binary(said) and said =~ ~r/\b412\b/, do: moved_on(mr), else: error
+      end
+    end
+  end
+
+  defp source_branch(mr) do
+    branch = mr["source_branch"]
+
+    cond do
+      state(mr) == "open" ->
+        {:error, {:failed, ~s(The merge request is still open, so "#{branch}" was kept.)}}
+
+      mr["source_project_id"] == nil ->
+        {:error, {:failed, ~s("#{branch}" was not found on GitLab, so nothing was deleted.)}}
+
+      true ->
+        {:ok, "projects/#{mr["source_project_id"]}/repository/branches/#{encode(branch)}"}
+    end
+  end
+
+  # When the branch's commit was written, as an HTTP date, if it is the merge request's.
+  defp last_written(project, path, mr) do
+    last = trimmed(mr["sha"])
+
+    case get(project, path) do
+      {:ok, %{"commit" => %{"id" => ^last, "authored_date" => at}}} when is_binary(at) ->
+        case DateTime.from_iso8601(at) do
+          {:ok, at, _} -> {:ok, Calendar.strftime(at, "%a, %d %b %Y %H:%M:%S GMT")}
+          _ -> unexpected()
+        end
+
+      {:ok, %{"commit" => %{"id" => tip}}} when is_binary(tip) and tip != last ->
+        moved_on(mr)
+
+      {:ok, _} ->
+        unexpected()
+
+      {:error, {:not_found, _}} ->
+        {:error,
+         {:failed, ~s("#{mr["source_branch"]}" was not found on GitLab, so nothing was deleted.)}}
+
+      error ->
+        error
+    end
+  end
+
+  defp moved_on(mr) do
+    said = "has commits that came after the merge request, so it was kept."
+    {:error, {:failed, ~s("#{mr["source_branch"]}" #{said})}}
   end
 
   defp put(project, path, body),

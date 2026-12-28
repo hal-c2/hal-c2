@@ -112,6 +112,11 @@ export const PullRequestAction = Schema.Literals([
    */
   "allow-maintainer-edits",
   "stop-maintainer-edits",
+  /**
+   * Delete the branch a merged or closed pull request came from, in the repository it is in. It is
+   * kept, and the user told why, when it has moved past the pull request's last commit.
+   */
+  "delete-branch",
 ]);
 export type PullRequestAction = typeof PullRequestAction.Type;
 

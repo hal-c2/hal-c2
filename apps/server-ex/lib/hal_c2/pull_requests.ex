@@ -165,7 +165,7 @@ defmodule HalC2.PullRequests do
     "bitbucket" => %{reactions: false, labels: false, actions: ~w(merge close)},
     "gitlab" => %{
       actions:
-        ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge)
+        ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge delete-branch)
     },
     "forgejo" => %{reply: false, resolve: false},
     "unknown" => %{edit_change_request: false, edit_comment: false}
@@ -2183,6 +2183,10 @@ defmodule HalC2.PullRequests do
 
       input["updateMethod"] && input["updateMethod"] not in capabilities["updateMethods"] ->
         refuse("runAction", "This host cannot update a branch by #{input["updateMethod"]}.")
+
+      # It says itself why a branch is kept.
+      action == "delete-branch" ->
+        GitHub.delete_branch(ctx)
 
       true ->
         # Rebasing a stack needs write access to its branches, not GitHub's

@@ -144,4 +144,122 @@ defmodule HalC2.PullRequests.GitHubActTest do
       assert length(calls(c.dir)) == asked
     end
   end
+
+  describe "delete_branch/1" do
+    # https://docs.github.com/en/graphql/reference/git
+    @done %{
+      "state" => "MERGED",
+      "headRefName" => "feature/tax",
+      "headRefOid" => @seen,
+      "isCrossRepository" => false,
+      "headRef" => %{
+        "id" => "REF_1",
+        "target" => %{"oid" => @seen},
+        "associatedPullRequests" => %{"nodes" => []}
+      },
+      "headRepository" => %{
+        "id" => "R_home",
+        "nameWithOwner" => "acme/shop",
+        "viewerPermission" => "WRITE",
+        "defaultBranchRef" => %{"name" => "main"}
+      }
+    }
+
+    @none %{"pullRequests" => %{"nodes" => []}}
+
+    defp github(dir, pull, permission, into \\ @none) do
+      repository = %{"viewerPermission" => permission, "pullRequest" => pull}
+      read = %{"data" => %{"repository" => repository}}
+
+      serve(dir, [
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["updateRefs(input"],
+          "stdout" => %{"data" => %{"updateRefs" => %{}}}
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["baseRefName: $branch"],
+          "stdout" => %{"data" => %{"node" => into}}
+        },
+        %{"args" => ["api graphql"], "stdout" => read}
+      ])
+    end
+
+    defp deletions(dir) do
+      for %{"stdin" => sent} <- calls(dir), sent =~ "updateRefs(input" do
+        JSON.decode!(sent)["variables"]
+      end
+    end
+
+    defp fork(permission),
+      do:
+        Map.merge(@done, %{
+          "isCrossRepository" => true,
+          "headRepository" =>
+            Map.merge(@done["headRepository"], %{
+              "id" => "R_fork",
+              "nameWithOwner" => "sam/shop",
+              "viewerPermission" => permission
+            })
+        })
+
+    defp offered?(c) do
+      assert {:ok, %{"actions" => actions}} = GitHub.viewer_permissions(c.ctx)
+      "delete-branch" in actions
+    end
+
+    test "deletes the branch where it is, at the pull request's last commit", c do
+      for {pull, permission, home} <- [
+            {@done, "WRITE", "R_home"},
+            {%{@done | "state" => "CLOSED"}, "WRITE", "R_home"},
+            {fork("ADMIN"), "READ", "R_fork"}
+          ] do
+        github(c.dir, pull, permission)
+        assert offered?(c)
+        assert :ok = GitHub.delete_branch(c.ctx)
+
+        assert deletions(c.dir) == [
+                 %{
+                   "repository" => home,
+                   "branch" => "refs/heads/feature/tax",
+                   "last" => @seen,
+                   "none" => String.duplicate("0", 40)
+                 }
+               ]
+      end
+    end
+
+    test "keeps any other branch, and does not offer what it knows to keep", c do
+      moved = put_in(@done["headRef"]["target"]["oid"], String.duplicate("b", 40))
+      again = put_in(@done["headRef"]["associatedPullRequests"]["nodes"], [%{"number" => 43}])
+
+      for {pull, permission, offered?, why} <- [
+            {%{@done | "state" => "OPEN"}, "WRITE", false, "still open"},
+            {%{@done | "headRef" => nil}, "WRITE", false, "was not found"},
+            {%{@done | "headRepository" => nil}, "WRITE", false, "was not found"},
+            {%{@done | "headRefName" => "main"}, "WRITE", false,
+             "the default branch of acme/shop"},
+            {@done, "READ", false, "write access to acme/shop"},
+            {fork("READ"), "ADMIN", false, "write access to sam/shop"},
+            {moved, "WRITE", true, "came after pull request #42"},
+            {again, "WRITE", true, "#43 is open from"}
+          ] do
+        github(c.dir, pull, permission)
+        assert offered?(c) == offered?
+        assert {:error, {:failed, said}} = GitHub.delete_branch(c.ctx)
+        assert said =~ why
+        assert deletions(c.dir) == []
+      end
+    end
+
+    test "keeps a branch another pull request merges into, or may", c do
+      github(c.dir, @done, "WRITE", %{"pullRequests" => %{"nodes" => [%{"number" => 44}]}})
+      assert {:error, {:failed, "Pull request #44 merges" <> _}} = GitHub.delete_branch(c.ctx)
+
+      github(c.dir, @done, "WRITE", nil)
+      assert {:error, {:failed, _}} = GitHub.delete_branch(c.ctx)
+      assert deletions(c.dir) == []
+    end
+  end
 end

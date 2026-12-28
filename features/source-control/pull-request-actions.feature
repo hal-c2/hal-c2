@@ -43,8 +43,8 @@
 #   apps/server/src/pullRequest/GitLabPullRequestProvider.ts, GitLabPullRequestCli.ts
 #   apps/server/src/pullRequest/BitbucketPullRequestProvider.ts, BitbucketPullRequestApi.ts
 #   https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/, https://developer.atlassian.com/cloud/bitbucket/rest/api-group-repositories/
-#   https://docs.github.com/en/graphql/reference/mutations
-#   https://docs.gitlab.com/api/merge_requests/, https://docs.gitlab.com/api/projects/, https://docs.gitlab.com/user/project/merge_requests/drafts/
+#   https://docs.github.com/en/graphql/reference/mutations, https://docs.github.com/en/graphql/reference/git (updateRefs)
+#   https://docs.gitlab.com/api/merge_requests/, https://docs.gitlab.com/api/projects/, https://docs.gitlab.com/api/branches/, https://docs.gitlab.com/user/project/merge_requests/drafts/
 #   apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts, AzureDevOpsPullRequestCli.ts
 #   apps/server/src/pullRequest/ForgejoPullRequestProvider.ts
 #   packages/client-runtime/src/state/pullRequests.ts (reviewer and label edits update the open pull request and menus)
@@ -363,7 +363,7 @@ Feature: Acting on a pull request
     Then merging, auto-merge, reverting, approving workflows, labels and reviewer requests are offered
     And rebasing a stack whose head repository the app owns goes ahead
 
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A merged or closed pull request's branch can be deleted from its menu
     Given pull request 42 on GitHub has merged from the branch "feature/tax" of "acme/shop"
     When the user chooses Delete branch from its menu
@@ -372,7 +372,7 @@ Feature: Acting on a pull request
     Then only the remote branch "feature/tax" is deleted
     And Delete branch is no longer offered for pull request 42
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A branch that is not safe to delete is kept
     Given pull request 42 on GitHub has merged and <situation>
     When the user deletes its branch
@@ -394,7 +394,7 @@ Feature: Acting on a pull request
 
   # Upstream #30453: GitLab says whether the viewer may remove the source branch, and stops
   # offering it once the branch is gone; a fork's branch is deleted in the fork.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A GitLab merge request's source branch <outcome>
     Given GitLab merge request 7 has merged from "feature/tax" of <project>
     And <situation>

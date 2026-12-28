@@ -11,7 +11,7 @@ defmodule HalC2.PullRequests.GitLabActionsTest do
 
   @moduletag :tmp_dir
   @head String.duplicate("a", 40)
-  @options [:mr, :squash_option, :pipeline, :stated_head]
+  @options [:mr, :squash_option, :pipeline, :stated_head, :branch]
 
   setup %{tmp_dir: dir} = tags do
     start_supervised!({FakeGitLab, Map.to_list(Map.take(tags, @options))})
@@ -133,5 +133,68 @@ defmodule HalC2.PullRequests.GitLabActionsTest do
     FakeGitLab.change(%{"diverged_commits_count" => nil})
     assert %{"baseComparison" => "unknown"} = shown = detail(project)
     refute Map.has_key?(shown, "behindBy")
+  end
+
+  describe "deleting the source branch" do
+    defp offered?(project), do: "delete-branch" in detail(project)["viewerPermissions"]["actions"]
+    defp delete(project), do: GitLab.action(project, 7, "delete-branch")
+
+    test "is offered once the merge request is done, while GitLab allows it", c do
+      refute offered?(c.project)
+      assert {:error, {:failed, said}} = delete(c.project)
+      assert said =~ "still open"
+
+      for state <- ["closed", "merged"] do
+        FakeGitLab.change(%{"state" => state})
+        assert offered?(c.project)
+      end
+
+      FakeGitLab.push_branch()
+      refute offered?(c.project)
+      assert FakeGitLab.state().writes == []
+    end
+
+    @tag mr: %{"state" => "merged"}, branch: %{name: "feature/a tax", in: "sam/shop"}
+    test "is of the branch in its own project, at the commit's own time", c do
+      assert detail(c.project)["headRepositoryNameWithOwner"] == "sam/shop"
+      assert :ok = delete(c.project)
+      assert %{branch: nil, writes: [write]} = FakeGitLab.state()
+
+      assert write ==
+               {"projects/12/repository/branches/feature%2Fa%20tax",
+                %{"If-Unmodified-Since" => "Wed, 02 Dec 2026 08:00:00 GMT"}}
+
+      refute offered?(c.project)
+    end
+
+    @tag mr: %{"state" => "merged"}
+    test "keeps a branch pushed to before the delete, or as it is asked for", c do
+      FakeGitLab.fail([:pushed])
+
+      for writes <- [1, 1] do
+        assert {:error, {:failed, said}} = delete(c.project)
+        assert said =~ ~s("feature/cart" has commits that came after)
+        assert %{branch: %{at: "later"}, writes: made} = FakeGitLab.state()
+        assert length(made) == writes
+      end
+    end
+
+    @tag mr: %{"state" => "merged"}, branch: %{mine: false}
+    test "is GitLab's to refuse", c do
+      refute offered?(c.project)
+      assert {:error, {:failed, "glab: 403" <> _}} = delete(c.project)
+      assert FakeGitLab.state().branch
+    end
+
+    @tag mr: %{"state" => "merged"}, branch: %{gone: true}
+    test "says so of a branch that is gone, with its project or without", c do
+      for project <- [11, nil] do
+        FakeGitLab.change(%{"source_project_id" => project})
+        assert {:error, {:failed, said}} = delete(c.project)
+        assert said =~ "was not found"
+      end
+
+      assert FakeGitLab.state().writes == []
+    end
   end
 end
