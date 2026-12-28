@@ -888,7 +888,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    */
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
   /** Git refs available as base branches for a project's new worktree. */
-  readonly listRefs: (cwd: string) => Promise<VcsListRefsResult>;
+  /** The first branches of the folder, or of those `query` finds; `nextCursor` says there are more. */
+  readonly listRefs: (cwd: string, query?: string) => Promise<VcsListRefsResult>;
   /** Switch the selected checkout to a ref before creating a thread in it. */
   readonly switchRef: (cwd: string, refName: string) => Promise<VcsSwitchRefResult>;
   readonly terminalWrite: (threadId: ThreadId, terminalId: string, data: string) => Promise<void>;
@@ -1640,10 +1641,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       return "path" in answer ? { path: answer.path } : { problem: answer.message };
     },
 
-    listRefs: (cwd) =>
+    listRefs: (cwd, query) =>
       runtime.runPromise(
         request(WS_METHODS.vcsListRefs, {
           cwd,
+          ...(query ? { query: TrimmedNonEmptyString.make(query) } : {}),
           limit: PositiveInt.make(100),
         }),
       ),
