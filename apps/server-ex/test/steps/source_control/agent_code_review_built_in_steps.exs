@@ -694,6 +694,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     File.chmod!(program, 0o755)
     commands = Application.get_env(:hal_c2, :acp_commands, %{})
     World.put_app_env(:acp_commands, Map.put(commands, driver, [program]))
+    # Pi's launch reads its program from the settings alone.
+    context =
+      World.update_settings(context, %{"providers" => %{driver => %{"binaryPath" => program}}})
 
     said =
       BuiltInReview.run(context.binding.spec, """
