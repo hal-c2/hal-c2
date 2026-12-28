@@ -1540,9 +1540,8 @@ defmodule HalC2.TextGeneration do
 
   defp pi_prompt(id, dir, selection, prompt, contain) do
     trusted = HalC2.Projects.trusted?(HalC2.Projects.at(dir))
-    level = option(selection, "thinking")
 
-    with :ok <- if(level, do: HalC2.Acp.pi_thinking_floor(id), else: :ok),
+    with {:ok, level} <- pi_level(id, option(selection, "thinking")),
          {:ok, argv, env} <- HalC2.Pi.launch(id, bare: true, ephemeral: true, trusted: trusted),
          {:ok, conn} <-
            Connection.start_link(
@@ -1610,6 +1609,18 @@ defmodule HalC2.TextGeneration do
 
       nil ->
         {:error, "Pi model '#{model}' must use provider/model format."}
+    end
+  end
+
+  # The level to write with: none, which is Pi's own, for a Pi that might keep it as the
+  # user's setting for every session.
+  defp pi_level(_id, nil), do: {:ok, nil}
+
+  defp pi_level(id, level) do
+    case HalC2.Acp.pi_thinking_floor(id) do
+      :ok -> {:ok, level}
+      :unknown -> {:ok, nil}
+      {:error, _message} = refused -> refused
     end
   end
 

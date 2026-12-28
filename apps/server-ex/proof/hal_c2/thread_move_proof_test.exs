@@ -72,6 +72,7 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.Orchestration.Handoff.plan/6" => @handoff,
       "HalC2.Orchestration.Handoff.fresh_session/6" => @handoff,
       "HalC2.Orchestration.Handoff.fresh_refusal/1" => @handoff,
+      "HalC2.Orchestration.Handoff.merges_waiting/2" => @handoff,
       "HalC2.Orchestration.Handoff.before_fresh?/3" => @handoff,
       "HalC2.Orchestration.Handoff.room/3" => @handoff,
       "HalC2.Orchestration.Handoff.conversation?/2" => @handoff,

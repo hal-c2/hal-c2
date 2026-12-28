@@ -1075,9 +1075,12 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
-  // In the running turn: "pending" while the provider can still refuse it, "waiting"
-  // once the provider holds it queued and the turn has yet to read it.
+  // In the running turn, and the provider can still refuse it. "waiting" is only read: the
+  // MCs between #4267 and `steerWaiting` saved it.
   steer: Schema.optional(Schema.Literals(["pending", "waiting"])),
+  // The provider holds it queued, and the running turn has yet to read it. Not a `steer`
+  // of its own, which clients from before this field cannot read.
+  steerWaiting: Schema.optional(Schema.Boolean),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with
@@ -1440,7 +1443,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     appName: Schema.optional(Schema.String),
     /** Approval choices advertised by the provider (#8058). */
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
-    /** The provider's own reason for asking, when it says more than the prompt. */
+    /** What the prompt leaves out: the provider's reason for asking, or what approving allows. */
     reason: Schema.optional(Schema.String),
     /** The unified diff of the edit being asked about, when it is known and short. */
     diff: Schema.optional(Schema.String),
@@ -1503,10 +1506,15 @@ export const OrchestrationV2TurnItem = Schema.Union([
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
     /**
-     * An `error` notice reads as an error and stays in view when its turn folds; an agent
-     * extension's notice says its own level; absent is an ordinary notice.
+     * An `error` notice reads as an error and stays in view when its turn folds; absent is an
+     * ordinary notice. The others are only read: the MCs between #4267 and `tone` saved them.
      */
     level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
+    /**
+     * How an agent extension's notice below an error reads. Not a `level`, whose new values
+     * clients from before this field cannot read.
+     */
+    tone: Schema.optional(Schema.Literals(["info", "warning"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1853,6 +1861,13 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
    */
   owedResults: Schema.optional(Schema.Boolean),
+  /**
+   * Why the goal of the thread's active provider thread stopped; omitted while it goes on, once it
+   * is complete, and without one.
+   */
+  goalStatus: Schema.optional(
+    Schema.Literals(["paused", "blocked", "usage_limited", "budget_limited"]),
+  ),
   /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
   goalWaits: Schema.optional(Schema.Boolean),
   /** True while the thread's session shows an extension's status (its `extensionStatuses`); omitted otherwise. */
@@ -2262,7 +2277,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     appName: Schema.optional(Schema.String),
     /** Approval choices advertised by the provider (#8058). */
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
-    /** The provider's own reason for asking, when it says more than the prompt. */
+    /** What the prompt leaves out: the provider's reason for asking, or what approving allows. */
     reason: Schema.optional(Schema.String),
     /** The unified diff of the edit being asked about, when it is known and short. */
     diff: Schema.optional(Schema.String),
@@ -2318,10 +2333,15 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
     /**
-     * An `error` notice reads as an error and stays in view when its turn folds; an agent
-     * extension's notice says its own level; absent is an ordinary notice.
+     * An `error` notice reads as an error and stays in view when its turn folds; absent is an
+     * ordinary notice. The others are only read: the MCs between #4267 and `tone` saved them.
      */
     level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
+    /**
+     * How an agent extension's notice below an error reads. Not a `level`, whose new values
+     * clients from before this field cannot read.
+     */
+    tone: Schema.optional(Schema.Literals(["info", "warning"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

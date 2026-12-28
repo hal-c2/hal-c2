@@ -169,8 +169,37 @@ defmodule HalC2.Steps.Providers.Codex do
     decision =
       World.await_provider_log(context, "codex", &(get_in(&1, ["in", "id"]) == "approval-1"))
 
-    assert get_in(decision, ["in", "result", "decision"]) == "accept"
+    result = get_in(decision, ["in", "result"])
     World.await_runs(context, @thread, ["completed"])
+
+    # Extra permissions are answered with the access itself, which the fake then says it has.
+    if context.request["kind"] == "permission" do
+      network = %{"network" => %{"enabled" => true}}
+      assert result == %{"permissions" => network, "scope" => "turn"}
+      await_item(context, &(&1["text"] == ~s(granted ["network"])))
+    else
+      assert result["decision"] == "accept"
+    end
+
+    context
+  end
+
+  step "the approval says it allows Codex to use the network until the turn ends", context do
+    context = Map.put(context, :request, World.await_request(context, @thread))
+    asked = await_item(context, &(&1["type"] == "approval_request"))
+    assert asked["reason"] == "Approving allows this until the turn ends:\n- use the network"
+    context
+  end
+
+  step "approving it lets Codex use the network in that turn and in no later one", context do
+    {_, runtime} = World.codex_runtime(context, @thread)
+    respond(context, "accept")
+    World.await_runs(context, @thread, ["completed"])
+    turn = %{"turnId" => runtime.turn.native_turn_id}
+
+    assert {:ok, %{"turn" => ["network"], "session" => []}} =
+             HalC2.JsonRpc.Connection.call(runtime.conn, "test/granted", turn, 10_000)
+
     context
   end
 
@@ -191,9 +220,21 @@ defmodule HalC2.Steps.Providers.Codex do
   end
 
   step "Codex runs matching commands for the session", context do
-    assert codex_decision(context) == "acceptForSession"
+    assert codex_decision(context) == "accept"
     World.await_runs(context, @thread, ["completed"])
     assert command_status(context) == "completed"
+
+    # The next one is asked of HAL-C2, which answers without the user.
+    context = World.post_message(context, @thread, "approve")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert [_only_the_first] = World.entities(context, @thread, "runtime-request")
+
+    assert [%{"result" => %{"decision" => "accept"}}, %{"result" => %{"decision" => "accept"}}] =
+             for(
+               %{"in" => %{"id" => "approval-1"} = reply} <- World.provider_log(context, "codex"),
+               do: reply
+             )
+
     context
   end
 
@@ -2845,12 +2886,12 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # A request from Codex, delivered as the app-server would send it.
   defp codex_request(context, id, method, params) do
-    {pid, runtime} = World.codex_runtime(context, @thread)
+    # An older Codex names its conversation, and no turn.
+    params =
+      if params["conversationId"], do: params, else: Map.merge(ctx_params(context), params)
 
-    send(
-      pid,
-      {:json_rpc, runtime.conn, {:request, id, method, Map.merge(ctx_params(context), params)}}
-    )
+    {pid, runtime} = World.codex_runtime(context, @thread)
+    send(pid, {:json_rpc, runtime.conn, {:request, id, method, params}})
 
     Map.put(context, :request, World.await_request(context, @thread))
   end
@@ -5256,14 +5297,14 @@ Red"} <- StreamState.get(state, "message")[message],
        %{args: [access, path]} = context do
     context = start_waiting(context)
     kind = if access == "write files", do: "write", else: "read"
+    pattern = %{"type" => "glob_pattern", "pattern" => path}
+    asked = %{"fileSystem" => %{"entries" => [%{"access" => kind, "path" => pattern}]}}
 
-    codex_request(context, "approval-perm", "item/permissions/requestApproval", %{
+    context
+    |> Map.put(:access_asked, asked)
+    |> codex_request("approval-perm", "item/permissions/requestApproval", %{
       "itemId" => "perm-1",
-      "permissions" => %{
-        "fileSystem" => %{
-          "entries" => [%{"access" => kind, "path" => %{"type" => "glob", "value" => path}}]
-        }
-      }
+      "permissions" => asked
     })
   end
 
@@ -5277,7 +5318,7 @@ Red"} <- StreamState.get(state, "message")[message],
   step "Codex is answered as before", context do
     respond(context, "accept")
     answer = codex_answer(context, "approval-perm")
-    assert get_in(answer, ["result", "decision"]) == "accept"
+    assert answer["result"] == %{"permissions" => context.access_asked, "scope" => "turn"}
     context
   end
 

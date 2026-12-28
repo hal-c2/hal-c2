@@ -431,9 +431,7 @@ Item {
                     { name: "kpenter", action: "submit" },
                     { name: "linefeed", action: "submit" }
                 ]
-                placeholderText: dock.question.multiSelect
-                    ? "pick an option above, or type your own, then Enter"
-                    : "Type your own answer, or leave blank to use the selected option"
+                placeholderText: dock.question.answerPlaceholder ?? ""
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text
                 focusedColor: Theme.colors.text

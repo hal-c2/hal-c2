@@ -23,6 +23,7 @@ import fake_codex_launch  # what the launch arguments set, and a thread opened u
 import fake_codex_history  # a thread's true history, while FAKE_CODEX_IN_PLACE is set
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
+import fake_codex_approvals  # the approvals Codex itself remembers for the session
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
 import fake_codex_tools  # a thread's configuration: its commands' environment, and calls of HAL-C2's tools
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
@@ -121,6 +122,23 @@ PROCESS_TOKEN = uuid.uuid4().hex[:8]
 # The command and question item ids get the same suffix, for the same reason; tests match them by prefix.
 CMD_ID = f"cmd-1-{PROCESS_TOKEN}"
 ASK_ID = f"ask-1-{PROCESS_TOKEN}"
+# The item the latest approval asks about, and the command it runs (`own_item`).
+asked_item, asked_command = CMD_ID, "touch x"
+
+
+# The approved command (or patch) ran, and so ends the turn.
+def approved(ctx, status="completed"):
+    if status == "completed":
+        open("x", "w").write("approved\n")
+    send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": status, "aggregatedOutput": "", "exitCode": 0}}})
+    send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+
+
+# "approve running `CMD`" and "approve file again" ask under an item id of their own, as Codex
+# does each time; the others share one, which tests match by its prefix.
+def own_item(text):
+    return f"cmd-{uuid.uuid4().hex}" if "approve running `" in text or "approve file again" in text else CMD_ID
+
 
 def trace(entry):
     if TRACE:
@@ -431,6 +449,17 @@ for line in sys.stdin:
         waiting_ctx = {"threadId": params["threadId"], "turnId": params["turnId"]}
         send({"id": mid, "result": {}})
         continue
+    # "test/ask" has Codex ask for the approval "method" with "params" (and the "paths" a
+    # patch changes) as request "id", and answers whether it did: not for what it remembers.
+    if method == "test/ask":
+        asks = fake_codex_approvals.ask(send, params["id"], params["method"], params["params"], params.get("paths", []))
+        send({"id": mid, "result": {"asked": asks}})
+        continue
+    # "test/granted" says what extra access turn "turnId" has, and what every later turn has.
+    if method == "test/granted":
+        held = fake_codex_approvals.granted
+        send({"id": mid, "result": {"turn": held.get(params["turnId"], []), "session": held.get("session", [])}})
+        continue
     if method == "test/garbage":
         sys.stdout.write("this is not a protocol message\n")
         sys.stdout.flush()
@@ -516,19 +545,26 @@ for line in sys.stdin:
             continue
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
+    if "result" in msg:
+        access = fake_codex_approvals.answered(mid, msg["result"])
+        # A reply to "approve permissions": say what it granted, unless its turn was stopped.
+        if access is not None and mid == "approval-1":
+            if pending_ctx["turnId"] not in interrupted_turns:
+                item = {"type": "agentMessage", "id": f"msg-granted-{PROCESS_TOKEN}", "text": ""}
+                send({"method": "item/started", "params": {**pending_ctx, "item": item}})
+                send({"method": "item/completed", "params": {**pending_ctx, "item": {**item, "text": "granted " + json.dumps(access)}}})
+                send({"method": "turn/completed", "params": {**pending_ctx, "turn": {"id": pending_ctx["turnId"], "status": "completed"}}})
+            continue
     # A reply to our approval request: finish the command according to the decision.
     if "result" in msg and mid == "approval-1":
         decision = msg["result"]["decision"]
         ctx = pending_ctx
         status = "completed" if decision in ("accept", "acceptForSession") else "declined"
         if decision == "cancel":
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "interrupted"}}})
             continue
-        if status == "completed":
-            open("x", "w").write("approved\n")
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": status, "aggregatedOutput": "", "exitCode": 0}}})
-        send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+        approved(ctx, status)
         continue
     # An answer to a request a test delivered to the MC as if from Codex: while a turn
     # waits, say what was received (item "msg-received-<id>", text "received <json>").
@@ -1085,15 +1121,20 @@ for line in sys.stdin:
             send({"method": "error", "params": {**ctx, "willRetry": False, "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "You've hit your usage limit."}}}})
             continue
-        # "approve file" asks to change a file, "approve permissions" to widen the sandbox.
+        # "approve file" asks to change a file and says why, "approve file again" does not say
+        # why; "approve permissions" asks to widen the sandbox.
         if "approve file" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": CMD_ID, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/fileChange/requestApproval", "params": {**ctx, "itemId": CMD_ID, "reason": "write x"}})
+            asked_item, asked_command = own_item(text), "touch x"
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": asked_item, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
+            reason = {} if "approve file again" in text else {"reason": "write x"}
+            if not fake_codex_approvals.ask(send, "approval-1", "item/fileChange/requestApproval", {**ctx, "itemId": asked_item, **reason}, ["x"]):
+                approved(ctx)
             continue
         if "approve permissions" in text:
             pending_ctx = ctx
-            send({"id": "approval-1", "method": "item/permissions/requestApproval", "params": {**ctx, "itemId": "perm-1", "reason": "network access", "permissions": {"network": True}}})
+            wants = {"network": {"enabled": True}, "fileSystem": None}
+            fake_codex_approvals.ask(send, "approval-1", fake_codex_approvals.PERMISSIONS, {**ctx, "itemId": "perm-1", "environmentId": None, "startedAtMs": 1, "cwd": os.getcwd(), "reason": "network access", "permissions": wants})
             continue
         # In auto, Codex's own reviewer approves the command instead of asking the client.
         if "approve" in text and params.get("approvalsReviewer") == "auto_review":
@@ -1107,8 +1148,10 @@ for line in sys.stdin:
             continue
         if "approve" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": CMD_ID, "command": "touch x"}})
+            asked_item, asked_command = own_item(text), (re.findall(r"approve running `([^`]+)`", text) or ["touch x"])[-1]
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": "inProgress"}}})
+            if not fake_codex_approvals.ask(send, "approval-1", "item/commandExecution/requestApproval", {**ctx, "itemId": asked_item, "command": asked_command}):
+                approved(ctx)
             continue
         send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "ls", "status": "inProgress"}}})
         send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": CMD_ID, "delta": "a.txt\n"}})

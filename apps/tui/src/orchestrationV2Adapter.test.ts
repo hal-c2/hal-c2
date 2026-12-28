@@ -980,7 +980,7 @@ describe("waitsOnBackground", () => {
     ).toBe(false);
   });
 
-  it("marks the sidebar's thread as waiting from what the MC sends", () => {
+  it("gives the sidebar's thread its waiting and its goal's end from what the MC sends", () => {
     const shown = (over: Partial<OrchestrationV2ThreadShell>) =>
       presentTuiShell({
         schemaVersion: 1,
@@ -992,6 +992,8 @@ describe("waitsOnBackground", () => {
     const waiting = { pendingBackgroundTasks: [task("wait")] };
     expect(shown(waiting)?.waitingOnBackground).toBe(true);
     expect(shown({})).not.toHaveProperty("waitingOnBackground");
+    expect(shown({ goalStatus: "blocked" })?.goalStatus).toBe("blocked");
+    expect(shown({})).not.toHaveProperty("goalStatus");
     expect(
       shown({ ...waiting, status: "failed", lastErrorClass: "usage_limit" }),
     ).not.toHaveProperty("waitingOnBackground");

@@ -119,6 +119,62 @@ describe("resolveThreadStatus", () => {
   it("Given no session, then it falls back to idle", () => {
     expect(resolveThreadStatus(tshell({ session: null })).key).toBe("idle");
   });
+
+  describe("Given a goal that stopped", () => {
+    const now = "2026-12-28T12:00:00.000Z";
+    const label = (over: Partial<OrchestrationThreadShell>) =>
+      resolveThreadStatus(
+        tshell({ session: { status: "ready" } as never, goalStatus: "paused", ...over }),
+        now,
+      ).label;
+    const ended = (lastVisitedAt: string) => ({
+      latestTurn: { completedAt: "2026-12-28T11:00:00.000Z" } as never,
+      lastVisitedAt,
+    });
+    const seen = ended("2026-12-28T11:30:00.000Z");
+    const unseen = ended("2026-12-28T10:30:00.000Z");
+    const session = (status: string) => ({ session: { status } as never });
+
+    it("then a thread at rest says why, however its last run ended", () => {
+      expect(label({})).toBe("Paused");
+      expect(label({ session: null })).toBe("Paused");
+      expect(label(seen)).toBe("Paused");
+      expect(label({ ...seen, ...session("interrupted") })).toBe("Paused");
+      expect(label({ ...seen, ...session("error") })).toBe("Paused");
+      expect(label({ goalStatus: "blocked" })).toBe("Blocked");
+      expect(label({ goalStatus: "usage_limited" })).toBe("Limited");
+      expect(label({ goalStatus: "budget_limited" })).toBe("Limited");
+    });
+
+    it("then work, a request, a failure and news still say theirs", () => {
+      expect(label({ hasPendingApprovals: true })).toBe("Needs approval");
+      expect(label({ hasPendingUserInput: true })).toBe("Needs answer");
+      expect(label({ hasActionableProposedPlan: true })).toBe("Plan ready");
+      expect(label({ waitingOnBackground: true })).toBe("Waiting");
+      expect(label({ backgroundLiveness: "working" })).toBe("Working");
+      expect(label(session("running"))).toBe("Working");
+      expect(label(session("starting"))).toBe("Starting");
+      expect(label(session("error"))).toBe("Failed");
+      expect(label(unseen)).toBe("Done");
+      expect(label({ ...unseen, ...session("interrupted") })).toBe("Stopped");
+      expect(
+        label({
+          ...seen,
+          lastVisitedAt: "2026-12-28T11:10:00.000Z",
+          snoozedAt: "2026-12-28T11:15:00.000Z",
+          snoozedUntil: "2026-12-28T11:45:00.000Z",
+        }),
+      ).toBe("Woke");
+    });
+
+    it("then its project says so only when no thread has more to say", () => {
+      const paused = tshell({ ...session("ready"), goalStatus: "paused" });
+      const at = (over: Partial<OrchestrationThreadShell>) =>
+        resolveProjectStatus([tshell(over), paused], now)?.label;
+      expect(at(session("ready"))).toBe("Paused");
+      expect(at({ ...unseen, ...session("ready") })).toBe("Done");
+    });
+  });
 });
 
 describe("resolveProjectStatus", () => {

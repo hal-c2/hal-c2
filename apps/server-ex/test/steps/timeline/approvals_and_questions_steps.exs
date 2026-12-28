@@ -45,12 +45,26 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
     respond(context, "acceptAlways")
   end
 
-  step "Codex is told to allow it for the rest of the session", context do
-    assert [%{"result" => %{"decision" => "acceptForSession"}}] =
-             World.codex_requests(context, "response")
-             |> Enum.filter(&(&1["id"] == "approval-1"))
+  step "Codex is told to allow it once, and HAL-C2 allows the next one", context do
+    accept = %{"id" => "approval-1", "result" => %{"decision" => "accept"}}
+    assert [^accept] = codex_answers(context)
 
+    title = World.current(context)
+    {{:ok, _}, context} = World.send_message(context, title, "approve run: npm test")
+    run_id = World.run_for(context, title, "approve run: npm test")["id"]
+
+    World.await_thread(context, title, fn state ->
+      assert [_only_the_first] = StreamState.list(state, "runtime-request")
+      StreamState.get(state, "run")[run_id]["status"] == "completed"
+    end)
+
+    assert [^accept, ^accept] = codex_answers(context)
     context
+  end
+
+  defp codex_answers(context) do
+    for %{"id" => "approval-1"} = answer <- World.codex_requests(context, "response"),
+        do: Map.take(answer, ["id", "result"])
   end
 
   step "an ACP agent such as OpenCode or Cursor is told to allow it always, or once if always is not offered",

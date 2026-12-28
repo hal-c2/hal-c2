@@ -155,13 +155,15 @@ defmodule HalC2.Orchestration.Fork do
       at = command["createdAt"] || Entities.now()
 
       HalC2.Streams.transact(parent_id, :thread, fn state ->
-        # The parent has seen the fork's work up to the last merge it consumed.
+        waiting = for merge <- Handoff.merges_waiting(state), do: merge["id"]
+
+        # The parent has seen the fork's work up to the last merge an agent of its got.
         base =
           state
           |> StreamState.list("context-transfer")
           |> Enum.filter(
             &(&1["type"] == "merge_back" and &1["status"] == "consumed" and
-                &1["sourceThreadId"] == fork_id)
+                &1["sourceThreadId"] == fork_id and &1["id"] not in waiting)
           )
           |> Enum.max_by(& &1["consumedAt"], fn -> nil end)
           |> case do
@@ -183,11 +185,10 @@ defmodule HalC2.Orchestration.Fork do
 
         # A newer merge from the same fork replaces one the parent has not used yet.
         superseded =
-          for pending <- StreamState.list(state, "context-transfer"),
-              pending["type"] == "merge_back" and pending["status"] == "pending" and
-                pending["sourceThreadId"] == fork_id,
+          for earlier <- StreamState.list(state, "context-transfer"),
+              earlier["id"] in waiting and earlier["sourceThreadId"] == fork_id,
               do:
-                Orchestration.upsert(state, "context-transfer", pending["id"], fn entity ->
+                Orchestration.upsert(state, "context-transfer", earlier["id"], fn entity ->
                   Map.merge(entity, %{
                     "status" => "superseded",
                     "error" => "Superseded by merge-back transfer #{transfer["id"]}.",
@@ -236,15 +237,10 @@ defmodule HalC2.Orchestration.Fork do
         &(&1["status"] in ~w(queued preparing starting running waiting))
       )
 
-  # Another fork's merge the parent has not used yet holds its next run; a newer merge
-  # from the same fork supersedes its own instead.
+  # Another fork's merge the parent has not used yet (`Handoff.merges_waiting/2`) holds its
+  # next run; a newer merge from the same fork supersedes its own instead.
   defp other_fork?(state, fork_id),
-    do:
-      Enum.any?(
-        StreamState.list(state, "context-transfer"),
-        &(&1["type"] == "merge_back" and &1["status"] == "pending" and
-            &1["sourceThreadId"] != fork_id)
-      )
+    do: Enum.any?(Handoff.merges_waiting(state), &(&1["sourceThreadId"] != fork_id))
 
   # A deleted thread is gone as far as forking and merging go.
   defp live(state, thread_id) do
@@ -406,6 +402,7 @@ defmodule HalC2.Orchestration.Fork do
       for {kind, id, entity} <- StreamState.rows(state),
           (kind == "run" and Map.has_key?(runs, id)) or
             (kind in @history and Map.has_key?(runs, entity["runId"])) or
+            merged_into?(runs, kind, entity) or
             imported?(origin, kind, entity) or
             (kind == "checkpoint-scope" and MapSet.member?(scopes, id)) do
         entity =
@@ -442,6 +439,13 @@ defmodule HalC2.Orchestration.Fork do
       {:ok, changes, copies}
     end
   end
+
+  # What was merged back into a copied run is part of what that run was told, for
+  # `HalC2.Orchestration.Handoff` to hand on with it. How it was merged stays in the source.
+  defp merged_into?(runs, "context-handoff", %{"strategy" => "fork_delta_summary"} = handoff),
+    do: Map.has_key?(runs, handoff["targetRunId"])
+
+  defp merged_into?(_runs, _kind, _entity), do: false
 
   # The copied run with the driver that ran it (`Handoff` tells a native `/clear` by it): its
   # provider thread, which says so, stays in the source. A copy of a copy keeps what the

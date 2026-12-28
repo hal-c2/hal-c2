@@ -330,6 +330,34 @@ defmodule HalC2.PiExtensionTest do
     end)
   end
 
+  # Setting the level of a Pi before 0.84.3 changes the user's own setting, so one that
+  # nothing says the version of is not taken for a newer one.
+  test "a thinking level is for a Pi known to keep it to the session", %{tmp_dir: dir} do
+    Env.put_app(:home, dir)
+    start_supervised!(HalC2.Settings)
+    HalC2.Settings.update(fn _ -> %{"providers" => %{"pi" => %{"enabled" => true}}} end)
+    ran = Path.join(dir, "ran")
+
+    replace = fn version ->
+      next = pi(dir, "bin/next", version, ran)
+      File.rename!(next, Path.join(dir, "bin/pi"))
+    end
+
+    installed([pi(dir, "bin/pi", "0.84.3", ran)])
+    # Not checked yet.
+    assert HalC2.Acp.pi_thinking_floor("pi") == :ok
+    assert :ok = HalC2.Acp.load(["pi"])
+    assert HalC2.Acp.pi_thinking_floor("pi") == :ok
+
+    # Another Pi was put in its place since the check.
+    replace.("0.84.2")
+    assert {:error, "Pi 0.84.2" <> _} = HalC2.Acp.pi_thinking_floor("pi")
+    replace.("0.85.0")
+    assert HalC2.Acp.pi_thinking_floor("pi") == :ok
+    replace.("")
+    assert HalC2.Acp.pi_thinking_floor("pi") == :unknown
+  end
+
   # A Pi that only says its version, and notes in `ran` that it was asked by a launch.
   defp pi(dir, name, version, ran) do
     path = Path.join(dir, name)
