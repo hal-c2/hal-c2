@@ -477,6 +477,17 @@ step(
   },
 );
 
+step("the thread's last run failed and its goal is blocked", async (ctx: StatusWorld) => {
+  await startRun(ctx, 60);
+  await settleRun(ctx, "failed", 20);
+  await syncRow(ctx, { goalStatus: "blocked", lastVisitedAt: null });
+});
+
+step("the user has seen the failure", async (ctx: StatusWorld) => {
+  // Only the row says so: nothing about the thread itself changes.
+  await syncRow(ctx, { goalStatus: "blocked", lastVisitedAt: ago(ctx, 0) });
+});
+
 step("the user looks at the thread's row and the thread itself", (ctx: StatusWorld) => {
   expect(listedRow(ctx, ctx.thread!.title)).toBeDefined();
   expect(hostState(ctx, "page")).toMatchObject({ key: threadKey(ctx.thread!.id) });

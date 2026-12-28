@@ -523,3 +523,11 @@ Feature: Unread and status in the thread list
       | blocked        | Blocked |
       | usage_limited  | Limited |
       | budget_limited | Limited |
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A goal's end shows once the user has seen that the last run failed
+    Given the thread's last run failed and its goal is blocked
+    When the user looks at the thread's row and the thread itself
+    Then both read "Failed"
+    When the user has seen the failure
+    Then both read "Blocked"
