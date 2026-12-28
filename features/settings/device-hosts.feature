@@ -28,6 +28,9 @@
 #   docs/user/devices.md (SSH device hosts)
 #   apps/server-ex/lib/hal_c2/devices.ex (device.testHost, ssh hosts reported unavailable)
 #   apps/server-ex/lib/hal_c2/rpc.ex (device.testHost, device.list retryHostId)
+#   apps/server-ex/lib/hal_c2/devices/host_tokens.ex (EAS and Simlock hosts and their tokens)
+#   apps/server-ex/lib/hal_c2/devices/expo.ex (device.easAccount)
+#   apps/server-ex/lib/hal_c2/devices/simlock.ex (Simlock pools, device.simlockIdentity)
 #   apps/server/src/device/SshDeviceHost.ts, sshDeviceScript.ts, localSshDeviceHost.ts, DeviceHost.ts,
 #     and their tests, DeviceMultiHost.test.ts (the SSH transport, remote helper lifecycle, skipping a host
 #     that is this machine, several hosts side by side; all dropped with SSH hosts, a remote machine is
@@ -247,7 +250,7 @@ Feature: Device hosts
 
     # Upstream #21843: the credential is the host's saved token, then EXPO_TOKEN, then the
     # session "eas login" keeps; no Expo CLI is needed.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: An EAS Simulator host signs in with the first credential it finds
       Given <available>
       When the MC signs in to Expo for the EAS Simulator host
@@ -260,7 +263,7 @@ Feature: Device hosts
         | only an "eas login" session                                        | the "eas login" session |
 
     # Upstream #21843: the saved token is a secret setting.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An EAS Simulator host's token never reaches clients
       Given the EAS Simulator host has a saved access token
       When a client reads the settings
@@ -268,7 +271,7 @@ Feature: Device hosts
       And saving the redacted value back keeps the saved token
 
     # Upstream #21843: a credential that is not printable text is refused without echoing it.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A malformed Expo credential is refused naming where it came from
       Given EXPO_TOKEN holds a token with a newline in it
       When the MC signs in to Expo for the EAS Simulator host
@@ -276,7 +279,7 @@ Feature: Device hosts
       And the token is not shown
 
     # Upstream #27763: the Expo access token can come from a secret provider instead of being pasted in.
-    @backlog @mc @shared @priority-low
+    @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-low
     Scenario: An EAS Simulator host's token can come from a secret provider
       Given the 1Password secret provider "Work" is set up
       When the user points the access token of "Cloud iPhone" at "op://vault/expo/token" in "Work"
@@ -286,7 +289,7 @@ Feature: Device hosts
 
     # Upstream #27763: every EAS session bills the account behind the token, so an unreadable
     # reference must not quietly sign in as another Expo account.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: An EAS token that cannot be read never falls back to another Expo login
       Given the access token of "Cloud iPhone" is a reference to "Work", which cannot be read
       And EXPO_TOKEN and an "eas login" session are available
@@ -416,7 +419,7 @@ Feature: Device hosts
       Then it is saved
 
     # Upstream #26706: a blank token uses the machine's own agent-device token, only for the gateway it names.
-    @backlog @mc
+    @mc
     Scenario Outline: A blank Simlock token uses the machine's own agent-device token only for its gateway
       Given the machine's agent-device settings name the gateway "https://pool.example/v1/agent-device" with a token
       And the Simlock pool on that environment has no token saved
@@ -430,7 +433,7 @@ Feature: Device hosts
 
     # Upstream #31652: a Simlock agent token can come from a secret provider, read each time it is
     # needed, so an unlocked or rotated secret works without a restart.
-    @backlog @mc @shared
+    @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
     Scenario: A Simlock agent token can come from a secret provider
       Given the 1Password secret provider "Work" is set up
       When the user points the Simlock pool's agent token for "Build box" at "op://vault/simlock/token" in "Work"
@@ -439,7 +442,7 @@ Feature: Device hosts
       And a rotated token in 1Password is used on the next lease without a restart
 
     # Upstream #31652: an unreadable reference is not a blank token.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A Simlock token that cannot be read never falls back to the machine's own token
       Given the Simlock pool's agent token is a reference to "Work", which cannot be read
       And the machine's agent-device settings hold a token for the pool's gateway
@@ -449,14 +452,14 @@ Feature: Device hosts
       But a device leased before the secret became unreadable can still be released
 
     # Upstream #26706: a saved token is only ever sent to the gateway it was saved for.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Changing a Simlock pool's URL never sends its token to the new gateway
       Given a Simlock pool has a token saved for "https://pool.example"
       When the user changes the pool's URL to "https://other.example"
       Then the saved token is not sent to "https://other.example"
 
     # Upstream #26706: each token is checked against the gateway as it is entered.
-    @backlog @mc @desktop @mobile
+    @backlog-desktop @backlog-mobile @mc @desktop @mobile
     Scenario Outline: The Simlock editor checks each environment's token
       When the user enters a token the gateway <answer>
       Then the editor says <shown>
@@ -470,7 +473,7 @@ Feature: Device hosts
         | knows as a token without the agent role | the token is not an agent token               |
 
     # Upstream #26706: platform availability comes from the pool's catalog, not a fixed answer.
-    @backlog @mc @desktop @mobile
+    @backlog-desktop @backlog-mobile @mc @desktop @mobile
     Scenario: A Simlock pool says which platforms it has devices for
       Given the Simlock pool has iPhones but no Android devices
       When the user looks at the pool's platforms
@@ -478,14 +481,14 @@ Feature: Device hosts
       And Android reads "The pool has no Android devices."
 
     # Upstream #26706: an incomplete catalog is not cached, so workers reconnecting do not hide devices for a minute.
-    @backlog @mc
+    @mc
     Scenario: Devices of a pool whose workers are reconnecting are listed on the next look
       Given the pool's Android workers were reconnecting when the MC last listed its devices
       When an agent lists devices again once they are back
       Then the pool's Android devices are listed
 
     # Upstream #25259: an open device's lease is renewed while it is used and released at the age limit.
-    @backlog @mc
+    @mc
     Scenario: A leased Simlock device is kept while open and released at the age limit
       Given the user opened a device from the Simlock pool with a lease age limit of 60 minutes
       When the device stays open
@@ -493,7 +496,7 @@ Feature: Device hosts
       And the lease is returned to the pool after 60 minutes
 
     # Upstream #25259: closing the device or removing the source returns the lease to the pool.
-    @backlog @mc
+    @mc
     Scenario Outline: A Simlock lease returns to the pool when it is no longer used
       Given a device is leased from the Simlock pool
       When the user <action>
@@ -505,7 +508,7 @@ Feature: Device hosts
         | removes the Simlock pool |
 
     # Upstream #25259: a pool refuses a lease past its device limit.
-    @backlog @mc
+    @mc
     Scenario: A Simlock pool refuses a device past its limit
       Given the Simlock pool allows 2 devices and 2 are leased
       When another thread opens a device from the pool

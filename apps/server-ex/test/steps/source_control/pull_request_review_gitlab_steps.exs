@@ -267,6 +267,90 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
   end
 
+  # Beside a remark that opens no thread, which is no finding.
+  step "a GitLab merge request has an unresolved thread started on the merge request itself",
+       context do
+    [opener] = thread("T1", 1, nil)["notes"]
+    reply = Map.merge(opener, %{"id" => 2, "body" => "Will do."})
+
+    context
+    |> merge_request(%{"diff_refs" => @refs})
+    |> discussions([%{thread("T1", 1, nil) | "notes" => [opener, reply]}, plain("C1", 3)])
+  end
+
+  # The MC's part: a client hands over what the conversation says is a review's remark.
+  step "the user chooses to fix the findings of its review", context do
+    read(context)
+  end
+
+  step "that thread is among the findings handed over", context do
+    assert [%{"id" => "T1", "isResolved" => false}] = context.activity["overviewThreads"]
+    assert "Remark 1." in findings(context)
+    context
+  end
+
+  step "its replies are not listed as findings of their own", context do
+    assert findings(context) == ["Remark 1."]
+    # They are still in the thread and in the conversation.
+    assert [%{"comments" => [_, %{"body" => "Will do."}]}] = context.activity["overviewThreads"]
+    assert "Will do." in Enum.map(context.activity["comments"], & &1["body"])
+    context
+  end
+
+  @token_bot "project_278964_bot_89f97e2c"
+
+  # Only GitLab's GraphQL says that an account is a bot.
+  step "a GitLab merge request has comments by a person and by a project access token bot",
+       context do
+    by = &Map.put(note(&1), "author", %{"username" => &2, "name" => &2})
+    remark = &%{plain("C#{&1}", &1) | "notes" => [by.(&1, &2)]}
+    awards = %{"nodes" => [], "pageInfo" => %{"hasNextPage" => false}}
+
+    marked = fn id, name ->
+      %{
+        "id" => "gid://gitlab/Note/#{id}",
+        "author" => %{"username" => name, "bot" => name == @token_bot},
+        "awardEmoji" => awards
+      }
+    end
+
+    context
+    |> merge_request(%{})
+    |> discussions([remark.(1, "abbot"), remark.(2, @token_bot)])
+    |> World.cli_rules(
+      graphql("author { username bot }", %{
+        "awardEmoji" => awards,
+        "notes" => %{
+          "nodes" => [marked.(1, "abbot"), marked.(2, @token_bot)],
+          "pageInfo" => %{"hasNextPage" => false}
+        }
+      })
+    )
+  end
+
+  # A client's filter, which leaves out whoever the MC says is a bot.
+  step "bot comments are hidden", context do
+    Map.put(context, :hidden?, &(&1["author"]["isBot"] == true))
+  end
+
+  step "the user opens the merge request", context do
+    read(context)
+  end
+
+  step "only the person's comment is listed", context do
+    assert [_, _] = context.activity["comments"]
+    assert [%{"body" => "Remark 1."}] = Enum.reject(context.activity["comments"], context.hidden?)
+    context
+  end
+
+  step "a person whose name ends in \"bot\" is not taken for a bot", context do
+    assert [person] =
+             for(%{"author" => %{"login" => "abbot"} = a} <- context.activity["comments"], do: a)
+
+    refute Map.has_key?(person, "isBot")
+    context
+  end
+
   # --- reading it -------------------------------------------------------------------------
 
   step "GitLab merge request {int} adds {int} lines and removes {int} across {int} files",
@@ -734,6 +818,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     assert {:ok, activity} = context.reply
     Map.put(context, :activity, activity)
   end
+
+  defp findings(context),
+    do: for(%{"kind" => "review-comment"} = c <- context.activity["comments"], do: c["body"])
 
   defp listed(context, id), do: Enum.find(context.activity["reviewThreads"], &(&1["id"] == id))
 
