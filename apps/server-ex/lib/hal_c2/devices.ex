@@ -32,8 +32,12 @@ defmodule HalC2.Devices do
 
   alias HalC2.Devices.Actions
   alias HalC2.Devices.HubRestarts
+  alias HalC2.Devices.LeftDaemon
+  alias HalC2.Devices.Listing
+  alias HalC2.Devices.Png
   alias HalC2.Devices.Simlock
   alias HalC2.Devices.ToolVersions
+  alias HalC2.OneLine
 
   @local "local"
   @tools %{
@@ -353,8 +357,8 @@ defmodule HalC2.Devices do
         "#{vendor(device["platform"])}/api/screenshot?device=#{URI.encode_www_form(device["id"])}"
 
       case http(:post, hub["origin"] <> path, nil, @screenshot_timeout) do
-        {:ok, 200, png} ->
-          {:ok, device, png}
+        {:ok, 200, output} ->
+          picture(device, output)
 
         {:ok, status, _body} ->
           {:error,
@@ -367,6 +371,18 @@ defmodule HalC2.Devices do
         {:error, reason} ->
           {:error, operation_error("screenshot", "request_failed", reason)}
       end
+    end
+  end
+
+  defp picture(device, output) do
+    case Png.extract(output) do
+      {:ok, png} ->
+        {:ok, device, png}
+
+      {:error, why} ->
+        message = "The screen of #{device["name"]} could not be captured: #{why}. Try again."
+        error = operation_error("screenshot", "command_failed", why)
+        {:error, %{error | "message" => message}}
     end
   end
 
@@ -422,23 +438,42 @@ defmodule HalC2.Devices do
 
   defp inspect_hosts, do: {:ok, GenServer.call(__MODULE__, :refresh_hosts)}
 
-  # The hub normalizes both platforms; AVDs that are not running come from the SDK. A
-  # failure to list those is a warning beside the devices the hub found.
   defp refresh(hub) do
-    with {:ok, list} <- hub_json(hub, :get, "/api/devices", nil, "list") do
-      {avds, warning} = avds()
-      devices = Enum.map((list["simulators"] || []) ++ (list["emulators"] || []), &summary/1)
+    with {:ok, view, _listed, _incomplete} <- list_devices(hub), do: {:ok, view}
+  end
 
-      devices =
-        devices ++
-          for name <- avds,
-              not Enum.any?(devices, &(&1["platform"] == "android" and &1["name"] == name)),
-              do: summary(%{"id" => name, "name" => name, "platform" => "android"})
+  # The hub normalizes both platforms; AVDs that are not running come from the SDK. A
+  # listing that fails is a warning beside the devices known, unless the hub is gone.
+  # `listed` is what this listing named, `incomplete` the platforms it may have left out.
+  defp list_devices(hub) do
+    with {:ok, list} <- hub_devices(hub) do
+      platforms = Enum.filter(~w(ios android), &(platform_reason(&1) == nil))
+      {devices, missing} = Listing.read(list, avds(), platforms)
+      devices = Enum.map(devices, &summary/1)
+      view = GenServer.call(__MODULE__, {:devices, devices, missing})
+      {:ok, view, devices, Listing.incomplete(missing)}
+    end
+  end
 
-      warnings = Enum.map(list["errors"] || [], & &1["message"]) ++ List.wrap(warning)
-      detail = if warnings != [], do: Enum.join(warnings, "\n")
+  # A hub that answers a listing with an error, or not in time, still serves the devices.
+  defp hub_devices(hub) do
+    timeout = list_timeout()
 
-      {:ok, GenServer.call(__MODULE__, {:devices, devices, detail})}
+    case http(:get, hub["origin"] <> "/api/devices", nil, timeout) do
+      {:ok, 200, body} ->
+        case JSON.decode(body) do
+          {:ok, %{} = list} -> {:ok, list}
+          _ -> {:ok, {:failed, "The device hub's list of devices could not be read."}}
+        end
+
+      {:ok, status, _body} ->
+        {:ok, {:failed, "The device hub could not list the devices (HTTP #{status})."}}
+
+      {:error, :timeout} ->
+        {:ok, {:failed, "Listing the devices did not finish within #{seconds(timeout)}."}}
+
+      {:error, reason} ->
+        {:error, operation_error("list", "request_failed", reason)}
     end
   end
 
@@ -453,18 +488,17 @@ defmodule HalC2.Devices do
       "physical" => device["physical"] == true
     }
 
-  # The names of the SDK's virtual devices, and why they could not be listed.
+  # The names of the SDK's virtual devices, or why they could not be listed.
   defp avds do
     if platform_reason("android") do
-      {[], nil}
+      []
     else
       case run("emulator", ["-list-avds"]) do
         %{code: 0, stdout: out} ->
-          {out |> String.split(~r/\r?\n/) |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")),
-           nil}
+          out |> String.split(~r/\r?\n/) |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
         %{code: code} ->
-          {[],
+          {:failed,
            "Could not list the Android virtual devices (emulator -list-avds, exit code #{code}). " <>
              "The other devices can still be opened; check the Android emulator install, then refresh."}
       end
@@ -478,8 +512,12 @@ defmodule HalC2.Devices do
     result = boot(hub, device)
     GenServer.cast(__MODULE__, {:booted, device})
 
-    with {:ok, id} <- result, {:ok, view} <- refresh(hub) do
-      with {:error, _} <- find(view, id), do: find(view, device["id"])
+    with {:ok, id} <- result, {:ok, view, listed, incomplete} <- list_devices(hub) do
+      if device["platform"] in incomplete do
+        booted(listed, id)
+      else
+        with {:error, _} <- find(view, id), do: find(view, device["id"])
+      end
     end
   end
 
@@ -489,6 +527,26 @@ defmodule HalC2.Devices do
   end
 
   defp bring_up(_hub, device, _thread, _boot), do: {:ok, device}
+
+  # What a listing that may be incomplete still names is from before the boot, when the id
+  # could be another device's: the device is opened once a listing names it running.
+  defp booted(listed, id) do
+    case Enum.find(listed, &(&1["id"] == id and &1["booted"])) do
+      nil ->
+        error = operation_error("open", "hub_rejected", "#{id} was not in the list of devices.")
+
+        {:error,
+         %{
+           error
+           | "message" =>
+               "The device started, but the list of devices may be incomplete and does not " <>
+                 "show it running yet. Refresh the devices, then open it."
+         }}
+
+      device ->
+        {:ok, device}
+    end
+  end
 
   defp boot(hub, device) do
     body = JSON.encode!(Map.take(device, ~w(platform id name)))
@@ -697,6 +755,9 @@ defmodule HalC2.Devices do
     end
   end
 
+  # simctl and adb can each take most of this on a busy machine; tests shorten it.
+  defp list_timeout, do: Application.get_env(:hal_c2, :device_list_timeout, 40_000)
+
   # Three minutes; tests shorten it with `config :hal_c2, :device_boot_timeout`.
   defp boot_timeout, do: Application.get_env(:hal_c2, :device_boot_timeout, 180_000)
 
@@ -783,7 +844,7 @@ defmodule HalC2.Devices do
   @doc """
   Runs a host command (`xcrun`, `adb`, `emulator`, or a helper) with the Android SDK
   on its PATH: `%{code, stdout, stderr}`, code 127 when it cannot start. Options:
-  `:input` (stdin) and `:timeout` (ms, default 20 s).
+  `:input` (stdin), `:env` (added to its environment) and `:timeout` (ms, default 20 s).
   """
   def run(command, args, opts \\ []) do
     case executable(command) do
@@ -793,7 +854,7 @@ defmodule HalC2.Devices do
       path ->
         # No chunk for empty input: Exile raises on an empty write.
         exile_opts =
-          [env: host_env(), stderr: :consume, ignore_epipe: true] ++
+          [env: host_env() ++ (opts[:env] || []), stderr: :consume, ignore_epipe: true] ++
             if(input = opts[:input],
               do: [input: Enum.reject([input], &(IO.iodata_length(&1) == 0))],
               else: []
@@ -926,6 +987,10 @@ defmodule HalC2.Devices do
   def prune_tool(tool),
     do: ToolVersions.prune(tool_root(tool), tool_entry(tool), @tools[tool].version)
 
+  @no_package_manager "Device support needs a package manager, and npm was not found on " <>
+                        "this machine. Install Node.js with npm, make sure npm is on the " <>
+                        "PATH of the MC, then try again."
+
   # npm writes files before it finishes, so the install is staged and published by
   # rename only after npm exits 0; the mark says the tree is complete. A failure is
   # `{:error, %{detail: text}}`, with npm's `:code` when it was npm that failed.
@@ -966,7 +1031,7 @@ defmodule HalC2.Devices do
 
     case System.find_executable("npm") do
       nil ->
-        {:error, %{detail: "npm was not found; install Node.js with npm to add device support."}}
+        {:error, %{detail: @no_package_manager}}
 
       npm ->
         case run(npm, args, timeout: @install_timeout) do
@@ -1137,6 +1202,14 @@ defmodule HalC2.Devices do
             @local,
             "Agent tools did not start within #{@daemon_ready_timeout} ms."
           )
+
+        {:refused, why} ->
+          Logger.warning("agent-device did not start: #{why}")
+
+          host_unavailable(
+            @local,
+            "Agent tools did not start: #{why} Their state is in #{agent_state_dir()}."
+          )
       end
     end
   end
@@ -1158,25 +1231,56 @@ defmodule HalC2.Devices do
   # agent-device has no `daemon start`: the first command in a state directory
   # starts the daemon, whose endpoint lands in daemon.json. A daemon this server did not
   # start, left by an MC that crashed, is stopped first: it holds devices for sessions
-  # no thread lists any more, which nothing could release.
+  # no thread lists any more, which nothing could release. A command that fails and leaves
+  # no daemon.json could not start one: `{:refused, why}`.
   defp start_daemon(node, entry) do
-    file = Path.join(agent_state_dir(), "daemon.json")
+    file = LeftDaemon.file(agent_state_dir())
     File.mkdir_p!(agent_state_dir())
-
-    if File.exists?(file), do: run_daemon_stop(node, entry)
+    stop_left_daemon()
     File.rm(file)
 
-    Exile.stream([node, entry, "devices", "--json"],
-      env: daemon_env(),
-      stderr: :consume,
-      ignore_epipe: true
-    )
-    |> Stream.run()
+    result = run(node, [entry, "devices", "--json"], env: daemon_env(), timeout: :infinity)
 
-    await_daemon(file, System.monotonic_time(:millisecond) + @daemon_ready_timeout)
+    if result.code != 0 and not File.exists?(file),
+      do: {:refused, refusal(result)},
+      else: await_daemon(file, System.monotonic_time(:millisecond) + @daemon_ready_timeout)
   rescue
     _ -> :timeout
   end
+
+  # Why agent-device could not start its daemon: its error, the last line the daemon logged,
+  # and what it advises, as one sentence or more on one line.
+  defp refusal(%{code: code, stdout: stdout, stderr: stderr}) do
+    said =
+      case JSON.decode(stdout) do
+        {:ok, %{"error" => %{"message" => message} = error}} when is_binary(message) ->
+          details = if is_map(error["details"]), do: error["details"], else: %{}
+          hint = error["hint"] || details["hint"]
+          [message, details["startError"], last_line(details["daemonLogTail"]), hint]
+
+        _ ->
+          [last_line(stderr)]
+      end
+
+    said =
+      for text <- said,
+          is_binary(text),
+          line = text |> HalC2.Redact.text() |> OneLine.text(400),
+          line != "",
+          do: String.trim_trailing(line, ".") <> "."
+
+    if said == [], do: "it ended with exit code #{code}.", else: Enum.join(said, " ")
+  end
+
+  defp last_line(text) when is_binary(text),
+    do:
+      text
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> List.last()
+
+  defp last_line(_), do: nil
 
   defp health(base) do
     case http(:get, base <> "/health", nil, 2_000) do
@@ -1214,6 +1318,40 @@ defmodule HalC2.Devices do
         {"FORCE_COLOR", "0"},
         {"NO_COLOR", "1"}
       ]
+  end
+
+  # Stops the daemon an earlier MC of this home left, and only that one: anything else runs
+  # on (`HalC2.Devices.LeftDaemon`). It goes by the CLI of the daemon's own version when that
+  # is still installed, else the pinned one; it installs nothing.
+  defp stop_left_daemon do
+    with {:running, version} <- LeftDaemon.find(agent_state_dir()),
+         {:ok, node, entry} <- installed_agent_cli(version),
+         %{code: 0} <- run_daemon_stop(node, entry) do
+      :ok
+    else
+      :none ->
+        :ok
+
+      {:unsure, why} ->
+        Logger.warning("an agent-device daemon may run on in #{agent_state_dir()}: #{why}")
+
+      %{code: code} ->
+        Logger.warning(
+          "the agent-device daemon in #{agent_state_dir()} was not stopped (exit code #{code})"
+        )
+    end
+  end
+
+  defp installed_agent_cli(version) do
+    root = tool_root("agent")
+    entry = tool_entry("agent")
+    installed? = &(ToolVersions.version?(&1) and ToolVersions.complete?(root, entry, &1))
+    version = Enum.find([version, @tools["agent"].version], installed?)
+
+    case version && System.find_executable("node") do
+      nil -> {:unsure, "no installed agent-device can stop it"}
+      node -> {:ok, node, Path.join([root, version, entry])}
+    end
   end
 
   # Stops the daemon in a process of its own, which `await_stop/2` waits for.
@@ -1610,17 +1748,20 @@ defmodule HalC2.Devices do
     end
   end
 
-  def handle_call({:devices, devices, detail}, _from, state) do
+  # `missing` is what the listing could not say (`HalC2.Devices.Listing`). It stands until
+  # the next listing.
+  def handle_call({:devices, devices, missing}, _from, state) do
     if state.settings.enabled do
       state =
-        publish(state, fn view ->
+        state
+        |> Map.put(:missing, missing)
+        |> publish(fn view ->
+          known = Enum.filter(view["devices"], &(&1["hostId"] == @local))
+
           view
           |> with_hosts(state)
-          |> Map.put(
-            "devices",
-            devices
-          )
-          |> put_status("ready", detail)
+          |> Map.put("devices", Listing.keep_known(devices, known, missing))
+          |> put_status("ready", nil)
         end)
 
       {:reply, state.view, state}
@@ -1776,7 +1917,7 @@ defmodule HalC2.Devices do
   # The daemon stops while the hub does: a hub slow to stop must not leave the daemon, a
   # process of its own, running after the MC.
   def terminate(_reason, state) do
-    state = stop_agent(state)
+    state = state |> stop_agent() |> stop_left()
     stop_hub(state)
     await_stop(state[:agent_stop], @daemon_stop_timeout + 1_000)
   end
@@ -1855,6 +1996,7 @@ defmodule HalC2.Devices do
       end
 
     state = %{state | settings: settings}
+    state = if settings.enabled, do: state, else: Map.delete(state, :missing)
 
     publish(state, fn view ->
       view =
@@ -1917,6 +2059,17 @@ defmodule HalC2.Devices do
   # `agent_stop` is the process that stops the last daemon.
   defp stop_agent(state),
     do: state |> Map.put(:agent_stop, stop_daemon(state.agent)) |> Map.put(:agent, nil)
+
+  # With no daemon of its own to stop, the MC stops the one an earlier MC left, unless the
+  # daemon it had is still being stopped.
+  defp stop_left(state) do
+    if is_pid(state[:agent_stop]) and Process.alive?(state.agent_stop) do
+      state
+    else
+      {:ok, pid} = Task.start(&stop_left_daemon/0)
+      Map.put(state, :agent_stop, pid)
+    end
+  end
 
   defp stop_hub(%{hub_process: nil}), do: :ok
   defp stop_hub(%{hub_process: sub}), do: HalC2.Subprocess.stop(sub)
@@ -2034,12 +2187,26 @@ defmodule HalC2.Devices do
     view =
       state.view
       |> fun.()
+      |> with_missing(state[:missing])
       |> with_pools(state)
       |> Map.put("revision", state.view["revision"] + 1)
 
     HalC2.Watchers.notify(state.watchers, {:hal_c2_devices, node(), view})
     %{state | view: view}
   end
+
+  # What the last listing may have left out, which a host that is ready again after its hub or
+  # agent tools started still says. A failure's own detail goes first.
+  defp with_missing(%{"hostStatuses" => %{@local => local}} = view, %{} = missing) do
+    view =
+      if local["status"] == "ready" and local["detail"] == nil,
+        do: put_status(view, "ready", missing.detail),
+        else: view
+
+    put_in(view, ["hostStatuses", @local, "incompletePlatforms"], missing.platforms)
+  end
+
+  defp with_missing(view, _missing), do: view
 
   # This machine's devices, then the pools' as they were last handed over.
   defp with_pools(view, %{pools: pools, settings: settings}) do
