@@ -17,7 +17,6 @@ import {
   settleRun,
   startRun,
   time,
-  turns,
   type TurnWorld,
 } from "../turnWorld.ts";
 import { advance, snapshot } from "../world.ts";

@@ -337,6 +337,8 @@ step("tokens and estimated cost per provider are shown", async (ctx: SettingsWor
 // --- What the MC counted of each model -----------------------------------------------------------
 // providers/usage.feature: the buckets as usage_steps.exs finds them.
 
+/** A bucket as an MC that counts the tokens without a price sends it. */
+type Counted = ReturnType<typeof bucket> & { unpricedTokens?: number };
 type ModelRule = { provider?: string; model: string };
 interface ModelFilter {
   include?: ModelRule[];
@@ -349,10 +351,7 @@ interface CountedWorld extends SettingsWorld {
 }
 
 /** An MC that counted `counted`, kept to the models its filter, or the request's own, names. */
-function countsUsage(
-  ctx: CountedWorld,
-  counted: (day: string) => ReadonlyArray<ReturnType<typeof bucket>>,
-): void {
+function countsUsage(ctx: CountedWorld, counted: (day: string) => ReadonlyArray<Counted>): void {
   ctx.nowMs = NOW_MS;
   const fake = ctx.fake ?? useClient(ctx);
   fake.settings.on("server.getUsageSummary", (payload) => {
@@ -366,7 +365,7 @@ function countsUsage(
       provisional?: boolean;
     };
     const filter = modelFilter ?? ctx.modelFilter;
-    const names = (rules: ModelRule[], { provider, model }: ReturnType<typeof bucket>) =>
+    const names = (rules: ModelRule[], { provider, model }: Counted) =>
       rules.some((rule) => rule.model === model && (rule.provider ?? provider) === provider);
     return {
       contractVersion: 6,
@@ -392,7 +391,7 @@ step(
         ...bucket("claude", "claude-mystery-9", day, [960, 8000, 1040], 0.0005),
         records: 2,
         unpricedRecords: 1,
-        ...{ unpricedTokens: 9900 },
+        unpricedTokens: 9900,
       },
     ]),
 );
