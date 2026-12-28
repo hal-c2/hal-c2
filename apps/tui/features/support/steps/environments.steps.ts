@@ -415,8 +415,8 @@ step("the client pairs and lists the environment", async (ctx: EnvironmentsWorld
   expect(ctx.remote!.sessions).toMatchObject([{ label: "HAL-C2 TUI", revoked: false }]);
   expect(Object.keys(savedSessions(ctx))).toEqual([ctx.remote!.origin]);
   await openListOnScreen(ctx);
-  await screen(ctx).until("ai-beast");
-  expect(screen(ctx).text()).toMatch(/ai-beast\s+connected/);
+  // Listed as soon as it is paired, first as connecting.
+  await screen(ctx).until(/ai-beast\s+connected/);
   // The link was a secret: it is not left on the screen, in the log or on disk.
   expect(screen(ctx).text()).not.toContain(CODE);
   expect(clientLog(ctx)).not.toContain(CODE);
