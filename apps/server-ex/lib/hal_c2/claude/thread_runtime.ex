@@ -884,7 +884,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
     message = Map.put(message, :launch, state.turn.launch)
-    {content, turn} = claude_content(message, uuid, loaded(state.turn, state.thread_id))
+    {content, turn} = claude_content(message, uuid, loaded_so_far(state, message[:id]))
     state = record_load(%{state | turn: turn})
     urgent = Map.get(message, :priority, :now) != :next
     priority = if urgent, do: "now", else: "next"
@@ -6599,12 +6599,20 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  # `turn` with what its conversation holds (`HalC2.Claude.ConversationLoad`), which a
-  # wake's, or one that began before an upgrade of the MC in place, has yet to look up.
-  defp loaded(%{load: _} = turn, _thread_id), do: turn
-
+  # `turn`, which is about to start, with what its conversation holds
+  # (`HalC2.Claude.ConversationLoad`).
   defp loaded(turn, thread_id),
     do: Map.put(turn, :load, %{base: ConversationLoad.before(thread_id, turn), sent: []})
+
+  # The running turn with what its conversation holds, before the steer `joining` it. A
+  # wake's has yet to look it up, as has one that began before an upgrade of the MC in
+  # place, which had sent its own messages by then.
+  defp loaded_so_far(%{turn: %{load: _} = turn}, _joining), do: turn
+
+  defp loaded_so_far(%{turn: turn, thread_id: thread_id}, joining) do
+    sent = ConversationLoad.sent_unrecorded(thread_id, turn, joining)
+    put_in(loaded(turn, thread_id).load.sent, prompt: sent)
+  end
 
   # The conversation holds none of what Claude had read by now, only what it has yet to
   # take: the prompt it has not started, and the steers it has not heard.
@@ -6614,7 +6622,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       {uuid, _added} -> List.keymember?(turn[:unheard_steers] || [], uuid, 0)
     end
 
-    turn = loaded(turn, state.thread_id)
+    turn = loaded_so_far(state, nil)
     load = %{base: ConversationLoad.none(), sent: Enum.filter(turn.load.sent, unread?)}
     record_load(%{state | turn: %{turn | load: load}})
   end

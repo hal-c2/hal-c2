@@ -36,6 +36,7 @@ defmodule HalC2.Attachments.PdfPagesTest do
           renamed: "PK\x03\x04 a spreadsheet",
           only_a_header: "%PDF-1.7\n",
           cut_short: binary_part(pdf, 0, byte_size(pdf) - 30),
+          an_object_with_no_end: pdf <> "9 0 obj\n<<",
           encrypted: String.replace(pdf, "/Root 1 0 R", "/Root 1 0 R /Encrypt 9 0 R"),
           no_pages: String.replace(pdf, "/Type /Page ", "/Type /Font "),
           fewer_pages_than_it_says: String.replace(pdf, "/Count 3", "/Count 4"),

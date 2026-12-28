@@ -9527,9 +9527,15 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "a later message in the thread can still ask about it", context do
+    # The idle sweep lets go of the thread's Claude process, so the next one has the document
+    # only by resuming the conversation, which it is not sent again in.
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    ref = Process.monitor(pid)
+    :ok = GenServer.call(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, _, _}, HalC2.Test.Wait.ms()
+
     ask_about(context, "what does it say?", [])
     assert [first, later] = World.claude_messages(context)
-    # The conversation holds the document, so it is not sent again.
     assert later["session"] == first["session"]
     assert Enum.all?(later["blocks"], &(&1["type"] == "text"))
     context

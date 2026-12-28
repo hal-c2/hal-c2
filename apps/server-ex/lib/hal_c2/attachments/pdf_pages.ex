@@ -52,11 +52,11 @@ defmodule HalC2.Attachments.PdfPages do
   end
 
   # The object whose content starts at `at`, then the rest. What a stream holds is stepped
-  # over.
+  # over. One with no end may be a page: the count is not known.
   defp object_from(bytes, at, number, seen) do
     case match(bytes, ["endobj", "stream"], at) do
       nil ->
-        seen
+        throw(:unknown)
 
       {stop, length} ->
         dict = binary_part(bytes, at, stop - at)

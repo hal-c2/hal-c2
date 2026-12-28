@@ -72,11 +72,70 @@ defmodule HalC2.Claude.ConversationLoadTest do
     assert {[%{"type" => "image"}], _} = media([large, image])
   end
 
+  test "the text counts as the request writes it" do
+    plain = said(String.duplicate("a", 1000))
+    # Two bytes each in JSON, and six for a control character.
+    assert said(String.duplicate("\"", 1000)) == plain + 1000
+    assert said(String.duplicate("\n", 1000)) == plain + 1000
+    assert said(String.duplicate(<<1>>, 1000)) == plain + 5000
+  end
+
+  test "no PDF is read once the pages are used up", %{tmp_dir: dir} do
+    [full, one, two] = files = for n <- [100, 1, 1], do: file(dir, "#{n}.pdf", Pdf.bytes(n))
+    assert read_by(fn -> media(files) end) == [full.path]
+    assert read_by(fn -> media([one, two], %{"pages" => 100, "bytes" => 0}) end) == []
+    assert read_by(fn -> media([one, two], %{"pages" => 98, "bytes" => 0}) end) |> length() == 2
+  end
+
+  test "PDFs that do not fit are read up to a limit, and images always", %{tmp_dir: dir} do
+    # Each has room for its bytes and not for its pages.
+    large = for _ <- 1..5, do: file(dir, "large.pdf", Pdf.bytes(101, size: 19 * @mib))
+    small = file(dir, "small.pdf", Pdf.bytes(1))
+    image = %{file(dir, "shot.png", "a picture", "image/png") | type: "image"}
+    files = large ++ [small, image]
+
+    assert read_by(fn ->
+             assert {[%{"type" => "image"}, %{"type" => "document"}], %{"pages" => 1}} =
+                      media(files)
+           end) == [image.path] ++ Enum.map(Enum.take(large, 2), & &1.path) ++ [small.path]
+  end
+
   test "an image is counted, and never held back", %{tmp_dir: dir} do
     image = %{file(dir, "shot.png", "a picture", "image/png") | type: "image"}
     full = %{"pages" => 100, "bytes" => 100 * @mib}
     assert {[%{"type" => "image"}], %{"pages" => 0, "bytes" => bytes}} = media([image], full)
     assert bytes > 0
+  end
+
+  defp said(text), do: elem(ConversationLoad.media(text, [], ConversationLoad.none()), 1)["bytes"]
+
+  # The files `fun` reads, in order.
+  defp read_by(fun) do
+    session = :trace.session_create(:conversation_load_test, self(), [])
+    1 = :trace.function(session, {File, :read, 1}, true, [])
+
+    # The tracer itself is never traced, so `fun` runs in a process of its own.
+    task =
+      Task.async(fn ->
+        receive do: (:go -> :ok)
+        fun.()
+      end)
+
+    1 = :trace.process(session, task.pid, true, [:call])
+    send(task.pid, :go)
+    Task.await(task)
+    delivered = :trace.delivered(session, task.pid)
+    assert_receive {:trace_delivered, _, ^delivered}
+    :trace.session_destroy(session)
+    read_paths()
+  end
+
+  defp read_paths do
+    receive do
+      {:trace, _, :call, {File, :read, [path]}} -> [path | read_paths()]
+    after
+      0 -> []
+    end
   end
 
   defp media(attachments, load \\ ConversationLoad.none()),

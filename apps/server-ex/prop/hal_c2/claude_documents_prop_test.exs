@@ -6,11 +6,13 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   user steers with more of them, before or after Claude compacts, a steer Claude still
   holds when it compacts, turns Claude cannot be started for, `/compact`, `/clear`,
   rewinds to an earlier turn, to the thread's start or to a message Claude cannot resume
-  at, and the idle sweep letting go of the thread's Claude process.
+  at, and the idle sweep letting go of the thread's Claude process. Messages have images
+  too, and an older MC, which records no load, runs a whole turn of them or the start of
+  one that is steered after the upgrade.
 
   The promise: a PDF goes as a document exactly when the conversation Claude has then
-  holds at most 100 pages with it, and the thread's latest turn says how many it holds. A
-  document counts from the message it came with until Claude compacts it away or the
+  holds at most 100 pages with it, and the thread's latest turn says how many it holds, and
+  how many images. Either counts from the message it came with until Claude compacts it away or the
   conversation is left: a rewind goes back to what the conversation held at that turn, in
   the session it was in, and a new conversation holds nothing. One Claude never got, or
   that was held back, never counts.
@@ -31,6 +33,11 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   @wait_ms 15_000
   @ended ["completed", "failed", "interrupted"]
   @budget 100
+  # An image, which outweighs all the text and documents of a run of the property, and what
+  # it takes of a request.
+  @image_size 256 * 1024
+  @image_bytes 4 * div(@image_size + 2, 3)
+  @nothing {0, 0}
 
   setup_all do
     HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
@@ -109,22 +116,25 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   # A message the fake cannot resume at, as Claude Code cannot at a subagent's.
   @broken "sub-uuid-1"
 
-  # held: the pages the conversation holds; session: whether the thread's Claude process
+  # held: the pages and the images the conversation holds; session: whether the thread's Claude process
   #   is up; fresh: whether the thread has no conversation; broken: whether a new process
   #   would resume at @broken, and so go on in a new conversation; heads: the messages
   #   Claude answered, which a rewind can go back to, each `{n, held}`; n: a counter.
   def initial_state,
-    do: %{held: 0, session: false, fresh: true, broken: false, heads: [], n: 1}
+    do: %{held: @nothing, session: false, fresh: true, broken: false, heads: [], n: 1}
 
   def command(%{n: n} = state) do
     frequency(
+      # An older MC's new conversation looks like the one before it going on.
       [
         {6, {:call, __MODULE__, :message, [n, files()]}},
         {2, {:call, __MODULE__, :steered, [n, files(), boolean(), files()]}},
         {2, {:call, __MODULE__, :steer_held, [n, files(), files()]}},
+        {2, {:call, __MODULE__, :upgraded, [n, images(), files()]}},
         {2, {:call, __MODULE__, :release, []}}
       ] ++
-        if(state.session, do: [], else: [{2, {:call, __MODULE__, :unstarted, [n, files()]}}]) ++
+        if(state.broken, do: [], else: [{2, {:call, __MODULE__, :older, [n, images()]}}]) ++
+        if(state.session, do: [], else: [{2, {:call, __MODULE__, :unstarted, [n, pdfs()]}}]) ++
         if(state.fresh or state.broken,
           do: [],
           else: [
@@ -144,9 +154,10 @@ defmodule HalC2.ClaudeDocumentsPropTest do
     )
   end
 
-  # The pages of each PDF of a message; 0 is a file that only says it is one.
-  defp files,
-    do: frequency([{1, []}, {5, [pages()]}, {2, [pages(), pages()]}])
+  # The files of a message: each PDF by its pages, 0 one that only says it is a PDF.
+  defp files, do: frequency([{4, pdfs()}, {1, [:image]}, {1, [pages(), :image]}])
+  defp pdfs, do: frequency([{1, []}, {5, [pages()]}, {2, [pages(), pages()]}])
+  defp images, do: oneof([[:image], [:image, :image]])
 
   defp pages, do: oneof([0, 1, 10, 40, 60, 100, 101])
 
@@ -156,9 +167,10 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   def precondition(state, {:call, _, :rewind, [n]}), do: List.keymember?(state.heads, n, 0)
   def precondition(state, {:call, _, :unstarted, _}), do: not state.session
   def precondition(state, {:call, _, :slash, _}), do: not (state.fresh or state.broken)
+  def precondition(state, {:call, _, :older, _}), do: not state.broken
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :message, [n, files]}) do
+  def next_state(state, _result, {:call, _, name, [n, files]}) when name in [:message, :older] do
     state = taken(state)
     {_, held} = goes(files, state.held)
     %{state | held: held, heads: [{n, held} | state.heads]}
@@ -167,24 +179,27 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   def next_state(state, _result, {:call, _, :steered, [_n, files, compacts?, more]}) do
     state = taken(state)
     {_, held} = goes(files, state.held)
-    {_, held} = goes(more, if(compacts?, do: 0, else: held))
+    {_, held} = goes(more, if(compacts?, do: @nothing, else: held))
     %{state | held: held}
   end
+
+  def next_state(state, result, {:call, _, :upgraded, [n, files, more]}),
+    do: next_state(state, result, {:call, __MODULE__, :steered, [n, files, false, more]})
 
   # The compaction leaves only the steer Claude has yet to read.
   def next_state(state, _result, {:call, _, :steer_held, [_n, files, more]}) do
     state = taken(state)
     {_, held} = goes(files, state.held)
-    {_, after_steer} = goes(more, held)
-    %{state | held: after_steer - held}
+    {steered, _} = goes(more, held)
+    %{state | held: {Enum.sum(steered), Enum.count(more, &(&1 == :image))}}
   end
 
   def next_state(state, _result, {:call, _, :unstarted, _}), do: %{state | n: state.n + 1}
-  def next_state(state, _result, {:call, _, :slash, _}), do: %{taken(state) | held: 0}
+  def next_state(state, _result, {:call, _, :slash, _}), do: %{taken(state) | held: @nothing}
   def next_state(state, _result, {:call, _, :release, []}), do: %{state | session: false}
 
   def next_state(state, _result, {:call, _, :rewind, [nil]}),
-    do: %{state | held: 0, session: false, fresh: true, broken: false, heads: []}
+    do: %{state | held: @nothing, session: false, fresh: true, broken: false, heads: []}
 
   def next_state(state, _result, {:call, _, :rewind, [@broken]}),
     do: %{state | session: false, broken: true}
@@ -196,17 +211,31 @@ defmodule HalC2.ClaudeDocumentsPropTest do
 
   # A turn that starts, in the conversation the thread has or in a new one.
   defp taken(state) do
-    held = if state.fresh or state.broken, do: 0, else: state.held
+    held = if state.fresh or state.broken, do: @nothing, else: state.held
     %{state | held: held, session: true, fresh: false, broken: false, n: state.n + 1}
   end
 
   # The PDFs that go as documents, by their pages, to a conversation holding `held`, and
   # what it holds then.
   defp goes(files, held) do
-    Enum.flat_map_reduce(files, held, fn pages, held ->
-      if pages > 0 and held + pages <= @budget, do: {[pages], held + pages}, else: {[], held}
+    Enum.flat_map_reduce(files, held, fn
+      :image, {held, images} ->
+        {[], {held, images + 1}}
+
+      pages, {held, images} when pages > 0 and held + pages <= @budget ->
+        {[pages], {held + pages, images}}
+
+      _pages, held ->
+        {[], held}
     end)
   end
+
+  # An older MC says nothing of the conversation; the turns after it do.
+  def postcondition(_state, {:call, _, :older, _}, seen),
+    do: seen == %{status: "completed", sent: [[]], held: nil}
+
+  def postcondition(state, {:call, _, :upgraded, [n, files, more]}, seen),
+    do: postcondition(state, {:call, __MODULE__, :steered, [n, files, false, more]}, seen)
 
   def postcondition(state, {:call, _, :message, [_n, files]} = call, seen) do
     {sent, _} = goes(files, taken(state).held)
@@ -215,7 +244,7 @@ defmodule HalC2.ClaudeDocumentsPropTest do
 
   def postcondition(state, {:call, _, :steered, [_n, files, compacts?, more]} = call, seen) do
     {sent, held} = goes(files, taken(state).held)
-    {steered, _} = goes(more, if(compacts?, do: 0, else: held))
+    {steered, _} = goes(more, if(compacts?, do: @nothing, else: held))
 
     seen == %{
       status: "completed",
@@ -240,7 +269,7 @@ defmodule HalC2.ClaudeDocumentsPropTest do
     do: seen.status == "failed" and seen.sent == []
 
   def postcondition(_state, {:call, _, :slash, _}, seen),
-    do: seen == %{status: "completed", sent: [[]], held: 0}
+    do: seen == %{status: "completed", sent: [[]], held: @nothing}
 
   def postcondition(_state, {:call, _, name, _}, seen) when name in [:rewind, :release],
     do: seen == :ok
@@ -251,12 +280,35 @@ defmodule HalC2.ClaudeDocumentsPropTest do
 
   def slash(n, command), do: watched(fn -> n |> send_message(command, []) |> ended() end)
 
+  # A turn of an MC from before loads were recorded, which took no PDF as a document: the
+  # MC was downgraded for it, so its runtime is gone with it.
+  def older(n, files) do
+    watched(fn ->
+      status = n |> send_message("read this", files) |> ended()
+      release()
+      unrecord()
+      status
+    end)
+  end
+
   # A turn the user steers once Claude wrote in it, which Claude answers.
-  def steered(n, files, compacts?, more) do
+  def steered(n, files, compacts?, more),
+    do: steered_after(n, files, more, fn -> if compacts?, do: compacts() end)
+
+  # The MC is upgraded in place, from one that kept no load, while the turn runs.
+  def upgraded(n, files, more) do
+    steered_after(n, files, more, fn ->
+      [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+      :sys.replace_state(pid, &%{&1 | turn: Map.delete(&1.turn, :load)})
+      unrecord()
+    end)
+  end
+
+  defp steered_after(n, files, more, happens) do
     watched(fn ->
       run = send_message(n, "answer halfway", files)
       await_item(run, "assistant_message")
-      if compacts?, do: compacts()
+      happens.()
 
       {:ok, _} =
         Orchestration.dispatch(%{
@@ -272,6 +324,15 @@ defmodule HalC2.ClaudeDocumentsPropTest do
     end)
   end
 
+  defp unrecord do
+    %{"id" => id} = Enum.max_by(provider_turns(), & &1["ordinal"])
+
+    HalC2.Streams.transact(@tid, :thread, fn stream ->
+      {[Orchestration.upsert(stream, "provider-turn", id, &Map.delete(&1, "conversationLoad"))],
+       :ok}
+    end)
+  end
+
   # Another agent's steer waits for a tool boundary, which the turn never comes to: Claude
   # compacts first, and the user then stops the turn.
   def steer_held(n, files, more) do
@@ -280,11 +341,15 @@ defmodule HalC2.ClaudeDocumentsPropTest do
       await_item(run, "compaction")
 
       attachments =
-        for bytes <- files_of(more) do
+        for {name, mime, bytes} <- files_of(more) do
           File.mkdir_p!(HalC2.Attachments.dir())
-          path = Path.join(HalC2.Attachments.dir(), "#{System.unique_integer([:positive])}.pdf")
+
+          path =
+            Path.join(HalC2.Attachments.dir(), "#{System.unique_integer([:positive])}-#{name}")
+
           File.write!(path, bytes)
-          %{type: "file", name: "spec.pdf", mime_type: "application/pdf", path: path}
+          type = if mime == "image/png", do: "image", else: "file"
+          %{type: type, name: name, mime_type: mime, path: path}
         end
 
       :ok =
@@ -368,7 +433,7 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   # --- what Claude got --------------------------------------------------------------
 
   # The status `turn` ends with, the documents of each message Claude got in it, by their
-  # pages, and the pages the thread's latest turn says the conversation holds.
+  # pages, and the pages and images the thread's latest turn says the conversation holds.
   defp watched(turn) do
     Process.put(:messages_before, 0)
     Process.put(:messages_before, length(messages()))
@@ -380,8 +445,13 @@ defmodule HalC2.ClaudeDocumentsPropTest do
             do: Process.get({:pages, digest})
       end
 
-    held = provider_turns() |> Enum.max_by(& &1["ordinal"], fn -> nil end)
-    %{status: status, sent: sent, held: held["conversationLoad"]["pages"]}
+    turn = provider_turns() |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+
+    held =
+      with %{"pages" => pages, "bytes" => bytes} <- turn["conversationLoad"],
+           do: {pages, round(bytes / @image_bytes)}
+
+    %{status: status, sent: sent, held: held}
   end
 
   defp messages do
@@ -398,12 +468,16 @@ defmodule HalC2.ClaudeDocumentsPropTest do
   end
 
   defp files_of(files) do
-    for pages <- files do
-      bytes = if pages == 0, do: "no PDF at all", else: Pdf.bytes(pages, packed: pages > 10)
-      digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-      Process.put({:pages, digest}, pages)
-      bytes
-    end
+    for file <- files, do: file_of(file)
+  end
+
+  defp file_of(:image), do: {"shot.png", "image/png", :binary.copy(<<7>>, @image_size)}
+
+  defp file_of(pages) do
+    bytes = if pages == 0, do: "no PDF at all", else: Pdf.bytes(pages, packed: pages > 10)
+    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    Process.put({:pages, digest}, pages)
+    {"spec.pdf", "application/pdf", bytes}
   end
 
   # --- the runtime ------------------------------------------------------------------
@@ -427,7 +501,7 @@ defmodule HalC2.ClaudeDocumentsPropTest do
     end)
   end
 
-  defp upload(bytes), do: HalC2.Test.Mc.World.upload("spec.pdf", "application/pdf", bytes)
+  defp upload({name, mime, bytes}), do: HalC2.Test.Mc.World.upload(name, mime, bytes)
 
   defp ended(run) do
     await(fn ->

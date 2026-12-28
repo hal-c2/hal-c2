@@ -19,8 +19,9 @@ defmodule HalC2.Claude.ConversationLoad do
   A load is `%{"pages" => pages, "bytes" => bytes}`. Each provider turn records the
   conversation's at that point (`conversationLoad`), so what a conversation holds now is
   what its latest turn still in it says, also after a restart, a resumed session or a
-  rewind (`before/2`). Within a turn it is a `t:turn_load/0`, as a compaction leaves out
-  what Claude had read by then and keeps what it had not.
+  rewind (`before/2`). A turn without one is an older MC's, which sent images and no
+  document, or a wake's, which has no message. Within a turn it is a `t:turn_load/0`, as
+  a compaction leaves out what Claude had read by then and keeps what it had not.
   """
 
   alias HalC2.Attachments
@@ -31,6 +32,10 @@ defmodule HalC2.Claude.ConversationLoad do
   @max_bytes 28 * 1024 * 1024
   # The JSON around a file's base64.
   @envelope 128
+  # The bytes of PDFs read for one message, twice what a conversation has room for. The
+  # runtime takes no Stop while it reads them, and one that turns out not to fit leaves
+  # the room for the next as it was.
+  @max_read 2 * div(@max_bytes * 3, 4)
 
   @typedoc "What the conversation held before the turn, and what each message sent in it adds."
   @type turn_load :: %{base: map, sent: [{:prompt | String.t(), map}]}
@@ -44,26 +49,31 @@ defmodule HalC2.Claude.ConversationLoad do
   @doc """
   The content blocks of a message's files, for a conversation that holds `load`: every
   image, then each PDF there is room for. With them, what the message adds to the load.
+  No PDF is read once the pages are used up, nor past `@max_read` bytes of them.
   """
   def media(text, attachments, load) do
     images = Attachments.native_images(attachments)
 
-    said = byte_size(Attachments.prompt_text(text, attachments))
+    said =
+      text
+      |> Attachments.prompt_text(attachments)
+      |> JSON.encode_to_iodata!()
+      |> IO.iodata_length()
 
     pictures =
       images |> Enum.map(fn {_mime, data} -> byte_size(data) + @envelope end) |> Enum.sum()
 
     added = %{"pages" => 0, "bytes" => said + pictures}
 
-    {documents, added} =
-      Enum.flat_map_reduce(attachments, added, fn attachment, added ->
-        case document(attachment, plus(load, added)) do
-          {data, pages} ->
+    {documents, {added, _room}} =
+      Enum.flat_map_reduce(attachments, {added, @max_read}, fn attachment, {added, room} ->
+        case document(attachment, plus(load, added), room) do
+          {{data, pages}, read} ->
             held = %{"pages" => pages, "bytes" => byte_size(data) + @envelope}
-            {[block("document", "application/pdf", data)], plus(added, held)}
+            {[block("document", "application/pdf", data)], {plus(added, held), room - read}}
 
-          nil ->
-            {[], added}
+          {nil, read} ->
+            {[], {added, room - read}}
         end
       end)
 
@@ -76,21 +86,25 @@ defmodule HalC2.Claude.ConversationLoad do
       "source" => %{"type" => "base64", "media_type" => mime, "data" => data}
     }
 
-  # Its size is looked at first, so a file there is no room for is never read.
-  defp document(%{path: path} = attachment, load) when is_binary(path) do
-    with true <- pdf?(attachment),
-         {:ok, %File.Stat{type: :regular, size: size}} <- File.stat(path),
+  # The document a file goes as, if any, and how many bytes were read to tell. Its size is
+  # looked at first, so a file there is no room for is never read.
+  defp document(%{path: path} = attachment, load, room) when is_binary(path) do
+    with true <- load["pages"] < @max_pages and pdf?(attachment),
+         {:ok, %File.Stat{type: :regular, size: size}} when size <= room <- File.stat(path),
          true <- load["bytes"] + encoded(size) + @envelope <= @max_bytes,
-         {:ok, bytes} <- File.read(path),
-         {:ok, pages} <- Attachments.PdfPages.count(bytes),
-         true <- load["pages"] + pages <= @max_pages do
-      {Base.encode64(bytes), pages}
+         {:ok, bytes} <- File.read(path) do
+      left = @max_pages - load["pages"]
+
+      case Attachments.PdfPages.count(bytes) do
+        {:ok, pages} when pages <= left -> {{Base.encode64(bytes), pages}, byte_size(bytes)}
+        _ -> {nil, byte_size(bytes)}
+      end
     else
-      _ -> nil
+      _ -> {nil, 0}
     end
   end
 
-  defp document(_attachment, _load), do: nil
+  defp document(_attachment, _load, _room), do: {nil, 0}
 
   # A browser that knows no type for the file sends it as plain bytes, under its name.
   defp pdf?(%{type: "file"} = attachment) do
@@ -155,29 +169,45 @@ defmodule HalC2.Claude.ConversationLoad do
     attempts = StreamState.get(stream, "run-attempt")
     runs = StreamState.get(stream, "run")
 
-    in_conversation? = fn run ->
+    in_conversation? = fn run_id ->
+      run = runs[run_id] || %{}
       run["status"] != "rolled_back" and (run["ordinal"] || 0) < before
     end
 
-    stream
-    |> StreamState.list("provider-turn")
-    |> Enum.filter(
-      &(is_map(&1["conversationLoad"]) and shared?.(&1["providerThreadId"]) and
-          in_conversation?.(runs[attempts[&1["runAttemptId"]]["runId"]] || %{}))
-    )
-    |> Enum.max_by(&{&1["ordinal"], &1["startedAt"]}, fn -> nil end)
-    |> case do
-      %{"conversationLoad" => load} -> load
-      nil -> unrecorded(thread_id, &in_conversation?.(runs[&1] || %{}))
+    {recorded, unrecorded} =
+      for(
+        turn <- StreamState.list(stream, "provider-turn"),
+        shared?.(turn["providerThreadId"]),
+        run_id <- [attempts[turn["runAttemptId"]]["runId"]],
+        in_conversation?.(run_id),
+        do: {run_id, turn}
+      )
+      |> Enum.split_with(fn {_run_id, turn} -> is_map(turn["conversationLoad"]) end)
+
+    case Enum.max_by(recorded, fn {_, t} -> {t["ordinal"], t["startedAt"]} end, fn -> nil end) do
+      {_run_id, %{"conversationLoad" => load, "ordinal" => last}} ->
+        # Turns an older MC ran since, between a downgrade and the upgrade after it.
+        since = for {run_id, %{"ordinal" => at}} <- unrecorded, at > last, do: run_id
+        if since == [], do: load, else: plus(load, images(thread_id, &(&1["runId"] in since)))
+
+      nil ->
+        images(thread_id, &in_conversation?.(&1["runId"]))
     end
   end
 
-  # A conversation from before its turns recorded a load holds the images it was sent, as
-  # far as the thread knows: no document, and too much where Claude compacted it.
-  defp unrecorded(thread_id, in_conversation?) do
+  @doc """
+  What the messages of `turn` sent before `joining` add to its conversation, for a turn an
+  older MC began: a steer is in the thread before it reaches the runtime.
+  """
+  def sent_unrecorded(thread_id, turn, joining),
+    do: images(thread_id, &(&1["runId"] == turn.ids.run and &1["id"] != joining))
+
+  # The images of the messages `sent?` picks, which is all an older MC's turns added that
+  # counts: no document, and too much where Claude compacted them away.
+  defp images(thread_id, sent?) do
     HalC2.Streams.read(thread_id, fn stream ->
       for message <- StreamState.all(stream, "message"),
-          in_conversation?.(message["runId"]),
+          sent?.(message),
           %{"type" => "image", "sizeBytes" => size} when is_integer(size) <-
             message["attachments"] || [],
           reduce: none(),

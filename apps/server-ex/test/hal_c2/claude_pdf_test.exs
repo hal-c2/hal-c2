@@ -10,6 +10,7 @@ defmodule HalC2.ClaudePdfTest do
 
   @moduletag :tmp_dir
   @thread "Build"
+  @mib 1024 * 1024
 
   setup %{tmp_dir: dir} do
     context =
@@ -159,31 +160,50 @@ defmodule HalC2.ClaudePdfTest do
   end
 
   test "a conversation from before loads were recorded counts its images", %{world: world} do
-    mib = 1024 * 1024
-    images = for n <- 1..2, do: World.upload("#{n}.png", "image/png", noise(4 * mib))
-    World.post_message(world, @thread, "look", %{"attachments" => images})
+    World.post_message(world, @thread, "look", %{"attachments" => pictures(2)})
     World.await_latest_run(world, @thread, "completed")
     release(world)
-
-    HalC2.Streams.transact(World.thread_id(world, @thread), :thread, fn stream ->
-      {for(
-         %{"id" => id} <- StreamState.list(stream, "provider-turn"),
-         do:
-           HalC2.Orchestration.upsert(
-             stream,
-             "provider-turn",
-             id,
-             &Map.delete(&1, "conversationLoad")
-           )
-       ), :ok}
-    end)
-
+    unrecord(world, 1..2)
     assert load(world) == nil
-    large = World.upload("spec.pdf", "application/pdf", Pdf.bytes(1, size: 19 * mib))
-    World.post_message(world, @thread, "read this", %{"attachments" => [large]})
+
+    World.post_message(world, @thread, "read this", %{"attachments" => [large(19)]})
     World.await_latest_run(world, @thread, "completed")
     assert documents(List.last(World.claude_messages(world))) == 0
-    assert load(world)["bytes"] > 10 * mib
+    assert load(world)["bytes"] in (10 * @mib)..(11 * @mib)
+  end
+
+  test "images sent by an older MC, after a downgrade, count with what was recorded before", %{
+    world: world
+  } do
+    assert sent(world, "read this", 3) == 1
+    World.post_message(world, @thread, "look", %{"attachments" => pictures(2)})
+    World.await_latest_run(world, @thread, "completed")
+    release(world)
+    unrecord(world, [3])
+
+    World.post_message(world, @thread, "read this", %{"attachments" => [large(19)]})
+    World.await_latest_run(world, @thread, "completed")
+    assert documents(List.last(World.claude_messages(world))) == 0
+    assert %{"pages" => 3, "bytes" => bytes} = load(world)
+    assert bytes in (10 * @mib)..(11 * @mib)
+  end
+
+  test "a turn that ran through an upgrade counts the images it had sent", %{world: world} do
+    World.post_message(world, @thread, "answer halfway", %{"attachments" => pictures(2)})
+    World.await_latest_run(world, @thread, "running")
+    unrecord(world, [2])
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(world, @thread))
+    :sys.replace_state(pid, &%{&1 | turn: Map.delete(&1.turn, :load)})
+
+    # The steer's own image counts once, though it is in the thread by then.
+    World.post_message(world, @thread, "and this", %{
+      "attachments" => pictures(1) ++ [large(15)],
+      "dispatchMode" => %{"type" => "steer_active"}
+    })
+
+    World.await_latest_run(world, @thread, "completed")
+    assert documents(List.last(World.claude_messages(world))) == 0
+    assert load(world)["bytes"] in (16 * @mib)..(17 * @mib)
   end
 
   # How many documents came with a message carrying a PDF of `pages`, once it is answered.
@@ -203,8 +223,31 @@ defmodule HalC2.ClaudePdfTest do
 
   defp pdf(pages), do: World.upload("spec.pdf", "application/pdf", Pdf.bytes(pages))
 
-  # Bytes no compression makes smaller.
-  defp noise(size), do: :crypto.strong_rand_bytes(size)
+  defp large(mib),
+    do: World.upload("spec.pdf", "application/pdf", Pdf.bytes(1, size: mib * @mib))
+
+  # Images of 4 MiB, 5.3 in base64, of bytes no compression makes smaller.
+  defp pictures(count) do
+    for n <- 1..count,
+        do: World.upload("#{n}.png", "image/png", :crypto.strong_rand_bytes(4 * @mib))
+  end
+
+  # Leaves the turns of the runs `ordinals` as an MC from before loads were recorded does.
+  defp unrecord(world, ordinals) do
+    HalC2.Streams.transact(World.thread_id(world, @thread), :thread, fn stream ->
+      {for(
+         %{"id" => id, "ordinal" => ordinal} <- StreamState.list(stream, "provider-turn"),
+         ordinal in ordinals,
+         do:
+           HalC2.Orchestration.upsert(
+             stream,
+             "provider-turn",
+             id,
+             &Map.delete(&1, "conversationLoad")
+           )
+       ), :ok}
+    end)
+  end
 
   # What the thread's latest turn says the conversation holds.
   defp load(world) do

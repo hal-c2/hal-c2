@@ -3914,9 +3914,13 @@ defmodule HalC2.Test.Mc.World do
 
   @doc """
   Makes the fake Claude log the blocks of every user message it receives from now on, and
-  the session it came in, for `claude_messages/1`; returns the context.
+  the session it came in, for `claude_messages/1`; returns the context. The fake keeps
+  transcripts in a Claude home of the scenario's own, so a process is in an earlier one's
+  session only when it was started to resume it.
   """
   def log_claude_blocks(context) do
+    put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-home"))
+    put_os_env("FAKE_SESSIONS", "1")
     log = Path.join(Mc.tmp_dir(context.mc, "claude-blocks"), "blocks.jsonl")
     System.put_env("FAKE_CLAUDE_BLOCK_LOG", log)
     ExUnit.Callbacks.on_exit(fn -> System.delete_env("FAKE_CLAUDE_BLOCK_LOG") end)
