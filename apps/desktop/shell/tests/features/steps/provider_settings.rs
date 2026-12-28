@@ -24,7 +24,7 @@ use crate::{expect, fail};
 
 /// The MC's side of sign-in (HalC2.ProviderAuth) and updates.
 #[derive(Default)]
-struct FakeProviders {
+pub(super) struct FakeProviders {
     /// Each instance's ProviderAuthState.
     auth: HashMap<String, Value>,
     starts: Vec<String>,
@@ -39,22 +39,22 @@ struct FakeProviders {
     terminal_gone: bool,
     /// The credential the agent last asked for.
     credential: String,
-    updates: Vec<Rpc>,
+    pub(super) updates: Vec<Rpc>,
     update_refusal: String,
     followed_before: usize,
     /// The instance the scenario last acted on.
     instance_id: String,
     /// The id the add-provider wizard last suggested.
-    suggested_id: String,
+    pub(super) suggested_id: String,
     /// What the wizard held before the user went back.
     choices: String,
     /// Agents whose managed binary was cleaned up.
     uninstalls: Vec<String>,
     uninstall_refusal: String,
     /// The settings writes made before a custom model's save.
-    writes_before: usize,
+    pub(super) writes_before: usize,
     /// ACP Registry queries and agents prepared.
-    searches: Vec<String>,
+    pub(super) searches: Vec<String>,
     prepares: Vec<String>,
     /// The ACP agent's own sessions and model providers (HalC2.Acp.Sessions).
     acp_sessions: Vec<Value>,
@@ -103,12 +103,12 @@ fn registry_agents() -> Vec<Value> {
     vec![cli, lite, agent("goose", "Goose", "An open agent")]
 }
 
-fn fake(world: &mut World) -> &mut FakeProviders {
+pub(super) fn fake(world: &mut World) -> &mut FakeProviders {
     world.mc.part::<FakeProviders>()
 }
 
 /// What the scenario has recorded so far, for a wait that only reads.
-fn recorded(world: &World) -> &FakeProviders {
+pub(super) fn recorded(world: &World) -> &FakeProviders {
     static NONE: std::sync::OnceLock<FakeProviders> = std::sync::OnceLock::new();
     world
         .mc
@@ -513,7 +513,7 @@ pub(super) fn open_panel(world: &mut World) -> Outcome {
     )
 }
 
-fn answer(world: &mut World, accepted: bool) -> Outcome {
+pub(super) fn answer(world: &mut World, accepted: bool) -> Outcome {
     world.wait_for("the user to be asked", |w| {
         w.state("confirmation").is_object()
     })?;
@@ -589,7 +589,7 @@ pub(super) fn config_providers(world: &mut World) -> Vec<Value> {
 }
 
 /// This machine's providers, replacing the one with the same instance id.
-fn offer(world: &mut World, entry: Value) {
+pub(super) fn offer(world: &mut World, entry: Value) {
     let mut providers = config_providers(world);
     if let Some(index) = providers
         .iter()
@@ -716,7 +716,7 @@ pub(super) fn seed_instance(
 }
 
 /// "Claude Work", an added Claude instance.
-fn seed_work(world: &mut World, name: &str, environment: Value) -> Outcome {
+pub(super) fn seed_work(world: &mut World, name: &str, environment: Value) -> Outcome {
     let mut instance = json!({"driver": "claudeAgent", "displayName": name, "enabled": true});
     if environment.as_array().is_some_and(|rows| !rows.is_empty()) {
         instance["environment"] = environment;
@@ -736,7 +736,7 @@ pub(super) fn saved_instance(world: &mut World, instance_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn picker_instance(world: &World, instance_id: &str) -> Value {
+pub(super) fn picker_instance(world: &World, instance_id: &str) -> Value {
     world.state("modelPicker")["instances"]
         .as_array()
         .into_iter()
@@ -746,11 +746,11 @@ fn picker_instance(world: &World, instance_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn wizard(world: &World) -> Value {
+pub(super) fn wizard(world: &World) -> Value {
     panel(world)["wizard"].clone()
 }
 
-fn wizard_closed(world: &World) -> bool {
+pub(super) fn wizard_closed(world: &World) -> bool {
     let shown = wizard(world);
     shown.is_null() || shown.as_object().is_some_and(|o| o.is_empty())
 }
@@ -759,7 +759,7 @@ pub(super) fn act(world: &mut World, action: &str, payload: Value) -> Outcome {
     world.dispatch(&format!("providerSettings.{action}"), payload)
 }
 
-fn open_wizard(world: &mut World) -> Outcome {
+pub(super) fn open_wizard(world: &mut World) -> Outcome {
     open_panel(world)?;
     world.wait_for_with(
         |w| panel(w)["status"] == json!("ready"),
@@ -778,7 +778,7 @@ fn open_wizard(world: &mut World) -> Outcome {
 }
 
 /// Chooses the driver shown as `driver_label` and names the instance.
-fn start_adding(world: &mut World, driver_label: &str, label: Option<&str>) -> Outcome {
+pub(super) fn start_adding(world: &mut World, driver_label: &str, label: Option<&str>) -> Outcome {
     open_wizard(world)?;
     let driver = wizard(world)["drivers"]
         .as_array()
@@ -1923,7 +1923,8 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             seed_work(world, &c[0], Value::Null)?;
             let id = fake(world).instance_id.clone();
-            act(world, "delete", json!({"instanceId": id}))
+            act(world, "delete", json!({"instanceId": id}))?;
+            answer(world, true)
         },
     );
     steps.step("it is no longer listed", |world, _, _| {
@@ -1960,7 +1961,8 @@ pub fn register(steps: &mut Steps) {
             provider("acpRegistry_gemini", "acpRegistry", "Gemini", Value::Null),
         )?;
         let id = fake(world).instance_id.clone();
-        act(world, "delete", json!({"instanceId": id}))
+        act(world, "delete", json!({"instanceId": id}))?;
+        answer(world, true)
     });
     steps.step(
         "the user is told the provider was deleted but managed files remain",
@@ -2673,6 +2675,14 @@ pub fn register(steps: &mut Steps) {
                 "unsupported" => "unsupported",
                 _ => "broken",
             };
+            // One the scenario already described keeps its version.
+            if c[0] == "Codex" {
+                return amend(
+                    world,
+                    "codex",
+                    json!({"compatibilityAdvisory": {"status": status}}),
+                );
+            }
             offer(
                 world,
                 provider(
@@ -2694,12 +2704,10 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user opens the version details of {Q}"),
         |world, c, _| {
-            wait_for_entry(
-                world,
-                &c[0],
-                |_, found| found["advisory"].is_object(),
-                "to have version details",
-            )?;
+            // What the MC last said of it has arrived; there may be nothing to open.
+            open_panel(world)?;
+            world.sync()?;
+            wait_for_entry(world, &c[0], |_, _| true, "to be listed")?;
             Ok(())
         },
     );
@@ -2743,6 +2751,19 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} is the recommended version"), |world, c, _| {
+        // Limited support the MC gave no message for.
+        if config_providers(world)
+            .iter()
+            .any(|found| found["compatibilityAdvisory"] == json!({"status": "graceful"}))
+        {
+            return amend(
+                world,
+                "opencode",
+                json!({"compatibilityAdvisory": {
+                    "status": "graceful", "recommendedVersion": c[0],
+                }}),
+            );
+        }
         offer(
             world,
             provider(
@@ -3399,12 +3420,18 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step("nothing is saved", |world, _, _| {
         world.sync()?;
-        let saved = saved_instance(world, "claudeAgent")["config"]["customModels"].clone();
+        // The custom model there was, on whichever of them the scenario edits.
+        let saved: Vec<Value> = ["claudeAgent", "codex"]
+            .iter()
+            .map(|id| saved_instance(world, id)["config"]["customModels"].clone())
+            .filter(|models| !models.is_null())
+            .collect();
+        let saved = Value::Array(saved);
         let writes = fake_config(&mut world.mc).writes.len();
         let before = fake(world).writes_before;
         expect!(
-            writes == before && saved == json!(["my-model"]),
-            "Claude holds {} after {} writes",
+            writes == before && saved == json!([["my-model"]]),
+            "the instances hold {} after {} writes",
             show(&saved),
             writes - before.min(writes)
         );
@@ -3643,7 +3670,7 @@ pub fn register(steps: &mut Steps) {
                 "the registry is {}",
                 show(&registry(world))
             );
-            let brick = pane(world, 1200.0)?;
+            let brick = registry_pane(world)?;
             for agent in &agents {
                 let id = text(&agent["id"]);
                 let row = brick.item(world, &format!("registryAgent_{id}"))?;
@@ -3676,7 +3703,7 @@ pub fn register(steps: &mut Steps) {
                     "Gemini Lite",
                 ),
             ];
-            let brick = pane(world, 1200.0)?;
+            let brick = registry_pane(world)?;
             for (id, url, name) in links {
                 let row = brick.item(world, &format!("registryAgent_{id}"))?;
                 let about = brick.find_in(world, row, "registryAbout")?;
@@ -3695,7 +3722,7 @@ pub fn register(steps: &mut Steps) {
             }
             // One with neither offers no link.
             search_registry(world, "goose")?;
-            let brick = pane(world, 1200.0)?;
+            let brick = registry_pane(world)?;
             let row = brick.item(world, "registryAgent_goose")?;
             let about = brick.find_in(world, row, "registryAbout")?;
             expect!(
@@ -3818,6 +3845,17 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("the list says {Q}"), |world, c, _| {
+        // The thread list, when that is what is shown (threads/sidebar-list.feature).
+        if let Some(brick) = world.part::<Shown>().0
+            && let Some(empty) = brick.find_visible(world, "emptyText")?
+        {
+            let read = brick.text_of(world, empty, "text");
+            expect!(read == c[0], "the list says \"{read}\"");
+            return Ok(());
+        }
+        if super::provider_models::empty_list_says(world, &c[0])? {
+            return Ok(());
+        }
         let found = entry(world, "Codex");
         let count = found["models"].as_array().map_or(0, Vec::len);
         expect!(
@@ -3865,9 +3903,9 @@ pub fn register(steps: &mut Steps) {
     register_notice(steps);
 }
 
-const CUSTOM_MODEL: &str = "my-model";
+pub(super) const CUSTOM_MODEL: &str = "my-model";
 
-fn saved_instance_peek(world: &World, instance_id: &str) -> Option<Value> {
+pub(super) fn saved_instance_peek(world: &World, instance_id: &str) -> Option<Value> {
     let config = world.mc.peek::<super::settings::FakeConfig>()?;
     config
         .settings
@@ -3903,7 +3941,7 @@ fn saved_models(world: &World) -> Vec<Value> {
 }
 
 /// Codex, whose built-in model offers reasoning.
-fn reasoning() -> Value {
+pub(super) fn reasoning() -> Value {
     let choices: Vec<Value> = ["low", "medium", "high"]
         .iter()
         .map(|level| json!({"id": level, "label": level, "isDefault": *level == "medium"}))
@@ -3911,11 +3949,11 @@ fn reasoning() -> Value {
     json!({"id": "reasoningEffort", "label": "Reasoning", "type": "select", "options": choices})
 }
 
-fn boolean_option(id: &str, label: &str) -> Value {
+pub(super) fn boolean_option(id: &str, label: &str) -> Value {
     json!({"id": id, "label": label, "type": "boolean"})
 }
 
-fn codex_listing() -> Value {
+pub(super) fn codex_listing() -> Value {
     provider(
         "codex",
         "codex",
@@ -3955,7 +3993,7 @@ fn list_custom_models(world: &mut World) {
 }
 
 /// Adds `my-model` to Codex and opens it to edit its options.
-fn add_custom_model(world: &mut World) -> Outcome {
+pub(super) fn add_custom_model(world: &mut World) -> Outcome {
     seed_instance(
         world,
         "codex",
@@ -3991,15 +4029,15 @@ fn add_custom_model(world: &mut World) -> Outcome {
     Ok(())
 }
 
-fn editor_choice(id: &str) -> Value {
+pub(super) fn editor_choice(id: &str) -> Value {
     json!({"id": id, "label": id, "isDefault": false})
 }
 
-fn editor_option(id: &str, label: &str, choices: Vec<Value>) -> Value {
+pub(super) fn editor_option(id: &str, label: &str, choices: Vec<Value>) -> Value {
     json!({"id": id, "label": label, "type": "select", "choices": choices})
 }
 
-fn draft_options(world: &mut World, options: Value) -> Outcome {
+pub(super) fn draft_options(world: &mut World, options: Value) -> Outcome {
     act(
         world,
         "modelDraft",
@@ -4007,7 +4045,7 @@ fn draft_options(world: &mut World, options: Value) -> Outcome {
     )
 }
 
-fn save_custom_model(world: &mut World) -> Outcome {
+pub(super) fn save_custom_model(world: &mut World) -> Outcome {
     act(
         world,
         "saveModel",
@@ -4016,7 +4054,7 @@ fn save_custom_model(world: &mut World) -> Outcome {
 }
 
 /// A thread on Codex with `my-model` chosen, once the MC lists it.
-fn choose_custom_model(world: &mut World) -> Outcome {
+pub(super) fn choose_custom_model(world: &mut World) -> Outcome {
     list_custom_models(world);
     let project = json!({
         "id": PROJECT, "title": PROJECT,
@@ -4236,6 +4274,16 @@ pub(super) fn pane(world: &mut World, height: f64) -> Outcome<Brick> {
     shown(world)
 }
 
+/// The page with the wizard's registry agents unfolded.
+fn registry_pane(world: &mut World) -> Outcome<Brick> {
+    let brick = pane(world, 1200.0)?;
+    if brick.find_visible(world, "registryQuery")?.is_none() {
+        brick.click(world, "registryMore")?;
+        world.pump()?;
+    }
+    Ok(brick)
+}
+
 /// The account email a provider's card shows.
 fn email(world: &mut World) -> Outcome<String> {
     let brick = pane(world, 900.0)?;
@@ -4346,7 +4394,7 @@ fn stream_now_iso(world: &World) -> String {
 }
 
 /// This machine's provider `instance_id`, changed as `fields` say.
-fn amend(world: &mut World, instance_id: &str, fields: Value) -> Outcome {
+pub(super) fn amend(world: &mut World, instance_id: &str, fields: Value) -> Outcome {
     for value in config_providers(world) {
         if value["instanceId"] != instance_id {
             continue;

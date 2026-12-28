@@ -195,6 +195,11 @@ export const UsageSource = Schema.Struct({
    * the source names no accounts.
    */
   accounts: Schema.optional(Schema.Array(UsageSourceAccount)),
+  /**
+   * The figures are the last saved ones, and the exact ones are still to be read.
+   * Only in the answer to a `provisional` request ({@link UsageSummaryInput}).
+   */
+  refreshing: Schema.optionalKey(Schema.Literal(true)),
 });
 export type UsageSource = typeof UsageSource.Type;
 
@@ -213,6 +218,24 @@ export const UsagePricing = Schema.Struct({
 });
 export type UsagePricing = typeof UsagePricing.Type;
 
+/** One model by its exact id, of one provider or of any that ran it. */
+export const UsageModelSelector = Schema.Struct({
+  provider: Schema.optional(UsageProvider),
+  model: TrimmedNonEmptyString,
+});
+export type UsageModelSelector = typeof UsageModelSelector.Type;
+
+/**
+ * Which models a summary counts: those in `include` (all of them when it is absent, none
+ * when it is empty) but for those in `exclude`. It goes by the model the history names,
+ * before `usageModelAliases` maps it to another.
+ */
+export const UsageModelFilter = Schema.Struct({
+  include: Schema.optional(Schema.Array(UsageModelSelector)),
+  exclude: Schema.optional(Schema.Array(UsageModelSelector)),
+});
+export type UsageModelFilter = typeof UsageModelFilter.Type;
+
 export const UsageSummaryInput = Schema.Struct({
   /** Inclusive first day of the window, in `timeZone`. */
   sinceDay: UsageDay,
@@ -229,6 +252,14 @@ export const UsageSummaryInput = Schema.Struct({
   sinceTime: Schema.optional(TrimmedNonEmptyString),
   /** Exclusive UTC instant for an hourly rolling window. */
   untilTime: Schema.optional(TrimmedNonEmptyString),
+  /** Replaces the environment's `usageModelFilter` setting for this summary. */
+  modelFilter: Schema.optional(UsageModelFilter),
+  /**
+   * Asks for the last saved totals at once, their sources marked `refreshing`. Without any
+   * for this window the answer is the exact one, unmarked. A client that got marked ones
+   * asks again without this for the exact totals.
+   */
+  provisional: Schema.optional(Schema.Boolean),
 });
 export type UsageSummaryInput = typeof UsageSummaryInput.Type;
 
@@ -243,6 +274,8 @@ export const UsageSummary = Schema.Struct({
   pricing: UsagePricing,
   /** Wall-clock cost of the scan, surfaced in diagnostics. */
   scanDurationMs: NonNegativeInt,
+  /** The model filter these totals were limited by, from the request or the settings. */
+  modelFilter: Schema.optional(UsageModelFilter),
 });
 export type UsageSummary = typeof UsageSummary.Type;
 

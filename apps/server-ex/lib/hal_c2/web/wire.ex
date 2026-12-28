@@ -5,6 +5,8 @@ defmodule HalC2.Web.Wire do
   them, so they stay off the socket. A failed command keeps the fact that it failed.
   A provider-defined tool's output goes as the ids its result named and whether it
   failed (`compact_output/1`), which is all the clients' tool summaries read of it.
+  The images of a Codex tool call stored before calls had `attachments` are among its
+  output, or beside a structured one as `images`: they go as its `attachments` too.
   Subagent text and dynamic tool values past their limits are cut or summarized.
   Subagent text that grows by appends is cut to the same text, so what a client folds
   from patches is what a snapshot of the same stream shows it.
@@ -21,7 +23,7 @@ defmodule HalC2.Web.Wire do
   rules starts over.
   """
 
-  @version 7
+  @version 8
   @max_detail 32_768
   @truncated "\n… output truncated for transport"
   @cut_keys ~w(prompt progress result)
@@ -32,7 +34,7 @@ defmodule HalC2.Web.Wire do
     "file_change" => ~w(diffStr oldStr newStr)
   }
 
-  @doc "Changes whenever what `entity/2` or `patch/4` leave out does."
+  @doc "Changes whenever what `entity/2` or `patch/4` leave out or add does."
   def version, do: @version
 
   @doc "A snapshot row's entity, trimmed."
@@ -204,6 +206,8 @@ defmodule HalC2.Web.Wire do
   end
 
   defp turn_item_type(%{"type" => "dynamic_tool"} = item) do
+    item = attach_images(item)
+
     item =
       if Map.has_key?(item, "input"),
         do: %{item | "input" => summarize(item["input"])},
@@ -238,6 +242,7 @@ defmodule HalC2.Web.Wire do
   # A Codex MCP app item is a `dynamic_tool` that also carries the app's `mcpApp`.
   defp turn_item_patch("dynamic_tool", patch, was) do
     patch
+    |> attach_images_patch()
     |> compact_output_patch(was)
     |> map_set(["input"], &summarize/1)
     |> map_set(["mcpApp"], &app_result_field/1)
@@ -280,6 +285,26 @@ defmodule HalC2.Web.Wire do
       "deletions" => sum.("deletions")
     }
   end
+
+  # A call was written whole once it ended, its images with it, so the patch that sets
+  # them has all there are.
+  defp attach_images_patch(%{"s" => %{} = set} = patch), do: %{patch | "s" => attach_images(set)}
+  defp attach_images_patch(patch), do: patch
+
+  defp attach_images(%{"attachments" => [_ | _]} = item), do: item
+
+  defp attach_images(item) do
+    case saved_images(item["output"]) ++ saved_images(item["images"]) do
+      [] -> item
+      images -> Map.put(item, "attachments", images)
+    end
+  end
+
+  # An image Codex made has a path and no id: it is a message's, not the call's.
+  defp saved_images(blocks) when is_list(blocks),
+    do: for(%{"type" => "image", "id" => id} = image <- blocks, is_binary(id), do: image)
+
+  defp saved_images(_blocks), do: []
 
   # The output a patch leaves the tool with, set or grown, goes as its compact form:
   # set when there is one, unset when the result names nothing.

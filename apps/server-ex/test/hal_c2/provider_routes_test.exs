@@ -649,11 +649,12 @@ defmodule HalC2.ProviderRoutesTest do
                  "claudeAgent"
                )
 
-      # Unmatched custom model only advertises the CLI effort levels that launch/3 actually honors
+      # Unmatched custom model only advertises what launch/3 actually honors: the CLI effort
+      # levels, and the thinking switch, which it passes on as `alwaysThinkingEnabled`.
       generic_custom = Enum.find(claude["models"], &(&1["slug"] == "custom-router-model"))
       assert generic_custom["isCustom"] == true
       generic_descriptors = generic_custom["capabilities"]["optionDescriptors"]
-      assert Enum.map(generic_descriptors, & &1["id"]) == ["effort"]
+      assert Enum.map(generic_descriptors, & &1["id"]) == ["effort", "thinking"]
       effort_desc = hd(generic_descriptors)
       assert Enum.map(effort_desc["options"], & &1["id"]) == ~w(low medium high xhigh max)
 

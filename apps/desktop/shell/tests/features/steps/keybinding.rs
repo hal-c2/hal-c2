@@ -976,6 +976,9 @@ pub fn register(steps: &mut Steps) {
         if &c[0] == "Home" && super::scrolling::home_scrolls(world)? {
             return Ok(());
         }
+        if &c[0] == "Escape" && super::layout_window::escape(world)? {
+            return Ok(());
+        }
         // A feature may quote the chord.
         press(world, &c[0].replace('"', ""))
     });

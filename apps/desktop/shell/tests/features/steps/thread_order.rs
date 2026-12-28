@@ -114,6 +114,9 @@ fn wait_section(world: &mut World, title: &str, section: &str) -> Outcome {
 pub fn register(steps: &mut Steps) {
     // From the menu.
     steps.step(&format!("the user moves {Q} (up|down)"), |world, c, _| {
+        if super::provider_models::move_model(world, &c[0], &c[1])? {
+            return Ok(());
+        }
         pick_from_menu(world, &c[0], &format!("move-{}", c[1]))
     });
     steps.step(

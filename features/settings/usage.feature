@@ -146,7 +146,7 @@ Feature: Usage and limits
       Then the buckets are in UTC
 
     # Upstream #17759: OpenCode usage is read from each instance's own data folder.
-    @backlog @mc @plugin-opencode
+    @mc @plugin-opencode
     Scenario: OpenCode instances with their own data folders are each counted
       Given two OpenCode instances whose environments point at different data folders
       When a client asks for the usage summary
@@ -586,7 +586,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #33993: opening the Usage page or switching periods blocked on a full transcript scan before showing any totals.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: The Usage page shows cached figures immediately while refreshing exact totals
       Given the MC has a completed usage scan saved from earlier
       When the user opens the Usage page or switches the time period
