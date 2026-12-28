@@ -65,6 +65,8 @@ defmodule HalC2.OrchestrationPropTest do
   instead. A message still queued, the MC's own and a steer Codex refuses close none.
   A question no one could answer (Codex asks with no question in it) is shown to no
   one, so the MC dismisses it at once: it is cancelled and the turn does not wait on it.
+  So is any question in a thread its plugin says nobody watches (`@unattended`), except
+  in a run the user started: who writes there is there to answer (#4224).
 
   A turn that cannot read the thread's state on any try of its start, as a locked
   store fails it, fails its run, and the queue behind it goes on (#35013). Its
@@ -138,6 +140,8 @@ defmodule HalC2.OrchestrationPropTest do
   @moduletag timeout: :infinity
 
   @plugin "prop-plugin"
+  # The thread its plugin says nobody watches.
+  @unattended "t1"
   @threads ~w(t1 t2)
   @instances ~w(codex codex-work)
   @ended [:completed, :failed, :interrupted]
@@ -943,6 +947,11 @@ defmodule HalC2.OrchestrationPropTest do
     |> close_requests()
   end
 
+  # Whether the thread is one nobody watches and the run is not the user's. A message the
+  # user steers with needs no looking for: the fake ends the turn it reaches.
+  defp nobody_there?(tid, thread, run),
+    do: tid == @unattended and Map.get(thread.messages[run.msg], :ours, false)
+
   defp step(state, _result, {:call, _, :ask, [tid, kind, rid]}) do
     run = running(state.threads[tid])
 
@@ -953,7 +962,7 @@ defmodule HalC2.OrchestrationPropTest do
 
       # One no one could answer is dismissed as it is asked.
       request =
-        if kind == :unanswerable,
+        if kind == :unanswerable or nobody_there?(tid, thread, run),
           do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
           else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
 
@@ -2295,7 +2304,9 @@ defmodule HalC2.OrchestrationPropTest do
       run: msg,
       shown: false,
       notice: mode == :notice,
-      scheduled: mode in [:scheduled, :agent]
+      scheduled: mode in [:scheduled, :agent],
+      # Whether the MC or an agent wrote it. A bound scheduled task's prompt is the user's.
+      ours: mode in [:notice, :agent]
     }
 
     # The MC's own message, a bound scheduled run and another agent's send name no
@@ -2488,10 +2499,13 @@ defmodule HalC2.OrchestrationPropTest do
         "type" => "existing_worktree",
         "worktreePath" => Process.get(:work)
       })
-      |> Orchestration.launch_thread(plugin: %{"id" => @plugin})
+      |> Orchestration.launch_thread(plugin: mark(tid))
       |> reply([])
     end
   end
+
+  defp mark(@unattended), do: %{"id" => @plugin, "unattended" => "Go on without."}
+  defp mark(_tid), do: %{"id" => @plugin}
 
   def send(tid, msg, mode, instance),
     do: deliver(tid, message(tid, msg, mode, instance), mode, instance)
@@ -3016,10 +3030,12 @@ defmodule HalC2.OrchestrationPropTest do
   # The provider asks the user a question in its running turn: one it waits on
   # (`item/tool/requestUserInput`), or one answered by message (an async agent
   # message carrying questions), or one it waits on with no question in it, which
-  # no one could answer: the MC dismisses that one, and the turn must not wait on it.
+  # no one could answer: the MC dismisses that one, and the turn must not wait on it. Nor
+  # on any it asks where nobody watches (`nobody_there?/2`).
   def ask(tid, kind, rid) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
     runtime = :sys.get_state(pid)
+    refused? = kind == :unanswerable or nobody_there?(tid, runtime.turn.ids.run)
 
     case kind do
       :live ->
@@ -3067,7 +3083,7 @@ defmodule HalC2.OrchestrationPropTest do
         )
     end
 
-    if kind == :unanswerable do
+    if refused? do
       await_stream(tid, &(request_of(&1, rid)["status"] not in [nil, "pending"]))
       state = current(tid)
       request = request_of(state, rid)
@@ -3081,6 +3097,15 @@ defmodule HalC2.OrchestrationPropTest do
       await_stream(tid, &(request_of(&1, rid)["status"] == "pending"))
       reply({:ok, %{}}, [])
     end
+  end
+
+  # The same, as the thread's stream has it.
+  defp nobody_there?(tid, run) do
+    tid == @unattended and
+      not Enum.any?(
+        StreamState.list(current(tid), "message"),
+        &(&1["runId"] == run and &1["role"] == "user" and &1["createdBy"] == "user")
+      )
   end
 
   # Answers in text (`:full`), in text linking to context (`:with_context`), or a number

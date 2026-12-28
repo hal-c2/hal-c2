@@ -857,7 +857,7 @@ defmodule HalC2Plugins.CodeReview do
 
         Logger.warning(
           "The agent of the review of #{key} ended (#{status}) without its report, " <>
-            "in thread #{thread_id}. Its MCP servers: #{mcp_servers(thread_id)}."
+            "in thread #{thread_id}. Its MCP servers: #{servers_said(thread_id)}."
         )
 
         close_sandbox(review)
@@ -868,7 +868,7 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # Names and states alone, quoted: a pull request can name a server of its own.
-  defp mcp_servers(thread_id) do
+  defp servers_said(thread_id) do
     case Host.mcp_servers(@id, thread_id) do
       {:ok, []} ->
         "none"

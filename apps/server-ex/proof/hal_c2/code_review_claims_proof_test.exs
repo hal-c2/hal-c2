@@ -270,12 +270,16 @@ defmodule HalC2.CodeReviewClaimsProofTest do
           @agent,
       "HalC2Plugins.CodeReview state :runs" =>
         "the runs not yet begun and the timers of their time to start; one that ends or runs out of time fails as start-failed, sandbox-failed or start-ended, which the model has",
+      "HalC2Plugins.CodeReview state :closers" =>
+        "the process closing a run that ended without its report, which the review's next run waits for before it stops that run's agent and makes its checkout; that run fails before its claim as any other if it never begins",
       "HalC2.Plugins.Host.launch_thread/4" => @agent,
       "HalC2.Plugins.Host.organize_thread/3" => @shown,
       "HalC2.Plugins.Host.granted?/2" => @host,
       "HalC2.Plugins.Host.slack/3" => @host,
       "HalC2.Plugins.Host.close_sandbox/3" => @agent,
       "HalC2.Plugins.Host.sandbox_ended/2" => @agent,
+      "HalC2.Plugins.Host.mcp_servers/2" =>
+        "what a run that ended without its report logs of its agent's MCP servers; no claim or run state",
       "HalC2Plugins.CodeReview.sandboxed?/2" => @host,
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
       "HalC2.Plugins.Host.pull_request_account/2" => @trust,
