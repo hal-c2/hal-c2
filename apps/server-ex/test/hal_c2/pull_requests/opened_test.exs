@@ -157,9 +157,11 @@ defmodule HalC2.PullRequests.OpenedTest do
         do: assert(Opened.urls(input, "#{@url}\n") == [], input)
   end
 
+  # So long that a reader whose time grows by the square of the length takes many times the
+  # limit, and one that reads it once a small part of it, on a slow machine too.
   test "a long script is read without delay" do
-    for part <- ["gh pr ", "# x\n", "$(", "\"", "<<A\n", "a; "] do
-      long = String.duplicate(part, 10_000) <> "\ngh pr create"
+    for part <- ["gh pr ", "# x\n", "$(", "\"$(", "(", "\"", "<<A\n", "<<A\nA\n", "a; "] do
+      long = String.duplicate(part, 40_000) <> "\ngh pr create"
       {micros, _} = :timer.tc(fn -> Opened.urls(long, "#{@url}\n") end)
       assert micros < 2_000_000, "#{part}: #{micros}"
     end

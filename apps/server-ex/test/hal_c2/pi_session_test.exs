@@ -338,8 +338,10 @@ defmodule HalC2.PiSessionTest do
         do: assert(flag in copy)
 
     refute "--approve" in copy
-    # As the thread's own Pi is started.
-    assert "--no-approve" in List.last(starts)
+    # As the thread's own Pi is started. The MC asks Pi its version and its models whenever
+    # it likes, so those starts may come last.
+    own = Enum.filter(starts, &("--mode" in &1 and "--no-session" not in &1))
+    assert "--no-approve" in List.last(own)
   end
 
   describe "members of a background run" do
