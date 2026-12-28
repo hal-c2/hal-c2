@@ -152,7 +152,7 @@ fn middle(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
 
 /// A finger dragged up by `by` from the middle of `item`, scrolling what
 /// holds it.
-fn drag_up(world: &mut World, item: ObjectId, by: f64) -> Outcome {
+pub(crate) fn drag_up(world: &mut World, item: ObjectId, by: f64) -> Outcome {
     let (x, y) = middle(world, item)?;
     let finger = |event: PointerEvent| {
         event

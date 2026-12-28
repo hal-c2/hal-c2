@@ -99,6 +99,8 @@ pub struct Row {
     pub listed: bool,
     pub terms: Vec<String>,
     pub menu: bool,
+    /// What a menu says when a search matches none of its choices.
+    pub no_match: String,
 }
 
 #[derive(Clone)]
@@ -419,6 +421,7 @@ impl Commands {
                 listed: true,
                 terms: Vec::new(),
                 menu: choices.is_some(),
+                no_match: String::new(),
             },
             runner,
             owner,
@@ -564,6 +567,15 @@ impl Commands {
         let mut entries = self.0.entries.borrow_mut();
         if let Some(entry) = entries.iter_mut().find(|e| e.row.command == command) {
             entry.row.terms = terms.iter().map(|t| (*t).to_owned()).collect();
+        }
+    }
+
+    /// What the menu `command` says when a search matches none of its
+    /// choices, in place of the palette's own words.
+    pub fn set_no_match(&self, command: &str, said: &str) {
+        let mut entries = self.0.entries.borrow_mut();
+        if let Some(entry) = entries.iter_mut().find(|e| e.row.command == command) {
+            entry.row.no_match = said.to_owned();
         }
     }
 

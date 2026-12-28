@@ -44,7 +44,7 @@ fn key_press(world: &mut World, code: i32) -> Outcome {
 
 /// The workspace choice's second entry, a new worktree, picked by touch
 /// and the keys its list takes.
-fn pick_new_worktree(world: &mut World) -> Outcome {
+pub(crate) fn pick_new_worktree(world: &mut World) -> Outcome {
     world.wait_until(
         |w| w.find("envModePicker").is_some(),
         |w| {

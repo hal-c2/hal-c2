@@ -260,10 +260,12 @@ impl Row {
     }
 }
 
-/// A submenu: the menu's title, its choices when it opened, and where they
-/// come from.
+/// A submenu: the menu's title, its choices when it opened, where they
+/// come from, and what it says when a search matches none of them (empty for
+/// the palette's own words).
 struct View {
     title: String,
+    no_match: String,
     choices: Vec<Choice>,
     source: Option<Choices>,
 }
@@ -1001,13 +1003,7 @@ impl Palette {
             return;
         }
         self.open_in(engine, Mode::Command);
-        let title = Commands::of(engine)
-            .rows()
-            .into_iter()
-            .rfind(|r| r.command == command)
-            .map(|r| r.title)
-            .unwrap_or_default();
-        self.push_view(engine, title, Some(menu(command)));
+        self.push_menu(engine, command);
     }
 
     fn browse(
@@ -1142,10 +1138,27 @@ impl Palette {
         }
     }
 
-    fn push_view(&mut self, engine: &Engine, title: String, source: Option<Choices>) {
+    /// The choices of the menu `command`, as a submenu.
+    fn push_menu(&mut self, engine: &Engine, command: &str) {
+        let row = Commands::of(engine)
+            .rows()
+            .into_iter()
+            .rfind(|r| r.command == command)
+            .unwrap_or_default();
+        self.push_view(engine, row.title, row.no_match, Some(menu(command)));
+    }
+
+    fn push_view(
+        &mut self,
+        engine: &Engine,
+        title: String,
+        no_match: String,
+        source: Option<Choices>,
+    ) {
         let choices = source.as_ref().map_or_else(Vec::new, |s| s(engine));
         self.views.push(View {
             title,
+            no_match,
             choices,
             source,
         });
@@ -1384,7 +1397,7 @@ impl Palette {
         // What moves the palette on keeps it open.
         match entry.kind {
             Kind::Action if Commands::of(engine).is_menu(&entry.id) => {
-                self.push_view(engine, entry.title.clone(), Some(menu(&entry.id)));
+                self.push_menu(engine, &entry.id);
                 return true;
             }
             Kind::Choice => {
@@ -1398,7 +1411,7 @@ impl Palette {
                     return true;
                 };
                 if let Some(submenu) = choice.submenu {
-                    self.push_view(engine, choice.title, Some(submenu));
+                    self.push_view(engine, choice.title, String::new(), Some(submenu));
                     return true;
                 }
                 if !choice.keep_open {
@@ -2480,6 +2493,7 @@ impl Palette {
             return String::new();
         }
         let has_query = !self.query.trim().is_empty();
+        let no_match = self.views.last().map_or("", |v| v.no_match.as_str());
         match self.mode {
             Mode::Files if !self.target_online(engine) => {
                 "Open a project to search its files.".into()
@@ -2508,6 +2522,7 @@ impl Palette {
             Mode::Ask => self.ask_empty.clone(),
             Mode::Command if self.searching() => "Searching thread messages…".into(),
             Mode::Command if self.query.starts_with('>') => "No matching actions.".into(),
+            Mode::Command if has_query && !no_match.is_empty() => no_match.into(),
             Mode::Command => "No matching commands, projects, or threads.".into(),
         }
     }

@@ -21,6 +21,7 @@ mod flows;
 mod git;
 mod home;
 pub mod maintenance;
+mod new_task;
 pub mod notifications;
 mod offline;
 pub mod pairing;
@@ -93,6 +94,7 @@ pub fn register(steps: &mut Steps) {
     composer_drafts::register(steps);
     composer_editing::register(steps);
     composer_menus::register(steps);
+    new_task::register(steps);
     composer_models::register(steps);
     question::register(steps);
     usage::register(steps);

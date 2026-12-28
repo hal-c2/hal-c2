@@ -12,8 +12,8 @@ use serde_json::{Value as Json, json};
 
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Failure, Outcome, Q, Steps, at, show, text};
-use crate::phone::PhoneWorld;
 use crate::phone::thread::{be_in_thread, have_thread, open_panel, shown_thread};
+use crate::phone::{PhoneWorld, Scenario};
 use crate::steps::terminal::{
     FakeTerminals, Terminal, active_terminal, describe_terminal_calls, drawer_open, print,
     send_snapshot, send_terminal, send_terminals, terminal_key, terminal_summary, terminal_writes,
@@ -2243,6 +2243,9 @@ fn register_menu(steps: &mut Steps) {
     });
 
     steps.surface_step(&format!("only {Q} is listed"), |world, c, _| {
+        if world.part::<Scenario>().file == "mobile/new-task.feature" {
+            return super::new_task::only_project_listed(world, &c[0]);
+        }
         let listed: Vec<String> = menu_rows(world)
             .into_iter()
             .filter(|r| r.starts_with("terminal:"))
