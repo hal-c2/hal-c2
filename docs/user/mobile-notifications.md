@@ -17,6 +17,8 @@ in between, and the distributor cannot read what it carries.
 
 Alerts are not shown while the app is open in front of you. Reading a thread on
 another device does not silence the phone. Tap an alert to open its thread.
+A finished turn is announced a few seconds after it ends, so an agent that goes
+straight on with its next turn does not announce the first one.
 
 To turn alerts off, use **Open system settings**: Android owns the permission.
 If the system has blocked HAL-C2, the app says so and points to the same place;

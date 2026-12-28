@@ -5,10 +5,10 @@ defmodule HalC2.PushPropTest do
   @moduledoc """
   Push — `HalC2.Push` deciding the alerts and the web-push plugin
   (`HalC2Plugins.WebPush`, its real package code) delivering them — against a model
-  of two phones' registrations and three threads whose agents finish turns: phones
+  of two phones' registrations and three threads whose agents start and finish turns: phones
   register (muting some threads, with or without quiet hours from 22:00 to 07:00) and
-  unregister, an endpoint starts answering 410, the clock moves, and both services
-  restart, also with a turn finishing while the core is down. The core's alert events
+  unregister, an endpoint starts answering 410, the clock moves by moments or hours,
+  and both services restart, also with a turn finishing while the core is down. The core's alert events
   go straight to the plugin (its `:emit`), and the plugin reads the registrations
   from the core and drops them through it, as it does through the host.
 
@@ -19,7 +19,9 @@ defmodule HalC2.PushPropTest do
 
     * a phone is alerted only while registered, never about a thread it muted, and
       about each finished turn exactly once;
-    * finished turns are sent at once outside quiet hours, held during them, and sent
+    * a finished turn is told once its thread has stayed done for five seconds, also
+      over a restart: not before, and not at all when the next turn starts meanwhile;
+    * finished turns are sent then outside quiet hours, held during them, and sent
       together, grouped, when they end; a thread muted meanwhile is left out;
     * an endpoint that answers 410 is dropped and gets nothing more until the phone
       registers again;
@@ -42,6 +44,8 @@ defmodule HalC2.PushPropTest do
   @threads ~w(t1 t2 t3)
   # 2030-01-01 12:00 UTC: quiet hours are 22:00 to 07:00 UTC.
   @start 1_893_499_200_000
+  # How long a thread stays done before its finished turn is told.
+  @stays_done 5_000
   @quiet %{
     "start" => 22 * 60,
     "end" => 7 * 60,
@@ -149,6 +153,7 @@ defmodule HalC2.PushPropTest do
   # answer 410; endpoints: how many have been handed out; clock: the service's time.
   # started_at: when the service last started; appeared: threads of another MC shown so
   # far; peer_known: whether the service has had that MC's rows since it started.
+  # waiting: when each thread that finished will have stayed done, `thread => ms`.
   def initial_state,
     do: %{
       regs: %{},
@@ -158,7 +163,8 @@ defmodule HalC2.PushPropTest do
       clock: @start,
       started_at: @start,
       appeared: 0,
-      peer_known: false
+      peer_known: false,
+      waiting: %{}
     }
 
   def command(state) do
@@ -169,6 +175,8 @@ defmodule HalC2.PushPropTest do
           [oneof(@sessions), sublist(@threads), boolean(), state.endpoints + 1]}},
         {1, {:call, __MODULE__, :unregister, [oneof(@sessions)]}},
         {6, {:call, __MODULE__, :finish, [oneof(@threads), state.clock + 1000]}},
+        {3, {:call, __MODULE__, :start_turn, [oneof(@threads)]}},
+        {5, {:call, __MODULE__, :advance, [let(ms <- choose(1, 6_000), do: state.clock + ms)]}},
         {2,
          {:call, __MODULE__, :advance,
           [let(h <- choose(1, 12), do: state.clock + :timer.hours(h))]}},
@@ -231,13 +239,19 @@ defmodule HalC2.PushPropTest do
   defp step(state, {:call, _, :finish, [thread, at]}),
     do: evaluate(%{state | clock: at}, [thread])
 
+  # Its finished turn is no longer what the thread is at.
+  defp step(state, {:call, _, :start_turn, [thread]}),
+    do: evaluate(%{state | waiting: Map.delete(state.waiting, thread)}, [])
+
   defp step(state, {:call, _, :advance, [at]}), do: evaluate(%{state | clock: at}, [])
 
-  # Held alerts are kept beside the registrations; a restart forgets the turns finished
-  # before it, and which other MCs it has heard from.
+  # Held alerts are kept beside the registrations, and so are the turns that wait for
+  # their threads to stay done; a restart forgets which other MCs it has heard from.
   defp step(state, {:call, _, :restart, [at]}),
     do: evaluate(%{state | clock: at, started_at: at, peer_known: false}, [])
 
+  # A turn finished while the service was down is not told. One that waited is: its thread
+  # is done when the service looks again.
   defp step(state, {:call, _, :finish_while_down, [_thread, at]}),
     do: evaluate(%{state | clock: at + 1, started_at: at + 1, peer_known: false}, [])
 
@@ -254,7 +268,14 @@ defmodule HalC2.PushPropTest do
   defp step(state, {:call, _, :gone, [session]}),
     do: {%{state | dead: MapSet.put(state.dead, state.regs[session].endpoint)}, %{}}
 
-  defp evaluate(state, due) do
+  # `finished` just did: they wait, and those that have waited long enough are due.
+  defp evaluate(state, finished) do
+    until = state.clock + @stays_done
+    waiting = Map.merge(state.waiting, Map.new(finished, &{&1, until}))
+    {ripe, waiting} = Map.split_with(waiting, fn {_, until} -> until <= state.clock end)
+    due = Map.keys(ripe)
+    state = %{state | waiting: waiting}
+
     Enum.reduce(state.regs, {state, %{}}, fn {session, reg}, {state, sent} ->
       mine = Enum.reject(due, &(&1 in reg.muted))
       held = state.held |> Map.get(session, []) |> Enum.reject(&(&1 in reg.muted))
@@ -311,6 +332,17 @@ defmodule HalC2.PushPropTest do
     end)
   end
 
+  # The thread's next turn starts: its last one is not the end of the work.
+  def start_turn(thread) do
+    observe(fn ->
+      # One under way already goes on.
+      if not :ets.member(__MODULE__, {:running, thread}) do
+        run = put_run(thread, new_run(), "running", clock(), %{})
+        :ets.insert(__MODULE__, {{:running, thread}, run})
+      end
+    end)
+  end
+
   def advance(at), do: observe(fn -> set_clock(at) end)
 
   def restart(at) do
@@ -343,7 +375,7 @@ defmodule HalC2.PushPropTest do
   # at `at`, as a member's rows reach the service through the shell.
   def appear(k, at) do
     observe(fn ->
-      iso = at |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+      iso = iso(at)
 
       row = %{
         "id" => "n#{k}",
@@ -377,28 +409,36 @@ defmodule HalC2.PushPropTest do
     :ets.match_delete(__MODULE__, {{:alert, :_}, :_})
   end
 
+  # The turn under way ends at `at`, or a new one that started and ended then.
   defp complete(thread, at) do
-    run = "run-#{System.unique_integer([:positive])}"
-    iso = at |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+    iso = iso(at)
+
+    case :ets.take(__MODULE__, {:running, thread}) do
+      [{_, run}] -> put_run(thread, run, "completed", at, %{"completedAt" => iso})
+      [] -> put_run(thread, new_run(), "completed", at, %{"completedAt" => iso})
+    end
+  end
+
+  defp new_run, do: "run-#{System.unique_integer([:positive])}"
+
+  defp put_run(thread, run, status, at, fields) do
+    started = %{
+      "id" => run,
+      "threadId" => thread,
+      "ordinal" => System.unique_integer([:positive, :monotonic]),
+      "status" => status,
+      "requestedAt" => iso(at),
+      "startedAt" => iso(at)
+    }
 
     {:ok, _} =
-      HalC2.Streams.commit(thread, :thread, [
-        {"run", run,
-         %{
-           "s" => %{
-             "id" => run,
-             "threadId" => thread,
-             "ordinal" => System.unique_integer([:positive, :monotonic]),
-             "status" => "completed",
-             "requestedAt" => iso,
-             "startedAt" => iso,
-             "completedAt" => iso
-           }
-         }}
-      ])
+      HalC2.Streams.commit(thread, :thread, [{"run", run, %{"s" => Map.merge(started, fields)}}])
 
     :ok = HalC2.Streams.flush_shell(thread)
+    run
   end
+
+  defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 
   # --- the phones and the clock ---------------------------------------------------
 
