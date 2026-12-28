@@ -320,6 +320,19 @@ def print_output(ctx, turn_id, size):
     send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "aggregatedOutput": "kept output\n", "exitCode": 0}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
+# Runs a command that prints each of `writes`, waiting at the gate "write-N" before the
+# Nth (from 1) of the later ones and at "written" before it ends with all it printed.
+def print_writes(ctx, turn_id, writes):
+    item = {"type": "commandExecution", "id": "cmd-writes", "command": "make", "status": "inProgress"}
+    send({"method": "item/started", "params": {**ctx, "item": item}})
+    for n, write in enumerate(writes):
+        if n > 0:
+            gate(f"write-{n}")
+        send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": item["id"], "delta": write}})
+    gate("written")
+    send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "aggregatedOutput": "".join(writes), "exitCode": 0}}})
+    send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
+
 # "say A | B" answers with one assistant message per part and ends the turn.
 def say(ctx, text):
     for i, part in enumerate(text[4:].split(" | ")):
@@ -398,6 +411,7 @@ page_size = int(os.environ.get("FAKE_CODEX_PAGE_SIZE", "0"))
 turns = 0
 finishing = False  # "finishing": the turn ends as a steer for it arrives
 closing = False  # "closing": the turn takes a steer, answers it and ends before it replies
+stopped_last = False  # turn/interrupt ended the last turn
 overloading = False  # "overloaded": the turn, and the MC's retries of it, end overloaded
 for line in sys.stdin:
     msg = json.loads(line)
@@ -632,6 +646,13 @@ for line in sys.stdin:
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
+        # FAKE_CODEX_MCP_FAILED="NAME: ERROR": the thread's MCP server NAME fails to start
+        # with ERROR, as Codex reports the startup of its MCP servers.
+        if os.environ.get("FAKE_CODEX_MCP_FAILED"):
+            name, _, error = os.environ["FAKE_CODEX_MCP_FAILED"].partition(": ")
+            for status, said in (("starting", None), ("failed", error)):
+                send({"method": "mcpServer/startupStatus/updated",
+                      "params": {"threadId": thread_id, "name": name, "status": status, "error": said}})
     elif method == "turn/start":
         # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each, and the file
         # beside it ending in ".whole" the same with the conversation given before the turn
@@ -700,6 +721,13 @@ for line in sys.stdin:
             error = {"message": "Selected model is at capacity. Please try a different model.", "codexErrorInfo": "serverOverloaded"}
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": error}}})
             continue
+        # With no input a stopped turn goes on, here as the first turn of a later app-server
+        # too, and says so.
+        resumed = not params["input"] and (stopped_last or turns == 1)
+        stopped_last = False
+        if resumed:
+            say(ctx, "say continued the stopped turn")
+            continue
         if not params["input"]:
             waiting_ctx = ctx
             continue
@@ -738,6 +766,16 @@ for line in sys.stdin:
         # and ends with the short output Codex reports for it.
         if text.startswith("print output "):
             print_output(ctx, turn_id, int(text.split()[2]))
+            continue
+        # "say the sign-in after gate NAME" waits for the gate file NAME, then says the
+        # ChatGPT account and access token this app-server runs on (fake_codex_chatgpt.held).
+        signin = re.match(r"say the sign-in after gate (\S+)$", text)
+        if signin:
+            threading.Thread(target=lambda ctx=ctx, name=signin.group(1): (gate(name), say(ctx, "say signed in as " + fake_codex_chatgpt.held())), daemon=True).start()
+            continue
+        # 'print writes ["A", "B"]' runs a command that prints A, then B when its gate opens.
+        if text.startswith("print writes "):
+            print_writes(ctx, turn_id, json.loads(text[len("print writes "):]))
             continue
         if "answer from gate" in text:
             named = re.search(r"answer from gate file (\S+)", text)
@@ -914,6 +952,13 @@ for line in sys.stdin:
             # "... that draws": Codex makes the subagent an image.
             if "that draws" in text:
                 fake_codex_images.drawn(send, child, "child-drawing")
+            # "... that captures a page": an MCP tool returns the subagent text and an image.
+            if "that captures a page" in text:
+                capture = {"type": "mcpToolCall", "id": "child-capture", "server": "browser", "tool": "capture", "arguments": {}}
+                send({"method": "item/started", "params": {**child, "item": {**capture, "status": "inProgress"}}})
+                send({"method": "item/completed", "params": {**child, "item": {**capture, "status": "completed", "result": {"content": [
+                    {"type": "text", "text": "The page."},
+                    {"type": "image", "data": fake_codex_images.PNG_DATA, "mimeType": "image/png"}]}}}})
             # "... that sets a goal": once the gate file "goal" exists, the subagent sets its goal.
             if "that sets a goal" in text:
                 gate("goal")
@@ -1198,9 +1243,13 @@ for line in sys.stdin:
     # fails once while the FAKE_CODEX_CONSUME_FAIL file exists.
     elif method == "account/read":
         kind = os.environ.get("FAKE_CODEX_ACCOUNT", "chatgpt")
+        # "unnamed" is an account without its type, "unread" one Codex cannot read.
+        if kind == "unread":
+            send({"id": mid, "error": {"code": -32603, "message": "account is unavailable"}})
+            continue
         # FAKE_CODEX_PLAN is the planType the account reports (default "pro"), and
         # FAKE_CODEX_EMAIL its email.
-        account = None if kind == "none" else {"type": kind, "email": os.environ.get("FAKE_CODEX_EMAIL", "me@example.com"), "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
+        account = None if kind == "none" else {"type": None if kind == "unnamed" else kind, "email": os.environ.get("FAKE_CODEX_EMAIL", "me@example.com"), "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").
@@ -1287,6 +1336,7 @@ for line in sys.stdin:
         )
         if not ignore:
             interrupted_turns.add(params["turnId"])
+            stopped_last = True
         # While the file FAKE_CODEX_HOLD_INTERRUPT names exists, a stop waits, bounded as a
         # held steer is.
         hold_deadline = time.time() + 120

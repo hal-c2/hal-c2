@@ -649,11 +649,12 @@ defmodule HalC2.ProviderRoutesTest do
                  "claudeAgent"
                )
 
-      # Unmatched custom model only advertises the CLI effort levels that launch/3 actually honors
+      # Unmatched custom model only advertises what launch/3 actually honors: the CLI effort
+      # levels, and the thinking switch, which it passes on as `alwaysThinkingEnabled`.
       generic_custom = Enum.find(claude["models"], &(&1["slug"] == "custom-router-model"))
       assert generic_custom["isCustom"] == true
       generic_descriptors = generic_custom["capabilities"]["optionDescriptors"]
-      assert Enum.map(generic_descriptors, & &1["id"]) == ["effort"]
+      assert Enum.map(generic_descriptors, & &1["id"]) == ["effort", "thinking"]
       effort_desc = hd(generic_descriptors)
       assert Enum.map(effort_desc["options"], & &1["id"]) == ~w(low medium high xhigh max)
 
@@ -876,6 +877,83 @@ defmodule HalC2.ProviderRoutesTest do
 
       assert [%{"slug" => ^slug, "name" => ^name}, %{"slug" => "gpt-9", "name" => "GPT-9"}] =
                CodexProvider.entry("codex-served")["models"]
+    end
+
+    # What the login of the machine's own Codex may use says nothing of the proxy's.
+    test "borrow no cyber access programs from the machine's own Codex", %{tmp_dir: tmp} do
+      own =
+        write_fake_codex(tmp, "fake-codex-own", [
+          %{
+            "model" => "gpt-6-luna",
+            "supportedReasoningEfforts" => [%{"reasoningEffort" => "high"}],
+            "availableAccessPrograms" => %{"cyber" => ["standard", "daybreakBlue"]}
+          }
+        ])
+
+      bare = write_fake_codex(tmp, "fake-codex-bare", [%{"model" => "gpt-5.5"}])
+      Application.put_env(:hal_c2, :codex_command, [own, "app-server"])
+
+      served = %{
+        "codex-served" => %{"driver" => "codex", "config" => %{"binaryPath" => bare}}
+      }
+
+      assert {:ok, _} = Settings.update(&Map.put(&1, "providerInstances", served))
+      sync_plugins()
+      :ok = ProviderRoutes.mark_active("cliproxyapi")
+      assert :ok = CodexProvider.load("codex")
+      assert :ok = CodexProvider.load("codex-served")
+      luna = %{"slug" => "gpt-6-luna", "name" => "Luna", "isLegacy" => false}
+
+      assert {:ok, _} =
+               ProviderRoutes.put_models("cliproxyapi", %{
+                 "codex-served" => %{"models" => [luna]}
+               })
+
+      assert CodexProvider.cyber_access_program("codex", "gpt-6-luna", nil) == "standard"
+
+      assert %{"capabilities" => %{"optionDescriptors" => [%{"id" => "reasoningEffort"}]}} =
+               Enum.find(
+                 CodexProvider.entry("codex-served")["models"],
+                 &(&1["slug"] == "gpt-6-luna")
+               )
+    end
+
+    # Its models came from the machine's own login before a plugin sent it to a proxy.
+    test "offer no cyber access programs its own check listed once a plugin routes it", %{
+      tmp_dir: tmp
+    } do
+      own =
+        write_fake_codex(tmp, "fake-codex-own", [
+          %{
+            "model" => "gpt-6-luna",
+            "supportedReasoningEfforts" => [%{"reasoningEffort" => "high"}],
+            "serviceTiers" => [%{"id" => "priority", "name" => "Fast", "description" => ""}],
+            "availableAccessPrograms" => %{"cyber" => ["standard", "daybreakBlue"]}
+          }
+        ])
+
+      Application.put_env(:hal_c2, :codex_command, [own, "app-server"])
+      assert :ok = CodexProvider.load("codex")
+
+      offered = fn ->
+        [%{"capabilities" => %{"optionDescriptors" => descriptors}}] =
+          CodexProvider.entry("codex")["models"]
+
+        Enum.map(descriptors, & &1["id"])
+      end
+
+      assert offered.() == ~w(reasoningEffort serviceTier cyberAccessProgram)
+      assert CodexProvider.cyber_access_program("codex", "gpt-6-luna", "daybreakBlue") != nil
+
+      sync_plugins()
+      :ok = ProviderRoutes.mark_active("cliproxyapi")
+      route = %{"env" => %{"OPENAI_BASE_URL" => "http://127.0.0.1:9/v1"}}
+      assert {:ok, _, ["codex"]} = ProviderRoutes.put("cliproxyapi", %{"codex" => route})
+      assert offered.() == ~w(reasoningEffort serviceTier)
+      assert CodexProvider.cyber_access_program("codex", "gpt-6-luna", "daybreakBlue") == nil
+
+      assert {:ok, _} = ProviderRoutes.clear("cliproxyapi")
+      assert offered.() == ~w(reasoningEffort serviceTier cyberAccessProgram)
     end
   end
 

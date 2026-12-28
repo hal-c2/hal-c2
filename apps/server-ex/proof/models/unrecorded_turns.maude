@@ -17,7 +17,9 @@ sload model-checker
 --- stop the provider refuses (Muse) or answers at once (ACP) ends the turn inside the
 --- runtime's call rather than in a message of the provider's: [interrupt-dry]. With
 --- `goals`, Codex pursues a goal: a provider turn that completes can leave its run
---- active, held between the goal's turns until its grace ends it.
+--- active, held between the goal's turns until its grace ends it. With `overdue`, the
+--- provider keeps retrying a request past the turn's window, and the runtime stops the
+--- turn by itself.
 
 mod UNRECORDED-TURNS is
   protecting BOOL .
@@ -67,15 +69,18 @@ mod UNRECORDED-TURNS is
   --- of every end it holds, a try that recorded the run looking again at a runtime
   --- that went while it ran, TurnWatch watching that runtime until it hears the try's
   --- answer, not only until the try releases the run, TurnWatch holding a left-over
-  --- turn's end past the runtime that left it, and the ends it holds, and the runtimes
-  --- it watches, outliving a crash of its own.
+  --- turn's end past the runtime that left it, the ends it holds, and the runtimes
+  --- it watches, outliving a crash of its own, and the stop's deadline leaving a turn
+  --- the user asked to stop.
   ops noRetry nowTime overwrite noLeftoverStop noLeftoverWait noInterrupt notDriven noActiveCheck
     keepMark goalStop reend noLeftoverRetry noWatchHeld noRecheck releaseEarly
-    noLeftoverWatch noKeep noRewatch : -> Sw [ctor] .
+    noLeftoverWatch noKeep noRewatch noStopCheck : -> Sw [ctor] .
   op off : Sw -> Item [ctor] .
 
   --- Codex pursues a goal.
   op goals : -> Item [ctor] .
+  --- The provider will retry a request of the run's turn past its window.
+  op overdue : Rid -> Item [ctor] .
 
   op store : Bool -> Item [ctor] .
   op clock : Nat -> Item [ctor] .
@@ -86,11 +91,14 @@ mod UNRECORDED-TURNS is
   op run : Rid Rs -> Item [ctor] .
   op ends : Rid Nat -> Item [ctor] .
   op rpt : Rid Rpt -> Item [ctor] .
+  --- The user's stop of the run, on record (TurnWriter.stop_requested?/1).
+  op stopped : Rid -> Item [ctor] .
 
   --- Ghosts: when the run first failed, that the store failed its turn, that TurnWatch
   --- recorded its end, that an MC restart lost what TurnWatch held of it or boot
   --- recovery ended it, how its provider turn ended as the runtime heard it before
-  --- the run's end was recorded, and that its goal hold crashed.
+  --- the run's end was recorded (failed, for one it stopped at its retry deadline), and
+  --- that its goal hold crashed.
   op noticed : Rid Nat -> Item [ctor] .
   op unrec : Rid -> Item [ctor] .
   op watched : Rid -> Item [ctor] .
@@ -109,6 +117,8 @@ mod UNRECORDED-TURNS is
   --- failure an ended turn left in its state (`state.unrecorded`), at the time it failed.
   op rt : Slot -> Item [ctor] .
   op lo : Rid -> Item [ctor] .
+  --- The runtime stopped the run's turn at its retry deadline (`turn.retry_failure`).
+  op overran : Rid -> Item [ctor] .
   --- A left-over turn's end the store refused, tried again until it records: by
   --- TurnWatch (`TurnWatch.leftover_ended/3`, or `leftover:` of TurnWriter.abandon/5
   --- with the end of the run held for it), whether or not the runtime lives; with
@@ -157,6 +167,17 @@ mod UNRECORDED-TURNS is
   op has : Conf Sw -> Bool .
   eq has(off(W) C, W) = true .
   eq has(C, W) = false [owise] .
+
+  --- Whether the user's stop of a run is on record.
+  op stopped? : Conf Rid -> Bool .
+  eq stopped?(stopped(R) C, R) = true .
+  eq stopped?(C, R) = false [owise] .
+
+  --- TurnWriter.retry_ending/3: a turn stopped at its retry deadline fails, however the
+  --- provider reports the stop and whoever stops it after; one that completed stands.
+  op outcome : Conf Rid St -> St .
+  eq outcome(overran(R) C, R, S) = (if S == completed then completed else failed fi) .
+  eq outcome(C, R, S) = S [owise] .
 
   --- The first time a run failed stands.
   op stamp : Conf Rid Nat -> Conf .
@@ -321,7 +342,8 @@ mod UNRECORDED-TURNS is
       (if B then ustop(r1) else empty fi) C } .
 
   --- The environment: the store fails and recovers, the provider ends its turn on its
-  --- own, stops it when asked or ignores the stop, the runtime crashes, the MC restarts.
+  --- own, stops it when asked or ignores the stop (and may end the turn later, on its
+  --- own), the runtime crashes, the MC restarts.
   rl [fail] : { store(true) faults(s F) C } => { store(false) faults(F) C } .
   rl [recover] : { store(false) clock(N) C } => { store(true) clock(s N) C } .
   rl [own-end] : { pt(R, live) C } => { pt(R, gone) endmsg(R, completed) C } .
@@ -348,9 +370,10 @@ mod UNRECORDED-TURNS is
 
   --- Unrecorded.handle_info/4: what the runtime writes for its turn the store refuses.
   --- The run fails now, TurnWatch holds that at once, and the runtime goes on dry: an
-  --- event of a running turn stops the turn; the turn's end hands it over; the stop's
-  --- deadline (Codex) leaves the provider turn running. With the stop switched off,
-  --- the run's end is handed over at once as interrupted and the turn runs on.
+  --- event of a running turn stops the turn; the turn's end hands it over; Codex's
+  --- deadline for a stop the user did not ask for leaves the provider turn running. With
+  --- the stop switched off, the run's end is handed over at once as interrupted and the
+  --- turn runs on.
   crl [unrecorded] : { store(false) clock(N) rt(drive(R)) pt(R, live) C }
     => { store(false) clock(N) rt(dry(R, N)) pt(R, live) asked(R) pend(R, N, pending, false)
          unrec(R) stamp(C, R, N) }
@@ -360,9 +383,11 @@ mod UNRECORDED-TURNS is
          stamp(C, R, N) }
     if has(C, noInterrupt) .
   rl [unrecorded] : { store(false) clock(N) rt(drive(R)) endmsg(R, S) C }
-    => { store(false) clock(N) rt(idle) heard(R, S) pend(R, N, S, false) unrec(R) stamp(C, R, N) } .
-  rl [unrecorded] : { store(false) clock(N) rt(drive(R)) late(R) C }
-    => { store(false) clock(N) rt(idle) lo(R) pend(R, N, running, false) unrec(R) stamp(C, R, N) } .
+    => { store(false) clock(N) rt(idle) heard(R, outcome(C, R, S))
+         pend(R, N, outcome(C, R, S), false) unrec(R) stamp(C, R, N) } .
+  crl [unrecorded] : { store(false) clock(N) rt(drive(R)) late(R) C }
+    => { store(false) clock(N) rt(idle) lo(R) pend(R, N, running, false) unrec(R) stamp(C, R, N) }
+    if not stopped?(C, R) .
 
   --- A goal's turn completing the store refuses goes over as completed as above; with
   --- goalStop, the dry goal hold stops the run and hands it over as interrupted.
@@ -378,7 +403,8 @@ mod UNRECORDED-TURNS is
 
   --- TurnWriter.finish/3: the turn's end, written with the run's.
   rl [finish] : { store(true) clock(N) rt(drive(R)) endmsg(R, S) run(R, active) ends(R, K) rpt(R, X) C }
-    => { store(true) clock(N) rt(idle) heard(R, S) run(R, over(S, N)) ends(R, s K) rpt(R, S) C } .
+    => { store(true) clock(N) rt(idle) heard(R, outcome(C, R, S)) run(R, over(outcome(C, R, S), N))
+         ends(R, s K) rpt(R, outcome(C, R, S)) C } .
 
   --- With keepMark, TurnWriter.finish/3 taking a failure an earlier turn left for the
   --- runtime's: the run's end goes to TurnWatch as that failure, at its time.
@@ -395,16 +421,37 @@ mod UNRECORDED-TURNS is
 
   --- TurnWriter.finish/3 of a dry runtime: the turn's end goes to TurnWatch.
   rl [hand-over] : { rt(dry(R, T)) endmsg(R, S) pend(R, M, pending, B) C }
-    => { rt(idle) heard(R, S) pend(R, M, S, B) C } .
+    => { rt(idle) heard(R, outcome(C, R, S)) pend(R, M, outcome(C, R, S), B) C } .
 
-  --- {:interrupt_deadline, _}: Codex did not stop the turn; it ends as interrupted and
-  --- is left over. A dry runtime hands it over as still running.
-  rl [deadline] : { late(R) store(true) clock(N) rt(drive(R)) run(R, active) ends(R, K) rpt(R, X) C }
-    => { store(true) clock(N) rt(idle) lo(R) run(R, over(interrupted, N)) ends(R, s K)
-         rpt(R, interrupted) C } .
+  --- {:retry_deadline, _} (TurnWriter.retry_deadline/2): the provider retried past the
+  --- turn's window, so the runtime stops the turn itself, with no stop on record. One
+  --- already stopping keeps its own stop.
+  crl [retry-out] : { overdue(R) rt(drive(R)) pt(R, live) C }
+    => { rt(drive(R)) pt(R, live) asked(R) overran(R) C }
+    if not stopped?(C, R) .
+
+  --- {:interrupt_deadline, _}: Codex did not stop the turn. One the runtime stopped
+  --- itself, which nobody watches the stop of, ends and is left over. One the user asked
+  --- to stop, before or after, goes on: for Codex to end, or for Force stop. A dry
+  --- runtime hands it over as still running, whoever stopped it.
+  crl [deadline] : { late(R) store(true) clock(N) rt(drive(R)) run(R, active) ends(R, K) rpt(R, X) C }
+    => { store(true) clock(N) rt(idle) lo(R) run(R, over(outcome(C, R, interrupted), N))
+         ends(R, s K) rpt(R, outcome(C, R, interrupted)) C }
+    if not stopped?(C, R) or has(C, noStopCheck) .
+  crl [deadline] : { late(R) stopped(R) rt(drive(R)) C } => { stopped(R) rt(drive(R)) C }
+    if not has(C, noStopCheck) .
   rl [deadline] : { late(R) rt(dry(R, T)) pend(R, M, pending, B) C }
     => { rt(idle) lo(R) pend(R, M, running, B) C } .
   crl [deadline] : { late(R) C } => { C } if not drives(C, R) and not holding(C) .
+
+  --- run.force-stop, which the clients offer once a user's stop went unanswered: the
+  --- runtime is killed and the run ends as interrupted. It waits on no deadline, and the
+  --- store refuses the command's mark first, so none is half done. A dry turn's end is
+  --- TurnWatch's already.
+  rl [force-stop] : { stopped(R) store(true) clock(N) rt(drive(R)) run(R, active) ends(R, K)
+      rpt(R, X) C }
+    => { clock(N) rt(down) run(R, over(interrupted, N)) ends(R, s K)
+         rpt(R, (if X == running then interrupted else X fi)) killed(store(true) C) } .
 
   --- A left-over turn ending on its own reads as it ended; one the store refuses
   --- reads as running until a try records it (record_leftover_end/3), TurnWatch's.
@@ -547,12 +594,14 @@ mod UNRECORDED-TURNS is
 
   --- A user's stop: the runtime that drives the run stops it (one dry has already);
   --- a run nothing drives is ended as interrupted (interrupt_undriven/2); a run that
-  --- ended has nothing to stop.
-  rl [interrupt-driven] : { ustop(R) rt(drive(R)) C } => { rt(drive(R)) asked(R) C } .
+  --- ended has nothing to stop. The command records the stop before any runtime hears of
+  --- it, so one the store refuses reaches none, and waits here for the user to ask again.
+  rl [interrupt-driven] : { ustop(R) store(true) rt(drive(R)) C }
+    => { store(true) rt(drive(R)) stopped(R) asked(R) C } .
   rl [interrupt-driven] : { ustop(R) store(true) clock(N) rt(goal(R)) run(R, active) ends(R, K) C }
     => { store(true) clock(N) rt(idle) run(R, over(interrupted, N)) ends(R, s K) C } .
-  crl [interrupt-driven] : { ustop(R) rt(Y) C } => { rt(Y) C }
-    if Y =/= drive(R) /\ driven(rt(Y) C, R, not has(C, notDriven)) .
+  crl [interrupt-driven] : { ustop(R) store(true) rt(Y) C } => { store(true) rt(Y) C }
+    if Y =/= drive(R) /\ Y =/= goal(R) /\ driven(rt(Y) C, R, not has(C, notDriven)) .
   crl [interrupt-undriven] : { ustop(R) store(true) clock(N) run(R, active) ends(R, K) rpt(R, X) C }
     => { store(true) clock(N) run(R, over(interrupted, N)) ends(R, s K)
          rpt(R, (if X == running then interrupted else X fi)) C }
@@ -563,16 +612,17 @@ mod UNRECORDED-TURNS is
   --- which closes its host) or answers at once (ACP, its prompt answered) ends the turn
   --- inside the call, writing nothing; its end goes to TurnWatch as interrupted, and the
   --- failure with it, unless keepMark leaves it in the runtime's state.
-  rl [interrupt-dry] : { ustop(R) rt(dry(R, T)) pend(R, M, pending, B) C }
-    => { rt(idle) heard(R, interrupted) pend(R, M, interrupted, B)
-         (if has(C, keepMark) then mark(R, T) else empty fi) killed(C) } .
+  rl [interrupt-dry] : { ustop(R) store(true) rt(dry(R, T)) pend(R, M, pending, B) C }
+    => { rt(idle) heard(R, outcome(C, R, interrupted)) pend(R, M, outcome(C, R, interrupted), B)
+         (if has(C, keepMark) then mark(R, T) else empty fi) killed(store(true) C) } .
 
   --- An end written twice; a run TurnWatch recorded at another time than it failed; a
   --- provider turn the runtime heard end recorded otherwise; a run the store failed
   --- recorded as anything but failed (both but for a run an MC restart forgot); a run
   --- the store took that fails as if it had not, though its turn ended otherwise; two
-  --- provider turns of the thread running at once; an active run nothing will end.
-  ops twice late overwritten lost misfiled twoTurns orphan stale quiet : Sys -> Bool .
+  --- provider turns of the thread running at once; an active run nothing will end; a run
+  --- the store took, asked to stop by the user, ended with its provider turn still running.
+  ops twice late overwritten lost misfiled twoTurns orphan stale cut quiet : Sys -> Bool .
   eq twice({ ends(R, s s K) C }) = true .
   eq twice({ C }) = false [owise] .
   ceq late({ watched(R) noticed(R, T) run(R, over(S, M)) C }) = true if M =/= T .
@@ -591,11 +641,17 @@ mod UNRECORDED-TURNS is
   --- A provider turn that ended reading as running, with nothing on its way to end it.
   ceq stale({ rpt(R, running) pt(R, gone) C }) = true if not ending(C, R) .
   eq stale({ C }) = false [owise] .
+  ceq cut({ stopped(R) lo(R) C }) = true if not unrecorded?(C, R) .
+  eq cut({ C }) = false [owise] .
+  op unrecorded? : Conf Rid -> Bool .
+  eq unrecorded?(unrec(R) C, R) = true .
+  eq unrecorded?(C, R) = false [owise] .
 
   --- Any of the above.
   op wrong : Sys -> Bool .
   eq wrong(T:Sys) = twice(T:Sys) or late(T:Sys) or overwritten(T:Sys) or lost(T:Sys)
-    or misfiled(T:Sys) or twoTurns(T:Sys) or orphan(T:Sys) or stale(T:Sys) .
+    or misfiled(T:Sys) or twoTurns(T:Sys) or orphan(T:Sys) or stale(T:Sys)
+    or cut(T:Sys) .
 
   --- What will record a provider turn's end: its run's, the turn's end itself, a try
   --- at it, boot recovery.

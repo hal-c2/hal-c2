@@ -74,6 +74,7 @@ export const SourceControlCloneRepositoryInput = Schema.Struct({
   repository: Schema.optional(TrimmedNonEmptyString),
   remoteUrl: Schema.optional(TrimmedNonEmptyString),
   destinationPath: FolderPath,
+  /** `ssh` or `https` also switches a `remoteUrl` to that protocol, or refuses one it cannot switch. */
   protocol: Schema.optional(SourceControlCloneProtocol),
 });
 export type SourceControlCloneRepositoryInput = typeof SourceControlCloneRepositoryInput.Type;

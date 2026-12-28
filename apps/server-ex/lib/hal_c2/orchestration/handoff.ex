@@ -43,6 +43,7 @@ defmodule HalC2.Orchestration.Handoff do
 
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{ContinuationRetry, Entities, LiveSession}
+  alias HalC2.Projection.BackgroundWork
   alias HalC2.StreamState
 
   @native_forks ~w(codex claudeAgent pi opencode)
@@ -692,7 +693,8 @@ defmodule HalC2.Orchestration.Handoff do
   # what earlier runs started.
   @doc """
   Whether work the provider started in `provider_thread`'s conversation still runs in
-  the background, for a run `run_id` about to start (which is no foreground run).
+  the background, for a run `run_id` about to start (which is no foreground run). A
+  wakeup Claude scheduled is no such work (`BackgroundWork.busy/1`).
   """
   def background?(state, provider_thread, run_id) do
     own = provider_thread["id"]
@@ -702,7 +704,7 @@ defmodule HalC2.Orchestration.Handoff do
       |> StreamState.list("run")
       |> Enum.reject(&(&1["id"] == run_id or &1["status"] == "queued"))
 
-    HalC2.Projection.BackgroundWork.derive(
+    [
       latest_run:
         runs
         |> Enum.reject(&(&1["status"] == "rolled_back"))
@@ -711,7 +713,9 @@ defmodule HalC2.Orchestration.Handoff do
       turn_items:
         state |> StreamState.list("turn-item") |> Enum.filter(&(&1["providerThreadId"] == own)),
       runs: runs
-    ) != []
+    ]
+    |> BackgroundWork.derive()
+    |> BackgroundWork.busy() != []
   end
 
   @doc """

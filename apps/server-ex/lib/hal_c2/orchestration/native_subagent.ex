@@ -22,7 +22,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
   @doc """
   Records a subagent the provider started as `native` (its tool call id) in the turn
   `ids`; `task` has `prompt`, `title`, `model`, and `reasoningEffort` from a provider
-  that reports a subagent's effort (nil when it named none), and `id`, the name its
+  that reports a subagent's effort (nil when it named none; Claude's is its `effort`
+  option, under that name), and `id`, the name its
   provider resumes the subagent by, from one that knows it at the start. Returns the
   handle `append/2` and `finish/3` take.
   """
@@ -387,9 +388,13 @@ defmodule HalC2.Orchestration.NativeSubagent do
     sub
   end
 
-  @doc "Shows what the running subagent is doing now, on its entity and its turn item."
+  @doc """
+  Shows what the running subagent is doing now, on its entity and its turn item. A command
+  can hold a call of `request_secret`: its value stays out (`HalC2.SecretInput`).
+  """
   def progress(sub, text, opts \\ []) do
     at = Entities.now()
+    text = HalC2.SecretInput.hide_text(text)
     put = &Map.merge(&1, %{"progress" => text, "updatedAt" => at})
 
     HalC2.Streams.transact(sub.thread, :thread, fn state ->
@@ -411,6 +416,16 @@ defmodule HalC2.Orchestration.NativeSubagent do
         }),
       else: sub
   end
+
+  @doc """
+  A provider subagent, or its turn item, `entity` as it stands once it ended: without the
+  command it was running, which is what a Codex subagent's `progress/3` holds. Another
+  provider's sums up the work, and stays with one that ended without an answer.
+  """
+  def drop_command(%{"origin" => "provider_native", "driver" => "codex"} = entity),
+    do: Map.delete(entity, "progress")
+
+  def drop_command(entity), do: entity
 
   @doc """
   Writes the subagent's own work into its child thread, for a provider that reports
@@ -533,6 +548,34 @@ defmodule HalC2.Orchestration.NativeSubagent do
     _, _ -> nil
   end
 
+  @doc """
+  Records what the provider says the subagent ran on only once it has: its `"model"`, or
+  the `"effort"` its launch did not name, when `offers?` says its model has one. Its
+  thread's selection takes either; one its launch did name stays.
+  """
+  def reported(sub, said, offers? \\ fn _model -> true end) do
+    if model = said["model"] do
+      HalC2.Streams.transact(sub.thread, :thread, fn state ->
+        named = &Map.update!(&1, "model", fn known -> known || model end)
+        known? = StreamState.fetch(state, "subagent", sub.id) != nil
+        change = if known?, do: Orchestration.upsert(state, "subagent", sub.id, named)
+        {Enum.filter([change], &is_tuple/1), :ok}
+      end)
+    end
+
+    HalC2.Streams.transact(sub.child, :thread, fn state ->
+      thread = StreamState.fetch(state, "thread", sub.child)
+      selection = subagent_selection(thread["modelSelection"], said["model"])
+      effort = if offers?.(selection["model"]), do: said["effort"]
+      selection = if effort, do: with_effort(selection, "effort", effort), else: selection
+      put = &Map.put(&1, "modelSelection", selection)
+      change = if thread, do: Orchestration.upsert(state, "thread", sub.child, put)
+      {Enum.filter([change], &is_tuple/1), :ok}
+    end)
+
+    :ok
+  end
+
   @doc "What the subagent said so far, or nil."
   def said(sub), do: nilify(Map.get(sub, :said) || sub.text)
 
@@ -580,7 +623,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
     HalC2.Streams.transact(sub.thread, :thread, fn state ->
       {[
          Orchestration.upsert(state, "subagent", sub.id, fn task ->
-           Map.merge(task, %{
+           Map.merge(drop_command(task), %{
              "status" => status,
              "result" => result,
              "completedAt" => at,
@@ -591,7 +634,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
          Orchestration.upsert(state, "turn-item", sub.item, fn item ->
            item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
 
-           Map.merge(item, %{
+           Map.merge(drop_command(item), %{
              "status" => status,
              "result" => result,
              "completedAt" => at,
@@ -694,6 +737,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
         for item <- StreamState.list(state, "turn-item"),
             item["status"] in @open and (only == nil or item["id"] in only) do
           item
+          |> drop_command()
           |> Map.merge(%{"status" => status, "completedAt" => at, "updatedAt" => at})
           |> then(
             &if(Map.has_key?(&1, "streaming"), do: Map.put(&1, "streaming", false), else: &1)
@@ -825,20 +869,26 @@ defmodule HalC2.Orchestration.NativeSubagent do
   # The child runs on the model the provider names, else the parent's. A provider
   # that reports a subagent's effort gives the child that effort, and one that named
   # none leaves it unset rather than copying the parent's (pingdotgg/t3code#24467).
-  defp child_selection(%{} = selection, %{"reasoningEffort" => effort} = task) do
-    selection = child_selection(selection, Map.delete(task, "reasoningEffort"))
-    options = Enum.reject(selection["options"] || [], &(&1["id"] == "reasoningEffort"))
+  defp child_selection(%{} = selection, task) do
+    selection = subagent_selection(selection, task["model"])
 
-    options =
-      if is_binary(effort),
-        do: options ++ [%{"id" => "reasoningEffort", "value" => effort}],
-        else: options
-
-    Map.put(selection, "options", options)
+    Enum.reduce(["reasoningEffort", "effort"], selection, fn option, selection ->
+      case task do
+        %{^option => effort} -> with_effort(selection, option, effort)
+        _ -> selection
+      end
+    end)
   end
 
   defp child_selection(selection, %{"model" => model}),
     do: subagent_selection(selection, model)
 
   defp child_selection(selection, _task), do: selection
+
+  # `selection` with the effort option `id` as `effort`, or without one when that is nil.
+  defp with_effort(selection, id, effort) do
+    options = Enum.reject(selection["options"] || [], &(&1["id"] == id))
+    named = if is_binary(effort), do: [%{"id" => id, "value" => effort}], else: []
+    Map.put(selection, "options", options ++ named)
+  end
 end

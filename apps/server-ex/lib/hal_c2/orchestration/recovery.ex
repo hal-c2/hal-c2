@@ -40,7 +40,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   require Logger
 
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Entities, NativeSubagent}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
@@ -580,7 +580,7 @@ defmodule HalC2.Orchestration.Recovery do
           into: MapSet.new(),
           do: id
 
-    driven = HalC2.Orchestration.NativeSubagent.driven(state)
+    driven = NativeSubagent.driven(state)
     hot = StreamState.get(state, "turn-item")
 
     resumed =
@@ -619,7 +619,7 @@ defmodule HalC2.Orchestration.Recovery do
                   state,
                   "turn-item",
                   item["id"],
-                  &Map.merge(&1, %{
+                  &Map.merge(NativeSubagent.drop_command(&1), %{
                     "status" => "interrupted",
                     "completedAt" => at,
                     "updatedAt" => at,
@@ -1079,7 +1079,7 @@ defmodule HalC2.Orchestration.Recovery do
     names =
       for %{"origin" => "provider_native", "nativeTaskId" => name} = subagent when is_binary(name) <-
             StreamState.list(state, "subagent"),
-          HalC2.Orchestration.NativeSubagent.run(subagent) == run["id"],
+          NativeSubagent.run(subagent) == run["id"],
           item = StreamState.fetch(state, "turn-item", "turn-item:subagent:#{subagent["id"]}"),
           is_map(item) and cut_off?(item),
           do: item |> work() |> Map.put("id", name) |> named()
@@ -1393,14 +1393,14 @@ defmodule HalC2.Orchestration.Recovery do
              end},
             {"subagent",
              &if(&1["origin"] == "provider_native" and &1["status"] in @active,
-               do: Map.merge(&1, Map.put(done, "updatedAt", at))
+               do: Map.merge(NativeSubagent.drop_command(&1), Map.put(done, "updatedAt", at))
              )},
             {"turn-item",
              &if(
                &1["status"] in @active and &1["nodeId"] not in delegated and
                  &1["requestId"] not in asked,
                do:
-                 Map.merge(&1, %{
+                 Map.merge(NativeSubagent.drop_command(&1), %{
                    "status" => "interrupted",
                    "completedAt" => at,
                    "updatedAt" => at,
@@ -1436,10 +1436,18 @@ defmodule HalC2.Orchestration.Recovery do
                true ->
                  nil
              end},
+            # The wakeup Claude scheduled went with its process.
             {"provider-thread",
-             &if(&1["status"] == "active",
-               do: Map.merge(&1, %{"status" => "idle", "updatedAt" => at})
-             )}
+             fn thread ->
+               thread =
+                 if thread["pendingBackgroundTasks"] in [nil, []],
+                   do: thread,
+                   else: BackgroundWork.put_wakeup(thread, false)
+
+               if thread["status"] == "active",
+                 do: Map.merge(thread, %{"status" => "idle", "updatedAt" => at}),
+                 else: thread
+             end}
           ],
           {id, entity} <- entities(state, kind),
           id not in left and entity["runId"] not in capturing,

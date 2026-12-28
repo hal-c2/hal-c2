@@ -210,7 +210,7 @@ defmodule HalC2.Steps.Providers.PiApprovals do
   step "the approval is no longer pending", context do
     for {title, asked, status} <- [
           {"Waiting", context.waiting, "expired"},
-          {"Dying", context.dying, "cancelled"}
+          {"Dying", context.dying, "expired"}
         ] do
       World.await_stream(World.thread_id(context, title), fn state ->
         StreamState.get(state, "runtime-request")[asked["id"]]["status"] == status
@@ -227,9 +227,13 @@ defmodule HalC2.Steps.Providers.PiApprovals do
   end
 
   step "an answer the user sends afterwards is refused and not remembered", context do
-    for {title, asked} <- [{"Waiting", context.waiting}, {"Dying", context.dying}] do
-      assert {:error, message} = answer(context, asked, "acceptForSession", title)
-      assert message == "No pending Pi extension request #{asked["id"]}"
+    for {title, asked, refusal} <- [
+          {"Waiting", context.waiting,
+           "No pending Pi extension request #{context.waiting["id"]}"},
+          {"Dying", context.dying,
+           "Provider session failed before this runtime request was resolved."}
+        ] do
+      assert {:error, ^refusal} = answer(context, asked, "acceptForSession", title)
     end
 
     # The same question again is the user's to answer.

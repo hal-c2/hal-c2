@@ -62,8 +62,9 @@ defmodule HalC2.Settings.KnownKeys do
 
   @doc """
   The settings a client's `settings` ask for over `stored`, which it read: without the
-  probe, and with what the client does not know as it is stored. The source control hosts
-  have a rule of their own for every client (`HalC2.SourceControl.HostTokens.written/2`).
+  probe, and with what the client does not know as it is stored. The source control and
+  device hosts have a rule of their own for every client
+  (`HalC2.SourceControl.HostTokens.written/2`, `HalC2.Devices.HostTokens.written/2`).
   """
   def written(settings, stored) do
     settings =
@@ -73,7 +74,9 @@ defmodule HalC2.Settings.KnownKeys do
         _ -> settings
       end
 
-    HalC2.SourceControl.HostTokens.written(settings, stored)
+    settings
+    |> HalC2.SourceControl.HostTokens.written(stored)
+    |> HalC2.Devices.HostTokens.written(stored)
   end
 
   defp without_probe(settings, stored) do

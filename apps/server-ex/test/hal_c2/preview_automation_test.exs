@@ -230,6 +230,48 @@ defmodule HalC2.PreviewAutomationTest do
     assert HalC2.PreviewAutomation.tab_ownership(@caller, tab) == :own
   end
 
+  # Upstream #33666: a window reload left the agent without its current tab.
+  test "a session goes on in its own tab, on its own desktop, after that registers again" do
+    start_supervised!(HalC2.Preview)
+    first = host("desk")
+    {_, _, tab} = open("desk", [])
+
+    # The other desktop is the latest to connect and focused, so a new session's choice.
+    host("desk")
+    other = host("other")
+
+    HalC2.PreviewAutomation.focus_host(%{
+      "clientId" => "other",
+      "connectionId" => other,
+      "focused" => true
+    })
+
+    assert first != clients()["desk"].connection_id
+    call = Task.async(fn -> HalC2.PreviewAutomation.invoke(@caller, "click", %{}) end)
+    {connection_id, request} = next_request("desk")
+    assert %{"tabId" => ^tab, "tabIdExplicit" => false} = request
+    answer("desk", connection_id, request, %{"tabId" => tab})
+    assert {:ok, _} = Task.await(call)
+
+    # A tab closed meanwhile is not gone back to.
+    host("desk")
+    {:ok, _} = HalC2.Preview.close(%{"threadId" => "th-1", "tabId" => tab})
+
+    assert {:error, %{"_tag" => "PreviewAutomationTabNotFoundError"}} =
+             HalC2.PreviewAutomation.invoke(@caller, "click", %{})
+  end
+
+  test "a session does not go on in a tab it only read once its desktop registers again" do
+    start_supervised!(HalC2.Preview)
+    host("desk")
+    {:ok, %{"tabId" => tab}} = HalC2.Preview.open(%{"threadId" => "th-1"})
+    open("desk", [tab_id: tab], tab)
+    host("desk")
+
+    assert {:error, %{"_tag" => "PreviewAutomationTabNotFoundError"}} =
+             HalC2.PreviewAutomation.invoke(@caller, "click", %{})
+  end
+
   # Regression: every open claimed the tab it landed on, the user's included.
   test "an open that reuses the user's tab, named or current, does not make it the agent's" do
     start_supervised!(HalC2.Preview)
@@ -688,7 +730,8 @@ defmodule HalC2.PreviewAutomationTest do
       end)
 
     {connection_id, request} = next_request("desk")
-    assert request["input"] == %{}
+    # A desktop that knows no `fullScreenshot` sends the one screenshot.
+    assert request["input"] == %{"fullScreenshot" => true}
 
     answer("desk", connection_id, request, %{
       "url" => "https://example.com/a",
@@ -713,6 +756,80 @@ defmodule HalC2.PreviewAutomationTest do
     assert length(sent["consoleEntries"]) == 40
     assert String.length(sent["visibleText"]) == 8_001
     assert note =~ "10 older console entries"
+  end
+
+  test "a saved screenshot is the whole capture, which the agent is not sent" do
+    host("desk")
+    full = Base.encode64("the whole capture")
+
+    snapshot = %{
+      "url" => "https://example.com/",
+      # A password found in the capture's data must not mask it.
+      "interactiveElements" => [%{"type" => "password", "value" => String.slice(full, 0, 4)}],
+      "screenshot" => %{"mimeType" => "image/png", "data" => @png, "width" => 1, "height" => 1},
+      "fullScreenshot" => %{
+        "mimeType" => "image/png",
+        "data" => full,
+        "width" => 2,
+        "height" => 2
+      }
+    }
+
+    call =
+      Task.async(fn ->
+        args = %{"save" => true, "includeImage" => true}
+        HalC2.Mcp.Preview.call("preview_snapshot", args, @caller)
+      end)
+
+    {connection_id, request} = next_request("desk")
+    answer("desk", connection_id, request, snapshot)
+    assert {:ok, %{"screenshotPath" => path} = metadata, content} = Task.await(call)
+    assert File.read!(path) == "the whole capture"
+    assert metadata["screenshot"]["width"] == 1
+    refute Map.has_key?(metadata, "fullScreenshot")
+    refute JSON.encode!(content) =~ full
+    assert %{"data" => @png} = List.last(content)
+
+    # Not asked for when nothing is saved.
+    call = Task.async(fn -> HalC2.Mcp.Preview.call("preview_snapshot", %{}, @caller) end)
+    {connection_id, request} = next_request("desk")
+    assert request["input"] == %{}
+    answer("desk", connection_id, request, Map.delete(snapshot, "fullScreenshot"))
+    assert {:ok, _, _} = Task.await(call)
+  end
+
+  test "a desktop's timeout names what it was still waiting for, when it says" do
+    connection_id = host("desk")
+
+    for {detail, said} <- [
+          {%{"pendingStages" => ["screenshot", "accessibility tree"]},
+           "after 9000ms. Waiting for: screenshot, accessibility tree. The desktop"},
+          {%{"pendingStages" => []}, "after 9000ms. The desktop"},
+          {%{"pendingStages" => "screenshot"}, "after 9000ms. The desktop"},
+          {nil, "after 9000ms. The desktop"}
+        ] do
+      call =
+        Task.async(fn ->
+          HalC2.Mcp.Preview.call("preview_snapshot", %{"timeoutMs" => 9_000}, @caller)
+        end)
+
+      {_, request} = next_request("desk")
+
+      HalC2.PreviewAutomation.respond(%{
+        "clientId" => "desk",
+        "connectionId" => connection_id,
+        "requestId" => request["requestId"],
+        "ok" => false,
+        "error" => %{
+          "_tag" => "PreviewAutomationTimeoutError",
+          "message" => "late",
+          "detail" => detail
+        }
+      })
+
+      assert {:error, "PreviewAutomationTimeoutError", message} = Task.await(call)
+      assert message =~ said
+    end
   end
 
   # HAL-C2 #1760: a registration is dropped by the subscription it was made for, however

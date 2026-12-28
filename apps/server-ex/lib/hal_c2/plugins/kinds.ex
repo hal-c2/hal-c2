@@ -472,13 +472,15 @@ defmodule HalC2.Plugins.UsageSource do
       to `true`.
     * `records`: `%{"at", "model", "account", "requests", "inputTokens",
       "cachedInputTokens", "cacheCreationTokens", "outputTokens", "reasoningTokens",
-      "costUsd"}`, one per request or already summed (an hour of one account and
+      "costUsd", "session", "rateModel"}`, one per request or already summed (an hour of one account and
       model, say: `at` is then the hour's start). `at` (ISO 8601) and `model` are
       required, every count defaults to 0 and `requests` to 1; `inputTokens`
       excludes the cached ones and `reasoningTokens` is part of `outputTokens`. A
       `costUsd` is used as the provider's reported cost, otherwise the MC prices the
       tokens, a summed record's by the average prompt of its `requests`. `account` is optional: the name of the account that used it (an
-      email, say), shown as it is.
+      email, say), shown as it is. `session` is optional: the id of the session it was
+      used in, for the count of sessions. `rateModel` is optional: the name the price
+      table lists a reseller's own rates under, tried before `model`.
     * `error`: why the source is incomplete, shown beside it.
 
   The MC buckets the records into `server.getUsageSummary` under the plugin's id as

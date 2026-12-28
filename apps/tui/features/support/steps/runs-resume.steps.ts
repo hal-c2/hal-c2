@@ -153,7 +153,9 @@ step(
   },
 );
 
-// --- Native resume (providers/claude.feature and providers/opencode.feature) ----------------
+// --- Native resume (claude.feature, codex.feature and opencode.feature in providers/) -------
+
+const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 
 /** A stopped turn the provider had taken, resumed as the MC does it: a run with no text. */
 async function resumesNatively(ctx: TurnWorld, instanceId: string, model: string) {
@@ -161,7 +163,7 @@ async function resumesNatively(ctx: TurnWorld, instanceId: string, model: string
     ...PROVIDERS.find((entry) => entry.instanceId === instanceId),
     instanceId,
     driver: instanceId,
-    displayName: instanceId === "claude" ? "Claude" : "OpenCode",
+    displayName: NAMES[instanceId],
     enabled: true,
     models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
     resumesStoppedTurns: true,
@@ -226,6 +228,12 @@ step("the user resumes a stopped OpenCode turn whose input was accepted", async 
 );
 
 step("OpenCode continues its saved session with an empty prompt", wentOnWithoutAMessage);
+
+step("the user resumes a stopped Codex turn whose input was accepted", async (ctx: TurnWorld) =>
+  resumesNatively(ctx, "codex", "gpt-5.4"),
+);
+
+step("Codex continues its saved session with an empty prompt", wentOnWithoutAMessage);
 
 // --- A turn start the MC could not record ---------------------------------------------------
 

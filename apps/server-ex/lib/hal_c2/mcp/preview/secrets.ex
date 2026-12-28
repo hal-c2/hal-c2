@@ -7,7 +7,7 @@ defmodule HalC2.Mcp.Preview.Secrets do
   element or accessibility node the snapshot itself calls a password field
   (`type`, `autocomplete`, `role`, or `protected`) has its value masked, and
   that value is masked in every string of the snapshot, the page text, names,
-  address and logs included. The screenshot's pixels are the host's to draw.
+  address and logs included. The screenshots' pixels are the host's to draw.
   """
 
   @mask "••••••••"
@@ -15,14 +15,14 @@ defmodule HalC2.Mcp.Preview.Secrets do
 
   @doc "The snapshot with every password field's value masked wherever it appears."
   def mask(%{} = snapshot) do
-    {shot, page} = Map.pop(snapshot, "screenshot")
+    {shots, page} = Map.split(snapshot, ~w(screenshot fullScreenshot))
 
     case page |> secrets([]) |> Enum.uniq() |> Enum.sort_by(&String.length/1, :desc) do
       [] ->
         snapshot
 
       found ->
-        page |> scrub(found) |> then(&if(shot, do: Map.put(&1, "screenshot", shot), else: &1))
+        page |> scrub(found) |> Map.merge(shots)
     end
   end
 

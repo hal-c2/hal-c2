@@ -369,7 +369,8 @@ defmodule HalC2.Codex.Provider do
         result =
           case list_models(conn, init, spawned_at, deadline) do
             {:ok, models} ->
-              tier = configured_tier(conn, deadline)
+              config = codex_config(conn, deadline)
+              cyber = cyber_access_config(conn, models, config, deadline)
 
               record_models(
                 id,
@@ -381,7 +382,11 @@ defmodule HalC2.Codex.Provider do
                     "isDefault" => m["isDefault"] == true,
                     # A model Codex offers an upgrade from is superseded.
                     "isLegacy" => m["upgrade"] not in [nil, ""],
-                    "capabilities" => m |> capabilities(id) |> with_configured_tier(tier)
+                    "capabilities" =>
+                      m
+                      |> capabilities(id)
+                      |> with_configured_tier(config["service_tier"])
+                      |> with_cyber_access(cyber)
                   }
                 )
               )
@@ -586,19 +591,40 @@ defmodule HalC2.Codex.Provider do
     end
   end
 
-  # The service tier Codex's own config sets (`service_tier`), which its turns run
-  # at when the thread picks none; nil when it sets none or will not say.
-  defp configured_tier(conn, deadline) do
+  # Codex's own config, for the service tier its turns run at when the thread picks none
+  # and for Cyber Access; nil when it will not say.
+  defp codex_config(conn, deadline) do
     case safe_call(
            conn,
            "config/read",
            %{"includeLayers" => false},
            min(remaining(deadline), @config_read_ms)
          ) do
-      {:ok, %{"config" => %{"service_tier" => tier}}} when is_binary(tier) and tier != "" -> tier
+      {:ok, %{"config" => %{} = config}} -> config
       _ -> nil
     end
   end
+
+  # What decides the Cyber Access choice of the models that have one: whether Codex's
+  # config turns Daybreak on (`:unknown` when it could not be read), and whether this login
+  # may be one without the programs: an API key where the config turns them off, or may. A
+  # login Codex does not name, or that could not be read, may be one too.
+  defp cyber_access_config(conn, models, config, deadline) do
+    off? = config == nil or config["features"]["api_key_cyber_access_programs"] == false
+
+    %{
+      daybreak: if(config, do: config["daybreak"] == true, else: :unknown),
+      unavailable:
+        off? and Enum.any?(models, &cyber_access/1) and
+          not other_login?(safe_call(conn, "account/read", %{}, remaining(deadline)))
+    }
+  end
+
+  # Whether `account/read` answered with a login that is not an API key.
+  defp other_login?({:ok, %{"account" => %{"type" => type}}}) when is_binary(type),
+    do: type != "apiKey"
+
+  defp other_login?(_read), do: false
 
   defp safe_call(conn, method, params, timeout) do
     Connection.call(conn, method, params, timeout)
@@ -979,26 +1005,43 @@ defmodule HalC2.Codex.Provider do
   # The instance's own list (its account's models and configured tier); an instance
   # not checked yet shows the built-in instance's, else the defaults. Codex lists only
   # the models it knows, never asking a proxy, so one a plugin's proxy serves besides
-  # (`HalC2.Plugins.ProviderRoutes.put_models/2`) follows them.
+  # (`HalC2.Plugins.ProviderRoutes.put_models/2`) follows them. What this machine's login
+  # may use says nothing of a proxy's, so an instance a plugin sends elsewhere offers no
+  # cyber access programs, however its models came here.
   defp entry_models(id) do
     listed = listed_models(id) || :persistent_term.get(@key, @default_models)
     known = MapSet.new(listed, & &1["slug"])
+    routed = HalC2.Plugins.ProviderRoutes.models(id)
+    routed? = routed != nil or HalC2.Plugins.ProviderRoutes.get(id) != nil
 
     served =
       for %{"slug" => slug} = model <-
-            (HalC2.Plugins.ProviderRoutes.models(id) || %{})["models"] || [],
+            (routed || %{})["models"] || [],
           not MapSet.member?(known, current_slug(slug)) do
-        descriptors =
-          for {_id, descriptor} <- Enum.sort(fallback_descriptors(slug)), do: descriptor
-
-        Map.put(
+        without_cyber_access(
           model,
-          "capabilities",
-          if(descriptors != [], do: %{"optionDescriptors" => descriptors})
+          for({_id, descriptor} <- Enum.sort(fallback_descriptors(slug)), do: descriptor)
         )
       end
 
-    listed ++ served
+    if routed?,
+      do:
+        Enum.map(
+          listed,
+          &without_cyber_access(&1, get_in(&1, ["capabilities", "optionDescriptors"]) || [])
+        ) ++ served,
+      else: listed
+  end
+
+  # `model` with those of its options `descriptors` a proxy's turns can have.
+  defp without_cyber_access(model, descriptors) do
+    kept = Enum.reject(descriptors, &(&1["id"] == "cyberAccessProgram"))
+
+    Map.put(
+      model,
+      "capabilities",
+      if(kept != [], do: %{"optionDescriptors" => kept})
+    )
   end
 
   defp models_key("codex"), do: @key
@@ -1018,16 +1061,32 @@ defmodule HalC2.Codex.Provider do
   (`"reasoningEffort"`, say), or nil when the list does not know the model or the
   option has no default.
   """
-  def default_option(id, model, option) do
+  def default_option(id, model, option),
+    do: Enum.find_value(option_values(id, model, option), &(&1["isDefault"] && &1["id"]))
+
+  @doc """
+  The cyber access program a turn on `model` sends Codex: `picked` where the model offers
+  it, else the model's default. Nil for a model with no Cyber Access choice, whatever was
+  picked, and for one whose default is unknown.
+  """
+  def cyber_access_program(id, model, picked) do
+    offered = option_values(id, model, "cyberAccessProgram")
+
+    if Enum.any?(offered, &(&1["id"] == picked)),
+      do: picked,
+      else: Enum.find_value(offered, &(&1["isDefault"] && &1["id"]))
+  end
+
+  # The values instance `id`'s list offers for `model`'s option `option`.
+  defp option_values(id, model, option) do
     slug = current_slug(model)
 
     with %{"capabilities" => %{"optionDescriptors" => descriptors}} <-
            Enum.find(entry_models(id), &(&1["slug"] == slug)),
-         %{"options" => options} <- Enum.find(descriptors, &(&1["id"] == option)),
-         %{"id" => value} <- Enum.find(options, & &1["isDefault"]) do
-      value
+         %{"options" => options} <- Enum.find(descriptors, &(&1["id"] == option)) do
+      options
     else
-      _ -> nil
+      _ -> []
     end
   end
 
@@ -1096,7 +1155,8 @@ defmodule HalC2.Codex.Provider do
     "ultra" => "Ultra"
   }
 
-  # The reasoning levels and service tiers a model offers, as the composer's options.
+  # The reasoning levels, service tiers and cyber access programs a model offers, as the
+  # composer's options.
   # A proxied Codex instance whose `model/list` omits reasoning efforts or service tiers
   # falls back to the local `"codex"` catalog's descriptors for the same model slug.
   defp capabilities(model, id) do
@@ -1111,7 +1171,7 @@ defmodule HalC2.Codex.Provider do
         {r, t}
       end
 
-    case Enum.reject([r, t], &is_nil/1) do
+    case Enum.reject([r, t, cyber_access(model)], &is_nil/1) do
       [] -> nil
       descriptors -> %{"optionDescriptors" => descriptors}
     end
@@ -1283,6 +1343,76 @@ defmodule HalC2.Codex.Provider do
     end
   end
 
+  @program_labels %{
+    "standard" => "Standard",
+    "daybreakBlue" => "Daybreak Blue",
+    "daybreakRed" => "Daybreak Red"
+  }
+
+  # The cyber access programs a catalog model lists (`availableAccessPrograms.cyber`).
+  # Standard is the default. A model that runs only under Daybreak starts on its first
+  # program and still offers Standard, which Codex refuses in words where it must.
+  defp cyber_access(%{"availableAccessPrograms" => %{"cyber" => [first | _] = programs}}) do
+    standard? = "standard" in programs
+
+    select_default(
+      %{
+        "id" => "cyberAccessProgram",
+        "label" => "Cyber Access",
+        "type" => "select",
+        "options" =>
+          for(
+            program <- if(standard?, do: programs, else: ["standard" | programs]),
+            do: %{"id" => program, "label" => @program_labels[program] || program}
+          )
+      },
+      if(standard?, do: "standard", else: first)
+    )
+  end
+
+  defp cyber_access(_model), do: nil
+
+  # Codex's `daybreak = true` makes a Daybreak program the default, Blue before Red. An
+  # unread config leaves no default: only an explicit pick is sent, and Codex's own config
+  # decides the rest. A login without the programs gets no choice.
+  defp with_cyber_access(%{"optionDescriptors" => descriptors} = capabilities, cyber) do
+    {programs, others} = Enum.split_with(descriptors, &(&1["id"] == "cyberAccessProgram"))
+
+    programs =
+      for %{"options" => options} = descriptor <- programs, not cyber.unavailable do
+        daybreak =
+          Enum.find(["daybreakBlue", "daybreakRed"], fn id ->
+            Enum.any?(options, &(&1["id"] == id))
+          end)
+
+        case cyber.daybreak do
+          :unknown -> descriptor |> select_default(nil) |> Map.delete("currentValue")
+          true when daybreak != nil -> select_default(descriptor, daybreak)
+          _ -> descriptor
+        end
+      end
+
+    case others ++ programs do
+      [] -> nil
+      descriptors -> %{capabilities | "optionDescriptors" => descriptors}
+    end
+  end
+
+  defp with_cyber_access(capabilities, _cyber), do: capabilities
+
+  # `descriptor` with the option `value` as its default and current one.
+  defp select_default(descriptor, value) do
+    descriptor
+    |> Map.update!("options", fn options ->
+      for option <- options do
+        if option["id"] == value,
+          do: Map.put(option, "isDefault", true),
+          else: Map.delete(option, "isDefault")
+      end
+    end)
+    |> Map.put("currentValue", value)
+  end
+
   # The tier Codex's own config sets shows as the model's selected one, where the
   # model offers it ("fast" is the "priority" tier by its old name); a model that
   # does not keeps its own default (pingdotgg/t3code#15623).
@@ -1296,19 +1426,7 @@ defmodule HalC2.Codex.Provider do
                  options,
                  &(&1["id"] == tier or (tier == "fast" and &1["id"] == "priority"))
                ) do
-          %{
-            descriptor
-            | "options" =>
-                for(
-                  option <- options,
-                  do:
-                    if(option["id"] == value,
-                      do: Map.put(option, "isDefault", true),
-                      else: Map.delete(option, "isDefault")
-                    )
-                )
-          }
-          |> Map.put("currentValue", value)
+          select_default(descriptor, value)
         else
           _ -> descriptor
         end

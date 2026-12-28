@@ -365,7 +365,7 @@ Feature: Threads settle on their own
 
   # Upstream #36371: each auto-settle and PR-discovery sweep reread every due idle branch without
   # a pull request in one burst, causing spikes when many idle branches existed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Auto-settle caps how many due idle branches without a pull request are rechecked per tick
     Given a workspace has many idle branches without an associated pull request that are all due for discovery
     When an auto-settle sweep tick runs

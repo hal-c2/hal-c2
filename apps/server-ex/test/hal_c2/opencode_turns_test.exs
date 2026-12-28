@@ -176,7 +176,7 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     test "ends when OpenCode dies", %{fake: fake} do
       [%{"start" => %{"pid" => os_pid}} | _] = Enum.reverse(log(fake, "start"))
       {_, 0} = System.cmd("kill", ["-9", to_string(os_pid)])
-      await(fn -> request()["status"] == "cancelled" end)
+      await(fn -> request()["status"] == "expired" end)
       assert [%{"status" => "completed"}] = runs()
     end
 

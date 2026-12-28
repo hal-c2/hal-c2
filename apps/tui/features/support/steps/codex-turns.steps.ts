@@ -160,6 +160,9 @@ step(
 
 // --- A ChatGPT plan limit ---------------------------------------------------------------------
 
+const ADMIN_REQUEST =
+  "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?";
+
 /** The code ChatGPT gives each plan's limit, and the MC's words for it (sharing_limit.ex). */
 const PLAN_LIMITS: Record<string, { code: string; message: string }> = {
   "a personal ChatGPT plan": {
@@ -181,31 +184,31 @@ step(
   },
 );
 
-step(
-  "a turn stops because the plan's limit for other apps is reached",
-  async (ctx: CodexTurnWorld) => {
-    const { code, message } = ctx.planLimit!;
-    if (!ctx.thread) await updateThread(ctx, () => ({}));
-    ctx.fake!.emitShell(
-      shell(
-        [
-          {
-            id: "t1",
-            projectId: "p1",
-            title: "Thread one",
-            updatedAt: "2026-07-13T00:00:00.000Z",
-            session: { status: "error", lastError: message },
-            latestTurn: null,
-            lastErrorClass: "usage_limit",
-            lastErrorCode: code,
-          },
-        ] as never,
-        [project] as never,
-      ),
-    );
-    await settle();
-  },
-);
+/** A turn of the open thread stops at the plan's limit. */
+async function stopAtLimit(ctx: CodexTurnWorld) {
+  const { code, message } = ctx.planLimit!;
+  if (!ctx.thread) await updateThread(ctx, () => ({}));
+  ctx.fake!.emitShell(
+    shell(
+      [
+        {
+          id: "t1",
+          projectId: "p1",
+          title: "Thread one",
+          updatedAt: "2026-07-13T00:00:00.000Z",
+          session: { status: "error", lastError: message },
+          latestTurn: null,
+          lastErrorClass: "usage_limit",
+          lastErrorCode: code,
+        },
+      ] as never,
+      [project] as never,
+    ),
+  );
+  await settle();
+}
+
+step("a turn stops because the plan's limit for other apps is reached", stopAtLimit);
 
 step(
   "the thread shows the ChatGPT limit with {string}",
@@ -217,12 +220,23 @@ step(
     expect(await snapshot(ctx)).toContain(action);
     await clickText(ctx, action);
     expect(ctx.clipboard?.at(-1)).toBe(
-      action === "Manage usage"
-        ? "https://chatgpt.com/codex/settings/usage"
-        : "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?",
+      action === "Manage usage" ? "https://chatgpt.com/codex/settings/usage" : ADMIN_REQUEST,
     );
   },
 );
+
+step("a turn stopped at a ChatGPT Business workspace limit", async (ctx: CodexTurnWorld) => {
+  ctx.planLimit = PLAN_LIMITS["a ChatGPT Business workspace"]!;
+  await stopAtLimit(ctx);
+});
+
+step('the user chooses "Copy request for admin"', async (ctx: CodexTurnWorld) => {
+  await clickText(ctx, "Copy request for admin");
+});
+
+step("the request for the admin is copied", (ctx: CodexTurnWorld) => {
+  expect(ctx.clipboard).toEqual([ADMIN_REQUEST]);
+});
 
 // --- One patch, several files -------------------------------------------------------------------
 
@@ -329,19 +343,25 @@ const TOOL_IMAGE_LINK = "https://mc.example/attachments/att-tool-image";
 const TOOL_IMAGE_DATA = "data:image/png;base64,iVBORw0KGgo";
 
 step("a Codex tool call returns an image as embedded image data", async (ctx: CodexTurnWorld) => {
-  // The MC saved the data as an attachment of the thread and listed it in the call's output,
-  // so the item carries the attachment's id and not the data (codex_images_steps.exs).
+  // The MC saved the data as an attachment of the thread and listed it on the call, whose
+  // output the wire leaves out: the item carries the attachment and not the data (codex_images_steps.exs).
   await openThread(ctx, undefined, { getAttachmentUrl: async () => TOOL_IMAGE_LINK });
   await turns(ctx);
   await startRun(ctx, 30);
   await addItem(ctx, "dynamic_tool", {
     toolName: "screenshot",
     input: { page: "home" },
-    output: [
-      { type: "text", text: "Took a screenshot" },
-      // The data rides along here only so "no image data text is shown" can fail: the MC
-      // strips it, and the terminal must not show it even when an item still carries it.
-      { type: "image", id: "att-tool-image", mimeType: "image/png", data: TOOL_IMAGE_DATA },
+    // The data rides along here only so "no image data text is shown" can fail: the MC
+    // strips it, and the terminal must not show it even when an item still carries it.
+    output: [{ type: "image", mimeType: "image/png", data: TOOL_IMAGE_DATA }],
+    attachments: [
+      {
+        type: "image",
+        id: "att-tool-image",
+        name: "tool-image-1",
+        mimeType: "image/png",
+        sizeBytes: 70,
+      },
     ],
   });
   await settleRun(ctx, "completed", 30);
@@ -354,11 +374,11 @@ step("the user expands the tool call", async (ctx: CodexTurnWorld) => {
 
 step("the image is shown", async (ctx: CodexTurnWorld) => {
   const rows = lastOf(ctx, "work").lines.map((row) => shownText(row.text));
-  expect(rows.filter((row) => row.startsWith("▣ image-1.png"))).toHaveLength(1);
+  expect(rows.filter((row) => row.startsWith("▣ tool-image-1"))).toHaveLength(1);
   // The image's row opens the address the MC gave it.
   const entry = lastOf(ctx, "work").lines.find((row) => shownText(row.text).startsWith("▣ "));
   expect(entry).toMatchObject({ action: "link.open", payload: { url: TOOL_IMAGE_LINK } });
-  expect(await snapshot(ctx)).toContain("▣ image-1.png");
+  expect(await snapshot(ctx)).toContain("▣ tool-image-1");
 });
 
 step("no image data text is shown", async (ctx: CodexTurnWorld) => {

@@ -52,6 +52,11 @@ pub struct FakeConfig {
     /// Another client adds this provider instance right after the next read.
     pub add_on_read: Option<(String, Value)>,
     pub refuse_writes: String,
+    /// Writes wait in `held_writes` for [`release_writes`].
+    pub hold_writes: bool,
+    pub held_writes: Vec<Rpc>,
+    /// Saves are answered, but no `config` frame tells of them.
+    pub hold_updates: bool,
     /// Sensitive provider variables sealed out of the document, by
     /// "<instance>/<name>" (HalC2.ProviderSecrets).
     pub secrets: BTreeMap<String, String>,
@@ -282,6 +287,16 @@ fn read_settings(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     Ok(())
 }
 
+/// The writes held back go through, in order, and later ones as they come.
+pub fn release_writes(mc: &mut FakeMc) -> Outcome {
+    let fake = fake_config(mc);
+    fake.hold_writes = false;
+    for rpc in std::mem::take(&mut fake.held_writes) {
+        write_settings(mc, &rpc)?;
+    }
+    Ok(())
+}
+
 fn write_settings(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     let version = rpc.payload["version"].as_i64().unwrap_or(-1);
     let written = match &rpc.payload["settings"] {
@@ -309,6 +324,10 @@ fn write_settings(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         }
         return Ok(());
     }
+    if fake.hold_writes {
+        fake.held_writes.push(rpc.clone());
+        return Ok(());
+    }
     fake.writes.push(rpc.payload.clone());
     if !fake.refuse_writes.is_empty() {
         fake.saved.push(false);
@@ -333,7 +352,11 @@ fn write_settings(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     fake.settings = sealed(fake, written);
     fake.version += 1;
     let (settings, version) = (fake.settings.clone(), fake.version);
+    let quiet = fake.hold_updates;
     mc.reply(rpc, json!({"version": version}));
+    if quiet {
+        return Ok(());
+    }
     let environment = mc.environment_id.clone();
     send_config(
         mc,
