@@ -73,6 +73,7 @@ import {
   summarizeToolCalls,
   workspaceRelative,
 } from "../toolSummary.ts";
+import { openedImages, toolImages } from "./toolImages.ts";
 import {
   workLogIcon,
   workLogLabel,
@@ -1465,6 +1466,24 @@ function wordlessImageLines(
   ];
 }
 
+/** Most images drawn below a turn's folded work; the last line opens the ones past them. */
+const FOLDED_IMAGES = 4;
+
+/** The images the agent opened in work that is folded, below its row. */
+function foldedImageLines(rows: ReadonlyArray<FoldableRow>, ctx: RowContext): TimelineLine[] {
+  const images = openedImages(rows, ctx.workspaceRoot);
+  if (images.length === 0) return [];
+  const more = images.length - FOLDED_IMAGES;
+  const words = styled(
+    chunk(`… ${more} more image${more === 1 ? "" : "s"}`, { fg: ctx.palette.dim }),
+  );
+  const next = images[FOLDED_IMAGES];
+  return [
+    ...wordlessImageLines(images.slice(0, FOLDED_IMAGES), ctx.width, ctx),
+    ...(next ? [line(words, "image.open", { id: next.id })] : []),
+  ];
+}
+
 const drawnWidth = ({ text, tiles }: TimelineLine): number =>
   tiles
     ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
@@ -1495,6 +1514,7 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
           "timeline.fold.toggle",
           { id: row.id },
         ),
+        ...(expanded ? [] : foldedImageLines(row.hiddenRows, ctx)),
       ],
       { marginTop: 1 },
     ),
@@ -2508,7 +2528,7 @@ function openedCallLines(
   ctx: RowContext,
 ): TimelineLine[] {
   const { id } = item;
-  const images = toolImages(item);
+  const images = toolImages(item, ctx.workspaceRoot);
   const command = item.type === "command_execution";
   const working = item.status === "running" || item.status === "pending";
   // A command prints as it runs; a tool's result comes at its end.
@@ -2560,12 +2580,6 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
 
 /** Most images an opened call draws. */
 const SHOWN_IMAGES = 8;
-
-/** The images a tool call returned, which the MC saves as attachments of the thread. */
-function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
-  if (item?.type !== "dynamic_tool" || !Array.isArray(item.attachments)) return [];
-  return (item.attachments as ImageAttachment[]).filter((file) => file.type === "image");
-}
 
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;

@@ -1635,7 +1635,7 @@ Feature: Tool calls and file changes
     And the heredoc's body is highlighted as Python
   # Upstream #30473: images the agent opened existed only inside the folded tool group, so the user
   # read "I examined the mockups" with nothing to look at.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Images the agent opened stay in view below its folded work
     Given the agent opened "mockups/a.png" and "mockups/b.png" during the turn
     When the turn's work is folded
@@ -1662,7 +1662,7 @@ Feature: Tool calls and file changes
     Then the command's whole output is in view above the composer
   # Upstream #34333: an image the agent viewed opened alone, so the user could not step to the
   # others it viewed with it.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: The images an agent viewed together can be stepped through
     Given the agent viewed four images in one step
     When the user opens the second
@@ -1755,7 +1755,7 @@ Feature: Tool calls and file changes
     Then the work log and handoff history both name "report.md"
 
   # Upstream #36321: an image opened in an expanded tool belongs to its group.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: An image opened in an expanded tool belongs to its group
     Given a group of tool calls viewed three images
     When the user opens the second from its expanded call

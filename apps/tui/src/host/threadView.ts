@@ -43,6 +43,7 @@ import type { DraftFile } from "./draft.ts";
 import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
+import { imageGroup, type ImageGroup } from "./toolImages.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
@@ -499,7 +500,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     client,
     inlineImages: options.inlineImages === true,
     nowMs: options.nowMs,
-    onChange: () => publishTimeline(),
+    onChange: () => {
+      publishTimeline();
+      if (imageViewer) viewImage(shownImages);
+    },
   });
   const diagrams = options.diagrams ?? createMermaidDiagrams(client);
   const stopDiagrams = diagrams.listen(() => publishTimeline());
@@ -747,37 +751,45 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   // --- image viewer --------------------------------------------------------
 
-  const imageAttachment = (id: string) => {
-    for (const message of detail?.messages ?? []) {
-      const found = message.attachments?.find(
-        (attachment) => attachment.type === "image" && attachment.id === id,
-      );
-      if (found) return found;
-    }
-    return null;
-  };
+  /** The images shown together with the open one, and its place among them. */
+  let shownImages: ImageGroup | null = null;
 
-  const viewImage = (id: string | null) => {
-    const attachment = id === null ? null : imageAttachment(id);
-    const image = attachment ? attachments.get(attachment.id).image : null;
+  const viewImage = (group: ImageGroup | null) => {
+    shownImages = group;
+    const attachment = group?.images[group.index];
     const wasOpen = imageViewer !== null;
-    imageViewer =
-      attachment && image
-        ? buildImageViewerState({
-            attachment,
-            image,
-            size: options.size(),
-            cellPixels: cellPixels(),
-          })
-        : null;
+    if (group && attachment) {
+      const { image, draws } = attachments.get(attachment.id);
+      imageViewer = buildImageViewerState({
+        attachment,
+        image: image ?? (draws ? "loading" : "unavailable"),
+        position: group.images.length > 1 ? `${group.index + 1} of ${group.images.length}` : null,
+        size: options.size(),
+        cellPixels: cellPixels(),
+      });
+    } else imageViewer = null;
     state.set("imageViewer", imageViewer);
     if (wasOpen !== (imageViewer !== null)) options.paneReplacedChanged?.();
   };
 
   const openImage = (id: unknown) => {
-    if (typeof id !== "string") return;
-    viewImage(id);
-    if (imageViewer) options.setMode("imagePreview");
+    if (typeof id !== "string" || !attachments.get(id).draws) return;
+    const group = imageGroup(
+      timelineRows(),
+      id,
+      (row) => view.expandedFolds.has(row.id) === startsOpen(row.turnId),
+      workspaceRoot(),
+    );
+    if (!group) return;
+    viewImage(group);
+    options.setMode("imagePreview");
+  };
+
+  /** Steps to the image before or after the open one, past either end to the other. */
+  const stepImage = (by: 1 | -1) => {
+    if (!imageViewer || !shownImages) return;
+    const { images, index } = shownImages;
+    viewImage({ images, index: (index + by + images.length) % images.length });
   };
 
   /** Close the viewer; the timeline under it never moved. */
@@ -1205,18 +1217,28 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     );
   };
 
+  const timelineRows = (): ReadonlyArray<TimelineRow> =>
+    detail
+      ? deriveTimelineEntries(
+          detail.messages,
+          detail.activities,
+          detail.latestTurn ?? null,
+          page?.partialTurn ?? null,
+        )
+      : [];
+
+  /** Whether a turn starts open: it was cut off, or it is the last one and failed. */
+  const startsOpen = (turnId: string) =>
+    interruptedTurns.has(turnId) ||
+    (detail?.latestTurn?.state === "error" && detail.latestTurn.turnId === turnId);
+
   /**
    * Mounts the rows around the last one `holds` accepts, opens what folds it away, draws `mark`
    * and scrolls to it. False when no turn held has such a row.
    */
   const showRow = (holds: (row: FoldableRow) => boolean, mark: TimelineMark | null): boolean => {
     if (!detail || !timeline) return false;
-    const rows = deriveTimelineEntries(
-      detail.messages,
-      detail.activities,
-      detail.latestTurn ?? null,
-      page?.partialTurn ?? null,
-    );
+    const rows = timelineRows();
     const inside = (row: TimelineRow): ReadonlyArray<FoldableRow> => {
       if (row.kind === "turn-fold") return row.hiddenRows;
       return row.kind === "message" || row.kind === "work" ? [row] : [];
@@ -1225,14 +1247,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const row = rows[index];
     const held = row && inside(row).findLast(holds);
     if (!row || !held) return false;
-    const startsOpen =
-      row.kind === "turn-fold" &&
-      (interruptedTurns.has(row.turnId) ||
-        (detail.latestTurn?.state === "error" && detail.latestTurn.turnId === row.turnId));
+    const open = row.kind === "turn-fold" && startsOpen(row.turnId);
     // What starts open is in the set once it was closed.
     const opened = (set: ReadonlySet<string>, id: string) => {
       const next = new Set(set);
-      if (startsOpen) next.delete(id);
+      if (open) next.delete(id);
       else next.add(id);
       return next;
     };
@@ -2788,6 +2807,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "image.open":
         openImage(field(payload, "id"));
         return true;
+      case "image.previous":
+        stepImage(-1);
+        return true;
+      case "image.next":
+        stepImage(1);
+        return true;
       case "image.close":
         closeImage();
         return true;
@@ -2939,7 +2964,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     dispatch,
     composeMode,
     resize: () => {
-      if (imageViewer) viewImage(imageViewer.id);
+      if (imageViewer) viewImage(shownImages);
     },
     paneReplaced: () => diff.open || imageViewer !== null,
     diffOpen: () => diff.open,
