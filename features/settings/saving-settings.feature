@@ -165,7 +165,7 @@ Feature: Saving settings from the desktop
       And the device preference "appearance" is not set
 
     # Upstream #19312: a stored value that no longer decoded blocked every later save of it.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A device preference whose stored value cannot be read can be saved again
       Given this device's stored value for "appearance" can no longer be read
       Then "appearance" is shown at its default

@@ -119,6 +119,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
   let machines: Machine[] = [];
   let machineId: string | null = null;
   let activity: Activity | null = null;
+  /** `keepAwakeWhileAgentsWork`: on unless turned off, as the MC reads it. */
+  let keepAwake = true;
   let error: string | null = null;
   /** The profile list is open (its own page). */
   let choosing = false;
@@ -144,6 +146,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
           (document) => {
             if (asked !== generation || document === null) return;
             activity = readActivity(document.settings);
+            keepAwake = document.settings.keepAwakeWhileAgentsWork !== false;
             error = null;
             host.refresh();
           },
@@ -156,24 +159,13 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
     );
   };
 
-  const write = (next: Activity) => {
-    const target = machine();
-    if (!target) return;
-    activity = next;
+  const save = (
+    target: Machine,
+    change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
+  ) => {
     host.refresh();
     void host.track(
-      changeSettings(client, target, (settings) => ({
-        ...settings,
-        backgroundActivity:
-          next.profile === "custom"
-            ? {
-                schemaVersion: 1,
-                profile: "custom",
-                baseProfile: next.baseProfile,
-                overrides: next.overrides,
-              }
-            : { schemaVersion: 1, profile: next.profile, overrides: {} },
-      })).then(
+      changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })).then(
         () => host.status("Background activity saved.", "success"),
         (cause: unknown) => {
           host.status(`Could not save background activity: ${errorText(cause)}`, "error");
@@ -183,8 +175,40 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
     );
   };
 
-  const override = (current: Activity, patch: Partial<BackgroundPolicy>) =>
-    write({ ...current, overrides: { ...current.overrides, ...patch } });
+  /** `change` is applied to the activity as the machine holds it when the save lands. */
+  const write = (change: (stored: Activity) => Activity) => {
+    const target = machine();
+    if (!target || !activity) return;
+    activity = change(activity);
+    save(target, (settings) => {
+      const next = change(readActivity(settings));
+      return {
+        backgroundActivity:
+          next.profile === "custom"
+            ? {
+                schemaVersion: 1,
+                profile: "custom",
+                baseProfile: next.baseProfile,
+                overrides: next.overrides,
+              }
+            : { schemaVersion: 1, profile: next.profile, overrides: {} },
+      };
+    });
+  };
+
+  const override = (patch: Partial<BackgroundPolicy>) =>
+    write((stored) => ({
+      ...stored,
+      profile: "custom",
+      overrides: { ...stored.overrides, ...patch },
+    }));
+
+  const setKeepAwake = (on: boolean) => {
+    const target = machine();
+    if (!target) return;
+    keepAwake = on;
+    save(target, () => ({ keepAwakeWhileAgentsWork: on }));
+  };
 
   return {
     id: "backgroundActivity",
@@ -193,7 +217,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       {
         id: "section.backgroundActivity",
         title: "Background activity",
-        keywords: "git fetch interval provider check battery power profile advanced settings",
+        keywords:
+          "git fetch interval provider check battery power sleep awake profile advanced settings",
         action: "section.open",
         payload: { id: "backgroundActivity" },
       },
@@ -250,9 +275,9 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
             run: () => {
               choosing = false;
               if (profile !== current.profile) {
-                write(
+                write((stored) =>
                   profile === "custom"
-                    ? { profile: "custom", baseProfile: current.baseProfile, overrides: {} }
+                    ? { ...stored, profile: "custom" }
                     : { profile, baseProfile: profile, overrides: {} },
                 );
               }
@@ -303,7 +328,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
                       const ms = parseInterval(text);
                       if (ms === null)
                         host.status("Enter an interval such as 90, 2m or 1h", "warning");
-                      else override(current, { [key]: ms });
+                      else override({ [key]: ms });
                     },
                   ),
               }
@@ -317,9 +342,17 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
           label,
           value: policy[key] ? "on" : "off",
           tone: policy[key] ? "success" : "dim",
-          ...(custom ? { run: () => override(current, { [key]: !policy[key] }) } : {}),
+          ...(custom ? { run: () => override({ [key]: !policy[key] }) } : {}),
         });
       }
+      items.push({
+        kind: "row",
+        id: "keep-awake",
+        label: "Keep the computer awake while agents work",
+        value: keepAwake ? "on" : "off",
+        tone: keepAwake ? "success" : "dim",
+        run: () => setKeepAwake(!keepAwake),
+      });
       return { title: "background activity", items };
     },
   };

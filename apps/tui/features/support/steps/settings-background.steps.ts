@@ -19,7 +19,7 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { settle } from "../world.ts";
+import { findObject, pressKey, settle } from "../world.ts";
 
 const words = (text: string) => text.replace(/\s+/g, " ");
 const reports = (ctx: SettingsWorld) => mc(ctx).callsTo("server.reportClientActivity");
@@ -96,3 +96,123 @@ step("the MC fetches git every 2 minutes, even when locked", (ctx: SettingsWorld
   expect(policy.providerHealthRefreshInterval).toBe(300_000);
   expect(policy.pauseWhenHostLowPower).toBe(true);
 });
+
+// --- Intervals ----------------------------------------------------------------------------------
+
+/** The provider health check interval the MC holds, in seconds. */
+const providerSeconds = (ctx: SettingsWorld) =>
+  effectivePolicy(readActivity(documentOf(ctx).settings)).providerHealthRefreshInterval / 1000;
+
+const field = (ctx: SettingsWorld) => findObject(ctx, "settingsSectionField").get("text");
+
+async function clearField(ctx: SettingsWorld): Promise<void> {
+  for (let guard = 0; field(ctx) !== "" && guard < 20; guard += 1) await pressKey(ctx, "Backspace");
+  await settle(ctx);
+}
+
+step(
+  "the provider health check interval is {int} seconds",
+  async (ctx: SettingsWorld, seconds: number) => {
+    documentOf(ctx).settings = {
+      theme: "kept",
+      backgroundActivity: {
+        schemaVersion: 1,
+        profile: "custom",
+        baseProfile: "performance",
+        overrides: { providerHealthRefreshInterval: seconds * 1000 },
+      },
+    };
+    await connected(ctx);
+    await runPaletteCommand(ctx, "Background activity");
+    await chooseRow(ctx, "Check providers");
+    expect(field(ctx)).toBe(String(seconds));
+  },
+);
+
+step("the user deletes it and types {int}", async (ctx: SettingsWorld, seconds: number) => {
+  await clearField(ctx);
+  await ctx.app!.typeText(String(seconds));
+  await settle(ctx);
+  expect(field(ctx)).toBe(String(seconds));
+});
+
+step("nothing is saved while the user types", (ctx: SettingsWorld) => {
+  expect(documentOf(ctx).writes).toEqual([]);
+});
+
+/** A terminal's field has no blur: Enter is how the user is done with it. */
+step("the user leaves the field", async (ctx: SettingsWorld) => {
+  // Another client changed the same settings while the user typed: that stays.
+  const document = documentOf(ctx);
+  document.settings.backgroundActivity.overrides.pauseWhenOnBattery = true;
+  document.version += 1;
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step(
+  "the interval is saved as {int} seconds, once",
+  async (ctx: SettingsWorld, seconds: number) => {
+    expect(documentOf(ctx).writes).toHaveLength(1);
+    expect(providerSeconds(ctx)).toBe(seconds);
+    expect(documentOf(ctx).settings).toMatchObject({
+      theme: "kept",
+      backgroundActivity: { baseProfile: "performance", overrides: { pauseWhenOnBattery: true } },
+    });
+    expect(await paneWords(ctx)).toContain("Check providers every 2 min");
+  },
+);
+
+step("the user clears it and leaves the field", async (ctx: SettingsWorld) => {
+  await clearField(ctx);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step("the interval is still {int} seconds", async (ctx: SettingsWorld, seconds: number) => {
+  expect(documentOf(ctx).writes).toEqual([]);
+  expect(providerSeconds(ctx)).toBe(seconds);
+  expect(await paneWords(ctx)).toContain(`Check providers every ${seconds / 60} min`);
+});
+
+// --- Keeping the computer awake (the MC's half is its own steps) --------------------------------
+
+const AWAKE = "Keep the computer awake while agents work";
+
+step(
+  "the user disables keeping the computer awake during agent work",
+  async (ctx: SettingsWorld) => {
+    fixture(ctx);
+    await connected(ctx);
+    await runPaletteCommand(ctx, "Background activity");
+    await chooseRow(ctx, AWAKE);
+  },
+);
+
+step("the MC lets the computer sleep even during a turn", async (ctx: SettingsWorld) => {
+  // What the MC was given to act on; nothing else of its settings came along.
+  expect(documentOf(ctx).settings).toEqual({ keepAwakeWhileAgentsWork: false });
+  expect(await paneWords(ctx)).toContain(`${AWAKE} off`);
+});
+
+step("enabling it again keeps the machine awake during active work", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, AWAKE);
+  expect(documentOf(ctx).settings).toEqual({ keepAwakeWhileAgentsWork: true });
+  expect(await paneWords(ctx)).toContain(`${AWAKE} on`);
+});
+
+step("an agent begins preparing a turn with the default settings", async (ctx: SettingsWorld) => {
+  // The MC's settings name nothing the user has not set.
+  fixture(ctx);
+  expect(documentOf(ctx).settings).toEqual({});
+  await connected(ctx);
+});
+
+step(
+  "the MC keeps the computer awake through startup and execution",
+  async (ctx: SettingsWorld) => {
+    await runPaletteCommand(ctx, "Background activity");
+    expect(await paneWords(ctx)).toContain(`${AWAKE} on`);
+    expect(documentOf(ctx).writes).toEqual([]);
+  },
+);
