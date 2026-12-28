@@ -216,6 +216,8 @@ export interface TimelineLine {
   } | null;
   /** An inline image drawn in place of the text (only when the terminal draws images). */
   readonly image: TimelineImage | null;
+  /** The images of a message without words, side by side in place of the text. */
+  readonly tiles?: ReadonlyArray<TimelineTile>;
   /** Further parts after the text, each with its own action (a table's copy and cell controls). */
   readonly parts: ReadonlyArray<{
     readonly text: StyledText;
@@ -235,6 +237,13 @@ export interface TimelineImage {
   readonly source: Uint8Array;
   readonly columns: number;
   readonly rows: number;
+}
+
+/** An image cropped into a box of its own; a click opens it full size. */
+export interface TimelineTile extends Omit<TimelineImage, "source"> {
+  readonly name: string;
+  /** Null while it loads: the box has its size from the start and shows the name. */
+  readonly source: Uint8Array | null;
 }
 
 /** Pixel size of one terminal cell. */
@@ -1119,6 +1128,7 @@ interface RowContext {
 const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
   link: { state: "unavailable" },
   image: null,
+  draws: false,
 };
 
 // The web bounds conversation previews to a ~206x220px grid cell; terminal
@@ -1126,6 +1136,11 @@ const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
 // it (never up).
 const PREVIEW_MAX_WIDTH_PX = 420;
 const PREVIEW_MAX_HEIGHT_PX = 440;
+// Images sent without words, at twice the web's sizes for the same reason.
+const TILE_HEIGHT_PX = 384;
+const TILE_MIN_WIDTH_PX = 192;
+const TILE_LOADING_WIDTH_PX = 512;
+const COLLAGE_WIDTH_PX = 640;
 /** The least room the link part of an attachment line keeps before it is clipped. */
 const ATTACHMENT_TAIL_MIN = 8;
 /** Room a user bubble keeps for an attachment line's link/state tail. */
@@ -1260,6 +1275,64 @@ function attachmentLines(
   return lines;
 }
 
+/**
+ * The images of a message without words. One keeps its shape at a fixed height; more share one
+ * collage, two to a row and an odd last one across it. An image that is not drawn (no graphics
+ * in this terminal, or it did not load) has its label and link instead.
+ */
+function wordlessImageLines(
+  images: ReadonlyArray<ImageAttachment>,
+  maxWidth: number,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { cellPixels } = ctx;
+  const columnsOf = (pixels: number) =>
+    Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
+  const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
+  const drawn = images.filter(({ id }) => ctx.attachments(id, "image").draws);
+  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id,
+    name,
+    source: ctx.attachments(id, "image").image?.source ?? null,
+    columns,
+    rows,
+  });
+  const rows: TimelineTile[][] = [];
+  if (drawn.length === 1) {
+    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const pixels = image
+      ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
+      : TILE_LOADING_WIDTH_PX;
+    rows.push([tile(drawn[0]!, columnsOf(pixels), rowsOf(TILE_HEIGHT_PX))]);
+  } else {
+    const columns = columnsOf(COLLAGE_WIDTH_PX);
+    const half = Math.max(1, Math.floor((columns - 1) / 2));
+    const height = rowsOf(drawn.length === 2 ? TILE_HEIGHT_PX : TILE_HEIGHT_PX / 2);
+    for (let at = 0; at < drawn.length; at += 2) {
+      const [left, right] = [drawn[at]!, drawn[at + 1]];
+      rows.push(
+        right
+          ? [tile(left, half, height), tile(right, Math.max(1, columns - 1 - half), height)]
+          : [tile(left, columns, height)],
+      );
+    }
+  }
+  return [
+    ...rows.flatMap((tiles, index) => [
+      ...(index > 0 ? [line(styled(chunk(" ")))] : []),
+      { ...line(styled()), tiles },
+    ]),
+    ...images
+      .filter((image) => !drawn.includes(image))
+      .flatMap((image) => attachmentLines(image, maxWidth, ctx)),
+  ];
+}
+
+const drawnWidth = ({ text, tiles }: TimelineLine): number =>
+  tiles
+    ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
+    : Bun.stringWidth(plainText(text));
+
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
   if (row.kind === "notice") {
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
@@ -1321,7 +1394,9 @@ function pushFoldable(
   // A sent message's quotes are drawn as their own lines, under the user's words.
   const text = drawnMessageText(message);
   const sent = message.role === "user" ? splitCitations(text) : { words: text, citations: [] };
-  const rawBody = sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 ? "" : "…";
+  const wordless = message.role === "user" && (message.attachments ?? []).length > 0;
+  const rawBody =
+    sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 || wordless ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
   const quotes = sent.citations.map((citation) =>
     oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
@@ -1395,6 +1470,9 @@ function pushFoldable(
     const drawBody = () => markdownLines(body, palette, innerWidth).map(textLine);
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
+    // Images sent without words stand on their own, with no bubble behind them.
+    const onlyImages =
+      body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
     const quoteLines = quotes.map((quote, index) =>
       line(
         styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
@@ -1402,9 +1480,9 @@ function pushFoldable(
         { messageId: message.id, index },
       ),
     );
-    const imageLines = images.flatMap((attachment) =>
-      attachmentLines(attachment, Math.max(8, innerWidth), ctx),
-    );
+    const imageLines = onlyImages
+      ? wordlessImageLines(images, maxBubble, ctx)
+      : images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx));
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
@@ -1416,7 +1494,10 @@ function pushFoldable(
           ]
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
-      ...(imageLines.length > 0 ? [...imageLines, line(styled(chunk("")))] : []),
+      ...imageLines,
+      ...(imageLines.length > 0 && !onlyImages && rawBody + quotes !== ""
+        ? [line(styled(chunk("")))]
+        : []),
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
@@ -1424,7 +1505,15 @@ function pushFoldable(
       item(
         row.id,
         "message",
-        bubbleWidth,
+        onlyImages
+          ? Math.min(
+              maxBubble,
+              Math.max(
+                ...head.map(drawnWidth),
+                waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
+              ),
+            )
+          : bubbleWidth,
         [
           ...head,
           ...shown,
@@ -1439,7 +1528,7 @@ function pushFoldable(
         ],
         {
           align: "right",
-          boxed: true,
+          boxed: !onlyImages,
           marginTop: 1,
           // Under the border and what stands above the text.
           ...(markedRow === null

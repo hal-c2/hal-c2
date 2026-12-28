@@ -335,6 +335,46 @@ describe("orchestration V2 TUI presentation", () => {
     expect(notice({})?.payload).not.toHaveProperty("childThreadId");
   });
 
+  describe("a message of only attachments", () => {
+    const PROMPT =
+      "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+    const image = { type: "image", id: "a1", name: "a.png", mimeType: "image/png", sizeBytes: 1 };
+    const sent = (text: string, attachments: ReadonlyArray<unknown> = [image]) => {
+      const [message] = presentTuiThread({
+        ...projection(),
+        messages: [
+          {
+            id: "user-message",
+            threadId,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            text,
+            attachments,
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      } as never).messages;
+      return [message!.text, drawnMessageText(message!)];
+    };
+
+    it("has no words, also when it was imported with the agent's prompt as its text", () => {
+      expect(sent("")).toEqual(["", ""]);
+      expect(sent(PROMPT)).toEqual(["", ""]);
+    });
+
+    it("keeps the effort it was sent with, undrawn", () => {
+      expect(sent(`Ultrathink:\n${PROMPT}`)).toEqual(["Ultrathink:\n", ""]);
+    });
+
+    it("keeps the same words where the user wrote them", () => {
+      expect(sent(PROMPT, [])).toEqual([PROMPT, PROMPT]);
+      expect(sent(`Why does it say ${PROMPT}?`)[0]).toContain(PROMPT);
+    });
+  });
+
   describe("text that holds escape sequences", () => {
     const DIRTY = "\x1b[31mred\x1b[0m\x07 \x1b]0;title\x07done";
     const CLEAN = "red done";

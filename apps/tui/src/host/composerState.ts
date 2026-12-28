@@ -61,6 +61,7 @@ import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
+  drawnMessageText,
   type TuiQueuedMessage,
   type TuiThreadExtras,
   type TuiThreadShell,
@@ -3853,7 +3854,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     const queuedMessages = detail.messages.flatMap((m) => {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
-      return queued ? [{ text: m.text, runId: queued.runId, message: m, queued }] : [];
+      return queued ? [{ runId: queued.runId, message: m, queued }] : [];
     });
     if (kind === "now" && queuedMessages.some((m) => m.queued.mustWait)) {
       store.setStatus("This agent can't take a message until its turn ends.", "info");
@@ -3865,7 +3866,11 @@ export function createComposer(options: ComposerOptions): Composer {
       pick({
         title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
         options: queuedMessages.map((m, at) => ({
-          label: `${at + 1}. ${m.text.split("\n", 1)[0]!.trim().slice(0, 80) || "(no text)"}`,
+          label: `${at + 1}. ${
+            drawnMessageText(m.message).split("\n", 1)[0]!.trim().slice(0, 80) ||
+            (m.message.attachments ?? []).map(({ name }) => name).join(", ") ||
+            "(no text)"
+          }`,
           value: m.runId,
         })),
         onChoose: (runId) => queuedAction({ runId }, kind),

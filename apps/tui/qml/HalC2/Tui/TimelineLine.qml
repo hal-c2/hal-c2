@@ -2,8 +2,8 @@ import OpenTUI
 
 // A run of an item's pre-styled lines (`TimelineText.runs` of `Shell.state.timeline`'s): one text
 // that finds the line, and the part of it, a click hit. A run of one line draws that line's
-// attachment preview in place of the text (Kitty graphics, only when the host's
-// `graphics.inlineImages` let it load), or its right part beside text that leaves it no room.
+// attachment preview, or its side by side `tiles`, in place of the text (Kitty graphics, only when
+// the host's `graphics.inlineImages` let it load), or its right part beside text that leaves it no room.
 //
 // Clicks act through `Qt.callLater`: one click that reaches the run more than
 // once (nested handlers, a repeated report) coalesces into a single dispatch
@@ -13,6 +13,7 @@ Item {
     property var run: null
     readonly property var right: run ? run.right : null
     readonly property var image: run ? run.image : null
+    readonly property var tiles: run ? run.tiles : null
 
     flexDirection: "row"
     flexShrink: 0
@@ -27,7 +28,7 @@ Item {
 
     TimelineText {
         id: body
-        visible: row.image === null
+        visible: row.image === null && row.tiles === null
         flexGrow: 1
         flexShrink: 1
         // A basis of its content's width is measured again no taller than the view.
@@ -57,6 +58,40 @@ Item {
         protocol: Shell.state.graphics.protocol
         source: row.image ? row.image.source : null
         onMouseDown: row.click(row.run.lines[0])
+    }
+    // The images of a message without words, each cropped to its own box.
+    Repeater {
+        model: row.tiles ?? []
+        delegate: Item {
+            id: tile
+            required property var modelData
+            required property int index
+            objectName: "imageTile-" + modelData.id
+            width: modelData.columns
+            height: modelData.rows
+            marginLeft: index > 0 ? 1 : 0
+            flexShrink: 0
+            onMouseDown: row.click({ action: "image.open", payload: { id: tile.modelData.id } })
+
+            Text {
+                visible: tile.modelData.source === null
+                width: tile.modelData.columns
+                height: 1
+                wrapMode: "none"
+                truncate: true
+                color: Theme.colors.dim
+                text: tile.modelData.name
+            }
+            Image {
+                objectName: "attachmentImage-" + tile.modelData.id
+                visible: tile.modelData.source !== null
+                width: tile.modelData.columns
+                height: tile.modelData.rows
+                fit: "cover"
+                protocol: Shell.state.graphics.protocol
+                source: tile.modelData.source
+            }
+        }
     }
     Text {
         visible: row.right !== null

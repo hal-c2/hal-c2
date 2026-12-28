@@ -212,6 +212,8 @@ A timeline line with `image` is an attachment preview (`columns` × `rows`
 cells, encoded `source`); its link line reads the URL, "resolving link…" or
 "link unavailable". Previews that failed (network error, over the byte limit)
 and unavailable links are retried when the thread is shown again.
+A line with `tiles` holds the images of a message without words, side by side,
+each cropped into its `columns` × `rows` box; `source` is null while one loads.
 `imageViewer` (null when closed) is one preview fitted inside the terminal
 with its aspect kept; the timeline stays mounted under it, so closing returns
 to the same scroll position.

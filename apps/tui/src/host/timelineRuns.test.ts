@@ -56,6 +56,12 @@ describe("timelineRuns", () => {
     ]);
   });
 
+  it("gives images side by side a run of their own", () => {
+    const tiles = [{ id: "a1", name: "a.png", source: null, columns: 4, rows: 2 }];
+    const runs = timelineRuns([line("a"), line("", { tiles }), line("b")], 20);
+    expect(runs.map((run) => run.tiles)).toEqual([null, tiles, null]);
+  });
+
   it("puts a line's right part at the edge, and beside the text when it has no room", () => {
     const right = part("Copy", "copy");
     expect(linesOf([line("sh", { right }), line("日本", { right }), line("end")])).toEqual([
