@@ -57,9 +57,14 @@ defmodule HalC2.Steps.Threads do
     })
   end
 
-  step "{string} is pinned", %{args: [thread]} = context do
-    context = ensure_thread(context, thread)
-    World.patch_thread(context, thread, %{"pinnedAt" => World.iso_from_now(-1000)})
+  # In settings/projects.feature the name is a project's, and it is an outcome.
+  step "{string} is pinned", %{args: [name]} = context do
+    if context[:projects_panel] do
+      HalC2.Steps.Settings.Projects.pinned(context, name)
+    else
+      context = ensure_thread(context, name)
+      World.patch_thread(context, name, %{"pinnedAt" => World.iso_from_now(-1000)})
+    end
   end
 
   step "{string} stays active and pinned", %{args: [thread]} = context do
