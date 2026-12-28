@@ -1136,6 +1136,50 @@ it("reads a notice's tone and a steer's wait, and the values saved before those 
   expect(Schema.decodeUnknownSync(steer)("waiting")).toBe("waiting");
 });
 
+// Text the MC words, so a mark it learns to make later still reads.
+it("reads what a message changed of the model or effort, on a message and on a notice", () => {
+  const base = {
+    id: "item",
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: "2026-09-09T00:00:00.000Z",
+  };
+  const message = {
+    ...base,
+    type: "user_message",
+    messageId: "message",
+    inputIntent: "turn_start",
+    text: "hello again",
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+  };
+  const notice = {
+    ...base,
+    type: "notification",
+    source: { kind: "system" },
+    outcome: "updated",
+    summary: "Resumed",
+  };
+  for (const item of [message, notice]) {
+    expect(decodeOrchestrationV2TurnItemJson(item)).not.toHaveProperty("selectionChange");
+    const marked = { ...item, selectionChange: "High → Low" };
+    expect(
+      encodeOrchestrationV2TurnItemJson(decodeOrchestrationV2TurnItemJson(marked)),
+    ).toMatchObject({ selectionChange: "High → Low" });
+  }
+});
+
 it("keeps a delegated result's worker thread, title and result on its notification", () => {
   const item = decodeOrchestrationV2TurnItem({
     id: "notification",
