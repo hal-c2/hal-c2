@@ -9,6 +9,8 @@ composer/queue-and-steer.feature:A queued message can be removed on the phone
 composer/queue-and-steer.feature:A queued message cannot be edited while a question is open
 composer/queue-and-steer.feature:A queued message offers to send it now*
 composer/queue-and-steer.feature:A queued message that quotes the agent*
+composer/queue-and-steer.feature:A queued message says the mode*
+composer/queue-and-steer.feature:A message is sent in the mode*
 composer/queue-and-steer.feature:A queued message on a stopped thread*
 composer/queue-and-steer.feature:Send now during a compaction offers to skip it
 composer/queue-and-steer.feature:A second save of a queued message*
@@ -141,6 +143,7 @@ mobile/gestures.feature:Deleting from the long-press menu asks first
 mobile/gestures.feature:Long pressing an archived thread offers to unarchive or delete it
 mobile/gestures.feature:Swiping from the edge goes back to the previous screen
 mobile/gestures.feature:Back closes a thread's menu before it leaves the screen under it*
+mobile/gestures.feature:Back over a dialog with no back of its own stays on the thread
 mobile/gestures.feature:An environment without settling offers archive in the long-press menu
 mobile/gestures.feature:The long-press menu of a settled thread leaves out the moves that do not apply*
 mobile/gestures.feature:A diagonal swipe opens thread actions on Android
@@ -209,6 +212,9 @@ settings/projects.feature
 settings/source-control.feature
 settings/source-control-writing.feature
 source-control/worktrees-and-setup-scripts.feature
+source-control/checkpoint-diffs.feature:Picking a turn's diff from the thread
+source-control/checkpoint-diffs.feature:The diff opens on all changes when the latest turn changed nothing
+source-control/checkpoint-diffs.feature:A turn's diff that cannot be loaded can be asked for again
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
 source-control/pull-request-review.feature

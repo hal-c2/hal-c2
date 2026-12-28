@@ -26,6 +26,11 @@ fn scene(world: &mut World) -> &mut ThreadScene {
     world.part::<ThreadScene>()
 }
 
+/// The thread the scenario's last step was about, empty when none was.
+pub(super) fn subject(world: &mut World) -> String {
+    scene(world).subject.clone()
+}
+
 fn iso(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -453,7 +458,7 @@ pub fn register(steps: &mut Steps) {
 
     // Waking early: what the MC's row says once the thread needs the user.
     steps.step(
-        "(the agent asks for an approval|the agent asks the user a question|the agent run fails|a run that started after the snooze fails|a run that started after the snooze finishes)",
+        "(the agent asks for an approval|the agent asks the user a question|the agent run fails|a run that started after the snooze fails|a run that started after the snooze finishes|a run that started before the snooze reports a failure)",
         |world, c, _| {
             let id = first_thread(world);
             scene(world).subject = format!("{}:{id}", world.mc.environment_id);
@@ -468,9 +473,20 @@ pub fn register(steps: &mut Steps) {
                 } else if what == "the agent run fails" {
                     set_run(row, "failed", now);
                 } else if what == "a run that started after the snooze fails" {
-                    // The snooze was set 60 s ago; this run began after it.
+                    // The run began after the snooze was set and ended on
+                    // the failure: the MC stamps both times, and both are
+                    // what tell its rule the failure is news.
                     set_run(row, "failed", now);
                     row.insert("latestRunStartedAt".into(), json!(iso(now - Duration::seconds(30))));
+                    row.insert("latestRunCompletedAt".into(), json!(iso(now)));
+                } else if what.starts_with("a run that started before the snooze") {
+                    // Upstream #2829: the run began before the snooze and only
+                    // reports its failure now, which the row's updatedAt shows.
+                    set_run(row, "failed", now);
+                    row.insert(
+                        "latestRunStartedAt".into(),
+                        json!(iso(now - Duration::hours(2))),
+                    );
                 } else {
                     set_run(row, "completed", now);
                     row.insert("latestRunCompletedAt".into(), json!(iso(now)));
@@ -488,6 +504,106 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    steps.step("it is not marked as woke", |world, _, _| {
+        world.sync()?;
+        let subject = scene(world).subject.clone();
+        let row = row_of(world, &subject);
+        expect!(
+            row.is_some_and(|row| !row["wokeAt"].is_string()),
+            "{}",
+            shown_row(world, &subject)
+        );
+        Ok(())
+    });
+
+    // A failure the thread kept from before the snooze, and the updates that
+    // follow it: neither is news (upstream #30063).
+    steps.step(
+        &format!("{Q} is snoozed until tomorrow and its last run failed without a finish time"),
+        |world, c, _| {
+            let key = key_of(world, &c[0])?;
+            scene(world).subject = key.clone();
+            super::thread_list::snooze_until_tomorrow(world, &c[0])?;
+            let now = world.now();
+            let started = iso(now - Duration::hours(2));
+            update_row(world, id_in(&key), |row| {
+                set_run(row, "failed", now);
+                row.insert("latestRunStartedAt".into(), json!(started));
+                // The MC never stamped the run's end: its only time is the
+                // row's own updatedAt, which every later update moves.
+                row.remove("latestRunCompletedAt");
+            })
+        },
+    );
+    steps.step("the thread's details are updated", |world, _, _| {
+        let key = scene(world).subject.clone();
+        let now = iso(world.now());
+        update_row(world, id_in(&key), |row| {
+            row.insert("updatedAt".into(), json!(now));
+        })?;
+        world.sync()
+    });
+    steps.step(
+        "a question or approval it asks for still wakes it",
+        |world, _, _| {
+            let key = scene(world).subject.clone();
+            let now = world.now();
+            update_row(world, id_in(&key), |row| {
+                row.insert(
+                    "pendingRuntimeRequest".into(),
+                    request("command_approval", now),
+                );
+            })?;
+            world.sync()?;
+            wait_for_section(world, &key, "active")
+        },
+    );
+
+    // Updates that say nothing about the thread's work: a pull request's
+    // state, a rename, a reorder. The shelf keeps it (upstream #16517).
+    steps.step(
+        "(the MC syncs the state of its pull request|a pull request is linked to it|the user renames it|the user reorders the threads)",
+        |world, c, _| {
+            let id = first_thread(world);
+            scene(world).subject = format!("{}:{id}", world.mc.environment_id);
+            let now = iso(world.now());
+            let what = c[0].clone();
+            update_row(world, &id, |row| {
+                match what.as_str() {
+                    "the user renames it" => {
+                        row.insert("title".into(), json!("Refactor the cart"));
+                    }
+                    "the user reorders the threads" => {
+                        row.insert("activeOrderKey".into(), json!("a5"));
+                    }
+                    _ => {
+                        let state = if what.starts_with("the MC") { "merged" } else { "open" };
+                        row.insert("pullRequests".into(), json!([{
+                            "host": "github.com", "repository": "acme/shop", "number": 7,
+                            "url": "https://github.com/acme/shop/pull/7", "source": "agent",
+                            "snapshot": {"state": state},
+                        }]));
+                    }
+                }
+                // Each of them moves the row's own time, and nothing else.
+                row.insert("updatedAt".into(), json!(now));
+            })
+        },
+    );
+
+    // A run that finished before the snooze began.
+    steps.step(
+        &format!("a run in {Q} finished a minute ago"),
+        |world, c, _| {
+            let key = key_of(world, &c[0])?;
+            scene(world).subject = key.clone();
+            let ended = world.now() - Duration::minutes(1);
+            update_row(world, id_in(&key), |row| {
+                set_run(row, "completed", ended);
+                row.insert("latestRunCompletedAt".into(), json!(iso(ended)));
+            })
+        },
+    );
 
     // Failures and where the window goes.
     steps.step("the environment rejects the snooze", |world, _, _| {

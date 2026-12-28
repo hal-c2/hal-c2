@@ -18,11 +18,13 @@ import {
   plain,
   recorded,
   settle,
+  shownText,
   timelineText,
 } from "../threadWorld.ts";
 import { readsDuration } from "./timeline-streaming.steps.ts";
 import {
   addCommand,
+  addFileChange,
   addItem,
   currentRun,
   itemsOf,
@@ -52,7 +54,10 @@ function lastCall(ctx: TurnWorld) {
 
 // A command's row opens its output; its output lines below it are not calls.
 const isCallRow = (line: ShownItem["lines"][number]) =>
-  line.action === null || line.action === "command.toggle" || line.action === "thread.open";
+  line.action === null ||
+  line.action === "command.toggle" ||
+  line.action === "thread.open" ||
+  line.action === "diff.item";
 const callRows = (group: ShownItem) => group.lines.filter(isCallRow);
 
 // --- groups of calls -------------------------------------------------------------------
@@ -239,7 +244,7 @@ step("the call is shown with the {string} icon", async (ctx: TurnWorld, icon: st
 
 // --- what a finished turn's group of calls did ----------------------------------------
 
-type Call = [type: string, fields: Record<string, unknown>];
+export type Call = [type: string, fields: Record<string, unknown>];
 
 const halC2 = (tool: string, input: Record<string, unknown>, output: unknown = {}): Call => [
   "dynamic_tool",
@@ -382,7 +387,7 @@ const GROUPS: Record<string, Call[]> = {
 };
 
 /** A finished turn whose work is `calls`, ending with the agent's reply. */
-async function finishTurn(ctx: TurnWorld, calls: ReadonlyArray<Call>): Promise<void> {
+export async function finishTurn(ctx: TurnWorld, calls: ReadonlyArray<Call>): Promise<void> {
   await startRun(ctx);
   for (const call of calls) await addItem(ctx, ...call);
   await addItem(ctx, "assistant_message", { text: "Done." });
@@ -434,7 +439,7 @@ step("the agent's reasoning says {string}", (ctx: TurnWorld, text: string) =>
   finishTurn(ctx, [["reasoning", { text }], command(1), command(2)]),
 );
 
-async function openFold(ctx: TurnWorld) {
+export async function openFold(ctx: TurnWorld) {
   const fold = linesOf(lastOf(ctx, "fold"))[0]!;
   if (fold.startsWith("▸ ")) await clickText(ctx, fold.slice(2));
 }
@@ -929,7 +934,7 @@ step("the list ends with {string}", async (ctx: ToolWorld, last: string) => {
 
 // --- a command's output --------------------------------------------------------------------
 
-interface CommandWorld extends TurnWorld {
+export interface CommandWorld extends TurnWorld {
   /** What the MC would answer `orchestration.getCommandOutput` with. */
   printed?: string;
   /** The coloured text the scenario last looked at. */
@@ -1073,12 +1078,12 @@ step(
 /** The most of one output the MC answers with (`HalC2.Orchestration.CommandTail`, `ToolResult`). */
 const OUTPUT_LIMIT = 256 * 1024;
 
-interface ReturnsWorld extends CommandWorld {
+export interface ReturnsWorld extends CommandWorld {
   /** What the MC keeps for each call, by its item. */
   returned?: Record<string, string>;
 }
 
-function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
+export function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
   ctx.returned = { ...ctx.returned, ...returned };
   ctx.fake!.override("getCommandOutput", async (_thread, item) => ({
     output: ctx.returned![item]!.slice(-OUTPUT_LIMIT),
@@ -1087,7 +1092,7 @@ function servesReturned(ctx: ReturnsWorld, returned: Record<string, string>) {
 }
 
 /** The rows under the newest call's own, `label`, without their indent; none while it is closed. */
-function returnedRows(ctx: TurnWorld, label: string): string[] {
+export function returnedRows(ctx: TurnWorld, label: string): string[] {
   const rows = linesOf(lastOf(ctx, "work"));
   const call = rows.findLastIndex((row) => row.includes(label));
   expect(call).toBeGreaterThanOrEqual(0);
@@ -1095,7 +1100,7 @@ function returnedRows(ctx: TurnWorld, label: string): string[] {
 }
 
 /** What a click on the newest call's row does. */
-const callAction = (ctx: TurnWorld, label: string) =>
+export const callAction = (ctx: TurnWorld, label: string) =>
   lastOf(ctx, "work").lines.findLast((row) => plain(row.text).includes(label))!.action;
 
 step("a finished command whose output was not sent with the thread", async (ctx: ReturnsWorld) => {
@@ -1157,7 +1162,7 @@ step("a call with nothing more to show does not expand", async (ctx: ReturnsWorl
 
 // --- images a tool returned -----------------------------------------------------------------
 
-const imageLink = (id: string) => `https://mc.example/attachments/${id}`;
+export const imageLink = (id: string) => `https://mc.example/attachments/${id}`;
 
 /**
  * A call as the MC sends one that returned an image: the image is an attachment of the thread,
@@ -1188,7 +1193,7 @@ async function addImageCall(
   });
 }
 
-async function openImageThread(ctx: ReturnsWorld, fields: Record<string, unknown> = {}) {
+export async function openImageThread(ctx: ReturnsWorld, fields: Record<string, unknown> = {}) {
   await openThread(ctx, undefined, {
     getAttachmentUrl: async (id) => imageLink(id),
   });
@@ -1264,8 +1269,11 @@ step("the user opens the call's details", async (ctx: ReturnsWorld) => {
 step(
   "the details show neither {string} nor {string}",
   async (ctx: ReturnsWorld, ...placeholders: string[]) => {
-    // The image is all that is under the call's row.
-    expect(returnedRows(ctx, "Read")).toHaveLength(1);
+    // The image is all that is under what the call was given.
+    const [given, image, ...rest] = returnedRows(ctx, "Read");
+    expect(given).toBe('{"file_path":"assets/logo.png"}');
+    expect(image).toStartWith("▣ ");
+    expect(rest).toHaveLength(0);
     const screen = await snapshot(ctx);
     for (const placeholder of placeholders) expect(screen).not.toContain(placeholder);
   },
@@ -1311,7 +1319,7 @@ step("no base64 text is shown", async (ctx: ReturnsWorld) => {
 // code the answer holds it as it was printed: the client draws none of it either.
 
 /** The agent ran a command that printed `output`, as call `n`. */
-async function ranPrinting(ctx: CommandWorld, output: string, n = 1) {
+export async function ranPrinting(ctx: CommandWorld, output: string, n = 1) {
   if (n === 1) await startRun(ctx);
   ctx.printed = output;
   servesOutput(ctx, false);
@@ -1319,7 +1327,7 @@ async function ranPrinting(ctx: CommandWorld, output: string, n = 1) {
 }
 
 /** The part of the screen drawn as `text`, in one style. */
-async function drawnSpan(ctx: CommandWorld, text: string): Promise<CapturedSpan> {
+export async function drawnSpan(ctx: CommandWorld, text: string): Promise<CapturedSpan> {
   const screen = await snapshot(ctx);
   const spans = ctx.app!.setup.captureSpans().lines.flatMap((line) => line.spans);
   const span = spans.find((candidate) => candidate.text.trim() === text);
@@ -1468,7 +1476,7 @@ step(/^the output reads "([^"]+)"$/, async (ctx: CommandWorld, text: string) => 
 });
 
 /** The output's rows are `rows`, on the screen as in the state. */
-async function showsRows(ctx: CommandWorld, rows: ReadonlyArray<string>) {
+export async function showsRows(ctx: CommandWorld, rows: ReadonlyArray<string>) {
   expect(outputRows(ctx)).toEqual([...rows]);
   // The main pane's part of each line, past the sidebar.
   const screen = (await snapshot(ctx)).split("\n").map((row) => row.split("││").at(-1)!);
@@ -1514,7 +1522,7 @@ step(
 const PRINTED_JSON = `{"stdout":"built\\n","stderr":"","interrupted":false,"requestId":"r-1"}\n`;
 
 /** The rows under the last command's own, without their indent. */
-function outputRows(ctx: CommandWorld): string[] {
+export function outputRows(ctx: CommandWorld): string[] {
   const rows = linesOf(lastOf(ctx, "work"));
   return rows
     .slice(rows.findLastIndex((row) => row.includes("bun test cart-")) + 1)
@@ -1868,11 +1876,9 @@ step(
     servesReturned(ctx, { shell: "2 passed" });
     await finishTurn(ctx, [
       ["command_execution", { id: "shell", input: "bun test", output: "ok", toolSource }],
-      [
-        "file_change",
-        { id: "edit", fileName: "src/cart.ts", diffStr: unifiedDiff(["src/cart.ts"]), toolSource },
-      ],
+      ["file_change", { id: "edit", fileName: "src/cart.ts", hasDiff: true, toolSource }],
     ]);
+    ctx.fake!.override("getFileChangeDiff", async () => unifiedDiff(["src/cart.ts"]));
   },
 );
 
@@ -1915,14 +1921,16 @@ step("a tool call returned ten images", async (ctx: ReturnsWorld) => {
 });
 
 step("the first eight images are shown", async (ctx: ReturnsWorld) => {
-  const rows = returnedRows(ctx, "Read");
+  const [given, ...rows] = returnedRows(ctx, "Read");
+  expect(given).toBe('{"file_path":"shots.pdf"}');
   times(8, (n) => expect(rows[n - 1]).toStartWith(`▣ page-${n} `));
   const drawn = (await drawnRows(ctx)).join("\n");
   times(8, (n) => expect(drawn).toContain(`▣ page-${n} `));
 });
 
 step("the other two are each marked {string}", async (ctx: ReturnsWorld, mark: string) => {
-  expect(returnedRows(ctx, "Read").slice(8)).toEqual([mark, mark]);
+  // After what the call was given and the eight that are drawn.
+  expect(returnedRows(ctx, "Read").slice(1 + 8)).toEqual([mark, mark]);
   const drawn = await snapshot(ctx);
   expect(drawn.split(mark)).toHaveLength(3);
   expect(drawn).not.toMatch(/page-(9|10)/);
@@ -2021,6 +2029,211 @@ step(
   },
 );
 
+// --- one tool call's own diff -----------------------------------------------------------------
+
+interface CallDiffWorld extends ToolWorld {
+  shopRoot?: string;
+}
+
+const CART = "src/cart.ts";
+
+/** What the MC keeps of a call: a patch with a side missing for a file it added. */
+const callDiff = (path: string, before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
+  [
+    `diff --git a/${path} b/${path}`,
+    before.length > 0 ? `--- a/${path}` : "--- /dev/null",
+    `+++ b/${path}`,
+    `@@ -${before.length > 0 ? 1 : 0},${before.length} +1,${after.length} @@`,
+    ...before.map((row) => `-${row}`),
+    ...after.map((row) => `+${row}`),
+  ].join("\n");
+const CART_DIFF = callDiff(CART, ["const total = net;"], ["const total = net * 1.25;"]);
+const CLAUDE_ERROR = "String to replace not found in file.";
+
+step(/^the project (is|is not) a Git repository$/, async (ctx: CallDiffWorld, is: string) => {
+  // Only a repository has checkpoints, whose diff is the whole turn's.
+  await (is === "is" ? twoTurns(ctx, [CART, "src/tax.ts"]) : turns(ctx));
+});
+
+step("the project {string} is at {string}", async (ctx: CallDiffWorld, title, root: string) => {
+  ctx.shopRoot = root;
+  await openThread(ctx, undefined, {
+    listEntries: async () => [{ path: CART, kind: "file" }] as never,
+    readFile: async (_cwd, path) =>
+      path === CART ? { contents: "const total = net * 1.25;\n", truncated: false } : null,
+  });
+  ctx.fake!.emitShell(shell(undefined, [{ ...project, title, workspaceRoot: root }] as never));
+});
+
+step("the agent changed {string} in a tool call", async (ctx: CallDiffWorld, path: string) => {
+  await startRun(ctx);
+  await addFileChange(ctx, path === CART ? CART_DIFF : callDiff(path, ["old"], ["new"]), {
+    id: "call",
+    fileName: path,
+  });
+});
+
+step(
+  "the agent's edit of {string} failed after it proposed a patch",
+  async (ctx: TurnWorld, fileName: string) => {
+    await startRun(ctx);
+    await addFileChange(ctx, CART_DIFF, { id: "call", fileName, status: "failed" });
+  },
+);
+
+const CLAUDE_EDITS: Record<string, (ctx: TurnWorld, path: string) => Promise<unknown>> = {
+  edited: (ctx, fileName) => addFileChange(ctx, CART_DIFF, { id: "call", fileName }),
+  "wrote the new file": (ctx, fileName) =>
+    addFileChange(ctx, callDiff(fileName, [], ["export const basket = [];"]), {
+      id: "call",
+      fileName,
+    }),
+  // The MC keeps no diff of either, and says why the edit failed.
+  "wrote an empty new file": (ctx, fileName) =>
+    addItem(ctx, "file_change", { id: "call", fileName }),
+  "failed to edit": (ctx, fileName) =>
+    addItem(ctx, "file_change", {
+      id: "call",
+      fileName,
+      status: "failed",
+      failure: CLAUDE_ERROR,
+    }),
+};
+
+step(
+  /^Claude (edited|wrote the new file|wrote an empty new file|failed to edit) "([^"]+)" in a tool call$/,
+  async (ctx: TurnWorld, edit: string, path: string) => {
+    await startRun(ctx);
+    await CLAUDE_EDITS[edit]!(ctx, path);
+  },
+);
+
+step(
+  "an ACP agent changed {string} and {string} in one tool call",
+  async (ctx: TurnWorld, first: string, second: string) => {
+    await startRun(ctx);
+    const diff = [callDiff(first, ["one"], ["1"]), callDiff(second, ["two"], ["2"])].join("\n");
+    await addFileChange(ctx, diff, {
+      id: "call",
+      fileName: first,
+      changes: [first, second].map((path) => ({ operation: "update", path })),
+    });
+  },
+);
+
+const openCallDiff = async (ctx: TurnWorld) => {
+  const call = lastOf(ctx, "work").lines.find((row) => row.action === "diff.item");
+  // A call with no diff to open has no such row: a click on it does nothing.
+  await clickText(
+    ctx,
+    plain((call ?? lastOf(ctx, "work").lines[0]!).text)
+      .trim()
+      .slice(2, 30),
+  );
+  await settle();
+};
+step("the user chooses {string} on that tool call", (ctx: TurnWorld) => openCallDiff(ctx));
+
+/** The rows the viewer draws for the files it lists. */
+async function drawnDiff(ctx: TurnWorld, paths: string[]): Promise<string> {
+  const diff = hostState(ctx, "diff");
+  expect(diff).toMatchObject({ open: true, status: "ready" });
+  expect(diff.files.map((file: { path: string }) => file.path)).toEqual(paths);
+  // What that call changed is asked for by name; a turn's checkpoint is not read.
+  expect(recorded(ctx, "getFileChangeDiff")).toEqual([[ctx.thread!.id, "call"]]);
+  expect(recorded(ctx, "getTurnDiff")).toEqual([]);
+  expect(recorded(ctx, "getFullThreadDiff")).toEqual([]);
+  return snapshot(ctx);
+}
+
+step(
+  "the diff view shows the change that tool call made to {string}",
+  async (ctx: TurnWorld, path: string) => {
+    const screen = await drawnDiff(ctx, [path]);
+    expect(screen).toContain("- const total = net;");
+    expect(screen).toContain("+ const total = net * 1.25;");
+  },
+);
+
+step("the diff view says it shows one tool call", async (ctx: TurnWorld) => {
+  expect(shownText(findObject(ctx, "diffTitle").get("text"))).toBe(
+    `diff · one tool call · ${CART}`,
+  );
+  expect(await snapshot(ctx)).toContain("one tool call");
+});
+
+step("the diff view says the edit failed and was not applied", async (ctx: TurnWorld) => {
+  expect(await snapshot(ctx)).toContain("This edit failed and was not applied.");
+});
+
+step("the diff view shows the lines Claude changed", async (ctx: TurnWorld) => {
+  const screen = await drawnDiff(ctx, [CART]);
+  expect(screen).toContain("- const total = net;");
+  expect(screen).toContain("+ const total = net * 1.25;");
+});
+
+step("the diff view shows {string} as an added file", async (ctx: TurnWorld, path: string) => {
+  const screen = await drawnDiff(ctx, [path]);
+  expect(screen).toMatch(new RegExp(`▾ ${path}.*added`));
+  expect(screen).toContain("+ export const basket = [];");
+});
+
+step("the diff view says there is no patch for this selection", async (ctx: TurnWorld) => {
+  expect(hostState(ctx, "diff")).toMatchObject({ open: true, status: "empty" });
+  expect(await snapshot(ctx)).toContain("no patch available for this selection");
+  expect(recorded(ctx, "getFileChangeDiff")).toEqual([]);
+});
+
+step("the tool call shows Claude's error", async (ctx: TurnWorld) => {
+  // There is no diff to open: the call itself says what went wrong.
+  expect(hostState(ctx, "diff").open).toBe(false);
+  expect(await snapshot(ctx)).toContain(CLAUDE_ERROR);
+});
+
+step(
+  "the diff view shows the change to {string} and the change to {string}",
+  async (ctx: TurnWorld, first: string, second: string) => {
+    const screen = await drawnDiff(ctx, [first, second]);
+    for (const row of ["- one", "+ 1", "- two", "+ 2"]) expect(screen).toContain(row);
+  },
+);
+
+step(
+  "the user opens that tool call's diff and chooses the file's name",
+  async (ctx: CallDiffWorld) => {
+    await openCallDiff(ctx);
+    const [file] = hostState(ctx, "diff").files as { path: string }[];
+    await clickText(ctx, file!.path);
+    await settle();
+  },
+);
+
+step("{string} opens in a file tab", async (ctx: CallDiffWorld, path: string) => {
+  expect(recorded(ctx, "readFile")).toEqual([[ctx.shopRoot!, path]]);
+  expect(hostState(ctx, "files")).toMatchObject({ open: true });
+  expect(await snapshot(ctx)).toContain("const total = net * 1.25;");
+  // Closed, the viewer gives the pane and the keys back to the diff.
+  await pressKey(ctx, "escape");
+  await settle();
+  expect(hostState(ctx, "mode")).toBe("diff");
+  expect(hostState(ctx, "files").open).toBe(false);
+  // The keyboard's way there.
+  await pressKey(ctx, "o");
+  await settle();
+  expect(recorded(ctx, "readFile")).toHaveLength(2);
+});
+
+step(
+  "nothing opens, as for a file outside {string}",
+  async (ctx: CallDiffWorld, _project: string) => {
+    await pressKey(ctx, "o");
+    await settle();
+    expect(recorded(ctx, "readFile")).toEqual([]);
+    expect(hostState(ctx, "files").open).toBe(false);
+    expect(hostState(ctx, "diff")).toMatchObject({ open: true, status: "ready" });
+  },
+);
+
 // --- labels cut at an emoji, and results that are JSON ----------------------------------------
 
 /** One emoji of five code points: a cut through it leaves another emoji, or half a character. */
@@ -2059,7 +2272,7 @@ step("a tool call whose result is valid JSON", async (ctx: ReturnsWorld) => {
 });
 
 /** The newest call's opened result: each part drawn in a colour of its own, with that colour. */
-function resultParts(ctx: TurnWorld, label: string): [string, RGBA | undefined][] {
+export function resultParts(ctx: TurnWorld, label: string): [string, RGBA | undefined][] {
   const { lines } = lastOf(ctx, "work");
   const call = lines.findLastIndex((row) => plain(row.text).includes(label));
   return lines

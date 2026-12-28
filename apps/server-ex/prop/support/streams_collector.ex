@@ -6,8 +6,8 @@ defmodule HalC2.Prop.StreamsCollector do
 
   Per stream it keeps `msgs` (every message since its subscription was last
   `reset/5`, oldest first), `entities` (`{kind, id} => entity`, what it holds),
-  `offset`, `handle` and `floor` (what it would resume from), and `from` (the offset
-  the current subscription resumed from). A subscription with a tag is sent its
+  `offset`, `handle`, `floor` and `cut` (what it would resume from), and `from` (the
+  offset the current subscription resumed from). A subscription with a tag is sent its
   messages under `{stream, tag}`: those of the tag `reset/5` last named count as
   above, and any other's go to `stale` as `{tag, message}`, kept for the collector's
   life, for no subscription of it follows them now.
@@ -49,6 +49,7 @@ defmodule HalC2.Prop.StreamsCollector do
       offset: nil,
       handle: nil,
       floor: nil,
+      cut: nil,
       from: nil,
       snap: false,
       tag: nil,
@@ -98,7 +99,12 @@ defmodule HalC2.Prop.StreamsCollector do
   defp fold(sub, {:snapshot, seq, _at, rows, _more}), do: snapshot(sub, seq, rows)
 
   defp fold(sub, {:snapshot, seq, _at, rows, _more, meta}),
-    do: %{snapshot(sub, seq, rows) | handle: meta.handle, floor: meta[:floor]}
+    do: %{
+      snapshot(sub, seq, rows)
+      | handle: meta.handle,
+        floor: meta[:floor],
+        cut: meta[:cut]
+    }
 
   defp fold(sub, {:events, events}) do
     sub = apply_events(sub, events)
@@ -112,6 +118,9 @@ defmodule HalC2.Prop.StreamsCollector do
 
   defp fold(sub, {:page, _seq, rows, floor, _more}),
     do: %{sub | entities: put_rows(sub.entities, rows), floor: floor}
+
+  defp fold(sub, {:page, _seq, rows, floor, _more, cut}),
+    do: %{sub | entities: put_rows(sub.entities, rows), floor: floor, cut: cut}
 
   defp snapshot(sub, seq, rows) do
     held = if sub.snap, do: sub.entities, else: %{}

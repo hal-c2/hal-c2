@@ -48,6 +48,9 @@ defmodule HalC2.MuseRuntimePropTest do
   one answer to it at most. Only a turn
   Muse reported that late usage for carries it; whether the report lands depends on the
   process living on to the next turn, so the model names where it may.
+
+  A file a turn edits shows what Muse was asked to change as its diff once that was made,
+  and only the reason when it was not; however the turn then ends, it stays so.
   """
 
   use ExUnit.Case, async: false
@@ -182,82 +185,95 @@ defmodule HalC2.MuseRuntimePropTest do
     numtests: HalC2.Prop.numtests(30),
     max_size: 25 do
     forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            home = HalC2.Prop.scratch_home("muse-runtime")
-            work = Path.join(home, "work")
-            File.mkdir_p!(work)
-            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-            Process.put(:work, work)
-            Process.put(:mode, "approval-required")
-            Process.delete(:settled)
-            bin = install_fake(home)
+      run(cmds)
+    end
+  end
 
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams,
-              HalC2.Shell,
-              HalC2.Orchestration.TurnWatch,
-              # A request's answer is offered to every built-in runtime.
-              {Registry, keys: :unique, name: HalC2.Muse.Registry},
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
-                id: :codex_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
-                id: :claude_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
-                id: :acp_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
-                id: :pi_registry
-              ),
-              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-              HalC2.Orchestration.Wake,
-              HalC2.Settings
-            ])
+  # The same model, playing only the edits of waiting turns and the ways those end.
+  property "a Muse edit shows a diff only when it was made",
+    numtests: HalC2.Prop.numtests(20),
+    max_size: 14 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :edits)) do
+      run(cmds)
+    end
+  end
 
-            HalC2.Acp.forget("muse")
+  defp run(cmds) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          home = HalC2.Prop.scratch_home("muse-runtime")
+          work = Path.join(home, "work")
+          File.mkdir_p!(work)
+          {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+          Process.put(:work, work)
+          Process.put(:mode, "approval-required")
+          Process.delete(:settled)
+          bin = install_fake(home)
 
-            # The thread's project; a new project begins untrusted.
-            {:ok, %{"trusted" => false}} =
-              HalC2.Projects.mutate(%{
-                "type" => "project.create",
-                "projectId" => "project-1",
-                "workspaceRoot" => work
-              })
+          HalC2.Prop.start_services([
+            {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+            HalC2.Streams,
+            HalC2.Shell,
+            HalC2.Orchestration.TurnWatch,
+            # A request's answer is offered to every built-in runtime.
+            {Registry, keys: :unique, name: HalC2.Muse.Registry},
+            Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
+              id: :codex_registry
+            ),
+            Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
+              id: :claude_registry
+            ),
+            Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
+              id: :acp_registry
+            ),
+            Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
+              id: :pi_registry
+            ),
+            {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+            HalC2.Orchestration.Wake,
+            HalC2.Settings
+          ])
 
-            HalC2.Streams.flush_shell("project-1")
+          HalC2.Acp.forget("muse")
 
-            {:ok, _} =
-              HalC2.Settings.put(
-                %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
-                elem(HalC2.Settings.get(), 1)
-              )
+          # The thread's project; a new project begins untrusted.
+          {:ok, %{"trusted" => false}} =
+            HalC2.Projects.mutate(%{
+              "type" => "project.create",
+              "projectId" => "project-1",
+              "workspaceRoot" => work
+            })
 
-            create()
-            :ok = HalC2.Streams.subscribe(@tid, self(), nil)
-            Application.put_env(:hal_c2, :muse_interrupt_timeout_ms, 3_600_000)
-            Application.put_env(:hal_c2, :muse_follow_up_ms, 0)
-            Application.put_env(:hal_c2, :delegation_hook, {__MODULE__, :reported, [self()]})
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            HalC2.Prop.stop_services()
-            Application.delete_env(:hal_c2, :muse_interrupt_timeout_ms)
-            Application.delete_env(:hal_c2, :muse_follow_up_ms)
-            Application.delete_env(:hal_c2, :delegation_hook)
-            Application.delete_env(:hal_c2, :wake_hook)
-            Application.delete_env(:hal_c2, :wake_pause)
-            HalC2.Test.Machines.refuse_changes(nil)
-            HalC2.Acp.forget("muse")
+          HalC2.Streams.flush_shell("project-1")
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+          {:ok, _} =
+            HalC2.Settings.put(
+              %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
+              elem(HalC2.Settings.get(), 1)
+            )
+
+          create()
+          :ok = HalC2.Streams.subscribe(@tid, self(), nil)
+          Application.put_env(:hal_c2, :muse_interrupt_timeout_ms, 3_600_000)
+          Application.put_env(:hal_c2, :muse_follow_up_ms, 0)
+          Application.put_env(:hal_c2, :delegation_hook, {__MODULE__, :reported, [self()]})
+          {history, state, result} = run_commands(__MODULE__, cmds)
+          HalC2.Prop.stop_services()
+          Application.delete_env(:hal_c2, :muse_interrupt_timeout_ms)
+          Application.delete_env(:hal_c2, :muse_follow_up_ms)
+          Application.delete_env(:hal_c2, :delegation_hook)
+          Application.delete_env(:hal_c2, :wake_hook)
+          Application.delete_env(:hal_c2, :wake_pause)
+          HalC2.Test.Machines.refuse_changes(nil)
+          HalC2.Acp.forget("muse")
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -289,6 +305,7 @@ defmodule HalC2.MuseRuntimePropTest do
   # the turn's held: the steers Muse accepted and keeps queued, never taken in; retried:
   # whether Muse said it retries the turn's model request;
   # notices: [{msg, texts}] the steers each stopped or failed run quoted as never read;
+  # edits: what each edited file shows (`edited/2`), by number;
   # trusted: the project's workspace trust; host_trusted: the trust the `muse serve`
   # the last turn ran on started under (nil before any turn).
   def initial_state,
@@ -314,8 +331,22 @@ defmodule HalC2.MuseRuntimePropTest do
       said: [],
       asks: [],
       decided: [],
-      closed: []
+      closed: [],
+      edits: %{}
     }
+
+  def command(%{focus: :edits, turn: nil, next: next}),
+    do: {:call, __MODULE__, :send, ["m#{next}", :wait]}
+
+  # A text for another, a patch, one whose hunk is short of a line, or one not made.
+  def command(%{focus: :edits, edits: edits}) do
+    how = oneof([:replaced, :patched, :short, :failed])
+
+    frequency([
+      {6, {:call, __MODULE__, :edit, [map_size(edits) + 1, how]}}
+      | for(ends <- [:interrupt, :fail, :crash], do: {1, {:call, __MODULE__, ends, []}})
+    ])
+  end
 
   def command(%{turn: turn, next: next} = state) do
     msg = "m#{next}"
@@ -450,6 +481,9 @@ defmodule HalC2.MuseRuntimePropTest do
       (turn == nil or turn.kind in [:wait, :delegate, :hold, :finish, :shell]) and
         ends? == (match?(%{kind: :shell}, turn) and mode == "full-access")
 
+  def precondition(state, {:call, _, :edit, [n, _how]}),
+    do: match?(%{kind: :wait}, state.turn) and not Map.has_key?(state.edits, n)
+
   def precondition(state, {:call, _, :lose_history, _}),
     do: state.turn == nil and state.history != []
 
@@ -576,6 +610,9 @@ defmodule HalC2.MuseRuntimePropTest do
     state = next_state(state, nil, {:call, __MODULE__, :send, [msg, :rouse]})
     %{state | runs: Enum.drop(state.runs, -1), turn: nil}
   end
+
+  def next_state(state, _result, {:call, _, :edit, [n, how]}),
+    do: put_in(state.edits[n], edited(n, how))
 
   def next_state(state, _result, {:call, _, :steer, _}),
     do: end_turn(%{state | next: state.next + 1}, "completed")
@@ -766,13 +803,30 @@ defmodule HalC2.MuseRuntimePropTest do
       notices: model.notices,
       died: model.died,
       told: for(msg <- model.refused, do: {msg, if(msg in model.owed, do: 0, else: 1)}),
-      retrying: for(%{msg: msg, retried: true} <- [model.turn], do: msg)
+      retrying: for(%{msg: msg, retried: true} <- [model.turn], do: msg),
+      edits: model.edits
     }
 
     reply == :ok and projection == expected and counted -- model.late == []
   end
 
   def postcondition(_state, _call, _result), do: false
+
+  # What edit `n` shows, ended `how`: its status, diff, counts, what Muse said of it and
+  # why it was not made.
+  defp edited(n, :failed),
+    do: {"failed", nil, {nil, nil}, nil, "No such text.\nAbout edit #{n}."}
+
+  defp edited(n, :short), do: {"completed", nil, {nil, nil}, "About edit #{n}.", nil}
+
+  defp edited(n, how) do
+    hunk = if how == :patched, do: hunk(n, how), else: "@@ -1,1 +1,1 @@\n-old #{n}\n+new #{n}\n"
+    header = "diff --git a/f#{n} b/f#{n}\n--- a/f#{n}\n+++ b/f#{n}\n"
+    {"completed", header <> hunk, {1, 1}, "About edit #{n}.", nil}
+  end
+
+  defp hunk(n, :short), do: "@@ -#{n},2 +#{n},2 @@\n-old #{n}\n+new #{n}\n"
+  defp hunk(n, _how), do: "@@ -#{n} +#{n} @@\n-old #{n}\n+new #{n}\n"
 
   # --- commands ---------------------------------------------------------------------
 
@@ -908,6 +962,48 @@ defmodule HalC2.MuseRuntimePropTest do
     after
       0 -> :ok
     end
+  end
+
+  # Muse edits file `n` in the waiting turn.
+  def edit(n, how) do
+    [{runtime, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
+    change = %{"old_string" => "old #{n}", "new_string" => "new #{n}"}
+    change = if how in [:patched, :short], do: %{"patch" => hunk(n, how)}, else: change
+
+    item = %{
+      "itemId" => "edit-#{n}",
+      "turnId" => :sys.get_state(runtime).native,
+      "kind" => "toolCall",
+      "tool" => "edit_file",
+      "args" => JSON.encode!(Map.put(change, "file_path", "f#{n}")),
+      "status" => "inProgress",
+      "revision" => 1
+    }
+
+    ended =
+      if how == :failed,
+        do: %{"status" => "failed", "failureReason" => "No such text."},
+        else: %{"status" => "completed"}
+
+    ended = Map.merge(ended, %{"visibleOutput" => "About edit #{n}.", "revision" => 2})
+    heard("item/started", %{"item" => item})
+    flush()
+    asked = edits(current())[n]
+    heard("item/completed", %{"item" => Map.merge(item, ended)})
+    # Until Muse made it, an edit is only something Muse was asked for.
+    asked? = asked == {"running", nil, {nil, nil}, nil, nil}
+    reply(if(asked?, do: {:ok, %{}}, else: {:error, asked}), [])
+  end
+
+  # What each file Muse edited shows, by number.
+  defp edits(state) do
+    for %{"type" => "file_change", "fileName" => "f" <> n} = item <-
+          StreamState.list(state, "turn-item"),
+        into: %{},
+        do:
+          {String.to_integer(n),
+           {item["status"], item["diffStr"], {item["additions"], item["deletions"]},
+            item["output"], item["failure"]}}
   end
 
   def child_asks(msg, id) do
@@ -1519,6 +1615,7 @@ defmodule HalC2.MuseRuntimePropTest do
           do: msg
         ),
       told: told(),
+      edits: edits(state),
       # The runs whose entry reads that Muse is retrying.
       retrying:
         for(

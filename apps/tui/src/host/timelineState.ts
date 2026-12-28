@@ -29,7 +29,8 @@ import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
-import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import { interactionModeLabel } from "../controls.ts";
+import { clip, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
@@ -58,6 +59,7 @@ import {
   formatWorkingTimer,
   isWorking,
   MAX_VISIBLE_WORK_LOG_ENTRIES,
+  type PartialTurn,
   type TimelineRow,
   workingElapsedSeconds,
   workingStartedAt,
@@ -71,6 +73,7 @@ import {
   summarizeToolCalls,
   workspaceRelative,
 } from "../toolSummary.ts";
+import { openedImages, toolImages } from "./toolImages.ts";
 import {
   workLogIcon,
   workLogLabel,
@@ -99,7 +102,9 @@ import {
   type StyledText,
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
+import { callInputRows } from "./callInput.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
+import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -240,6 +245,8 @@ export interface TimelineLine {
   readonly whole?: boolean;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
+  /** The opened call this row heads, and how many rows below it are what it opened into. */
+  readonly opened?: { readonly id: string; readonly rows: number };
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -358,6 +365,9 @@ export interface TimelineInput {
   readonly detail: OrchestrationThread | null;
   readonly hasOlderTurns: boolean;
   readonly loadingOlderTurns: boolean;
+  /** The turn the loaded history starts inside, and why the rest of it last failed to load. */
+  readonly partialTurn?: PartialTurn | null;
+  readonly olderTurnsError?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
   readonly approvalCount: number;
@@ -457,6 +467,9 @@ const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
 const SEND_NOW = "⏩ Send now";
 /** Send now during a compaction stops it first, and says so. */
 const SKIP_COMPACTION = "⏩ Skip compaction and send";
+/** Its status: whether the queue is held, and its mode when the thread is in another. */
+const queuedLabel = ({ held, mode }: TuiQueuedMessage) =>
+  `⏸ queued${held ? " · held" : ""}${mode ? ` · ${interactionModeLabel(mode)} mode` : ""}`;
 const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
 const queuedControlsWidth = (queued: TuiQueuedMessage) =>
   Bun.stringWidth(`  ${queued.mustWait ? "" : `${sendNowLabel(queued)} · `}✎ Edit · ✕ Remove`);
@@ -608,6 +621,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       pending,
     ),
     detail.latestTurn ?? null,
+    input.partialTurn ?? null,
   );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
   const showingLatest = window.end === rows.length;
@@ -644,6 +658,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
     pendingApprovals: pending,
+    olderTurns: input.loadingOlderTurns ? "loading" : input.olderTurnsError ? "failed" : "idle",
   };
 
   const items: TimelineItem[] = [];
@@ -869,7 +884,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
       : null,
     items,
     showingLatest,
-    canLoadEarlier: window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns,
+    // The rest of a turn loads when its work is opened, not to fill the view.
+    canLoadEarlier:
+      window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns && !input.partialTurn,
     rowCount: rows.length,
     approvalRows: [...ctx.drawnApprovals],
     approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
@@ -1207,6 +1224,9 @@ function headerLine(
   );
 }
 
+/** The key of the row that stands for a turn's items that are not loaded. */
+export const REST_OF_TURN_KEY = "pager:turn";
+
 interface RowContext {
   readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
@@ -1216,6 +1236,8 @@ interface RowContext {
   readonly activeApprovalId: string | null;
   readonly answeringApprovals: ReadonlyMap<string, string>;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
+  /** Whether what comes before the loaded history is on its way, or did not arrive. */
+  readonly olderTurns: "idle" | "loading" | "failed";
   readonly palette: Palette;
   readonly width: number;
   readonly view: TimelineView;
@@ -1444,6 +1466,24 @@ function wordlessImageLines(
   ];
 }
 
+/** Most images drawn below a turn's folded work; the last line opens the ones past them. */
+const FOLDED_IMAGES = 4;
+
+/** The images the agent opened in work that is folded, below its row. */
+function foldedImageLines(rows: ReadonlyArray<FoldableRow>, ctx: RowContext): TimelineLine[] {
+  const images = openedImages(rows, ctx.workspaceRoot);
+  if (images.length === 0) return [];
+  const more = images.length - FOLDED_IMAGES;
+  const words = styled(
+    chunk(`… ${more} more image${more === 1 ? "" : "s"}`, { fg: ctx.palette.dim }),
+  );
+  const next = images[FOLDED_IMAGES];
+  return [
+    ...wordlessImageLines(images.slice(0, FOLDED_IMAGES), ctx.width, ctx),
+    ...(next ? [line(words, "image.open", { id: next.id })] : []),
+  ];
+}
+
 const drawnWidth = ({ text, tiles }: TimelineLine): number =>
   tiles
     ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
@@ -1452,6 +1492,10 @@ const drawnWidth = ({ text, tiles }: TimelineLine): number =>
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
   if (row.kind === "notice") {
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
+    return;
+  }
+  if (row.kind === "missing") {
+    pushMissing(items, row.missing, ctx);
     return;
   }
   if (row.kind !== "turn-fold") {
@@ -1470,6 +1514,7 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
           "timeline.fold.toggle",
           { id: row.id },
         ),
+        ...(expanded ? [] : foldedImageLines(row.hiddenRows, ctx)),
       ],
       { marginTop: 1 },
     ),
@@ -1478,7 +1523,25 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
   const settled = {
     startsOpen: ctx.openTurns.has(row.turnId) && row.turnId !== ctx.limitedTurn,
   };
-  if (expanded) for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+  if (!expanded) return;
+  if (row.missing > 0) pushMissing(items, row.missing, ctx);
+  for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+}
+
+/** The items a turn ran before the loaded ones: how many, and the way to load them. */
+function pushMissing(items: TimelineItem[], missing: number, ctx: RowContext): void {
+  const what = `${missing} earlier item${missing === 1 ? "" : "s"} of this turn`;
+  const text =
+    ctx.olderTurns === "loading"
+      ? chunk(`▴ Loading ${what}…`, { fg: ctx.palette.dim })
+      : ctx.olderTurns === "failed"
+        ? chunk(`▴ Could not load ${what} · Retry`, { fg: ctx.palette.error })
+        : chunk(`▴ Load ${what}`, { fg: ctx.palette.dim });
+  items.push(
+    item(REST_OF_TURN_KEY, "pager", ctx.width, [line(styled(text), "timeline.turn.load")], {
+      marginBottom: 1,
+    }),
+  );
 }
 
 /** An extension's notification on its own: every line of it, wrapped under its mark. */
@@ -1516,9 +1579,7 @@ function pushFoldable(
   const rawBody =
     sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 || wordless ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
-  const quotes = sent.citations.map((citation) =>
-    oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
-  );
+  const quotes = sent.citations;
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
@@ -1560,7 +1621,7 @@ function pushFoldable(
     const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
+    const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
     const marker = (message as { steerPending?: boolean }).steerPending
       ? `Waiting for ${ctx.agentName} to take this steer`
@@ -1581,30 +1642,32 @@ function pushFoldable(
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
           outgoing ? Bun.stringWidth(`${outgoing.note} · ${TAKE_BACK}`) : 0,
-          // `❝ “…”`
-          ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
+          ...quotes.map(quoteWidth),
         ) + 4,
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
     // What stands around right-to-left words stands on their side.
-    const written = [body, ...quotes].filter((text) => text !== "").join("\n");
+    const written = [body, ...quotes.map(({ text }) => text)]
+      .filter((text) => text !== "")
+      .join("\n");
     const rtl = readsRtl(proseChunks(written));
     const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
-    const drawBody = () => markdownBlockLines(body, palette, innerWidth).map(textLine);
+    const drawBody = () =>
+      markdownBlockLines(body, palette, innerWidth, false, undefined, undefined, true).map(
+        textLine,
+      );
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
     // Images sent without words stand on their own, with no bubble behind them.
     const onlyImages =
       body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
-    const quoteLines = quotes.map((quote, index) => ({
-      rtl: readsRtl(proseChunks(quote)),
-      ...line(
-        styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
-        "citation.open",
-        { messageId: message.id, index },
-      ),
-    }));
+    const quoted = quotes.flatMap((quote, index) =>
+      quoteLines(quote, innerWidth, palette).map(({ text, rtl }) => ({
+        ...line(text, "citation.open", { messageId: message.id, index }),
+        ...(rtl && { rtl }),
+      })),
+    );
     const imageLines = onlyImages
       ? wordlessImageLines(images, maxBubble, ctx)
       : beside(
@@ -1623,7 +1686,7 @@ function pushFoldable(
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...imageLines,
-      ...(imageLines.length > 0 && !onlyImages && rawBody + quotes !== ""
+      ...(imageLines.length > 0 && !onlyImages && rawBody.length + quotes.length > 0
         ? [line(styled(chunk("")))]
         : []),
     ];
@@ -1656,7 +1719,7 @@ function pushFoldable(
         [
           ...head,
           ...shown,
-          ...quoteLines,
+          ...quoted,
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -2350,7 +2413,7 @@ function approvalLines(
 }
 
 // A subagent's row opens the thread it works in.
-// A file change's row opens its diff.
+// A file change's row opens its diff, a failed one's too when the MC keeps what it meant to change.
 // A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
@@ -2363,9 +2426,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
     ];
   const wrapped = errorDetailRows(entry, ctx);
+  const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)
     return [
-      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null }), diffItem, {
+        id: entry.id,
+      }),
       ...wrapped.map((row) =>
         line(
           styled(
@@ -2390,7 +2456,7 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   const read = threadRead(entry, ctx);
   if (read) return read;
   const changes = fileChanges(entry);
-  if (entry.diff && changes.length > 1) {
+  if (diffItem && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
     return changes.map((change) =>
       line(
@@ -2400,12 +2466,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
             ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
             : null,
         }),
-        "diff.item",
+        diffItem,
         { id: entry.id },
       ),
     );
   }
-  if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
+  if (diffItem) return [line(text, diffItem, { id: entry.id })];
   const item = entry.item;
   const counts = searchCounts(item);
   if (counts.length > 0) {
@@ -2421,6 +2487,13 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   return item ? openedCallLines(item, text, ctx) : [line(text)];
 }
+
+/**
+ * Whether a file change's row opens the diff viewer: on the diff the MC keeps for the call, or,
+ * once it is done without one (an empty new file), on the word that there is none.
+ */
+const opensDiff = ({ item }: WorkLogEntry): boolean =>
+  item?.type === "file_change" && (item.hasDiff === true || item.status === "completed");
 
 /**
  * A call that read another thread, named by that thread's title now: its row opens the thread,
@@ -2443,12 +2516,14 @@ function threadRead(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null
         payload: head!.payload,
       }
     : null;
-  return [line(text, "thread.open", { key: threadKey(threadId) }, right), ...returned];
+  const opens = line(text, "thread.open", { key: threadKey(threadId) }, right);
+  return [head!.opened ? { ...opens, opened: head!.opened } : opens, ...returned];
 }
 
 /**
  * A command or a tool call, whose row opens into what it returned: the text the MC keeps for
- * it, asked for once the row opens, and its images. One that returned nothing does not open.
+ * it, asked for once the row opens, and its images, below what the call was given. One with
+ * nothing to add to its row does not open.
  */
 function openedCallLines(
   item: Readonly<Record<string, unknown>>,
@@ -2456,7 +2531,7 @@ function openedCallLines(
   ctx: RowContext,
 ): TimelineLine[] {
   const { id } = item;
-  const images = toolImages(item);
+  const images = toolImages(item, ctx.workspaceRoot);
   const command = item.type === "command_execution";
   const working = item.status === "running" || item.status === "pending";
   // A command prints as it runs; a tool's result comes at its end.
@@ -2466,7 +2541,9 @@ function openedCallLines(
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
   const printed = output !== null && "lines" in output ? output : null;
-  if (printed?.lines.length === 0 && images.length === 0 && !working) return [line(text)];
+  const given = callInputRows(item, Math.max(8, ctx.width - 6), ctx.codeColours, ctx.palette);
+  if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
+    return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
   const body = printed?.lines.length
     ? outputRows(
@@ -2478,16 +2555,18 @@ function openedCallLines(
       ? said("Loading output…")
       : !printed
         ? said("Output unavailable")
-        : images.length > 0
+        : images.length > 0 || !working
           ? []
           : said("No output yet");
-  return [
-    head,
+  const below = [
+    ...given.map((row) => line(row)),
     ...body.map((row) => line(row)),
     ...images.slice(0, SHOWN_IMAGES).flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
     // The rest are marked where they would be, rather than fetched and drawn or left out.
     ...images.slice(SHOWN_IMAGES).flatMap(() => said("[image]").map((row) => line(row))),
   ];
+  const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
+  return [{ ...head, opened: { id, rows } }, ...below];
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
@@ -2505,12 +2584,6 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
 /** Most images an opened call draws. */
 const SHOWN_IMAGES = 8;
 
-/** The images a tool call returned, which the MC saves as attachments of the thread. */
-function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
-  if (item?.type !== "dynamic_tool" || !Array.isArray(item.attachments)) return [];
-  return (item.attachments as ImageAttachment[]).filter((file) => file.type === "image");
-}
-
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;
 
@@ -2518,14 +2591,18 @@ const ERROR_DETAIL_ROWS = 40;
 const isTitledNotice = (entry: WorkLogEntry) =>
   entry.item?.type === "system_notice" && typeof entry.item.title === "string";
 
+/** A file change that failed, with the provider's reason: as an error, it is there to be read whole. */
+const isFailedChange = (entry: WorkLogEntry) =>
+  entry.item?.type === "file_change" && typeof entry.item.failure === "string";
+
 /**
- * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * The rows of an error's, a failed change's or a titled notice's detail when the row's own line would clip it;
  * null when it fits.
  */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
-  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry) && !isFailedChange(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=
@@ -2576,7 +2653,8 @@ function callShown(
   const item = entry.item;
   if (item?.type === "command_execution" && typeof item.input === "string") {
     return {
-      label: commandDisplayText(item.input),
+      // A blank command goes by what the call is.
+      label: commandDisplayText(item.input) || workLogLabel(entry),
       preview: typeof item.exitCode === "number" ? `exit ${item.exitCode}` : null,
     };
   }

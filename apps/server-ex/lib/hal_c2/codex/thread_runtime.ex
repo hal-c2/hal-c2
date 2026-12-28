@@ -32,6 +32,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     AppliedModel,
     ContinuationRetry,
     Entities,
+    FileDiff,
     TurnWatch,
     UnreadSteers,
     Unrecorded,
@@ -40,6 +41,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
+  alias HalC2.PullRequests.GitHub
   alias HalC2.Subprocess.Durable
 
   @state_version 4
@@ -677,10 +679,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:reply, :ok, %{state | turn: nil, leftover: Map.delete(leftover, :hold)}}
   end
 
-  def handle_call(:interrupt, _from, %{turn: %{native_turn_id: turn_id}} = state)
+  def handle_call(:interrupt, from, %{turn: %{native_turn_id: turn_id}} = state)
       when is_binary(turn_id) do
     # Stopping a goal's turn pauses the goal first: Codex would start the next one.
-    state = pause_goal(state)
+    {state, goal} = ask_goal_paused(state)
 
     # Asked, not awaited: an app-server that does not answer (frozen, throttled by the
     # kernel) must not hold this runtime or the thread's later actions behind the stop
@@ -704,9 +706,17 @@ defmodule HalC2.Codex.ThreadRuntime do
       )
     end
 
+    # Answered before anything is written: a write the store holds must not have a stop
+    # Codex was asked for read as one that could not be delivered (hal-c2#4348). The
+    # runtime's own stops (`nil`) wait for no answer.
+    if from, do: GenServer.reply(from, :ok)
+
     # Codex may never end the turn, and a stopped one's questions are not the user's to
     # answer (upstream #30695).
-    {:reply, :ok, cancel_requests(%{state | interrupting: turn_id, stopped: true})}
+    state =
+      %{state | interrupting: turn_id, stopped: true} |> put_goal(goal) |> cancel_requests()
+
+    if from, do: {:noreply, state}, else: {:reply, :ok, state}
   end
 
   # Between turns, stopping the thread stops the commands it left running.
@@ -3759,7 +3769,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           }
 
         {"item/completed",
-         %{"item" => %{"type" => "fileChange", "id" => native, "changes" => [change | _]}}} ->
+         %{
+           "item" =>
+             %{"type" => "fileChange", "id" => native, "changes" => [_ | _] = changes} = item
+         }} ->
           %{
             entry
             | sub:
@@ -3767,8 +3780,8 @@ defmodule HalC2.Codex.ThreadRuntime do
                   entry.sub,
                   native,
                   "file_change",
-                  "completed",
-                  %{"fileName" => change["path"] || "file", "diffStr" => change["diff"] || ""}
+                  command_status(item),
+                  file_fields(changes)
                 )
           }
 
@@ -5690,21 +5703,27 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Pauses an active goal, so Codex starts no more turns for it; one it starts
   # before it hears of the pause is stopped (`goal_stop`).
-  defp pause_goal(%{goal: %{"status" => "active"}, conn: conn} = state) when conn != nil do
+  defp pause_goal(state) do
+    {state, goal} = ask_goal_paused(state)
+    put_goal(state, goal)
+  end
+
+  # Has Codex pause an active goal, and returns the goal as it then is, for `put_goal/2`.
+  defp ask_goal_paused(%{goal: %{"status" => "active"}, conn: conn} = state) when conn != nil do
     state = %{state | goal_stop: true}
     params = %{"threadId" => state.native_thread_id, "status" => "paused"}
 
     case safe_call(conn, "thread/goal/set", params) do
       {:ok, %{"goal" => goal}} ->
-        put_goal(state, Goals.from_codex(goal))
+        {state, Goals.from_codex(goal)}
 
       other ->
         Logger.warning("codex goal not paused: #{inspect(other)}")
-        state
+        {state, state.goal}
     end
   end
 
-  defp pause_goal(state), do: state
+  defp ask_goal_paused(state), do: {state, state.goal}
 
   defp safe_call(conn, method, params) do
     Connection.call(conn, method, params, 10_000)
@@ -6232,7 +6251,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         else:
           state
           |> ensure_item(native, :file, fields)
-          |> finish_item(native, command_status(item), &Map.merge(&1, fields))
+          |> finish_item(native, command_status(item), &FileDiff.put(&1, fields))
 
     Map.put(
       state,
@@ -6376,7 +6395,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # A change's fields: every file it touches is listed on the item (a rename under its
   # new path, with where it came from), not only the first, and `diffStr` carries every
-  # file's diff, as the clients render that one string. None for a change with no files.
+  # file's diff, as the clients render that one string, counted when it reads as a patch.
+  # None for a change with no files.
   defp file_fields([]), do: %{}
 
   defp file_fields(changes) do
@@ -6395,7 +6415,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Enum.map(fn {change, detail} -> file_diff(change, detail) end)
       |> Enum.join()
 
-    %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+    fields = %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+
+    case FileDiff.patch(diff, nil) do
+      {_diff, added, removed} ->
+        Map.merge(fields, %{"additions" => added, "deletions" => removed})
+
+      nil ->
+        fields
+    end
   end
 
   # Codex sends each change's `diff` without file headers: bare `@@` hunks for
@@ -6405,8 +6433,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # an add or delete has none of) and its content becomes a `+`/`-` hunk.
   defp file_diff(change, detail) do
     raw = if is_binary(change["diff"]), do: change["diff"], else: ""
-    path = detail["path"]
-    old = detail["oldPath"] || path
+    # Quoted as git quotes one, so that no path can start a header of its own.
+    new_path = GitHub.quote_path("b/" <> detail["path"])
+    old_path = GitHub.quote_path("a/" <> (detail["oldPath"] || detail["path"]))
 
     body =
       case detail["operation"] do
@@ -6419,9 +6448,9 @@ defmodule HalC2.Codex.ThreadRuntime do
       ""
     else
       """
-      diff --git a/#{old} b/#{path}
-      --- #{if detail["operation"] == "add", do: "/dev/null", else: "a/" <> old}
-      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: "b/" <> path}
+      diff --git #{old_path} #{new_path}
+      --- #{if detail["operation"] == "add", do: "/dev/null", else: old_path}
+      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: new_path}
       """ <> if(String.ends_with?(body, "\n"), do: body, else: body <> "\n")
     end
   end

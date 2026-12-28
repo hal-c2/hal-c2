@@ -73,6 +73,46 @@ defmodule HalC2.StreamsColdTest do
              })
   end
 
+  test "a file change of a run gone cold still gives its diff; one that holds text gives none" do
+    diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"
+
+    change = fn text ->
+      %{
+        "s" => %{
+          "runId" => "r0",
+          "threadId" => "th",
+          "type" => "file_change",
+          "status" => "completed",
+          "diffStr" => text
+        }
+      }
+    end
+
+    {:ok, _} =
+      Streams.commit("th", :thread, [
+        {"run", "r0", %{"s" => %{"id" => "r0", "ordinal" => 0, "status" => "running"}}},
+        {"turn-item", "r0-edit", change.(diff)},
+        {"turn-item", "r0-old", change.("The file a has been updated.")}
+      ])
+
+    {:ok, _} =
+      Streams.commit("th", :thread, [{"run", "r0", %{"s" => %{"status" => "completed"}}}])
+
+    for i <- 1..8, do: run("th", i, 3)
+    assert StreamState.get(Streams.state("th"), "turn-item")["r0-edit"] == nil
+
+    ask = fn id ->
+      HalC2.Orchestration.handle("orchestration.getFileChangeDiff", %{
+        "threadId" => "th",
+        "itemId" => id
+      })
+    end
+
+    assert ask.("r0-edit") == {:ok, %{"diff" => diff}}
+    assert {:error, %{"message" => "That tool call has no diff in this thread."}} = ask.("r0-old")
+    assert {:error, _} = ask.("gone")
+  end
+
   # ACP providers put a running command's output on the item and never write a tail.
   test "a running command with output on the item and no tail gives that output" do
     {:ok, _} =
@@ -169,6 +209,27 @@ defmodule HalC2.StreamsColdTest do
     expected = for {k, _, _} = row <- wire(whole(path, "th")), k in ~w(turn-item message), do: row
     held = for {k, _, _} = row <- first ++ paged, k in ~w(turn-item message), do: row
     assert Enum.sort(held) == Enum.sort(expected)
+  end
+
+  test "a client that holds runs in part pages cold ones back a piece at a time", %{path: path} do
+    for i <- 1..4, do: run("th", i, 5)
+    assert StreamState.get(Streams.state("th"), "turn-item")["r1-i1"] == nil
+
+    client = %{kinds: nil, window: {:items, 2}, tag: :w, partial: true}
+    :ok = Streams.subscribe("th", self(), nil, client)
+    first = snapshot(:w)
+    assert for({"turn-item", id, _} <- first, do: id) == ~w(r4-i4 r4-i5)
+
+    # Five items two at a time, for each of four runs, less the first open.
+    {paged, pages} = page_parts("th", :w, [], 0)
+    assert pages == 11
+
+    # A row a later page brings again, to say where the new ones go, is the same row.
+    held = Enum.uniq(first ++ paged)
+    expected = for {k, _, _} = row <- wire(whole(path, "th")), k in ~w(turn-item message), do: row
+
+    assert Enum.sort(for {k, _, _} = row <- held, k in ~w(turn-item message), do: row) ==
+             Enum.sort(expected)
   end
 
   test "a change to a cold entity reaches clients and outlives a restart", %{path: path} do
@@ -825,6 +886,21 @@ defmodule HalC2.StreamsColdTest do
     :ok = Server.more(id, self(), 2, tag)
     {rows, floor} = page(tag, [])
     if floor == nil, do: acc ++ rows, else: page_all(id, tag, acc ++ rows)
+  end
+
+  # The pages of a client that holds runs in part, until it has the thread's start.
+  defp page_parts(id, tag, acc, pages) do
+    :ok = Server.more(id, self(), 2, tag)
+
+    receive do
+      {:hal_c2_stream, {^id, ^tag}, {:page, _, rows, nil, :done, nil}} ->
+        {acc ++ rows, pages + 1}
+
+      {:hal_c2_stream, {^id, ^tag}, {:page, _, rows, _, :done, _}} ->
+        page_parts(id, tag, acc ++ rows, pages + 1)
+    after
+      1_000 -> flunk("no page")
+    end
   end
 
   defp page(tag, acc) do

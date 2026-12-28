@@ -53,7 +53,7 @@ const URL_PATTERN =
   /https?:\/\/[^\s"'`<>\u3001-\u3003\u3008-\u3011\u3014-\u301f\u3030\u303d\uff01-\uff0f\uff1a-\uff20\uff3b-\uff3d\uff3f\uff40\uff5b-\uff65]+/giu;
 const FILE_PATH_PATTERN =
   /(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/]|\\\\)[^\s"'`<>]+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+(?::\d+){0,2}/g;
-const TRAILING_PUNCTUATION = ".,;!?";
+const TRAILING_PUNCTUATION = ".,;!?،؛؟۔";
 
 /** Without the punctuation that ends a sentence, and the closing brackets nothing in it opened. */
 function trimClosingDelimiters(value: string): string {

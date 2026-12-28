@@ -317,6 +317,19 @@ fn finish_turn_with(world: &mut World, files: Vec<Json>) -> Outcome {
     Ok(())
 }
 
+/// The folder rows of the changed files, by the name each shows.
+fn folder_names(world: &World, brick: Brick) -> Vec<String> {
+    let mut names: Vec<String> = drawn_all(world, brick, "changedFolder")
+        .into_iter()
+        .map(|item| text(&model_data(world, item)["name"]))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A POSIX file name with a literal backslash in it (upstream #35075).
+const BACKSLASH_FILE: &str = "weird\\name.ts";
+
 fn changed(path: &str, additions: i64, deletions: i64) -> Json {
     json!({"path": path, "kind": "modified", "additions": additions, "deletions": deletions})
 }
@@ -1177,6 +1190,54 @@ fn register_changed(steps: &mut Steps) {
                 model_data(world, folder)["expanded"] != json!(true) && files.len() == 1,
                 "the card lists {}",
                 files.join(", ")
+            );
+            Ok(())
+        },
+    );
+    // A backslash is part of a POSIX file's name, never a folder boundary:
+    // git writes "/" on every platform, so the Changes tree splits on that
+    // alone (packages/qml/HalC2/Bricks/js/changedFilesTree.js).
+    steps.step(
+        "a checkpoint diff on POSIX touches a file whose name contains a literal backslash",
+        |world, _, _| {
+            finish_turn_with(
+                world,
+                vec![changed("src/cart.ts", 2, 0), changed(BACKSLASH_FILE, 3, 1)],
+            )
+        },
+    );
+    steps.step("the user views the Changes tree", |world, _, _| {
+        let brick = thread_brick(world)?;
+        world.wait_for("the changed files", move |w| {
+            !changed_rows(w, brick, "changedFile").is_empty()
+        })
+    });
+    steps.step(
+        "the file appears as a single file entry rather than splitting at the backslash into \
+         nested folders",
+        |world, _, _| {
+            let brick = thread_brick(world)?;
+            // "src" is the only folder; the backslashed name is one root file.
+            let wanted = vec!["src".to_owned()];
+            world.wait_for_with(
+                {
+                    let wanted = wanted.clone();
+                    move |w| folder_names(w, brick) == wanted
+                },
+                move |w| {
+                    format!(
+                        "only the folder \"src\"; the card lists the folders {} and the files {}",
+                        folder_names(w, brick).join(", "),
+                        changed_rows(w, brick, "changedFile").join(", ")
+                    )
+                },
+            )?;
+            let file = changed_row(world, "changedFile", BACKSLASH_FILE)?;
+            let row = model_data(world, file);
+            expect!(
+                row["depth"] == json!(0) && text(&row["path"]) == BACKSLASH_FILE,
+                "the file is listed as {}",
+                show(&row)
             );
             Ok(())
         },

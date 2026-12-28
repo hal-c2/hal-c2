@@ -702,7 +702,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context
     |> World.numbered_run(thread, 1, "completed")
     |> World.add_item(thread, "kept", "user_message", "run-1")
-    |> World.numbered_run(thread, 2, "cancelled")
+    |> World.numbered_run(thread, 2, "cancelled", %{"startedAt" => nil})
     |> World.add_item(thread, "gone-1", "user_message", "run-2", %{
       "inputIntent" => "queued_turn"
     })
@@ -1507,7 +1507,12 @@ defmodule HalC2.Steps.Orchestration.Projections do
   # the socket leaves out or cuts.
   @reported [
     {"turn-item", "change-1",
-     %{"type" => "file_change", "fileName" => "a.txt", "diffStr" => "@@ -0,0 +1 @@\n+write a.txt"}},
+     %{
+       "type" => "file_change",
+       "fileName" => "a.txt",
+       "diffStr" =>
+         "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+write a.txt\n"
+     }},
     {"turn-item", "output-1",
      %{"type" => "command_execution", "input" => "mix test", "output" => "log\n"}},
     {"turn-item", "result-1",
@@ -1539,6 +1544,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
     {frames, client} = context |> World.client() |> Mc.sub(41, shape(id)) |> until_live([])
     assert %{"fileName" => "a.txt"} = change = held(frames, "turn-item", "change-1")
     refute Map.has_key?(change, "diffStr")
+    assert change["hasDiff"]
     assert held(frames, "turn-item", "output-1")["output"] == nil
     assert held(frames, "turn-item", "result-1")["output"] == nil
     refute Map.has_key?(held(frames, "context-handoff", "handoff-1"), "history")
@@ -1546,13 +1552,11 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context |> World.put_client(client) |> Map.put(:thread, thread)
   end
 
-  # As the clients show one: the diff of the turn that made it.
   step "a client asks for that change's diff", context do
     {result, context} =
-      World.call!(context, "orchestration.getTurnDiff", %{
+      World.call!(context, "orchestration.getFileChangeDiff", %{
         "threadId" => World.thread_id(context, context.thread),
-        "fromTurnCount" => 0,
-        "toTurnCount" => 1
+        "itemId" => "change-1"
       })
 
     Map.put(context, :diff, result["diff"])

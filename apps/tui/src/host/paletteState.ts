@@ -227,6 +227,25 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
         keywords: "vim editor compose",
         action: "composer.editor.open",
       },
+      {
+        id: "stash",
+        title: "Stash this prompt",
+        keyOf: "composer.stash",
+        keywords: "draft save later set aside",
+        action: "composer.stash",
+      },
+      {
+        id: "stash-restore",
+        title: "Restore a stashed prompt",
+        keywords: "draft stash list bring back",
+        action: "composer.stash.menu",
+      },
+      {
+        id: "stash-delete",
+        title: "Delete a stashed prompt",
+        keywords: "draft stash remove",
+        action: "composer.stash.delete",
+      },
     );
   }
   if (context.threadId !== null && context.hasProposedPlan) {
@@ -371,7 +390,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   if (composing && context.referenceCount > 0) {
     list.push({
       id: "remove-reference",
-      title: "Remove last file reference",
+      title: "Remove last file or model reference",
       keywords: "mention chip context",
       action: "composer.reference.remove",
     });

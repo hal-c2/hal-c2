@@ -2016,6 +2016,15 @@ const WsOrchestrationV2GetCommandOutputRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetFileChangeDiffRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff,
+  {
+    payload: OrchestrationV2RpcSchemas.getFileChangeDiff.input,
+    success: OrchestrationV2RpcSchemas.getFileChangeDiff.output,
+    error: Schema.Union([OrchestrationGetTurnDiffError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2SearchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThread, {
   payload: OrchestrationV2RpcSchemas.searchThread.input,
   success: OrchestrationV2RpcSchemas.searchThread.output,
@@ -3012,6 +3021,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2GetCommandOutputRpc,
+  WsOrchestrationV2GetFileChangeDiffRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,

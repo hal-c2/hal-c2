@@ -721,10 +721,12 @@ defmodule HalC2.PullRequests do
               do: {item, at}
 
         # The rows the host answered for, on this page or one before: a remembered copy,
-        # which may be older, adds nothing to them.
+        # which may be older, adds nothing to them. The page leaves out those sent before
+        # at the boundary, and the next cursor, past it, no longer has them in `seen`.
         answered =
           MapSet.new(
-            Enum.map(page.items, & &1["number"]) ++ if(cursor, do: cursor.answered, else: [])
+            Enum.map(page.items, & &1["number"]) ++
+              if(cursor, do: cursor.seen ++ cursor.answered, else: [])
           )
 
         remembered = remembered_matches(project, opts)

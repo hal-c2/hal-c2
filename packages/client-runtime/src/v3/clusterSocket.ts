@@ -163,6 +163,19 @@ export interface ClusterSocketStatus {
   readonly silent?: boolean;
 }
 
+/**
+ * How the MC says a window starts inside a run (`HalC2.Streams.View`): the rows of `run`
+ * created `from` that event on are held, with the few older ones to `keep`; `items` of
+ * its turn items are not. A client names it again to resume, and reads only `run` and
+ * `items` of it.
+ */
+export interface WindowCut {
+  readonly run: string;
+  readonly from: number;
+  readonly keep: ReadonlyArray<string>;
+  readonly items: number;
+}
+
 interface Subscription {
   readonly shape: Shape;
   readonly onFrame: (frame: ShapeFrame) => void;
@@ -175,6 +188,8 @@ interface Subscription {
    */
   readonly windowItems?: number;
   floor?: number | null;
+  /** The run at `floor`, when it is held in part. */
+  cut?: WindowCut | undefined;
   handle?: string;
   /** Items of a `more` the MC has not finished answering; asked again after a resubscription. */
   pendingMore?: number;
@@ -192,6 +207,7 @@ interface Subscription {
 export interface StreamResumePoint {
   readonly offset: number;
   readonly floor: number | null | undefined;
+  readonly cut?: WindowCut | undefined;
   readonly handle: string | undefined;
 }
 
@@ -322,9 +338,10 @@ export class ClusterSocket {
   /**
    * Subscribes to a thread stream as its newest `items` turn items (`page` frames
    * answer `more`). The folded thread can be shorter than the thread; `snapshot`
-   * and `page` frames say where it starts. `floor` opens the window a client already
-   * held (a replaced session's) at that run instead (null: all of the thread);
-   * `resume` carries on from where another socket's subscription was.
+   * and `page` frames say where it starts, which can be inside a run (`cut`). `floor`
+   * opens the window a client already held (a replaced session's) at that run instead,
+   * whole (null: all of the thread); `resume` carries on from where another socket's
+   * subscription was.
    */
   subscribeWindow(
     shape: StreamShape,
@@ -339,7 +356,7 @@ export class ClusterSocket {
       onFrame,
       offset: resume?.offset ?? null,
       windowItems: items,
-      ...(window === undefined ? {} : { floor: window }),
+      ...(window === undefined ? {} : { floor: window, cut: resume?.cut }),
       ...(resume?.handle === undefined ? {} : { handle: resume.handle }),
     });
   }
@@ -377,7 +394,12 @@ export class ClusterSocket {
       resumePoint: () =>
         subscription.offset === null
           ? null
-          : { offset: subscription.offset, floor: subscription.floor, handle: subscription.handle },
+          : {
+              offset: subscription.offset,
+              floor: subscription.floor,
+              cut: subscription.cut,
+              handle: subscription.handle,
+            },
     };
   }
 
@@ -474,7 +496,10 @@ export class ClusterSocket {
     if (typeof frame.handle === "string") subscription.handle = frame.handle;
     const floor = frame.floor;
     const holdsFloor = frame.t === "snapshot" || (frame.t === "page" && frame.done === true);
-    if (holdsFloor && (typeof floor === "number" || floor === null)) subscription.floor = floor;
+    if (holdsFloor && (typeof floor === "number" || floor === null)) {
+      subscription.floor = floor;
+      subscription.cut = frame.cut as WindowCut | undefined;
+    }
     if (frame.t === "page" && frame.done === true) delete subscription.pendingMore;
     if (frame.t === "page" && frame.done === true && typeof frame.offset === "number") {
       subscription.offset = Math.max(subscription.offset ?? 0, frame.offset);
@@ -530,11 +555,15 @@ export class ClusterSocket {
       id,
       shape: subscription.shape,
       offset,
-      window:
-        subscription.floor === undefined
+      window: {
+        ...(subscription.floor === undefined
           ? { items: subscription.windowItems }
-          : { floor: subscription.floor },
-      ...(offset !== null && subscription.handle !== undefined
+          : { floor: subscription.floor, cut: subscription.cut }),
+        // An MC that does not know it answers with whole runs.
+        partial: true,
+      },
+      // A cut counts events of one log, so it is never named without that log.
+      ...((offset !== null || subscription.cut !== undefined) && subscription.handle !== undefined
         ? { handle: subscription.handle }
         : {}),
     });

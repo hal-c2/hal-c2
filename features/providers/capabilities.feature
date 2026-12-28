@@ -187,7 +187,7 @@ Feature: Provider capabilities
     Then they appear in the child's thread
     And the parent receives only the child's result
 
-  @shared @backlog-mc @backlog-desktop @backlog-mobile @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An ACP edit carries its replaced lines
     Given an ACP agent edits a file by giving the old text and the new text
     When the user looks at the change

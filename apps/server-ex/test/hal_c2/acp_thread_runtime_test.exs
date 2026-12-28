@@ -223,6 +223,32 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       assert {"file_change", "completed", %{"additions" => 4, "deletions" => 1}} =
                ThreadRuntime.child_item(edit, %{})
     end
+
+    test "a file change keeps the diff of every file, and the text beside them as its output" do
+      block = &%{"type" => "diff", "path" => &1, "oldText" => "a\n", "newText" => "b\n"}
+      text = %{"type" => "content", "content" => %{"type" => "text", "text" => "Changed both."}}
+
+      edit = %{
+        "kind" => "edit",
+        "status" => "completed",
+        "locations" => [%{"path" => "a.ex"}],
+        "content" => [block.("a.ex"), text, block.("b.ex")]
+      }
+
+      assert {"file_change", "completed", %{"output" => "Changed both."} = fields} =
+               ThreadRuntime.child_item(edit, %{})
+
+      assert %{"additions" => 2, "deletions" => 2, "diffStr" => diff} = fields
+      assert diff =~ "+++ b/a.ex\n" and diff =~ "+++ b/b.ex\n"
+
+      # A refused edit says why; its text is never taken for a diff.
+      failed = %{edit | "status" => "failed", "content" => [text]}
+
+      assert {_, "failed", %{"failure" => "Changed both."} = fields} =
+               ThreadRuntime.child_item(failed, %{})
+
+      refute is_map_key(fields, "diffStr")
+    end
   end
 
   # OpenCode's steering keys on the instance's driver, not on the id "opencode":

@@ -11,7 +11,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
   """
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{Entities, TurnWriter}
+  alias HalC2.Orchestration.{Entities, FileDiff, TurnWriter}
 
   @terminal ~w(completed failed interrupted cancelled)
   # Work open in a child thread; pending is a workflow's agent still to start.
@@ -43,6 +43,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
     prompt = task["prompt"] || ""
     parent_state = stream(ids.thread)
     parent = parent_state |> StreamState.get("thread") |> Map.get(ids.thread, %{})
+    run = StreamState.get(parent_state, "run")[ids.run]
     ordinal = length(StreamState.list(parent_state, "subagent")) + 1
 
     HalC2.Streams.transact(ids.thread, :thread, fn state ->
@@ -113,7 +114,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
           "title" => title(parent["title"] || "", task["title"], prompt, ordinal),
           "modelSelection" => child_selection(parent["modelSelection"], task),
           "runtimeMode" => parent["runtimeMode"],
-          "interactionMode" => parent["interactionMode"],
+          "interactionMode" => Entities.in_run(parent, run)["interactionMode"],
           "createdBy" => "agent",
           "creationSource" => "provider"
         },
@@ -539,12 +540,12 @@ defmodule HalC2.Orchestration.NativeSubagent do
 
           # An item that had ended (`finish/4` cut it short) is heard of no more.
           %{"status" => was} when was in @terminal ->
-            {[Orchestration.upsert(state, "turn-item", item_id, &Map.merge(&1, put)), message],
+            {[Orchestration.upsert(state, "turn-item", item_id, &FileDiff.put(&1, put)), message],
              nil}
 
           stored ->
-            {[Orchestration.upsert(state, "turn-item", item_id, &Map.merge(&1, put)), message],
-             Map.merge(stored, put)}
+            {[Orchestration.upsert(state, "turn-item", item_id, &FileDiff.put(&1, put)), message],
+             FileDiff.put(stored, put)}
         end
 
       {Enum.filter(changes, &is_tuple/1), stored}

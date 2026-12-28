@@ -357,6 +357,25 @@ describe("orchestration V2 contracts", () => {
     expect(() => decode({ ...file, path: "" })).toThrow();
   });
 
+  // hal-c2#4315. A client that leaves it out decodes as before (the command below).
+  it("reads the mode a message was sent in", () => {
+    const message = {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "command-1",
+      threadId: "thread-1",
+      messageId: "message-1",
+      text: "hello",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+    };
+    expect(decodeOrchestrationV2Command({ ...message, interactionMode: "plan" })).toMatchObject({
+      interactionMode: "plan",
+    });
+    expect("interactionMode" in decodeOrchestrationV2Command(message)).toBe(false);
+  });
+
   it("decodes command and domain event shapes for command-to-projection tests", () => {
     const command = decodeOrchestrationV2Command({
       type: "message.dispatch",
@@ -846,6 +865,17 @@ describe("orchestration V2 contracts", () => {
       latestLocalTurnOrdinal: 1,
       payloadBudgetExceeded: false,
     });
+    expect(boundedSnapshot).not.toHaveProperty("partialRun");
+
+    const startsInsideRun = decodeOrchestrationV2ThreadStreamItem({
+      kind: "snapshot",
+      snapshotSequence: 12,
+      projection,
+      historyCursor: "3",
+      hasMoreHistory: true,
+      partialRun: { runId: "run-3", missingItems: 450 },
+    });
+    expect(startsInsideRun).toMatchObject({ partialRun: { runId: "run-3", missingItems: 450 } });
   });
 
   it("decodes orchestration lifecycle turn items for compaction, handoff, and fork UI", () => {

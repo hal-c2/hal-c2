@@ -263,7 +263,7 @@ Feature: Moving through a thread and following links
   # Upstream #26240: long tool histories filled the first window before the latest user message,
   # so that prompt was missing. The latest user message is always loaded, large finished work
   # groups load when expanded, and loading earlier pages on until it reaches a user message.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: A thread whose last turn ran many tools opens with the user's last message
     Given the last turn of "Fix login" ran 600 tool calls after the user's message
     When the user opens "Fix login"
@@ -271,7 +271,7 @@ Feature: Moving through a thread and following links
     And the turn's work is shown folded, with up to 150 of its items loaded
 
   # Upstream #26240
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A large folded work group loads its items when it is expanded
     Given a finished turn of "Fix login" holds more work items than were loaded
     When the user expands its work
@@ -280,14 +280,14 @@ Feature: Moving through a thread and following links
     And a failed load can be retried
 
   # Upstream #26240
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Loading earlier turns goes on until it reaches a user message
     Given the turns loaded in "Fix login" start in the middle of a long run of tool calls
     When the user loads earlier turns once
     Then earlier history keeps loading, a bounded page at a time, until the user message that started the run
 
   # Upstream #25754: on a remote connection, loading older history held up Send and Stop.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Send and Stop do not wait for earlier turns to load
     Given the user is loading earlier turns of "Fix login" over a slow connection
     When the user stops the running turn and sends "try again"
@@ -1023,7 +1023,7 @@ Feature: Moving through a thread and following links
     Then the scratch file opens
     And a shortened path that names no file stays plain text
   # Upstream #24417: clicking Load earlier turns on an older agent-started run that spanned several activity-only pages loaded only one page.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Loading earlier turns continues past activity-only pages of an agent-started run in one click
     Given an older completed agent-started run spans several activity-only history pages before its turn start
     When the user clicks "Load earlier turns" once
@@ -1048,7 +1048,7 @@ Feature: Moving through a thread and following links
   # Upstream #35405: on a long agent-started thread whose initial snapshot did not fold work,
   # clicking "Load earlier turns" looked up the cursor in the folded page, missed it, and dropped
   # the entire middle of the thread.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: Loading earlier turns on a long agent-started thread does not drop the middle
     Given a long thread was started by an agent with no user turn and has earlier messages and work rows
     When the user clicks "Load earlier turns" from the initial snapshot

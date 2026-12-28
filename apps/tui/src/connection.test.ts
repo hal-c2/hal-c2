@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import * as DateTime from "effect/DateTime";
 
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -6,6 +7,7 @@ import * as NodePath from "node:path";
 import {
   buildThreadReplyTurn,
   buildThreadCreationBootstrap,
+  historyToPage,
   buildTuiRuntime,
   connectionWasLost,
   makeTuiClient,
@@ -69,6 +71,31 @@ describe("makeTuiClient warm thread registry", () => {
     const client = makeTuiClient(f.runtime);
     client.subscribeThread(tid("A"), () => {});
     expect(client.peekThread(tid("A"))).toBeNull();
+  });
+});
+
+describe("the paging state of a thread", () => {
+  const history = {
+    hasMoreHistory: true,
+    loading: false,
+    error: null,
+    partialRun: { runId: "run-2", missingItems: 450 },
+  } as unknown as Parameters<typeof historyToPage>[0];
+  const runs = (status: string) =>
+    [
+      { id: "run-2", status, startedAt: DateTime.makeUnsafe("2026-12-28T09:00:00.000Z") },
+    ] as unknown as Parameters<typeof historyToPage>[1];
+
+  it("Given history that starts inside a turn, then it says which one, since when and how much is missing", () => {
+    expect(historyToPage(history, runs("completed")).partialTurn).toEqual({
+      turnId: "run-2",
+      missing: 450,
+      startedAt: "2026-12-28T09:00:00.000Z",
+    });
+  });
+
+  it("Given the turn was rolled back, then there is nothing of it to load", () => {
+    expect(historyToPage(history, runs("rolled_back")).partialTurn).toBeNull();
   });
 });
 
@@ -369,9 +396,9 @@ describe("a file uploaded to the MC", () => {
 });
 
 describe("sendReply", () => {
-  // The turn runs with the thread's own access and mode: a message that waited for its
-  // files cannot bring back what the thread had when it was written.
-  it("Given a thread as it was once, when a reply is sent, then it names no access or mode", async () => {
+  // The turn runs with the thread's own access, so a message that waited for its files cannot
+  // bring back what the thread had when it was written; its mode is the one it was sent in.
+  it("Given a thread as it was once, when a reply is sent, then it names its mode and no access", async () => {
     const commands: Record<string, unknown>[] = [];
     const client = clientOver(
       {
@@ -389,10 +416,9 @@ describe("sendReply", () => {
       [],
     );
     expect(commands).toMatchObject([
-      { type: "message.dispatch", threadId: "t1", text: "review this" },
+      { type: "message.dispatch", threadId: "t1", text: "review this", interactionMode: "plan" },
     ]);
     expect(Object.keys(commands[0]!)).not.toContain("runtimeMode");
-    expect(Object.keys(commands[0]!)).not.toContain("interactionMode");
   });
 });
 

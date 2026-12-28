@@ -45,6 +45,15 @@ fn question_shown_now(world: &World) -> String {
     }
 }
 
+/// Whether the composer a step showed is offering an approval.
+fn approval_shown_now(world: &World) -> bool {
+    let Some(brick) = crate::steps::composer_brick::composer_brick_now(world) else {
+        return false;
+    };
+    composer_part_now(world, "approvalOption-accept")
+        .is_some_and(|option| brick.flag(world, option, "visible"))
+}
+
 fn expect_question_shown(world: &mut World, wanted: &str) -> Outcome {
     composer_brick(world)?;
     let wanted = wanted.to_owned();
@@ -1188,6 +1197,38 @@ pub fn register(steps: &mut Steps) {
             "the question card shows \"{}\"",
             question_shown_now(world)
         );
+        Ok(())
+    });
+    // News out of order: the resolution reaches the client before the call's
+    // row does, and the row must not offer an answer to a closed request.
+    steps.step(
+        "the client hears that an approval was resolved before it hears that it was asked",
+        |world, _, _| {
+            let id = format!("request-{}", world.mc.part::<FakeStreams>().ordinal + 1);
+            stream::set(
+                world,
+                "runtime-request",
+                &id,
+                json!({"id": id, "status": "resolved",
+                       "responseCapability": {"type": "live"}}),
+            )?;
+            world.sync()?;
+            stream::add_item(
+                world,
+                "approval_request",
+                json!({"requestId": id, "status": "waiting",
+                       "requestKind": "command", "prompt": "npm test"}),
+            )?;
+            world.sync()
+        },
+    );
+    steps.step("the approval is not offered to the user", |world, _, _| {
+        expect!(
+            listed(world, "approvals").is_empty(),
+            "the turn is {}",
+            show(&turn(world))
+        );
+        expect!(!approval_shown_now(world), "the approval is on screen");
         Ok(())
     });
     steps.step(

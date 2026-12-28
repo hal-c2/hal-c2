@@ -431,15 +431,20 @@ step("the user drags across text in the timeline", async (ctx: MouseWorld & Thre
   const at = await findOnScreen(ctx, "quick brown fox");
   if (!at) throw new Error(`the message is not on screen:\n${await snapshot(ctx)}`);
   ctx.dispatchedBefore = ctx.dispatched!.length;
-  await ctx.app!.mockMouse.drag(at.x, at.y, at.x + "quick brown fox".length, at.y);
+  await ctx.app!.mockMouse.drag(at.x, at.y, at.x + "quick brown fox".length - 1, at.y);
   await settleWorld(ctx);
 });
 
 step("the terminal's native text selection works", (ctx: MouseWorld) => {
   // Pointer motion is never reported, so the terminal keeps drag-selection;
-  // a drag inside the client selects text rather than acting.
+  // a drag inside the client selects and copies text rather than acting.
   expect(TUI_RENDERER_CONFIG.enableMouseMovement).toBe(false);
-  expect(ctx.dispatched!.slice(ctx.dispatchedBefore)).toEqual([]);
+  expect(ctx.dispatched!.slice(ctx.dispatchedBefore)).toEqual([
+    {
+      action: "timeline.copy",
+      payload: { text: "quick brown fox", key: "selection", label: "Selection" },
+    },
+  ]);
   expect(ctx.app!.renderer.getSelection()?.getSelectedText()).toContain("quick brown fox");
 });
 

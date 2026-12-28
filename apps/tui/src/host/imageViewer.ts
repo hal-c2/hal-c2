@@ -8,14 +8,19 @@ import { attachmentSize, FALLBACK_CELL_PIXELS, type CellPixels } from "./timelin
  * Published under `imageViewer` (null when closed): an image attachment open
  * full size in the conversation pane's place (ImageLightbox), `columns` ×
  * `rows` cells with the image's aspect kept. Esc or a click closes it
- * (`image.close`).
+ * (`image.close`); one of several steps to the others (`image.previous`,
+ * `image.next`).
  */
 export interface TuiImageViewerState {
   readonly id: string;
   /** `name · 12 KB`, the name clipped to leave room for the hint. */
   readonly title: string;
   readonly hint: string;
-  readonly source: Uint8Array;
+  /** Its place among the images shown together, as `2 of 4`; null for one on its own. */
+  readonly position: string | null;
+  /** What stands in the place of an image that is not there to draw; null once it is. */
+  readonly note: string | null;
+  readonly source: Uint8Array | null;
   readonly columns: number;
   readonly rows: number;
 }
@@ -51,30 +56,49 @@ export function fitImageToCells(input: {
 // The viewer's border and header row.
 const VIEWER_CHROME_COLUMNS = 4;
 const VIEWER_CHROME_ROWS = 4;
+/** The previous and next buttons on either side of the position. */
+const STEP_BUTTONS_COLUMNS = 7;
 
 export function buildImageViewerState(input: {
   readonly attachment: { readonly id: string; readonly name: string; readonly sizeBytes: number };
-  readonly image: ImagePreview;
+  /** The decoded image, or why there is none to draw. */
+  readonly image: ImagePreview | "loading" | "unavailable";
+  readonly position?: string | null;
   /** The conversation pane the preview fills. */
   readonly size: TuiSize;
   readonly cellPixels: CellPixels | null;
 }): TuiImageViewerState {
   const cell = input.cellPixels ?? FALLBACK_CELL_PIXELS;
-  const fitted = fitImageToCells({
-    imageWidth: input.image.imageWidth,
-    imageHeight: input.image.imageHeight,
-    maxColumns: input.size.columns - VIEWER_CHROME_COLUMNS,
-    maxRows: input.size.rows - VIEWER_CHROME_ROWS,
-    cellWidth: cell.width,
-    cellHeight: cell.height,
-  });
+  const image = typeof input.image === "string" ? null : input.image;
+  const fitted = image
+    ? fitImageToCells({
+        imageWidth: image.imageWidth,
+        imageHeight: image.imageHeight,
+        maxColumns: input.size.columns - VIEWER_CHROME_COLUMNS,
+        maxRows: input.size.rows - VIEWER_CHROME_ROWS,
+        cellWidth: cell.width,
+        cellHeight: cell.height,
+      })
+    : { columns: 0, rows: 0 };
+  const position = input.position ?? null;
+  const steps = position === null ? 0 : position.length + STEP_BUTTONS_COLUMNS;
   const hint = input.size.columns >= 48 ? "Esc / click to close" : "Esc close";
-  const metadataWidth = Math.max(4, input.size.columns - hint.length - 9);
+  const metadataWidth = Math.max(4, input.size.columns - hint.length - steps - 9);
   return {
     id: input.attachment.id,
-    title: `${clip(input.attachment.name, metadataWidth)} · ${attachmentSize(Math.max(1024, input.attachment.sizeBytes))}`,
+    title:
+      input.attachment.sizeBytes > 0
+        ? `${clip(input.attachment.name, metadataWidth)} · ${attachmentSize(Math.max(1024, input.attachment.sizeBytes))}`
+        : clip(input.attachment.name, metadataWidth),
     hint,
-    source: input.image.source,
+    position,
+    note:
+      input.image === "loading"
+        ? "Loading image…"
+        : input.image === "unavailable"
+          ? "This image could not be loaded"
+          : null,
+    source: image?.source ?? null,
     ...fitted,
   };
 }

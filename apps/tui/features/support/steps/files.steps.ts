@@ -20,6 +20,7 @@ import { plannerViewOpener } from "./planner.steps.ts";
 import { reviewLinkOpener } from "./plugins-code-review-reviews.steps.ts";
 import { spacePageOpener } from "./space.steps.ts";
 import { openRevertPicker } from "./timeline.steps.ts";
+import { servedThreadOpener } from "./timeline-history.steps.ts";
 import { boot, findObject, pressKey, settle, useClient, type World } from "../world.ts";
 
 export interface FilesWorld extends World {
@@ -299,11 +300,14 @@ step("the tree groups them into the same folders as forward slashes", async (ctx
 // --- Opening files -----------------------------------------------------------------
 
 // One step for every "the user opens …": the revert picker by its palette title, a Space's
-// page by its title, a planner view by its name, a limited thread by its title, else a file.
+// page by its title, a planner view by its name, a limited thread or one its MC serves by
+// its title, else a file.
 step("the user opens {string}", (ctx: FilesWorld, label: string) => {
   if (label === "Revert to checkpoint…") return openRevertPicker(ctx);
   const limited = limitedThreadOpener(ctx, label);
   if (limited) return limited();
+  const served = servedThreadOpener(ctx, label);
+  if (served) return served();
   const page = spacePageOpener(ctx, label);
   if (page) return page();
   const view = plannerViewOpener(ctx, label);

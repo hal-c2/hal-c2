@@ -644,7 +644,10 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # PATH prints.
   defp reviewer(context, dir) do
     File.mkdir_p!(dir)
-    File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
+    support = Path.expand("../../support", __DIR__)
+    File.cp!(Path.join(support, "fake_claude.py"), Path.join(dir, "fake.py"))
+    # What it imports.
+    File.cp!(Path.join(support, "fake_codex_images.py"), Path.join(dir, "fake_codex_images.py"))
     claude = Path.join(dir, "claude")
     mise = Map.get(context, :mise, %{config: "/none", state: "/none"})
     cargo = Map.get(context, :cargo, "/none")

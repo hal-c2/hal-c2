@@ -16,6 +16,7 @@ import {
   plainText,
   sliceChunks,
   styled,
+  withLinkLabels,
   wrapChunks,
 } from "./styledText.ts";
 
@@ -494,6 +495,11 @@ describe("inlineMarkdown", () => {
     expect(file("notes/README.md#install")).toBe("notes/README.md:null");
     expect(file("app/(shop)/a%23b.ts")).toBe("app/(shop)/a#b.ts:null");
     expect(file("node_modules/@scope/pkg/index.ts")).toBe("node_modules/@scope/pkg/index.ts:null");
+    expect(file("http.ts:42-64")).toBe("http.ts:42");
+    // Windows' separators, but not Markdown's escapes nor a full path's.
+    expect(file(String.raw`src\app\main.ts:3`)).toBe("src/app/main.ts:3");
+    expect(file(String.raw`my\_file.ts`)).toBe("my_file.ts:null");
+    expect(file(String.raw`C:\work\a.ts`)).toBe(String.raw`C:\work\a.ts:null`);
     for (const other of [
       "https://a.dev/x.md",
       "https://a.dev:80",
@@ -511,6 +517,36 @@ describe("inlineMarkdown", () => {
       expect(file(other)).toBeNull();
     const chips = inlineMarkdown("[[id].tsx](a/[id].tsx) ![x](a.png) [y](b.dev/)", THEME);
     expect(chips.flatMap((part) => (chipFile(part) ? [part.text] : []))).toEqual(["[id].tsx"]);
+  });
+
+  it("makes a chip of inline code that cites a file's line, and of no other code", () => {
+    const chip = (code: string) => {
+      const [part] = inlineMarkdown(`\`${code}\``, THEME);
+      const file = chipFile(part!);
+      return file && `${part!.text} ${file.path}:${file.line}`;
+    };
+    expect(chip("src/app.ts:12")).toBe("src/app.ts:12 src/app.ts:12");
+    expect(chip("src/http.ts:42-64")).toBe("http.ts L42–64 src/http.ts:42");
+    expect(chip("http.ts#L42-L64")).toBe("http.ts L42–64 http.ts:42");
+    expect(chip("./bin/run:12")).toBe("./bin/run:12 bin/run:12");
+    expect(chip("docs/README:12")).toBe("docs/README:12 docs/README:12");
+    for (const other of [
+      "src/app.ts",
+      "I/W217:220",
+      "bin/run:12",
+      "localhost:3000",
+      "example.com:443",
+      "www.example.org:80",
+      "me@example.co:22",
+      "http://a.dev:80",
+      "a.ts:1 b.ts:2",
+      "1.5:2",
+      "//host/a.ts:3",
+    ])
+      expect(chip(other)).toBeNull();
+    // A link's label opens what the link names, whatever it cites.
+    const [label] = inlineMarkdown("[`src/app.ts:12`](https://a.dev)", THEME);
+    expect(chipFile(label!)).toBeNull();
   });
 
   it("keeps a Windows destination's backslashes and decodes its character references once", () => {
@@ -615,5 +651,110 @@ describe("sliceChunks", () => {
     expect(plainText(sliceChunks(text, 2, 4))).toBe("cdef");
     expect(plainText(sliceChunks(text, 6, 10))).toBe("gh");
     expect(plainText(sliceChunks(text, 20, 4))).toBe("");
+  });
+});
+
+describe("what a reply's blocks say", () => {
+  const blocks = (markdown: string, typed = false) =>
+    markdownBlockLines(
+      linkifyTimelineUrls(markdown),
+      THEME,
+      20,
+      false,
+      undefined,
+      undefined,
+      typed,
+    ).map((line) => plainText(line.text));
+
+  it("numbers an agent's list as Markdown does, and leaves a person's as they typed it", () => {
+    expect(blocks("1. a\n1. b\n1. c")).toEqual(["1. a", "2. b", "3. c"]);
+    expect(blocks("3. a\n5. b", true)).toEqual(["3. a", "5. b"]);
+  });
+
+  it("draws a fold open under its summary, and leaves the tags in code and in what is typed", () => {
+    const fold = "<details>\n<summary>More</summary>\n\nInside\n\n</details>\nAfter";
+    expect(blocks(fold)).toEqual(["▾ More", "", "Inside", "", "After"]);
+    expect(blocks("<details><summary>More</summary>\nInside\n</details>")).toContain("▾ More");
+    expect(blocks(`\`\`\`\n${fold}\n\`\`\``)).toEqual(fold.split("\n"));
+    expect(blocks(fold, true)[0]).toBe("<details>");
+  });
+
+  it("quotes Claude's insight up to its lower bar, and one still being written to its end", () => {
+    const bar = "─".repeat(12);
+    const open = `Before\n\`★ Insight ${bar}\`\nOne\n\nTwo`;
+    const shown = ["Before", "", "│ Insight", "│ One", "│", "│ Two"];
+    expect(blocks(open).map((row) => row.trimEnd())).toEqual(shown);
+    expect(blocks(`${open}\n\`${bar}\`\nAfter`).map((row) => row.trimEnd())).toEqual([
+      ...shown,
+      "",
+      "After",
+    ]);
+  });
+
+  it("draws code without a language in the text's own colour, and other code in code's", () => {
+    const colour = (fence: string) =>
+      markdownBlockLines(`\`\`\`${fence}\nx\n\`\`\``, THEME, 20)[0]!.text.chunks[0]!.fg;
+    for (const fence of ["", "text", "txt", "plain", "plaintext"])
+      expect(colour(fence)).toBe(THEME.text);
+    expect(colour("ts")).toBe(THEME.warning);
+  });
+
+  it("takes one space from each end of inline code, unless it is all spaces", () => {
+    const code = (markdown: string) => plainText(markdownLines(markdown, THEME)[0]!);
+    expect(code("a `` `b` `` c")).toBe("a `b` c");
+    expect(code("a `  b  ` c")).toBe("a  b  c");
+    expect(code("a ` b` c")).toBe("a  b c");
+    expect(code("a `  ` c")).toBe("a    c");
+  });
+
+  it("keeps the paragraphs it has drawn, until a colour changes", () => {
+    const palette = { ...THEME };
+    const first = () => markdownBlockLines("One **bold** line.\n\nMore", palette, 20)[0]!.text;
+    const drawn = first();
+    expect(first()).toBe(drawn);
+    palette.accent = THEME.error;
+    expect(first()).not.toBe(drawn);
+  });
+
+  it("draws a paragraph that names a model by the name the model has now", () => {
+    const shown = (name: string) =>
+      withLinkLabels(
+        () => name,
+        () => plainText(markdownBlockLines("Ask model:codex/gpt-5.5 again", THEME, 60)[0]!.text),
+      );
+    expect(shown("GPT-5.5")).toBe("Ask GPT-5.5 again");
+    expect(shown("GPT-5.5 Pro")).toBe("Ask GPT-5.5 Pro again");
+  });
+});
+
+describe("links to files of one name", () => {
+  const labels = (markdown: string) => plainText(render(markdown)[0]!);
+
+  it("shows as much of each folder path as tells them apart", () => {
+    expect(labels("[a.ts](x/lib/a.ts) [a.ts](y/lib/a.ts) [b.ts](y/lib/b.ts)")).toMatch(
+      /x\/lib\/a\.ts .*y\/lib\/a\.ts \S*\s?b\.ts$/,
+    );
+    expect(labels("[[id].ts](x/[id].ts) [\\[id\\].ts](y/[id].ts)")).toMatch(
+      /x\/\[id\]\.ts .*y\/\[id\]\.ts$/,
+    );
+  });
+
+  it("leaves one file linked twice, and a label of the agent's own, as they are", () => {
+    expect(labels("[a.ts](x/a.ts) [a.ts](x/a.ts)")).not.toContain("x/");
+    expect(labels("[first](x/a.ts) [second](y/a.ts)")).toMatch(/first .*second$/);
+  });
+});
+
+describe("an address before Arabic punctuation", () => {
+  it("ends before the mark, in bold text too", () => {
+    for (const mark of ["،", "؛", "؟", "۔"]) {
+      expect(links(`See https://example.com/a${mark} then`)).toEqual([
+        ["https://example.com/a", "https://example.com/a"],
+      ]);
+      expect(links(`**See https://example.com/a${mark}**`)).toEqual([
+        ["https://example.com/a", "https://example.com/a"],
+      ]);
+      expect(links(`See www.example.com/a${mark}`)[0]![0]).toBe("www.example.com/a");
+    }
   });
 });

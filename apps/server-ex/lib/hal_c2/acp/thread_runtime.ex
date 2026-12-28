@@ -38,11 +38,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
-  alias HalC2.Orchestration.{ToolImages, TurnWriter}
+  alias HalC2.Orchestration.{FileDiff, ToolImages, TurnWriter}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
-  alias HalC2.Acp.Devin
+  alias HalC2.Acp.{Devin, FilePatch}
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
@@ -1619,7 +1619,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp busy_retry(state) do
     Logger.info("#{state.agent} is still busy; run #{state.turn.ids.run} waits for it")
     retry_later(state)
-    Map.put(state, :busy, true)
+
+    # The agent answered this turn, so the turn ends with it, whichever is heard first of
+    # its end and of a prompt it no longer got (`resends?/1`).
+    state |> Map.update!(:turn, &Map.delete(&1, :resend)) |> Map.put(:busy, true)
   end
 
   defp retry_later(state),
@@ -4673,6 +4676,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> ensure_item(id, kind, fields)
       |> owned(id, call)
       |> place_edit(call)
+      |> note_changes(id, call)
       |> note_asks(id, call)
       |> note_read(id, call)
 
@@ -4808,6 +4812,27 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp place_edit(state, _call), do: state
 
+  # What an edit changes, by the diff blocks of its call. The update that ends the call need
+  # not carry them again.
+  defp note_changes(state, id, call) do
+    with %{kind: :file} = item <- state.items[id],
+         [_ | _] = blocks <- FilePatch.blocks(call["content"]) do
+      %{state | items: Map.put(state.items, id, Map.put(item, :blocks, blocks))}
+    else
+      _ -> state
+    end
+  end
+
+  defp drop_blocks(items, id) when is_map_key(items, id),
+    do: Map.update!(items, id, &Map.delete(&1, :blocks))
+
+  defp drop_blocks(items, _id), do: items
+
+  # The diff a file change ends with: the one placed in its file, or its call's.
+  defp file_diff(%{diff: diff}), do: %{"diffStr" => diff}
+  defp file_diff(%{blocks: blocks}), do: FilePatch.fields(blocks)
+  defp file_diff(_item), do: nil
+
   # The diff an edit's approval carries. The change itself keeps one that is longer.
   @max_asked_diff 8_000
 
@@ -4929,6 +4954,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       state
       |> owned(id, call)
       |> place_edit(call)
+      |> note_changes(id, call)
       |> note_asks(id, call)
       |> note_read(id, call)
 
@@ -5425,8 +5451,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # What the next sparse update needs of a call, and no more: the output is kept as the
   # bounded text the item shows (the cache lives in memory and in the durable checkpoint),
   # beside the raw fields `child_item/2` reads the exit code, line counts and results from.
+  # A file change's diff is not kept: the item has it, and an update without one leaves it.
   defp compact_child_call(call, fields) do
-    output = fields["output"] || fields["diffStr"]
+    output = fields["output"] || fields["failure"]
 
     raw =
       with %{} = raw <- call["rawOutput"] do
@@ -5526,17 +5553,28 @@ defmodule HalC2.Acp.ThreadRuntime do
           "running"
       end
 
+    diff = if kind == :file, do: call["content"] |> FilePatch.blocks() |> FilePatch.fields()
+    content = if diff, do: FilePatch.rest(call["content"]), else: call["content"]
+    text = ClientDisplay.text(content) || raw_output(call["rawOutput"])
+
     # The child thread keeps the last `CommandTail.kept/0` bytes, as the parent's does.
-    output = bounded_output(ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"]))
+    output = bounded_output(text)
 
     fields =
       fields
       |> then(fn fields ->
         cond do
-          kind == :command and is_binary(output) -> Map.put(fields, "output", output)
-          kind == :file and is_binary(output) -> Map.put(fields, "diffStr", output)
-          kind == :tool and is_binary(output) -> Map.put(fields, "output", output)
-          true -> fields
+          kind == :command and is_binary(output) ->
+            Map.put(fields, "output", output)
+
+          kind == :file ->
+            Map.merge(fields, FileDiff.ended(status, text, diff, fields["fileName"]))
+
+          kind == :tool and is_binary(output) ->
+            Map.put(fields, "output", output)
+
+          true ->
+            fields
         end
       end)
       |> then(fn fields ->
@@ -6782,11 +6820,14 @@ defmodule HalC2.Acp.ThreadRuntime do
         true -> "completed"
       end
 
+    diff = if kind == :file, do: file_diff(state.items[id])
+    content = if diff, do: FilePatch.rest(call["content"]), else: call["content"]
+
     # The stop's error ("Tool execution aborted") is no output: what ran so far stays.
     output =
       unless stopped?(state, call),
         do:
-          (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(call["content"]) ||
+          (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(content) ||
             raw_output(call["rawOutput"])
 
     {output, state} = last_output(state, id, output)
@@ -6803,6 +6844,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       if kind == :tool,
         do: ToolImages.store(%{}, ClientDisplay.images(call["content"]), state.thread_id),
         else: %{}
+
+    # The item keeps the diff, so the texts it was made from can go.
+    state = update_in(state.items, &drop_blocks(&1, id))
 
     finish_item(state, id, status, fn entity ->
       case kind do
@@ -6832,7 +6876,6 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         :file ->
           entity
-          |> Map.put("diffStr", state.items[id][:diff] || output || entity["diffStr"] || "")
           # A file named only once the call completes (a generated image's path).
           |> then(fn entity ->
             case call do
@@ -6843,6 +6886,7 @@ defmodule HalC2.Acp.ThreadRuntime do
                 entity
             end
           end)
+          |> then(&Map.merge(&1, FileDiff.ended(status, output, diff, &1["fileName"])))
           |> then(fn entity ->
             case call["rawOutput"] do
               %{"linesAdded" => added, "linesRemoved" => removed}

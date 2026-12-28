@@ -12,6 +12,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationThread,
+  ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -112,6 +113,14 @@ import {
   type ThreadPick,
   type ModelOptionState,
 } from "../models.ts";
+import { withoutFileLinks } from "../fileMentions.ts";
+import {
+  matchModels,
+  modelChip,
+  modelMentions,
+  modelsIn,
+  type ModelMention,
+} from "../modelMentions.ts";
 import {
   newThreadValidationMessage,
   resolveInitialBranch,
@@ -159,9 +168,14 @@ import {
   type DraftFile,
   type DraftMessage,
 } from "./draft.ts";
+import { openMentionMenu } from "./mentionMenu.ts";
+import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
+import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
+import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
@@ -204,6 +218,8 @@ export interface ComposerOptions {
   readonly onTextCompleted?: (text: string) => void;
   /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
   readonly pasteAtCursor?: (text: string) => string | null;
+  /** Edits the prompt around its cursor; false when the edit has nothing to do there. */
+  readonly editAtCursor?: (edit: EditPrompt) => boolean;
   /** A new-thread draft opened or closed: the sidebar row and the page follow it. */
   readonly onDraftChange?: () => void;
   /** How the composer names the effort: its word, or rising bars (Settings' effort display). */
@@ -217,8 +233,12 @@ export interface ComposerOptions {
   /** The environment the client is on, for what this device keeps per machine. */
   readonly environmentId?: () => string | null;
   readonly timestampFormat?: () => TimestampFormat;
+  /** Runs `run` after `ms`, returning its cancel; without it a send waits as long as it takes. */
+  readonly after?: (ms: number, run: () => void) => () => void;
   /** Where this device keeps the fallback notices it dismissed (default: this run only). */
   readonly dismissedFallbacks?: MutedThreadsStore;
+  /** The prompts this device set aside; without it nothing can be stashed. */
+  readonly promptStash?: PromptStashStore;
   /** The connection to the environment is lost: nothing can be sent. */
   readonly offline?: () => boolean;
   /** The thread's MC can start a fresh session in it: "/clear" is offered there. */
@@ -263,6 +283,8 @@ export interface ComposerOptions {
   }) => void;
   /** A message began or stopped waiting for its files, or one of them moved on. */
   readonly onUploads?: () => void;
+  /** The models a message can name changed. */
+  readonly onModels?: () => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -410,6 +432,8 @@ export interface TuiComposerState {
   readonly caption: StyledText;
   /** Files referenced with "@", as chips (a click removes one, and its `@path` from the text). */
   readonly references: ReadonlyArray<{ readonly path: string; readonly label: string }>;
+  /** Models the text names, as chips (a click removes one, and its reference from the text). */
+  readonly models: ReadonlyArray<{ readonly token: string; readonly label: string }>;
   /** Context chips (terminal output, diff notes): a click removes one before sending. */
   readonly contexts: ReadonlyArray<{
     readonly id: string;
@@ -586,6 +610,9 @@ interface NewDraft {
   readonly sending?: boolean;
 }
 
+/** What opens a menu of what the prompt can name, typed at a word's start. */
+type Trigger = "/" | "$" | "@" | "#";
+
 interface SelectOption {
   readonly label: string;
   readonly description: string;
@@ -646,6 +673,10 @@ export interface PickRequest {
    * asker adds the rest with the menu's `PickUpdate`.
    */
   readonly onSearch?: (query: string) => void;
+  /** The asker lists what each search finds itself, in `onSearch`: nothing is narrowed here. */
+  readonly listsOwn?: boolean;
+  /** What the list reads with nothing in it, searched or not. */
+  readonly emptyText?: string;
   /** Each option's value is a project, which can be pinned from its row. */
   readonly projects?: boolean;
   /** Listed last while the search field is empty, and never found by a search. */
@@ -654,7 +685,7 @@ export interface PickRequest {
 
 /** Replaces an open picker's status and options (`Composer.pick`). */
 export type PickUpdate = (
-  next: Pick<PickRequest, "status" | "options"> & { readonly title?: string },
+  next: Pick<PickRequest, "status" | "options" | "emptyText"> & { readonly title?: string },
 ) => void;
 
 let citationSeq = 0;
@@ -736,6 +767,8 @@ export interface Composer {
   readonly cannotResume: (instanceId: string) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
+  /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
+  readonly modelLabel: (reference: string) => string | null;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -880,6 +913,7 @@ interface HeldSend {
   pick: ThreadPick | undefined;
   /** What the thread ran on then. */
   readonly model: ModelSelection;
+  /** The mode shown then, which the message names: a switch made since is for the next. */
   readonly mode: ProviderInteractionMode;
   /** The revision the thread showed then, on an MC that keeps them. */
   readonly revision: number | undefined;
@@ -989,12 +1023,6 @@ export function createComposer(options: ComposerOptions): Composer {
   const heldSends = new Set<HeldSend>();
   const heldFor = (threadId: ThreadKey) =>
     [...heldSends].filter((send) => send.threadId === threadId);
-  /**
-   * The mode the MC was last given for each thread that messages wait for (`sendLater`).
-   * A message names no mode, its turn runs in the thread's: so a switch made while one
-   * waits is kept here, in `interactionOverrides`, until the message has gone.
-   */
-  const savedModes = new Map<ThreadKey, ProviderInteractionMode>();
   /**
    * The MC answered: the revision the change moved the thread to, or none when it
    * moved nothing or was refused (`null`). An MC that keeps revisions names one in
@@ -1163,6 +1191,11 @@ export function createComposer(options: ComposerOptions): Composer {
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  let named = {
+    options: modelOptions,
+    providers,
+    byToken: new Map<string, ModelMention>() as ReadonlyMap<string, ModelMention>,
+  };
   /**
    * Each instance and folder whose own skills and commands were asked for:
    * whether the read is still out, whether the MC kept what it read, and
@@ -1220,6 +1253,18 @@ export function createComposer(options: ComposerOptions): Composer {
     (
       withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
     ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
+  /** The models a message can name, by what it holds; read again when one of the lists changes. */
+  const namedModels = () => {
+    if (named.options !== modelOptions || named.providers !== providers) {
+      const mentions = modelMentions(modelOptions, providers);
+      named = {
+        options: modelOptions,
+        providers,
+        byToken: new Map(mentions.map((mention) => [mention.token, mention])),
+      };
+    }
+    return named.byToken;
+  };
   /** The provider behind the model the next turn runs on. */
   const activeProvider = () =>
     providers.find((candidate) => candidate.instanceId === activeModel()?.instanceId);
@@ -1402,12 +1447,16 @@ export function createComposer(options: ComposerOptions): Composer {
     !draft.contexts?.length &&
     !draft.citations?.length &&
     !draft.editing;
+  /** What a draft's text named before it was erased: an undo brings the text back. */
+  const erased = new Map<string, Pick<Draft, "references" | "linked">>();
   const setDraft = (key: string | null, update: (draft: Draft) => Draft) => {
     if (!key) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
-    if (isBlank(next)) drafts.delete(key);
-    else drafts.set(key, next);
+    if (isBlank(next)) {
+      if (had) erased.set(key, { references: next.references ?? [], linked: next.linked ?? [] });
+      drafts.delete(key);
+    } else drafts.set(key, next);
     publish();
     // The new-thread draft's sidebar row follows whether it holds anything.
     if (key === NEW_TARGET && had !== drafts.has(key)) options.onDraftChange?.();
@@ -1425,12 +1474,12 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!recalling && (direction === "next" || current.length > 0)) return false;
     const sent = detail.messages
       .filter((message) => message.role === "user" && message.text.trim().length > 0)
-      .map((message) => message.text);
+      .map((message) => withoutFileLinks(message.text));
     const index = (recalling ? recall!.index : sent.length) + (direction === "previous" ? -1 : 1);
     if (index < 0) return recalling;
-    const text = sent[index] ?? "";
+    const { text, references } = sent[index] ?? { text: "", references: [] };
     recall = index < sent.length ? { key, index, text } : null;
-    setDraft(key, (draft) => ({ ...draft, text }));
+    setDraft(key, (draft) => ({ ...draft, text, references }));
     return true;
   };
   const threadInteraction = (detail: RunsOn) =>
@@ -1589,6 +1638,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const id = current.selection.id;
     if (current.detail?.id === id) return current.detail.projectId;
     return current.shell?.threads.find((thread) => thread.id === id)?.projectId ?? null;
+  };
+  /** The project the prompt is written in. */
+  const promptProjectId = (): string | null => {
+    const page = openPage();
+    return newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId();
   };
   const pageModel = (page: ComposerPage): ModelSelection | null => {
     const chosen = pageChoices.get(page.key)?.modelSelection;
@@ -1844,6 +1898,10 @@ export function createComposer(options: ComposerOptions): Composer {
       path,
       label: clip(`@${path}`, 28),
     }));
+    const models = modelsIn(draft.text, namedModels()).map((model) => ({
+      token: model.token,
+      label: modelChip(model),
+    }));
     const contexts = (draft.contexts ?? []).map((record) => ({
       id: record.contextId as string,
       kind: record.kind as string,
@@ -1911,7 +1969,8 @@ export function createComposer(options: ComposerOptions): Composer {
         (fallback ? fallback.lines.length + 1 : 0) +
         limitLines.length +
         (freshNotice ? 1 : 0),
-      references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
+      references:
+        references.length + models.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
       4 +
@@ -1959,9 +2018,7 @@ export function createComposer(options: ComposerOptions): Composer {
         description: RUNTIME_MODE_META[mode].description,
       })),
       namesAccess: !!newDraft || !!page || !!detail,
-      ...sandboxIn(
-        newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId(),
-      ),
+      ...sandboxIn(promptProjectId()),
       compact,
       rows: rowsOverride ?? autoRows(draft.text),
       surfaceWidth,
@@ -1976,6 +2033,7 @@ export function createComposer(options: ComposerOptions): Composer {
               : chunk(placeholder, { fg: palette.dim }),
           ),
       references,
+      models,
       contexts,
       citations,
       visibleAttachments: attachments.slice(0, visibleCount),
@@ -2355,7 +2413,7 @@ export function createComposer(options: ComposerOptions): Composer {
               ? "No models found"
               : picker.query && picker.request?.noMatchText
                 ? picker.request.noMatchText
-                : "nothing to choose",
+                : (picker.request?.emptyText ?? "nothing to choose"),
           rows: selectRows(picker),
           ...detailState(picker),
         }
@@ -2391,6 +2449,7 @@ export function createComposer(options: ComposerOptions): Composer {
       : 0;
   /** A choice's options whose label or description holds the query (all of them when empty). */
   const narrow = (spec: PickRequest, query: string): SelectOption[] => {
+    if (spec.listsOwn) return spec.options.map(selectOption);
     const needle = query.trim().toLowerCase();
     return spec.options
       .filter(
@@ -2413,7 +2472,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const needle = query.trim().toLowerCase();
-    const matches = narrow(spec, query);
+    const matches = spec.listsOwn ? [] : narrow(spec, query);
     picker = {
       ...picker,
       query,
@@ -2435,9 +2494,14 @@ export function createComposer(options: ComposerOptions): Composer {
   let lastChrome = 0;
   let lastSelect = "";
   let lastPickerRows = 0;
+  let shownModels = named;
   const publish = () => {
     uploads.sync();
     const composer = composerState();
+    if (named !== shownModels) {
+      shownModels = named;
+      options.onModels?.();
+    }
     // Previews compare by size: stringifying their bytes on every keystroke is costly.
     const composerJson = JSON.stringify(composer, (_key, value: unknown) =>
       value instanceof Uint8Array ? value.byteLength : value,
@@ -2530,7 +2594,11 @@ export function createComposer(options: ComposerOptions): Composer {
       // Closed, or another choice took its place: nothing to update.
       if (!picker || picker.request !== asked) return;
       const under = picker.options[picker.index]?.value;
-      asked = { ...asked, options: next.options };
+      asked = {
+        ...asked,
+        options: next.options,
+        ...(next.emptyText === undefined ? {} : { emptyText: next.emptyText }),
+      };
       const listed = narrow(asked, picker.query ?? "");
       const kept = listed.findIndex((option) => option.value === under && !option.disabled);
       picker = {
@@ -3305,38 +3373,19 @@ export function createComposer(options: ComposerOptions): Composer {
     interactionOverrides.set(threadId, next);
     store.setStatus(next === "plan" ? "Plan mode." : "Build mode.", "success");
     publish();
-    if (!savedModes.has(threadId)) saveMode(detail, next);
-  };
-
-  /** Gives the thread the mode; rejects when the MC did not take it. */
-  const giveMode = (thread: RunsOn, mode: ProviderInteractionMode): Promise<void> => {
-    const change = ownModeSent(thread);
-    return client.setInteractionMode(thread.id, mode).then(
-      (revision) => ownModeAnswered(thread.id, change, revision),
-      (error) => {
-        failedModes.set(thread.id, { reason: errorText(error) });
-        ownModeAnswered(thread.id, change, null);
-        throw error;
-      },
-    );
-  };
-  /** Gives the thread the mode the user switched to; one the MC did not take is dropped. */
-  const saveMode = (thread: RunsOn, mode: ProviderInteractionMode) => {
+    const change = ownModeSent(detail);
     void track(
-      giveMode(thread, mode).catch((error) => {
-        if (interactionOverrides.get(thread.id) === mode) interactionOverrides.delete(thread.id);
-        store.setStatus(`mode change failed: ${String(error)}`, "error");
-        publish();
-      }),
+      client.setInteractionMode(threadId, next).then(
+        (revision) => ownModeAnswered(threadId, change, revision),
+        (error) => {
+          failedModes.set(threadId, { reason: errorText(error) });
+          ownModeAnswered(threadId, change, null);
+          if (interactionOverrides.get(threadId) === next) interactionOverrides.delete(threadId);
+          store.setStatus(`mode change failed: ${String(error)}`, "error");
+          publish();
+        },
+      ),
     );
-  };
-  /** A switch gives way once the thread is in that mode, and no waiting message moves it off. */
-  const settleMode = (thread: RunsOn) => {
-    const mode = interactionOverrides.get(thread.id);
-    const stays =
-      (savedModes.get(thread.id) ?? mode) === mode &&
-      heldFor(thread.id).every((send) => send.mode === mode);
-    if (mode === thread.interactionMode && stays) interactionOverrides.delete(thread.id);
   };
 
   const toggleInteractionMode = () => {
@@ -3690,7 +3739,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const submitNewThread = () => {
     const draft = newDraft;
-    if (!draft || draft.sending) return;
+    if (!draft) return;
+    if (draft.sending) return stillSending();
     if (switchPending) {
       store.setStatus("Wait for the branch switch to finish.", "info");
       return;
@@ -3971,40 +4021,20 @@ export function createComposer(options: ComposerOptions): Composer {
     return held;
   };
   /**
-   * Brings the thread to what a message that waited was sent with, before it goes. The
-   * user's later switches here were kept back for it (`savedModes`, `savePick`), and the MC
-   * refuses a pick the thread moved past; anything else changed elsewhere is refused here.
+   * Refuses a message that waited without a pick once the thread's model changed elsewhere:
+   * it would run on one the user did not see. The MC refuses a pick the thread moved past.
    */
-  const readyFor = async (held: HeldSend, detail: RunsOn) => {
-    const now = lastHeard(detail);
-    const revision = now.selectionRevision;
-    const current =
-      revision !== undefined &&
-      !(ownChanges.get(detail.id) ?? []).some((change) => ownChangeAhead(change, revision));
-    if (current) {
-      const { modelSelection: model, interactionMode: mode } = now;
-      if (mode !== held.mode && mode !== savedModes.get(detail.id))
-        throw new SelectionMoved(
-          `This thread is in ${interactionModeLabel(mode)} mode now. Check it and send again.`,
-        );
-      if (!held.pick && !modelSelectionsEqual(model, held.model)) throw movedTo(model, held.by);
-    }
-    if (savedModes.get(detail.id) === held.mode) return;
-    await giveMode(now, held.mode);
-    savedModes.set(detail.id, held.mode);
+  const refuseMovedModel = (held: HeldSend, detail: RunsOn) => {
+    const { selectionRevision: revision, modelSelection: model } = lastHeard(detail);
+    if (held.pick || revision === undefined) return;
+    if ((ownChanges.get(detail.id) ?? []).some((change) => ownChangeAhead(change, revision)))
+      return;
+    if (!modelSelectionsEqual(model, held.model)) throw movedTo(model, held.by);
   };
-  /** The message is gone, or back in its draft: what the user switched to since is saved. */
-  const releaseSend = (held: HeldSend, detail: RunsOn) => {
-    const { threadId } = held;
+  /** The message is gone, or back in its draft: the model picked since is saved. */
+  const releaseSend = (held: HeldSend) => {
     heldSends.delete(held);
-    savePick(threadId);
-    if (heldFor(threadId).length > 0) return;
-    const saved = savedModes.get(threadId);
-    savedModes.delete(threadId);
-    const wanted = interactionOverrides.get(threadId);
-    const now = lastHeard(detail);
-    if (wanted !== undefined && wanted !== saved) saveMode(now, wanted);
-    else settleMode(now);
+    savePick(held.threadId);
   };
   /** Sends a message, or a resume's prompt, to its thread; rejects with why it was not taken. */
   const transmit = (
@@ -4022,6 +4052,8 @@ export function createComposer(options: ComposerOptions): Composer {
         readonly ids: TuiSendIds;
         readonly startsOver: boolean;
         readonly waited: boolean;
+        /** It is given back when the MC does not answer in time; told of an answer after that. */
+        readonly late?: (taken: boolean) => void;
       };
     },
   ): Promise<void> => {
@@ -4029,6 +4061,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // thread runs then, and a thread whose account cannot run is never moved to another.
     const held = send.reply?.held ?? send.resume?.held ?? holdSend(captured);
     const waited = send.reply?.waited === true;
+    const late = send.reply?.late;
+    const inTime = <T>(answer: Promise<T>, told?: typeof late): Promise<T> =>
+      late && options.after ? answerInTime(options.after, answer, told) : answer;
     const run = async () => {
       const open = selectedDetail();
       const detail = open?.id === captured.id ? open : captured;
@@ -4054,12 +4089,12 @@ export function createComposer(options: ComposerOptions): Composer {
             send.declines && open?.id === captured.id
               ? (options.declineApprovals?.() ?? null)
               : null;
-          await declined;
-          await ownChangesSettled(detail.id);
+          if (declined) await inTime(declined);
+          await inTime(ownChangesSettled(detail.id));
           send.resume?.check();
-          if (waited) await readyFor(held, detail);
+          if (waited) refuseMovedModel(held, detail);
           sent = held.pick;
-          if (noRevisions && sent) await client.setThreadModel(detail.id, sent.selection);
+          if (noRevisions && sent) await inTime(client.setThreadModel(detail.id, sent.selection));
           // With no pick, one that waited names the model it was sent on, which the MC refuses
           // when the thread was given another in the meantime.
           const unpicked = waited && !sent && held.revision !== undefined;
@@ -4081,7 +4116,7 @@ export function createComposer(options: ComposerOptions): Composer {
             id: detail.id,
             selectionRevision: base ?? lastHeard(detail).selectionRevision,
           });
-        const revision = await client.sendReply(...held.asked);
+        const revision = await inTime(client.sendReply(...held.asked), late);
         answered(revision);
         if (held.by === "send") rememberModel(selection ?? threadModel(detail));
       } catch (error) {
@@ -4119,6 +4154,7 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
     startsOver: boolean,
+    ids: TuiSendIds,
   ) => {
     uploads.hold();
     // Its own from here on: the message after it goes on in the session it starts.
@@ -4129,7 +4165,7 @@ export function createComposer(options: ComposerOptions): Composer {
     uploads.send(
       replyMessage({
         kind: "reply",
-        ids: sendIds(),
+        ids,
         to: detail,
         key,
         content,
@@ -4148,12 +4184,11 @@ export function createComposer(options: ComposerOptions): Composer {
   const replyMessage = (sent: SentReply): OutgoingMessage => {
     const { ids, to, key, content, held, declines, dispatchMode, startsOver } = sent;
     onTheWay.set(ids.messageId, sent);
-    if (!savedModes.has(to.id)) savedModes.set(to.id, held.mode);
     // Asked again after a lost connection, the approvals are declined already.
     let first = true;
     const over = () => {
       onTheWay.delete(ids.messageId);
-      releaseSend(held, to);
+      releaseSend(held);
     };
     return {
       id: ids.messageId,
@@ -4186,6 +4221,15 @@ export function createComposer(options: ComposerOptions): Composer {
       },
     };
   };
+  /**
+   * The message each draft was given back for want of an answer. The MC may have it, so the
+   * same message goes again as the same command, which the MC takes once.
+   */
+  const unanswered = new Map<
+    string,
+    { readonly ids: TuiSendIds; readonly message: DraftMessage }
+  >();
+  const stillSending = () => store.setStatus("Still sending your previous message.", "info");
   /** The message sent straight from the prompt, until the MC has answered. */
   let direct: SentReply | null = null;
 
@@ -4230,7 +4274,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const sendReply = (dispatchMode?: "queue") => {
     const ahead = uploads.outgoing();
-    if (replyPending) return;
+    if (replyPending) return stillSending();
     const detail = selectedDetail();
     const key = target();
     const draft = draftFor(key);
@@ -4314,8 +4358,11 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     sendFailures.delete(key);
     resumeRefusals.delete(key);
+    const before = unanswered.get(key);
+    unanswered.delete(key);
+    const ids = before && Bun.deepEquals(before.message, message) ? before.ids : sendIds();
     if (files.length > 0 || ahead.length > 0) {
-      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver);
+      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver, ids);
       return;
     }
     replyPending = true;
@@ -4323,28 +4370,43 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Sending reply…", "busy");
     publish();
     const held = holdSend(detail);
-    const ids = sendIds();
     const to = detail;
     const content = contentOf(draft);
     direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
+    const sent = () => {
+      if (startsOver) fresh.delete(key);
+      // Clear only what was sent; text typed while sending stays, and goes on where it was.
+      setDraft(key, (current) => withoutSent(current, draft));
+      const { text: rest } = draftFor(key);
+      if (rest && key === target()) options.onTextCompleted?.(rest);
+    };
+    const late = (taken: boolean) => {
+      // Sent again since, which has an answer of its own.
+      if (unanswered.get(key)?.ids !== ids) return;
+      unanswered.delete(key);
+      if (!taken) return;
+      sendFailures.delete(key);
+      sent();
+      store.setStatus("Reply sent.", "success");
+      publish();
+    };
     void track(
       transmit(detail, message, {
         declines,
         dispatchMode,
-        reply: { held, ids, startsOver, waited: false },
+        reply: { held, ids, startsOver, waited: false, late },
       }).then(
         () => {
           replyPending = false;
           direct = null;
-          if (startsOver) fresh.delete(key);
-          // Clear only what was sent; text typed while sending stays.
-          setDraft(key, (current) => withoutSent(current, draft));
+          sent();
           sayReplySent();
           publish();
         },
         (error: unknown) => {
           replyPending = false;
           direct = null;
+          if (error instanceof SendUnanswered) unanswered.set(key, { ids, message });
           // The status line has room for a few words; the composer says it in full.
           const reason = errorText(error);
           sendFailures.set(key, reason);
@@ -4358,7 +4420,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Sends to the page; a refusal keeps the words and images, and says why in the prompt. */
   const submitPage = (page: ComposerPage) => {
-    if (replyPending) return;
+    if (replyPending) return stillSending();
     const key = page.key;
     const submitted = draftFor(key);
     const typed = submitted.text.trim();
@@ -4495,7 +4557,10 @@ export function createComposer(options: ComposerOptions): Composer {
         title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
         options: queuedMessages.map((m, at) => ({
           label: `${at + 1}. ${
-            drawnMessageText(m.message).split("\n", 1)[0]!.trim().slice(0, 80) ||
+            withoutFileLinks(drawnMessageText(m.message))
+              .text.split("\n", 1)[0]!
+              .trim()
+              .slice(0, 80) ||
             (m.message.attachments ?? []).map(({ name }) => name).join(", ") ||
             "(no text)"
           }`,
@@ -4864,10 +4929,52 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /** An image still being read would miss a message sent now: the draft waits for it. */
-  const waitsForImage = (): boolean => {
+  const waitsForImage = (verb = "Send"): boolean => {
     const key = target();
     if (![...imageLoads].some((load) => load.key === key)) return false;
-    store.setStatus("Still adding an image. Send again once it is attached.", "info");
+    store.setStatus(`Still adding an image. ${verb} again once it is attached.`, "info");
+    return true;
+  };
+
+  const promptStash =
+    options.promptStash &&
+    createPromptStash({
+      store: options.promptStash,
+      status: store.setStatus,
+      pick: (request) => void pick({ ...request, returnMode: options.mode() }),
+      nowMs: options.nowMs ?? Date.now,
+      environmentId: () => options.environmentId?.() ?? null,
+      decode,
+      key: () => keyName("composer.stash"),
+    });
+  /** Declined where the keys are not the prompt's own, or it answers an approval or a question. */
+  const stash = (does: "stash" | "restore" | "delete"): boolean => {
+    const key = target();
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    if (
+      !promptStash ||
+      !key ||
+      !["compose", "newThread", "pagePrompt"].includes(options.mode()) ||
+      (detail && derivePendingApprovals(detail.activities).length > 0) ||
+      (!newDraft && !openPage() && options.question?.())
+    )
+      return false;
+    if (waitsForImage(does === "restore" ? "Restore" : "Stash")) return true;
+    if (draftFor(key).editing) {
+      store.setStatus("Save the queued message first, or press Esc to leave it as it was.", "info");
+      return true;
+    }
+    const prompt: StashPrompt = {
+      draft: () => draftFor(key),
+      set: (update) => {
+        setDraft(key, update);
+        if (key === target()) options.onTextCompleted?.(draftFor(key).text);
+      },
+      hold: () => startImageLoad(key).end,
+      page: openPage() !== null,
+    };
+    if (does !== "stash" || !promptStash.stash(prompt))
+      promptStash.open(prompt, does !== "delete", (work) => void track(work));
     return true;
   };
 
@@ -5075,13 +5182,20 @@ export function createComposer(options: ComposerOptions): Composer {
   const referencesIn = (draft: Draft) =>
     (draft.references ?? []).filter((path) => draft.text.includes(`@${path}`));
 
-  /** The trigger just typed: "/" opening the prompt, "$" or "@" opening a word. */
-  const typedTrigger = (before: string, text: string): "/" | "$" | "@" | null => {
+  /** The models a message can name, those the user hid left out. */
+  const mentionable = () =>
+    modelMentions(
+      modelOptions.filter(({ instanceId, model }) => !isModelHidden(settings, instanceId, model)),
+      providers,
+    );
+
+  /** The trigger just typed: "/" opening the prompt, "$", "@" or "#" opening a word. */
+  const typedTrigger = (before: string, text: string): Trigger | null => {
     if (text.length !== before.length + 1 || !text.startsWith(before)) return null;
     const typed = text.at(-1);
     // A slash after other text still opens a menu, of skills (see `midLine`).
     if (typed === "/") return before === "" || /\s$/.test(before) ? "/" : null;
-    if (typed !== "$" && typed !== "@") return null;
+    if (typed !== "$" && typed !== "@" && typed !== "#") return null;
     return before === "" || /\s$/.test(before) ? typed : null;
   };
 
@@ -5096,46 +5210,47 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /**
-   * "/" lists the provider's commands, "$" its skills and "@" the workspace's
-   * files, each in a searchable picker. Esc leaves the character as typed.
+   * "/" lists the provider's commands, "$" its skills, "@" the workspace's files and
+   * the models and "#" the project's open pull requests, each in a searchable picker.
+   * Esc leaves the character as typed.
    */
-  const openTriggerPicker = (trigger: "/" | "$" | "@") => {
+  const openTriggerPicker = (trigger: Trigger) => {
+    if (trigger === "#") {
+      const projectId = promptProjectId();
+      if (projectId === null) return;
+      openPullRequestMenu({
+        pick,
+        list: () => track(client.listPullRequests(ProjectId.make(projectId))),
+        onChoose: (link) => completeTrigger("#", link),
+      });
+      return;
+    }
     // A "/" after other text on the draft (not its start) searches skills by name.
     const midLine = trigger === "/" && draftFor(target()).text.trim() !== "/";
     const model = activeModel();
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
-      const key = target();
       // On a page, "@agent" leads the list: an ask, not a file.
-      const asking = openPage() !== null && draftFor(key).text === "@";
-      const offer = (entries: Awaited<ReturnType<TuiClient["listEntries"]>>) => {
-        // Nothing to offer, or the user typed on (or left) meanwhile: the "@" stays text.
-        const listed = entries.filter((entry) => entry.ignored !== true);
-        if (
-          (listed.length === 0 && !asking) ||
-          target() !== key ||
-          !draftFor(key).text.endsWith("@")
-        ) {
-          return;
-        }
-        if (picker !== null) return;
-        pick({
-          title: "files",
-          searchable: true,
-          options: [
-            ...(asking
-              ? [{ label: "@agent", description: "Ask an agent about this page", value: "" }]
-              : []),
-            ...listed.map((entry) => ({
-              label: entry.kind === "directory" ? `${entry.path}/` : entry.path,
-              value: entry.path,
-            })),
-          ],
-          onChoose: (path) =>
-            path === "" ? completeTrigger("@", "@agent") : completeTrigger("@", `@${path}`, path),
-        });
-      };
-      void track(client.listEntries(composerCwd()).then(offer, () => offer([])));
+      const asking = openPage() !== null && draftFor(target()).text === "@";
+      const cwd = composerCwd();
+      openMentionMenu({
+        pick,
+        search: (query, limit) => track(client.searchEntries(cwd, query, limit)),
+        above: (query) => [
+          ...(asking && "@agent".includes(query.toLowerCase())
+            ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
+            : []),
+          ...matchModels(mentionable(), query).map((model) => ({
+            label: modelChip(model),
+            description: model.provider,
+            value: model.token,
+          })),
+        ],
+        onChoose: (value) =>
+          value.startsWith("@") && !(asking && value === "@agent")
+            ? completeTrigger("@", value, value.slice(1))
+            : completeTrigger("@", value),
+      });
       return;
     }
     // A provider with no commands (or skills) opens nothing: the character is just text.
@@ -5269,12 +5384,21 @@ export function createComposer(options: ComposerOptions): Composer {
     });
   };
 
-  /** Drop a reference chip and its `@path` from the text (the last one without a path). */
-  const removeReference = (path: unknown) => {
+  /**
+   * Drop a file's or a model's chip and what names it in the text (the last one, files
+   * first, without a `path` or a `token`).
+   */
+  const removeReference = (payload: unknown) => {
     setDraft(target(), (draft) => {
-      const shown = referencesIn(draft);
-      const gone = typeof path === "string" ? path : shown.at(-1);
-      if (gone === undefined) return draft;
+      const path = field(payload, "path");
+      const token = field(payload, "token");
+      const gone = typeof path === "string" ? path : token ? undefined : referencesIn(draft).at(-1);
+      if (gone === undefined) {
+        const model =
+          typeof token === "string" ? token : modelsIn(draft.text, namedModels()).at(-1)?.token;
+        if (model === undefined) return draft;
+        return { ...draft, text: draft.text.replace(`${model} `, "").replace(model, "") };
+      }
       return {
         ...draft,
         references: (draft.references ?? []).filter((candidate) => candidate !== gone),
@@ -5440,7 +5564,8 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     leaveRemovedProject();
     const detail = selectedDetail();
-    if (detail) settleMode(detail);
+    if (detail && interactionOverrides.get(detail.id) === detail.interactionMode)
+      interactionOverrides.delete(detail.id);
     settlePick(detail);
     endVanishedEdit(detail);
     settleFallbacks();
@@ -5454,14 +5579,16 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.text.set": {
         const text = field(payload, "text");
         if (typeof text !== "string") return true;
-        const before = draftFor(target()).text;
-        setDraft(target(), (draft) => ({ ...draft, text }));
+        const key = target();
+        const before = draftFor(key).text;
+        const named = key && !drafts.has(key) ? erased.get(key) : undefined;
+        setDraft(key, (draft) => ({ ...named, ...draft, text }));
         const trigger = typedTrigger(before, text);
         if (trigger) openTriggerPicker(trigger);
         return true;
       }
       case "composer.reference.remove":
-        removeReference(field(payload, "path"));
+        removeReference(payload);
         return true;
       case "composer.context.remove": {
         const id = field(payload, "id");
@@ -5519,6 +5646,12 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.interrupt":
         interrupt();
         return true;
+      case "composer.stash":
+        return stash("stash");
+      case "composer.stash.menu":
+        return stash("restore");
+      case "composer.stash.delete":
+        return stash("delete");
       case "composer.queue.resume":
         resumeQueue();
         return true;
@@ -5602,6 +5735,12 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.editor.open":
         editInEditor();
         return true;
+      case "composer.list.indent":
+        return options.editAtCursor?.(nestItem) ?? false;
+      case "composer.list.newLine":
+        return options.editAtCursor?.(newLineInList) ?? false;
+      case "composer.list.outdent":
+        return options.editAtCursor?.(liftItem) ?? false;
       case "composer.interactionMode.toggle":
         toggleInteractionMode();
         return true;
@@ -5910,6 +6049,10 @@ export function createComposer(options: ComposerOptions): Composer {
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       return provider && providerName(provider);
     },
+    modelLabel: (reference) => {
+      const model = namedModels().get(reference);
+      return model ? modelChip(model) : null;
+    },
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
@@ -5925,7 +6068,7 @@ export function createComposer(options: ComposerOptions): Composer {
       restore: async (threadId, prompt, images) => {
         const key = threadTarget(threadId);
         const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
-        give({ text: prompt, images: [] });
+        give({ ...withoutFileLinks(prompt), images: [] });
         const loads = images.map(() => startImageLoad(key));
         for (const [at, file] of images.entries()) {
           try {
@@ -5990,7 +6133,9 @@ export function createComposer(options: ComposerOptions): Composer {
         canTakeBack: uploads
           .outgoing()
           .some(({ lane, sending: gone }) => lane === detail?.id && !gone),
-        referenceCount: referencesIn(draftFor(target())).length,
+        referenceCount:
+          referencesIn(draftFor(target())).length +
+          modelsIn(draftFor(target()).text, namedModels()).length,
       };
     },
   };

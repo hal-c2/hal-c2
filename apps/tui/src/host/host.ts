@@ -61,6 +61,8 @@ import { createComposer, type KeptDrafts } from "./composerState.ts";
 import type { LocalFile } from "./uploads.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import type { EditPrompt } from "./promptLists.ts";
+import type { PromptStashStore } from "./promptStash.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
@@ -247,6 +249,8 @@ export interface HostOptions {
   readonly dismissedUpdates?: MutedThreadsStore;
   /** Where this device keeps the fallback model notices it dismissed (default: this run only). */
   readonly dismissedFallbacks?: MutedThreadsStore;
+  /** The prompts this device set aside; without it nothing can be stashed. */
+  readonly promptStash?: PromptStashStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -259,6 +263,8 @@ export interface HostOptions {
   readonly promptCursorToEnd?: (text: string) => void;
   /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
   readonly pasteAtPromptCursor?: (text: string) => string | null;
+  /** Edits the prompt around its cursor; false when the edit has nothing to do there. */
+  readonly editAtPromptCursor?: (edit: EditPrompt) => boolean;
   /** What the feature areas need from the entry (see features/index.ts). */
   readonly features?: FeatureOptions;
   /** Where this device keeps which plugins are turned off and where they came from. */
@@ -349,6 +355,10 @@ const DECLINABLE_ACTIONS = new Set([
   "git.log.dismiss",
   "composer.history.previous",
   "composer.history.next",
+  "composer.stash",
+  "composer.list.indent",
+  "composer.list.newLine",
+  "composer.list.outdent",
   "approval.approve",
   "approval.decline",
   "approval.reply",
@@ -619,8 +629,10 @@ export function createHost(options: HostOptions): Host {
     clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
+    openFile: (path) => void files.dispatch("files.view", { path, alone: true }),
     onQuestionChange: () => composer?.sync(),
     agentName: (instanceId) => composer?.agentName(instanceId),
+    modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
@@ -1171,6 +1183,11 @@ export function createHost(options: HostOptions): Host {
     diagrams,
     codeColours,
     cwd: () => filesFor?.cwd ?? selectedWorkspace()?.cwd ?? null,
+    machine: () => {
+      const machines = store.getState().shell?.machines ?? [];
+      const id = machineOf(filesProject) ?? machines[0]?.id;
+      return machines.find((machine) => machine.id === id)?.label || null;
+    },
     height: () => layout.panesRows,
     width: () => layout.chatWidth,
     setOpen: (open) => {
@@ -1184,7 +1201,9 @@ export function createHost(options: HostOptions): Host {
       }
       publishLayout();
       if (open) setMode("files");
-      else if (mode === "files" || mode === "fileEdit") setMode(restingMode());
+      // A file opened from a diff goes back to it.
+      else if (mode === "files" || mode === "fileEdit")
+        setMode(threadView.diffOpen() ? "diff" : restingMode());
     },
     status: (text, kind) => store.setStatus(text, kind),
     setEditing: (editing) => {
@@ -1510,6 +1529,7 @@ export function createHost(options: HostOptions): Host {
     },
     ask: (spec) => ask.ask(spec),
     onUploads: () => threadView.uploadsChanged(),
+    onModels: () => threadView.modelsChanged(),
     startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
@@ -1519,6 +1539,7 @@ export function createHost(options: HostOptions): Host {
     openLocalFile: options.openLocalFile ?? openLocalFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
     ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
+    ...(options.editAtPromptCursor ? { editAtCursor: options.editAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
     onDraftChange: () => {
       publishSidebar();
@@ -1526,10 +1547,12 @@ export function createHost(options: HostOptions): Host {
     },
     onInterrupt: (turnId) => threadView.turnInterrupted(turnId),
     offline: () => offline(),
+    after,
     nowMs: () => Date.parse(now()),
     environmentId: () => environmentId,
     timestampFormat: () => timestampFormat,
     ...(options.dismissedFallbacks ? { dismissedFallbacks: options.dismissedFallbacks } : {}),
+    ...(options.promptStash ? { promptStash: options.promptStash } : {}),
     onRowsChange: (rows) => {
       editorRows = rows;
       publishLayout();

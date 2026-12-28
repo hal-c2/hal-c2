@@ -77,7 +77,7 @@ function lastRows({ lines }: CommandOutput, width: number, palette: Palette): St
 }
 
 /** A line's runs over the rows its text was broken into; a cut text's "…" keeps the style it ends in. */
-function cutRuns(
+export function cutRuns(
   runs: ReadonlyArray<OutputRun>,
   rows: ReadonlyArray<string>,
 ): ReadonlyArray<ReadonlyArray<OutputRun>> {
@@ -109,7 +109,7 @@ const bytes = (colour: RGBA) => {
  * How a run is drawn. Text that would not read on its background is made lighter or darker,
  * where both colours are known: the terminal's own background is not.
  */
-function styleReader(palette: Palette): (style: OutputStyle) => ChunkStyle {
+export function styleReader(palette: Palette): (style: OutputStyle) => ChunkStyle {
   const plain = currentColourTheme() === "none";
   const read = new Map<OutputStyle, ChunkStyle>();
   return (style) => {

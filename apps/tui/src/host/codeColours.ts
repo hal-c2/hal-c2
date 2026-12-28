@@ -12,6 +12,7 @@ import {
   type TextChunk,
 } from "@opentui/core";
 
+import { powershellScopes, readShell } from "../shellScript.ts";
 import type { Palette } from "../theme.ts";
 
 // Code coloured by its fence's language with OpenTUI's tree-sitter, which reads it in a
@@ -21,8 +22,8 @@ import type { Palette } from "../theme.ts";
 // the new palette. A block still being written is read up to its last finished line; the
 // line being written waits, and while a longer read is under way the lines read before
 // keep their colours. Languages without a grammar, and code past `MAX_CHARS`, stay plain.
-// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them, and JSON is
-// read here (`jsonScopes`). Replies, pages and the file viewer share one of these.
+// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them, and JSON,
+// shell and PowerShell are read here (`LOCAL`). Replies, pages and the file viewer share one of these.
 
 /**
  * The grammars OpenTUI ships none of. They sit next to the bundle (`dist/grammars`, copied
@@ -51,7 +52,7 @@ addDefaultParsers(
 
 /** Code read at most; what follows shows plain (the desktop's CodeHighlighter::kMaxChars). */
 export const MAX_CHARS = 512 * 1024;
-/** Readings kept at once; the one used longest ago goes first. */
+/** Readings kept besides those drawn now; the one used longest ago goes first. */
 const KEPT = 256;
 /** Text kept across all readings, in UTF-16 units: 32 MB, the desktop's codereader cache. */
 const KEPT_CHARS = 16 * 1024 * 1024;
@@ -71,15 +72,15 @@ export interface CodeColours {
     closed: boolean,
     palette: Palette,
   ) => ReadonlyArray<ReadonlyArray<TextChunk>> | null;
-  /** `onChange` runs whenever a reading arrives; returns the unsubscribe. */
+  /** `onChange` runs when readings arrive, once for those that arrive together; returns the unsubscribe. */
   readonly listen: (onChange: () => void) => () => void;
   /** Resolves once every reading asked for so far has arrived. */
   readonly settled: () => Promise<void>;
 }
 
-/** JSON's scopes: its keys, strings, numbers and words. */
+/** JSON's scopes: its keys, strings (one never closed too), numbers and words. */
 function jsonScopes(text: string): SimpleHighlight[] {
-  const parts = /("(?:[^"\\\n]|\\.)*")(\s*:)?|-?\d[\d.eE+-]*|\b(?:true|false|null)\b/g;
+  const parts = /("(?:[^"\\\n]|\\.)*"?)(\s*:)?|-?\d[\d.eE+-]*|\b(?:true|false|null)\b/g;
   return [...text.matchAll(parts)].map(([part, string, colon], at, all) => {
     const start = all[at]!.index;
     if (!string) return [start, start + part.length, "number"];
@@ -87,9 +88,22 @@ function jsonScopes(text: string): SimpleHighlight[] {
   });
 }
 
+const shellScopes = (text: string) => readShell(text).scopes;
+
+/** The languages read here rather than by a grammar. */
+const LOCAL: Readonly<Record<string, (text: string) => SimpleHighlight[]>> = {
+  json: jsonScopes,
+  bash: shellScopes,
+  shell: shellScopes,
+  shellscript: shellScopes,
+  powershell: powershellScopes,
+  pwsh: powershellScopes,
+};
+
 /** OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships. */
 export const readWithTreeSitter: ReadCode = async (text, filetype) => {
-  if (filetype === "json") return jsonScopes(text);
+  const local = LOCAL[filetype];
+  if (local) return local(text);
   const client = getTreeSitterClient();
   // Only `highlightOnce` starts the worker by itself; asking for a parser first needs it
   // started, or there is no grammar yet to find.
@@ -112,6 +126,8 @@ interface Reading {
   readonly text: string;
   /** Undefined while it is read; null when it has no colours. */
   scopes: SimpleHighlight[] | null | undefined;
+  /** The round (`announce`) it was last drawn in. */
+  used: number;
   /** Its lines as last coloured, and the style they were coloured with. */
   coloured?: { readonly style: SyntaxStyle; readonly lines: TextChunk[][] };
 }
@@ -128,8 +144,28 @@ export function createCodeColours(read: ReadCode = readWithTreeSitter): CodeColo
   const readings = new Map<string, Reading>();
   const listeners = new Set<() => void>();
   const inFlight = new Set<Promise<unknown>>();
-  const changed = () => {
-    for (const listener of listeners) listener();
+  const track = (promise: Promise<unknown>) => {
+    inFlight.add(promise);
+    void promise.finally(() => inFlight.delete(promise));
+  };
+
+  // Readings that land together are announced once: a listener draws every block again, so
+  // one call per block would draw a long thread as many times as it has blocks.
+  let round = 0;
+  let announcing = false;
+  const announce = () => {
+    if (announcing) return;
+    announcing = true;
+    track(
+      new Promise<void>((done) => {
+        setImmediate(() => {
+          announcing = false;
+          round += 1;
+          for (const listener of listeners) listener();
+          done();
+        });
+      }),
+    );
   };
 
   // Text held by the readings kept, against KEPT_CHARS.
@@ -143,12 +179,14 @@ export function createCodeColours(read: ReadCode = readWithTreeSitter): CodeColo
   const evict = () => {
     for (const reading of readings.values()) {
       if (readings.size <= KEPT && held <= KEPT_CHARS) return;
+      // Dropping one still on screen would only have the next draw read it again.
+      if (held <= KEPT_CHARS && reading.used >= round - 1) continue;
       if (reading.scopes !== undefined) forget(reading);
     }
   };
 
   const ask = (key: string, filetype: string, text: string) => {
-    const reading: Reading = { key, filetype, text, scopes: undefined };
+    const reading: Reading = { key, filetype, text, scopes: undefined, used: round };
     readings.set(key, reading);
     held += text.length;
     evict();
@@ -162,12 +200,11 @@ export function createCodeColours(read: ReadCode = readWithTreeSitter): CodeColo
         const older = before(filetype, text, true);
         if (older) forget(older);
         reading.scopes = scopes;
-        changed();
+        announce();
       },
       () => forget(reading),
     );
-    inFlight.add(promise);
-    void promise.finally(() => inFlight.delete(promise));
+    track(promise);
   };
 
   // The reading of the longest text `text` starts with: the lines read before it grew.
@@ -205,6 +242,7 @@ export function createCodeColours(read: ReadCode = readWithTreeSitter): CodeColo
         // Used now: the last to go.
         readings.delete(key);
         readings.set(key, kept);
+        kept.used = round;
         if (kept.scopes !== undefined) return colour(kept, palette);
       }
       // What is shown meanwhile: the longest of its lines read so far.
