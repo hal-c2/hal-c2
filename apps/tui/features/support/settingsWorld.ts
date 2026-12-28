@@ -30,8 +30,7 @@ export interface FakeLink {
 export interface SettingsFixture {
   /** Project ids are their titles ("api"); empty leaves the fake client's default shell. */
   readonly projects: string[];
-  /** The projects' threads as the shell lists them: [project id, title]. */
-  /** Project, title and, where a scenario needs it, the thread's model. */
+  /** The projects' threads as the shell lists them: [project id, title, the model if it matters]. */
   threads?: Array<[string, string, { instanceId: string; model: string }?]>;
   readonly links: FakeLink[];
   /** This machine as its descriptor names it. */

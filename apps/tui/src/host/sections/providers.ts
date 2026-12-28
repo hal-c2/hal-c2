@@ -5,7 +5,6 @@ import {
   instanceOf,
   type Json,
   object,
-  type SecretReference,
   secretReferenceOf,
   withInstance,
   withoutInstance,

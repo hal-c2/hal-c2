@@ -76,13 +76,13 @@ export function editedFilters(
   schedule: Schedule,
   edits: WebhookEdits,
 ): ReadonlyArray<ScheduledTaskWebhookFilter> {
-  let filters = schedule?.type === "webhook" ? [...(schedule.filters ?? [])] : [];
+  const filters = schedule?.type === "webhook" ? [...(schedule.filters ?? [])] : [];
   for (const { from, to } of edits.filters) {
     const at =
       from === null ? -1 : filters.findIndex((one) => filterText(one) === filterText(from));
     if (at >= 0) filters.splice(at, 1, ...(to === null ? [] : [to]));
     // One removed elsewhere meanwhile: what the user wrote in its place still counts.
-    else if (to !== null) filters = [...filters, to];
+    else if (to !== null) filters.push(to);
   }
   return filters;
 }
