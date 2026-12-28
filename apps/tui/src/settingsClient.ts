@@ -109,11 +109,13 @@ export interface TuiSettingsClient {
     onSettings: (settings: ServerSettings) => void,
   ) => () => void;
   /**
-   * This machine's providers and usage hubs, now and whenever either changes.
+   * A machine's providers and usage hubs (this one's when omitted, else a cluster
+   * member's), now and whenever either changes.
    * The MC reads its hubs only for clients that follow them, so unsubscribe on leaving.
    */
   readonly subscribeUsageLimits: (
     onSnapshot: (snapshot: UsageLimitsSnapshot) => void,
+    environmentId?: string,
   ) => () => void;
   /**
    * This machine's provider entries (`getServerConfig().providers`): as they are on
@@ -408,7 +410,7 @@ export function makeTuiSettingsClient(
           ),
         ),
       ),
-    subscribeUsageLimits: (onSnapshot) => {
+    subscribeUsageLimits: (onSnapshot, environmentId) => {
       let snapshot: UsageLimitsSnapshot = { providers: [], sources: [] };
       const emit = (next: Partial<UsageLimitsSnapshot>) =>
         Effect.sync(() => {
@@ -416,20 +418,12 @@ export function makeTuiSettingsClient(
           onSnapshot(snapshot);
         });
       return drain(
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const supervisor = yield* EnvironmentSupervisor;
-            return SubscriptionRef.changes(supervisor.session);
-          }),
+        // A new connection has a new session: follow its config in place of the old one's.
+        onMachine(environmentId, (session) =>
+          session
+            .subscribeServerConfig({ usageLimitSources: true })
+            .pipe(Stream.catchCause(() => Stream.empty)),
         ).pipe(
-          // A new connection has a new session: follow its config in place of the old one's.
-          Stream.switchMap((session) =>
-            Option.isNone(session)
-              ? Stream.empty
-              : session.value
-                  .subscribeServerConfig({ usageLimitSources: true })
-                  .pipe(Stream.catchCause(() => Stream.empty)),
-          ),
           Stream.tap((event) => {
             if (event.type === "snapshot") return emit({ providers: event.config.providers });
             if (event.type === "providerStatuses") {

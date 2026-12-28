@@ -18,7 +18,7 @@ import type {
   SectionTone,
   SettingsSection,
 } from "../settingsSections.ts";
-import { errorText, plural } from "./shared.ts";
+import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
 
 /** How an account reads in the list: its name, then the hub that reports it. */
 export function accountName(account: LimitAccount): string {
@@ -45,14 +45,29 @@ function banked(reset: LimitReset, now: number): string {
   return left > 0 ? `${count} · next expires in ${formatDuration(left)}` : count;
 }
 
+/** This machine's key: rows named by it keep their ids when its real id is learnt. */
+const HERE = "local";
+const keyOf = (machine: Machine) => (machine.local ? HERE : machine.id);
+
+/** A machine whose limits the page follows. */
+interface Followed {
+  label: string;
+  /** What calls address it by; undefined for this machine. */
+  readonly environment: string | undefined;
+  /** Null until it answers. */
+  snapshot: UsageLimitsSnapshot | null;
+  stop: () => void;
+}
+
 /** Limits are asked for afresh on opening at most this often, unless the user asks. */
 const CHECK_EVERY_MS = 5 * 60_000;
 
 /**
  * Limits: what is left of each subscription's rolling windows, pooled per
- * provider over this machine's accounts and the accounts its usage hubs
- * report. An account both report counts once. A banked reset credit is spent
- * from here, after a confirmation, through the hub when a hub holds it. An
+ * provider over the accounts of every machine the MC reaches and the accounts
+ * their usage hubs report. An account several report counts once. A banked reset
+ * credit is spent from here, after a confirmation, where it was read or through
+ * the hub that holds it. An
  * account whose credits come in kinds has a row for each, and what came of a
  * reset stays under them until the page closes.
  * Limits are followed only while the page is open, and checked on opening when
@@ -60,32 +75,81 @@ const CHECK_EVERY_MS = 5 * 60_000;
  */
 export function usageLimitsSection(host: SectionHost): SettingsSection {
   const { client } = host;
-  let checkedAt = Number.NEGATIVE_INFINITY;
-
-  const check = () => {
-    checkedAt = host.now();
-    return client.mcCall("server.refreshProviders", {});
-  };
-  let snapshot: UsageLimitsSnapshot | null = null;
-  let label = "This machine";
-  let unsubscribe: (() => void) | null = null;
+  /** The machines followed while the page is open, by key; this one's needs no id to be learnt. */
+  let followed = new Map<string, Followed>();
+  /** When each machine's limits were last asked for afresh. */
+  const checked = new Map<string, number>();
   let generation = 0;
   /** The row each account is spending a credit from: one at a time. */
   const using = new Map<string, string>();
   /** What came of the kinds used since the page opened, by row. */
   let outcomes = new Map<string, { account: string; text: string; tone: SectionTone }>();
 
-  const presentations = (current: UsageLimitsSnapshot): LimitPresentations =>
-    new Map([
-      [
-        // One machine, so its real id is not needed: rows keep their ids when it is learnt.
-        "local" as EnvironmentId,
-        {
-          entry: { target: { label } },
-          serverConfig: { providers: current.providers, usageLimitSources: current.sources },
-        },
-      ],
-    ]);
+  const check = (key: string) => {
+    checked.set(key, host.now());
+    return client.mcCall("server.refreshProviders", {}, followed.get(key)?.environment);
+  };
+
+  const follow = (key: string, label: string, environment: string | undefined) => {
+    const machine: Followed = { label, environment, snapshot: null, stop: () => {} };
+    followed.set(key, machine);
+    machine.stop = client.subscribeUsageLimits((next) => {
+      machine.snapshot = next;
+      host.refresh();
+    }, environment);
+    if (host.now() - (checked.get(key) ?? Number.NEGATIVE_INFINITY) >= CHECK_EVERY_MS)
+      void host.track(check(key).catch(() => {}));
+  };
+
+  const stopAll = () => {
+    generation += 1;
+    for (const machine of followed.values()) machine.stop();
+    followed = new Map();
+  };
+
+  /** Follows the machines that can be reached now; one that went away takes its limits with it. */
+  const followMachines = () => {
+    const asked = generation;
+    void host.track(
+      host.machines().then((machines) => {
+        if (asked !== generation) return;
+        const online = new Map(
+          machines.filter((each) => each.online).map((each) => [keyOf(each), each]),
+        );
+        for (const [key, machine] of followed)
+          if (key !== HERE && !online.has(key)) {
+            machine.stop();
+            followed.delete(key);
+          }
+        for (const [key, machine] of online) {
+          const known = followed.get(key);
+          if (known) known.label = machine.label;
+          else follow(key, machine.label, environmentOf(machine));
+        }
+        host.refresh();
+      }),
+    );
+  };
+
+  const presentations = (): LimitPresentations =>
+    new Map(
+      [...followed].flatMap(([key, { label, snapshot }]) =>
+        snapshot === null
+          ? []
+          : [
+              [
+                key as EnvironmentId,
+                {
+                  entry: { target: { label } },
+                  serverConfig: {
+                    providers: snapshot.providers,
+                    usageLimitSources: snapshot.sources,
+                  },
+                },
+              ] as const,
+            ],
+      ),
+    );
 
   const rowId = (account: LimitAccount, reset?: LimitReset) =>
     reset ? `credit-${account.key}:${reset.key}` : `credit-${account.key}`;
@@ -111,6 +175,11 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         });
     };
     outcomes.delete(id);
+    const machine = followed.get(redeem.environmentId);
+    if (!machine) {
+      told("Its environment cannot be reached now, so nothing was used.", "info");
+      return;
+    }
     if (reset && !stillOffered(account, reset)) {
       told("This reset is no longer offered, so nothing was used.", "info");
       host.refresh();
@@ -123,7 +192,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         .mcCall<{
           readonly outcome: string;
           readonly warning?: string;
-        }>("provider.consumeResetCredit", redeem.input)
+        }>("provider.consumeResetCredit", redeem.input, machine.environment)
         .then(
           (result) =>
             told(
@@ -149,8 +218,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
 
   /** Whether the credit the user was asked about is still the one its row would use. */
   const stillOffered = (account: LimitAccount, reset: LimitReset) =>
-    snapshot !== null &&
-    collectLimitAccounts(presentations(snapshot)).some(
+    collectLimitAccounts(presentations()).some(
       (now) =>
         now.key === account.key &&
         now.resets.some((offer) => offer.key === reset.key && offer.creditId === reset.creditId),
@@ -184,7 +252,9 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       .map(({ text, tone }) => ({ kind: "note", text, tone }));
 
   const providerLabel = (driver: ServerProvider["driver"]) =>
-    snapshot?.providers.find((provider) => provider.driver === driver)?.displayName ??
+    [...followed.values()]
+      .flatMap((machine) => machine.snapshot?.providers ?? [])
+      .find((provider) => provider.driver === driver)?.displayName ??
     `${String(driver).charAt(0).toUpperCase()}${String(driver).slice(1)}`;
 
   return {
@@ -199,41 +269,24 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       },
     ],
     open: () => {
-      const asked = ++generation;
-      unsubscribe?.();
-      snapshot = null;
-      unsubscribe = client.subscribeUsageLimits((next) => {
-        snapshot = next;
-        host.refresh();
-      });
-      if (host.now() - checkedAt >= CHECK_EVERY_MS) void host.track(check().catch(() => {}));
-      void host.track(
-        client.getServerConfig().then(
-          (config) => {
-            if (asked !== generation) return;
-            const environment = config.environment as { label?: string } | undefined;
-            label = environment?.label ?? label;
-            host.refresh();
-          },
-          () => {},
-        ),
-      );
+      stopAll();
+      // This machine's at once; the others when the MC has named them.
+      follow(HERE, "This machine", undefined);
+      followMachines();
     },
+    machinesChanged: followMachines,
     close: () => {
-      generation += 1;
-      unsubscribe?.();
-      unsubscribe = null;
+      stopAll();
       outcomes = new Map();
     },
     page: () => {
       const items: SectionItem[] = [];
-      const current = snapshot;
-      if (current === null) {
+      const shown = presentations();
+      if (shown.size === 0) {
         items.push({ kind: "note", text: "Reading limits…" });
         return { title: "limits", items };
       }
       const now = host.now();
-      const shown = presentations(current);
       for (const notice of collectLimitNotices(shown)) {
         items.push({ kind: "note", text: notice, tone: "error" });
       }
@@ -267,7 +320,9 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
               indent: 2,
               text: [
                 accountName(member.account),
+                member.account.plan,
                 `${remainingPercent(member.window)}% left`,
+                member.weeklySpent ? "weekly allowance spent" : null,
                 formatResetsIn(member.window, now),
               ]
                 .filter(Boolean)
@@ -304,7 +359,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         label: "Check limits now",
         run: () =>
           void host.track(
-            check().then(
+            Promise.all([...followed.keys()].map(check)).then(
               () => host.status("Limits checked.", "success"),
               (cause: unknown) =>
                 host.status(`Could not check limits: ${errorText(cause)}`, "error"),

@@ -631,7 +631,7 @@ Feature: Usage and limits
       And the account that resets soonest comes first
 
     # Upstream #20349: accounts out of weekly allowance add no usable session quota to the pool.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: An account that spent its weekly allowance adds no session quota to the pool
       Given two Codex accounts with all their 5-hour quota left
       And one of them has spent its whole weekly allowance
@@ -676,7 +676,7 @@ Feature: Usage and limits
 
     # Upstream #25214: a pooled limit could show an older plan beside fresh quota, depending on the
     # order environments answered.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A pooled limit names the plan its freshest report gives
       Given "laptop" last reported the Claude account on the Team plan an hour ago
       And "server" reported the same account on the Max plan a minute ago
