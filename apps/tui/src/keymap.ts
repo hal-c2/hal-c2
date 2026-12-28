@@ -580,6 +580,9 @@ export const KEYMAP_LAYERS = {
   diff: {
     up: "diff.previous",
     down: "diff.next",
+    tab: "diff.nextFile",
+    "shift+tab": "diff.previousFile",
+    "return, space": "diff.toggleFile",
     pageup: "diff.scrollUp",
     pagedown: "diff.scrollDown",
     s: "diff.toggleView",

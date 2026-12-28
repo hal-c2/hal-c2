@@ -43,3 +43,15 @@ export function thoughtPreview(markdown: string, fallback: string): string {
     .trim();
   return words || fallback;
 }
+
+/** The most of a thought that is read for its first sentence. */
+const THOUGHT_START = 2_000;
+
+/** The first sentence of a thought, or its heading when it starts with one; null without words. */
+export function firstSentence(markdown: string): string | null {
+  for (const paragraph of markdown.slice(0, THOUGHT_START).split(/\n[ \t]*\n/)) {
+    const words = thoughtPreview(paragraph, "");
+    if (words !== "") return /^.*?(?:[.!?](?=\s)|[。！？])/.exec(words)?.[0] ?? words;
+  }
+  return null;
+}

@@ -172,7 +172,9 @@ interface ToolSource {
   readonly kind: string;
 }
 
+/** Where a tool call went; an agent's own shell or edit it labelled that way is still a command or an edit. */
 function sourceOf(item: TurnItemRecord): ToolSource | null {
+  if (item.type === "command_execution" || item.type === "file_change") return null;
   const source = item.toolSource as Partial<ToolSource> | undefined;
   return source && typeof source.key === "string" && typeof source.name === "string"
     ? { key: source.key, name: source.name, kind: String(source.kind ?? "") }
