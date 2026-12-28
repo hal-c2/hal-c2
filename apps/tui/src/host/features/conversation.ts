@@ -1,6 +1,12 @@
 import type { AssistantCitation, ThreadId } from "@hal-c2/contracts";
 
-import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
+import {
+  citationOf,
+  renderedReply,
+  replyParts,
+  splitCitations,
+  writtenOut,
+} from "../../citation.ts";
 import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
 import { withoutFileLinks } from "../../fileMentions.ts";
@@ -98,14 +104,17 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       title: "copy message",
       searchable: true,
       options: recent.map((message) => ({
-        label: clip(withoutFileLinks(message.text).text.trim().split("\n")[0]!, 120),
+        label: clip(withoutFileLinks(writtenOut(message.text)).text.trim().split("\n")[0]!, 120),
         description: message.role === "user" ? "you" : "agent",
         value: message.id as string,
       })),
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const copied = kit.copy(drawnMessageText(message));
+        const text = drawnMessageText(message);
+        const copied = kit.copy(
+          message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text,
+        );
         kit.status(
           copied ? "Message copied." : "This terminal has no clipboard access.",
           copied ? "success" : "warning",
@@ -307,6 +316,16 @@ export function createConversationFeature(kit: FeatureKit): Feature {
         })),
       );
 
+  /** Shows the passage a quote was taken from, in the reply it sits in. */
+  const followQuote = (citation: AssistantCitation) => {
+    if (kit.store.getState().detail?.id !== citation.threadId) {
+      openThreadLink(
+        `hal-c2://thread/${encodeURIComponent(citation.environmentId)}/${encodeURIComponent(citation.threadId)}`,
+      );
+    }
+    kit.dispatch("citation.follow", { citation });
+  };
+
   /** A sent quote in full, with the user's comment, and the way to the reply it came from. */
   const showQuote = (citation: AssistantCitation) =>
     kit.menu({
@@ -321,22 +340,18 @@ export function createConversationFeature(kit: FeatureKit): Feature {
             .join("\n\n"),
         },
       ],
-      onChoose: () => {
-        if (kit.store.getState().detail?.id !== citation.threadId) {
-          openThreadLink(
-            `hal-c2://thread/${encodeURIComponent(citation.environmentId)}/${encodeURIComponent(citation.threadId)}`,
-          );
-        }
-        kit.dispatch("citation.follow", { citation });
-      },
+      onChoose: () => followQuote(citation),
     });
 
-  /** The quote a row of the conversation names; from the palette, one of all of them. */
+  /**
+   * Goes to the passage of the quote a row of the conversation names; from the palette, opens
+   * one of all of them.
+   */
   const openQuote = (messageId: unknown, index: unknown) => {
     const quotes = sentQuotes();
     const clicked = quotes.find((quote) => quote.messageId === messageId && quote.index === index);
-    const only = clicked ?? (quotes.length === 1 ? quotes[0] : undefined);
-    if (only) showQuote(only.citation);
+    if (clicked) followQuote(clicked.citation);
+    else if (quotes.length === 1) showQuote(quotes[0]!.citation);
     else if (quotes.length === 0) kit.status("No quote to open.", "info");
     else
       kit.menu({

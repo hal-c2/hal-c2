@@ -99,6 +99,7 @@ import {
   type StyledText,
 } from "./styledText.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
+import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -1497,9 +1498,7 @@ function pushFoldable(
   const rawBody =
     sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 || wordless ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
-  const quotes = sent.citations.map((citation) =>
-    oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
-  );
+  const quotes = sent.citations;
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
@@ -1562,8 +1561,7 @@ function pushFoldable(
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
           outgoing ? Bun.stringWidth(`${outgoing.note} · ${TAKE_BACK}`) : 0,
-          // `❝ “…”`
-          ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
+          ...quotes.map(quoteWidth),
         ) + 4,
       ),
     );
@@ -1574,11 +1572,9 @@ function pushFoldable(
     // Images sent without words stand on their own, with no bubble behind them.
     const onlyImages =
       body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
-    const quoteLines = quotes.map((quote, index) =>
-      line(
-        styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
-        "citation.open",
-        { messageId: message.id, index },
+    const quoted = quotes.flatMap((quote, index) =>
+      quoteLines(quote, innerWidth, palette).map((text) =>
+        line(text, "citation.open", { messageId: message.id, index }),
       ),
     );
     const imageLines = onlyImages
@@ -1597,7 +1593,7 @@ function pushFoldable(
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...imageLines,
-      ...(imageLines.length > 0 && !onlyImages && rawBody + quotes !== ""
+      ...(imageLines.length > 0 && !onlyImages && rawBody.length + quotes.length > 0
         ? [line(styled(chunk("")))]
         : []),
     ];
@@ -1630,7 +1626,7 @@ function pushFoldable(
         [
           ...head,
           ...shown,
-          ...quoteLines,
+          ...quoted,
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
