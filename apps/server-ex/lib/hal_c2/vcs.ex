@@ -1692,11 +1692,12 @@ defmodule HalC2.Vcs do
   `branch` when it is still there, else on a new `branch` started from its fetched copy
   on the primary remote (`Git.primary_remote/1`; it then tracks that), the checkout's
   current branch, the remote's default branch, or the checkout's commit, the first there is.
+  A branch `delete_merged_branch/3` deleted comes back first, at the commit it was on.
   """
   def restore_worktree(cwd, branch, path) do
     Git.run(cwd, ~w(worktree prune))
 
-    if branch?(cwd, branch) do
+    if branch?(cwd, branch) or bring_back(cwd, branch) do
       create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path})
     else
       pushed = pushed_copy(cwd, branch)
@@ -1708,6 +1709,113 @@ defmodule HalC2.Vcs do
         created
       end
     end
+  end
+
+  # Where the commit of a branch the storage sweep deleted is kept.
+  @merged_refs "refs/hal-c2/merged-branches"
+
+  @doc """
+  Deletes the local `branch` of the checkout `cwd`, whose pull request merged with it at
+  `head`, when it still points there and nothing has it checked out (nor is rebasing or
+  bisecting it). The host's copy may be gone and a squash merge leaves the commits
+  nowhere else, so a ref under `#{@merged_refs}` keeps them for `restore_worktree/3`; the
+  branch's configuration stays too. `:ok`, or `{:error, reason}` leaving it as it was.
+  """
+  def delete_merged_branch(cwd, branch, head) do
+    in_turn(cwd, fn ->
+      with :ok <- checked_out_nowhere(cwd, branch),
+           {:ok, before} <- superseded(cwd, kept_ref(branch), head),
+           :ok <- move_ref(cwd, "refs/heads/#{branch}", kept_ref(branch), head, before) do
+        # Another program can check it out between the look and the deletion.
+        result =
+          if checked_out?(cwd, branch) do
+            move_ref(cwd, kept_ref(branch), "refs/heads/#{branch}", head)
+            {:error, "It is checked out"}
+          else
+            :ok
+          end
+
+        changed(cwd)
+        result
+      end
+    end)
+  end
+
+  # Git refuses a fetch into a branch any checkout is on, one mid-rebase or bisect
+  # included, which `git worktree list` shows as detached. Nothing is fetched.
+  defp checked_out_nowhere(cwd, branch) do
+    ref = "refs/heads/#{branch}"
+    flags = ~w(--dry-run --no-auto-maintenance --no-tags --no-recurse-submodules)
+
+    case Git.ok(cwd, ["fetch"] ++ flags ++ [".", "#{ref}:#{ref}"]) do
+      {:ok, _} ->
+        :ok
+
+      {:error, {_status, err}} ->
+        if err =~ "refusing to fetch",
+          do: {:error, "It is checked out"},
+          else: {:error, "Its checkouts could not be read"}
+
+      {:error, _} ->
+        {:error, "Its checkouts could not be read"}
+    end
+  end
+
+  # What cannot be read counts as checked out.
+  defp checked_out?(cwd, branch) do
+    case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
+      {:ok, out} -> "branch refs/heads/#{branch}" in String.split(out, <<0>>)
+      _ -> true
+    end
+  end
+
+  # One folder deep, so that `a` and `a/b`, which were branches at different times, both fit.
+  defp kept_ref(branch) do
+    name = branch |> String.replace("%", "%25") |> String.replace("/", "%2F")
+    "#{@merged_refs}/#{name}"
+  end
+
+  # The commit kept for an earlier branch of the same name, when `head` holds it as well:
+  # `{:ok, commit | nil}`. One it does not hold may be nowhere else, and stays.
+  defp superseded(cwd, kept, head) do
+    with {:ok, out} <- Git.ok(cwd, ["rev-parse", "--verify", "--quiet", kept]),
+         before = String.trim(out),
+         {:ok, %{status: 0}} <- Git.run(cwd, ["merge-base", "--is-ancestor", before, head]) do
+      {:ok, before}
+    else
+      {:error, _} -> {:ok, nil}
+      _ -> {:error, "An earlier branch of its name had other commits, which are kept"}
+    end
+  end
+
+  # Renames a ref in one step, only while it is at `head` and the new name is free or
+  # still at `before`.
+  defp move_ref(cwd, from, to, head, before \\ nil) do
+    commands = [
+      "start",
+      "option no-deref",
+      if(before, do: "update #{to} #{head} #{before}", else: "create #{to} #{head}"),
+      "option no-deref",
+      "delete #{from} #{head}",
+      "commit"
+    ]
+
+    case Git.ok(cwd, ~w(update-ref --stdin), input: Enum.join(commands, "\n") <> "\n") do
+      {:ok, _} -> :ok
+      _ -> {:error, "Commit changed since check"}
+    end
+  end
+
+  # Whether a branch deleted by `delete_merged_branch/3` is back.
+  defp bring_back(cwd, branch) do
+    kept = kept_ref(branch)
+
+    in_turn(cwd, fn ->
+      with {:ok, head} <- Git.ok(cwd, ["rev-parse", "--verify", "--quiet", kept]),
+           :ok <- move_ref(cwd, kept, "refs/heads/#{branch}", String.trim(head)),
+           do: true,
+           else: (_ -> false)
+    end)
   end
 
   # `<remote>/<branch>` when the primary remote's copy of `branch` was fetched or pushed.
@@ -1782,7 +1890,9 @@ defmodule HalC2.Vcs do
   end
 
   defp branch_free?(cwd, name),
-    do: not ref?(cwd, "refs/heads/#{name}") and not Git.branch_path_taken?(cwd, name)
+    do:
+      not ref?(cwd, "refs/heads/#{name}") and not ref?(cwd, kept_ref(name)) and
+        not Git.branch_path_taken?(cwd, name)
 
   @doc """
   Where a new worktree of `cwd` on `branch` goes when no path is given:

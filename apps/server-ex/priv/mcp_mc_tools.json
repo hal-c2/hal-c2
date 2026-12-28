@@ -28,6 +28,29 @@
     }
   },
   {
+    "name": "hal_c2_worktree_cleanup_preview",
+    "description": "Show what HAL-C2's worktree cleanup would do in the calling thread's project, without removing anything: the user's cleanup rules in force, and for each thread's worktree (or merged branch whose worktree is gone) whether it would go (outcome \"remove\") or stays (\"keep\") and why. \"off\" says which settings are off when no rule removes anything. Rules are the user's to change, in Settings > Storage. It may ask the project's host about pull requests, so a page takes a while.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }],
+          "description": "The nextCursor of the page before."
+        },
+        "limit": {
+          "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }],
+          "description": "Worktrees on the page: 20 when omitted, up to 50 (a larger limit reads 50)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "hal_c2_worktree_cleanup_run",
+    "description": "Remove, now, the worktrees and merged local branches of the calling thread's project that the user's cleanup rules allow, and return what was removed, kept or failed and why. It cannot go beyond the rules: a worktree with work to lose or in use stays, and with every rule off it removes nothing and says which settings are off. Use it instead of git worktree remove, git branch -D or rm. Requires a live full-access/default caller.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
     "name": "request_secret",
     "description": "Get a secret only the user can give, such as a password, token, PIN, login or pairing code, without it entering the chat. Always use this instead of asking for the value in a message or a question. The user enters it on a private card in this thread, and you get the path of a private file your commands can read for 24 hours, never the value. One secret per call: for several, make one call for each. The call waits for the user; if it answers \"waiting\", call again with the same arguments. Asking on a card again with the same arguments gives the same file while it is there, so change the reason to ask for a new value. When the user already pasted the value into the chat, pass it as pastedSecret to get a file at once, with no card; each such call makes a new file. For a command that needs sudo, first check with `sudo -n true`: when that works, run the command once as it is and ask for nothing; otherwise ask for the password here and run `{ cat <path>; echo; } | sudo -S -p '' <command>`. Never print the file, and never put its content on a command line.",
     "inputSchema": {

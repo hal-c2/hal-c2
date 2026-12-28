@@ -275,6 +275,7 @@ describe("storage cleanup settings", () => {
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
+      branchOnMerge: false,
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
       threadTempAfterDays: 7,
