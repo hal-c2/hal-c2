@@ -23,6 +23,7 @@ import {
 } from "../controlCharacters.ts";
 import { forgetUndo, undoByAction } from "./editorUndo.ts";
 import { keyedRepeater } from "./keyedRepeater.ts";
+import { markedDiff } from "./markedDiff.ts";
 import { timelineText } from "./timelineRuns.ts";
 
 type Guard = (renderable: Renderable) => void;
@@ -178,7 +179,7 @@ const MASKABLE: ReadonlySet<string> = new Set(["TextInput", "TextField"]);
 
 /**
  * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw
- * (and an editor that undoes by action, within its `document`), and the app's `KeyedRepeater` and `TimelineText`.
+ * (an editor that undoes by action, within its `document`, and a diff that marks a line), and the app's `KeyedRepeater` and `TimelineText`.
  */
 export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   // opentui-qml does not export its text types; an engine knows them by name.
@@ -216,6 +217,7 @@ export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
     ]),
   );
   const TimelineText = timelineText(drawn("Text", GUARDS.Text!));
+  const Diff = markedDiff(drawn("Diff", GUARDS.Diff!)) as unknown as QmlTypeFactory;
   engine.destroy();
-  return { ...types, KeyedRepeater: keyedRepeater, TimelineText };
+  return { ...types, Diff, KeyedRepeater: keyedRepeater, TimelineText };
 })();

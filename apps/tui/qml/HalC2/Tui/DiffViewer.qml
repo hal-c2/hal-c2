@@ -48,7 +48,38 @@ Rectangle {
         flexShrink: 1
         flexBasis: 0
 
+        // A link's file or line comes into view once it is laid out: rows mount over a few
+        // frames, so it is looked for again until the content's height held for a full turn.
+        property bool seeking: false
+        property real seekingHeight: -1
+        readonly property int revealed: viewer.diff.reveal.count
+        onRevealedChanged: {
+            seeking = true
+            seekingHeight = -1
+            Qt.callLater(seek)
+        }
+        onContentHeightChanged: if (seeking) Qt.callLater(seek)
+        function seek() {
+            if (!seeking) return
+            const key = viewer.diff.reveal.key
+            let file = null
+            for (let i = 0; i < files.children.length; i++)
+                if (files.children[i].objectName === "diffFile-" + key) file = files.children[i]
+            if (file && file.layoutHeight > 0) {
+                const line = file.markedRow()
+                // The line sits under a few of those before it; a file starts at the top.
+                scrollBy(file.y + (line < 0 ? 0 : line - Math.floor(layoutHeight / 3)) - contentY)
+            }
+            if (file && contentHeight === seekingHeight) {
+                seeking = false
+                return
+            }
+            seekingHeight = contentHeight
+            Qt.callLater(seek)
+        }
+
         Item {
+            id: files
             flexDirection: "column"
             flexShrink: 0
             Item {
@@ -76,6 +107,11 @@ Rectangle {
                 model: viewer.diff.files
                 delegate: Item {
                     objectName: "diffFile-" + modelData.key
+                    /** The row, from this section's top, of the line a link named; -1 for none. */
+                    function markedRow() {
+                        const row = code.markedRow()
+                        return row < 0 ? -1 : code.y + row
+                    }
                     flexDirection: "column"
                     flexShrink: 0
                     marginBottom: 1
@@ -105,12 +141,16 @@ Rectangle {
                         }
                     }
                     Diff {
+                        id: code
                         objectName: "diffBody-" + modelData.key
                         visible: !modelData.folded
                         text: modelData.body
                         filetype: modelData.filetype
                         view: viewer.diff.view
                         showLineNumbers: true
+                        markSide: modelData.markSide
+                        markLine: modelData.markLine
+                        markColor: Theme.colors.accent
                     }
                 }
             }

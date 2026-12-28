@@ -23,6 +23,7 @@ import {
   type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestDetail,
+  type PullRequestDiffInput,
   type PullRequestListEntry,
   type PullRequestListProjectError,
   type PullRequestProviderSummary,
@@ -54,6 +55,9 @@ export interface PullRequestListing {
   /** Only the providers that are not configured; `detail` says which credential is missing. */
   readonly providers: ReadonlyArray<PullRequestProviderSummary>;
 }
+
+/** A pull request's changes, or one commit of them. */
+export type PullRequestDiffRef = Omit<PullRequestDiffInput, "cursor">;
 
 export interface TuiFeatureClient {
   /** Write a workspace file (`projects.writeFile`). */
@@ -126,7 +130,7 @@ export interface TuiFeatureClient {
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
   /** Its changes, every file with its line counts (`POST /api/pull-requests/diff`). */
-  readonly pullRequestDiff: (ref: PullRequestRef) => Promise<ReviewDiff>;
+  readonly pullRequestDiff: (ref: PullRequestDiffRef) => Promise<ReviewDiff>;
   /** Its conversation, the review threads in it (`pullRequests.activity`). */
   readonly pullRequestActivity: (ref: PullRequestRef) => Promise<PullRequestActivity>;
   /** Answer a review thread (`pullRequests.replyToThread`). */

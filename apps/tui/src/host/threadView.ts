@@ -24,6 +24,7 @@ import {
 import type { TuiClient } from "../connection.ts";
 import { isCutDiff, type DiffChange } from "../diffSplit.ts";
 import type { ReviewDiff } from "../featureClient.ts";
+import { placeInDiff, type DiffFocus, type DiffPlace } from "./diffFocus.ts";
 import { createDiffSections } from "./diffSections.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
@@ -324,6 +325,8 @@ interface DiffState {
   readonly preview?: Omit<ReviewDiff, "diff"> | null;
   /** A diff another area asked for (a base ref compare) instead of a checkpoint's. */
   readonly review?: DiffReview | null;
+  /** What `review.focus` came to, once the diff was there to find it in. */
+  readonly place?: DiffPlace | null;
 }
 
 /** A diff shown in the viewer that is not one of the thread's checkpoints. */
@@ -333,6 +336,8 @@ export interface DiffReview {
   readonly load: () => Promise<ReviewDiff>;
   /** What the viewer says when there is nothing to show (default: "no changes"). */
   readonly empty?: string;
+  /** The file, and the line of it, to open at. */
+  readonly focus?: DiffFocus;
   /** The tool call whose diff it is. */
   readonly call?: {
     readonly id: string;
@@ -480,6 +485,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const sections = createDiffSections();
   /** The section the diff's fold key acts on, by key; the first one shown until the user moves. */
   let diffFile: string | null = null;
+  /** The section to scroll to; the count tells a second request for the same one. */
+  let diffReveal: { readonly key: string; readonly count: number } = { key: "", count: 0 };
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
   let alertSeq = 0;
@@ -2184,6 +2191,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       shown ? callNote() : "",
       shown ? (diff.preview?.notice ?? "") : "",
       cut ? "Too large to show whole: the last changes have no lines." : "",
+      shown ? (diff.place?.notice ?? "") : "",
       omitted ? "Some untracked files are left out (too large, or too many)." : "",
     ]
       .filter(Boolean)
@@ -2232,6 +2240,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       })),
       unshownMore:
         unshown.length > UNSHOWN_FILES_CAP ? `+${unshown.length - UNSHOWN_FILES_CAP} more` : "",
+      reveal: diffReveal,
       files: files.map((file) => ({
         key: file.key,
         path: file.path,
@@ -2241,6 +2250,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         folded: foldedFiles.has(file.key),
         current: file.key === current,
         openPath: openPath(file),
+        markSide: file.key === diff.place?.key ? (diff.place.line?.side ?? "") : "",
+        markLine: file.key === diff.place?.key ? (diff.place.line?.number ?? 0) : 0,
       })),
     });
   };
@@ -2299,6 +2310,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           typeof answer === "string" ? { diff: answer, truncated: false, files: null } : answer;
         const empty = text.trim().length === 0 && !preview.truncated;
         diff = { ...diff, text, preview, status: empty ? "empty" : "ready" };
+        if (diff.status === "ready") findPlace();
         publishDiff();
       },
       (error) => {
@@ -2307,6 +2319,19 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         publishDiff();
       },
     );
+  };
+
+  /** Goes to what the review was opened for, once: the user may have moved on before a refresh. */
+  const findPlace = () => {
+    const focus = diff.review?.focus;
+    if (!focus || diff.place) return;
+    const whole = diff.preview?.truncated !== true && !isCutDiff(diff.text);
+    const place = placeInDiff(sections.of(diff.text), focus, whole);
+    diff = { ...diff, place };
+    if (place.key === null) return;
+    foldedFiles = new Set([...foldedFiles].filter((key) => key !== place.key));
+    diffFile = place.key;
+    diffReveal = { key: place.key, count: diffReveal.count + 1 };
   };
 
   const openDiff = (turnCount: number | null, path: string | null) => {
@@ -2328,6 +2353,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       index: index >= 0 ? index + 1 : 0,
       focusPath: path,
       review: null,
+      place: null,
     };
     if (!wasOpen) options.paneReplacedChanged?.();
     options.setMode("diff");
@@ -2338,7 +2364,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const showReview = (review: DiffReview) => {
     if (!detail) return;
     const wasOpen = diff.open;
-    diff = { ...diff, open: true, index: 0, focusPath: null, review };
+    diff = { ...diff, open: true, index: 0, focusPath: null, review, place: null };
     if (!wasOpen) options.paneReplacedChanged?.();
     options.setMode("diff");
     loadDiff();
@@ -2370,6 +2396,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       index: (diff.index + delta + count) % count,
       focusPath: null,
       review: null,
+      place: null,
     };
     loadDiff();
   };
