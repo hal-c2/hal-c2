@@ -32,9 +32,19 @@ export interface StoredAttachment {
   readonly heldBy: string | null;
 }
 
+/** A file of this machine on its way to the MC; `uploads.ts` knows how far it is. */
+export interface DraftFile {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly path: string;
+}
+
 export interface DraftContent {
   readonly text: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
+  /** Files that are no images: uploaded while the draft holds them, sent by the upload's id. */
+  readonly files?: ReadonlyArray<DraftFile>;
   /** Files an earlier message already uploaded: sent by their id, ahead of `images`. */
   readonly stored?: ReadonlyArray<StoredAttachment>;
   /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
@@ -64,7 +74,7 @@ export interface Draft extends DraftContent {
 export const EMPTY_DRAFT: Draft = { text: "", images: [] };
 
 export const attachmentCount = (draft: DraftContent) =>
-  draft.images.length + (draft.stored?.length ?? 0);
+  draft.images.length + (draft.stored?.length ?? 0) + (draft.files?.length ?? 0);
 
 /** Whether there is anything to send. */
 export const holdsAnything = (draft: DraftContent) =>
@@ -84,6 +94,7 @@ export function mergeDrafts(first: DraftContent, second: DraftContent): DraftCon
   return {
     text: promptAfter(first.text, second.text),
     images: both((draft) => draft.images),
+    files: both((draft) => draft.files),
     stored: both((draft) => draft.stored),
     references: both((draft) => draft.references),
     contexts: both((draft) => draft.contexts),
@@ -121,6 +132,7 @@ export function withoutSent(draft: Draft, sent: DraftContent): Draft {
       ? draft.text.slice(sent.text.length).replace(/^\s+/, "")
       : draft.text,
     images: rest(draft.images, sent.images),
+    files: rest(draft.files, sent.files),
     stored: rest(draft.stored, sent.stored),
     contexts: rest(draft.contexts, sent.contexts),
     citations: rest(draft.citations, sent.citations),
@@ -130,7 +142,10 @@ export function withoutSent(draft: Draft, sent: DraftContent): Draft {
 /** Without one attachment (the last when none is named), nor the text's links to it. */
 export function withoutAttachment(draft: Draft, id?: string): Draft {
   const gone =
-    id ?? draft.images.at(-1)?.relativePath ?? (draft.stored?.at(-1)?.attachment.id as string);
+    id ??
+    draft.files?.at(-1)?.id ??
+    draft.images.at(-1)?.relativePath ??
+    (draft.stored?.at(-1)?.attachment.id as string);
   const links = new Set<string>(
     (draft.linked ?? []).flatMap((record) =>
       "attachmentId" in record && record.attachmentId === gone ? [record.contextId as string] : [],
@@ -145,6 +160,7 @@ export function withoutAttachment(draft: Draft, id?: string): Draft {
             links.has(link.contextId) ? "" : link.source,
           ),
     images: draft.images.filter((image) => image.relativePath !== gone),
+    ...(draft.files ? { files: draft.files.filter((file) => file.id !== gone) } : {}),
     ...(draft.stored
       ? { stored: draft.stored.filter(({ attachment }) => attachment.id !== gone) }
       : {}),
@@ -161,9 +177,12 @@ export interface DraftMessage {
  * The draft as the message the MC takes. Each context record is named in the text by its
  * reference link, after what was typed; the record itself (the terminal output, the diff
  * lines and the note) rides on the message. A quoted reply is only a link, which holds all
- * of it (the desktop's way).
+ * of it (the desktop's way). `uploaded` are the draft's files as the MC has them.
  */
-export function messageOf(draft: DraftContent): DraftMessage {
+export function messageOf(
+  draft: DraftContent,
+  uploaded: ReadonlyArray<ChatAttachment> = [],
+): DraftMessage {
   const typed = draft.text.trim();
   const contexts = draft.contexts ?? [];
   const inText = new Set(
@@ -188,6 +207,7 @@ export function messageOf(draft: DraftContent): DraftMessage {
     attachments: [
       ...(draft.stored ?? []).map(({ attachment }) => attachment),
       ...draft.images.map((image) => image.upload),
+      ...uploaded,
     ],
     context: records.length > 0 ? { version: 1, records } : undefined,
   };
@@ -258,5 +278,8 @@ export function editChanges(
       message.attachments.map((file) => ("id" in file ? file.id : file.dataUrl)),
       (message.context?.records ?? []).map((record) => record.contextId),
     ]);
-  return { text: now.text !== then.text, parts: ids(now) !== ids(then) };
+  return {
+    text: now.text !== then.text,
+    parts: ids(now) !== ids(then) || !!edit.files?.length,
+  };
 }
