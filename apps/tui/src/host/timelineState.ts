@@ -2050,7 +2050,7 @@ function approvalLines(
 
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
-// A command's row opens into its output, below the call and muted.
+// A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   const approval = ctx.approvalFor.get(entry.id);
@@ -2104,8 +2104,6 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
-  const images = toolImages(item);
-  if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
   const counts = searchCounts(item);
   if (counts.length > 0) {
     // A counting search lists each file with its count ("1 match", "3 matches") below the call.
@@ -2118,22 +2116,44 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ),
     ];
   }
-  if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
-  const id = item.id;
-  const open = ctx.view.openCommands.has(id);
+  return item ? openedCallLines(item, text, ctx) : [line(text)];
+}
+
+/**
+ * A command or a tool call, whose row opens into what it returned: the text the MC keeps for
+ * it, asked for once the row opens, and its images. One that returned nothing does not open.
+ */
+function openedCallLines(
+  item: Readonly<Record<string, unknown>>,
+  text: StyledText,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { id } = item;
+  const images = toolImages(item);
+  const command = item.type === "command_execution";
+  const working = item.status === "running" || item.status === "pending";
+  // A command prints as it runs; a tool's result comes at its end.
+  const returns = command || (item.type === "dynamic_tool" && !working) || images.length > 0;
+  if (!returns || typeof id !== "string") return [line(text)];
   const head = line(text, "command.toggle", { id });
-  if (!open) return [head];
+  if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  const room = Math.max(8, ctx.width - 6);
+  if (output === "" && images.length === 0 && !working) return [line(text)];
   const body =
     output === null
       ? ["Loading output…"]
       : typeof output === "object"
         ? ["Output unavailable"]
-        : output === ""
-          ? ["No output"]
-          : tailLines(output, room);
-  return [head, ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim }))))];
+        : output !== ""
+          ? tailLines(output, Math.max(8, ctx.width - 6))
+          : images.length > 0
+            ? []
+            : ["No output yet"];
+  return [
+    head,
+    ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim })))),
+    ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
+  ];
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
@@ -2152,20 +2172,6 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
 function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
   if (item?.type !== "dynamic_tool" || !Array.isArray(item.attachments)) return [];
   return (item.attachments as ImageAttachment[]).filter((file) => file.type === "image");
-}
-
-// A tool call that returned images opens into them, under the call (a click toggles).
-function toolImageLines(
-  id: string,
-  text: StyledText,
-  images: ImageAttachment[],
-  ctx: RowContext,
-): TimelineLine[] {
-  const key = `tool-images:${id}`;
-  const open = ctx.view.expandedGroups.has(key);
-  const head = line(text, "timeline.workGroup.toggle", { id: key });
-  if (!open) return [head];
-  return [head, ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx))];
 }
 
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
