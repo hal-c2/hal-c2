@@ -322,9 +322,10 @@ step("the skill {string} is offered", (ctx: World, name: string) => {
   expect(labels(ctx)).toContain(`/skill:${name}`);
 });
 
+// The highlighted entry of what is open: a picker, or a menu (threads/search.feature).
 step("the user chooses it", async (ctx: World) => {
   await settle(ctx);
-  expect(select(ctx).open).toBe(true);
+  expect(select(ctx).open || ctx.host!.state.get("contextMenu") !== null).toBe(true);
   await pressKey(ctx, "Enter");
   await settle(ctx);
 });

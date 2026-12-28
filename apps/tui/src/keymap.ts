@@ -707,7 +707,7 @@ export const KEYMAP_LAYERS = {
   /** The bar that finds text in the open thread; other keys go to its field. */
   find: {
     "return, down": "thread.find.next",
-    "shift+return, up": "thread.find.previous",
+    "up, shift+return": "thread.find.previous",
     escape: "thread.find.close",
     pageup: "timeline.pageUp",
     pagedown: "timeline.pageDown",

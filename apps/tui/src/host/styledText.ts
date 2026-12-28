@@ -54,12 +54,14 @@ export const styled = (...chunks: ReadonlyArray<TextChunk | null | false>): Styl
 export const plainText = (text: StyledText): string => text.chunks.map((c) => c.text).join("");
 
 // GitHub's inline Markdown, one span at a time: an underscore or a `www.` address
-// counts only where no letter or digit runs into it, so snake_case stays a word.
+// counts only where no letter or digit runs into it, so snake_case stays a word. Two
+// underscores in a path are the file's name too (`pkg/__init__.py`, `__tests__/a.ts`).
 const INLINE = new RegExp(
   [
     /\\(?<esc>.)/u.source,
     /(?<ticks>`+)(?<code>[^`]|[^`][\s\S]*?[^`])\k<ticks>(?!`)/u.source,
-    /\*\*(?<strong>[^*\n]+)\*\*|__(?<under>[^_\n]+)__/u.source,
+    /\*\*(?<strong>[^*\n]+)\*\*/u.source,
+    /(?<![\p{L}\p{N}_/])__(?<under>[^_\n]+)__(?![\p{L}\p{N}_/]|\.[\p{L}\p{N}])/u.source,
     /~~(?<struck>[^~\n]+)~~/u.source,
     /\*(?<em>[^*\s][^*\n]*)\*/u.source,
     /(?<![\p{L}\p{N}_])_(?<emu>[^_\s][^_\n]*?)_(?![\p{L}\p{N}_])/u.source,
@@ -265,8 +267,9 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       if (now === UNREACHABLE_LINK || now === GONE_LINK) pushRaw(now, { fg: palette.dim });
       else if (now !== null) pushRaw(now, { fg: palette.accent, underline: true, link: url });
       else if (label === "") push(match[0], {});
-      // An image with no alt text shows its address itself: plain, not reparsed.
-      else if (safe && span.label === "") linked(label, url);
+      // An image with no alt text shows its address itself, and a file mention the file's
+      // name: plain, not reparsed.
+      else if (safe && (span.label === "" || url.split("/").at(-1) === label)) linked(label, url);
       else if (safe) pushInline(label, { fg: palette.accent, underline: true, link: url });
       else pushInline(label, {});
     } else if (span.auto !== undefined) linked(span.auto, span.auto);
