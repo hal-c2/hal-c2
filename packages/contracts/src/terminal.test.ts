@@ -6,6 +6,7 @@ import {
   TerminalAttachInput,
   TerminalClearInput,
   TerminalCloseInput,
+  type TerminalCwdNotFoundError,
   TerminalEvent,
   TerminalError,
   TerminalListResult,
@@ -42,6 +43,20 @@ describe("TerminalCwdNotFoundError", () => {
 
     expect(message({})).toBe("Terminal cwd does not exist: /work/feature");
     expect(message({ reason: "The branch is gone." })).toBe("The branch is gone.");
+  });
+
+  it("carries what to do about it, which an older server leaves out", () => {
+    const advice = (error: object) =>
+      (
+        decodeTerminalError({
+          _tag: "TerminalCwdNotFoundError",
+          cwd: "/work/feature",
+          ...error,
+        }) as TerminalCwdNotFoundError
+      ).advice;
+
+    expect(advice({})).toBeUndefined();
+    expect(advice({ advice: "Restore the folder." })).toBe("Restore the folder.");
   });
 });
 

@@ -545,7 +545,10 @@ defmodule HalC2.TerminalTest do
 
       {:ok, nil} = Terminal.clear(input)
       assert_receive {:hal_c2_terminal, {"thread-1", "term-1"}, %{"type" => "cleared"}}
-      assert {:ok, %{"history" => ""}} = Terminal.open(input)
+      # What the shell printed is gone; a mode its prompt holds (bracketed paste) stays.
+      assert {:ok, %{"history" => history}} = Terminal.open(input)
+      refute history =~ "hi-3"
+      refute history =~ "30 100"
 
       {:ok, nil} = Terminal.write(Map.put(input, "data", "exit 3\n"))
 
@@ -803,8 +806,12 @@ defmodule HalC2.TerminalTest do
     end
 
     test "a missing cwd is a contract error", %{input: input} do
-      assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} =
+      assert {:error, %{"_tag" => "TerminalCwdNotFoundError"} = error} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})
+
+      # What is wrong, and beside it what to do about it.
+      assert error["message"] == "Terminal cwd does not exist: /nope/not/here"
+      assert error["advice"] == "Restore the folder /nope/not/here, then open the terminal again."
     end
 
     test "SHELL is one path, or a path and its flags when there is no such file", %{

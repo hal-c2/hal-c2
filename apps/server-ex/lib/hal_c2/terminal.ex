@@ -447,7 +447,8 @@ defmodule HalC2.Terminal do
          %{
            "_tag" => "TerminalCwdNotFoundError",
            "cwd" => cwd,
-           "message" => "Terminal cwd does not exist: #{cwd}"
+           "message" => "Terminal cwd does not exist: #{cwd}",
+           "advice" => "Restore the folder #{cwd}, then open the terminal again."
          }}
 
       {:error, reason} ->
