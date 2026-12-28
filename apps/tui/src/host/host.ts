@@ -2289,6 +2289,7 @@ export function createHost(options: HostOptions): Host {
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
+    timestampFormat: () => timestampFormat,
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),

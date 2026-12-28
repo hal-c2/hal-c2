@@ -1005,10 +1005,14 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}b", "role": "assistant", "content": [{"type": "text", "text": "Fixing the last test"}]}})
         continue
     # "usage limit until EPOCH": the plan's five-hour window rejects the turn until then,
-    # a delegated task's included (read after its worker preamble).
+    # a delegated task's included (read after its worker preamble). "until unknown" names
+    # no reset time.
     if text.split("\nTask:\n")[-1].startswith("usage limit until "):
-        resets = int(text.rsplit(" ", 1)[1])
-        send({"type": "rate_limit_event", "session_id": session, "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}})
+        resets = text.rsplit(" ", 1)[1]
+        limit = {"status": "rejected", "rateLimitType": "five_hour"}
+        if resets != "unknown":
+            limit["resetsAt"] = int(resets)
+        send({"type": "rate_limit_event", "session_id": session, "rate_limit_info": limit})
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}l", "role": "assistant", "content": [{"type": "text", "text": "You've hit your limit"}]}})
         send({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit", "session_id": session})
         continue
