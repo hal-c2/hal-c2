@@ -441,6 +441,8 @@ defmodule HalC2.SecretRequestsPropTest do
 
       {:rpc_reply, 1, other} ->
         other
+    after
+      10_000 -> :no_reply
     end
   end
 
