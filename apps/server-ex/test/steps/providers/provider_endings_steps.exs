@@ -137,13 +137,28 @@ defmodule HalC2.Steps.Providers.Endings do
   end
 
   step "the MC's log gives the same reason on one line", context do
+    assert_ending_logged(context, context.ending)
+  end
+
+  # Pi is the one provider whose own output never reaches the logs
+  # (`HalC2.ProviderEnding.unprinted/1`, `features/providers/pi.feature`'s
+  # "What Pi writes to its error output is never logged"), so its log line gives
+  # how Pi ended without the words it printed, which the turn's failure carries.
+  step "the MC's log gives how it ended, never what Pi printed", context do
+    [ended | printed] = String.split(context.ending, ": ", parts: 2)
+    context = assert_ending_logged(context, ended)
+    for said <- printed, do: refute(World.logged(context) =~ said)
+    context
+  end
+
+  defp assert_ending_logged(context, ending) do
     assert [line] =
              context
              |> World.logged()
              |> String.split("\n")
              |> Enum.filter(&(&1 =~ context.dying.thread))
 
-    assert line =~ ~r/: the session ended during its turn: #{Regex.escape(context.ending)}$/
+    assert line =~ ~r/: the session ended during its turn: #{Regex.escape(ending)}$/
     context
   end
 

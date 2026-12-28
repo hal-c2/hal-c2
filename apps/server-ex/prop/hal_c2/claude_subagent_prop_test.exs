@@ -30,11 +30,19 @@ defmodule HalC2.ClaudeSubagentPropTest do
   Stop (its own call's result, marked or not, or the turn's end) cuts the commands it
   still has open short: they end interrupted, whatever the subagent ends as (Upstream
   #29801). The commands a subagent leaves open when it finishes before any Stop are
-  not promised here (the backlog's "workflow member's tool call left open").
+  not promised here; a workflow's agent's are, in `claude_workflow_members_prop_test.exs`.
 
   A steer first asks Claude to move each subagent the turn waits on to the background, and
   no other. One it moved runs on, its launch call answered, until its task's notification
   ends it; one it did not stays the turn's, as if never asked (Upstream #19210).
+
+  The user may stop one background subagent (`subagent.stop`): Claude is asked for that
+  one's task alone, and the subagent ends as Claude says it did, stopped or, when it had
+  finished already, completed. A stop Claude does not confirm is refused and changes
+  nothing. Either way the turn and the other subagents go on.
+
+  The MC may update in place at any point (`upgrade/0`): nothing of this changes, and a
+  stop that is out then still is.
 
   The turn runs on the fake CLI in `test/support/fake_claude.py`, which leaves a turn
   saying "wait" open; the test then sends the runtime Claude's messages itself.
@@ -63,7 +71,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
     Application.put_env(:hal_c2, :claude_interrupt_timeout_ms, 3_600_000)
 
     on_exit(fn ->
-      for name <- ~w(HOLD_INTERRUPT STEER_OPEN BACKGROUND_LOG),
+      for name <- ~w(HOLD_INTERRUPT STEER_OPEN BACKGROUND_LOG STOP_TASKS),
           do: System.delete_env("FAKE_CLAUDE_" <> name)
 
       if timeout,
@@ -98,32 +106,47 @@ defmodule HalC2.ClaudeSubagentPropTest do
   # Upstream #23831, checked by the model on every run: a subagent that completed and
   # that Claude resumes is the same one, running until it completes again.
   test "a completed subagent Claude resumes is the same subagent" do
+    replay([
+      {:start_agent, ["a1"]},
+      {:agent_says, ["a1", 1, false]},
+      {:finish_agent, ["a1", nil]},
+      {:resume_done, ["a1"]},
+      {:agent_says, ["a1", 2, false]},
+      {:check, []},
+      {:notify_done, ["a1"]},
+      {:check, []},
+      {:resume_done, ["a1"]},
+      {:notify_done, ["a1"]},
+      {:check, []}
+    ])
+  end
+
+  # Few of the runs above get to it, so the model checks it on every run too.
+  test "a stop that is out as the MC updates in place still is" do
+    replay([
+      {:start_agent, ["a1"]},
+      {:start_agent, ["a2"]},
+      {:steer, [1, ["a1", "a2"]]},
+      {:agent_opens, ["a1", 2]},
+      {:stop_over_upgrade, ["a1", :stopped]},
+      {:check, []},
+      {:stop_over_upgrade, ["a2", :completed]},
+      {:check, []}
+    ])
+  end
+
+  # Runs `calls` against the model.
+  defp replay(calls) do
     start()
 
-    try do
-      calls = [
-        {:start_agent, ["a1"]},
-        {:agent_says, ["a1", 1, false]},
-        {:finish_agent, ["a1", nil]},
-        {:resume_done, ["a1"]},
-        {:agent_says, ["a1", 2, false]},
-        {:check, []},
-        {:notify_done, ["a1"]},
-        {:check, []},
-        {:resume_done, ["a1"]},
-        {:notify_done, ["a1"]},
-        {:check, []}
-      ]
+    commands =
+      for {{name, args}, n} <- Enum.with_index(calls, 1),
+          do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
 
-      commands =
-        for {{name, args}, n} <- Enum.with_index(calls, 1),
-            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
-
-      {history, state, result} = run_commands(__MODULE__, commands)
-      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
-    after
-      HalC2.Prop.stop_services()
-    end
+    {history, state, result} = run_commands(__MODULE__, commands)
+    assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+  after
+    HalC2.Prop.stop_services()
   end
 
   defp start do
@@ -134,6 +157,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
     Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
     # The subagents a steer asked Claude to move (`steer/2`).
     System.put_env("FAKE_CLAUDE_BACKGROUND_LOG", Path.join(home, "asked"))
+
+    # The tasks it was asked to stop, and how each ended (`stop_agent/2`).
+    System.put_env("FAKE_CLAUDE_STOP_TASKS", Path.join(home, "stops"))
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -261,7 +287,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
       {1, {:call, __MODULE__, :parent_calls, [n]}},
       {1, {:call, __MODULE__, :send_nobody, [n]}},
       {3, {:call, __MODULE__, :owner, [oneof(["call-unknown" | Map.keys(calls)])]}},
-      {2, {:call, __MODULE__, :check, []}}
+      {2, {:call, __MODULE__, :check, []}},
+      {1, {:call, __MODULE__, :upgrade, []}}
     ]
     |> Kernel.++(
       if open, do: [{2, {:call, __MODULE__, :parent_closes, [open, boolean()]}}], else: []
@@ -325,7 +352,15 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> Kernel.++(
       if background == [],
         do: [],
-        else: [{2, {:call, __MODULE__, :notify_done, [oneof(background)]}}]
+        else: [
+          {2, {:call, __MODULE__, :notify_done, [oneof(background)]}},
+          {2,
+           {:call, __MODULE__, :stop_agent,
+            [oneof(background), oneof([:stopped, :completed, nil])]}},
+          {2,
+           {:call, __MODULE__, :stop_over_upgrade,
+            [oneof(background), oneof([:stopped, :completed])]}}
+        ]
     )
     |> Kernel.++(
       if done == [],
@@ -370,6 +405,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def precondition(%{agents: agents}, {:call, _, :notify_done, [a]}),
     do: match?(%{done: false, background: true}, agents[a])
+
+  def precondition(%{agents: agents, open: open}, {:call, _, name, [a, _]})
+      when name in [:stop_agent, :stop_over_upgrade],
+      do: open == nil and match?(%{done: false, background: true}, agents[a])
 
   def precondition(%{agents: agents}, {:call, _, :resume_done, [a]}),
     do: match?(%{status: "completed"}, agents[a])
@@ -459,6 +498,23 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> cut(a)
   end
 
+  defp step(state, {_, _, _, [_a, nil]}, :stop_agent), do: state
+
+  defp step(state, {_, _, _, [a, :completed]}, :stop_agent),
+    do: step(state, {:call, __MODULE__, :notify_done, [a]}, :notify_done)
+
+  # Stopped, it is cancelled, and the commands it has open are cut short.
+  defp step(state, {_, _, _, [a, :stopped]}, :stop_agent) do
+    said = if state.agents[a].run_said == [], do: ["R-#{a}"], else: []
+
+    state
+    |> update_in([:agents, a], &%{&1 | done: true, said: &1.said ++ said, status: "cancelled"})
+    |> cut(a, "interrupted")
+  end
+
+  defp step(state, {_, _, _, args}, :stop_over_upgrade),
+    do: step(state, {:call, __MODULE__, :stop_agent, args}, :stop_agent)
+
   defp step(state, _call, :send_nobody), do: %{state | sends: state.sends + 1}
 
   defp step(state, {_, _, _, [a, n, _]}, :agent_says) do
@@ -535,9 +591,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   # `a` ends. The commands it still has open: cut short after a Stop, else unpromised. Its
   # calls wait no longer, so resumed, it is not the one that made them.
-  defp cut(state, a) do
-    left = if state.stopped, do: "interrupted", else: :unknown
+  defp cut(state, a), do: cut(state, a, if(state.stopped, do: "interrupted", else: :unknown))
 
+  defp cut(state, a, left) do
     opens =
       Map.new(state.opens, fn
         {id, %{agent: ^a, status: "running"} = open} -> {id, %{open | status: left}}
@@ -556,6 +612,12 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def postcondition(%{agents: agents}, {:call, _, :steer, _}, asked),
     do: asked == for({a, %{done: false, background: false}} <- agents, do: "agent-#{a}")
+
+  def postcondition(_state, {:call, _, :stop_agent, [a, ends]}, seen),
+    do: seen == {if(ends, do: :ok, else: :error), ["task-#{a}"]}
+
+  def postcondition(_state, {:call, _, :stop_over_upgrade, [a, _]}, out),
+    do: out == {["task-#{a}"], []}
 
   def postcondition(_state, {:call, _, :replay_start, [_a]}, {before, now}),
     do: now == before
@@ -734,6 +796,61 @@ defmodule HalC2.ClaudeSubagentPropTest do
         "summary" => "R-#{a}"
       }
     ])
+  end
+
+  # The user stops the agent, which Claude says ended as `ends`, or not at all. The
+  # answer, and the tasks Claude was asked to stop.
+  def stop_agent(a, ends) do
+    stops = System.fetch_env!("FAKE_CLAUDE_STOP_TASKS")
+    File.write!(stops, "")
+    notice = %{"task-#{a}" => %{"status" => ends, "summary" => "R-#{a}"}}
+    File.write!(stops <> ".ends", JSON.encode!(if(ends, do: notice, else: %{})))
+    # Only a stop no end follows is waited out.
+    Application.put_env(:hal_c2, :claude_stop_outcome_ms, if(ends, do: @wait_ms, else: 20))
+    sync()
+    [%{"id" => id, "runId" => run}] = subagents(a)
+
+    answer =
+      Orchestration.dispatch(%{
+        "type" => "subagent.stop",
+        "threadId" => @tid,
+        "runId" => run,
+        "subagentId" => id
+      })
+
+    Application.delete_env(:hal_c2, :claude_stop_outcome_ms)
+    {elem(answer, 0), stops |> File.read!() |> String.split()}
+  end
+
+  # The MC updates in place between the user's stop of the agent and Claude's word of how
+  # it ended. The stops out after the update, and after its caller had its answer.
+  def stop_over_upgrade(a, ends) do
+    sync()
+    [%{"id" => id}] = subagents(a)
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    {:ok, _session, task} = GenServer.call(pid, {:stop_subagent, id})
+    :ok = upgrade()
+    out = Map.keys(sync().stopping)
+
+    says([
+      %{
+        "type" => "system",
+        "subtype" => "task_notification",
+        "task_id" => task,
+        "status" => to_string(ends),
+        "summary" => "R-#{a}"
+      }
+    ])
+
+    send(pid, {:stop_answered, task})
+    {out, Map.keys(sync().stopping)}
+  end
+
+  def upgrade do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    :ok = :sys.suspend(pid)
+    :ok = :sys.change_code(pid, HalC2.Claude.ThreadRuntime, nil, nil)
+    :sys.resume(pid)
   end
 
   defp subagents(a) do

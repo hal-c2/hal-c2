@@ -13,6 +13,7 @@ defmodule HalC2.ClaudeSubagentTest do
   setup %{tmp_dir: dir} = tags do
     # An interrupt the fake never answers: the test plays Claude's answer to it.
     if tags[:hold_interrupt], do: World.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
+    World.put_env("FAKE_CLAUDE_STOP_TASKS", Path.join(dir, "stops"))
 
     context =
       %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
@@ -328,6 +329,91 @@ defmodule HalC2.ClaudeSubagentTest do
     assert subagent_status(context) == "cancelled"
   end
 
+  # Claude stops the one it is asked to; the end it says is the subagent's.
+  test "stopping one background subagent ends it alone, its open tool call interrupted",
+       %{context: context, tmp_dir: dir} do
+    stops = stop_ends(dir, %{"task-agent-1" => %{"status" => "stopped"}})
+    survey(context)
+    {child, "running"} = await_member_tool(context, &(&1 == "running"))
+
+    assert {:ok, %{"sequence" => _}} = stop_subagent(context)
+    assert File.read!(stops) == "task-agent-1\n"
+    assert subagent_status(context) == "cancelled"
+    assert await_member_tool(context, &(&1 != "running")) == {child, "interrupted"}
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+
+    # It ended: another Stop of it has nothing to ask of Claude.
+    assert {:ok, _} = stop_subagent(context)
+    assert File.read!(stops) == "task-agent-1\n"
+  end
+
+  # No turn waits to hear of it, and Claude starts none for a task the user stopped.
+  test "a subagent stopped between turns ends as Claude says, with no wake",
+       %{context: context, tmp_dir: dir} do
+    ends = %{"status" => "completed", "summary" => "All surveyed"}
+    stop_ends(dir, %{"task-agent-1" => ends})
+    survey(context)
+    claude_says(context, %{"type" => "result", "subtype" => "success"})
+    # A Claude that says when it is idle has its notices held for the turn answering them.
+    idle = %{"type" => "system", "subtype" => "session_state_changed", "state" => "idle"}
+    claude_says(context, idle)
+    World.await_runs(context, @thread, ["completed"])
+
+    assert {:ok, _} = stop_subagent(context)
+
+    assert [%{"status" => "completed", "result" => "All surveyed"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+
+    assert %{turn: nil, work: work, stopping: stopping} = :sys.get_state(runtime(context))
+    assert {work, stopping} == {%{}, %{}}
+  end
+
+  # Its caller waits on, and Claude's answer is still to come.
+  test "a stop that is out as the MC updates in place ends the subagent as Claude says",
+       %{context: context} do
+    survey(context)
+    claude_says(context, %{"type" => "result", "subtype" => "success"})
+    idle = %{"type" => "system", "subtype" => "session_state_changed", "state" => "idle"}
+    claude_says(context, idle)
+    World.await_runs(context, @thread, ["completed"])
+
+    pid = runtime(context)
+    [%{"id" => id}] = StreamState.list(World.stream(context, @thread), "subagent")
+    {:ok, _, "task-agent-1"} = GenServer.call(pid, {:stop_subagent, id})
+    :ok = :sys.suspend(pid)
+    :ok = :sys.change_code(pid, HalC2.Claude.ThreadRuntime, nil, nil)
+    :ok = :sys.resume(pid)
+
+    ends = %{"status" => "completed", "summary" => "All surveyed"}
+    claude_says(context, task("task_notification", ends))
+    assert %{turn: nil, work: work, notices: []} = :sys.get_state(pid)
+    assert work == %{}
+
+    assert [%{"status" => "completed", "result" => "All surveyed"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+  end
+
+  test "a stop Claude does not confirm, or nobody can ask of it, leaves the subagent running",
+       %{context: context, tmp_dir: dir} do
+    World.put_app_env(:claude_stop_outcome_ms, 20)
+    stops = stop_ends(dir, %{})
+    survey(context)
+
+    assert stop_subagent(context) ==
+             {:error, "Claude subagent Stop was not confirmed by a native outcome."}
+
+    assert File.read!(stops) == "task-agent-1\n"
+
+    assert stop_subagent(context, %{"runId" => "run:another"}) ==
+             {:error, "The requested native subagent cannot be stopped on this run."}
+
+    assert [%{"status" => "running"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+
+    assert %{stopping: stopping} = :sys.get_state(runtime(context))
+    assert stopping == %{}
+  end
+
   # Upstream #24254: the advisor runs at Anthropic. Its call and its result both come in
   # assistant messages, and the result's own type says whether it failed.
   test "an advisor call ends as its result says, the turn's own and a subagent's",
@@ -391,6 +477,36 @@ defmodule HalC2.ClaudeSubagentTest do
 
     assert %{"model" => "claude-opus-5-5", "options" => options} = child_selection(context)
     assert [%{"value" => "low"}] = Enum.filter(options, &(&1["id"] == "effort"))
+  end
+
+  # Its first reply says it, long before the subagent ends.
+  test "the effort a running subagent works at shows from its first reply", %{
+    context: context,
+    tmp_dir: dir
+  } do
+    World.put_os_env("CLAUDE_CONFIG_DIR", dir)
+
+    for message <- [
+          assistant("p1", [
+            tool_use("agent-1", "Agent", %{"prompt" => "Survey", "model" => "claude-opus-5-5"})
+          ]),
+          task("task_started", %{"prompt" => "Survey", "task_type" => "local_agent"})
+        ],
+        do: claude_says(context, message)
+
+    _ = :sys.get_state(runtime(context))
+    refute Enum.any?(child_selection(context)["options"] || [], &(&1["id"] == "effort"))
+
+    transcript(context, dir, %{"effort" => "high", "model" => "claude-opus-5-5"})
+    said = assistant("s1", [%{"type" => "text", "text" => "On it"}])
+    claude_says(context, Map.put(said, "parent_tool_use_id", "agent-1"))
+    _ = :sys.get_state(runtime(context))
+
+    assert [%{"status" => "running"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+
+    options = child_selection(context)["options"]
+    assert [%{"value" => "high"}] = Enum.filter(options, &(&1["id"] == "effort"))
   end
 
   # The reply may reach the transcript just after the task's end does (upstream #34848).
@@ -486,6 +602,48 @@ defmodule HalC2.ClaudeSubagentTest do
     assert tail.() == nil
     assert :sys.get_state(pid).outputs == %{}
     refute Process.alive?(follower)
+  end
+
+  # A background subagent in the middle of a command, its parent's turn still open.
+  defp survey(context) do
+    for message <- [
+          assistant("p1", [
+            tool_use("agent-1", "Agent", %{"prompt" => "Survey", "run_in_background" => true})
+          ]),
+          task("task_started", %{"prompt" => "Survey", "is_backgrounded" => true}),
+          user([result("agent-1", "Async agent launched")]),
+          Map.put(
+            assistant("s1", [tool_use("sub-bash", "Bash", %{"command" => "sleep 60"})]),
+            "parent_tool_use_id",
+            "agent-1"
+          )
+        ],
+        do: claude_says(context, message)
+
+    _ = :sys.get_state(runtime(context))
+  end
+
+  # What Claude says each task it is asked to stop ended as; the file lists those asked.
+  defp stop_ends(dir, ends) do
+    stops = Path.join(dir, "stops")
+    File.write!(stops <> ".ends", JSON.encode!(ends))
+    stops
+  end
+
+  defp stop_subagent(context, fields \\ %{}) do
+    [sub] = StreamState.list(World.stream(context, @thread), "subagent")
+
+    HalC2.Orchestration.dispatch(
+      Map.merge(
+        %{
+          "type" => "subagent.stop",
+          "threadId" => sub["threadId"],
+          "runId" => sub["runId"],
+          "subagentId" => sub["id"]
+        },
+        fields
+      )
+    )
   end
 
   defp child_selection(context) do

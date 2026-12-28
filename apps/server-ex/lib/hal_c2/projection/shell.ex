@@ -108,6 +108,10 @@ defmodule HalC2.Projection.Shell do
     |> Map.merge(
       if HalC2.Orchestration.Delegation.goal_waits?(state), do: %{"goalWaits" => true}, else: %{}
     )
+    # So a restart finds the threads whose dead Pi left some (`Recovery.active_threads/2`).
+    |> Map.merge(
+      if HalC2.Pi.ExtensionStatus.any?(state), do: %{"extensionStatuses" => true}, else: %{}
+    )
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(omitted)
