@@ -801,7 +801,7 @@ Feature: Usage and limits
         | 80%     | 30%  | under pace: headroom left for the rest of the window  |
 
     # Upstream #14477: pooled Limits bars lacked the even-pace mark single-account bars have.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A pooled limit marks where each account would be at an even pace
       Given two Codex accounts whose 5-hour windows are 25% and 75% through
       When the user views limits

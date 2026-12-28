@@ -773,3 +773,52 @@ step("the account that resets soonest comes first", (ctx: SettingsWorld) => {
     .map((line) => line.trim().split(" · ").at(-1));
   expect(resets).toEqual(["resets in 1h 0m", "resets in 3h 0m"]);
 });
+
+// --- Even pace -------------------------------------------------------------------------------
+
+/** A Codex account with half of a 5-hour window left, `elapsed` of the way through it. */
+const pacedAccount = (name: string, elapsed: number | null) =>
+  codexAccount(name, [
+    elapsed === null
+      ? { id: "primary", kind: "session", label: "5-hour", usedPercent: 50 }
+      : limitsWindow(50, (1 - elapsed) * 5 * 3_600_000),
+  ]);
+
+step("two Codex accounts whose 5-hour windows are 25% and 75% through", (ctx: SettingsWorld) => {
+  setProviders(ctx, [pacedAccount("early", 0.25), pacedAccount("late", 0.75)]);
+});
+
+/** What stands under an account's own line in Codex's 5-hour window, up to the next account. */
+const underAccount = (ctx: SettingsWorld, name: string): string | undefined => {
+  const lines = windowLines(ctx, "5-hour").map((line) => line.trim());
+  const at = lines.findIndex((line) => line.startsWith(`${name} · 50% left`));
+  expect(at, lines.join("\n")).toBeGreaterThan(0);
+  return lines[at + 1];
+};
+
+step(
+  "Codex's pooled limit marks where each account's usage would be at an even pace",
+  async (ctx: SettingsWorld) => {
+    // Twelve cells, six of them left. An even pace leaves 75% (nine cells) a quarter of the
+    // way through, and 25% (three) three quarters of the way.
+    expect(underAccount(ctx, "early")).toStartWith("██████░░░|░░");
+    expect(underAccount(ctx, "late")).toStartWith("███|██░░░░░░");
+    expect(pageText(ctx)).toContain("| in a bar marks what an even pace would have left.");
+    expect(await paneWords(ctx)).toContain("██████░░░|░░");
+  },
+);
+
+step("each account's pace is also said in words", (ctx: SettingsWorld) => {
+  expect(underAccount(ctx, "early")).toEndWith(" ahead of pace");
+  expect(underAccount(ctx, "late")).toEndWith(" under pace");
+});
+
+step("an account whose window timing is unknown gets no mark", async (ctx: SettingsWorld) => {
+  setProviders(ctx, [pacedAccount("early", 0.25), pacedAccount("untimed", null)]);
+  await settle(ctx);
+  expect(underAccount(ctx, "early")).toStartWith("██████░░░|░░");
+  const lines = windowLines(ctx, "5-hour").map((line) => line.trim());
+  expect(lines.filter((line) => line.includes("|"))).toHaveLength(1);
+  expect(lines).toContain("untimed · 50% left");
+  expect(underAccount(ctx, "untimed") ?? "").not.toMatch(/[|█░]|pace/);
+});

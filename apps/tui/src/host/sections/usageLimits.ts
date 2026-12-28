@@ -1,13 +1,20 @@
-import type { EnvironmentId, ServerProvider } from "@hal-c2/contracts";
+import {
+  type EnvironmentId,
+  PROVIDER_DISPLAY_NAMES,
+  type ServerProvider,
+  type ServerProviderUsageWindow,
+} from "@hal-c2/contracts";
 import {
   collectLimitAccounts,
   collectLimitNotices,
   collectLimitPools,
+  elapsedShare,
   formatDuration,
   formatResetsIn,
   type LimitAccount,
   type LimitPresentations,
   type LimitReset,
+  paceOf,
   remainingPercent,
 } from "@hal-c2/shared/usageLimits";
 
@@ -29,6 +36,23 @@ export function accountName(account: LimitAccount): string {
 }
 
 const PACE = { ahead: "ahead of pace", on: "on pace", under: "under pace" } as const;
+
+const BAR_CELLS = 12;
+const EVEN_PACE = "|";
+
+/**
+ * What an account has left of a window as a bar, marked where spending evenly since the
+ * window began would have left it, with its pace in words; null when its timing is unknown.
+ */
+function paceBar(window: ServerProviderUsageWindow, now: number): string | null {
+  const elapsed = elapsedShare(window, now);
+  const pace = paceOf(window, now);
+  if (elapsed === null || pace === null) return null;
+  const filled = Math.round((remainingPercent(window) / 100) * BAR_CELLS);
+  const bar = [..."█".repeat(filled).padEnd(BAR_CELLS, "░")];
+  bar[Math.min(BAR_CELLS - 1, Math.floor((1 - elapsed) * BAR_CELLS))] = EVEN_PACE;
+  return `${bar.join("")} ${PACE[pace]}`;
+}
 
 // The same words the desktop and the MC use for each outcome.
 const OUTCOME: Record<string, string> = {
@@ -257,7 +281,9 @@ export function usageLimitsSection(
       .filter((outcome) => of(outcome.account))
       .map(({ text, tone }) => ({ kind: "note", text, tone }));
 
+  // The provider's own name first: an account's display name would head the whole pool.
   const providerLabel = (driver: ServerProvider["driver"]) =>
+    PROVIDER_DISPLAY_NAMES[driver] ??
     [...followed.values()]
       .flatMap((machine) => machine.snapshot?.providers ?? [])
       .find((provider) => provider.driver === driver)?.displayName ??
@@ -304,6 +330,16 @@ export function usageLimitsSection(
         });
       }
       const hidden = views.load().hidden ?? [];
+      const timed = pools.some(
+        (pool) =>
+          !hidden.includes(usageProviderOf(pool.driver)) &&
+          pool.windows.some((window) => window.pace !== null),
+      );
+      if (timed)
+        items.push({
+          kind: "note",
+          text: `${EVEN_PACE} in a bar marks what an even pace would have left.`,
+        });
       for (const pool of pools) {
         items.push({ kind: "blank" });
         const provider = usageProviderOf(pool.driver);
@@ -349,6 +385,8 @@ export function usageLimitsSection(
                 .filter(Boolean)
                 .join(" · "),
             });
+            const bar = paceBar(member.window, now);
+            if (bar) items.push({ kind: "note", indent: 2, text: bar });
           }
         }
         for (const account of pool.accounts) {
