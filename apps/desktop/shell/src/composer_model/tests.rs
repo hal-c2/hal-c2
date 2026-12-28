@@ -369,8 +369,10 @@ fn a_held_waiting_only_queue_is_held() {
 fn queued_runs_go_by_position_and_notices_wait_apart() {
     let runs = [
         obj(json!({"id": "b", "status": "queued", "queuePosition": 1, "userMessageId": "mb"})),
-        obj(json!({"id": "a", "status": "queued", "ordinal": 1, "userMessageId": "ma",
-            "interactionMode": "plan"})),
+        obj(
+            json!({"id": "a", "status": "queued", "ordinal": 1, "userMessageId": "ma",
+            "interactionMode": "plan"}),
+        ),
         obj(json!({"id": "c", "status": "queued", "queuePosition": 0, "userMessageId": "mc"})),
         obj(json!({"id": "d", "status": "running", "userMessageId": "ma"})),
     ];

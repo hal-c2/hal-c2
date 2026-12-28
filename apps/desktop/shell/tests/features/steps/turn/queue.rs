@@ -411,6 +411,64 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    // The mode a message was sent in, beside the thread's own (#4315).
+    steps.step(&format!("{Q} was queued in {Q} mode"), |world, c, _| {
+        queue_message(world, &c[0])?;
+        stream::set(
+            world,
+            "run",
+            &format!("run-queued-{}", c[0]),
+            json!({"interactionMode": c[1]}),
+        )
+    });
+    steps.step(
+        &format!("the user puts the thread in {Q} mode"),
+        |world, c, _| {
+            let mode = c[0].clone();
+            world.dispatch("composer.interactionMode.set", json!({"mode": mode}))?;
+            world.wait_for_with(
+                |w| {
+                    let thread = w.peek_part::<FakeStreams>().map(|s| s.thread.clone());
+                    composer(w)["interactionMode"] == json!(mode)
+                        && w.mc.threads[&thread.unwrap_or_default()]["interactionMode"]
+                            == json!(mode)
+                },
+                |w| format!("the mode; the composer shows {}", show(&composer(w))),
+            )
+        },
+    );
+    steps.step(
+        &format!("the queue says {Q} runs in {Q} mode"),
+        |world, c, _| {
+            let brick = requests_brick(world)?;
+            let item = row_part(world, "queueMode", &c[0])?;
+            let shown = brick.text_of(world, item, "text");
+            let wanted = if c[1] == "plan" { "Plan" } else { "Build" };
+            expect!(shown == wanted, "the row says \"{shown}\"");
+            Ok(())
+        },
+    );
+    steps.step(&format!("the queue names no mode on {Q}"), |world, c, _| {
+        row_part(world, "queueText", &c[0])?;
+        let brick = requests_brick(world)?;
+        let name = format!("queueMode-run-queued-{}", c[0]);
+        world.wait_for_with(
+            |w| matches!(brick.find(w, &name), Ok(Some(item)) if !brick.flag(w, item, "visible")),
+            |w| format!("no mode on the row; the turn is {}", show(&turn(w))),
+        )
+    });
+    steps.step(
+        &format!("{Q} was sent to run in {Q} mode"),
+        |world, c, _| {
+            let sent = last_command(world, "message.dispatch")?;
+            expect!(
+                text(&sent["text"]) == c[0] && text(&sent["interactionMode"]) == c[1],
+                "the MC was sent {sent}"
+            );
+            Ok(())
+        },
+    );
+
     // A queued follow-up that quotes the agent.
     steps.step(
         &format!("the user queued a message quoting {Q} from the agent's reply"),
