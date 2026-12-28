@@ -28,7 +28,10 @@ defmodule HalC2.PushPropTest do
     * registrations survive a restart, and a turn that finished before the core
       started is not alerted (pingdotgg/t3code#13340), nor is what another MC had when
       its rows first arrive; alerts held across a restart (the plugin's own file of
-      them) are kept and sent when the quiet hours allow.
+      them) are kept and sent when the quiet hours allow;
+    * an approval or a secret the subagent under `t1` stops for is told at once, as
+      `t1`'s and once, however the threads change and the core restarts while it waits;
+      a question of its own is never told.
   """
 
   use ExUnit.Case, async: false
@@ -42,6 +45,8 @@ defmodule HalC2.PushPropTest do
 
   @sessions ~w(s1 s2)
   @threads ~w(t1 t2 t3)
+  # Works for t1.
+  @subagent "c1"
   # 2030-01-01 12:00 UTC: quiet hours are 22:00 to 07:00 UTC.
   @start 1_893_499_200_000
   # How long a thread stays done before its finished turn is told.
@@ -154,6 +159,7 @@ defmodule HalC2.PushPropTest do
   # started_at: when the service last started; appeared: threads of another MC shown so
   # far; peer_known: whether the service has had that MC's rows since it started.
   # waiting: when each thread that finished will have stayed done, `thread => ms`.
+  # asking: whether the subagent has a request open.
   def initial_state,
     do: %{
       regs: %{},
@@ -164,7 +170,8 @@ defmodule HalC2.PushPropTest do
       started_at: @start,
       appeared: 0,
       peer_known: false,
-      waiting: %{}
+      waiting: %{},
+      asking: false
     }
 
   def command(state) do
@@ -185,7 +192,14 @@ defmodule HalC2.PushPropTest do
         {2,
          {:call, __MODULE__, :appear,
           [state.appeared + 1, oneof([state.started_at - 1, state.started_at, state.clock])]}},
-        {1, {:call, __MODULE__, :join_empty, []}}
+        {1, {:call, __MODULE__, :join_empty, []}},
+        if(state.asking,
+          do: {3, {:call, __MODULE__, :answer_subagent, []}},
+          else:
+            {3,
+             {:call, __MODULE__, :subagent_asks,
+              [oneof([:approval, :secret, :question]), state.clock + 1000]}}
+        )
       ] ++
         case Map.keys(state.regs) do
           [] -> []
@@ -204,6 +218,11 @@ defmodule HalC2.PushPropTest do
   def precondition(state, {:call, _, :register, [_, _, _, n]}), do: n == state.endpoints + 1
   def precondition(state, {:call, _, :finish, [_, at]}), do: at == state.clock + 1000
   def precondition(state, {:call, _, :advance, [at]}), do: at > state.clock
+
+  def precondition(state, {:call, _, :subagent_asks, [_, at]}),
+    do: not state.asking and at == state.clock + 1000
+
+  def precondition(state, {:call, _, :answer_subagent, []}), do: state.asking
   def precondition(state, {:call, _, :restart, [at]}), do: at == state.clock + 1
   def precondition(state, {:call, _, :finish_while_down, [_, at]}), do: at == state.clock
   def precondition(state, {:call, _, :gone, [session]}), do: Map.has_key?(state.regs, session)
@@ -245,6 +264,15 @@ defmodule HalC2.PushPropTest do
 
   defp step(state, {:call, _, :advance, [at]}), do: evaluate(%{state | clock: at}, [])
 
+  # What only the user can give is told as t1's, whatever t1 is at; a question is the
+  # agent's in t1 to answer.
+  defp step(state, {:call, _, :subagent_asks, [kind, at]}) do
+    asked = if kind == :question, do: [], else: ["t1"]
+    evaluate(%{state | clock: at, asking: true}, [], asked)
+  end
+
+  defp step(state, {:call, _, :answer_subagent, []}), do: evaluate(%{state | asking: false}, [])
+
   # Held alerts are kept beside the registrations, and so are the turns that wait for
   # their threads to stay done; a restart forgets which other MCs it has heard from.
   defp step(state, {:call, _, :restart, [at]}),
@@ -268,12 +296,13 @@ defmodule HalC2.PushPropTest do
   defp step(state, {:call, _, :gone, [session]}),
     do: {%{state | dead: MapSet.put(state.dead, state.regs[session].endpoint)}, %{}}
 
-  # `finished` just did: they wait, and those that have waited long enough are due.
-  defp evaluate(state, finished) do
+  # `finished` just did: they wait, and those that have waited long enough are due, with
+  # the threads that `asked`.
+  defp evaluate(state, finished, asked \\ []) do
     until = state.clock + @stays_done
     waiting = Map.merge(state.waiting, Map.new(finished, &{&1, until}))
     {ripe, waiting} = Map.split_with(waiting, fn {_, until} -> until <= state.clock end)
-    due = Map.keys(ripe)
+    due = Map.keys(ripe) ++ asked
     state = %{state | waiting: waiting}
 
     Enum.reduce(state.regs, {state, %{}}, fn {session, reg}, {state, sent} ->
@@ -341,6 +370,46 @@ defmodule HalC2.PushPropTest do
         :ets.insert(__MODULE__, {{:running, thread}, run})
       end
     end)
+  end
+
+  # The subagent stops for a request made at `at`.
+  def subagent_asks(kind, at) do
+    observe(fn ->
+      set_clock(at)
+      id = "request-#{System.unique_integer([:positive])}"
+      :ets.insert(__MODULE__, {:asked, id})
+
+      fields =
+        case kind do
+          :approval -> %{"kind" => "command"}
+          :secret -> %{"kind" => "user_input", "secret" => %{"label" => "Token"}}
+          :question -> %{"kind" => "user_input"}
+        end
+
+      request =
+        Map.merge(fields, %{
+          "id" => id,
+          "threadId" => @subagent,
+          "status" => "pending",
+          "createdAt" => iso(at)
+        })
+
+      put_request(id, request)
+    end)
+  end
+
+  def answer_subagent do
+    observe(fn ->
+      [{:asked, id}] = :ets.take(__MODULE__, :asked)
+      put_request(id, %{"status" => "resolved", "resolvedAt" => iso(clock())})
+    end)
+  end
+
+  defp put_request(id, fields) do
+    {:ok, _} =
+      HalC2.Streams.commit(@subagent, :thread, [{"runtime-request", id, %{"s" => fields}}])
+
+    :ok = HalC2.Streams.flush_shell(@subagent)
   end
 
   def advance(at), do: observe(fn -> set_clock(at) end)
@@ -470,7 +539,7 @@ defmodule HalC2.PushPropTest do
   end
 
   defp create_threads do
-    for thread <- @threads do
+    for thread <- [@subagent | @threads] do
       {:ok, _} =
         HalC2.Orchestration.dispatch(%{
           "type" => "thread.create",
@@ -485,6 +554,18 @@ defmodule HalC2.PushPropTest do
       :ok = HalC2.Streams.flush_shell(thread)
     end
 
+    lineage = %{
+      "parentThreadId" => "t1",
+      "rootThreadId" => "t1",
+      "relationshipToParent" => "subagent"
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(@subagent, :thread, [
+        {"thread", @subagent, %{"s" => %{"lineage" => lineage}}}
+      ])
+
+    put_run(@subagent, new_run(), "running", clock(), %{})
     :ok = Push.drain()
   end
 

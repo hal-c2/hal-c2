@@ -87,6 +87,71 @@ defmodule HalC2.Push.AlertsTest do
     end
   end
 
+  describe "a subagent that asks" do
+    # A subagent of thread `a` with `request` pending, at work.
+    defp child(request, fields \\ %{}) do
+      lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "a"}
+
+      row("c", %{
+        "lineage" => lineage,
+        "latestRunId" => "rc",
+        "status" => "running",
+        "pendingRuntimeRequest" =>
+          Map.merge(%{"id" => "rq", "kind" => "command", "createdAt" => iso(@t0 + 1)}, request)
+      })
+      |> Map.merge(fields)
+    end
+
+    test "needs the user for an approval or a secret, not for a question" do
+      assert Alerts.asks_user?(child(%{}))
+      assert Alerts.asks_user?(child(%{"kind" => "user_input", "secret" => true}))
+      refute Alerts.asks_user?(child(%{"kind" => "user_input"}))
+      refute Alerts.asks_user?(child(%{"kind" => "auth_refresh"}))
+      refute Alerts.asks_user?(child(%{}, %{"pendingRuntimeRequest" => nil}))
+    end
+
+    test "is left alone once it is gone, and for a secret once its work ended" do
+      for gone <- ~w(archivedAt deletedAt movedTo),
+          do: refute(Alerts.asks_user?(child(%{}, %{gone => iso(@t0)})))
+
+      ended = %{"status" => "completed"}
+      refute Alerts.asks_user?(child(%{"kind" => "user_input", "secret" => true}, ended))
+      # A provider still waits on an approval.
+      assert Alerts.asks_user?(child(%{}, ended))
+    end
+
+    test "is told once for each request, as the thread that started it" do
+      starter = thread(completed("a", @t0 + 1))
+      {seen, [_done]} = Alerts.observe(%{}, [starter], @t0)
+      asking = Alerts.asking(starter, child(%{}))
+
+      assert {seen, [due]} = Alerts.observe(seen, [asking], @t0)
+      assert %{kind: "approval", key: "env:a", title: "Thread a", thread_id: "a"} = due
+      # Neither that request again nor its starter's row says more.
+      assert {seen, []} = Alerts.observe(seen, [asking, starter], @t0)
+
+      again = Alerts.asking(starter, child(%{"id" => "rq2"}))
+      assert {_, [%{id: id}]} = Alerts.observe(seen, [again], @t0)
+      assert id != due.id
+    end
+
+    test "says nothing under an archived thread, or of what it asked before the MC started" do
+      archived = thread(row("a", %{"archivedAt" => iso(@t0)}))
+      assert {_, []} = Alerts.observe(%{}, [Alerts.asking(archived, child(%{}))], @t0)
+      assert {_, []} = Alerts.observe(%{}, [Alerts.asking(thread(row("a")), child(%{}))], @t0 + 1)
+    end
+
+    test "has its starter's one row on the card, even when that is done" do
+      done = thread(completed("a", @t0))
+      secret = child(%{"kind" => "user_input", "secret" => true})
+      card = Alerts.activity([done, Alerts.asking(done, secret)], @t0 + 1)
+
+      assert %{"phase" => "waiting_for_input", "active" => true, "attentionCount" => 1} = card
+      assert [%{"status" => "Input", "threadId" => "a", "title" => "Thread a"}] = card["rows"]
+      assert Alerts.activity([done], @t0 + 1)["phase"] == "completed"
+    end
+  end
+
   describe "moves and new MCs" do
     test "a moved thread is the same thread: its record left behind says nothing" do
       {seen, []} = observe(%{}, [completed("a", @t0 + 1)], @t0 + 2)

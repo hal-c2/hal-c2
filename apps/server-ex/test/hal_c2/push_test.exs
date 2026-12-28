@@ -293,8 +293,13 @@ defmodule HalC2.PushTest do
 
   test "an MC updated in place from one where finished turns did not wait has none waiting" do
     assert {:ok, %{finished: %{}, seen: %{}}} = Push.code_change("1.0.0", %{seen: %{}}, [])
-    waiting = %{finished: %{"t" => %{}}}
+    waiting = %{finished: %{"t" => %{}}, pending: []}
     assert {:ok, ^waiting} = Push.code_change("1.0.0", waiting, [])
+  end
+
+  test "an MC updated in place still tells of the threads it was about to look at" do
+    state = %{finished: %{}, pending: [%{thread_id: "t"}]}
+    assert {:ok, %{pending: [%{seen_as: "t"}]}} = Push.code_change("1.0.0", state, [])
   end
 
   test "a registration survives a restart", %{context: context, phone: phone} do

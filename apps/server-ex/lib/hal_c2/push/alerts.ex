@@ -14,6 +14,10 @@ defmodule HalC2.Push.Alerts do
   another MC, so what was seen of it moves too. A thread seen for the first time is a
   baseline, except for work that happened after `started_at` (upstream
   pingdotgg/t3code#13340): threads finished before the MC started produce nothing.
+
+  A subagent has no row in a sidebar, so what it needs of the user is told as its
+  starter's (`asking/2`), once for each request. How its work goes is its starter's
+  agent's to hear, and so is a question of its own.
   """
 
   @title_limit 120
@@ -36,6 +40,7 @@ defmodule HalC2.Push.Alerts do
       status = status(row, request)
 
       %{
+        seen_as: row["id"],
         key: "#{environment_id}:#{row["id"]}",
         environment_id: environment_id,
         thread_id: row["id"],
@@ -57,7 +62,50 @@ defmodule HalC2.Push.Alerts do
     end
   end
 
-  defp subagent?(row), do: get_in(row, ["lineage", "relationshipToParent"]) == "subagent"
+  @doc "Whether `row` is a subagent's."
+  def subagent?(row), do: get_in(row, ["lineage", "relationshipToParent"]) == "subagent"
+
+  @doc """
+  Whether what the subagent of `row` waits on is the user's to give: an approval, or a
+  secret while it works. A question of its own goes to the agent that started it.
+  """
+  def asks_user?(%{"pendingRuntimeRequest" => %{"kind" => kind} = request} = row) do
+    gone? = Enum.any?(~w(archivedAt deletedAt movedTo), &(row[&1] != nil))
+
+    case kind do
+      _ when gone? -> false
+      "auth_refresh" -> false
+      "user_input" -> request["secret"] == true and at_work?(row)
+      _approval -> true
+    end
+  end
+
+  def asks_user?(_row), do: false
+
+  @doc """
+  The view `starter` of the thread a subagent works under, as it stands while the
+  subagent of `row` asks the user (`asks_user?/1`). It is remembered apart from the
+  thread's own, by the subagent's id.
+  """
+  def asking(starter, row) do
+    request = row["pendingRuntimeRequest"]
+    status = status(row, request)
+
+    %{
+      starter
+      | seen_as: row["id"],
+        status: status,
+        phase: phase(row, request),
+        attention: attention(row, request, status),
+        attention_at: attention_at(row, request, status),
+        completion: nil
+    }
+  end
+
+  defp at_work?(row),
+    do:
+      row["pendingBackgroundTasks"] not in [nil, []] or
+        run_status(row) in ~w(preparing queued starting running waiting)
 
   # The desktop's sidebar status (`sidebar::status`), with a failed run's.
   defp status(row, request) do
@@ -126,7 +174,7 @@ defmodule HalC2.Push.Alerts do
   """
   def observe(seen, threads, started_at) do
     Enum.reduce(threads, {seen, []}, fn thread, {seen, due} ->
-      prior = seen[thread.thread_id]
+      prior = seen[thread.seen_as]
       seen = remember(seen, thread, prior)
 
       case event(thread, prior, started_at) do
@@ -140,7 +188,7 @@ defmodule HalC2.Push.Alerts do
 
   @doc "Remembers `threads` in `seen` as they are, with no alert for any of them."
   def baseline(seen, threads),
-    do: Enum.reduce(threads, seen, &remember(&2, &1, &2[&1.thread_id]))
+    do: Enum.reduce(threads, seen, &remember(&2, &1, &2[&1.seen_as]))
 
   defp remember(seen, thread, prior) do
     completion = thread.completion || (prior && prior.completion)
@@ -153,7 +201,7 @@ defmodule HalC2.Push.Alerts do
       end
 
     entry = %{attention: thread.attention, completion: completion, state: state}
-    Map.put(seen, thread.thread_id, entry)
+    Map.put(seen, thread.seen_as, entry)
   end
 
   @doc """
@@ -241,7 +289,8 @@ defmodule HalC2.Push.Alerts do
 
   @doc """
   The activity card at `now` for `threads`, or nil when it has no rows: every listed
-  thread with a phase, finished ones for 15 minutes after they finished.
+  thread with a phase, finished ones for 15 minutes after they finished. A thread whose
+  subagent asks the user has one row, which says so.
   """
   def activity(threads, now) do
     rows =
@@ -251,7 +300,9 @@ defmodule HalC2.Push.Alerts do
           not finished?(thread) or (thread.finished_at || 0) + @finished_kept > now,
           do: thread
 
-    case Enum.sort_by(rows, &{group(&1), -&1.updated_at}) do
+    order = &{group(&1), -&1.updated_at, &1.seen_as != &1.thread_id, &1.seen_as}
+
+    case rows |> Enum.sort_by(order) |> Enum.uniq_by(& &1.key) do
       [] ->
         nil
 

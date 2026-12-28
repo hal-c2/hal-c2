@@ -228,9 +228,13 @@ defmodule HalC2.Push do
     {:ok, %{state | seen: seen}, :hibernate}
   end
 
-  # Before finished turns waited, the state had none of them.
+  # Before finished turns waited, the state had none of them; before subagents were told
+  # of, every view was remembered by its thread's own id.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :finished, %{})}
+  def code_change(_old, state, _extra) do
+    pending = for view <- state[:pending] || [], do: Map.put_new(view, :seen_as, view.thread_id)
+    {:ok, state |> Map.put_new(:finished, %{}) |> Map.put(:pending, pending)}
+  end
 
   defp load_finished do
     if Process.whereis(HalC2.Store) do
@@ -378,7 +382,8 @@ defmodule HalC2.Push do
 
     # A deleted thread has nothing to open: its finished turn is no longer told.
     deleted = for {id, {"thread", %{"deletedAt" => at}}} <- rows, at != nil, do: id
-    pending = Enum.reject(state.pending, &(&1.thread_id in deleted)) ++ threads
+    gone? = &(&1.thread_id in deleted or &1.seen_as in deleted)
+    pending = Enum.reject(state.pending, gone?) ++ threads
     put_finished(%{state | pending: pending}, Map.drop(state.finished, deleted))
   end
 
@@ -439,19 +444,54 @@ defmodule HalC2.Push do
 
   # --- evaluation -------------------------------------------------------------------
 
-  defp thread_rows(mc, rows) do
-    environment = environment_id(mc)
+  defp thread_rows(mc, rows),
+    do: for({_id, {"thread", row}} <- rows, thread = view(mc, row), do: thread)
 
-    for {_id, {"thread", row}} <- rows,
-        thread = Alerts.thread(environment, row, project_title(mc, row["projectId"])),
-        do: thread
+  defp threads(rows),
+    do: for({{mc, _id}, {"thread", row}} <- rows, thread = view(mc, row), do: thread)
+
+  # A thread's view, or for a subagent that asks the user its starter's. Nil when there is
+  # nothing to tell of it.
+  defp view(mc, row) do
+    cond do
+      not Alerts.subagent?(row) ->
+        Alerts.thread(environment_id(mc), row, project_title(mc, row["projectId"]))
+
+      Alerts.asks_user?(row) ->
+        with {mc, starter} <- starter(mc, row),
+             %{} = thread <- view(mc, starter),
+             do: Alerts.asking(thread, row)
+
+      true ->
+        nil
+    end
   end
 
-  defp threads(rows) do
-    for {{mc, _id}, {"thread", row}} <- rows,
-        thread = Alerts.thread(environment_id(mc), row, project_title(mc, row["projectId"])),
-        do: thread
+  # The nearest thread above the subagent of `row` that is not a subagent itself, on
+  # whichever MC it is now: `{mc, row}`.
+  defp starter(mc, row, depth \\ 0)
+  defp starter(_mc, _row, 16), do: nil
+
+  defp starter(mc, row, depth) do
+    id = row["lineage"]["parentThreadId"]
+
+    case is_binary(id) && held(mc, id) do
+      {mc, parent} ->
+        if Alerts.subagent?(parent), do: starter(mc, parent, depth + 1), else: {mc, parent}
+
+      _ ->
+        nil
+    end
   end
+
+  # Thread `id`'s row and its MC: `mc`'s own, or another's when it moved there.
+  defp held(mc, id) do
+    here = live({{mc, id}, HalC2.Shell.row(mc, id)})
+    here || Enum.find_value(HalC2.Shell.query(id: id, kind: "thread"), &live/1)
+  end
+
+  defp live({{mc, _id}, {"thread", row}}), do: if(row["movedTo"] == nil, do: {mc, row})
+  defp live(_none), do: nil
 
   defp environment_id(mc) do
     environments = if Process.whereis(HalC2.Shell), do: HalC2.Shell.environments(), else: []
