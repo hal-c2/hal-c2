@@ -45,7 +45,7 @@ export interface BootOptions {
   /** Extra singletons next to Shell and Theme. */
   singletons?: Record<string, unknown>;
   /** Runs QML timers and `Qt.callLater` instead of the test app's own clock. */
-  scheduler?: TestQmlOptions["scheduler"];
+  scheduler?: NonNullable<TestQmlOptions["scheduler"]>;
 }
 
 export interface World extends StepContext {
