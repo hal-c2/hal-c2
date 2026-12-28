@@ -17,6 +17,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { retryWithBackoff } from "../connection/backoff.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
@@ -36,6 +37,9 @@ import {
 import { EarlierTurnsUnavailableError } from "../rpc/session.ts";
 import { ThreadSnapshotLoader, type ThreadSnapshotLoadResult } from "./threadSnapshot.ts";
 import { type EnvironmentThreadState, type EnvironmentThreadStatus } from "./threadState.ts";
+
+/** The first wait before a thread subscribes again; later ones back off. */
+const RESUBSCRIBE_AFTER = "250 millis";
 
 function statusWithoutLiveData(
   data: Option.Option<OrchestrationV2ThreadProjection>,
@@ -709,120 +713,128 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
 
   yield* markSynchronizing;
-  yield* Effect.forkScoped(
-    subscribeDynamic(
-      ORCHESTRATION_V2_WS_METHODS.subscribeThread,
-      Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
-        let current = yield* SubscriptionRef.get(state);
-        // A prior definitive miss (or delete event) already cleared this thread.
-        // Park the subscription attempt without opening the socket so we do not
-        // retry forever against a known-missing id.
-        if (current.status === "deleted") {
-          return yield* Effect.never;
-        }
+  const synchronize = subscribeDynamic(
+    ORCHESTRATION_V2_WS_METHODS.subscribeThread,
+    Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
+      let current = yield* SubscriptionRef.get(state);
+      // A prior definitive miss (or delete event) already cleared this thread.
+      // Park the subscription attempt without opening the socket so we do not
+      // retry forever against a known-missing id.
+      if (current.status === "deleted") {
+        return yield* Effect.never;
+      }
 
-        const supportsCompletionMarker = yield* session.initialConfig.pipe(
-          Effect.map((config) => config.threadResumeCompletionMarker === true),
-          Effect.orElseSucceed(() => false),
+      const supportsCompletionMarker = yield* session.initialConfig.pipe(
+        Effect.map((config) => config.threadResumeCompletionMarker === true),
+        Effect.orElseSucceed(() => false),
+      );
+      yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
+      yield* markSynchronizing;
+      yield* Ref.set(resumingLive, false);
+
+      if (Option.isNone(current.data)) {
+        const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
+          Effect.flatMap(
+            Option.match({
+              onSome: Effect.succeed,
+              onNone: () =>
+                SubscriptionRef.changes(supervisor.prepared).pipe(
+                  Stream.filter(Option.isSome),
+                  Stream.map((value) => value.value),
+                  Stream.runHead,
+                  Effect.map(Option.getOrThrow),
+                ),
+            }),
+          ),
         );
-        yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
-        yield* markSynchronizing;
-        yield* Ref.set(resumingLive, false);
-
-        if (Option.isNone(current.data)) {
-          const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
-            Effect.flatMap(
-              Option.match({
-                onSome: Effect.succeed,
-                onNone: () =>
-                  SubscriptionRef.changes(supervisor.prepared).pipe(
-                    Stream.filter(Option.isSome),
-                    Stream.map((value) => value.value),
-                    Stream.runHead,
-                    Effect.map(Option.getOrThrow),
-                  ),
+        const httpResult: ThreadSnapshotLoadResult = yield* snapshotLoader.load(prepared, threadId);
+        switch (httpResult._tag) {
+          case "present": {
+            if (canLoadHistory && httpResult.history !== undefined) {
+              yield* Ref.set(acceptsBoundedSocketSnapshots, true);
+            }
+            // Atomic projection + progressive meta so a settled bounded window
+            // never persists as a complete full-timeline cache entry. Socket
+            // snapshots still go through applyItem (resetHistory).
+            yield* applyLock.withPermits(1)(
+              Effect.gen(function* () {
+                yield* SubscriptionRef.set(lastSequence, httpResult.snapshot.snapshotSequence);
+                const history: ThreadHistoryMeta =
+                  httpResult.history !== undefined
+                    ? {
+                        historyCursor: httpResult.history.historyCursor,
+                        hasMoreHistory: httpResult.history.hasMoreHistory,
+                        loading: false,
+                        error: null,
+                        expanded: false,
+                        latestLocalTurnOrdinal: httpResult.history.latestLocalTurnOrdinal ?? null,
+                      }
+                    : EMPTY_THREAD_HISTORY_META;
+                yield* setThread(httpResult.snapshot.projection, { history });
+                yield* remember;
               }),
-            ),
-          );
-          const httpResult: ThreadSnapshotLoadResult = yield* snapshotLoader.load(
-            prepared,
-            threadId,
-          );
-          switch (httpResult._tag) {
-            case "present": {
-              if (canLoadHistory && httpResult.history !== undefined) {
-                yield* Ref.set(acceptsBoundedSocketSnapshots, true);
-              }
-              // Atomic projection + progressive meta so a settled bounded window
-              // never persists as a complete full-timeline cache entry. Socket
-              // snapshots still go through applyItem (resetHistory).
-              yield* applyLock.withPermits(1)(
-                Effect.gen(function* () {
-                  yield* SubscriptionRef.set(lastSequence, httpResult.snapshot.snapshotSequence);
-                  const history: ThreadHistoryMeta =
-                    httpResult.history !== undefined
-                      ? {
-                          historyCursor: httpResult.history.historyCursor,
-                          hasMoreHistory: httpResult.history.hasMoreHistory,
-                          loading: false,
-                          error: null,
-                          expanded: false,
-                          latestLocalTurnOrdinal: httpResult.history.latestLocalTurnOrdinal ?? null,
-                        }
-                      : EMPTY_THREAD_HISTORY_META;
-                  yield* setThread(httpResult.snapshot.projection, { history });
-                  yield* remember;
-                }),
-              );
-              current = yield* SubscriptionRef.get(state);
-              break;
-            }
-            case "missing": {
-              // Definitive HTTP 404: clear any stale cache and do not open or
-              // retry a socket subscription for this attempt.
-              yield* setDeleted(false);
-              return yield* Effect.never;
-            }
-            case "unavailable": {
-              // Transient HTTP failure: fall through to the socket path.
-              break;
-            }
+            );
+            current = yield* SubscriptionRef.get(state);
+            break;
+          }
+          case "missing": {
+            // Definitive HTTP 404: clear any stale cache and do not open or
+            // retry a socket subscription for this attempt.
+            yield* setDeleted(false);
+            return yield* Effect.never;
+          }
+          case "unavailable": {
+            // Transient HTTP failure: fall through to the socket path.
+            break;
           }
         }
+      }
 
-        const sequence = yield* SubscriptionRef.get(lastSequence);
-        const canResume = Option.isSome(current.data);
-        const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
-        if (!supportsCompletionMarker && canResume) {
-          yield* SubscriptionRef.update(state, (value) => ({
-            ...value,
-            status: value.status === "deleted" ? value.status : ("live" as const),
-            error: Option.none(),
-          }));
-        }
+      const sequence = yield* SubscriptionRef.get(lastSequence);
+      const canResume = Option.isSome(current.data);
+      const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
+      if (!supportsCompletionMarker && canResume) {
+        yield* SubscriptionRef.update(state, (value) => ({
+          ...value,
+          status: value.status === "deleted" ? value.status : ("live" as const),
+          error: Option.none(),
+        }));
+      }
 
-        // A load-earlier still out died with the session it was asked on.
-        yield* patchHistoryMeta((history) =>
-          history.loading ? { ...history, loading: false } : history,
-        );
-        const { history: held } = yield* SubscriptionRef.get(state);
-        return {
-          threadId,
-          ...(canResume ? { afterSequence: sequence } : {}),
-          ...(supportsCompletionMarker ? { requestCompletionMarker: true as const } : {}),
-          ...(acceptBoundedSnapshot ? { acceptBoundedSnapshot: true as const } : {}),
-          // Earlier turns the user paged in stay loaded when a new session replaces
-          // this one; a request still out died with it.
-          ...(held.expanded ? { historyCursor: held.historyCursor } : {}),
-        };
-      }),
-      {
-        onDefect: () => setStreamError("Could not synchronize the thread."),
-        onExpectedFailure: (cause) => setStreamError(formatThreadError(cause)),
-        retryExpectedFailureAfter: "250 millis",
-        resubscribe: foregroundResubscriptions,
-      },
-    ).pipe(Stream.runForEachArray(applyItems)),
+      // A load-earlier still out died with the session it was asked on.
+      yield* patchHistoryMeta((history) =>
+        history.loading ? { ...history, loading: false } : history,
+      );
+      const { history: held } = yield* SubscriptionRef.get(state);
+      return {
+        threadId,
+        ...(canResume ? { afterSequence: sequence } : {}),
+        ...(supportsCompletionMarker ? { requestCompletionMarker: true as const } : {}),
+        ...(acceptBoundedSnapshot ? { acceptBoundedSnapshot: true as const } : {}),
+        // Earlier turns the user paged in stay loaded when a new session replaces
+        // this one; a request still out died with it.
+        ...(held.expanded ? { historyCursor: held.historyCursor } : {}),
+      };
+    }),
+    {
+      onExpectedFailure: (cause) => setStreamError(formatThreadError(cause)),
+      retryExpectedFailureAfter: RESUBSCRIBE_AFTER,
+      resubscribe: foregroundResubscriptions,
+    },
+  );
+  // Whatever else ends the subscription, a defect while reading or applying included, starts
+  // it again for as long as the thread is open.
+  yield* Effect.forkScoped(
+    retryWithBackoff(RESUBSCRIBE_AFTER, (settled) =>
+      synchronize.pipe(
+        Stream.runForEachArray((items) => Effect.andThen(applyItems(items), settled)),
+        Effect.onError((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.void
+            : setStreamError("Could not synchronize the thread."),
+        ),
+      ),
+    ),
   );
 
   return state;

@@ -11,6 +11,7 @@ import type { ServerWebSocket } from "bun";
 import {
   OrchestrationProjectShell,
   OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadShell,
 } from "@hal-c2/contracts";
 import * as Schema from "effect/Schema";
@@ -25,6 +26,7 @@ type Entity = Record<string, unknown>;
 
 const encodeProject = Schema.encodeSync(Schema.toCodecJson(OrchestrationProjectShell));
 const encodeThreadShell = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell));
+const encodeMessage = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ConversationMessage));
 const encodeThread = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2AppThread));
 
 const HANDLE = "fake-cluster-log";
@@ -93,6 +95,32 @@ export interface FakeClusterMc {
    * it still answers pings, which it does beside the write (event-store.feature).
    */
   holdWrites(): void;
+  /** The commands of the messages the MC took, by command id; a repeat is not taken again. */
+  taken(): string[];
+  /** An agent says `text` in `threadId`. */
+  append(threadId: string, text: string): void;
+  /** Every write the client sent with what it said, each repeat of it too. */
+  readonly asked: ReadonlyArray<{ readonly method: string; readonly payload: Entity }>;
+  /** Answer `method` with what `reply` returns, or with the error it throws, from now on. */
+  answer(method: string, reply: (payload: Entity) => unknown): void;
+  /** Take the next message sent and close the sockets before saying so. */
+  dropOnMessage(): void;
+  /** Leave the next `count` pings unanswered; `Infinity` until told 0. */
+  ignorePings(count: number): void;
+  /** Hold every new socket URL back until `releaseSocketUrls()`. */
+  holdSocketUrls(): void;
+  releaseSocketUrls(): void;
+  /**
+   * Answer `threadId`'s stream with something the client cannot read for as long as this is
+   * on; a client reading it now gets that at once.
+   */
+  breakThread(threadId: string, broken: boolean): void;
+  /** An agent writing in `threadId`: a patch each turn of the event loop while it is followed. */
+  floodThread(threadId: string): void;
+  /** Patches sent of floods, and those that went out after the client had left the stream. */
+  readonly flooded: { sent: number; late: number };
+  /** Streams the client left, by thread id. */
+  readonly left: string[];
   /** Close every socket; the client may connect again. */
   drop(): void;
   until(check: () => boolean, what: string): Promise<void>;
@@ -117,7 +145,7 @@ const config = (environmentId: string, label: string, settings: Entity) => ({
     platform: { os: "linux", arch: "x64" },
     serverVersion: "0.0.0",
     orchestrationProtocolVersion: 3,
-    capabilities: {},
+    capabilities: { serverResolvedCommandContext: true },
   },
   issues: [],
   keybindingRules: [],
@@ -133,6 +161,20 @@ const config = (environmentId: string, label: string, settings: Entity) => ({
   providers: [],
   settings,
 });
+
+/** The checkout of every project: a repository on `main` with nothing changed. */
+const CLEAN_CHECKOUT = {
+  _tag: "snapshot",
+  local: {
+    isRepo: true,
+    hasPrimaryRemote: true,
+    isDefaultRef: true,
+    refName: "main",
+    hasWorkingTreeChanges: false,
+    workingTree: { files: [], insertions: 0, deletions: 0 },
+  },
+  remote: null,
+};
 
 const projectId = (member: FakeMember) => `project-${member.environmentId}`;
 
@@ -167,6 +209,26 @@ function threadRow(
   }) as Entity;
   return ["thread", id, thread];
 }
+
+/** A message as a thread's log carries it. */
+const messageRow = (threadId: string, id: string, role: "user" | "assistant", text: string) =>
+  encodeMessage({
+    createdBy: role === "user" ? "user" : "agent",
+    creationSource: role === "user" ? "web" : "provider",
+    id,
+    threadId,
+    runId: null,
+    nodeId: null,
+    role,
+    text,
+    attachments: [],
+    streaming: false,
+    createdAt: v2Projection.updatedAt,
+    updatedAt: v2Projection.updatedAt,
+  } as unknown as OrchestrationV2ConversationMessage) as Entity;
+
+/** Patches already on their way when the MC hears that a stream was left. */
+const LATE_PATCHES = 50;
 
 interface SocketData {
   readonly number: number;
@@ -209,6 +271,24 @@ export function startFakeClusterMc(
   const changed = () => {
     for (const waiter of waiters) waiter();
   };
+  const asked: Array<{ method: string; payload: Entity }> = [];
+  const answers = new Map<string, (payload: Entity) => unknown>();
+  /** Each thread's log past `HEAD`. */
+  const logs = new Map<string, unknown[][]>();
+  const log = (threadId: string) => logs.getOrInsertComputed(threadId, () => []);
+  /** What each command answered, by command id. */
+  const outcomes = new Map<string, { readonly sequence: number }>();
+  /** The streams followed now, by socket and sub id. */
+  const following = new Map<
+    string,
+    { ws: ServerWebSocket<SocketData>; id: number; threadId: string }
+  >();
+  const flooded = { sent: 0, late: 0 };
+  const left: string[] = [];
+  const broken = new Set<string>();
+  let dropOnMessage = false;
+  let ignoredPings = 0;
+  let heldUrls: Array<() => void> | null = null;
   const send = (ws: ServerWebSocket<SocketData>, frame: unknown) => ws.send(JSON.stringify(frame));
   // Every MC's rows stand at one revision of one epoch: nothing changes while the client is away.
   const at = (member: FakeMember) => [`epoch-${member.mc}`, 1] as const;
@@ -261,6 +341,43 @@ export function startFakeClusterMc(
     send(ws, { t: "shell", id, mcs: mcs.map(({ entry }) => entry), rows });
   };
 
+  const append = (threadId: string, id: string, patch: Entity) => {
+    const events = log(threadId);
+    const event = [HEAD + events.length + 1, "message", id, patch, Date.now()];
+    events.push(event);
+    for (const at of following.values()) {
+      if (at.threadId === threadId)
+        send(at.ws, { t: "events", id: at.id, events: [event], offset: event[0] });
+    }
+    return HEAD + events.length;
+  };
+
+  /** Takes a message once, as the MC does: a repeat of its command is answered the same. */
+  const takeMessage = (payload: Entity) => {
+    const commandId = String(payload.commandId);
+    const before = outcomes.get(commandId);
+    if (before !== undefined) return before;
+    const threadId = String(payload.threadId);
+    const id = String(payload.messageId);
+    const message = messageRow(threadId, id, "user", String(payload.text));
+    const outcome = { sequence: append(threadId, id, { s: message }) };
+    outcomes.set(commandId, outcome);
+    return outcome;
+  };
+
+  /** The thread as no client can read it. */
+  const unreadable = (id: number, threadId: string) => ({
+    t: "snapshot",
+    id,
+    rows: [["thread", threadId, { id: 7 }]],
+    part: 0,
+    done: true,
+    offset: HEAD,
+    at: Date.now(),
+    floor: null,
+    handle: HANDLE,
+  });
+
   const answerStream = (ws: ServerWebSocket<SocketData>, id: number, sub: ClusterSub) => {
     const member = members.find((entry) => entry.mc === sub.shape.mc);
     const thread = member?.threads.find((entry) => entry.id === sub.shape.stream);
@@ -268,9 +385,17 @@ export function startFakeClusterMc(
       send(ws, { t: "error", id, reason: "unknown stream" });
       return;
     }
+    if (broken.has(thread.id)) {
+      send(ws, unreadable(id, thread.id));
+      return;
+    }
+    following.set(`${ws.data.number}:${id}`, { ws, id, threadId: thread.id });
+    const events = log(thread.id);
+    const head = HEAD + events.length;
     if (sub.offset !== null && sub.handle === HANDLE) {
-      // Nothing happened while the client was away: it is caught up at once.
-      send(ws, { t: "live", id, offset: sub.offset, handle: HANDLE });
+      const missed = events.slice(sub.offset - HEAD);
+      if (missed.length > 0) send(ws, { t: "events", id, events: missed, offset: head });
+      send(ws, { t: "live", id, offset: head, handle: HANDLE });
       return;
     }
     send(ws, {
@@ -284,7 +409,8 @@ export function startFakeClusterMc(
       floor: null,
       handle: HANDLE,
     });
-    send(ws, { t: "live", id, offset: HEAD, handle: HANDLE });
+    if (events.length > 0) send(ws, { t: "events", id, events, offset: head });
+    send(ws, { t: "live", id, offset: head, handle: HANDLE });
   };
 
   const clusterStatus = () => ({
@@ -321,6 +447,7 @@ export function startFakeClusterMc(
       },
       close: (ws) => {
         sockets.delete(ws);
+        for (const [key, at] of following) if (at.ws === ws) following.delete(key);
         changed();
       },
       pong: (ws) => ws.data.next?.(),
@@ -328,12 +455,53 @@ export function startFakeClusterMc(
         const frame = JSON.parse(String(raw)) as Entity & { t: string; id?: number };
         if (frame.t === "ping") {
           pings++;
-          send(ws, { t: "pong" });
+          if (ignoredPings > 0) ignoredPings--;
+          else send(ws, { t: "pong" });
+          changed();
+        }
+        if (frame.t === "unsub") {
+          const key = `${ws.data.number}:${frame.id}`;
+          const at = following.get(key);
+          following.delete(key);
+          if (at !== undefined) {
+            left.push(at.threadId);
+            for (let late = 0; flooded.sent > 0 && late < LATE_PATCHES; late++) {
+              flooded.late++;
+              const patch = { a: { text: "." } };
+              const event = [
+                HEAD + log(at.threadId).length + 1 + late,
+                "message",
+                "flood",
+                patch,
+                1,
+              ];
+              send(ws, { t: "events", id: at.id, events: [event], offset: event[0] });
+            }
+          }
           changed();
         }
         if (frame.t === "rpc") {
-          if (frame.method === "cluster.status") {
+          const method = String(frame.method);
+          const payload = (frame.payload ?? {}) as Entity;
+          const reply = answers.get(method);
+          if (method !== "cluster.status") asked.push({ method, payload });
+          if (method === "cluster.status") {
             send(ws, { t: "rpc.result", id: frame.id, result: clusterStatus() });
+          } else if (payload.type === "message.dispatch" && !holdWrites) {
+            const result = takeMessage(payload);
+            if (dropOnMessage) {
+              dropOnMessage = false;
+              ws.close(1012, "MC restarting");
+            } else send(ws, { t: "rpc.result", id: frame.id, result });
+            changed();
+          } else if (reply !== undefined) {
+            try {
+              const result = reply(payload);
+              if (result !== undefined) send(ws, { t: "rpc.result", id: frame.id, result });
+            } catch (error) {
+              send(ws, { t: "rpc.error", id: frame.id, error: (error as Error).message });
+            }
+            changed();
           } else if (holdWrites) {
             writes.push(String(frame.method));
             held.push(() => send(ws, { t: "rpc.result", id: frame.id, result: { sequence: 101 } }));
@@ -367,6 +535,8 @@ export function startFakeClusterMc(
           const answer = () => answerShell(ws, id, sub);
           if (holdShell) held.push(answer);
           else answer();
+        } else if (shape.type === "vcs") {
+          send(ws, { t: "vcs", id, event: CLEAN_CHECKOUT });
         } else if (shape.type === "stream") {
           const answer = () => answerStream(ws, id, sub);
           if (heldThreads.has(String(shape.stream))) held.push(answer);
@@ -385,7 +555,12 @@ export function startFakeClusterMc(
     minted: () => minted,
     open: () => sockets.size,
     pings: () => pings,
-    mintSocketUrl: async () => `ws://127.0.0.1:${server.port}/ws?wsTicket=fake-${++minted}`,
+    mintSocketUrl: async () => {
+      minted++;
+      changed();
+      if (heldUrls !== null) await new Promise<void>((resolve) => heldUrls!.push(resolve));
+      return `ws://127.0.0.1:${server.port}/ws?wsTicket=fake-${minted}`;
+    },
     holdShell: () => {
       holdShell = true;
     },
@@ -394,6 +569,52 @@ export function startFakeClusterMc(
     },
     configs,
     writes,
+    asked,
+    flooded,
+    left,
+    taken: () => [...outcomes.keys()],
+    append: (threadId, text) => {
+      const id = `said-${log(threadId).length + 1}`;
+      append(threadId, id, { s: messageRow(threadId, id, "assistant", text) });
+    },
+    answer: (method, reply) => {
+      answers.set(method, reply);
+    },
+    dropOnMessage: () => {
+      dropOnMessage = true;
+    },
+    ignorePings: (count) => {
+      ignoredPings = count;
+    },
+    holdSocketUrls: () => {
+      heldUrls ??= [];
+    },
+    releaseSocketUrls: () => {
+      const waiting = heldUrls ?? [];
+      heldUrls = null;
+      for (const go of waiting) go();
+    },
+    breakThread: (threadId, on) => {
+      if (!on) broken.delete(threadId);
+      else broken.add(threadId);
+      if (!on) return;
+      for (const [key, at] of following) {
+        if (at.threadId !== threadId) continue;
+        following.delete(key);
+        send(at.ws, unreadable(at.id, threadId));
+      }
+    },
+    floodThread: (threadId) => {
+      append(threadId, "flood", { s: messageRow(threadId, "flood", "assistant", "") });
+      const write = () => {
+        if (![...following.values()].some((at) => at.threadId === threadId)) return;
+        append(threadId, "flood", { a: { text: "." } });
+        flooded.sent++;
+        changed();
+        setImmediate(write);
+      };
+      write();
+    },
     holdWrites: () => {
       holdWrites = true;
     },

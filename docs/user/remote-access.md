@@ -84,6 +84,10 @@ environment at a time, and stays on the current one when the other cannot be rea
 Text you had not sent waits in the environment you wrote it in until you close the client.
 **Remove** forgets a machine's saved session; to use it again, pair with a new link.
 
+When the connection drops, the terminal client tries again by itself, waiting longer each
+time, up to 30 seconds. Press `Ctrl+X` and then `c`, or pick **Retry now** from the command
+palette, to try at once.
+
 ## Cluster your machines
 
 Machines that run HAL-C2 can join one cluster. A client connected to any of them then

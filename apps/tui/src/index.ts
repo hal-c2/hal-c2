@@ -36,6 +36,7 @@ import {
   findLocalMc,
   LaunchError,
   type McTarget,
+  describeMc,
   parseLaunchArgs,
   resolveMcDirs,
 } from "./mcDiscovery.ts";
@@ -229,6 +230,7 @@ async function main(): Promise<void> {
       environmentId,
       orchestrationProtocolVersion,
       mintSocketUrl: makeHttpSocketTicketMinter({ origin, bearerToken }),
+      describe: () => describeMc(origin),
       logPath,
     });
     renderer.keyInput.on("keypress", quitWhileShellLoads);
