@@ -310,7 +310,8 @@ fn queued_runs_wait_for_their_message() {
     assert_eq!(
         later.queue,
         [
-            json!({"runId": "run-a", "messageId": "message:a", "text": "also update docs", "attachments": []})
+            json!({"runId": "run-a", "messageId": "message:a", "text": "also update docs",
+                "attachments": [], "interactionMode": ""})
         ]
     );
     assert!(later.shown_held());
@@ -368,7 +369,8 @@ fn a_held_waiting_only_queue_is_held() {
 fn queued_runs_go_by_position_and_notices_wait_apart() {
     let runs = [
         obj(json!({"id": "b", "status": "queued", "queuePosition": 1, "userMessageId": "mb"})),
-        obj(json!({"id": "a", "status": "queued", "ordinal": 1, "userMessageId": "ma"})),
+        obj(json!({"id": "a", "status": "queued", "ordinal": 1, "userMessageId": "ma",
+            "interactionMode": "plan"})),
         obj(json!({"id": "c", "status": "queued", "queuePosition": 0, "userMessageId": "mc"})),
         obj(json!({"id": "d", "status": "running", "userMessageId": "ma"})),
     ];
@@ -382,8 +384,10 @@ fn queued_runs_go_by_position_and_notices_wait_apart() {
     assert_eq!(
         q.queue,
         [
-            json!({"runId": "a", "messageId": "ma", "text": "A", "attachments": []}),
-            json!({"runId": "b", "messageId": "mb", "text": "B", "attachments": []})
+            json!({"runId": "a", "messageId": "ma", "text": "A", "attachments": [],
+                "interactionMode": "plan"}),
+            json!({"runId": "b", "messageId": "mb", "text": "B", "attachments": [],
+                "interactionMode": ""})
         ]
     );
     assert_eq!(q.waiting.len(), 1);

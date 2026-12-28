@@ -10,7 +10,7 @@ use hal_c2_shell::mc::SubId;
 use serde_json::json;
 
 use crate::Hub;
-use crate::composer::{DISPATCH, commands, on_threads};
+use crate::composer::{DISPATCH, commands, on_threads, thread_row};
 use crate::page::{failure, toasts};
 
 pub const FAILURE: &str = "Failed to resume the queue.";
@@ -194,6 +194,42 @@ fn a_held_queue_says_its_messages_are_safe() {
     assert_eq!(turn["queueHeld"], true);
     assert_eq!(turn["queueResuming"], false);
     assert_eq!(turn["queue"][0]["text"], "queued 1");
+}
+
+/// A queued message says the mode it was sent in while the thread is in the
+/// other, and only then, whichever of the two changes.
+#[test]
+fn a_queued_message_says_its_mode_while_the_thread_is_in_the_other() {
+    let hub = on_threads(&["t1"]);
+    let mut streams = Streams::default();
+    streams.answer(&hub);
+    for mode in [Some("plan"), Some("default"), None] {
+        let message = streams.enqueue(&hub, "t1", false, false);
+        let run = message["id"].as_str().unwrap().replace("message", "run");
+        if let Some(mode) = mode {
+            streams.set(&hub, "t1", "run", &run, json!({"interactionMode": mode}));
+        }
+    }
+    let modes = || -> Vec<Json> {
+        hub.published("turn")["queue"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| entry["interactionMode"].clone())
+            .collect()
+    };
+    assert_eq!(modes(), ["plan", "", ""]);
+
+    let mut row = thread_row("t1");
+    row[3]["interactionMode"] = json!("plan");
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell.rows", "mc": "a", "epoch": "e", "rev": 2,
+            "rows": [["t1", "thread", row[3]]]}),
+    );
+    assert_eq!(modes(), ["", "default", ""]);
 }
 
 #[test]
