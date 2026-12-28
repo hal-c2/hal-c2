@@ -501,6 +501,26 @@ Feature: Plans and subagents
       | for approval        | approval |
       | the user a question | question |
 
+  # Sources: #4359
+  # Each message sent to a subagent is a task with an item of its own.
+  @mc
+  Scenario: A follow-up sent to a finished subagent says what the follow-up waits on
+    Given the agent delegated a task and chose to carry on
+    And the subagent finishes with "Done"
+    When the agent sends the finished subagent a follow-up
+    And the subagent asks the user a question
+    Then the parent's timeline shows the subagent waiting on question
+    And the first task still shows as finished
+
+  # Sources: #4359
+  @mc
+  Scenario: A subagent answered just before an MC restart no longer shows as waiting
+    Given threads go on after the MC restarts
+    And the agent delegated a task and chose to carry on
+    And the subagent asks the user a question
+    When the MC restarts just as the user answers the subagent
+    Then the parent's timeline shows the subagent working again
+
   # Sources: #3039, #3038
   # Worded as the Agents panel words a blocked agent.
   @shared

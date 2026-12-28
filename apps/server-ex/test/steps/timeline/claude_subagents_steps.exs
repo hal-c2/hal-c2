@@ -440,6 +440,39 @@ defmodule HalC2.Steps.Timeline.ClaudeSubagents do
 
   # --- Claude's side ----------------------------------------------------------------------
 
+  # --- the model a subagent runs on ----------------------------------------------------------
+
+  step "a subagent started without a known model", context do
+    context = turn(context)
+    launch(context, "survey")
+    assert subagent(context, "survey")["model"] == nil
+    context
+  end
+
+  # Each of Claude's replies names the model it came from.
+  step "its provider later reports the model it runs on", context do
+    says(
+      context,
+      put_in(side("survey", "s1", "On it")["message"]["model"], "claude-haiku-4-5")
+    )
+
+    context
+  end
+
+  step "the subagent shows that model instead of {string}", context do
+    assert subagent(context, "survey")["model"] == "claude-haiku-4-5"
+    assert selection(context)["model"] == "claude-haiku-4-5"
+    context
+  end
+
+  step "a known model is kept when a later update leaves the model out", context do
+    says(context, side("survey", "s2", "Still on it"))
+    says(context, notice("task-survey", "completed"))
+    assert %{"status" => "completed", "model" => "claude-haiku-4-5"} = subagent(context, "survey")
+    assert selection(context)["model"] == "claude-haiku-4-5"
+    context
+  end
+
   # A turn of Claude's the steps play, on a thread at high effort.
   defp turn(context, title \\ @thread) do
     dir = context[:claude_config] || Mc.tmp_dir(context.mc, "claude-config")
