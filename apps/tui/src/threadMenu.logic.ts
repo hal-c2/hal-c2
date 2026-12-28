@@ -15,6 +15,7 @@ export type ThreadContextMenuAction =
   | "woke-dismiss"
   | "mark-unread"
   | "rename"
+  | "details"
   | "copy-path"
   | "copy-branch"
   | "copy-thread-id"
@@ -25,6 +26,7 @@ export type ThreadContextMenuAction =
 
 export const FIND_IN_THREAD_LABEL = "Find in thread";
 export const MOVE_THREAD_LABEL = "Move to another machine…";
+export const DETAILS_MENU_LABEL = "Thread details…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
 
 export function buildThreadContextMenuItems(input: {
@@ -43,6 +45,8 @@ export function buildThreadContextMenuItems(input: {
   readonly canResume?: boolean;
   /** The cluster has another machine the thread could move to. */
   readonly canMove?: boolean;
+  /** The thread's machine says what its directories take (`threadDirectories`). */
+  readonly hasDetails?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
   readonly canFind?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
@@ -78,11 +82,14 @@ export function buildThreadContextMenuItems(input: {
     ...snooze,
     ...(input.woke ? [{ id: "woke-dismiss" as const, label: "Dismiss woke" }] : []),
     ...(input.canMarkUnread ? [{ id: "mark-unread" as const, label: "Mark unread" }] : []),
+    ...(input.hasDetails
+      ? [{ id: "details" as const, label: DETAILS_MENU_LABEL, separatorBefore: true }]
+      : []),
     {
       id: "copy-path",
       label: "Copy path",
       disabled: !input.hasWorkspacePath,
-      separatorBefore: true,
+      separatorBefore: !input.hasDetails,
     },
     ...(row.thread.branch ? [{ id: "copy-branch" as const, label: "Copy branch" }] : []),
     { id: "copy-thread-id", label: "Copy thread ID" },

@@ -1,4 +1,5 @@
 import type { TuiProjectShell } from "../../orchestrationV2Adapter.ts";
+import type { MachineFacts } from "../machineFacts.ts";
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
 import { agentImportSection } from "./agentImport.ts";
@@ -43,6 +44,8 @@ import { usageLimitsSection } from "./usageLimits.ts";
 export function registerSettingsSections(
   sections: SettingsSections,
   options: {
+    /** What each machine's MC says of itself. */
+    readonly facts: MachineFacts;
     /** The version this app shipped as; null when it was not told. */
     readonly appVersion: string | null;
     readonly after: Parameters<typeof updatesSection>[1]["after"];
@@ -91,7 +94,9 @@ export function registerSettingsSections(
   sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
-  sections.register("storage", storageSection);
+  sections.register("storage", (host) =>
+    storageSection(host, { facts: options.facts, after: options.after }),
+  );
   sections.register("sourceControl", sourceControlSection);
   sections.register("backgroundActivity", backgroundActivitySection);
   sections.register("subagents", subagentsSection);

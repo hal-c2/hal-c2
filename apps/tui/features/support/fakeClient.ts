@@ -191,6 +191,7 @@ const UNRECORDED = new Set([
   "subscribeUsageLimits",
   "subscribeServerSettings",
   "subscribeProviders",
+  "subscribeConfig",
   "subscribeEnvironmentThemes",
   "subscribeAuthAccess",
   "subscribeOpenShellOperation",

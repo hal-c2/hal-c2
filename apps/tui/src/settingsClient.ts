@@ -17,6 +17,7 @@ import {
   type ProviderAuthState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
+  type ServerConfig,
   type ServerProvider,
   type ServerSettings,
   type SpaceId,
@@ -177,6 +178,15 @@ export interface TuiSettingsClient {
     environmentId?: string,
   ) => () => void;
   /**
+   * A machine's config each time its MC sends it whole (`environmentId` as for
+   * `subscribeUsageLimits`): on each (re)connection, and when a fact in it that has no event
+   * of its own changes, as a drive falling low (`lowDrives`).
+   */
+  readonly subscribeConfig?: (
+    onConfig: (config: ServerConfig) => void,
+    environmentId?: string,
+  ) => () => void;
+  /**
    * This machine's pairing links and paired clients: a snapshot, then each
    * change. `onError` gets the MC's refusal (a session that may not read access).
    */
@@ -327,6 +337,12 @@ export function makeTuiSettingsClient(
         );
       }),
     );
+  const configEvents = (environmentId: string | undefined) =>
+    environmentId === undefined
+      ? subscribe(WS_METHODS.subscribeServerConfig, {})
+      : onMachine(environmentId, (session) =>
+          session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
+        );
   const callMc = <T>(method: string, payload: unknown, environmentId?: string) =>
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor;
@@ -486,14 +502,19 @@ export function makeTuiSettingsClient(
         ),
       );
     },
+    subscribeConfig: (onConfig, environmentId) =>
+      drain(
+        configEvents(environmentId).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onConfig(event.config);
+            }),
+          ),
+        ),
+      ),
     subscribeProviders: (onProviders, environmentId) =>
       drain(
-        (environmentId === undefined
-          ? subscribe(WS_METHODS.subscribeServerConfig, {})
-          : onMachine(environmentId, (session) =>
-              session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
-            )
-        ).pipe(
+        configEvents(environmentId).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
               if (event.type === "snapshot") onProviders(event.config.providers);

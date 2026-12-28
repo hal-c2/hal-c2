@@ -2,7 +2,7 @@ import {
   effectiveSnoozed,
   resolveSnoozePresets,
 } from "@hal-c2/client-runtime/state/thread-settled";
-import type { ContextMenuItem } from "@hal-c2/contracts";
+import type { ContextMenuItem, ThreadDirectoriesResult } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
@@ -29,6 +29,8 @@ import {
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
+import type { MachineFacts } from "./machineFacts.ts";
+import { detailItems, followDirectories, saysDirectories } from "./threadDirectories.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
 /**
@@ -117,6 +119,9 @@ export interface ThreadActionsContext {
   /** The open thread's conversation is on screen, so text can be found in it. */
   readonly canFind: () => boolean;
   readonly find: () => void;
+  /** What each machine's MC says of itself; a thread's details come from its own machine. */
+  readonly facts?: MachineFacts;
+  readonly after?: (ms: number, run: () => void) => unknown;
   /** Pins a project or takes its pin off; null where that is not kept. */
   readonly pinning: ProjectPinning;
   /** Any host action, for what a project folder's menu starts. */
@@ -285,6 +290,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       canMove: ctx.canMove(),
       canResume: ctx.resume !== undefined && limitedRun(thread) !== null,
       canFind: find && ctx.canFind(),
+      hasDetails: hasDetails(thread),
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
@@ -321,6 +327,49 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         ? menuAt
         : { x: Math.floor(columns / 3), y: Math.floor(rows / 3) };
     showMenu(thread, submenu.items, at, submenu.choose);
+  };
+
+  /** The machine a thread is on; undefined on this one. */
+  const machineIdOf = (thread: TuiThreadShell) =>
+    store.getState().shell?.projects.find(({ id }) => id === thread.projectId)?.machineId;
+  const hasDetails = (thread: TuiThreadShell) =>
+    ctx.facts !== undefined && saysDirectories(ctx.facts, machineIdOf(thread));
+
+  const reads = new Set<Promise<void>>();
+
+  /** What `thread` keeps on disk, as a submenu whose items copy the paths; it follows the sizes. */
+  const openDetails = (thread: TuiThreadShell) => {
+    if (!hasDetails(thread)) return;
+    const items = (answer: ThreadDirectoriesResult | null, failure: string | null) =>
+      detailItems(thread.title, answer, failure);
+    openSubmenu(thread, {
+      items: items(null, null),
+      choose: (id) => copy(id.slice(id.indexOf(":") + 1), "Path"),
+    });
+    const at = { x: menu!.x, y: menu!.y };
+    const { requestId } = menu!;
+    const read = followDirectories({
+      client,
+      machine: () => ctx.facts!.machine(machineIdOf(thread)),
+      threadId: thread.id,
+      after: ctx.after ?? (() => {}),
+      isOpen: () => menu?.requestId === requestId,
+      show: (answer, failure) => {
+        const next = items(answer, failure);
+        const { columns, rows } = ctx.size();
+        const chosen = menu!.items[menu!.selectedIndex]?.id;
+        const kept = next.findIndex((item) => item.id === chosen && isSelectable(item));
+        menu = {
+          ...menu!,
+          ...resolveContextMenuLayout(next, at, { width: columns, height: rows }),
+          items: next,
+          selectedIndex: kept < 0 ? firstContextMenuIndex(next) : kept,
+        };
+        publishMenu();
+      },
+    });
+    reads.add(read);
+    void read.finally(() => reads.delete(read));
   };
 
   /** The times a thread can be snoozed until, as a submenu. */
@@ -413,6 +462,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           threadKey: threadKey(thread.id),
           title: thread.title,
         });
+      case "details":
+        return openDetails(thread);
       case "copy-path": {
         const path = workspacePath(thread);
         if (path) copy(path, "Path");
@@ -631,6 +682,15 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           payload,
         });
       }
+      if (hasDetails(thread)) {
+        list.push({
+          id: "thread-details",
+          title: "Thread details",
+          keywords: "size disk directories worktree space",
+          action: "thread.details",
+          payload,
+        });
+      }
       list.push({
         id: "copy-thread-link",
         title: "Copy thread link",
@@ -778,6 +838,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         report(client.deleteThread(id as never), "Deleted.", "Delete failed");
         return true;
       }
+      case "thread.details": {
+        const thread = threadFromPayload(payload);
+        if (thread) openDetails(thread);
+        return true;
+      }
       case "thread.snooze": {
         const thread = threadFromPayload(payload);
         if (thread) runMenuAction(thread, "snooze");
@@ -881,5 +946,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     paletteCommands,
     /** The palette opening over an open menu closes the menu. */
     closeMenu,
+    /** Resolves once the reads of a thread's details have landed. */
+    settled: async () => {
+      while (reads.size > 0) await Promise.allSettled(reads);
+    },
   };
 }

@@ -9,6 +9,7 @@ import {
 } from "@hal-c2/contracts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { effectiveSnoozed } from "@hal-c2/client-runtime/state/thread-settled";
+import type { ShellNotification } from "@hal-c2/contracts/shell";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
@@ -114,6 +115,8 @@ export interface ThreadViewOptions {
   readonly timestampFormat?: () => TimestampFormat;
   /** The MC's own environment id, once its config has said. */
   readonly environmentId?: () => string | null;
+  /** Alerts that are no thread's, shown before the threads' (`machineFacts.ts`). */
+  readonly otherAlerts?: () => ReadonlyArray<ShellNotification>;
   readonly palette?: Palette;
   /** The terminal draws inline images: load previews for image attachments. */
   readonly inlineImages?: boolean;
@@ -197,6 +200,8 @@ export interface ThreadView {
   readonly resumeDiff: () => boolean;
   /** Open the diff viewer on a diff that is not a checkpoint's (a base ref compare). */
   readonly showReview: (review: DiffReview) => void;
+  /** `otherAlerts` changed. */
+  readonly alertsChanged: () => void;
   /** The user stopped this turn from this client. */
   readonly turnInterrupted: (turnId: string) => void;
   /** The models on offer changed: a message that names one may read otherwise now. */
@@ -2560,7 +2565,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const publishNotifications = () => {
     state.set("notifications", {
-      items: alerts.map(({ threadId: _threadId, ...notification }) => notification),
+      items: [
+        ...(options.otherAlerts?.() ?? []),
+        ...alerts.map(({ threadId: _threadId, ...notification }) => notification),
+      ],
     });
   };
 
@@ -3149,6 +3157,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   return {
     sync,
     showFound,
+    alertsChanged: publishNotifications,
     keysChanged: () => {
       publishInteraction();
       publishTimeline();
