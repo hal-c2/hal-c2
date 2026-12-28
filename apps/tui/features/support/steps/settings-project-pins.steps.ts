@@ -11,7 +11,16 @@ import { step } from "../../steps.ts";
 import { addThread, change, env, projectNamed, ui, type EnvProject } from "../environment.ts";
 import { listProjects, mark, projectsMc } from "../projectsWorld.ts";
 import { chooseRow, sectionState } from "../settingsWorld.ts";
-import { chooseCommand, listedTitles, palette, selectThread } from "../threadUi.ts";
+import {
+  chooseCommand,
+  chooseMenuItem,
+  findOnScreen,
+  listedTitles,
+  palette,
+  rightClick,
+  selectThread,
+  sidebar,
+} from "../threadUi.ts";
 import { pressKey, settle, snapshot, type World } from "../world.ts";
 import { addLocalFolder } from "./projects.steps.ts";
 
@@ -398,4 +407,89 @@ step("the same place unpins it", async (ctx: PinsWorld) => {
     { type: "project.update", projectId: id, pinned: false },
   ]);
   expect(projectNamed(ctx, title).pinnedAt).toBeFalsy();
+});
+
+/** The project folders of the sidebar with how many threads each holds, top to bottom. */
+const folders = (ctx: World) =>
+  sidebar(ctx).rows.flatMap((row) =>
+    row.kind === "folder" ? [`${titleOf(row.title)} ${row.count}`] : [],
+  );
+
+/** Where the folder of `title` is on screen, and its new-thread button. */
+async function folderOnScreen(ctx: World, title: string) {
+  const at = await findOnScreen(ctx, `▾ ${title}`);
+  if (!at) throw new Error(`no folder for "${title}" on screen:\n${await snapshot(ctx)}`);
+  const line = (await snapshot(ctx)).split("\n")[at.y]!;
+  return { ...at, button: { x: line.indexOf("+", at.x), y: at.y } };
+}
+
+/** "Pin" or "Unpin" in the menu of the folder of `title`. */
+async function fromFolderMenu(ctx: World, title: string, label: "Pin" | "Unpin"): Promise<void> {
+  const { x, y } = await folderOnScreen(ctx, title);
+  await rightClick(ctx, { x: x + 2, y });
+  await chooseMenuItem(ctx, label);
+  await settle(ctx);
+}
+
+/** The projects "api", "shop" and "web" with a thread each, that of a pinned `title` settled. */
+async function projectsWithThreads(ctx: World, title: string, key: "pinnedAt" | "archivedAt") {
+  await start(ctx);
+  listProjects(ctx, "api", "shop", "web");
+  change(ctx, () => {
+    for (const project of ["api", "shop", "web"]) {
+      const { id: projectId } = projectNamed(ctx, project);
+      const settled = project === title && key === "pinnedAt";
+      addThread(ctx, `Work on ${project}`, {
+        projectId,
+        ...(settled ? { settledOverride: "settled" as const } : {}),
+      });
+    }
+    mark(projectNamed(ctx, title), key, true);
+  });
+  await settle(ctx);
+}
+
+step("{string} is pinned and has no active threads", (ctx: World, title: string) =>
+  projectsWithThreads(ctx, title, "pinnedAt"),
+);
+
+step("{string} is archived and has an active thread", (ctx: World, title: string) =>
+  projectsWithThreads(ctx, title, "archivedAt"),
+);
+
+// The folders are the sidebar's once "Boring sidebar (group by project)" is on.
+step("the user looks at the sidebar", async (ctx: World) => {
+  await ui(ctx);
+  await chooseCommand(ctx, "Turn on Boring sidebar (group by project)");
+  await settle(ctx);
+});
+
+step(
+  "{string} has a folder above the other projects, with its new-thread button",
+  async (ctx: World, title: string) => {
+    expect(folders(ctx)).toEqual([`${title} 0`, "api 1", "shop 1"]);
+    const { button } = await folderOnScreen(ctx, title);
+    await ctx.app!.click(button.x, button.y);
+    await settle(ctx);
+    expect(newThread(ctx)?.projectName).toContain(title);
+    ctx.host!.dispatch("newThread.cancel");
+    await settle(ctx);
+  },
+);
+
+step("the user can pin or unpin a folder from its menu", async (ctx: World) => {
+  await fromFolderMenu(ctx, "web", "Unpin");
+  // With no pin and no active thread it has no folder.
+  expect(folders(ctx)).toEqual(["api 1", "shop 1"]);
+  await fromFolderMenu(ctx, "shop", "Pin");
+  expect(folders(ctx)).toEqual(["shop 1", "api 1"]);
+  await fromFolderMenu(ctx, "shop", "Unpin");
+  expect(folders(ctx)).toEqual(["api 1", "shop 1"]);
+  expect(projectNamed(ctx, "web").pinnedAt).toBeFalsy();
+});
+
+step("{string} has a folder below the open projects", async (ctx: World, title: string) => {
+  expect(folders(ctx)).toEqual(["shop 1", "web 1", `${title} 1`]);
+  await folderOnScreen(ctx, title);
+  expect(listedTitles(ctx).at(-1)).toBe(`Work on ${title}`);
 });

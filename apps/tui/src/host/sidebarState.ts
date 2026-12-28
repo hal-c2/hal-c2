@@ -316,10 +316,12 @@ function rowLines(
     // A closed folder says what it hides; the last two cells are its "+" (SidebarThreadRow).
     const status = row.expanded || !row.status?.label ? null : row.status;
     const width = Math.max(1, innerWidth - 2);
-    const state = status
-      ? ` ${clip(`${status.glyph} ${status.label}`, Math.max(1, Math.floor(width / 2)))}`
-      : "";
     const count = row.expanded ? "" : ` (${row.count})`;
+    // The state gets what the title leaves, and half the line beside a long one.
+    const left = width - 5 - count.length - Bun.stringWidth(row.title);
+    const state = status
+      ? ` ${clip(`${status.glyph} ${status.label}`, Math.max(1, left, Math.floor(width / 2)))}`
+      : "";
     const room = Math.max(1, width - 4 - count.length - Bun.stringWidth(state));
     const title = clip(row.title, room);
     return [
