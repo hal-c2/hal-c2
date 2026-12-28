@@ -482,13 +482,13 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: if(seen_differs?(state, n, seen), do: request_read(state, n), else: state)
 
   def next_state(state, _result, {:call, _, :follow, [n | _] = args} = call) do
-    state =
+    followed =
       for thread <- active(state, n), link = {thread, n}, reduce: state do
         state ->
           if follows(state, link, args) == :follows, do: followed(state, link, args), else: state
       end
 
-    if reads(state, call) == [], do: state, else: request_read(state, n)
+    if reads(state, call) == [], do: followed, else: request_read(followed, n)
   end
 
   def next_state(state, _result, {:call, _, :told, [n, seen]}) do
