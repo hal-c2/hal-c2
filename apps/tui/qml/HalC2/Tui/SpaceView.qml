@@ -51,7 +51,10 @@ Rectangle {
             flexShrink: 0
             height: 1
             color: modelData.selected || modelData.highlighted ? Theme.colors.selectedBg : Theme.colors.bg
-            onMouseDown: mouse => Shell.dispatch(mouse.button === 2 ? "space.blockMenuAt" : "space.press", { key: modelData.key })
+            onMouseDown: (mouse) => {
+                if (mouse.button === 2) Shell.dispatch("space.blockMenuAt", { key: modelData.key })
+                else Shell.dispatch("space.press", { key: modelData.key })
+            }
             Text {
                 wrapMode: "none"
                 truncate: true

@@ -7,7 +7,7 @@ import type { SpaceAuthor } from "@hal-c2/contracts";
 type Entity = Record<string, any>;
 type Refuse = (reason: string, message: string) => never;
 
-const LISTS = ["bullet", "numbered", "checklist"];
+const LISTS = new Set(["bullet", "numbered", "checklist"]);
 const ALERTS = ["note", "tip", "important", "warning", "caution"];
 
 /** `text` made from `base`, put on `current`: null when both changed the same words. */
@@ -100,7 +100,7 @@ export function editedBlock(
     if (input.language === null) fields.info = undefined;
   }
   if (input.depth !== undefined) {
-    if (!LISTS.includes(block.kind)) refuse("invalid", "Only a list item has a depth.");
+    if (!LISTS.has(block.kind)) refuse("invalid", "Only a list item has a depth.");
     if (!(Number.isInteger(input.depth) && input.depth >= 0)) {
       refuse("invalid", "A list item's depth is 0 or more.");
     }
