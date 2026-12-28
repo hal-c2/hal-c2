@@ -133,10 +133,10 @@ look at other Spaces meanwhile.
 In the terminal client, `.` on a block opens its menu: a heading's level, an alert's kind, code's
 language, and a table's cells, rows and columns. `Tab` and `Shift+Tab` indent and outdent a list
 item with what is nested under it, `w` copies a block, and `Enter` opens or closes a collapsed
-section. If a change to a block or a slide can't be saved, what you typed stays on the page or the
-deck, on this device, even after you close the terminal client: `e` tries again, `w` copies it and
-`d` drops it. The last 20 are kept. When the page itself is gone, its text waits in the Space's list
-of pages, to copy or drop.
+section. If a change to a block or a slide, or a comment, can't be saved, what you typed stays on the
+page or the deck, on this device, even after you close the terminal client: `e` tries again, `w`
+copies it and `d` drops it. The last 20 are kept. When the page itself is gone, its text waits in
+the Space's list of pages, to copy or drop.
 
 The terminal client shows an image on a page as text. Press `Enter` on it to see the image, if your
 terminal can draw images; an image from the web is fetched only then. Its page prompt attaches

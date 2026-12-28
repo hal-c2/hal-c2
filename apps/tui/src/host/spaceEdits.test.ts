@@ -326,8 +326,10 @@ for (const { name, field, made, others } of ADDS) {
 
     test("tried again, is still told by what was there the first time", async () => {
       const t = await lost();
-      t.add(t.drafts()[0]!);
-      // The first one shows up only now.
+      const [draft] = t.drafts();
+      // The reader left the Space with the prompt open; the first one shows up on coming back.
+      t.page.things = undefined;
+      t.add(draft!);
       t.page.things = [made("new")];
       t.adds[1]!.fail(LOST);
       await settle();
