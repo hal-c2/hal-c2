@@ -38,7 +38,12 @@ fn question(asked_text: &str, multi_select: bool, custom: bool) -> Outcome<Json>
     Ok(offering(asked_text, &labels, multi_select, custom))
 }
 
-fn offering(asked_text: &str, labels: &[&str], multi_select: bool, custom: bool) -> Json {
+pub(crate) fn offering(
+    asked_text: &str,
+    labels: &[&str],
+    multi_select: bool,
+    custom: bool,
+) -> Json {
     let id = asked(asked_text).map_or("question", |(id, _)| id);
     json!({"id": id, "header": id, "question": asked_text, "multiSelect": multi_select,
               "allowCustomAnswer": custom,
@@ -47,7 +52,7 @@ fn offering(asked_text: &str, labels: &[&str], multi_select: bool, custom: bool)
 
 /// `questions` in one new request, in place of the one shown; its session
 /// takes the answer as `capability` says.
-fn ask(world: &mut World, questions: Vec<Json>, capability: &str) -> Outcome {
+pub(crate) fn ask(world: &mut World, questions: Vec<Json>, capability: &str) -> Outcome {
     let before = text(&shown(world)["requestId"]);
     if !before.is_empty() {
         stream::set(
@@ -111,7 +116,7 @@ fn title(world: &World) -> String {
         .unwrap_or_default()
 }
 
-fn wait_title(world: &mut World, wanted: &str) -> Outcome {
+pub(crate) fn wait_title(world: &mut World, wanted: &str) -> Outcome {
     let wanted = wanted.to_owned();
     world.wait_until(
         {

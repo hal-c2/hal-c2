@@ -20,7 +20,7 @@ fn workspace(world: &World) -> serde_json::Value {
 }
 
 /// Whether the popup of the picker named `name` is up.
-fn popup_up(world: &World, name: &str) -> bool {
+pub(crate) fn popup_up(world: &World, name: &str) -> bool {
     world
         .find(name)
         .and_then(|picker| match world.read(picker, "popup") {
@@ -85,7 +85,7 @@ fn pick_new_worktree(world: &mut World) -> Outcome {
 
 /// The base `name`, typed in the branch picker and taken once the refs
 /// answered.
-fn pick_base(world: &mut World, name: &str) -> Outcome {
+pub(crate) fn pick_base(world: &mut World, name: &str) -> Outcome {
     world.touch("branchButton")?;
     world.wait_until(
         |w| w.find("branchPicker").is_some_and(|p| w.flag(p, "opened")),

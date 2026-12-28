@@ -335,6 +335,80 @@ fn draft_of(world: &World, id: &str) -> Outcome<Map<String, Value>> {
     themes(world, |t, e| t.draft(e, id))
 }
 
+/// `<name> is not offered`, whatever the scenario would offer it in.
+pub fn expect_not_offered(world: &mut World, wanted_name: &str) -> Outcome {
+    if super::files_identity::check_icon_image_offered(world, wanted_name, false)? {
+        return Ok(());
+    }
+    if super::move_::machine_not_offered(world, wanted_name)? {
+        return Ok(());
+    }
+    world.sync()?;
+    super::usage_limits_command::expect_command_not_offered(world, wanted_name)?;
+    let available = themes(world, |t, _| t.available())?;
+    for theme in available {
+        expect!(
+            text(&theme["id"]) != wanted_name,
+            "{} is offered",
+            wanted_name
+        );
+    }
+    // Nor is it a choice of the menu that is open (threads/snooze.feature).
+    let menu = world.state("menu");
+    for item in at(&menu, "items").as_array().into_iter().flatten() {
+        expect!(
+            !text(&item["label"]).starts_with(wanted_name),
+            "the menu offers {}",
+            show(item)
+        );
+    }
+    Ok(())
+}
+
+/// `the user chooses <name>`, in whatever the scenario has open.
+pub fn choose_named(world: &mut World, wanted_name: &str) -> Outcome {
+    if super::timeline::plan_card_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    if super::composer_picker::model_picker_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // A notification card's action.
+    if super::qt_scenarios::notification_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // The welcome wizard's Select all / Select none.
+    if super::onboarding::onboarding_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // The Device tab's setup wizard and Tools drawer.
+    if super::device::device_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // Stop and Force stop of the open thread's turn.
+    if super::run_stop::run_stop_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // The open thread's notice (Un-settle).
+    if super::thread_settle::thread_notice_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // A pull request review's thread picker.
+    if super::pull_request::pull_request_thread_chooses(world, wanted_name)? {
+        return Ok(());
+    }
+    // From an open command palette (its Change theme submenu among them):
+    // its entry of that title.
+    if add_project::is_open(world) {
+        let Some(row) = add_project::row_titled(world, wanted_name) else {
+            fail!("the command palette does not list \"{}\"", wanted_name);
+        };
+        world.with::<Palette, _>(|p, e| p.run(e, row as i32))?;
+        return world.sync();
+    }
+    choose(world, wanted_name)
+}
+
 pub fn register(steps: &mut Steps) {
     // The choice.
     steps.step("the user is using HAL-C2 on the desktop", |world, _, _| {
@@ -567,28 +641,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} is not offered"), |world, c, _| {
-        if super::files_identity::check_icon_image_offered(world, &c[0], false)? {
-            return Ok(());
-        }
-        if super::move_::machine_not_offered(world, &c[0])? {
-            return Ok(());
-        }
-        world.sync()?;
-        super::usage_limits_command::expect_command_not_offered(world, &c[0])?;
-        let available = themes(world, |t, _| t.available())?;
-        for theme in available {
-            expect!(text(&theme["id"]) != c[0], "{} is offered", c[0]);
-        }
-        // Nor is it a choice of the menu that is open (threads/snooze.feature).
-        let menu = world.state("menu");
-        for item in at(&menu, "items").as_array().into_iter().flatten() {
-            expect!(
-                !text(&item["label"]).starts_with(&c[0]),
-                "the menu offers {}",
-                show(item)
-            );
-        }
-        Ok(())
+        expect_not_offered(world, &c[0])
     });
 
     // The shell theme file (the ricing contract).
@@ -802,46 +855,7 @@ pub fn register(steps: &mut Steps) {
         ensure_theme(world, &c[0], &["dark"])
     });
     steps.step(&format!("the user chooses {Q}"), |world, c, _| {
-        if super::timeline::plan_card_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        if super::composer_picker::model_picker_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // A notification card's action.
-        if super::qt_scenarios::notification_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // The welcome wizard's Select all / Select none.
-        if super::onboarding::onboarding_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // The Device tab's setup wizard and Tools drawer.
-        if super::device::device_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // Stop and Force stop of the open thread's turn.
-        if super::run_stop::run_stop_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // The open thread's notice (Un-settle).
-        if super::thread_settle::thread_notice_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // A pull request review's thread picker.
-        if super::pull_request::pull_request_thread_chooses(world, &c[0])? {
-            return Ok(());
-        }
-        // From an open command palette (its Change theme submenu among them):
-        // its entry of that title.
-        if add_project::is_open(world) {
-            let Some(row) = add_project::row_titled(world, &c[0]) else {
-                fail!("the command palette does not list \"{}\"", c[0]);
-            };
-            world.with::<Palette, _>(|p, e| p.run(e, row as i32))?;
-            return world.sync();
-        }
-        choose(world, &c[0])
+        choose_named(world, &c[0])
     });
     steps.step("the light theme is unchanged", |world, _, _| {
         let (halves, id) = themes(world, |t, _| (t.halves(), t.theme_id()))?;

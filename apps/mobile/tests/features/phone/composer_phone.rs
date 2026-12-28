@@ -43,7 +43,7 @@ struct PhoneComposing {
     stored_before: usize,
 }
 
-fn number(world: &World, item: ObjectId, name: &str) -> f64 {
+pub(crate) fn number(world: &World, item: ObjectId, name: &str) -> f64 {
     world.read(item, name).to_number()
 }
 
@@ -65,7 +65,7 @@ fn centre(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
 }
 
 /// Where `item`'s top-left corner is in the window.
-fn scene_y(world: &World, item: ObjectId) -> Outcome<f64> {
+pub(crate) fn scene_y(world: &World, item: ObjectId) -> Outcome<f64> {
     match world.engine().invoke_by_name(
         item,
         "mapToItem",
@@ -154,7 +154,7 @@ fn touch_input(world: &mut World) -> Outcome<ObjectId> {
     Ok(input)
 }
 
-fn send_touched(world: &mut World) -> Outcome {
+pub(crate) fn send_touched(world: &mut World) -> Outcome {
     world.touch("primaryAction")?;
     world.sync()
 }

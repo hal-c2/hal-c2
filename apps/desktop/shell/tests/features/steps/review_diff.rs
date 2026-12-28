@@ -843,6 +843,29 @@ fn hover_shows(world: &mut World, view: View, item: ObjectId, why: &str) -> Outc
     fail!("the pointer on it does not show {why}")
 }
 
+/// The base picker lists the branch once, without its remote's copy.
+pub fn expect_base_offered_once(world: &mut World, wanted_name: &str) -> Outcome {
+    let view = panel(world)?;
+    let wanted = wanted_name.to_owned();
+    world.wait_for_with(
+        |w| bases_shown(w, view).contains(&wanted),
+        |w| {
+            format!(
+                "{wanted} to be offered; {} are",
+                bases_shown(w, view).join(", ")
+            )
+        },
+    )?;
+    let shown = bases_shown(world, view);
+    expect!(
+        shown.iter().filter(|b| **b == wanted_name).count() == 1
+            && !shown.contains(&format!("origin/{}", wanted_name)),
+        "the bases are {}",
+        shown.join(", ")
+    );
+    Ok(())
+}
+
 pub fn register(steps: &mut Steps) {
     // A thread in a worktree of its own: the review is of that checkout,
     // not the project's.
@@ -1542,25 +1565,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} is offered once"), |world, c, _| {
-        let view = panel(world)?;
-        let wanted = c[0].clone();
-        world.wait_for_with(
-            |w| bases_shown(w, view).contains(&wanted),
-            |w| {
-                format!(
-                    "{wanted} to be offered; {} are",
-                    bases_shown(w, view).join(", ")
-                )
-            },
-        )?;
-        let shown = bases_shown(world, view);
-        expect!(
-            shown.iter().filter(|b| **b == c[0]).count() == 1
-                && !shown.contains(&format!("origin/{}", c[0])),
-            "the bases are {}",
-            shown.join(", ")
-        );
-        Ok(())
+        expect_base_offered_once(world, &c[0])
     });
     steps.step(
         &format!("searching for {Q} finds that same entry"),

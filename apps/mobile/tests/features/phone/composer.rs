@@ -110,7 +110,7 @@ pub(crate) fn working(world: &mut World) -> Outcome {
 
 /// A queued run behind the running turn and its message; `fields` are what
 /// the message carries beyond its text.
-fn queue(world: &mut World, typed: &str, fields: Json) -> Outcome {
+pub(crate) fn queue(world: &mut World, typed: &str, fields: Json) -> Outcome {
     *composing(world) = Composing {
         run: composing(world).run.clone(),
         ..Composing::default()
@@ -139,7 +139,7 @@ fn queue(world: &mut World, typed: &str, fields: Json) -> Outcome {
 }
 
 /// The queued run showing `typed`, from what the composer lists.
-fn queued_run(world: &World, typed: &str) -> Outcome<String> {
+pub(crate) fn queued_run(world: &World, typed: &str) -> Outcome<String> {
     for entry in turn(world)["queue"].as_array().cloned().unwrap_or_default() {
         if text(&entry["text"]) == typed {
             return Ok(text(&entry["runId"]));
@@ -164,7 +164,7 @@ fn select_queued(world: &mut World, typed: &str) -> Outcome {
 
 /// The card's button for a queued message, touched as a finger does; a
 /// folded queue is opened from its header first.
-fn tap_queued(world: &mut World, button: &str, typed: &str) -> Outcome {
+pub(crate) fn tap_queued(world: &mut World, button: &str, typed: &str) -> Outcome {
     let typed = typed.to_owned();
     world.wait_until(
         |w| queued_run(w, &typed).is_ok(),
@@ -189,7 +189,7 @@ pub(crate) fn input_text(world: &World) -> String {
         .unwrap_or_default()
 }
 
-fn wait_input(world: &mut World, wanted: &str) -> Outcome {
+pub(crate) fn wait_input(world: &mut World, wanted: &str) -> Outcome {
     let wanted = wanted.to_owned();
     world.wait_until(
         |w| input_text(w) == wanted,
@@ -210,7 +210,7 @@ pub(crate) fn type_message(world: &mut World, typed: &str) -> Outcome {
     world.sync()
 }
 
-fn select_all(world: &mut World) -> Outcome {
+pub(crate) fn select_all(world: &mut World) -> Outcome {
     press(
         world,
         KeyEvent::press('A' as i32).with_modifiers(Modifiers::CONTROL),
@@ -307,7 +307,7 @@ fn claude_model(slug: &str, name: &str) -> Json {
 }
 
 /// The model the picker lists under `name`: its provider instance and slug.
-fn listed_model(world: &World, name: &str) -> Outcome<(String, String)> {
+pub(crate) fn listed_model(world: &World, name: &str) -> Outcome<(String, String)> {
     let instances = world.state("modelPicker")["instances"].clone();
     for instance in instances.as_array().into_iter().flatten() {
         for entry in instance["models"].as_array().into_iter().flatten() {
@@ -324,7 +324,7 @@ fn listed_model(world: &World, name: &str) -> Outcome<(String, String)> {
 
 /// Claude offers Sonnet and Opus, and the thread runs on neither: the user
 /// picks `name` from the model picker.
-fn pick_model(world: &mut World, name: &str) -> Outcome {
+pub(crate) fn pick_model(world: &mut World, name: &str) -> Outcome {
     crate::steps::settings::publish_providers(
         &mut world.mc,
         vec![

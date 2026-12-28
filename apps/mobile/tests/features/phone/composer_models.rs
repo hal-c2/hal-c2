@@ -84,7 +84,7 @@ fn chips_follow(world: &mut World) -> Outcome {
 }
 
 /// The model button names `slug`, as the phone draws it.
-fn button_reads(world: &mut World, slug: &str) -> Outcome {
+pub(crate) fn button_reads(world: &mut World, slug: &str) -> Outcome {
     editor(world)?;
     let slug = slug.to_owned();
     let wanted = slug.clone();
@@ -161,13 +161,13 @@ fn title_of(world: &World, key: &str) -> Outcome<String> {
 }
 
 /// Types `words` and touches the send button.
-fn send(world: &mut World, words: &str) -> Outcome {
+pub(crate) fn send(world: &mut World, words: &str) -> Outcome {
     type_message(world, words)?;
     world.touch("primaryAction")?;
     world.sync()
 }
 
-fn open_control(world: &mut World) -> Outcome {
+pub(crate) fn open_control(world: &mut World) -> Outcome {
     editor(world)?;
     world.touch("modelPicker")?;
     world.wait_until(
@@ -176,7 +176,7 @@ fn open_control(world: &mut World) -> Outcome {
     )
 }
 
-fn close_control(world: &mut World) -> Outcome {
+pub(crate) fn close_control(world: &mut World) -> Outcome {
     world.back()?;
     world.wait_until(
         |w| w.find("modelPickerPermissions").is_none(),
@@ -313,7 +313,7 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| choose_access(world, &c[0]),
     );
     steps.surface_step(&format!("the user sends {Q}"), |world, c, _| {
-        if ours(world) {
+        if ours(world) || world.part::<Scenario>().file == "mobile/composer.feature" {
             return send(world, &c[0]);
         }
         crate::steps::composer::submit_composed(world, &c[0])

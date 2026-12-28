@@ -487,6 +487,26 @@ fn extension(mc: &mut FakeMc) {
     }));
 }
 
+/// `<name> is offered`, whatever the scenario offers it in.
+pub fn expect_offered(world: &mut World, wanted_name: &str) -> Outcome {
+    if super::files_identity::check_icon_image_offered(world, wanted_name, true)? {
+        return Ok(());
+    }
+    // So are the Device tab's simulators and emulators (device.rs).
+    if super::device::device_offered(world, wanted_name)? {
+        return Ok(());
+    }
+    let entry = item(world, &format!("machine:{}", wanted_name));
+    let listed = choice_offered(world, wanted_name);
+    expect!(
+        entry.is_some_and(|entry| entry["enabled"].as_bool() == Some(true))
+            && listed.is_some_and(|(_, enabled)| enabled),
+        "{}",
+        offered(world)
+    );
+    Ok(())
+}
+
 pub fn register(steps: &mut Steps) {
     steps.extension(extension);
 
@@ -796,22 +816,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} is offered"), |world, c, _| {
-        if super::files_identity::check_icon_image_offered(world, &c[0], true)? {
-            return Ok(());
-        }
-        // So are the Device tab's simulators and emulators (device.rs).
-        if super::device::device_offered(world, &c[0])? {
-            return Ok(());
-        }
-        let entry = item(world, &format!("machine:{}", c[0]));
-        let listed = choice_offered(world, &c[0]);
-        expect!(
-            entry.is_some_and(|entry| entry["enabled"].as_bool() == Some(true))
-                && listed.is_some_and(|(_, enabled)| enabled),
-            "{}",
-            offered(world)
-        );
-        Ok(())
+        expect_offered(world, &c[0])
     });
     steps.step(
         &format!("{Q} is shown as offline and cannot be chosen"),
