@@ -253,6 +253,9 @@ describe("orchestration V2 TUI presentation", () => {
     );
     const rested = present({ latestRunStartedAt: start, latestRunCompletedAt: start });
     expect(since(rested, run(later))).toBe(DateTime.formatIso(later));
+    // Nothing to carry: the same list, so nothing is drawn again for it.
+    const same = run(start);
+    expect(continueWorkingSince(same, same)).toBe(same);
   });
 
   it("preserves active and archived threads in the legacy shell view", () => {

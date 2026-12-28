@@ -294,7 +294,8 @@ const isBusy = (thread: TuiThreadShell): boolean =>
  * `next` with the working time of a thread that never came to rest since `previous`, though
  * another run took over: a background wake or a message the agent queued goes on with the same
  * work, so only a message the user typed starts a fresh timer. The MC's rows carry the start of
- * the current run alone.
+ * the current run alone. With nothing to carry it is `next` itself: a new object reads as a
+ * changed list to everything that draws from it.
  */
 export function continueWorkingSince(
   previous: TuiShellSnapshot | null,
@@ -302,20 +303,23 @@ export function continueWorkingSince(
 ): TuiShellSnapshot {
   if (previous === null) return next;
   const before = new Map(previous.threads.map((thread) => [thread.id, thread]));
-  return {
-    ...next,
-    threads: next.threads.map((thread) => {
-      const known = before.get(thread.id);
-      return known?.workingSince &&
-        thread.workingSince &&
-        known.workingSince < thread.workingSince &&
-        thread.latestUserAuthoredMessageAt !== undefined &&
-        known.latestUserAuthoredMessageAt === thread.latestUserAuthoredMessageAt &&
-        isBusy(known)
-        ? { ...thread, workingSince: known.workingSince }
-        : thread;
-    }),
-  };
+  let carried = false;
+  const threads = next.threads.map((thread) => {
+    const known = before.get(thread.id);
+    if (
+      !known?.workingSince ||
+      !thread.workingSince ||
+      known.workingSince >= thread.workingSince ||
+      thread.latestUserAuthoredMessageAt === undefined ||
+      known.latestUserAuthoredMessageAt !== thread.latestUserAuthoredMessageAt ||
+      !isBusy(known)
+    ) {
+      return thread;
+    }
+    carried = true;
+    return { ...thread, workingSince: known.workingSince };
+  });
+  return carried ? { ...next, threads } : next;
 }
 
 /**
