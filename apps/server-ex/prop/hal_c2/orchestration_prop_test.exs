@@ -697,6 +697,21 @@ defmodule HalC2.OrchestrationPropTest do
     busy = for {t, %{status: :live} = th} <- threads, run = running(th), do: {t, run.instance}
     behind = for {t, _} <- busy, threads[t].queue != [], do: t
 
+    # The mode switched while a message waits, and that message started in the one it was
+    # sent in (#4315): too rare a run of commands to draw otherwise.
+    moded =
+      for {t, %{status: :live} = thread} <- threads,
+          %{status: :queued, mode: mode, msg: m} when mode != nil <- thread.runs,
+          m in thread.queue,
+          do: {t, m, mode}
+
+    on_moded =
+      for {t, m, mode} <- moded do
+        if threads[t].mode == mode,
+          do: {6, {:call, __MODULE__, :switch_mode, [t, hd(@modes -- [mode])]}},
+          else: {12, {:call, __MODULE__, :start_queued, [t, m]}}
+      end
+
     on_held =
       if(busy == [],
         do: [],
@@ -854,6 +869,7 @@ defmodule HalC2.OrchestrationPropTest do
         after_row_held ++
         on_messages ++
         on_queued ++
+        on_moded ++
         on_running ++
         on_requests ++
         on_limits ++
