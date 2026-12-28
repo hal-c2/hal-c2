@@ -2894,12 +2894,18 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp fork_first(_state, %{fork: %{carried: true}} = turn), do: {:ok, turn}
 
   # A forked OpenCode thread's first turn opens a fork of the source's session, cut
-  # before the source's turn after the fork point.
+  # before the source's turn after the fork point. One whose source OpenCode no longer
+  # has starts a new session, handed the thread.
   defp fork_first(%{server: server} = state, %{fork: %{thread: source, before: before}} = turn)
        when server != nil and is_binary(source) do
     case OpenCode.fork(server, source, before) do
-      {:ok, id, _copies} -> {:ok, %{turn | native_thread_id: id}}
-      {:error, reason} -> {:error, reason, state}
+      {:ok, id, _copies} ->
+        {:ok, %{turn | native_thread_id: id}}
+
+      {:error, reason} ->
+        if OpenCode.gone?(server, source),
+          do: {:ok, %{turn | fork: :transcript}},
+          else: {:error, reason, state}
     end
   end
 
