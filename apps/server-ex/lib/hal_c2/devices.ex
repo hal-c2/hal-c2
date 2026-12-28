@@ -669,7 +669,7 @@ defmodule HalC2.Devices do
   def platform_reason("ios") do
     cond do
       os_type() != {:unix, :darwin} -> "iOS Simulators need macOS with Xcode."
-      System.find_executable("xcrun") == nil -> "Xcode command line tools were not found."
+      HalC2.Executable.find("xcrun") == nil -> "Xcode command line tools were not found."
       true -> nil
     end
   end
@@ -742,7 +742,7 @@ defmodule HalC2.Devices do
       end)
 
     on_path =
-      case System.find_executable("adb") do
+      case HalC2.Executable.find("adb") do
         nil -> []
         adb -> [adb |> resolve_link() |> Path.dirname() |> Path.dirname()]
       end
@@ -835,7 +835,7 @@ defmodule HalC2.Devices do
       Path.type(command) == :absolute -> command
       sdk && command == "adb" -> Path.join([sdk, "platform-tools", "adb"])
       sdk && command == "emulator" -> Path.join([sdk, "emulator", "emulator"])
-      true -> System.find_executable(command)
+      true -> HalC2.Executable.find(command)
     end
   end
 
@@ -964,7 +964,7 @@ defmodule HalC2.Devices do
     package = "#{spec.name}@#{spec.version}"
     args = ["install", "--prefix", staging, "--no-fund", "--no-audit", package]
 
-    case System.find_executable("npm") do
+    case HalC2.Executable.find("npm") do
       nil ->
         {:error, %{detail: "npm was not found; install Node.js with npm to add device support."}}
 
@@ -1040,7 +1040,7 @@ defmodule HalC2.Devices do
   end
 
   defp node_executable do
-    case System.find_executable("node") do
+    case HalC2.Executable.find("node") do
       nil ->
         host_unavailable(
           @local,

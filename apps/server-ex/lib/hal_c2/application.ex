@@ -64,6 +64,8 @@ defmodule HalC2.Application do
   """
   def children do
     [
+      # First, so everything that starts a program finds it here.
+      HalC2.Executable,
       # Boot took the home's lock (`lock_home/0`); an MC updated in place takes it here.
       HalC2.HomeLock,
       # Distribution starts here, before anything reads `node()`.

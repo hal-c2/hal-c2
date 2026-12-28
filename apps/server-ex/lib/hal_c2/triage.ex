@@ -97,7 +97,7 @@ defmodule HalC2.Triage do
 
     for agent <- @agents,
         [exe | _] = commands[agent.id],
-        path = System.find_executable(exe),
+        path = HalC2.Executable.find(exe),
         do: %{id: agent.id, label: agent.label, exe: path}
   end
 

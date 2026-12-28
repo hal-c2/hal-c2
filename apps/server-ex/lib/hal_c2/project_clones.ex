@@ -955,7 +955,7 @@ defmodule HalC2.ProjectClones do
 
   # Through `env`, which drops the repository-location variables the MC inherited.
   defp git_cmd(args) do
-    System.cmd("env", HalC2.Git.env_prefix_args() ++ ["git" | args],
+    HalC2.Executable.cmd("env", HalC2.Git.env_prefix_args() ++ ["git" | args],
       env: @git_env,
       stderr_to_stdout: true
     )

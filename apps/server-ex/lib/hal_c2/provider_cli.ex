@@ -415,14 +415,9 @@ defmodule HalC2.ProviderCli do
   end
 
   # The program `name` on `path`, the MC's PATH when nil.
-  defp found(name, nil), do: System.find_executable(name)
+  defp found(name, nil), do: HalC2.Executable.find(name)
 
-  defp found(name, path) do
-    case :os.find_executable(String.to_charlist(name), String.to_charlist(path)) do
-      false -> nil
-      found -> to_string(found)
-    end
-  end
+  defp found(name, path), do: HalC2.Executable.find(name, path)
 
   defp with_managed(clis, "codex") do
     case Installation.active() do
@@ -497,7 +492,7 @@ defmodule HalC2.ProviderCli do
 
   defp mise do
     with nil <- Application.get_env(:hal_c2, :provider_cli_mise),
-         nil <- System.find_executable("mise"),
+         nil <- HalC2.Executable.find("mise"),
          do: existing(Path.join(HalC2.Paths.user_home(), ".local/bin/mise"))
   end
 

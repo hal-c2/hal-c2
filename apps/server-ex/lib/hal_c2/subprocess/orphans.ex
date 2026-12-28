@@ -412,7 +412,7 @@ defmodule HalC2.Subprocess.Orphans do
       spawn_monitor(fn ->
         out =
           try do
-            System.cmd("ps", ["-A", "-o", "pid=,state=,pgid=,lstart="],
+            HalC2.Executable.cmd("ps", ["-A", "-o", "pid=,state=,pgid=,lstart="],
               stderr_to_stdout: true,
               env: [{"LC_ALL", "C"}, {"TZ", "UTC"}]
             )
@@ -576,7 +576,7 @@ defmodule HalC2.Subprocess.Orphans do
 
   defp run_ps(pid) do
     ps_outcome(
-      System.cmd("ps", ps_args(pid),
+      HalC2.Executable.cmd("ps", ps_args(pid),
         stderr_to_stdout: true,
         env: [{"LC_ALL", "C"}, {"TZ", "UTC"}]
       )
@@ -988,7 +988,7 @@ defmodule HalC2.Subprocess.Orphans do
 
     case helper && pid_kill(helper, pid, started, leader?) do
       {_out, status} = result when status in @pid_kill_verdicts -> result
-      _ -> System.cmd("kill", kill_args(pid, leader?), stderr_to_stdout: true)
+      _ -> HalC2.Executable.cmd("kill", kill_args(pid, leader?), stderr_to_stdout: true)
     end
   end
 

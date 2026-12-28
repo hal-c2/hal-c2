@@ -741,7 +741,7 @@ defmodule HalC2.Service do
   defp inside? do
     with manager when manager != nil <- manager(),
          pid when pid != nil <- service_pid(manager),
-         ps when ps != nil <- System.find_executable("ps"),
+         ps when ps != nil <- HalC2.Executable.find("ps"),
          {out, 0} <- System.cmd(ps, ["-eo", "pid=,ppid="]) do
       parents =
         for line <- String.split(out, "\n", trim: true),
@@ -1220,7 +1220,7 @@ defmodule HalC2.Service do
 
   @doc false
   def uid do
-    {out, 0} = System.cmd("id", ["-u"])
+    {out, 0} = HalC2.Executable.cmd("id", ["-u"])
     String.trim(out)
   end
 
@@ -1229,7 +1229,7 @@ defmodule HalC2.Service do
   defp program(home) do
     {argv, cwd} =
       case System.get_env("RELEASE_ROOT") do
-        nil -> {[System.find_executable("mix") || "mix", "hal_c2.server"], File.cwd!()}
+        nil -> {[HalC2.Executable.find("mix") || "mix", "hal_c2.server"], File.cwd!()}
         root -> {[Path.join([root, "bin", launcher()])], user_home()}
       end
 
@@ -1548,7 +1548,7 @@ defmodule HalC2.Service do
   end
 
   defp executable(exe),
-    do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
+    do: HalC2.Executable.find(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
   defp run(exe, args) do
     case command(exe, args) do

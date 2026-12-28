@@ -2344,4 +2344,91 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     assert frame["updateOutcome"] == context.outcome
     World.put_client(context, client)
   end
+
+  # --- a network mount that stopped answering (upstream #36327) ----------------------
+
+  # `config :hal_c2, executable_hook:`: a look at a file under `mount` waits until the
+  # step says the mount answered.
+  def held_by_mount(test, mount, file) do
+    if String.starts_with?(file, mount) do
+      watch = Process.monitor(test)
+      send(test, {:waits_for_mount, self()})
+
+      receive do
+        :mount_answered -> Process.demonitor(watch, [:flush])
+        {:DOWN, ^watch, _, _, _} -> :ok
+      end
+    end
+  end
+
+  step "a tool launch waits for a network directory on the executable search path",
+       context do
+    Mc.ensure(HalC2.Executable)
+
+    context =
+      context
+      |> World.create_project("Shop")
+      |> World.create_thread("Checkout bug", "Shop")
+      |> install("cursor")
+      |> with_display()
+
+    mount = Mc.tmp_dir(context.mc, "mount")
+    World.put_os_env("PATH", mount <> ":" <> System.get_env("PATH"))
+    World.put_app_env(:executable_hook, {__MODULE__, :held_by_mount, [self(), mount]})
+
+    client =
+      context
+      |> World.client()
+      |> Mc.rpc(context.mc.environment, 37, "shell.openInEditor", %{
+        "cwd" => World.project(context).root,
+        "editor" => "cursor"
+      })
+
+    assert_receive {:waits_for_mount, looker}, 10_000
+    context |> World.put_client(client) |> Map.put(:looker, looker)
+  end
+
+  # On the socket the launch was asked on, as an app has one: the conversation, and a
+  # file of its project.
+  step "the user opens a different thread", context do
+    client =
+      context
+      |> World.client()
+      |> Mc.sub(36, %{
+        "type" => "stream",
+        "mc" => Atom.to_string(node()),
+        "stream" => World.thread_id(context, "Checkout bug")
+      })
+      |> Mc.rpc(context.mc.environment, 38, "projects.readFile", %{
+        "cwd" => World.project(context).root,
+        "relativePath" => "README.md"
+      })
+
+    World.put_client(context, client)
+  end
+
+  step "the MC serves the thread while the launch is still waiting", context do
+    launch = &(&1["t"] in ["rpc.result", "rpc.error"] and &1["id"] == 37)
+    id = World.thread_id(context, "Checkout bug")
+
+    # Nothing lets the launch go until both have come, so neither can have waited for it.
+    {[snapshot, file], client} =
+      Mc.await_all(World.client(context), [
+        &(&1["t"] == "snapshot" and &1["id"] == 36),
+        &(&1["id"] == 38)
+      ])
+
+    assert [%{"title" => "Checkout bug"}] =
+             for(["thread", ^id, thread] <- snapshot["rows"], do: thread)
+
+    assert %{"t" => "rpc.result", "result" => %{"contents" => "# shop\n"}} = file
+
+    # And once the mount answers the launch goes on, to the program behind it.
+    World.put_app_env(:executable_hook, nil)
+    send(context.looker, :mount_answered)
+    {reply, client} = Mc.await(client, launch)
+    assert reply["t"] == "rpc.result"
+    assert ["cursor" | _] = launched_and_released(context)
+    World.put_client(context, client)
+  end
 end

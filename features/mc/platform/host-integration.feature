@@ -901,7 +901,7 @@ Feature: The MC working with its host machine
     Then File Explorer opens the folder "C:\work\shop"
 
   # Upstream #36327: a stalled network mount leaves other MC requests available.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A stalled network mount leaves other MC requests available
     Given a tool launch waits for a network directory on the executable search path
     When the user opens a different thread

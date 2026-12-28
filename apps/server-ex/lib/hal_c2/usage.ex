@@ -698,7 +698,7 @@ defmodule HalC2.Usage do
   # `wslpath` is found on the PATH and given a fixed flag and the path as one argument.
   # sobelow_skip ["CI.System"]
   defp wslpath(dir) do
-    with exe when is_binary(exe) <- System.find_executable("wslpath"),
+    with exe when is_binary(exe) <- HalC2.Executable.find("wslpath"),
          {out, 0} <- System.cmd(exe, ["-w", dir], stderr_to_stdout: true),
          out when out != "" <- String.trim(out) do
       windows_path(out, {:win32, :nt}, false)
@@ -714,7 +714,7 @@ defmodule HalC2.Usage do
   defp windows_machine(os) do
     with nil <- :persistent_term.get({__MODULE__, :windows_machine}, nil),
          exe when is_binary(exe) <-
-           System.find_executable(if(os == {:unix, :linux}, do: "reg.exe", else: "reg")),
+           HalC2.Executable.find(if(os == {:unix, :linux}, do: "reg.exe", else: "reg")),
          {out, 0} <-
            System.cmd(
              exe,

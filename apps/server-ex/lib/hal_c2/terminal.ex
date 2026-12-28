@@ -1218,7 +1218,7 @@ defmodule HalC2.Terminal do
   # the first installed, by the name it is on the path under.
   defp windows_shells do
     for name <- ~w(pwsh powershell cmd),
-        path = System.find_executable(name),
+        path = HalC2.Executable.find(name),
         path != nil,
         do: [path]
   end

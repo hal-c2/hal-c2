@@ -151,7 +151,7 @@ defmodule HalC2.Aws.Cli do
   # The only file it touches is the uniquely named stderr file it makes in the temp directory.
   # sobelow_skip ["Traversal.FileModule"]
   def cli(env, args) do
-    case System.find_executable("aws") do
+    case HalC2.Executable.find("aws") do
       nil ->
         {:error, "The AWS CLI (aws) is not installed on this MC, or is not on its PATH."}
 
@@ -363,7 +363,7 @@ defmodule HalC2.Aws.Cli do
   confirmed, or `{:error, message}`. It gives up after `timeout` milliseconds.
   """
   def sso_login(profile, told, timeout \\ 600_000) do
-    case System.find_executable("aws") do
+    case HalC2.Executable.find("aws") do
       nil ->
         {:error, "The AWS CLI (aws) is not installed on this MC, or is not on its PATH."}
 
@@ -406,7 +406,9 @@ defmodule HalC2.Aws.Cli do
            (heard.lines |> Enum.take(3) |> Enum.reverse() |> Enum.join(" "))}
     after
       max(deadline - System.monotonic_time(:millisecond), 0) ->
-        with {:os_pid, pid} <- Port.info(port, :os_pid), do: System.cmd("kill", [to_string(pid)])
+        with {:os_pid, pid} <- Port.info(port, :os_pid),
+             do: HalC2.Executable.cmd("kill", [to_string(pid)])
+
         Port.close(port)
         {:error, "The SSO sign-in was not confirmed in time."}
     end

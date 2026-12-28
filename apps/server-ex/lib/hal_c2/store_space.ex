@@ -396,7 +396,7 @@ defmodule HalC2.StoreSpace do
 
   # Bytes free to this user on the disk holding `dir`; 0 when `df` cannot tell.
   defp free_disk(dir) do
-    case System.cmd("df", ["-Pk", dir], stderr_to_stdout: true) do
+    case HalC2.Executable.cmd("df", ["-Pk", dir], stderr_to_stdout: true) do
       {out, 0} ->
         with [_, line | _] <- String.split(out, "\n", trim: true),
              [_, _, _, available | _] <- String.split(line),

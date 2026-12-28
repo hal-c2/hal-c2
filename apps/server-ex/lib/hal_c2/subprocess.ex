@@ -461,7 +461,7 @@ defmodule HalC2.Subprocess do
 
     if match?({:win32, _}, os) and
          String.downcase(Path.extname(executable)) in [".cmd", ".bat"],
-       do: [System.find_executable("cmd.exe") || "cmd.exe", "/c", executable | args],
+       do: [HalC2.Executable.find("cmd.exe") || "cmd.exe", "/c", executable | args],
        else: [executable | args]
   end
 

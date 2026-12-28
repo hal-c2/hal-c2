@@ -1194,7 +1194,7 @@ defmodule HalC2.Git do
   # The config git gets, or `{:ask, ssh, %{https: config, ssh: config}}` when SSH may
   # answer for GitHub, so git gets the SSH config instead of the HTTPS one.
   defp github_route do
-    gh = System.find_executable("gh")
+    gh = HalC2.Executable.find("gh")
 
     cond do
       gh == nil -> as_configured("the GitHub CLI is not installed")
@@ -1205,7 +1205,7 @@ defmodule HalC2.Git do
 
   defp github_route(gh) do
     https = https_config(gh)
-    ssh = System.find_executable("ssh")
+    ssh = HalC2.Executable.find("ssh")
 
     cond do
       System.get_env("SSH_AUTH_SOCK") in [nil, ""] -> over_https(https, "no SSH agent")
