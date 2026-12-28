@@ -42,12 +42,14 @@ async function savedByTheProcess(ctx: LaunchWorld, reports: ServerDirectEndpoint
   const folder = NodePath.join(baseDir(ctx), "data/tui");
   const session = () => savedSessions(ctx)[mc.origin] as { learned?: unknown } | undefined;
   NodeFS.mkdirSync(folder, { recursive: true });
-  const { promise: saved, resolve } = Promise.withResolvers<void>();
+  const { promise: saved, resolve, reject } = Promise.withResolvers<void>();
+  const late = setTimeout(() => reject(new Error("the client saved no address")), 10_000);
   const watcher = NodeFS.watch(folder, () => session()?.learned && resolve());
   try {
     await startDirect(ctx, ["--url", `${mc.origin}/?token=token`, "--base-dir", baseDir(ctx)]);
     await saved;
   } finally {
+    clearTimeout(late);
     watcher.close();
     // Before its MC stops: it would look for it at the reported addresses.
     if (ctx.direct) await leaveDirect(ctx);
