@@ -235,7 +235,7 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
           {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
           {3, {:call, __MODULE__, :told, [oneof(@numbers), oneof(~w(open merged closed))]}},
-          {1, reply(oneof(@github), oneof(@updates))},
+          {10, replies(state)},
           {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
           {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
           {4, {:call, __MODULE__, :mergeable_says, [oneof(@github), oneof(@mergeable)]}},
@@ -253,7 +253,6 @@ defmodule HalC2.PullRequestSyncPropTest do
         ] ++
         seen_differently(state) ++
         told_again(state) ++
-        replies(state) ++
         requests_twice(state) ++ refused_apart(state) ++ sweeps_behind(state) ++ unknown
     )
   end
@@ -274,18 +273,18 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp told_again(state),
     do: for({n, seen} <- state.told, do: {2, {:call, __MODULE__, :told, [n, seen]}})
 
-  # A reply about a linked pull request, often of the update its link shows.
+  # Replies to three actions in a row on one pull request, first linked to a thread that is
+  # not: only of a link in use does a reply say anything.
   defp replies(state) do
-    for {n, threads} <- state.linked, n in @github, active(state, n) != [] do
-      shown = for thread <- threads, do: Map.get(state.updates, {thread, n}, @updated)
-      {6, reply(n, oneof(shown ++ @updates))}
+    let {n, thread} <- {oneof(@github), oneof(@threads)} do
+      linked? = thread in state.archived or thread in Map.get(state.linked, n, [])
+      link = if linked?, do: [], else: [link: [thread, n]]
+      {:call, __MODULE__, :together, [link ++ for(_ <- 1..3, do: {:follow, reply(n)})]}
     end
   end
 
-  defp reply(n, updated) do
-    says = oneof([:open, :closed, :merged])
-    {:call, __MODULE__, :follow, [n, says, updated, oneof([:before, :meanwhile])]}
-  end
+  defp reply(n),
+    do: [n, oneof([:open, :closed, :merged]), oneof(@updates), oneof([:before, :meanwhile])]
 
   # Two requests in a row for a linked pull request, each with what the host answers it.
   defp requests_twice(state) do
