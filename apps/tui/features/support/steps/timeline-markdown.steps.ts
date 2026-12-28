@@ -1003,3 +1003,37 @@ step("it points to {string} with the original line number", (ctx: MarkdownWorld,
   expect(read[0]!.args[1]).toBe(path);
   expect(ctx.edited).toEqual([{ args: ["+7"], file: path }]);
 });
+
+// --- reference links -------------------------------------------------------------------
+
+const REFERENCED = "https://example.com/totals";
+
+step("a reply defines a reference after a fold and an artifact", async (ctx: MarkdownWorld) => {
+  await answer(
+    ctx,
+    [
+      "Start with [the totals][totals].",
+      "<details>\n<summary>Full log</summary>\n\nThe log cites [the same page][totals].\n\n</details>",
+      '::artifact-template{artifact_kind="document" display_name="Cart report" skill_name="artifact-template-cart"}',
+      `[totals]: ${REFERENCED} "Totals"`,
+    ].join("\n\n"),
+  );
+});
+
+step("the user expands the reply", async (ctx: MarkdownWorld) => {
+  // The terminal client draws every fold open, so the whole reply is in sight already.
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Start with the totals.");
+  expect(screen).toContain("The log cites the same page.");
+});
+
+step(
+  "links before and inside the fold open the defined destination",
+  async (ctx: MarkdownWorld) => {
+    // The terminal opens a web link itself, from the address its text carries.
+    expect(linksOf(ctx)).toEqual([
+      { text: "the totals", url: REFERENCED },
+      { text: "the same page", url: REFERENCED },
+    ]);
+  },
+);

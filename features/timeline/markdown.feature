@@ -2097,7 +2097,7 @@ Feature: Formatted messages
     Then the complete outer address opens unchanged
 
   # Upstream #36304: reference links resolve across folded text and artifacts.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Reference links resolve across folded text and artifacts
     Given a reply defines a reference after a fold and an artifact
     When the user expands the reply

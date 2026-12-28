@@ -5,7 +5,7 @@ import { printable } from "../controlCharacters.ts";
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
 import { parseThreadLink } from "../threadLinks.ts";
-import { FENCE_PATTERN } from "../timelineLinks.ts";
+import { FENCE_PATTERN, withReferenceLinks } from "../timelineLinks.ts";
 import type { Palette } from "../theme.ts";
 import { GONE_LINK, UNREACHABLE_LINK } from "./linkedThread.ts";
 
@@ -640,7 +640,7 @@ export function markdownBlockLines(
     afterBlock = !tableQuoted;
     tableQuoted = false;
   };
-  for (const raw of printable(markdown).split("\n")) {
+  for (const raw of withReferenceLinks(printable(markdown)).split("\n")) {
     const fenceMatch = raw.match(FENCE_PATTERN);
     if (fence !== null) {
       if (
