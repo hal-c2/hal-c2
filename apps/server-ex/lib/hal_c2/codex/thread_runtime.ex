@@ -198,8 +198,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   @doc """
-  Answers a prompt: an approval's `%{"decision" => ProviderApprovalDecision}`,
-  questions' `%{"answers" => answers}`, or `%{"dismissed" => true}`.
+  Answers a prompt: an approval's `%{"decision" => ProviderApprovalDecision}` (with
+  `"byAgent" => true` when an agent decided it), questions' `%{"answers" => answers}`, or
+  `%{"dismissed" => true}`.
   """
   @spec respond(String.t(), String.t(), map) :: :ok | {:error, String.t()}
   def respond(thread_id, request_id, response) do
@@ -207,6 +208,20 @@ defmodule HalC2.Codex.ThreadRuntime do
       [{pid, _}] -> HalC2.RuntimeRespond.call(pid, request_id, response)
       [] -> {:error, "no pending request"}
     end
+  end
+
+  @doc """
+  The thread's access changed: what the user always allowed this session
+  (`HalC2.Codex.Allowances`) ends at once, in a running turn too. Codex itself takes the
+  mode with the next turn. Sent without waiting: a busy Codex must not hold up the switch.
+  """
+  @spec set_runtime_mode(String.t(), String.t()) :: :ok
+  def set_runtime_mode(thread_id, _mode) do
+    with registry when registry != nil <- Process.whereis(HalC2.Codex.Registry),
+         [{pid, _}] <- Registry.lookup(HalC2.Codex.Registry, thread_id),
+         do: send(pid, :runtime_mode_set)
+
+    :ok
   end
 
   @doc "Drops the last `drop` turns of the thread's Codex conversation (`thread/rollback`)."
@@ -900,7 +915,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           end
 
         Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => legacy}})
-        state = %{state | requests: requests} |> answered(request_id, decision)
+        state = %{state | requests: requests} |> answered(request_id, response)
         state = resolve_request(state, request_id, decision)
         {:reply, :ok, state}
 
@@ -909,7 +924,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         # Codex has no "always"; the closest is for the rest of the session.
         codex_decision = if decision == "acceptAlways", do: "acceptForSession", else: decision
         Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => codex_decision}})
-        state = %{state | requests: requests} |> answered(request_id, decision)
+        state = %{state | requests: requests} |> answered(request_id, response)
         state = resolve_request(state, request_id, decision)
         {:reply, :ok, state}
     end
@@ -930,6 +945,9 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     {:noreply, Map.put(state, :stopped_commands, stopped)}
   end
+
+  def handle_info(:runtime_mode_set, state),
+    do: {:noreply, %{state | allowances: Allowances.mode_set(state.allowances)}}
 
   def handle_info({:json_rpc, _conn, {:checkpoint, checkpoint}}, state),
     do: {:noreply, Durable.checkpoint(checkpoint, __MODULE__, state, &flush(&1, :timer))}
@@ -2095,10 +2113,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => accept}})
   end
 
-  defp answered(state, request_id, decision) do
+  # An agent that answers for the user (`"byAgent"`) decides this request, not the next.
+  defp answered(state, request_id, response) do
+    decision = response["decision"] || "decline"
+    by_user? = response["byAgent"] != true
     thread = HalC2.Streams.get(state.thread_id, "thread", state.thread_id) || %{}
     mode = thread["runtimeMode"] || "full-access"
-    %{state | allowances: Allowances.answered(state.allowances, request_id, decision, mode)}
+    allowances = Allowances.answered(state.allowances, request_id, decision, mode, by_user?)
+    %{state | allowances: allowances}
   end
 
   defp ask_approval(state, id, method, params) do

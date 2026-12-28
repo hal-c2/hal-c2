@@ -212,6 +212,7 @@ Feature: Permission modes
     Given the user always allowed commands in a supervised Codex thread
     When a turn runs in another access mode and the thread returns to supervised
     Then the next command asks again
+    And changing the access mode away and back between turns ends the allowance
     And an approval answered after the mode changed does not bring the allowance back
     And the allowance is forgotten when the thread's Codex session is released
 

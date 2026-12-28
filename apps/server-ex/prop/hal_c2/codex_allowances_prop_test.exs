@@ -2,13 +2,14 @@ defmodule HalC2.CodexAllowancesPropTest do
   @moduledoc """
   A state machine over what a user always allowed in one Codex thread's session
   (`HalC2.Codex.Allowances` in `HalC2.Codex.ThreadRuntime`): turns in different access modes,
-  requests of each kind from the thread and from a subagent's, answers, the thread moved to
-  another mode while a request is open, and a session that ends between turns.
+  requests of each kind from the thread and from a subagent's, the user's answers and those
+  of the agent that delegated the thread, the thread's mode set in a turn and between turns,
+  to another, back again or to the one it has, and a session that ends between turns.
 
-  The promise: a request is accepted without the user exactly when they always allowed its
-  kind, for the thread that asks, in a turn of the mode the thread was still in, and neither a
-  turn in another mode nor the end of the session came since. All others are shown to the
-  user, and what Codex is told is the user's own answer.
+  The promise: a request is accepted without the user exactly when they themselves always
+  allowed its kind, for the thread that asks, in answer to a request asked since the mode was
+  last set, in the mode of the turn, and neither was the mode set nor did the session end
+  since. All others are shown to the user, and what Codex is told is the answer given.
 
   Turns run on the fake app-server in `test/support/fake_codex.py`: one saying "wait" stays
   open until stopped, and each request is handed to the runtime as Codex's.
@@ -29,7 +30,9 @@ defmodule HalC2.CodexAllowancesPropTest do
   @wait_ms 10_000
   @ended ~w(completed failed interrupted cancelled)
   @modes ~w(approval-required auto-accept-edits)
-  @asks [:command, :file_change, :old_command, :old_patch, :wider]
+  @wider [:network, :unknown_field, :terminal_input]
+  @asks [:command, :file_change, :old_command, :old_patch | @wider]
+  @parent "parent-thread"
 
   setup_all do
     HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
@@ -90,34 +93,46 @@ defmodule HalC2.CodexAllowancesPropTest do
 
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
 
+    for {id, mode} <- [{@tid, hd(@modes)}, {@parent, "full-access"}] do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.create",
+          "threadId" => id,
+          "projectId" => "project-1",
+          "title" => "Codex",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+          "runtimeMode" => mode,
+          "interactionMode" => "default",
+          "worktreePath" => work
+        })
+    end
+
+    # The parent delegated the thread, and its agent runs.
+    lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => @parent}
+
     {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "thread.create",
-        "threadId" => @tid,
-        "projectId" => "project-1",
-        "title" => "Codex",
-        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-        "runtimeMode" => hd(@modes),
-        "interactionMode" => "default",
-        "worktreePath" => work
-      })
+      HalC2.Streams.commit(@tid, :thread, [{"thread", @tid, %{"s" => %{"lineage" => lineage}}}])
+
+    run = %{"id" => "run:parent", "threadId" => @parent, "ordinal" => 1, "status" => "running"}
+    {:ok, _} = HalC2.Streams.commit(@parent, :thread, [{"run", "run:parent", %{"s" => run}}])
   end
 
   # --- model ---------------------------------------------------------------------
 
   # n: the commands run so far, which number turns and requests. mode: the thread's access
-  # mode. turn: the running turn's, or nil. given_in: the mode of the latest turn, which
-  # `allowed` was given in. open: the requests waiting on the user. once: every request whose
+  # mode. turn: the running turn's, or nil. open: the requests waiting on an answer, each
+  # with whether the mode was set since it was asked. once: every request whose
   # kind was ever allowed, which are asked again the most: an allowance that outlives its
   # end shows on no other.
   def initial_state,
-    do: %{n: 0, mode: hd(@modes), turn: nil, given_in: nil, allowed: [], open: [], once: []}
+    do: %{n: 0, mode: hd(@modes), turn: nil, allowed: [], open: [], once: []}
 
   def command(%{turn: nil} = state) do
     n = state.n + 1
 
     frequency([
-      {6, {:call, __MODULE__, :turn, [n, oneof([state.mode, elements(@modes)])]}},
+      {6, {:call, __MODULE__, :turn, [n]}},
+      {if(state.allowed == [], do: 1, else: 4), {:call, __MODULE__, :move, [n, moves(state)]}},
       # A session's end shows only on what it ends.
       {if(state.allowed == [], do: 1, else: 6),
        {:call, __MODULE__, :end_session, [n, oneof([:released, :exited])]}}
@@ -130,32 +145,41 @@ defmodule HalC2.CodexAllowancesPropTest do
     frequency(
       [
         {6, {:call, __MODULE__, :ask, [n, elements(@asks), elements([:thread, :subagent])]}},
-        {1, {:call, __MODULE__, :move, [n, elements(@modes)]}},
+        {if(state.allowed == [] and state.open == [], do: 1, else: 3),
+         {:call, __MODULE__, :move, [n, moves(state)]}},
         {2, {:call, __MODULE__, :stop, [n]}}
       ] ++
         for(
           {ask, from} <- state.once,
           do: {6, {:call, __MODULE__, :ask, [n, ask, from]}}
         ) ++
-        for {id, _kind, _ask} <- state.open do
+        for {id, _kind, _ask, _set?} <- state.open do
           {4,
            {:call, __MODULE__, :answer,
             [
               n,
               id,
               frequency([
-                {4, oneof(~w(acceptForSession acceptAlways))},
-                {1, oneof(~w(accept decline))}
+                {4, {oneof(~w(acceptForSession acceptAlways)), :user}},
+                {2, {"acceptForSession", :parent}},
+                {1, {oneof(~w(accept decline)), oneof([:user, :parent])}}
               ])
             ]}}
         end
     )
   end
 
+  # The modes the thread is set to, one after the other: away and back is the round trip.
+  defp moves(state) do
+    away = hd(@modes -- [state.mode])
+    oneof([[away], [away, state.mode], [state.mode]])
+  end
+
   def precondition(state, {:call, _, name, [n | args]}) do
     n == state.n + 1 and
       case {name, args} do
         {name, _} when name in [:turn, :end_session] -> state.turn == nil
+        {:move, _} -> true
         {:answer, [id, _]} -> state.turn != nil and List.keymember?(state.open, id, 0)
         _ -> state.turn != nil
       end
@@ -164,13 +188,14 @@ defmodule HalC2.CodexAllowancesPropTest do
   def next_state(state, _result, {:call, _, name, [n | args]}),
     do: moved(%{state | n: n}, name, n, args)
 
-  defp moved(state, :turn, _n, [mode]) do
-    allowed = if mode == state.given_in, do: state.allowed, else: []
-    %{state | mode: mode, turn: mode, given_in: mode, allowed: allowed}
+  defp moved(state, :turn, _n, []), do: %{state | turn: state.mode}
+  defp moved(state, :end_session, _n, _), do: %{state | allowed: []}
+
+  defp moved(state, :move, _n, [modes]) do
+    open = for {id, kind, ask, _set?} <- state.open, do: {id, kind, ask, true}
+    %{state | mode: List.last(modes), allowed: [], open: open}
   end
 
-  defp moved(state, :end_session, _n, _), do: %{state | allowed: []}
-  defp moved(state, :move, _n, [mode]), do: %{state | mode: mode}
   defp moved(state, :stop, _n, []), do: %{state | turn: nil, open: []}
 
   defp moved(state, :ask, n, [ask, from]) do
@@ -178,14 +203,14 @@ defmodule HalC2.CodexAllowancesPropTest do
 
     if kind in state.allowed,
       do: state,
-      else: %{state | open: [{n, kind, {ask, from}} | state.open]}
+      else: %{state | open: [{n, kind, {ask, from}, false} | state.open]}
   end
 
-  defp moved(state, :answer, _n, [id, decision]) do
-    {{_, kind, ask}, open} = List.keytake(state.open, id, 0)
+  defp moved(state, :answer, _n, [id, {decision, by}]) do
+    {{_, kind, ask, set?}, open} = List.keytake(state.open, id, 0)
     always? = decision in ~w(acceptForSession acceptAlways) and kind != nil
 
-    if always? and state.mode == state.turn,
+    if always? and by == :user and not set? and state.mode == state.turn,
       do: %{
         state
         | open: open,
@@ -195,7 +220,7 @@ defmodule HalC2.CodexAllowancesPropTest do
       else: %{state | open: open}
   end
 
-  defp kind(:wider, _from), do: nil
+  defp kind(ask, _from) when ask in @wider, do: nil
   defp kind(ask, from) when ask in [:command, :old_command], do: {from, :command}
   defp kind(ask, from) when ask in [:file_change, :old_patch], do: {from, :file_change}
 
@@ -205,7 +230,7 @@ defmodule HalC2.CodexAllowancesPropTest do
       else: seen == :asked
   end
 
-  def postcondition(_state, {:call, _, :answer, [_n, _id, decision]}, {told, status}),
+  def postcondition(_state, {:call, _, :answer, [_n, _id, {decision, _by}]}, {told, status}),
     do: status == "resolved" and told in told(decision)
 
   def postcondition(_state, _call, result), do: result == :ok
@@ -219,10 +244,8 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   # --- commands ------------------------------------------------------------------
 
-  # The user sends a message with the thread in `mode`, and its turn runs on.
-  def turn(n, mode) do
-    move(n, mode)
-
+  # The user sends a message, and its turn runs on in the thread's mode.
+  def turn(n) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
@@ -238,13 +261,15 @@ defmodule HalC2.CodexAllowancesPropTest do
     :ok
   end
 
-  def move(_n, mode) do
-    {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "thread.runtime-mode.set",
-        "threadId" => @tid,
-        "runtimeMode" => mode
-      })
+  def move(_n, modes) do
+    for mode <- modes do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.runtime-mode.set",
+          "threadId" => @tid,
+          "runtimeMode" => mode
+        })
+    end
 
     :ok
   end
@@ -290,15 +315,20 @@ defmodule HalC2.CodexAllowancesPropTest do
     end
   end
 
-  # The user answers request `id`: what Codex is told, and how the request stands.
-  def answer(_n, id, decision) do
+  # The user answers request `id`, or the agent that delegated the thread does through its
+  # tool: what Codex is told, and how the request stands.
+  def answer(_n, id, {decision, by}) do
+    answer = %{"threadId" => @tid, "requestId" => request_id(id), "decision" => decision}
+
     {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "runtime-request.respond",
-        "threadId" => @tid,
-        "requestId" => request_id(id),
-        "decision" => decision
-      })
+      case by do
+        :user ->
+          Orchestration.dispatch(Map.put(answer, "type", "runtime-request.respond"))
+
+        :parent ->
+          caller = %{row: entity(@parent, "thread", @parent), instance: "codex"}
+          HalC2.Mcp.Tools.Queue.run("hal_c2_pending_request_respond", answer, caller)
+      end
 
     {told_codex(id), entity("runtime-request", request_id(id))["status"]}
   end
@@ -323,9 +353,17 @@ defmodule HalC2.CodexAllowancesPropTest do
       {"applyPatchApproval",
        %{"conversationId" => thread, "callId" => item, "fileChanges" => %{}}}
 
-  defp request(:wider, thread, item) do
+  defp request(wider, thread, item) do
     {method, params} = request(:command, thread, item)
-    {method, Map.put(params, "networkApprovalContext", %{"host" => "example.test"})}
+
+    more =
+      case wider do
+        :network -> %{"networkApprovalContext" => %{"host" => "example.test"}}
+        :unknown_field -> %{"aFieldCodexAddsLater" => true}
+        :terminal_input -> %{"kind" => "writeStdin"}
+      end
+
+    {method, Map.merge(params, more)}
   end
 
   defp request_id(n), do: "runtime-request:codex:item-#{n}"
@@ -352,7 +390,8 @@ defmodule HalC2.CodexAllowancesPropTest do
     end
   end
 
-  defp entity(kind, id), do: StreamState.get(HalC2.Streams.state(@tid), kind)[id]
+  defp entity(thread_id \\ @tid, kind, id),
+    do: StreamState.get(HalC2.Streams.state(thread_id), kind)[id]
 
   defp latest_run,
     do:

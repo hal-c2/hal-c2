@@ -12,7 +12,7 @@ defmodule HalC2.CodexAllowancesTest do
   defp allowing(params \\ %{"threadId" => "t"}) do
     Allowances.new(@supervised)
     |> Allowances.asked("r1", Allowances.kind(@command, params))
-    |> Allowances.answered("r1", "acceptForSession", @supervised)
+    |> Allowances.answered("r1", "acceptForSession", @supervised, true)
   end
 
   defp allowed?(allowances, method, params \\ %{"threadId" => "t"}),
@@ -30,28 +30,92 @@ defmodule HalC2.CodexAllowancesTest do
   end
 
   test "a request for more than its command always asks, and its answer allows nothing" do
-    for wider <- ~w(networkApprovalContext additionalPermissions grantRoot) do
+    # The last is no field Codex has: one it adds or renames asks too.
+    for wider <- ~w(networkApprovalContext proposedNetworkPolicyAmendments
+                    additionalPermissions grantRoot aFieldCodexAddsLater) do
       params = %{"threadId" => "t", wider => %{"host" => "example.test"}}
       refute allowed?(allowing(), @command, params)
       refute allowed?(allowing(params), @command)
     end
 
     refute allowed?(allowing(), "item/permissions/requestApproval")
+    refute allowed?(allowing(), @command, ["not", "a", "map"])
+  end
+
+  # Every field Codex fills in for a plain command, those it leaves null included.
+  test "a plain command as Codex sends it is allowed, input to a running one asks" do
+    command = %{
+      "kind" => "command",
+      "threadId" => "t",
+      "turnId" => "turn",
+      "itemId" => "item",
+      "startedAtMs" => 1,
+      "environmentId" => nil,
+      "approvalId" => nil,
+      "reason" => "why",
+      "command" => "ls",
+      "cwd" => "/work",
+      "commandActions" => [],
+      "networkApprovalContext" => nil,
+      "additionalPermissions" => nil,
+      "proposedExecpolicyAmendment" => ["ls"],
+      "proposedNetworkPolicyAmendments" => nil,
+      "availableDecisions" => ["accept", "cancel"]
+    }
+
+    assert allowed?(allowing(), @command, command)
+    refute allowed?(allowing(), @command, %{command | "kind" => "writeStdin"})
+    refute allowed?(allowing(%{command | "kind" => "writeStdin"}), @command)
+  end
+
+  test "an agent's answer for the user allows nothing" do
+    refute Allowances.new(@supervised)
+           |> Allowances.asked("r1", {"t", "command"})
+           |> Allowances.answered("r1", "acceptForSession", @supervised, false)
+           |> allowed?(@command)
+  end
+
+  test "setting the mode ends the allowance and what was asked before it, back to the turn's too" do
+    refute allowing() |> Allowances.mode_set() |> allowed?(@command)
+
+    asked = Allowances.asked(Allowances.new(@supervised), "r1", {"t", "command"})
+    back = asked |> Allowances.mode_set() |> Allowances.mode_set()
+
+    refute allowed?(
+             Allowances.answered(back, "r1", "acceptForSession", @supervised, true),
+             @command
+           )
+
+    # What is asked from then on is asked in the mode the user chose.
+    again = Allowances.asked(back, "r2", {"t", "command"})
+
+    assert allowed?(
+             Allowances.answered(again, "r2", "acceptForSession", @supervised, true),
+             @command
+           )
+  end
+
+  test "a request that takes the id of an earlier one allows only what it asks itself" do
+    refute Allowances.new(@supervised)
+           |> Allowances.asked("r1", {"t", "command"})
+           |> Allowances.asked("r1", nil)
+           |> Allowances.answered("r1", "acceptForSession", @supervised, true)
+           |> allowed?(@command)
   end
 
   test "allowing one command, or an approval of an earlier turn, allows nothing" do
     asked =
       Allowances.asked(Allowances.new(@supervised), "r1", {"t", "command"})
 
-    once = Allowances.answered(asked, "r1", "accept", @supervised)
+    once = Allowances.answered(asked, "r1", "accept", @supervised, true)
     refute allowed?(once, @command)
     # Answered already.
-    refute allowed?(Allowances.answered(once, "r1", "acceptAlways", @supervised), @command)
+    refute allowed?(Allowances.answered(once, "r1", "acceptAlways", @supervised, true), @command)
 
     late = asked |> Allowances.turn(@supervised)
-    refute allowed?(Allowances.answered(late, "r1", "acceptAlways", @supervised), @command)
+    refute allowed?(Allowances.answered(late, "r1", "acceptAlways", @supervised, true), @command)
 
-    moved = Allowances.answered(asked, "r1", "acceptAlways", "full-access")
+    moved = Allowances.answered(asked, "r1", "acceptAlways", "full-access", true)
     refute allowed?(moved, @command)
   end
 

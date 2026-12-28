@@ -944,18 +944,39 @@ defmodule HalC2.Steps.Providers.PermissionModes do
 
   step "the next command asks again", context do
     {context, request} = asks(context, "approve running `ls docs`", "command")
+    answer(context, request, "accept")
+    context
+  end
+
+  step "changing the access mode away and back between turns ends the allowance", context do
+    context =
+      context
+      |> always_allow("approve running `ls src`", "command")
+      |> runs_unasked("approve running `ls lib/src`")
+
+    away_and_back(context)
+    {context, request} = asks(context, "approve running `ls docs/user`", "command")
     Map.put(context, :request, request)
   end
 
-  # The approval still open is answered once the user has moved the thread to another mode.
+  # The approval still open is answered once the user has moved the thread to another mode,
+  # and another once they have moved it back as well.
   step "an approval answered after the mode changed does not bring the allowance back",
        context do
     set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => "full-access"})
     answer(context, context.request, "acceptForSession")
     set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => "approval-required"})
     {context, request} = asks(context, "approve running `ls config`", "command")
+    away_and_back(context)
+    answer(context, request, "acceptForSession")
+    {context, request} = asks(context, "approve running `ls config/dev`", "command")
     answer(context, request, "accept")
     context
+  end
+
+  defp away_and_back(context) do
+    for mode <- ~w(full-access approval-required),
+        do: set_mode(context, "thread.runtime-mode.set", %{"runtimeMode" => mode})
   end
 
   step "the allowance is forgotten when the thread's Codex session is released", context do
