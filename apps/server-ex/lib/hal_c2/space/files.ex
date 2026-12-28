@@ -80,8 +80,9 @@ defmodule HalC2.Space.Files do
 
   @doc """
   The project's Space files: which entries say so (`"default"`, `"project"` or
-  `"invalid"`, which counts none), each file with its page, if it has one, and the
-  project's Space (`spaceId`, nil before a file was opened).
+  `"invalid"`, which counts none), each file with its page, if it has one, the
+  project's Space (`spaceId`, nil before a file was opened), and apart from the files,
+  which can all be opened, the `missing` ones: those a page still is.
   """
   def list(project_id), do: GenServer.call(__MODULE__, {:list, project_id}, 30_000)
 
@@ -520,6 +521,30 @@ defmodule HalC2.Space.Files do
 
   defp no_page(id), do: {:error, :not_found, "There is no page #{id} in this Space."}
 
+  @doc """
+  Where an image's address in a page leads: `{:ok, path}`, its links followed, beside the
+  file the page is or elsewhere in its project, as Markdown on disk means it. Nothing for
+  an address of the web or of the machine, a page that is no file, or a way out of the
+  project. What is there may be anything (`HalC2.Space.ImageFile.check/1`).
+  """
+  def beside(space_id, page_id, url) do
+    with {:ok, state} <- HalC2.Space.state(space_id),
+         {:ok, page} <- Pages.fetch_live(state, page_id),
+         {:ok, file} <- file(page),
+         {:ok, relative} <- address(url),
+         do: locate(%{file | "path" => Path.join(Path.dirname(file["path"]), relative)})
+  end
+
+  # The path an address writes: percent-encoded, less its query and fragment.
+  defp address(url) do
+    path = url |> String.split(["?", "#"], parts: 2) |> hd() |> URI.decode()
+
+    if String.valid?(path) and path != "" and not String.contains?(path, <<0>>) and
+         not Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, url) and Path.type(path) == :relative,
+       do: {:ok, path},
+       else: {:error, :outside}
+  end
+
   # What a page's file says.
   defp read(%{"file" => file}) do
     with {:ok, path} <- locate(file), do: File.read(path)
@@ -541,6 +566,11 @@ defmodule HalC2.Space.Files do
         do: {:ok, path},
         else: {:error, :outside}
     end
+  end
+
+  # Whether there is a file at `relative` a page can be.
+  defp there?(root, relative) do
+    with({:ok, path} <- locate(root, relative), do: File.regular?(path)) == true
   end
 
   # Where `relative` is, given `top`, what `real/1` said of the root.
@@ -691,20 +721,34 @@ defmodule HalC2.Space.Files do
             {:error, :invalid} -> {"invalid", []}
           end
 
+        linked = linked(state, project_id)
+
         pages =
-          for {space_id, _space, page} <- linked(state, project_id), into: %{} do
+          for {space_id, _space, page} <- linked, into: %{} do
             {page["file"]["path"],
              %{"spaceId" => space_id, "pageId" => page["id"], "title" => page["title"]}}
           end
 
+        missing =
+          for {_, space, %{"file" => %{"path" => path}} = page} <- linked,
+              Pages.live?(space, page) and not there?(root, path),
+              do: %{"relativePath" => path, "kind" => "page", "page" => pages[path]}
+
+        missing = Enum.sort_by(missing, & &1["relativePath"])
+
         files =
-          for path <- Enum.sort(Workspace.files(root)),
+          for path <- Enum.sort(Workspace.files(root)) -- Enum.map(missing, & &1["relativePath"]),
               kind = ProjectFile.space_kind(entries, path),
               kind != nil,
               do: %{"relativePath" => path, "kind" => kind, "page" => pages[path]}
 
         {:ok,
-         %{"config" => config, "files" => files, "spaceId" => Space.project_space_id(project_id)}}
+         %{
+           "config" => config,
+           "files" => files,
+           "missing" => missing,
+           "spaceId" => Space.project_space_id(project_id)
+         }}
       end
 
     {:reply, reply, state}
