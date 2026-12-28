@@ -303,17 +303,18 @@ defmodule HalC2.DrivesPropTest do
     %{state | rest: rest}
   end
 
-  defp standing?(state, {key, _, _}), do: match?(%{wake: true}, state.watches[key])
+  defp standing?(state, {key, _, _, _}), do: match?(%{wake: true}, state.watches[key])
 
   # The wake of a watch that is gone, made anew or recovered is nobody's.
   defp told(state, sent) do
-    for {key, _, _} = wake <- sent, standing?(state, wake), reduce: state do
+    for {key, _, _, _} = wake <- sent, standing?(state, wake), reduce: state do
       state -> put_in(state.watches[key].told, true)
     end
   end
 
-  # `{the mounts df is asked for, the wakes sent as {watch, free, limit}, the state}`, with
-  # the wakes `on_way` still on theirs and the watch `fresh` not judged.
+  # `{the mounts df is asked for, the wakes sent, the state}`, with the wakes `on_way` still
+  # on theirs and the watch `fresh` not judged. A wake is `{watch, free, limit, again}`,
+  # `again` whether it is one a dropped wake or a stop left, sent as the same message.
   defp looked(state, on_way \\ [], fresh \\ nil) do
     mine = for {{thread, mount}, _} <- state.watches, here?(state, thread), uniq: true, do: mount
     mine = Enum.reject(mine, &resting?(state, &1))
@@ -335,7 +336,7 @@ defmodule HalC2.DrivesPropTest do
             {{key, watch}, sent}
 
           true ->
-            {{key, %{watch | wake: true}}, [{key, free, watch.limit} | sent]}
+            {{key, %{watch | wake: true}}, [{key, free, watch.limit, watch.wake} | sent]}
         end
       end)
 
@@ -356,24 +357,18 @@ defmodule HalC2.DrivesPropTest do
 
   def postcondition(state, {:call, _, :look, [ending]}, seen) do
     {asked, sent, tries, after_look} = look_model(state, ending)
-    seen.asked == asked and seen.tries == tries and told?(seen, state, sent, after_look)
+    seen.asked == asked and seen.tries == tries and told?(seen, sent, after_look)
   end
 
   def postcondition(state, {:call, _, :look_during, args}, seen) do
     {sent, after_look} = during_model(state, args)
-    seen.tries == tries(sent, 1) and told?(seen, state, sent, after_look)
+    seen.tries == tries(sent, 1) and told?(seen, sent, after_look)
   end
 
   def postcondition(_state, _call, result), do: result == :ok
 
-  defp told?(seen, state, sent, after_look) do
-    # What a dropped wake or a stop left is the fall's own message, and no fall has two.
-    before = for {key, %{wake: true}} <- state.watches, do: key
-
-    seen.wakes == sent and
-      Enum.sort(seen.again) == Enum.filter(Enum.map(sent, &elem(&1, 0)), &(&1 in before)) and
-      seen.limits == limits(after_look)
-  end
+  defp told?(seen, sent, after_look),
+    do: seen.wakes == sent and seen.limits == limits(after_look)
 
   # A thread that is away keeps its watches, and a deleted one loses them.
   defp limits(state) do
@@ -494,19 +489,17 @@ defmodule HalC2.DrivesPropTest do
     grouped = tries |> Enum.frequencies() |> Enum.sort()
 
     wakes =
-      for {{thread, message, text}, count} <- grouped, do: {read(thread, text), message, count}
+      for {{thread, message, text}, count} <- grouped do
+        {key, free, limit} = read(thread, text)
+        # It is new to the table the first time only.
+        {{key, free, limit, not :ets.insert_new(@table, {{:message, message}, true})}, count}
+      end
 
-    again =
-      for {{key, _, _}, message, _} <- wakes,
-          :ets.member(@table, {:message, message}),
-          do: key
-
-    for {_, message, _} <- wakes, do: :ets.insert(@table, {{:message, message}, true})
+    {wakes, tries} = wakes |> Enum.sort() |> Enum.unzip()
 
     %{
-      wakes: wakes |> Enum.map(&elem(&1, 0)) |> Enum.sort(),
-      tries: Enum.map(wakes, &elem(&1, 2)),
-      again: again,
+      wakes: wakes,
+      tries: tries,
       limits:
         for(
           thread <- @threads,
