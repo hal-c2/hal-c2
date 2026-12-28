@@ -2,7 +2,7 @@ defmodule HalC2.DevicesPropTest do
   @moduledoc """
   `HalC2.Devices`, the device hub's lifecycle, against a model of whether support is on,
   whether a hub runs, and how long the last restart waited. Commands turn support on and
-  off, refresh devices (which starts the hub), make the hub exit as a crash would, make it
+  off, refresh devices (which starts the hub) with parts of the listing failing, make the hub exit as a crash would, make it
   keep exiting as it starts (before or just after it answers that it is ready) for a while, refresh while a restart waits, and turn
   support off under an open whose boot never answers. The
   hub is `test/support/fake_device_hub.mjs` behind a fake npm, with an Android SDK whose
@@ -155,9 +155,11 @@ defmodule HalC2.DevicesPropTest do
   # --- model ------------------------------------------------------------------
 
   # enabled: device support is on. hub: the origin of the hub the model knows runs, or
-  # nil. delay: the last restart's wait, nil before any.
-  def initial_state, do: %{enabled: false, hub: nil, delay: nil}
+  # nil. delay: the last restart's wait, nil before any. known: a listing named the virtual
+  # device since support was last turned on.
+  def initial_state, do: %{enabled: false, hub: nil, delay: nil, known: false}
 
+  # A listing that fails after one that named the device is what keeps it, so that comes often.
   def command(state) do
     frequency(
       [
@@ -165,12 +167,14 @@ defmodule HalC2.DevicesPropTest do
         {1, {:call, __MODULE__, :disable, []}},
         {3, {:call, __MODULE__, :refresh, [boolean()]}}
       ] ++
+        if(state.known, do: [{12, {:call, __MODULE__, :refresh, [false]}}], else: []) ++
         if state.hub do
           [
             {8, {:call, __MODULE__, :crash, []}},
             {3, {:call, __MODULE__, :crash_while_starting, [oneof(["listen", "ready"])]}},
             {4, {:call, __MODULE__, :crash_then_refresh, []}},
-            {2, {:call, __MODULE__, :disable_while_opening, []}}
+            {2, {:call, __MODULE__, :disable_while_opening, []}},
+            {2, {:call, __MODULE__, :refresh_without_hub, []}}
           ]
         else
           []
@@ -179,7 +183,13 @@ defmodule HalC2.DevicesPropTest do
   end
 
   def precondition(state, {:call, _, command, _})
-      when command in [:crash, :crash_while_starting, :crash_then_refresh, :disable_while_opening],
+      when command in [
+             :crash,
+             :crash_while_starting,
+             :crash_then_refresh,
+             :disable_while_opening,
+             :refresh_without_hub
+           ],
       do: state.hub != nil
 
   def precondition(_state, _call), do: true
@@ -203,27 +213,37 @@ defmodule HalC2.DevicesPropTest do
     do: %{
       state
       | hub: {:call, __MODULE__, :origin, [result]},
-        delay: {:call, __MODULE__, :wait_of, [result]}
+        delay: {:call, __MODULE__, :wait_of, [result]},
+        known: true
     }
+
+  def next_state(state, _result, {:call, _, :refresh_without_hub, _}), do: %{state | known: true}
 
   def next_state(state, _result, {:call, _, :enable, _}), do: %{state | enabled: true}
 
   def next_state(state, _result, {:call, _, command, _})
       when command in [:disable, :disable_while_opening],
-      do: %{state | enabled: false, hub: nil}
+      do: %{state | enabled: false, hub: nil, known: false}
 
-  def next_state(%{enabled: true} = state, result, {:call, _, :refresh, _}),
-    do: %{state | hub: {:call, __MODULE__, :origin, [result]}}
+  def next_state(%{enabled: true} = state, result, {:call, _, :refresh, [avds?]}),
+    do: %{
+      state
+      | hub: {:call, __MODULE__, :origin, [result]},
+        known: state.known or avds?
+    }
 
   def next_state(state, _result, _call), do: state
 
-  # A failed listing of the virtual devices is a warning for as long as it fails.
+  # A failed listing of the virtual devices is a warning for as long as it fails, and the
+  # ones listed before stay listed.
   def postcondition(state, {:call, _, :refresh, [avds?]}, {reply, origin}) do
     if state.enabled,
       do:
         match?({:ok, %{"hostStatus" => "ready"}}, reply) and origin != nil and
           state.hub in [nil, origin] and
-          listed?(elem(reply, 1)) == avds? and warned?(elem(reply, 1)) != avds?,
+          listed?(elem(reply, 1)) == (avds? or state.known) and
+          warned?(elem(reply, 1), "Android virtual devices") != avds? and
+          incomplete(elem(reply, 1)) == if(avds?, do: nil, else: ["android"]),
       else: match?({:ok, %{"hostStatus" => "disabled", "devices" => []}}, reply) and origin == nil
   end
 
@@ -245,6 +265,12 @@ defmodule HalC2.DevicesPropTest do
     do:
       allowed?(state, delay) and origin not in [nil, state.hub] and
         match?({:ok, %{"hostStatus" => "ready"}}, reply)
+
+  # The hub's part fails and the SDK's answers, so the device is listed either way.
+  def postcondition(state, {:call, _, :refresh_without_hub, _}, {{:ok, view}, origin}),
+    do:
+      view["hostStatus"] == "ready" and origin == state.hub and listed?(view) and
+        warned?(view, "HTTP 500") and incomplete(view) == ["android"]
 
   def postcondition(_state, {:call, _, :disable_while_opening, _}, {reply, origin}),
     do:
@@ -281,7 +307,16 @@ defmodule HalC2.DevicesPropTest do
   end
 
   defp listed?(view), do: Enum.any?(view["devices"], &(&1["name"] == "Hang"))
-  defp warned?(view), do: (view["hostStatusDetail"] || "") =~ "Android virtual devices"
+  defp warned?(view, cause), do: (view["hostStatusDetail"] || "") =~ cause
+  defp incomplete(view), do: view["hostStatuses"]["local"]["incompletePlatforms"]
+
+  # The hub answers its list with an error this time.
+  def refresh_without_hub do
+    configure_hub(%{"list" => "fails"})
+    reply = Devices.list(%{})
+    configure_hub(%{"list" => nil})
+    {reply, Devices.hub_origin()}
+  end
 
   # The hub exits; clients see it stopped with the wait, then a new hub ready.
   def crash do
@@ -325,11 +360,15 @@ defmodule HalC2.DevicesPropTest do
 
   defp exit_hub do
     flush()
-    origin = Devices.hub_origin()
-    request = {String.to_charlist(origin <> "/fake/exit"), [], ~c"text/plain", ""}
-    {:ok, {{_, 200, _}, _, _}} = :httpc.request(:post, request, [timeout: 5_000], [])
-
+    post_hub("/fake/exit", "")
     next_wait()
+  end
+
+  defp configure_hub(config), do: post_hub("/fake/config", JSON.encode!(config))
+
+  defp post_hub(path, body) do
+    request = {String.to_charlist(Devices.hub_origin() <> path), [], ~c"application/json", body}
+    {:ok, {{_, 200, _}, _, _}} = :httpc.request(:post, request, [timeout: 5_000], [])
   end
 
   defp next_wait do

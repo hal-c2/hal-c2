@@ -6,6 +6,7 @@
 // a second host on the same MC, following the same streams.
 import { expect } from "bun:test";
 import { TextAttributes } from "@opentui/core";
+import type { ImagePreview } from "@hal-c2/opentui-image";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -47,7 +48,7 @@ import { fakeSpaceMc, FakeSpaceRefusal, type FakeSpaceMc } from "../fakeSpaceMc.
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
 import { mark } from "../projectsWorld.ts";
 import { chooseCommand, palette, selectThread } from "../threadUi.ts";
-import { message } from "../threadWorld.ts";
+import { recorded, message } from "../threadWorld.ts";
 import { findObject, pressKey, settle, typeText, type World } from "../world.ts";
 import { PNG } from "./composer.steps.ts";
 import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
@@ -300,15 +301,14 @@ const BLOCK_MARK: Partial<Record<string, RegExp>> = {
   numbered: /^\d+[.)] /,
   checklist: /^[-*+] \[[ x]\] /,
   footnote: /^\[\^[^\]]*\]: /,
-  details: /^<summary>/,
+  details: /^[▸▾] /,
 };
 
 /** A block's words, after its mark and before the agent that wrote it. */
 const blockText = (row: TuiSpaceRow) =>
   words(row)
     .replace((row.blockKind && BLOCK_MARK[row.blockKind]) ?? /^(▌ |↳ )/, "")
-    .replace(/ {2}· .*$/, "")
-    .replace(/<\/summary>$/, "");
+    .replace(/ {2}· .*$/, "");
 
 // --- Spaces ---
 
@@ -2754,9 +2754,11 @@ const KEPT_TABLE = [
   " | TUI  | Ada     |",
 ];
 
-/** 'the user opens "Plan"' for a Space page (registered with files' "the user opens {string}"). */
+/** 'the user opens "Plan"' for a Space page, or a section on the open one (registered with files' "the user opens {string}"). */
 export function spacePageOpener(ctx: World, title: string): (() => Promise<void>) | null {
   const world = ctx as SpaceWorld;
+  if (world.host && world.spaceMc && sectionNamed(world, title))
+    return () => toggleSectionNamed(world, title);
   if (
     !world.spaceMc
       ?.spaces()
@@ -2971,8 +2973,8 @@ step("the page {string} holds the blocks:", (ctx: SpaceWorld, title: string, tab
   }
 });
 
-// The page's lines as Markdown: a callout's bar stands for `> `, the gutter of what is shown
-// as source is not part of it, and an image by its address reads `[image: caption] url`.
+// The page's lines as Markdown: the gutter of what is shown as source is not part of it, and
+// an image by its address reads `[image: caption] url`.
 step("each block is shown as this Markdown, line for line:", (ctx: SpaceWorld, markdown) => {
   const shown = pane(ctx)
     .rows.filter((row) => row.kind === "block")
@@ -2981,7 +2983,6 @@ step("each block is shown as this Markdown, line for line:", (ctx: SpaceWorld, m
         .slice(2)
         .replace(/ {2}· .*$/, "")
         .trimEnd();
-      if (row.blockKind === "callout") return line.replace(/^▌ /, "> ");
       if (row.blockKind === "code") return line.replace(/^│ /, "");
       if (row.blockKind === "image") return line.replace(/^\[image: (.*)\] (\S+)$/, "![$1]($2)");
       return line;
@@ -3969,5 +3970,332 @@ step(
     const firstBlock = pane(ctx).rows.find((entry) => entry.kind === "block");
     expect(firstBlock?.text).toContain("Paragraph 1");
     expect(pane(ctx).rows.some((entry) => entry.highlighted === true)).toBe(false);
+  },
+);
+
+// --- reading and editing a page's blocks (space/markdown.feature, space/co-editing.feature) ---
+
+/** The block's menu, by its key, and the entry `label` of it. */
+async function chooseFromBlockMenu(ctx: SpaceWorld, text: string, label: string) {
+  await selectRow(ctx, blockKey(ctx, text));
+  await press(ctx, ".");
+  expect(select(ctx).title).toBe("This block");
+  await choose(ctx, label);
+}
+
+/** Insert a block as the MC keeps it, every field its kind has. */
+function seedSpec(ctx: SpaceWorld, title: string, spec: Record<string, unknown>) {
+  mc(ctx).run("space.block.insert", {
+    spaceId: currentSpaceId(ctx),
+    pageId: seedPage(ctx, title),
+    text: "",
+    ...spec,
+  });
+}
+
+/** The page's block rows as text, without the selection's marker. */
+const shownLines = (ctx: SpaceWorld) =>
+  pane(ctx)
+    .rows.filter((row) => row.kind === "block")
+    .map((row) => row.text.slice(2).trimEnd());
+
+step("the page {string} with a heading {string}", (ctx: SpaceWorld, title: string, text: string) =>
+  seedSpec(ctx, title, { kind: "heading", level: 2, text }),
+);
+
+step(
+  "the user makes {string} a level {int} heading from the block's menu",
+  async (ctx: SpaceWorld, text: string, level: number) => {
+    await openPage(ctx, mc(ctx).pagesOf(currentSpaceId(ctx))[0]!.title);
+    expect(shownLines(ctx)).toEqual([`## ${text}`]);
+    await chooseFromBlockMenu(ctx, text, `Level ${level} heading`);
+  },
+);
+
+step("{string} is shown as a level {int} heading", (ctx: SpaceWorld, text: string, level) => {
+  expect(shownLines(ctx)).toEqual([`${"#".repeat(level as number)} ${text}`]);
+});
+
+step("the page {string} with a table", (ctx: SpaceWorld, title: string) =>
+  seedSpec(ctx, title, { kind: "table", text: MODELLED_TABLE.join("\n") }),
+);
+
+/** The cells the page draws of its one table, the header first. */
+const drawnTable = (ctx: SpaceWorld) =>
+  pane(ctx)
+    .rows.filter((row) => row.blockKind === "table" && row.text.slice(2).startsWith("│"))
+    .map((row) => rowCells(row.text).map((cell) => cell.trim()));
+
+step(
+  "the user changes a cell, adds a row and a column, then removes them",
+  async (ctx: SpaceWorld) => {
+    await openPage(ctx, "Plan");
+    const verb = async (label: string, ...picks: string[]) => {
+      await selectRow(ctx, pane(ctx).rows.find((row) => row.blockKind === "table")!.key);
+      await press(ctx, ".");
+      for (const pick of [label, ...picks]) await choose(ctx, pick);
+    };
+    await verb("Change a cell…", "MC | Ada", "Owner");
+    expect(findObject(ctx, "askInput").get("text")).toBe("Ada");
+    await answer(ctx, "Grace");
+    await verb("Add a row…", "MC | Grace");
+    await verb("Add a column…", "Owner");
+    expect(drawnTable(ctx)).toEqual([
+      ["Step", "Owner", ""],
+      ["MC", "Grace", ""],
+      ["", "", ""],
+    ]);
+    await verb("Remove a row…", "Row 2, empty");
+    await verb("Remove a column…", "Column 3");
+  },
+);
+
+step("the page shows the table with only the changed cell", (ctx: SpaceWorld) => {
+  expect(drawnTable(ctx)).toEqual([
+    ["Step", "Owner"],
+    ["MC", "Grace"],
+  ]);
+  const [block] = mc(ctx).blocksOf(pageId(ctx, "Plan"));
+  expect(block!.text).toBe(MODELLED_TABLE.join("\n").replace("Ada  ", "Grace"));
+});
+
+step("the page {string} with a code block", (ctx: SpaceWorld, title: string) =>
+  seedSpec(ctx, title, { kind: "code", text: CODE.join("\n"), language: "ts" }),
+);
+
+step("the user copies the code block on the page", async (ctx: SpaceWorld) => {
+  await selectRow(ctx, blockKey(ctx, CODE.join("\n")));
+  await press(ctx, "w");
+});
+
+step("the code is on the clipboard without its fence", (ctx: SpaceWorld) => {
+  expect(ctx.clipboard).toEqual([CODE.join("\n")]);
+  expect(status(ctx).text).toBe("Copied the code.");
+});
+
+const NEW_CODE = "deploy --all";
+
+step(
+  "the user changes its text and makes it {string}",
+  async (ctx: SpaceWorld, language: string) => {
+    await openPage(ctx, "Plan");
+    const code = CODE.join("\n");
+    await selectRow(ctx, blockKey(ctx, code));
+    await press(ctx, "e");
+    await answer(ctx, NEW_CODE);
+    await chooseFromBlockMenu(ctx, NEW_CODE, "Change the language…");
+    expect(findObject(ctx, "askInput").get("text")).toBe("sh");
+    await answer(ctx, language);
+  },
+);
+
+step("the page shows the new text, named {string}", (ctx: SpaceWorld, language: string) => {
+  expect(shownLines(ctx)).toEqual([language, NEW_CODE]);
+  expect(mc(ctx).blockNamed(NEW_CODE)).toMatchObject({ kind: "code", language });
+});
+
+step("the page {string} with a bulleted list", (ctx: SpaceWorld, title: string) => {
+  for (const text of ["Tag", "Ship"]) seedSpec(ctx, title, { kind: "bullet", text });
+});
+
+step("the user adds an item, indents it, then outdents it", async (ctx: SpaceWorld) => {
+  await openPage(ctx, "Plan");
+  await selectRow(ctx, blockKey(ctx, "Ship"));
+  await press(ctx, "n");
+  await choose(ctx, "Bulleted item");
+  await answer(ctx, "Announce");
+  await selectRow(ctx, blockKey(ctx, "Announce"));
+  await press(ctx, "Tab");
+  expect(shownLines(ctx)).toEqual(["- Tag", "- Ship", "  - Announce"]);
+  await press(ctx, "Shift+Tab");
+});
+
+step("the item is shown at the depth it ended at", (ctx: SpaceWorld) => {
+  expect(shownLines(ctx)).toEqual(["- Tag", "- Ship", "- Announce"]);
+  expect(mc(ctx).blockNamed("Announce").depth ?? 0).toBe(0);
+});
+
+const QUOTE = "Ship on a weekday.";
+
+step("the page {string} with a {string} callout", (ctx: SpaceWorld, title: string, alert: string) =>
+  seedSpec(ctx, title, { kind: "callout", text: QUOTE, alert }),
+);
+
+step("the callout is shown as a warning", (ctx: SpaceWorld) => {
+  expect(shownLines(ctx)).toEqual(["▌ Warning", `▌ ${QUOTE}`]);
+  for (const { line } of pane(ctx).rows.filter((row) => row.blockKind === "callout")) {
+    expect(line.chunks.find((part) => part.text.includes("▌"))!.fg).toEqual(THEME.warning);
+  }
+});
+
+step("the user can make it another kind of alert, or a plain quote", async (ctx: SpaceWorld) => {
+  await chooseFromBlockMenu(ctx, QUOTE, "Tip");
+  expect(shownLines(ctx)).toEqual(["▌ Tip", `▌ ${QUOTE}`]);
+  await chooseFromBlockMenu(ctx, QUOTE, "Plain quote");
+  expect(shownLines(ctx)).toEqual([`▌ ${QUOTE}`]);
+  expect(mc(ctx).blockNamed(QUOTE).alert).toBeUndefined();
+});
+
+step(
+  "the page {string} with a divider between two paragraphs",
+  (ctx: SpaceWorld, title: string) => {
+    seedSpec(ctx, title, { kind: "paragraph", text: "Before." });
+    seedSpec(ctx, title, { kind: "divider" });
+    seedSpec(ctx, title, { kind: "paragraph", text: "After." });
+  },
+);
+
+step("a line is shown between them", (ctx: SpaceWorld) => {
+  const lines = shownLines(ctx);
+  expect([lines[0], lines[2], lines.length]).toEqual(["Before.", "After.", 3]);
+  expect(lines[1]).toMatch(/^─{20,}$/);
+});
+
+step("a page with a collapsed section titled {string}", (ctx: SpaceWorld, summary: string) => {
+  seedSpec(ctx, "Notes", { kind: "details", text: summary });
+  seedSpec(ctx, "Notes", { kind: "paragraph", text: "Tagged at noon." });
+  seedSpec(ctx, "Notes", { kind: "details_end" });
+  seedSpec(ctx, "Notes", { kind: "paragraph", text: "Shipped." });
+});
+
+/** The collapsed section of the open page with that summary. */
+const sectionNamed = (ctx: SpaceWorld, summary: string) =>
+  pane(ctx).view === "page"
+    ? pane(ctx).rows.find((row) => row.blockKind === "details" && blockText(row) === summary)
+    : undefined;
+
+async function toggleSectionNamed(ctx: SpaceWorld, summary: string) {
+  await selectRow(ctx, sectionNamed(ctx, summary)!.key);
+  await press(ctx, "Enter");
+}
+
+step("{string} is shown closed", (ctx: SpaceWorld, summary: string) => {
+  expect(shownLines(ctx)).toEqual([`▸ ${summary}`, "Shipped."]);
+});
+
+step("its contents are shown", (ctx: SpaceWorld) => {
+  expect(shownLines(ctx)).toEqual(["▾ Logs", "Tagged at noon.", "└ end of Logs", "Shipped."]);
+});
+
+step("the user closes {string}", toggleSectionNamed);
+
+step("its contents are hidden again", (ctx: SpaceWorld) => {
+  expect(shownLines(ctx)).toEqual(["▸ Logs", "Shipped."]);
+});
+
+const WEB_IMAGE = "https://example.com/cat.png";
+
+step("a page with an image from a web address", (ctx: SpaceWorld) => {
+  // A terminal that draws images: one that does not would fetch none, whoever asks.
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct" };
+  seedSpec(ctx, "Notes", { kind: "image", text: "A cat", url: WEB_IMAGE });
+});
+
+step("its caption and address are shown in its place", (ctx: SpaceWorld) => {
+  expect(shownLines(ctx)).toEqual([`[image: A cat] ${WEB_IMAGE}`]);
+});
+
+step("nothing is fetched until the user asks to see it", async (ctx: SpaceWorld) => {
+  // Counted from the start: opening the page fetched nothing either.
+  const fetched = () => recorded(ctx, "getAttachmentImage").map(([, url]) => url);
+  const image = Promise.withResolvers<ImagePreview | null>();
+  ctx.fake!.override("getAttachmentImage", () => image.promise);
+  await selectRow(ctx, blockKey(ctx, "A cat"));
+  await settle(ctx);
+  expect(fetched()).toEqual([]);
+  await press(ctx, "Enter");
+  expect(fetched()).toEqual([WEB_IMAGE]);
+  expect(pane(ctx).message).toContain("Loading image");
+  image.resolve({
+    source: new Uint8Array([1]),
+    imageWidth: 80,
+    imageHeight: 40,
+  } as ImagePreview);
+  await settle(ctx);
+  const drawn = findObject(ctx, "spaceImage");
+  expect(drawn.get("visible")).toBe(true);
+  expect(Number(drawn.get("width"))).toBeGreaterThan(0);
+  await press(ctx, "Esc");
+  expect(findObject(ctx, "spaceImage").get("visible")).toBe(false);
+  expect(pane(ctx).view).toBe("page");
+});
+
+type CoEditWorld = SpaceWorld & {
+  bothRead?: { id: string; text: string; revision: number };
+  /** The agent makes the edit it last made once more, from what it read. */
+  agentAgain?: () => Promise<void>;
+};
+
+step(
+  "the user and the agent in {string} have both read the block {string}",
+  async (ctx: CoEditWorld, _thread: string, text: string) => {
+    const { id, revision } = mc(ctx).blockNamed(text);
+    ctx.bothRead = { id, text, revision };
+    await openPage(ctx, "Roadmap");
+  },
+);
+
+step("the user changes what they read to {string}", async (ctx: CoEditWorld, text: string) => {
+  await selectRow(ctx, `block:${ctx.bothRead!.id}`);
+  await press(ctx, "e");
+  await answer(ctx, text);
+});
+
+step(
+  "the agent in {string} changes what it read to {string}, summarised as {string}",
+  async (ctx: CoEditWorld, thread: string, text: string, summary: string) => {
+    const { id, text: baseText, revision: baseRevision } = ctx.bothRead!;
+    const input = { spaceId: currentSpaceId(ctx), blockId: id, text, baseText, baseRevision };
+    ctx.agentAgain = async () => {
+      // A refusal is the agent's to read: the page shows what it left on the block.
+      try {
+        mc(ctx).run("space.block.update", { ...input, summary }, agent(ctx, thread));
+      } catch (error) {
+        if (!(error instanceof FakeSpaceRefusal)) throw error;
+      }
+      await settle(ctx);
+    };
+    await ctx.agentAgain();
+  },
+);
+
+/** The rows of the block saying `text`, under its words. */
+const besideBlock = (ctx: SpaceWorld, text: string) => {
+  const rows = drawnRows(ctx, text);
+  expect(blockText(rows[0]!)).toBe(text);
+  return rows.slice(1).map((row) => row.text.trim());
+};
+
+step(
+  "the page shows the conflict on {string} proposing {string}",
+  (ctx: SpaceWorld, kept: string, proposed: string) => {
+    expect(besideBlock(ctx, kept).join(" ")).toContain(
+      `⚠ not merged (Recoloured the fox): ${proposed}`,
+    );
+  },
+);
+
+step(
+  "the page offers to keep {string} or take {string}",
+  async (ctx: CoEditWorld, kept: string, taken: string) => {
+    const settleWith = async (label: string) => {
+      await selectRow(ctx, `block:${ctx.bothRead!.id}`);
+      await press(ctx, "e");
+      await choose(ctx, label);
+      return mc(ctx).blocksOf(pageId(ctx, "Roadmap"))[0]!;
+    };
+    expect(await settleWith("Keep the block's words")).toMatchObject({ text: kept });
+    expect(besideBlock(ctx, kept)).toEqual([]);
+    // The same conflict again, for the other answer.
+    await ctx.agentAgain!();
+    expect(await settleWith("Take the other edit")).toMatchObject({ text: taken });
+    expect(besideBlock(ctx, taken)).toEqual([]);
+  },
+);
+
+step(
+  "the page shows {string} beside the block {string}",
+  (ctx: SpaceWorld, summary: string, text: string) => {
+    expect(besideBlock(ctx, text)).toEqual([summary]);
   },
 );

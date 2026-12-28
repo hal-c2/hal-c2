@@ -159,6 +159,7 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -797,6 +798,7 @@ export type ProjectAdder = Pick<
   | "cloneRepository"
   | "createProject"
   | "createNewProject"
+  | "getServerConfig"
 >;
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
@@ -910,12 +912,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly terminalId: string;
       readonly cwd: string;
       readonly worktreePath: string | null;
-      readonly cols: number;
-      readonly rows: number;
+      /** The room for it, asked at every attach: a connection that comes back attaches again. */
+      readonly size: () => { readonly cols: number; readonly rows: number };
+      /** The most history a snapshot replays, its newest. */
+      readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
     },
     onEvent: (event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) => void,
+    /** The MC refused the attach; it is asked again when the connection comes back. */
+    onRefused?: (error: unknown) => void,
   ) => () => void;
   /** Start the terminal's shell (again, when it has ended) so a command can be written to it. */
   readonly terminalOpen: (input: {
@@ -1592,19 +1598,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     peekThread: (threadId) => latestThreads.get(threadId as string) ?? null,
 
-    subscribeTerminal: (input, onEvent) => {
-      const stream = subscribeDynamicWithSession(WS_METHODS.terminalAttach, () =>
-        Effect.succeed({
-          threadId: input.threadId,
-          terminalId: input.terminalId,
-          cwd: input.cwd,
-          worktreePath: input.worktreePath,
-          cols: input.cols,
-          rows: input.rows,
-          ...(input.env ? { env: input.env } : {}),
-          restartIfNotRunning: true,
-          acks: true,
-        }),
+    subscribeTerminal: ({ size, maxHistoryBytes, env, ...input }, onEvent, onRefused) => {
+      const stream = subscribeDynamicWithSession(
+        WS_METHODS.terminalAttach,
+        () =>
+          Effect.sync(() => ({
+            ...input,
+            ...size(),
+            ...(maxHistoryBytes ? { maxHistoryBytes: PositiveInt.make(maxHistoryBytes) } : {}),
+            ...(env ? { env } : {}),
+            restartIfNotRunning: true,
+            acks: true,
+          })),
+        {
+          onExpectedFailure: (cause) => Effect.sync(() => onRefused?.(Cause.squash(cause))),
+        },
       ).pipe(
         Stream.tap(([session, event]) =>
           Effect.sync(() =>

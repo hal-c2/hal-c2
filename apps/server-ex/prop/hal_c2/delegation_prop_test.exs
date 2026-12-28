@@ -2330,7 +2330,13 @@ defmodule HalC2.DelegationPropTest do
 
     commit(@child, [
       {"message", message,
-       %{"id" => message, "runId" => id, "role" => "user", "text" => "Continue"}},
+       %{
+         "id" => message,
+         "runId" => id,
+         "role" => "user",
+         "text" => "Continue",
+         "notification" => %{"summary" => "HAL-C2 restarted and resumed this turn"}
+       }},
       {"run", id, run(id, "running")}
     ])
 

@@ -237,6 +237,8 @@ without one); the timeline's changed-file rows and the palette open it.
 slot: tabs, size and the active terminal's rows as styled text. The drawer's
 open state and the height the user asked for feed the layout, which clamps the
 rows; the emulator is sized from `layout.drawer.rows` and `layout.mainWidth`.
+A terminal another client shares is as large as the smallest of them, and drawn
+at that size.
 The host runs one headless emulator per open tab (`terminalState.ts`), so
 switching tabs never replays and only the shown tab tells the server its size.
 Focusing it is `mode: "terminal"`, where Ctrl+C goes to the program. Actions:

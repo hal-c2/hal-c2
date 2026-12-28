@@ -16,6 +16,7 @@ import { createKeysFeature } from "./keys.ts";
 import { createPlansFeature, type PlansOptions } from "./plans.ts";
 import { createReachFeature } from "./reach.ts";
 import { createRepositoryFeature } from "./repository.ts";
+import { createScriptPreviewsFeature } from "./scriptPreviews.ts";
 import { createServerFeature } from "./server.ts";
 import { createTokenEconomizerFeature } from "./tokenEconomizer.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
@@ -63,6 +64,7 @@ export function createFeatures(
     }),
     createServerFeature(kit),
     createWorkspaceFeature(kit),
+    createScriptPreviewsFeature(kit),
     createRepositoryFeature(kit),
     createIssueTrackerFeature(kit),
     createTokenEconomizerFeature(kit),

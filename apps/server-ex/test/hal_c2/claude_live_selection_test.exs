@@ -86,6 +86,49 @@ defmodule HalC2.ClaudeLiveSelectionTest do
     assert "I am claude-haiku-5-5[1m]" in World.replies(context, @thread)
     assert flag_changes(context) == [%{"model" => "claude-haiku-5-5[1m]"}]
     assert :sys.get_state(runtime(context)).session == session
+    # The timeline marks the change on the message it came with.
+    assert %{"leave a tool pending" => nil, "what model are you?" => mark} = marks(context)
+    assert mark =~ "Haiku 5.5"
+  end
+
+  # The marker compared the next message with what the run started on, so it stood above a
+  # message that changed nothing (review of hal-c2#4365).
+  test "a steer that changes the effort carries the mark, and the next message like it none",
+       %{context: context} do
+    context = running_on(context, "claude-sonnet-5", effort("high"))
+    [%{"id" => run}] = World.runs(context, @thread)
+
+    say(context, "steered", "low", %{
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run}
+    })
+
+    World.await_runs(context, @thread, ["completed"])
+    assert flag_changes(context) == [%{"effortLevel" => "low"}]
+    say(context, "the same again", "low")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    say(context, "and back", "high")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+
+    assert marks(context) == %{
+             "leave a tool pending" => nil,
+             "steered" => "High → Low",
+             "the same again" => nil,
+             "and back" => "Low → High"
+           }
+  end
+
+  # Claude Code has no `/goal pause`: the message fails before Claude has it, so the effort
+  # it was sent at took no effect, and does with the next one (review of hal-c2#4365).
+  test "a message refused before Claude has it leaves the mark to the next one",
+       %{context: context} do
+    context = launch(context, "hello", "claude-sonnet-5", effort("high"))
+    World.await_runs(context, @thread, ["completed"])
+    say(context, "/goal pause", "low")
+    World.await_runs(context, @thread, ["completed", "failed"])
+    say(context, "go on", "low")
+    World.await_runs(context, @thread, ["completed", "failed", "completed"])
+
+    assert marks(context) == %{"hello" => nil, "/goal pause" => nil, "go on" => "High → Low"}
   end
 
   # The fake's Claude Code 2.1.0 is older than Opus 4.8 needs (2.1.154): the running
@@ -111,6 +154,24 @@ defmodule HalC2.ClaudeLiveSelectionTest do
     state = :sys.get_state(pid)
     assert flag_changes(context) == []
     refute state.turn.launch.model =~ "opus-4-8"
+
+    # Nor by a steer, which marks no change then.
+    [%{"id" => run}] = World.runs(context, @thread)
+
+    World.post_message(context, @thread, "steered", %{
+      "modelSelection" => %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-opus-4-8",
+        "options" => effort("high")
+      },
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run}
+    })
+
+    World.await_runs(context, @thread, ["completed"])
+    assert flag_changes(context) == []
+    assert marks(context) == %{"leave a tool pending" => nil, "steered" => nil}
+    assert [run] = World.runs(context, @thread)
+    refute is_map_key(run, "steeredSelection")
   end
 
   # Claude works in the folder its process started in: a thread moved to another one kept
@@ -279,6 +340,26 @@ defmodule HalC2.ClaudeLiveSelectionTest do
     end)
 
     context
+  end
+
+  defp effort(level), do: [%{"id" => "effort", "value" => level}]
+
+  defp say(context, text, level, extra \\ %{}) do
+    selection = %{
+      "instanceId" => "claudeAgent",
+      "model" => "claude-sonnet-5",
+      "options" => effort(level)
+    }
+
+    World.post_message(context, @thread, text, Map.put(extra, "modelSelection", selection))
+  end
+
+  # What the timeline marks as changed above each of the user's messages, or nil.
+  defp marks(context) do
+    for %{"type" => "user_message"} = item <-
+          StreamState.list(World.stream(context, @thread), "turn-item"),
+        into: %{},
+        do: {item["text"], item["selectionChange"]}
   end
 
   defp send_on(context, model, statuses) do
