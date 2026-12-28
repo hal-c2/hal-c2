@@ -105,10 +105,10 @@ function linkify(text, inLink) {
     while ((match = re.exec(text)) !== null) {
         var url = match[0];
         // Trailing punctuation ends the sentence, not the link; a closing
-        // paren stays when the link opened one.
+        // paren stays when the link opened one. "_" and "~" end no sentence.
         for (;;) {
             var tail = url[url.length - 1];
-            if (/[.,:;!?"'*_~]/.test(tail))
+            if (/[.,:;!?"'*]/.test(tail))
                 url = url.slice(0, -1);
             else if (tail === ")" && url.split("(").length < url.split(")").length)
                 url = url.slice(0, -1);
@@ -127,11 +127,15 @@ function nodesHtml(nodes, inLink) {
     var out = "";
     for (var i = 0; i < nodes.length; ++i) {
         var node = nodes[i];
-        if (node.t === "text")
-            out += linkify(node.v, inLink);
-        else if (node.t === "delim")
-            out += escapeHtml(new Array(node.n + 1).join(node.ch));
-        else if (node.t === "open")
+        if (node.t === "text" || node.t === "delim") {
+            // Marks that emphasise nothing are text, and part of an address
+            // they are in.
+            var text = "";
+            for (; i < nodes.length && (nodes[i].t === "text" || nodes[i].t === "delim"); ++i)
+                text += nodes[i].t === "text" ? nodes[i].v : new Array(nodes[i].n + 1).join(nodes[i].ch);
+            --i;
+            out += linkify(text, inLink);
+        } else if (node.t === "open")
             out += node.image ? "![" : "[";
         else
             out += node.v;
@@ -375,7 +379,7 @@ function renderInline(src, ctx, inLink) {
                         nodes[k].active = false;
                 }
             }
-            nodes.splice(o, nodes.length - o, { t: "html", v: html });
+            nodes.splice(o, nodes.length - o, { t: "html", v: html, image: opener.image });
             i = end;
             continue;
         }
@@ -406,6 +410,12 @@ function renderInline(src, ctx, inLink) {
             var n = 1;
             while (src[i + n] === ch)
                 ++n;
+            // Inside a bare address (`https://host/__init__.py`) it is a name's.
+            if (ch === "_" && /\w/.test(src[i + n] || "") && /https?:\/\/|www\./.test(text.slice(text.lastIndexOf(" ") + 1))) {
+                text += src.slice(i, i + n);
+                i += n;
+                continue;
+            }
             var before = i > 0 ? src[i - 1] : undefined;
             var after = src[i + n];
             var leftFlanking = !isSpace(after) && (!isPunct(after) || isSpace(before) || isPunct(before));
@@ -437,7 +447,7 @@ function renderInline(src, ctx, inLink) {
             var hard = /  +$/.test(text);
             text = text.replace(/[ \t]+$/, "");
             flush();
-            nodes.push({ t: "html", v: hard || ctx.lineBreaks ? "<br/>" : "\n" });
+            nodes.push({ t: "html", v: hard || ctx.lineBreaks ? "<br/>" : "\n", line: true });
             ++i;
             while (src[i] === " " || src[i] === "\t")
                 ++i;
@@ -447,6 +457,17 @@ function renderInline(src, ctx, inLink) {
         ++i;
     }
     flush();
+    // An image alone on its line keeps the line; one in a sentence stays in it.
+    for (var m = 0; m < nodes.length; ++m) {
+        var above = nodes[m - 1];
+        var below = nodes[m + 1];
+        if (!nodes[m].image || nodes[m].t !== "html" || (above && !above.line) || (below && !below.line))
+            continue;
+        if (above)
+            above.v = "<br/>";
+        if (below)
+            below.v = "<br/>";
+    }
     processEmphasis(nodes, 0, !!inLink);
     return nodesHtml(nodes, !!inLink);
 }

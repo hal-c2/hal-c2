@@ -76,5 +76,40 @@ Item {
             const said = () => FindText.drawn("", markdown.texts()).text.trim();
             tryVerify(() => said() === data.said, 5000, data.tag);
         }
+
+        // A bare address is one link to its end: "_" and "~" are its own, a
+        // sentence's punctuation and the marks around it are not.
+        function test_a_bare_address_is_linked_whole_data() {
+            return [
+                { tag: "underscore", text: "See https://example.com/foo_ for it", link: "https://example.com/foo_" },
+                { tag: "tilde", text: "See https://localhost/a~ for it", link: "https://localhost/a~" },
+                { tag: "underscores", text: "See https://example.com/a_b_ for it", link: "https://example.com/a_b_" },
+                { tag: "dunder", text: "See https://example.com/__init__.py now", link: "https://example.com/__init__.py" },
+                { tag: "sentence", text: "See https://example.com/a_. Then", link: "https://example.com/a_" },
+                { tag: "italic", text: "_https://example.com/a_ now", link: "https://example.com/a" },
+                { tag: "struck", text: "~~https://example.com/a~~ now", link: "https://example.com/a" },
+                { tag: "bold", text: "**https://example.com/a** now", link: "https://example.com/a" }
+            ];
+        }
+        function test_a_bare_address_is_linked_whole(data) {
+            markdown.text = data.text;
+            const links = () => [...(find(markdown, "markdownProse")?.text ?? "").matchAll(/<a href="([^"]*)"[^>]*>(.*?)<\/a>/g)].map(found => `${found[1]} ${found[2].replace(/<[^>]*>/g, "")}`).join();
+            tryVerify(() => links() === `${data.link} ${data.link}`, 5000, data.tag);
+        }
+
+        // An image alone on its line keeps the line, one in a sentence does not
+        // break it.
+        function test_an_image_alone_on_its_line_keeps_it_data() {
+            return [
+                { tag: "below a label", text: "**Shot**\n![a](https://example.com/a.png)", lines: 2 },
+                { tag: "between lines", text: "Above\n![a](https://example.com/a.png)\nbelow", lines: 3 },
+                { tag: "in a sentence", text: "CI is ![a](https://example.com/a.png) on\nmain.", lines: 1 }
+            ];
+        }
+        function test_an_image_alone_on_its_line_keeps_it(data) {
+            markdown.text = data.text;
+            const drawn = () => find(markdown, "markdownProse")?.text ?? "";
+            tryVerify(() => drawn().includes("a.png") && drawn().split("<br").length === data.lines, 5000, data.tag);
+        }
     }
 }
