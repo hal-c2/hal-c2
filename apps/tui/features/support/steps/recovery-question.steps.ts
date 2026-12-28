@@ -12,7 +12,15 @@ import { step } from "../../steps.ts";
 import { presentTuiThreadShell } from "../../../src/orchestrationV2Adapter.ts";
 import { hostState, recorded, settle } from "../threadWorld.ts";
 import { listedRow } from "../threadUi.ts";
-import { NOW_MS, addItem, startRun, sync, turns, type TurnWorld } from "../turnWorld.ts";
+import {
+  NOW_MS,
+  addItem,
+  mcThreadRow,
+  startRun,
+  sync,
+  turns,
+  type TurnWorld,
+} from "../turnWorld.ts";
 import { findObject, pressKey, snapshot } from "../world.ts";
 
 const REQUEST = "request-colour";
@@ -21,39 +29,13 @@ const QUESTION = "Which colour should the button be?";
 /** The thread's shell row as the MC projects it (HalC2.Projection.Shell), through the TUI's adapter. */
 async function pushRow(ctx: TurnWorld, fields: Partial<Record<string, unknown>>) {
   const fixture = await turns(ctx);
-  const run = fixture.runs.at(-1)!;
-  const base = ctx.thread!;
   const at = DateTime.makeUnsafe(new Date(NOW_MS));
-  const row = presentTuiThreadShell({
-    id: base.id,
-    projectId: base.projectId,
-    title: base.title,
-    providerInstanceId: base.modelSelection.instanceId,
-    modelSelection: base.modelSelection,
-    runtimeMode: base.runtimeMode,
-    interactionMode: base.interactionMode,
-    branch: base.branch,
-    worktreePath: base.worktreePath,
-    pullRequests: [],
-    lineage: { rootThreadId: base.id, parentThreadId: null, relationshipToParent: null },
-    activeProviderThreadId: "provider-thread-1",
-    latestRunId: run.id,
-    latestRunRequestedAt: run.requestedAt,
-    latestRunStartedAt: run.startedAt,
-    latestRunCompletedAt: run.completedAt,
-    activeRunId: run.id,
-    activityRunStatus: run.status,
-    status: run.status,
-    pendingRuntimeRequest: { id: REQUEST, kind: "user_input", createdAt: at },
-    latestUserMessageAt: run.requestedAt,
-    hasActionableProposedPlan: false,
-    createdAt: at,
-    updatedAt: at,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    ...fields,
-  } as unknown as OrchestrationV2ThreadShell);
+  const row = presentTuiThreadShell(
+    mcThreadRow(ctx, {
+      pendingRuntimeRequest: { id: REQUEST, kind: "user_input", createdAt: at },
+      ...fields,
+    }),
+  );
   const snapshot = ctx.fake!.latestShell();
   ctx.fake!.emitShell({
     ...snapshot,

@@ -207,6 +207,8 @@ export interface ComposerOptions {
   readonly keyName?: KeyNameOf;
   /** Pins a project from its row in a picker. */
   readonly pinning?: ProjectPinning;
+  /** What a subagent of the open thread asks, and whether the composer shows it. */
+  readonly childQuestion?: () => { readonly text: string; readonly open: boolean } | null;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => {
     readonly visibleOptions: number;
@@ -394,11 +396,15 @@ export interface TuiComposerState {
   readonly notice: string | null;
   /** The notice wrapped to the composer, one entry per row. */
   readonly noticeLines: ReadonlyArray<string>;
-  /** A subagent waits on the user: what for, and what opens its thread (`thread.open` of `key`). */
+  /**
+   * A subagent waits on the user: what for, and the button that answers its question here, or
+   * opens its thread. Null while its question is open in the composer.
+   */
   readonly childRequest: {
     readonly text: string;
     readonly open: string;
-    readonly key: string;
+    readonly action: "userInput.reopen" | "thread.open";
+    readonly payload: { readonly key: string };
   } | null;
   /**
    * The new thread starts on the fallback model because the default is out of usage: the
@@ -1623,14 +1629,21 @@ export function createComposer(options: ComposerOptions): Composer {
     const fallback = fallbackRows(model, noticeRoom);
     // A subagent of the open thread asks the user something, which only its own thread answers.
     const asked = detail ? childRequestOf(detail.id) : undefined;
-    const childRequest = asked && {
-      text: clip(
-        asked.kind === "approval" ? "A subagent needs approval" : "A subagent needs an answer",
-        noticeRoom,
-      ),
-      open: asked.kind === "approval" ? "Review" : "Answer",
-      key: threadKey(asked.threadId),
-    };
+    const childQuestion = asked ? (options.childQuestion?.() ?? null) : null;
+    const askedOpen = asked?.kind === "approval" ? "Review" : "Answer";
+    const childRequest = asked &&
+      !childQuestion?.open && {
+        text: clip(
+          childQuestion?.text.replace(/\s+/g, " ") ??
+            (asked.kind === "approval"
+              ? "A subagent needs approval"
+              : "A subagent needs an answer"),
+          Math.max(8, noticeRoom - askedOpen.length - 3),
+        ),
+        open: askedOpen,
+        action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
+        payload: { key: threadKey(asked.threadId) },
+      };
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     chromeParts = {
@@ -1752,7 +1765,7 @@ export function createComposer(options: ComposerOptions): Composer {
       context,
       notice,
       noticeLines,
-      childRequest: childRequest ?? null,
+      childRequest: childRequest || null,
       fallback,
       limitLines,
       chromeRows,

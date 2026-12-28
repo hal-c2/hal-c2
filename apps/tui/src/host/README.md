@@ -158,7 +158,9 @@ MC what is on screen (`clientActivity.ts`, `server.reportClientActivity` for
 the open thread and its checkout), renewed every 30 seconds.
 
 `composer.childRequest` (null when there is none) says that a subagent of the
-open thread waits on the user; its button opens that subagent (`thread.open`).
+open thread waits on the user. A question is named there and its button opens it
+in `userInput` (`userInput.reopen`), answered on the subagent's thread; for
+anything else the button opens that subagent (`thread.open`).
 
 `composer.fallback` (null when there is none) says that a new thread starts on
 its project's fallback model, as the project row's `newThreadFallback` tells it.
