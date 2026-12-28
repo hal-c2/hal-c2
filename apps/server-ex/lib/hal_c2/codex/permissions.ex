@@ -85,7 +85,7 @@ defmodule HalC2.Codex.Permissions do
          {:ok, granted, entries} <- entries(files),
          {:ok, depth} <- depth(files["globScanMaxDepth"]),
          lines when is_list(lines) <- lines(entries) do
-      shown = lines ++ for n <- depth, do: "patterns are looked for #{n} folders deep"
+      shown = lines ++ for n <- depth, do: "patterns are looked for #{folders(n)} deep"
 
       cond do
         lines == [] -> {:ok, %{}, []}
@@ -124,6 +124,9 @@ defmodule HalC2.Codex.Permissions do
   defp depth(nil), do: {:ok, []}
   defp depth(n) when is_integer(n) and n > 0, do: {:ok, [n]}
   defp depth(_n), do: :error
+
+  defp folders(1), do: "1 folder"
+  defp folders(n), do: "#{n} folders"
 
   defp lines(entries) do
     lines = Enum.map(entries, &line/1)

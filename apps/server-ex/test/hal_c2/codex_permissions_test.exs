@@ -45,6 +45,14 @@ defmodule HalC2.CodexPermissionsTest do
     assert grant == %{"fileSystem" => Map.take(files, ["entries", "globScanMaxDepth"])}
   end
 
+  test "a pattern looked for one folder deep says so in the singular" do
+    entries = [entry("read", %{"type" => "glob_pattern", "pattern" => "/w/*.md"})]
+    files = %{"entries" => entries, "globScanMaxDepth" => 1}
+
+    assert %{text: text, grant: %{"fileSystem" => ^files}} = read_files(files)
+    assert text =~ "- patterns are looked for 1 folder deep"
+  end
+
   test "the lists of an older Codex are named and granted alike" do
     files = %{"read" => ["/a"], "write" => ["/b"], "entries" => nil}
     assert %{kind: "file-change", text: text, grant: grant} = read_files(files)
