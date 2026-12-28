@@ -216,7 +216,7 @@ export interface SpaceControllerOptions {
   /** Put text on the clipboard; false when the terminal cannot. */
   readonly copy?: (text: string) => boolean;
   /** The address this client reached the MC at; a site link is made on it. */
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   /** Read a Markdown file on this machine to import it. */
   readonly readLocalText?: (path: string) => Promise<string>;
   /** Read an image file on this machine to add it; rejects saying why when over `maxBytes`. */

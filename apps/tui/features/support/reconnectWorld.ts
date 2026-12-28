@@ -7,6 +7,7 @@ import type {
   SupervisorConnectionState,
 } from "@hal-c2/client-runtime/connection";
 import { ConnectionTransientError } from "@hal-c2/client-runtime/connection";
+import type { ServerDirectEndpoint } from "@hal-c2/contracts";
 import { RpcSessionFactory, type RpcSession } from "@hal-c2/client-runtime/rpc";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -29,6 +30,8 @@ import type { World } from "./world.ts";
 export interface ConnectionHarness {
   /** Socket URLs the supervisor connected with, in order. */
   readonly connects: string[];
+  /** The ones whose socket the supervisor let go of, in order. */
+  readonly closes: string[];
   /** Phases the client reported to the host, in order. */
   readonly phases: TuiConnectionPhase[];
   /** The supervisor's state now. */
@@ -93,8 +96,20 @@ function waiter() {
 }
 
 export interface ConnectionSetup extends Partial<
-  Pick<TuiOptions, "mintSocketUrl" | "describe" | "reconnectDelay">
+  Pick<
+    TuiOptions,
+    | "origin"
+    | "bearerToken"
+    | "mintSocketUrl"
+    | "describe"
+    | "reconnectDelay"
+    | "routes"
+    | "onRoute"
+    | "onEndpoints"
+  >
 > {
+  /** The addresses the MC reports over a new session. */
+  readonly reports?: () => ServerDirectEndpoint[];
   /** What the supervisor runs on, such as a clock the scenario moves (`manualClock`). */
   readonly services?: Context.Context<never>;
 }
@@ -102,10 +117,11 @@ export interface ConnectionSetup extends Partial<
 /** Start the supervisor against the fakes; the fake client follows its phases. */
 export async function startConnection(
   ctx: ReconnectWorld,
-  { services, ...setup }: ConnectionSetup = {},
+  { services, reports, ...setup }: ConnectionSetup = {},
 ): Promise<ConnectionHarness> {
   const changed = waiter();
   const connects: string[] = [];
+  const closes: string[] = [];
   const phases: TuiConnectionPhase[] = [];
   const drops: Array<Deferred.Deferred<never, ConnectionTransientError>> = [];
   let tickets = 0;
@@ -118,8 +134,13 @@ export async function startConnection(
         const closed = yield* Deferred.make<never, ConnectionTransientError>();
         drops.push(closed);
         changed.notify();
-        // The supervisor only waits on `ready` and `closed`.
-        return { ready: Effect.void, closed: Deferred.await(closed) } as unknown as RpcSession;
+        yield* Effect.addFinalizer(() => Effect.sync(() => closes.push(prepared.socketUrl)));
+        // The supervisor only waits on `ready` and `closed`, and reads the addresses in the config.
+        return {
+          ready: Effect.void,
+          closed: Deferred.await(closed),
+          initialConfig: Effect.sync(() => ({ directEndpoints: reports?.() })),
+        } as unknown as RpcSession;
       }),
   });
 
@@ -162,6 +183,7 @@ export async function startConnection(
 
   const connection: ConnectionHarness = {
     connects,
+    closes,
     phases,
     state: () => latest,
     connected: async (count) => {

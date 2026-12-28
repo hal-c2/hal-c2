@@ -725,7 +725,7 @@ Feature: How clients reach an environment
     Then the browser blocks the connection
 
   # Upstream #15468: clients learn an environment's LAN and tailnet addresses
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A client learns an environment's other addresses once connected
     Given an MC bound to a LAN address and a tailnet address
     And a client paired over only one of them
@@ -735,7 +735,7 @@ Feature: How clients reach an environment
     And a loopback-only MC reports none
 
   # Upstream #15468: clients learn an environment's LAN and tailnet addresses
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A learned route follows the host's address
     Given a client holds a route it learned from the MC
     When the MC stops reporting that address and reports a new one
@@ -746,7 +746,7 @@ Feature: How clients reach an environment
   # Upstream #24588: a dead LAN address held up every other route for the whole check. The
   # same change made upstream's background service listen on private networks by default; the
   # MC keeps listening on loopback unless told otherwise.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A dead route does not hold up the others
     Given a client holds a learned LAN route that never answers and a tailnet route
     When the client checks its routes
@@ -755,7 +755,7 @@ Feature: How clients reach an environment
 
   # Upstream #27101: the better-route check probed a dead route every minute, each probe waiting
   # out its timeout.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A route that keeps not answering is checked less and less often
     Given a client connected over its tailnet route holds a LAN route that never answers
     When the client keeps checking for a better route
@@ -772,7 +772,7 @@ Feature: How clients reach an environment
 
   # Upstream #20445: a credential paired over HTTPS, loopback or the tailnet is not copied to a
   # learned plain-HTTP address on the local network or the internet; tailnet addresses are still learned.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A credential paired over a secure route is not lent to a plain HTTP address off the tailnet
     Given a client paired with the environment over <paired>
     When the client learns a plain HTTP address on <learned>
@@ -1009,7 +1009,7 @@ Feature: How clients reach an environment
     Then the desktop still recognizes the running MC as its own to update or stop
 
   # Upstream #32140: NixOS container and systemd-nspawn veths are no longer advertised as LAN routes.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Container interfaces stay out of automatic LAN routes
     Given a Linux host has a LAN bridge and systemd container interfaces named "ve-app", "vb-app" and "vz-app"
     When the MC advertises its LAN addresses

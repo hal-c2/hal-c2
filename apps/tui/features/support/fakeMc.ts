@@ -10,7 +10,11 @@
 // (mc/platform/*.feature).
 import type { Server, ServerWebSocket } from "bun";
 
-import { OrchestrationProjectShell, OrchestrationV2ThreadShell } from "@hal-c2/contracts";
+import {
+  OrchestrationProjectShell,
+  OrchestrationV2ThreadShell,
+  type ServerDirectEndpoint,
+} from "@hal-c2/contracts";
 import * as Schema from "effect/Schema";
 
 import {
@@ -46,6 +50,7 @@ function config(origin: string, options: FakeMcOptions) {
     auth: AUTH,
     availableEditors: [],
     cwd: "/tmp/fake-mc",
+    directEndpoints: options.directEndpoints,
     environment: descriptor(origin, options),
     issues: [],
     keybindingRules: [],
@@ -118,6 +123,11 @@ export interface FakeMcOptions {
   readonly label?: string;
   /** What the descriptor adds about the machine (`machine`, `machineId`). */
   readonly platform?: Readonly<Record<string, string>>;
+  /**
+   * The addresses the MC says it has. The client may go to them once this MC is gone, so
+   * the client leaves before it stops.
+   */
+  readonly directEndpoints?: ReadonlyArray<ServerDirectEndpoint>;
   /** The projects of the `shell` snapshot and the titles of their threads; none by default. */
   readonly projects?: ReadonlyArray<FakeProject>;
 }

@@ -412,7 +412,7 @@ step("the user is reading thread {string}", async (ctx: RecoveryWorld, id: strin
   const clock = (ctx.clock = manualClock(() => LUCK, CACHE_WAITS));
   const connect = (options: TuiOptions) =>
     makeClusterClient(
-      makeTuiClient(onClock(buildTuiRuntime(options), clock), options.origin),
+      makeTuiClient(onClock(buildTuiRuntime(options), clock), () => options.origin),
       () => {
         throw new Error("the MC has no cluster");
       },
@@ -638,9 +638,9 @@ step(
     const state = follow(ctx, HOME, undefined, LONG_WAIT, (options) =>
       connectTui({
         ...options,
-        mintSocketUrl: async () => {
+        mintSocketUrl: async (at) => {
           await new Promise<void>((resolve) => mints.push(resolve));
-          return options.mintSocketUrl();
+          return options.mintSocketUrl(at);
         },
       }),
     );

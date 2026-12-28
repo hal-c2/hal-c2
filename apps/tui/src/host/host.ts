@@ -202,7 +202,7 @@ export interface HostOptions {
   /** Clock for snooze partitioning; tests pin it. */
   readonly now?: () => string;
   /** The address this client reached the MC at; a site link is made on it. */
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: (text: string) => boolean;
   /** The colours of the user's own terminal, for what the theme leaves to it. */
@@ -1302,7 +1302,9 @@ export function createHost(options: HostOptions): Host {
     copy: (text) => options.copyToClipboard?.(text) === true,
     drawsImages: (options.inlineImages ?? null) !== null,
     cellPixels: () => options.cellPixels?.() ?? null,
-    ...(options.origin ? { origin: options.origin } : {}),
+    get origin() {
+      return options.origin;
+    },
     readLocalText:
       options.readLocalText ??
       ((path) => NodeFSP.readFile(path.replace(/^~(?=$|\/)/, home), "utf8")),
@@ -1427,7 +1429,9 @@ export function createHost(options: HostOptions): Host {
       store.followProject(projectId);
       dispatch("thread.open", { key: threadKey(threadId) });
     },
-    ...(options.origin ? { origin: options.origin } : {}),
+    get origin() {
+      return options.origin;
+    },
     now: () => Date.parse(now()),
     publish: (next) => state.set("settingsSection", next),
     openChanged: () => publishLayout(),

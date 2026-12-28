@@ -286,7 +286,7 @@ export function readBodyWithin(
 
 export function makeTuiSettingsClient(
   runtime: ManagedRuntime.ManagedRuntime<EnvironmentSupervisor, never>,
-  origin = "",
+  origin: () => string = () => "",
 ): TuiSettingsClient {
   const drain = <A>(stream: Stream.Stream<A, unknown, EnvironmentSupervisor>): (() => void) => {
     const fiber = runtime.runFork(Stream.runDrain(stream));
@@ -355,7 +355,7 @@ export function makeTuiSettingsClient(
           return yield* SubscriptionRef.get(supervisor.prepared);
         }),
       );
-      const baseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : origin;
+      const baseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : origin();
       if (!baseUrl) return null;
       const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : null;
       // Without a DPoP proof signer here, querying `/api/auth/session` would
@@ -404,7 +404,7 @@ export function makeTuiSettingsClient(
         }),
       ),
     uploadToMc: (relativeUrl, bytes, mimeType) =>
-      uploadToMc(new URL(relativeUrl, origin || undefined), bytes, mimeType),
+      uploadToMc(new URL(relativeUrl, origin() || undefined), bytes, mimeType),
     subscribeScheduledTasks: (onTasks, environmentId) =>
       drain(
         (environmentId === undefined
