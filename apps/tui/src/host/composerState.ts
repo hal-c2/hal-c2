@@ -289,7 +289,7 @@ export interface ComposerOptions {
   /** The models a message can name changed. */
   readonly onModels?: () => void;
   /** Opens the settings of one provider. */
-  readonly openProvider: (instanceId: string) => void;
+  readonly openProvider?: (instanceId: string) => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -772,6 +772,8 @@ export interface Composer {
   readonly outgoing: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** The MC refuses to resume a stopped turn this provider took, and asks for a message. */
   readonly cannotResume: (instanceId: string) => boolean;
+  /** The thread's next message goes to another provider instance than its latest run did. */
+  readonly handsOff: (detail: RunsOn & Pick<TuiThreadExtras, "ranOnInstance">) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
@@ -1562,6 +1564,12 @@ export function createComposer(options: ComposerOptions): Composer {
         ? createModelSelection(selection.instanceId, slug, selection.options)
         : selection;
     return resolveModelSelection(modelOptions, listed) ?? listed;
+  };
+  /** A provider the next send cannot use takes no handoff, nor does a thread nothing ran on. */
+  const handsOff: Composer["handsOff"] = (detail) => {
+    const next = threadModel(detail)?.instanceId;
+    if (detail.ranOnInstance === undefined || next === detail.ranOnInstance) return false;
+    return providers.some((account) => account.instanceId === next && providerReady(account));
   };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
@@ -2693,7 +2701,7 @@ export function createComposer(options: ComposerOptions): Composer {
       )
       .map(({ instanceId, label, providerLabel, minVersion }) => ({
         label,
-        description: `update ${providerLabel} to v${minVersion} or newer to use it · opens its settings`,
+        description: `update ${providerLabel} to v${minVersion} or newer to use it · settings ▸`,
         value: JSON.stringify({ updateOf: instanceId, label }),
       }));
   const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
@@ -5563,7 +5571,7 @@ export function createComposer(options: ComposerOptions): Composer {
       };
       if (updateOf !== undefined) {
         closePicker();
-        options.openProvider(updateOf);
+        options.openProvider?.(updateOf);
         return;
       }
       if (legacy !== undefined) {
@@ -6144,6 +6152,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const model = namedModels().get(reference);
       return model ? modelChip(model) : null;
     },
+    handsOff,
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,

@@ -23,7 +23,6 @@ const setup = (request: Partial<PickRequest> = {}) => {
       mode = next;
     },
     chatWidth: () => 80,
-    openProvider: () => {},
     env: {},
     homeDir: "/home/test",
     runEditor: async () => {},

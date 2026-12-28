@@ -26,6 +26,7 @@ import {
   FIND_IN_THREAD_LABEL,
   type ThreadContextMenuAction,
 } from "../threadMenu.logic.ts";
+import { HEAVY_STOP_ACTION } from "./heavyRuns.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
@@ -114,6 +115,8 @@ export interface ThreadActionsContext {
   readonly move: (thread: TuiThreadShell) => void;
   /** Goes on from the usage limit that stopped the thread (composerState.ts: `resumeLimited`). */
   readonly resume?: (thread: TuiThreadShell) => void;
+  /** What the stop of a thread that uses a lot is called (heavyRuns.ts); null when it uses none. */
+  readonly heavyStop?: (thread: TuiThreadShell) => string | null;
   /** The open thread's conversation is on screen, so text can be found in it. */
   readonly canFind: () => boolean;
   readonly find: () => void;
@@ -285,6 +288,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       canMove: ctx.canMove(),
       canResume: ctx.resume !== undefined && limitedRun(thread) !== null,
       canFind: find && ctx.canFind(),
+      heavyStop: ctx.heavyStop?.(thread) ?? null,
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
@@ -453,6 +457,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         );
       case "move":
         return ctx.move(thread);
+      case "heavy-stop":
+        return ctx.dispatch(HEAVY_STOP_ACTION, { key: threadKey(thread.id) });
       case "archive":
         return report(client.archiveThread(thread.id as never), "Archived.", "Archive failed");
       case "delete":

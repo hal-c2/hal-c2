@@ -95,7 +95,7 @@ import type { OutgoingRow } from "./composerState.ts";
 import { otherActions, otherHeader, partsWidth, titleOfSender } from "./othersMessage.ts";
 import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
-import { agentTitle } from "./agentsState.ts";
+import { agentTitle, displayTitle } from "./agentsState.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
@@ -113,6 +113,7 @@ import {
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
 import { callInputRows } from "./callInput.ts";
+import { compactingLabel, HANDOFF_PENDING } from "../timelineMarks.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
@@ -425,6 +426,8 @@ export interface TimelineInput {
   readonly threadEffort?: (threadId: string) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
+  /** The next message goes to another provider than the one the thread last ran on. */
+  readonly handoffPending?: boolean;
   /** The thread this one is a subagent of. */
   readonly parent?: { readonly threadId: string; readonly title: string } | null;
   /** Width of the conversation pane (border and padding included). */
@@ -769,6 +772,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
     );
   }
 
+  if (showingLatest && input.handoffPending)
+    items.push(markItem("handoff:pending", HANDOFF_PENDING, ctx));
+
   // Work the provider still runs besides the turn: named, and never a command row.
   const background = (detail as OrchestrationThread & TuiThreadExtras).pendingBackgroundTasks ?? [];
   if (showingLatest && background.length > 0) {
@@ -1019,6 +1025,13 @@ function workerRefreshInMs(detail: OrchestrationThread & TuiThreadExtras, nowMs:
   return worked === null ? 0 : 1000 - (worked % 1000);
 }
 
+const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
+const isCommandTask = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+
+/** What a piece of background work is called: a command as it was written, a subagent by its name. */
+const workTitle = (task: PendingBackgroundWorkTask): string | undefined =>
+  isCommandTask(task) ? task.description : displayTitle(task.description ?? "") || undefined;
+
 /** The usage limit line's longest wait for a redraw: a time weeks off is read again on the way. */
 const LIMIT_REFRESH_MS = 3_600_000;
 
@@ -1122,7 +1135,8 @@ const listedWork = (tasks: ReadonlyArray<TuiBackgroundTask>, ctx: RowContext): T
 function taskLines(task: TuiBackgroundTask, ctx: RowContext): TimelineLine[] {
   const { palette, nowMs } = ctx;
   const kind = `  ${task.taskType ?? "task"}`;
-  const about = task.description === undefined ? "" : ` · ${task.description}`;
+  const title = workTitle(task);
+  const about = title === undefined ? "" : ` · ${title}`;
   const clock = clockOf(task, nowMs);
   if (!ctx.launchHeld(task))
     return [
@@ -1141,9 +1155,6 @@ function taskLines(task: TuiBackgroundTask, ctx: RowContext): TimelineLine[] {
   );
 }
 
-const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
-const isCommandTask = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
-
 /**
  * What a finished turn left running, with the Stop that ends it: what the agent goes on from
  * reads "Waiting on" (a lone subagent opens from there and is stopped by itself), a command
@@ -1159,7 +1170,7 @@ function workLeftRunning(
   const awaited = holdingBackgroundWork(tasks);
   const workers = awaitedWorkers(awaited, subagents);
   const named = (task: PendingBackgroundWorkTask) =>
-    task.description ?? task.taskType ?? "background work";
+    workTitle(task) ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
   const others = left.filter((task) => !isCommandTask(task));
   const waiting =
@@ -1840,6 +1851,9 @@ function pushFoldable(
           { marginTop: 1 },
         ),
       );
+    // The model or effort that changed with this message, in the MC's words.
+    const change = (message as { selectionChange?: string }).selectionChange;
+    if (change) items.push(markItem(`${row.id}:selection`, change, ctx));
     const longest = rawBody
       .split("\n")
       .reduce((max, text) => Math.max(max, Bun.stringWidth(text)), 1);
@@ -2583,6 +2597,12 @@ function limitTime(
     : ` · reset ${formatDayAwareTimestamp(limit.resetAt, format, nowMs)}`;
 }
 
+/** A mark across the timeline ("── High → Low ──"). */
+const markItem = (key: string, words: string, { palette, width }: RowContext): TimelineItem =>
+  item(key, "notice", width, [line(styled(chunk(ruled(words, width), { fg: palette.dim })))], {
+    marginTop: 1,
+  });
+
 /** The rows without the usage-limit error the notice below them stands for. */
 function withoutLimitRow(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
@@ -2782,6 +2802,17 @@ function drawnCall(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
         line(
           styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim })),
         ),
+      ),
+    ];
+  }
+  if (item?.type === "notification" && typeof item.prompt === "string") {
+    const id = entry.id;
+    const head = line(text, "timeline.message.toggle", { id });
+    if (!ctx.view.expandedMessages.has(id)) return [head];
+    return [
+      head,
+      ...wrapCells(item.prompt, Math.max(8, ctx.width - 6)).map((row) =>
+        line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim }))),
       ),
     ];
   }
@@ -3015,7 +3046,7 @@ function toolRow(
   entry: WorkLogEntry,
   ctx: RowContext,
   shown: { label: string; preview: string | null } = {
-    label: workLogLabel(entry),
+    label: compactingLabel(entry, ctx.nowMs) ?? workLogLabel(entry),
     preview: workLogPreview(entry),
   },
 ): StyledText {

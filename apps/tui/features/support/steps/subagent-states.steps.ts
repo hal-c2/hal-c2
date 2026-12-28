@@ -1009,7 +1009,7 @@ step(
       driver: "claudeAgent",
       status: "running",
     });
-    expect(await snapshot(ctx)).toContain("Compacting context");
+    expect(await snapshot(ctx)).toContain("Compacting for");
     // Send now stops the compaction's run and starts the message's (thread_runtime.ex).
     await addItem(ctx, "run_interrupt_request", { message: "Interrupt requested" });
     await setItem(ctx, "compaction", { status: "cancelled", title: "Context compaction stopped" });

@@ -88,6 +88,8 @@ import {
   type TimelineView,
   planLimitRecovery,
 } from "./timelineState.ts";
+import { effortName } from "../controls.ts";
+import { latestPromptNotice } from "../timelineMarks.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The open thread's view state (port of the timeline, approval, question,
@@ -144,6 +146,8 @@ export interface ThreadViewOptions {
   readonly outgoing?: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** As the composer's `cannotResume`: a stopped turn of this provider needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
+  /** As the composer's `handsOff`: the thread's next message goes to another provider. */
+  readonly handsOff?: (detail: OrchestrationThread) => boolean;
   /** What the provider of this instance is called. */
   readonly agentName?: (instanceId: string | null) => string | undefined;
   /** What a model's reference in a message reads; null for one not on offer. */
@@ -581,14 +585,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     return labelled.label(url);
   };
-  const threadEffort = (threadId: string) => {
-    const value = shellThread(threadId)?.modelSelection?.options?.find(
-      (option) => option.id === "reasoning_effort",
-    )?.value;
-    return typeof value === "string" && value !== ""
-      ? value[0]!.toUpperCase() + value.slice(1)
-      : null;
-  };
+  const threadEffort = (threadId: string) => effortName(shellThread(threadId)?.modelSelection);
   /** The thread the open one is a subagent of, from the thread list's lineage. */
   const parentThread = () => {
     const lineage = detail ? shellThread(detail.id)?.lineage : null;
@@ -658,9 +655,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const row = openRow();
     return row ? visibleWokeAt(row, new Date(options.nowMs()).toISOString()) !== null : false;
   };
-  /** What the timeline shows from the shell row, to tell when it changed. */
+  const handsOff = () => detail !== null && (options.handsOff?.(detail) ?? false);
+  /** What the timeline shows from the shell row and the composer, to tell when it changed. */
   const rowFacts = () =>
     JSON.stringify([
+      handsOff(),
       threadError(),
       waitingOnBackground(),
       rowWord(),
@@ -760,6 +759,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       marked,
       threadEffort,
       ...(options.cannotResume ? { cannotResume: options.cannotResume } : {}),
+      handoffPending: handsOff(),
       parent: parentThread(),
       paneWidth,
       nowMs: (options.mcNowMs ?? options.nowMs)(),
@@ -984,6 +984,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ]
       : []),
     ...othersCommands(),
+    ...noticeCommands(),
   ];
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
@@ -1437,6 +1438,29 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       0;
     requestScroll(null, 0, 0, { key: held.id, line });
     return true;
+  };
+
+  /** The keyboard's way to the prompt HAL-C2 sent for itself (after a restart), and back. */
+  const noticeCommands = (): PaletteCommand[] => {
+    const id = latestPromptNotice(detail?.activities ?? []);
+    if (id === null) return [];
+    const open = view.expandedMessages.has(id);
+    return [
+      {
+        id: "notice-prompt",
+        title: open ? "Fold what HAL-C2 told the agent" : "Show what HAL-C2 told the agent",
+        keywords: "restart resumed notice prompt",
+        action: open ? "timeline.message.toggle" : "timeline.notice.show",
+        payload: { id },
+      },
+    ];
+  };
+  const showNotice = (id: string) => {
+    view = { ...view, expandedMessages: new Set(view.expandedMessages).add(id) };
+    showRow(
+      (row) => row.kind === "work" && row.groupedEntries.some((entry) => entry.id === id),
+      null,
+    );
   };
 
   const showNewer = () => {
@@ -3001,6 +3025,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         else store.setStatus("Clipboard not supported by this terminal.", "warning");
         return true;
       }
+      case "timeline.notice.show":
+        showNotice(String(field(payload, "id")));
+        return true;
       case "timeline.message.toggle":
         setView({ expandedMessages: toggled(view.expandedMessages, String(field(payload, "id"))) });
         return true;
