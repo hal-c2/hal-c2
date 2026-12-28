@@ -20,12 +20,12 @@ function overlaps(range: Range, other: Range): boolean {
   return range.start < other.end && other.start < range.end;
 }
 
-/** Markdown regions where introducing an autolink would change existing syntax. */
-function protectedInlineRanges(line: string): ReadonlyArray<Range> {
+/**
+ * A line's inline code, which uses matching runs of backticks: the complete spans,
+ * including their delimiters. Unmatched backticks are ordinary text.
+ */
+export function codeSpans(line: string): Range[] {
   const ranges: Range[] = [];
-
-  // Inline code spans use matching runs of backticks. Protect the complete span,
-  // including its delimiters, but leave unmatched backticks as ordinary text.
   for (let start = 0; start < line.length;) {
     if (line[start] !== "`") {
       start += 1;
@@ -42,6 +42,12 @@ function protectedInlineRanges(line: string): ReadonlyArray<Range> {
     ranges.push({ start, end: close + delimiter.length });
     start = close + delimiter.length;
   }
+  return ranges;
+}
+
+/** Markdown regions where introducing an autolink would change existing syntax. */
+function protectedInlineRanges(line: string): ReadonlyArray<Range> {
+  const ranges = codeSpans(line);
 
   // Existing autolinks and HTML tags already own everything between < and >.
   for (const match of line.matchAll(/<[^>\n]*>/g)) {
@@ -123,7 +129,7 @@ export function linkifyTimelineUrls(markdown: string): string {
     linkifyCache.set(markdown, cached);
     return cached;
   }
-  const result = linkifyTimelineUrlsUncached(markdown);
+  const result = mapProseLines(markdown, linkifyLine);
   if (linkifyCache.size >= LINKIFY_CACHE_MAX_ENTRIES) {
     const oldest = linkifyCache.keys().next().value;
     if (oldest !== undefined) linkifyCache.delete(oldest);
@@ -132,7 +138,8 @@ export function linkifyTimelineUrls(markdown: string): string {
   return result;
 }
 
-function linkifyTimelineUrlsUncached(markdown: string): string {
+/** `markdown` with each line that is in no code block as `change` gives it. */
+export function mapProseLines(markdown: string, change: (line: string) => string): string {
   let fence: { readonly marker: "`" | "~"; readonly length: number } | null = null;
   return markdown
     .split("\n")
@@ -160,7 +167,7 @@ function linkifyTimelineUrlsUncached(markdown: string): string {
         return line;
       }
       if (INDENTED_CODE_PATTERN.test(line)) return line;
-      return linkifyLine(line);
+      return change(line);
     })
     .join("\n");
 }

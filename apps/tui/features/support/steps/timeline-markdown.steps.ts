@@ -2,6 +2,7 @@
 // Markdown is drawn, copied and kept safe. Replies arrive as the MC's
 // projection (turnWorld.ts).
 import { expect, spyOn } from "bun:test";
+import * as NodePath from "node:path";
 import { getTreeSitterClient, TextAttributes, type RGBA } from "@opentui/core";
 
 import { RUN_LINES, type TimelineRun } from "../../../src/host/timelineRuns.ts";
@@ -18,6 +19,7 @@ import {
 import { expectSource, type MermaidWorld } from "./mermaid.steps.ts";
 import { findObject, pressKey, settle as settleUi, snapshot, type World } from "../world.ts";
 import { findBar, findText, markedMatch, type FindWorld } from "../threadSearch.ts";
+import { chooseCommand } from "../threadUi.ts";
 import {
   clickText,
   hostState,
@@ -56,6 +58,8 @@ interface MarkdownWorld extends TurnWorld, MermaidWorld {
   reads?: { allowed: number; wake: Array<() => void> };
   /** The reads seen when the code block was first shown coloured. */
   readsWhenColoured?: number;
+  /** What `$EDITOR` was run with, and the name of the file it was given. */
+  edited?: Array<{ args: ReadonlyArray<string>; file: string }>;
 }
 
 const SOURCE =
@@ -959,4 +963,43 @@ step("the diagram is drawn", async (ctx: MarkdownWorld) => {
   expect(lines).toContain("◇ flowchart diagram");
   for (const text of mermaidDrawing(source)) expect(lines).toContain(text);
   expect(mermaidAsks(ctx, source)).toBe(1);
+});
+
+// --- Codex file citations --------------------------------------------------------------
+
+step(
+  "the user copies a Codex citation for {string} as Markdown and opens the copied link",
+  async (ctx: MarkdownWorld, path: string) => {
+    const edited: NonNullable<MarkdownWorld["edited"]> = [];
+    ctx.edited = edited;
+    ctx.hostOptions = {
+      env: { EDITOR: "vim" },
+      runEditor: async ({ args }, file) => {
+        edited.push({ args, file: NodePath.basename(file) });
+      },
+    };
+    await turns(ctx);
+    ctx.fake!.override("readFile", async () => ({ contents: "three carts\n", truncated: false }));
+    // Codex writes the path as an attribute: its ampersand as a character reference.
+    const attribute = path.replaceAll("&", "&amp;");
+    await answer(
+      ctx,
+      `See :codex-file-citation{path="${attribute}" line_range_start="7" line_range_end="9"}.`,
+    );
+    expect(linesOf(reply(ctx))).toContain(`See ${path}.`);
+    await chooseCommand(ctx, "Copy reply");
+    expect(ctx.clipboard).toHaveLength(1);
+    // The copy is read as Markdown again: it is all the thread has now.
+    await setItem(ctx, "reply", { text: ctx.clipboard![0]! });
+    expect(linesOf(reply(ctx))).toContain(`See ${path}.`);
+    await chooseCommand(ctx, "Open a file reference in $EDITOR…");
+    await pressKey(ctx, "Enter");
+    await settleUi(ctx);
+  },
+);
+
+step("it points to {string} with the original line number", (ctx: MarkdownWorld, path: string) => {
+  const read = ctx.fake!.calls.filter((call) => call.method === "readFile");
+  expect(read[0]!.args[1]).toBe(path);
+  expect(ctx.edited).toEqual([{ args: ["+7"], file: path }]);
 });

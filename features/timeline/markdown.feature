@@ -2077,7 +2077,7 @@ Feature: Formatted messages
     Then the link is not offered as a file on drive D
 
   # Upstream #28103: preserve literal ampersands in citation Markdown paths.
-  @backlog @plugin-codex @shared @priority-high
+  @backlog-desktop @backlog-mobile @plugin-codex @shared @priority-high
   Scenario: Copied Codex citations preserve literal ampersands
     When the user copies a Codex citation for "a&copy;.txt" as Markdown and opens the copied link
     Then it points to "a&copy;.txt" with the original line number

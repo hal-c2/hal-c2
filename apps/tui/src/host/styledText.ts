@@ -65,7 +65,7 @@ const INLINE = new RegExp(
     /~~(?<struck>[^~\n]+)~~/u.source,
     /\*(?<em>[^*\s][^*\n]*)\*/u.source,
     /(?<![\p{L}\p{N}_])_(?<emu>[^_\s][^_\n]*?)_(?![\p{L}\p{N}_])/u.source,
-    /(?<image>!)?\[(?<label>[^\]\n]*)\]\((?:<(?<angled>[^<>\n]*)>|(?<url>(?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)/u
+    /(?<image>!)?\[(?<label>(?:\\.|[^\]\\\n])*)\]\((?:<(?<angled>[^<>\n]*)>|(?<url>(?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)/u
       .source,
     /<(?<auto>https?:\/\/[^>\s]+)>/u.source,
     /(?<![\p{L}\p{N}_/.])(?<www>www\.[^\s<>]*[^\s<>.,;:!?'"\]*_~])/u.source,
@@ -166,7 +166,7 @@ const ENTITIES: Record<string, string> = {
 };
 
 /** Character references (`&amp;`, `&#169;`) shown as their characters, as Markdown reads them. */
-function decodeEntities(text: string): string {
+export function decodeEntities(text: string): string {
   if (!text.includes("&")) return text;
   return text.replace(
     /&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|([A-Za-z][A-Za-z0-9]*));/g,

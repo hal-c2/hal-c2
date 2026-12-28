@@ -32,6 +32,7 @@ import {
   subagentStateWord,
 } from "./agentStates.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
+import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { servedModelName } from "./modelNames.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
@@ -1425,7 +1426,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               ? {}
               : { drawnText: printableEntity(message).text }),
           }
-        : { text: printableEntity(message).text }),
+        : { text: withCodexFileCitations(printableEntity(message).text) }),
       attachments: message.attachments,
       // What the text's context links name, for an edit of a queued message to send again.
       ...(message.role === "user" && message.context ? { context: message.context } : {}),
