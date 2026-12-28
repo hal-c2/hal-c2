@@ -853,10 +853,8 @@ defmodule HalC2.VcsTest do
   # Watches `cwd` and answers the status its first read found, with that read over.
   # No timed fetch: it would read the checkout whether or not an action asked.
   defp watch(cwd) do
-    {:ok, _} =
-      HalC2.Settings.update(
-        &Map.put(&1, "backgroundActivity", %{"profile" => "battery-saver"})
-      )
+    :ok =
+      HalC2.Settings.update(&Map.put(&1, "backgroundActivity", %{"profile" => "battery-saver"}))
 
     %{"local" => local} = HalC2.Vcs.Watch.subscribe(cwd, self())
     read_again(cwd)
