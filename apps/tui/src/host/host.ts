@@ -641,6 +641,7 @@ export function createHost(options: HostOptions): Host {
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
+    handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
       composer?.giveBack(threadId, text, records, files),

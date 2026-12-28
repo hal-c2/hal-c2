@@ -650,7 +650,7 @@ Feature: Plans and subagents
 
   # Upstream #17723: the continuation after a restart showed as the user's own bubble,
   # "Sent by another agent". The text the agent receives is unchanged.
-  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: The prompt that resumes a turn after a restart is a HAL-C2 notice
     Given <work> was cut off when the MC stopped and continuing after restarts is on
     When the MC starts again and resumes the thread
@@ -662,7 +662,7 @@ Feature: Plans and subagents
       | the agent's turn                       | HAL-C2 restarted and resumed this turn     |
       | only the agent's background work       | HAL-C2 restarted and stopped background work |
 
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: A restart continuation saved as a user message says it came from HAL-C2
     Given a thread saved the prompt that resumed it after a restart as a user message
     When the user reads the thread
@@ -773,7 +773,7 @@ Feature: Plans and subagents
       | the context is compacted               | Context compacted |
 
   # Upstream #28995: changing model or effort with the same provider left no trace in the thread.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A change of model or effort is marked above the message it took effect on
     Given the thread's last message was sent with Opus 5.5 at High effort
     When the user sends the next message with <next>
@@ -900,19 +900,19 @@ Feature: Plans and subagents
     When the context handoff fails
     Then the marker "Context handoff" is shown as a failure
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A pending context handoff is not marked on a thread with nothing in it
     Given no message has been sent on the thread
     When the user switches the thread to another provider
     Then the timeline does not mark "Context handoff pending"
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A pending context handoff is marked once the timeline has rows
     Given the loaded part of the thread's timeline holds only tool calls
     When the user switches the thread to another provider
     Then the timeline marks "Context handoff pending"
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Picking a model that needs a handoff marks it before anything is sent
     Given the thread has run on Codex
     When the user picks a Claude model in the composer
@@ -932,7 +932,7 @@ Feature: Plans and subagents
 
   # Upstream #24349: the handoff showed twice, as its row and as the pending mark, until the
   # new provider started.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A starting handoff is marked once
     Given the timeline marks "Context handoff pending"
     When the user sends the next message and the handoff starts
@@ -1595,7 +1595,7 @@ Feature: Plans and subagents
     Then the members still waiting show as queued, with no running timer
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Finished delegated tasks retain reasoning effort
     Given a delegated task finished before the user opened the thread
     When the user inspects the subagent's lineage

@@ -141,10 +141,19 @@ function modelName(driver: string, model: string): string {
     : named;
 }
 
+/** The effort chosen for each worker's thread and the model it goes with, by child thread id. */
+export type AgentEfforts = ReadonlyMap<string, { readonly model: string; readonly effort: string }>;
+
 /** What a worker runs with; a workflow's member leaves the provider to the workflow's row. */
-function ranWith({ driver, model, member }: TuiSubagent): string {
+function ranWith(
+  { driver, model, member, childThreadId }: TuiSubagent,
+  efforts?: AgentEfforts,
+): string {
   const named = model && modelName(driver, model);
-  return (member ? [named, member.effort, member.speed] : [providerName(driver), named])
+  const chosen = childThreadId ? efforts?.get(childThreadId) : undefined;
+  // A provider's own subagent may run another model than the thread that stands for it.
+  const effort = chosen?.model === model ? chosen?.effort : null;
+  return (member ? [named, member.effort, member.speed] : [providerName(driver), named, effort])
     .filter(Boolean)
     .join(" · ");
 }
@@ -257,6 +266,7 @@ export function buildTuiAgentsState(input: {
   readonly blocks: ReadonlyMap<string, AgentBlock>;
   /** The branch of each worker's own thread that is not its parent's, by child thread id. */
   readonly branches?: ReadonlyMap<string, string>;
+  readonly efforts?: AgentEfforts;
   readonly selectedId: string | null;
   readonly nowMs: number;
   /** The panel's width in cells, border included. */
@@ -322,7 +332,7 @@ export function buildTuiAgentsState(input: {
     const worked = workedMs(agent, input.nowMs);
     const elapsed = worked === null ? "" : formatElapsed(worked);
     const label = stateLabel(state, block);
-    const meta = agent.member ? memberDetail(agent.member) : ranWith(agent);
+    const meta = agent.member ? memberDetail(agent.member) : ranWith(agent, input.efforts);
     const title = agent.member ? `└ ${agentTitle(agent)}` : agentTitle(agent);
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
     const labelText = clip(label, inner - 2);

@@ -768,6 +768,8 @@ export interface Composer {
   readonly outgoing: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** The MC refuses to resume a stopped turn this provider took, and asks for a message. */
   readonly cannotResume: (instanceId: string) => boolean;
+  /** The thread's next message goes to another provider instance than its latest run did. */
+  readonly handsOff: (detail: RunsOn & Pick<TuiThreadExtras, "ranOnInstance">) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
@@ -1535,6 +1537,12 @@ export function createComposer(options: ComposerOptions): Composer {
         ? createModelSelection(selection.instanceId, slug, selection.options)
         : selection;
     return resolveModelSelection(modelOptions, listed) ?? listed;
+  };
+  /** A provider the next send cannot use takes no handoff, nor does a thread nothing ran on. */
+  const handsOff: Composer["handsOff"] = (detail) => {
+    const next = threadModel(detail)?.instanceId;
+    if (detail.ranOnInstance === undefined || next === detail.ranOnInstance) return false;
+    return providers.some((account) => account.instanceId === next && providerReady(account));
   };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
@@ -2505,11 +2513,15 @@ export function createComposer(options: ComposerOptions): Composer {
   let lastSelect = "";
   let lastPickerRows = 0;
   let shownModels = named;
+  let shownHandoff = false;
   const publish = () => {
     uploads.sync();
     const composer = composerState();
-    if (named !== shownModels) {
+    const thread = selectedDetail();
+    const handoff = thread !== null && handsOff(thread);
+    if (named !== shownModels || handoff !== shownHandoff) {
       shownModels = named;
+      shownHandoff = handoff;
       options.onModels?.();
     }
     // Previews compare by size: stringifying their bytes on every keystroke is costly.
@@ -6065,6 +6077,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const model = namedModels().get(reference);
       return model ? modelChip(model) : null;
     },
+    handsOff,
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
