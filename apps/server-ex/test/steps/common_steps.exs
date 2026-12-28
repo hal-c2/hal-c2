@@ -1122,6 +1122,12 @@ defmodule HalC2.Steps.Common do
     end
   end
 
+  # The step that asked for the approval leaves `context.approve`, as `context.cancel` above.
+  step "the user approves it", context do
+    assert is_function(context[:approve], 1), "nothing in this scenario asked for an approval"
+    context.approve.(context)
+  end
+
   # A thread's worktree setup, in one of two fixtures: `World.launch_in_worktree/4`
   # leaves `context.setup_thread` and the snapshots seen so far in
   # `context.setup_snapshots` (source-control and files scenarios); the threads

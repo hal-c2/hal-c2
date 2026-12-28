@@ -98,7 +98,7 @@ Feature: Threads that work on or link pull requests
       | https://github.com/acme/shop/pull/42      |
 
   # Upstream #25052: a Bitbucket pull request link was looked up in the checkout's repository, not the link's.
-  @backlog @mc
+  @mc
   Scenario: A Bitbucket pull request link names the repository it is looked up in
     Given the project's checkout is the Bitbucket repository "acme/shop"
     When the user asks to work on the pull request "https://bitbucket.org/acme/other/pull-requests/42"
@@ -844,7 +844,7 @@ Feature: Threads that work on or link pull requests
 
   # Upstream #17167. GitLab, Azure DevOps and self-hosted forges still need a checkout:
   # their reads pick the endpoint from the checkout or the CLI's configuration.
-  @backlog @mc
+  @mc
   Scenario Outline: A linked pull request is read without any checkout of its host
     Given "Tax work" is not in a project
     And no project in this environment is checked out from <host>
@@ -861,7 +861,7 @@ Feature: Threads that work on or link pull requests
 
   # Upstream #29170: a merge request link built from a GitLab remote reached over plain http or a
   # custom port pointed at https on the default port.
-  @backlog @mc
+  @mc
   Scenario: A bare number on a GitLab reached over http on its own port links to that address
     Given the project of "Tax work" has the remote "http://gitlab.internal:8080/team/app.git"
     When the user links "#5" to "Tax work"
@@ -1134,7 +1134,7 @@ Feature: Threads that work on or link pull requests
     And calling watch_pull_request from the subagent fails as an unknown tool
     But the delegating thread still lists both tools
 
-  @backlog @mc
+  @mc
   Scenario: Watching ends when it can no longer help
     Given a watched pull request
     When it merges or closes, is unwatched, brings ten comment-only wakes in a row, or cannot be read eight times in a row
@@ -1315,14 +1315,14 @@ Feature: Threads that work on or link pull requests
     Then the thread keeps waiting for checks on the new head
 
   # Upstream #35768: fork PR worktrees no longer fail when a local branch owns the t3code/pr-<n> prefix.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A fork checkout avoids branch prefix collisions
     Given a local branch already owns the prefix intended for a fork pull request
     When the user opens the pull request in a worktree
     Then the worktree uses a free branch name and preserves the existing branch
 
   # Upstream #27853: PR checkout respects restricted fetch mappings.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Checking out a pull request preserves restricted fetch rules
     Given a GitHub remote fetches only selected branches excluding the pull request branch
     When the user checks out that pull request
@@ -1354,7 +1354,7 @@ Feature: Threads that work on or link pull requests
 
   # Upstream #29791: GitLab MR discovery queried --per-page 1, so a newer merge request from a
   # fork using the same branch name hid the project's own open merge request.
-  @backlog @mc
+  @mc
   Scenario: A fork's merge request with the same branch name does not hide a GitLab branch's own MR
     Given a GitLab project has an open merge request for branch "feature"
     And a fork opened a newer merge request from its own branch also named "feature"

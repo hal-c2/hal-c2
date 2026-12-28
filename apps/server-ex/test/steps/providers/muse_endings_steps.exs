@@ -157,7 +157,7 @@ defmodule HalC2.Steps.Providers.MuseEndings do
   step "nothing the old host left behind shows in the thread", context do
     assert Muse.await_background(context, &(&1 == [])) == []
     assert [%{"status" => "failed"}] = Muse.subagents(context)
-    assert [%{"status" => "cancelled"}] = Muse.requests(context)
+    assert [%{"status" => "expired"}] = Muse.requests(context)
     assert ["completed", "completed"] = for(r <- runs(context), do: r["status"])
 
     assert %{"status" => "completed", "lastError" => nil, "pendingRuntimeRequest" => nil} =

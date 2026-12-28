@@ -320,7 +320,7 @@ Feature: Approvals, questions and plans
     When the MC restarts
     Then the question is closed by the message rather than answered
 
-  @backlog @mc
+  @mc
   Scenario Outline: A request left pending when its provider session closes says why
     Given the provider asked for approval of a command
     When the provider session of "t1" <ends>
@@ -451,7 +451,7 @@ Feature: Approvals, questions and plans
 
   # Upstream #33535: detaching a thread's session left its approval request pending, so a later
   # answer went to a session that no longer existed.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Detaching a session cancels its pending approval
     Given the agent is waiting for the user to approve a command
     When the thread's provider session is detached

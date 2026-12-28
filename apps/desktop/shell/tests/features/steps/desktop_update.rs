@@ -1172,7 +1172,12 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("the (?:desktop )?app starts", |world, _, _| ready(world));
+    steps.step("the (?:desktop )?app starts", |world, _, _| {
+        if super::user_shell::starts(world)? {
+            return Ok(());
+        }
+        ready(world)
+    });
     steps.step(
         "a track the user chose earlier is kept instead",
         |world, _, _| {
