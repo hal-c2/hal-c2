@@ -3092,7 +3092,7 @@ Feature: ACP registry agents
 
   # Upstream #29422: streaming ACP subagent replies rewrote the database and pushed full messages
   # on every chunk instead of coalescing on a flush interval and flushing on completion or replace.
-  @backlog @mc @plugin-acp-registry @priority-low
+  @mc @plugin-acp-registry @priority-low
   Scenario: Streaming ACP subagent replies coalesce intermediate chunks before persisting
     Given an ACP agent streams a long subagent reply across many consecutive chunks
     Then the first chunk emits promptly while intermediate chunks are coalesced on a flush interval

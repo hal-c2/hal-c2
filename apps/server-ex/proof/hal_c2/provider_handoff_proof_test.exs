@@ -125,6 +125,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.commit_active/3" => @items,
       "HalC2.Orchestration.TurnWriter.buffer/4" => @items,
       "HalC2.Orchestration.TurnWriter.flush/2" => @items,
+      "HalC2.Orchestration.TurnWriter.flush_soon/1" => @items,
       "HalC2.Orchestration.TurnWriter.split_ready/1" => @items,
       "HalC2.Orchestration.TurnWriter.item_id/2" => @items,
       "HalC2.Orchestration.TurnWriter.finish_item/5" => @items,

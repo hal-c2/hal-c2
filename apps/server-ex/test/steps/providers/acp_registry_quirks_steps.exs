@@ -48,15 +48,15 @@ defmodule HalC2.Steps.Providers.AcpRegistryQuirks do
     })
   end
 
-  defp devin_started do
+  defp devin_started(agent \\ "helper") do
     update(%{
       "sessionUpdate" => "tool_call",
-      "toolCallId" => "spawn-1",
+      "toolCallId" => "spawn-#{agent}",
       "title" => "Tool",
       "status" => "completed",
       "_meta" => %{
         "cognition.ai/subagent_started" => %{
-          "agentId" => "helper",
+          "agentId" => agent,
           "title" => "Count modules",
           "task" => @task
         }
@@ -65,13 +65,13 @@ defmodule HalC2.Steps.Providers.AcpRegistryQuirks do
   end
 
   # Another call than the one that started it.
-  defp devin_ended(ended) do
+  defp devin_ended(ended, agent \\ "helper") do
     update(%{
       "sessionUpdate" => "tool_call",
-      "toolCallId" => "report-1",
+      "toolCallId" => "report-#{agent}",
       "title" => "Tool",
       "status" => "completed",
-      "_meta" => %{"cognition.ai/subagent_completed" => Map.put(ended, "agentId", "helper")}
+      "_meta" => %{"cognition.ai/subagent_completed" => Map.put(ended, "agentId", agent)}
     })
   end
 
@@ -159,6 +159,153 @@ defmodule HalC2.Steps.Providers.AcpRegistryQuirks do
 
     interrupt(context)
     context
+  end
+
+  # --- a subagent's long reply ----------------------------------------------------------
+
+  @reply for n <- 1..200, do: "word #{n} "
+  # How often a runtime writes what it has gathered (`TurnWriter.flush_soon/1`).
+  @flush_ms 50
+
+  # Two subagents: one ends with what it said, the other with an answer that replaces it.
+  # Each streams its first chunk, then waits; then all but its last chunks, then waits;
+  # then the last ones with its end right behind them.
+  step "an ACP agent streams a long subagent reply across many consecutive chunks", context do
+    context = registry_agent(context, "devin")
+    go = Map.new(~w(more end)a, &{&1, pipe(context, to_string(&1))})
+    {first, rest} = Enum.split(@reply, 1)
+    {middle, last} = Enum.split(rest, -20)
+
+    says = fn agent, chunks ->
+      Enum.map(chunks, fn chunk ->
+        says(chunk, %{"cognition.ai/subagent_context" => %{"parentAgentId" => agent}})
+      end)
+    end
+
+    script =
+      [devin_started("plain"), devin_started("replaced")] ++
+        says.("plain", first) ++
+        says.("replaced", first) ++
+        [%{"hear" => go.more}] ++
+        says.("plain", middle) ++
+        says.("replaced", middle) ++
+        [%{"hear" => go.end}] ++
+        says.("plain", last) ++
+        [devin_ended(%{"success" => true}, "plain")] ++
+        says.("replaced", last) ++
+        [devin_ended(%{"success" => true, "summary" => "Two hundred words."}, "replaced")] ++
+        [%{"hold" => true}]
+
+    context |> start(script) |> Map.put(:go, go)
+  end
+
+  step "the first chunk emits promptly while intermediate chunks are coalesced on a flush interval",
+       context do
+    # The agent says no more until it is told to: what shows is the first chunk alone.
+    children =
+      Acp.await_stream(thread(context), fn state ->
+        subagents = StreamState.list(state, "subagent")
+        if length(subagents) == 2, do: Enum.map(subagents, & &1["childThreadId"])
+      end)
+
+    for child <- children do
+      :ok = HalC2.Streams.subscribe(child, self(), nil)
+      Acp.await_stream(child, &(said(&1) == [hd(@reply)]))
+    end
+
+    _ = heard()
+    began = System.monotonic_time(:millisecond)
+    File.write!(context.go.more, "\n")
+    gathered = @reply |> Enum.drop(-20) |> Enum.join()
+
+    # The agent is quiet again, so only the interval can have written the last of it.
+    events =
+      Enum.reduce(children, [], fn child, events -> events ++ await_said(child, gathered) end)
+
+    took = System.monotonic_time(:millisecond) - began
+
+    for child <- children do
+      writes = for {^child, "turn-item", _id, _patch} <- events, do: child
+      assert writes != []
+      # At most one an interval, however slow the machine is.
+      assert length(writes) <= div(took, @flush_ms) + 1
+    end
+
+    Map.put(context, :children, children)
+  end
+
+  step "subagent completion or a replace update flushes the final text before the terminal status",
+       context do
+    parent = thread(context)
+    :ok = HalC2.Streams.subscribe(parent, self(), nil)
+    _ = heard()
+    File.write!(context.go.end, "\n")
+    whole = Enum.join(@reply)
+
+    events = await_ended(parent, Enum.map(entities(parent, "subagent"), & &1["id"]))
+    subagents = entities(parent, "subagent")
+    assert Enum.map(subagents, & &1["status"]) == ["completed", "completed"]
+
+    for %{"id" => id, "childThreadId" => child, "result" => result} <- subagents do
+      last_text =
+        events
+        |> Enum.with_index()
+        |> Enum.filter(&match?({{^child, "turn-item", _, %{"a" => %{"text" => _}}}, _}, &1))
+        |> List.last()
+        |> elem(1)
+
+      ended = Enum.find_index(events, &ended?(&1, parent, id))
+      assert last_text < ended
+
+      case result do
+        "Two hundred words." -> assert said(Acp.stream(child)) == [whole, "Two hundred words."]
+        said -> assert {said, said(Acp.stream(child))} == {whole, [whole]}
+      end
+    end
+
+    assert Enum.count(subagents, &(&1["result"] == "Two hundred words.")) == 1
+    context
+  end
+
+  defp said(state) do
+    state
+    |> StreamState.list("turn-item")
+    |> of_type("assistant_message")
+    |> Enum.sort_by(& &1["ordinal"])
+    |> Enum.map(& &1["text"])
+  end
+
+  # Waits until `child` shows `text`; what the followed threads changed meanwhile.
+  defp await_said(child, text) do
+    if said(Acp.stream(child)) == [text],
+      do: heard(),
+      else: heard(HalC2.Test.Wait.ms()) ++ await_said(child, text)
+  end
+
+  # What the followed threads changed until every one of `subagents` of `parent` ended.
+  defp await_ended(_parent, []), do: []
+
+  defp await_ended(parent, subagents) do
+    events = heard(HalC2.Test.Wait.ms())
+    left = Enum.reject(subagents, fn id -> Enum.any?(events, &ended?(&1, parent, id)) end)
+    events ++ await_ended(parent, left)
+  end
+
+  defp ended?(event, parent, subagent),
+    do: match?({^parent, "subagent", ^subagent, %{"s" => %{"status" => _}}}, event)
+
+  # The changes to the followed threads not yet looked at, in order, as `{thread, kind,
+  # id, patch}`: at least one, when given how long to wait for it.
+  defp heard(wait \\ 0) do
+    receive do
+      {:hal_c2_stream, stream, {:events, events}} ->
+        for(event <- events, do: {stream, event.kind, event.entity, event.patch}) ++ heard()
+
+      {:hal_c2_stream, _stream, _other} ->
+        heard(wait)
+    after
+      wait -> if wait == 0, do: [], else: flunk("nothing changed")
+    end
   end
 
   step "Devin streams two messages in one turn", context do
