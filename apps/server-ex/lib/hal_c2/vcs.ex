@@ -1741,6 +1741,17 @@ defmodule HalC2.Vcs do
       (HalC2.Checkpoint.no_checkout?(path) or in_another_checkout?(path, branch))
   end
 
+  @doc """
+  Whether `path`, a thread's worktree of the checkout `cwd` on `branch`, is one that lost
+  its checkout (`leftover?/2`), and not just a folder a thread works in: git still lists
+  it as a worktree of `cwd`, or it is in a folder of the MC's worktrees.
+  """
+  def lost_checkout?(cwd, path, branch) do
+    leftover?(path, branch) and
+      (Enum.any?(HalC2.WorktreeLocation.roots(), &(path != &1 and Workspace.within?(&1, path))) or
+         match?({:ok, _}, linked_worktree(cwd, path)))
+  end
+
   defp in_another_checkout?(path, branch) do
     with {:ok, current} <- Git.ok(path, ~w(branch --show-current)),
          {:ok, tracked} <- Git.ok(path, ~w(ls-files -- .)),
@@ -1753,8 +1764,11 @@ defmodule HalC2.Vcs do
   (`leftover?/2`): the files in it stay as they are, and show as changes to the branch.
   Git only adds a worktree in a folder that is empty, so it is added without files beside
   this one, and its `.git` moved in here. Whatever fails leaves the folder as it was.
+
+  With `fill: true` the branch's files that are not in the folder are checked out into it,
+  for a turn that is to work there: one that fails part-way leaves those it made.
   """
-  def reattach_worktree(cwd, branch, path) do
+  def reattach_worktree(cwd, branch, path, opts \\ []) do
     beside = path <> ".hal-c2-checkout"
     [made, link] = for dir <- [beside, path], do: Path.join(dir, ".git")
     lock = worktree_lock()
@@ -1768,10 +1782,17 @@ defmodule HalC2.Vcs do
     with {:ok, _} <- restore_worktree(cwd, branch, beside, lock: lock, checkout: false) do
       attached =
         with {:ok, _} <- Git.ok(beside, ~w(reset -q)),
-             :ok <- File.rename(made, link),
-             {:error, _} = error <- Git.ok(cwd, ["worktree", "repair", path]) do
-          File.rename(link, made)
-          error
+             :ok <- File.rename(made, link) do
+          with {:ok, _} <- Git.ok(cwd, ["worktree", "repair", path]),
+               {:ok, _} = filled <- if(opts[:fill], do: fill(path), else: {:ok, ""}) do
+            filled
+          else
+            error ->
+              # Git's record goes back with it, for what is cleared below to be this one.
+              File.rename(link, made)
+              Git.run(cwd, ["worktree", "repair", beside])
+              error
+          end
         end
 
       case attached do
@@ -1786,6 +1807,17 @@ defmodule HalC2.Vcs do
           clear_worktree(cwd, beside, branch_made)
           error
       end
+    end
+  end
+
+  # Checks out the files the worktree `path` lacks. Git leaves one that is there alone,
+  # and refuses to go through a link to make one.
+  defp fill(path) do
+    with {:ok, missing} when missing != "" <- Git.ok(path, ~w(ls-files --deleted -z)) do
+      Git.ok(path, @long_paths ++ ~w(checkout-index -q -z --stdin),
+        input: missing,
+        timeout: worktree_timeout()
+      )
     end
   end
 

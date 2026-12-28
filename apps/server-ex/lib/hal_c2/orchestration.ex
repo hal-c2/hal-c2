@@ -3370,7 +3370,9 @@ defmodule HalC2.Orchestration do
 
   @doc """
   Brings back a thread's worktree the storage sweep (or the user) removed, at the same
-  path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). When it cannot, the
+  path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). One whose folder is
+  still there without its checkout gets that again, and the branch's files the folder
+  lacks; what is in it stays (`HalC2.Vcs.reattach_worktree/4`). When it cannot, the
   turn does not start, and the error says so without git's own output. A send that
   would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`). It holds the
   worktree's lease, so it waits for a sweep removing the worktree, and for a terminal
@@ -3406,7 +3408,7 @@ defmodule HalC2.Orchestration do
   @doc """
   `restore_worktree/1` for a rewind that restores files, which also gives a worktree folder
   left without its checkout one again, around the files in it
-  (`HalC2.Vcs.reattach_worktree/3`): `:made`, or `:there` when there was nothing to make.
+  (`HalC2.Vcs.reattach_worktree/4`): `:made`, or `:there` when there was nothing to make.
   """
   @spec restore_checkout(String.t()) :: :made | :there | {:error, map}
   def restore_checkout(thread_id) do
@@ -3434,9 +3436,22 @@ defmodule HalC2.Orchestration do
   defp recreate(thread_id, thread, folder) do
     with %{"worktreePath" => path, "branch" => branch}
          when is_binary(path) and is_binary(branch) <- thread,
-         true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
-         false <- File.exists?(path) do
-      remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+         true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)) do
+      cond do
+        not File.exists?(path) ->
+          remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+
+        # Before anything asks git: a worktree that is whole is all but every one.
+        File.exists?(Path.join(path, ".git")) ->
+          :ok
+
+        (root = project_root(thread["projectId"])) &&
+            HalC2.Vcs.lost_checkout?(root, path, branch) ->
+          remake(thread_id, thread, &HalC2.Vcs.reattach_worktree(&1, &2, &3, fill: true))
+
+        true ->
+          :ok
+      end
     else
       _ -> :ok
     end

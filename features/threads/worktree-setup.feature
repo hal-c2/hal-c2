@@ -341,7 +341,7 @@ Feature: Preparing a new thread's worktree
 
   # Upstream #34894: if a worktree directory lost its .git checkout file on disk, sending a turn
   # failed instead of recreating the worktree, and archive cleanup risked removing non-git folders.
-  @backlog @mc
+  @mc
   Scenario: Sending a turn recreates a worktree folder that lost its checkout while archive keeps non-git leftovers safe
     Given a worktree thread's folder on disk lost its ".git" checkout metadata
     When the user sends a turn in that thread

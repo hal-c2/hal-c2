@@ -1194,6 +1194,56 @@ defmodule HalC2.VcsTest do
       refute Vcs.leftover?(Path.join(repo, "gone"), "left")
     end
 
+    # Upstream #34894.
+    test "gets the branch's files it lacks for a turn, and keeps the ones it has",
+         %{repo: repo, path: path} do
+      add_files(repo)
+      assert {:ok, _} = Vcs.reattach_worktree(repo, "left", path, fill: true)
+      assert File.read!(Path.join(path, "lib/é b.txt")) == "branch\n"
+      assert git!(path, ~w(status --porcelain)) == " M a.txt\n M new.txt\n"
+      assert File.read!(Path.join(path, "new.txt")) == "new\n"
+      assert_alone(repo, path)
+    end
+
+    test "is as it was when its files cannot be checked out",
+         %{repo: repo, path: path, tmp_dir: dir} do
+      add_files(repo)
+      stand_in(Path.join(dir, "git-refusing"), ~s|*"checkout-index"*) exit 1;;|)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+      assert {:error, _} = Vcs.reattach_worktree(repo, "left", path, fill: true)
+      assert_as_it_was(path)
+      refute git!(repo, ~w(worktree list --porcelain)) =~ "refs/heads/left"
+    end
+
+    test "is told from a plain folder a thread works in", %{repo: repo, path: path, tmp_dir: dir} do
+      assert Vcs.lost_checkout?(repo, path, "left")
+      git!(repo, ~w(worktree prune))
+      assert Vcs.lost_checkout?(repo, path, "left")
+      # The folder the MC keeps its worktrees in is none itself.
+      refute Vcs.lost_checkout?(repo, HalC2.WorktreeLocation.default(), "left")
+
+      # Elsewhere, only what git still has as a worktree of the checkout.
+      own = Path.join(dir, "own")
+      git!(repo, ["worktree", "add", "-q", "-b", "own", own])
+      File.rm!(Path.join(own, ".git"))
+      assert Vcs.lost_checkout?(repo, own, "own")
+      git!(repo, ~w(worktree prune))
+      assert Vcs.leftover?(own, "own")
+      refute Vcs.lost_checkout?(repo, own, "own")
+    end
+
+    # The branch gains a file the folder lacks, and one it has its own of.
+    defp add_files(repo) do
+      git!(repo, ~w(worktree prune))
+      git!(repo, ~w(checkout -q left))
+      File.mkdir_p!(Path.join(repo, "lib"))
+      File.write!(Path.join(repo, "lib/é b.txt"), "branch\n")
+      File.write!(Path.join(repo, "new.txt"), "branch\n")
+      git!(repo, ~w(add -A))
+      commit!(repo, "files")
+      git!(repo, ~w(checkout -q main))
+    end
+
     defp assert_as_it_was(path) do
       assert Enum.sort(File.ls!(path)) == ~w(a.txt new.txt)
       assert File.read!(Path.join(path, "a.txt")) == "edited\n"

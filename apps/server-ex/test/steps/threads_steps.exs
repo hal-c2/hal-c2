@@ -5774,6 +5774,76 @@ defmodule HalC2.Steps.Threads do
     |> Map.merge(%{current: title, snapshots: [], launched: false})
   end
 
+  # --- a worktree folder that lost its checkout --------------------------------------
+
+  # What a removal cut short leaves: no `.git`, one of the branch's files gone, and what
+  # the user has there.
+  step "a worktree thread's folder on disk lost its {string} checkout metadata",
+       %{args: [".git"]} = context do
+    context = context |> World.providers() |> World.worktree_thread("Cart taxes")
+    context = context |> Map.put(:lost_checkout, context.worktree) |> lose_checkout()
+    File.rm!(Path.join(context.lost_checkout.path, "README.md"))
+    context
+  end
+
+  step "the user sends a turn in that thread", context do
+    World.finish_turn(context, "Cart taxes", "write tax.txt", 15_000)
+    context
+  end
+
+  step "the MC recreates the missing worktree checkout before running the turn", context do
+    %{path: path, branch: branch} = context.lost_checkout
+    assert [%{"status" => "completed"}] = World.runs(context, "Cart taxes")
+    # The folder is a checkout's top, not a folder inside another one.
+    assert World.git!(path, ~w(rev-parse --show-prefix)) == ""
+    assert World.git!(path, ~w(symbolic-ref --short HEAD)) == branch
+    assert [%{"cwd" => ^path}] = World.codex_requests(context, "thread/start")
+    # The turn found the branch's files there, and the user's own as they were.
+    assert File.exists?(Path.join(path, "README.md"))
+    assert File.read!(Path.join(path, "mine.txt")) == "unsaved\n"
+
+    ref =
+      HalC2.Checkpoint.ref(HalC2.Checkpoint.scope_id(World.thread_id(context, "Cart taxes")), 0)
+
+    assert World.git!(path, ["ls-tree", "--name-only", ref]) =~ "README.md"
+    context
+  end
+
+  # With the cleanup rules at their widest: the thread idle past them, and merged.
+  step "archiving a thread whose path is a non-git leftover folder does not delete that folder",
+       context do
+    context =
+      context
+      |> World.update_settings(%{
+        "storageCleanup" => %{"worktreeAfterDays" => 1, "worktreeKeepWhen" => "tracked-changes"}
+      })
+      |> World.worktree_thread("Cart leftovers")
+      |> World.patch_thread("Cart leftovers", %{"createdAt" => World.iso_from_now(-World.days(9))})
+
+    context = context |> Map.put(:lost_checkout, context.worktree) |> lose_checkout()
+    path = context.lost_checkout.path
+    before = path |> File.ls!() |> Enum.sort()
+    id = World.thread_id(context, "Cart leftovers")
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
+    World.await_row(id, &(&1["archivedAt"] != nil))
+
+    context = World.start_storage_cleanup(context)
+    :ok = HalC2.StorageCleanup.sweep()
+
+    assert %{"outcome" => "kept"} =
+             Enum.find(HalC2.StorageCleanup.report(), &(&1["path"] == path))
+
+    assert path |> File.ls!() |> Enum.sort() == before
+    assert File.read!(Path.join(path, "mine.txt")) == "unsaved\n"
+    context
+  end
+
+  defp lose_checkout(%{lost_checkout: %{path: path}} = context) do
+    File.write!(Path.join(path, "mine.txt"), "unsaved\n")
+    File.rm!(Path.join(path, ".git"))
+    context
+  end
+
   step "the user sends a fresh message in that thread", context do
     for {title, _} <- context.without_worktree, reduce: context do
       context ->
