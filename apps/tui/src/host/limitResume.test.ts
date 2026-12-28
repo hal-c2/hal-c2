@@ -249,6 +249,22 @@ describe("resuming a limited thread", () => {
     host.destroy();
   });
 
+  it("runs on the model just picked, though saving the pick failed", async () => {
+    const { host, override, sent } = await booted();
+    const saved = Promise.withResolvers<number | undefined>();
+    override("setThreadModel", () => saved.promise);
+    host.dispatch("composer.model.select", CODEX);
+    host.dispatch("composer.run.resume", PRESSED);
+    await tick();
+    expect(sent).toEqual([]);
+    saved.reject(new Error("connection lost"));
+    await tick();
+    expect(sent.map(({ to, selection, base }) => [to.id, selection, base])).toEqual([
+      ["t1", expect.objectContaining(CODEX), 3],
+    ]);
+    host.destroy();
+  });
+
   it("says once why it failed, and can be pressed again", async () => {
     const { host, sent, status, notice } = await booted();
     host.dispatch("composer.run.resume", PRESSED);
