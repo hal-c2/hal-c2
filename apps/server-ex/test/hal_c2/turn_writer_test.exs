@@ -11,6 +11,8 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     assert TurnWriter.split_ready("First\n\nSec") == {"First\n\n", "Sec"}
     assert TurnWriter.split_ready("Intro\n\n```ts\nx()\n\n") == {"Intro\n\n", "```ts\nx()\n\n"}
     assert TurnWriter.split_ready("```ts\nx()\n```\nrest") == {"```ts\nx()\n```\n", "rest"}
+    # A block right under a paragraph ends it.
+    assert TurnWriter.split_ready("Run:\n```sh\nls\n") == {"Run:\n", "```sh\nls\n"}
     # A no-break space is content, not a blank line.
     assert TurnWriter.split_ready("a\n \nb") == {"", "a\n \nb"}
   end
@@ -115,6 +117,81 @@ defmodule HalC2.Orchestration.TurnWriterTest do
 
       _ = TurnWriter.flush(state)
       assert text("i1")["text"] == "First\n\nSecond\n\nThi"
+    end
+
+    # Upstream #28221: the last paragraph before a pause stayed hidden until the next began.
+    test "a paused agent's last paragraph is written once, and goes on where it stopped" do
+      state = state("paragraph") |> TurnWriter.buffer("a", "text", "First\n\nSecond.")
+      state = TurnWriter.flush(state, :timer)
+      assert text("i1")["text"] == "First\n\n"
+
+      # Its next look is the throttle's, and one just before the pause is over shows nothing.
+      assert Process.read_timer(state.flush_timer) in 1..400
+      state = state |> later(700) |> TurnWriter.flush(:timer)
+      assert text("i1")["text"] == "First\n\n"
+      assert Process.read_timer(state.flush_timer) in 1..100
+
+      state = state |> later(100) |> TurnWriter.flush(:timer)
+      assert text("i1")["text"] == "First\n\nSecond."
+      # Nothing is held, so nothing ticks.
+      assert %{buffer: buffer, flush_timer: nil} = state
+      assert buffer == %{}
+
+      # It was not over: the rest is appended, held as any unfinished paragraph is.
+      state = state |> TurnWriter.buffer("a", "text", " More") |> later(700)
+      state = TurnWriter.flush(state, :timer)
+      assert text("i1")["text"] == "First\n\nSecond."
+      state = state |> TurnWriter.buffer("a", "text", ".\n\nThi") |> TurnWriter.flush(:timer)
+      assert text("i1")["text"] == "First\n\nSecond. More.\n\n"
+
+      state = TurnWriter.flush(state)
+      assert text("i1")["text"] == "First\n\nSecond. More.\n\nThi"
+      assert state.flush_timer == nil
+    end
+
+    test "a pause does not show a title or an open code block, and does not look again" do
+      for {pending, shown} <- [{"One.\n\n## Plan", "One.\n\n"}, {"\n\n```ts\nx()", "\n\n"}] do
+        before = text("i1")["text"]
+
+        state =
+          state("paragraph")
+          |> TurnWriter.buffer("a", "text", pending)
+          |> later(800)
+          |> TurnWriter.flush(:timer)
+
+        assert text("i1")["text"] == before <> shown
+        assert state.buffer != %{}
+        assert state.flush_timer == nil
+
+        # More text has it looked at again.
+        state = TurnWriter.buffer(state, "a", "text", "\n")
+        assert Process.cancel_timer(state.flush_timer)
+      end
+    end
+
+    test "a command that keeps printing does not hold back a paused paragraph" do
+      _ =
+        state("paragraph")
+        |> TurnWriter.buffer("a", "text", "Running it.")
+        |> later(800)
+        |> TurnWriter.buffer("c", "output", "1\n")
+        |> TurnWriter.flush(:timer)
+
+      assert text("i1")["text"] == "Running it."
+    end
+
+    test "a pause shows nothing in turn mode" do
+      state = state("turn") |> TurnWriter.buffer("a", "text", "One.\n\n") |> later(5_000)
+      state = TurnWriter.flush(state, :timer)
+      assert text("i1")["text"] == ""
+      assert state.flush_timer == nil
+    end
+
+    # `ms` pass: what the writer keeps of its clock is that much older.
+    defp later(state, ms) do
+      if state.flush_timer, do: Process.cancel_timer(state.flush_timer)
+      state = Map.update!(state, :heard_at, &Map.new(&1, fn {key, at} -> {key, at - ms} end))
+      if state[:text_at], do: Map.update!(state, :text_at, &(&1 - ms)), else: state
     end
 
     test "a running command keeps its last 64K and the thread none of it" do

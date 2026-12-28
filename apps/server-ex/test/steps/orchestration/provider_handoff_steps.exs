@@ -496,6 +496,41 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context |> end_turn(thread) |> Map.put(:usage_before, usage)
   end
 
+  step "a thread previously ran turns on one provider that reported turn token usage", context do
+    context = context |> World.running_turn("t1") |> report_usage(160_000)
+    usage = await_usage(context, "t1", 160_000)
+    context |> end_turn("t1") |> Map.put(:usage_before, usage)
+  end
+
+  step "the thread switches to a different provider whose conversation has not reported usage yet",
+       context do
+    context = switch(context, "t1", "claudeAgent", @models["claudeAgent"])
+    assert {:ok, _} = context.reply
+    run(context, "t1", "Carry on")
+  end
+
+  # A client's meter reads the usage of the thread's active provider thread.
+  step "the context meter reflects only the active provider thread's usage instead of the retired provider's count",
+       context do
+    state = World.state(context, "t1")
+    [thread] = HalC2.StreamState.list(state, "thread")
+    run = state |> HalC2.StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
+    provider_threads = state.entities["provider-thread"]
+
+    assert %{"providerInstanceId" => "claudeAgent"} =
+             active = provider_threads[thread["activeProviderThreadId"]]
+
+    assert active["id"] == run["providerThreadId"]
+    assert active["contextUsage"] == nil
+
+    # Codex's count stays Codex's, for when the thread goes back to it.
+    assert [%{"providerInstanceId" => "codex", "contextUsage" => usage}] =
+             provider_threads |> Map.delete(active["id"]) |> Map.values()
+
+    assert usage == context.usage_before
+    context
+  end
+
   step "the user changes {string} to another model on the same provider",
        %{args: [thread]} = context do
     context =

@@ -767,7 +767,7 @@ Feature: Changing model and provider mid-thread
 
   # Upstream #28581: switching a thread to another provider kept showing the retired provider's
   # last turn token usage in the context meter under the new model's name.
-  @backlog @desktop @mc
+  @desktop @mc @backlog-desktop
   Scenario: Switching providers scopes the context meter to the active provider thread
     Given a thread previously ran turns on one provider that reported turn token usage
     When the thread switches to a different provider whose conversation has not reported usage yet

@@ -2288,6 +2288,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
   # Streams `text` for `native` by `method`, then a command's output: both flush
   # together, so the output landing shows the prose write has had its chance.
   defp stream_witnessed(context, native, method, text) do
+    # What is held stays held: a slow machine's wait must not count as the agent's pause.
+    World.put_app_env(:paragraph_pause_ms, :timer.hours(1))
     cmd = "cmd-w#{System.unique_integer([:positive])}"
 
     context
@@ -2304,6 +2306,9 @@ defmodule HalC2.Steps.Orchestration.Runs do
   # A paragraph and a half of assistant text, then a command's output: both are
   # flushed together, so the output being written shows what the text write held back.
   defp stream_text(context) do
+    # What is held stays held: a slow machine's wait must not count as the agent's pause.
+    World.put_app_env(:paragraph_pause_ms, :timer.hours(1))
+
     context
     |> notify("item/started", item("agentMessage", "msg-t"))
     |> notify("item/agentMessage/delta", delta("msg-t", "One.\n\nTw"))
