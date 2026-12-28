@@ -1407,7 +1407,7 @@ step(
 step("the text after it is still bold and red", async (ctx: CommandWorld) => {
   expect(outputRows(ctx)).toEqual(["beforeafter"]);
   const spans = ctx.app!.setup.captureSpans().lines.flatMap((line) => line.spans);
-  const after = spans.filter((span) => /before|after/.test(span.text)).at(-1)!;
+  const after = spans.findLast((span) => /before|after/.test(span.text))!;
   expect(after.text).toContain("after");
   expect(marksOf(after).bold).toBe(true);
   expect(after.fg.slot).toBe(RED);
