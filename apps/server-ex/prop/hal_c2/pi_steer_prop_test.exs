@@ -476,7 +476,7 @@ defmodule HalC2.PiSteerPropTest do
     frequency([
       {4, show_status()},
       {6, {:call, __MODULE__, :let_go, []}},
-      {3, {:call, __MODULE__, :let_go_slowly, [id(next)]}},
+      {8, {:call, __MODULE__, :let_go_slowly, [id(next)]}},
       {4, report_members()},
       {4, {:call, __MODULE__, :leave_members, [id(next)]}},
       {5,
