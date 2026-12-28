@@ -152,6 +152,8 @@ export interface TerminalController {
   readonly visible: () => boolean;
   /** The height the user asked for, or null for the layout's default. */
   readonly preferredRows: () => number | null;
+  /** The thread was deleted: drops its tabs and what is known of its terminals. */
+  readonly forgetThread: (threadId: string) => void;
   /** The selected thread or the window changed. */
   readonly sync: () => void;
   /** Palette commands for the terminal (titles as the palette shows them). */
@@ -1045,6 +1047,12 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     },
     visible,
     preferredRows: () => heightOverride,
+    forgetThread: (threadId) => {
+      updateTabs(threadId, () => null);
+      for (const id of known.get(threadId) ?? []) busy.delete(paneKey(threadId, id));
+      known = new Map([...known].filter(([thread]) => thread !== threadId));
+      update();
+    },
     sync: () => {
       const thread = options.thread();
       const threadId = thread?.threadId ?? null;

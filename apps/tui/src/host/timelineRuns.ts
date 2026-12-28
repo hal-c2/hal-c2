@@ -101,7 +101,7 @@ export const runText = (run: TimelineRun): StyledText => ({
 });
 
 /** The file whose chip is at `column` of `chunks`' text line `row`. */
-function fileAt(chunks: ReadonlyArray<TextChunk>, row: number, column: number) {
+export function fileAt(chunks: ReadonlyArray<TextChunk>, row: number, column: number) {
   let [at, end] = [0, 0];
   for (const part of chunks)
     for (const [index, text] of part.text.split("\n").entries()) {

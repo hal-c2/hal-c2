@@ -2,7 +2,6 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   ThreadId,
-  type ProjectId,
   type PullRequestAction,
   type PullRequestDetail,
   type PullRequestLabelChangeInput,
