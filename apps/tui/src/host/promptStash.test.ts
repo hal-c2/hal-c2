@@ -5,7 +5,16 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { filePromptStash, stashedLabel, type StashedPrompt } from "./promptStash.ts";
+import type { ImageDecoder } from "../composerAttachments.ts";
+import { type Draft, EMPTY_DRAFT } from "./draft.ts";
+import {
+  createPromptStash,
+  filePromptStash,
+  MAX_STASHED,
+  stashedLabel,
+  type PromptStashStore,
+  type StashedPrompt,
+} from "./promptStash.ts";
 
 const folders: string[] = [];
 const folder = () => {
@@ -152,6 +161,74 @@ describe("filePromptStash", () => {
     // The orders did reach what they are for.
     expect(failed).toBeGreaterThan(50);
     expect(during).toBeGreaterThan(100);
+  });
+});
+
+describe("createPromptStash", () => {
+  const decode: ImageDecoder = async () => ({
+    source: new Uint8Array(4),
+    imageWidth: 1,
+    imageHeight: 1,
+  });
+
+  /** A composer over `store`: its draft, what it said last, and a choice from the stash's list. */
+  const composer = (store: PromptStashStore) => {
+    const work: Array<Promise<void>> = [];
+    const at = { draft: EMPTY_DRAFT, said: "" };
+    const prompt = {
+      draft: () => at.draft,
+      set: (update: (draft: Draft) => Draft) => void (at.draft = update(at.draft)),
+      hold: () => () => {},
+      page: false,
+    };
+    const stash = createPromptStash({
+      store,
+      status: (text) => void (at.said = text ?? ""),
+      pick: ({ options, onChoose }) => onChoose(options[0]!.value),
+      nowMs: () => 100,
+      environmentId: () => null,
+      decode,
+      key: () => "Ctrl+S",
+    });
+    return Object.assign(at, {
+      stash: () => stash.stash(prompt),
+      restore: async () => {
+        stash.open(prompt, true, (restoring) => void work.push(restoring));
+        await Promise.all(work.splice(0));
+      },
+    });
+  };
+
+  it("restores a prompt once when one of its images cannot be read", async () => {
+    const dir = folder();
+    const store = filePromptStash(dir);
+    store.add(prompt("look at this", 1, 2), [bytesOf("a", 0), bytesOf("a", 1)]);
+    NodeFS.rmSync(NodePath.join(dir, store.list()[0]!.id, "image-0"));
+    const user = composer(store);
+    await user.restore();
+    expect(user.said).toBe("Restored the stashed prompt, but could not read 0.png.");
+    await user.restore();
+    expect(user.said).toStartWith("Nothing stashed yet.");
+    expect(user.draft.text).toBe("look at this");
+    expect(user.draft.images.map(({ upload }) => upload.name)).toEqual(["1.png"]);
+  });
+
+  it("stashes a prompt though the oldest one cannot be discarded", () => {
+    const files = filePromptStash(folder());
+    for (let at = 0; at < MAX_STASHED; at += 1) files.add(prompt(`prompt ${at}`, at), []);
+    const user = composer({
+      ...files,
+      remove: () => {
+        throw new Error("permission denied");
+      },
+    });
+    user.draft = { ...EMPTY_DRAFT, text: "one more" };
+    user.stash();
+    expect(user.said).toBe(
+      "Stashed the prompt, but could not discard the oldest one: permission denied",
+    );
+    expect(user.draft.text).toBe("");
+    expect(files.list()[0]!.content.text).toBe("one more");
   });
 });
 

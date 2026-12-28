@@ -184,16 +184,15 @@ export function createPromptStash(options: {
           citations: (citations ?? []).map((held) => ({ ...held, id: NodeCrypto.randomUUID() })),
         }),
       );
-      const lost = entry.images.filter((_, at) => read[at]!.status === "rejected");
-      if (lost.length > 0)
-        return status(
-          `Could not restore ${lost.map(({ name }) => name).join(", ")}: the prompt stays stashed too.`,
-          "warning",
-        );
+      // Gone from the stash even when an image could not be read: left there, restoring it again
+      // would give the draft its words and files twice.
       store.remove(id);
-      status("Restored the stashed prompt.", "success");
+      const lost = entry.images.filter((_, at) => read[at]!.status === "rejected");
+      if (lost.length === 0) return status("Restored the stashed prompt.", "success");
+      const names = lost.map(({ name }) => name).join(", ");
+      status(`Restored the stashed prompt, but could not read ${names}.`, "warning");
     } catch (error) {
-      status(`Could not clear this prompt from the stash: ${errorText(error)}`, "error");
+      status(`Restored the prompt, but it is still stashed too: ${errorText(error)}`, "error");
     } finally {
       release();
     }
@@ -232,7 +231,6 @@ export function createPromptStash(options: {
   const stash = (prompt: StashPrompt): boolean => {
     const { images, editing: _editing, ...content } = prompt.draft();
     if (!holdsAnything({ ...content, images })) return false;
-    let over: ReadonlyArray<StashedPrompt>;
     try {
       store.add(
         {
@@ -245,16 +243,26 @@ export function createPromptStash(options: {
           NodeBuffer.Buffer.from(upload.dataUrl.slice(upload.dataUrl.indexOf(",") + 1), "base64"),
         ),
       );
-      over = store.list().slice(MAX_STASHED);
-      for (const { id } of over) store.remove(id);
     } catch (error) {
       status(`Could not stash this prompt: ${errorText(error)}`, "error");
       return true;
     }
     prompt.set(() => EMPTY_DRAFT);
-    if (over.length === 0) status("Stashed the prompt.", "success");
-    else
-      status(`Oldest stashed prompt discarded: the stash holds ${MAX_STASHED} prompts.`, "warning");
+    try {
+      const over = store.list().slice(MAX_STASHED);
+      for (const { id } of over) store.remove(id);
+      if (over.length === 0) status("Stashed the prompt.", "success");
+      else
+        status(
+          `Oldest stashed prompt discarded: the stash holds ${MAX_STASHED} prompts.`,
+          "warning",
+        );
+    } catch (error) {
+      status(
+        `Stashed the prompt, but could not discard the oldest one: ${errorText(error)}`,
+        "warning",
+      );
+    }
     return true;
   };
 
