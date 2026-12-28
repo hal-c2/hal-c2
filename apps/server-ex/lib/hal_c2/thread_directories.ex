@@ -11,10 +11,10 @@ defmodule HalC2.ThreadDirectories do
 
   With `storageCleanup.threadDirectoriesOnMerge` on (it is off by default), `sweep/0`
   deletes a registered directory once every pull request linked to its thread is merged or
-  closed and nothing goes on in the thread, its subagents or its side chats. `judge/2` is the one answer to
-  whether it goes: the list an agent reads and the sweep both ask it, and the sweep asks
-  again right before it deletes. A doubt keeps the directory. Nothing here deletes a
-  directory no thread registered.
+  closed and nothing goes on in the thread, its subagents or its side chats. `judge/2` is
+  the one answer to whether it goes: the list an agent reads and the sweep both ask it, and
+  the sweep asks again right before it deletes. A doubt keeps the directory. Nothing here
+  deletes a directory no thread registered.
   """
 
   require Logger
@@ -161,7 +161,7 @@ defmodule HalC2.ThreadDirectories do
   end
 
   # Holding the lease, so no terminal starts in it. Looking through it takes time, so what
-  # can change meanwhile is asked once more when that is done.
+  # can change meanwhile is asked once more when that is done; tests change it at the event.
   defp clear(record) do
     deadline = System.monotonic_time(:millisecond) + @look_ms
 

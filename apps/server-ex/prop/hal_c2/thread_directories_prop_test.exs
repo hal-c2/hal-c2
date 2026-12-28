@@ -27,8 +27,8 @@ defmodule HalC2.ThreadDirectoriesPropTest do
   @event [:hal_c2, :thread_directories, :judged]
 
   property "a sweep deletes the registered directories nothing keeps, and nothing else",
-    numtests: HalC2.Prop.numtests(100),
-    max_size: 30 do
+    numtests: HalC2.Prop.numtests(200),
+    max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.explain(
@@ -72,7 +72,13 @@ defmodule HalC2.ThreadDirectoriesPropTest do
     Process.put(:outside, outside)
     Process.put(:moved, 0)
 
-    for id <- @threads, do: commit(id, "thread", id, %{"id" => id, "pullRequests" => []})
+    # Most of what keeps a directory is off to start with, so a case gets to each alone.
+    for id <- @threads do
+      commit(id, "thread", id, %{"id" => id})
+      links(id, :over)
+    end
+
+    rule(true)
     lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "t"}
     commit("sub", "thread", "sub", %{"id" => "sub", "lineage" => lineage})
   end
@@ -93,10 +99,10 @@ defmodule HalC2.ThreadDirectoriesPropTest do
       made: 0,
       broken: [],
       registered: %{},
-      links: %{"t" => :none, "u" => :none},
+      links: %{"t" => :over, "u" => :over},
       working: [],
       deleted: [],
-      on: false
+      on: true
     }
 
   def command(_state) do
@@ -106,10 +112,10 @@ defmodule HalC2.ThreadDirectoriesPropTest do
       {1, {:call, __MODULE__, :unregister, [oneof(@threads), oneof(@slots)]}},
       {2, {:call, __MODULE__, :swap, [oneof(@slots), oneof([:dir, :link, :gone])]}},
       {1, {:call, __MODULE__, :break, [oneof(@slots)]}},
-      {4, {:call, __MODULE__, :links, [oneof(["t", "t", "u"]), pull_requests()]}},
-      {2, {:call, __MODULE__, :work, [oneof(["t", "u", "sub"]), oneof([true, false, false])]}},
+      {2, {:call, __MODULE__, :links, [oneof(["t", "t", "u"]), pull_requests()]}},
+      {3, {:call, __MODULE__, :work, [oneof(["t", "u", "sub", "sub"]), oneof([true, false])]}},
       {1, {:call, __MODULE__, :delete, [oneof(@threads)]}},
-      {3, {:call, __MODULE__, :rule, [oneof([true, true, false])]}},
+      {1, {:call, __MODULE__, :rule, [oneof([true, true, false])]}},
       {1, {:call, __MODULE__, :restart_store, []}},
       {6, {:call, __MODULE__, :sweep, [oneof([nil, nil, nil, late()])]}}
     ])
@@ -143,13 +149,13 @@ defmodule HalC2.ThreadDirectoriesPropTest do
   def precondition(state, {:call, _, :delete, [thread]}), do: thread not in state.deleted
   def precondition(_state, _call), do: true
 
-  defp swaps?(state, "a/in", how),
-    do: match?({:dir, _}, state.disk["a"]) and swaps?(state, how, state.disk["a/in"], :at)
+  # Something is there to move away, not through a link, and a link does not follow a link.
+  defp swaps?(state, slot, how) do
+    there = state.disk[slot]
 
-  defp swaps?(state, slot, how), do: swaps?(state, how, state.disk[slot], :at)
-  defp swaps?(_state, _how, nil, :at), do: false
-  defp swaps?(_state, :link, {:link, _}, :at), do: false
-  defp swaps?(_state, _how, _there, :at), do: true
+    there != nil and (slot != "a/in" or match?({:dir, _}, state.disk["a"])) and
+      not (how == :link and match?({:link, _}, there))
+  end
 
   # A directory at its own place, reached through no link.
   defp here?(state, "a/in"),
@@ -177,16 +183,11 @@ defmodule HalC2.ThreadDirectoriesPropTest do
       else: state
   end
 
-  defp changed(state, :swap, [slot, :link]) do
-    # What was in it is still found through the link.
-    inner = {state.disk["a/in"], state.broken}
-    state = put(state, slot, :link)
+  # What was in "a" is still found through the link.
+  defp changed(state, :swap, ["a", :link]),
+    do: put_in(put(state, "a", :link).disk["a/in"], state.disk["a/in"])
 
-    if slot == "a",
-      do: %{state | disk: Map.put(state.disk, "a/in", elem(inner, 0))},
-      else: state
-  end
-
+  defp changed(state, :swap, [slot, :link]), do: put(state, slot, :link)
   defp changed(state, :swap, [slot, :gone]), do: clear(state, slot)
   defp changed(state, :swap, [slot, :dir]), do: put(state, slot, :dir)
   defp changed(state, :break, [slot]), do: %{state | broken: [slot | state.broken]}
