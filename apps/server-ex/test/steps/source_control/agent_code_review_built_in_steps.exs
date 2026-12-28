@@ -19,7 +19,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   alias HalC2.{AgentSandbox, ReviewSandbox, Subprocess}
   alias HalC2.Plugins.ProviderRoutes
   alias HalC2.Steps.SourceControl.AgentCodeReview, as: Review
-  alias HalC2.Test.{BuiltInReview, Dispatcher, Mc, Wait}
+  alias HalC2.Test.{BuiltInReview, Dispatcher, FakeAcp, Mc, Wait}
   alias HalC2.Test.Mc.World
 
   @id "code-review"
@@ -236,6 +236,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
         Map.put(args, "binaryPath", path)
       end
 
+    FakeAcp.services()
     # The background's fakes are run whatever the settings say.
     commands = Application.get_env(:hal_c2, :acp_commands, %{})
     World.put_app_env(:acp_commands, Map.delete(commands, driver))
@@ -268,7 +269,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   # said what it found there. A review anywhere else is as it was.
   def working(%{built_in: true} = context) do
     BuiltInReview.stopped_receipts(context.thread)
-    assert_receive {:model_call, pid, %{body: %{"found" => found}} = call}, 2 * Wait.ms()
+    {pid, %{body: %{"found" => found}} = call} = first_call()
     assert found["in_sandbox"]
     assert %{} = binding = ReviewSandbox.binding(context.thread)
     context = Map.merge(context, %{found: found, call: call, binding: binding})
@@ -279,6 +280,17 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   end
 
   def working(context), do: context
+
+  defp first_call do
+    receive do
+      {:model_call, pid, %{body: %{"found" => _}} = call} -> {pid, call}
+    after
+      2 * Wait.ms() ->
+        reviews = GenServer.call(HalC2Plugins.CodeReview, :snapshot)["reviews"]
+        shown = Enum.map(reviews, &Map.take(&1, ~w(number status error)))
+        flunk("the review's agent called no model: #{inspect(shown)}")
+    end
+  end
 
   # The review's programs on this machine, those kept for the next MC too, and all they
   # started, by pid.
