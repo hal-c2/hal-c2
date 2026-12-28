@@ -266,7 +266,18 @@ export function draftToUpsert(
   // the MC keeps the one it has now, not the copy read when the editor opened.
   let schedule: Record<string, unknown> | null;
   if (draft.scheduleMode === "kept" && draft.keptSchedule !== null) {
-    schedule = webhookEdited(draft.webhook) ? webhookUpsert(current, draft.webhook) : null;
+    const edited = webhookEdited(draft.webhook);
+    // Sending the webhook again would undo the schedule another client gave the task since.
+    if (edited && current !== null && current.type !== "webhook") {
+      return {
+        problem: {
+          title: "The task no longer runs on a webhook",
+          detail:
+            "Its trigger was changed elsewhere, so your webhook changes do not fit it. Close this editor and open the task again to see its trigger.",
+        },
+      };
+    }
+    schedule = edited ? webhookUpsert(current, draft.webhook) : null;
   } else if (draft.scheduleMode === "webhook") {
     // Its signature and URL are the MC's; a new webhook task starts without a signature.
     schedule = webhookUpsert(null, draft.webhook);
@@ -1110,11 +1121,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   };
 
   /** Leaves settings for the thread the saved task runs in, asking first when that loses edits. */
-  const openThread = (open: Editor, threadId: string) => {
-    if (!open.changed) return host.openThread(threadId);
-    host.confirm("Open the thread without saving your changes to this task?", () =>
-      host.openThread(threadId),
-    );
+  const openThread = (open: Editor, threadId: string, projectId: string) => {
+    const leave = () => host.openThread(threadId, projectId);
+    if (!open.changed) return leave();
+    host.confirm("Open the thread without saving your changes to this task?", leave);
   };
 
   /**
@@ -1369,14 +1379,20 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     }
     const task = storedTask(open);
     const posts = task && scheduledTaskThreadMode(task) !== "new_thread" ? task.threadId : null;
-    if (posts && host.store.getState().shell?.threads.some((thread) => thread.id === posts)) {
-      items.push({
-        kind: "row",
-        id: "open-thread",
-        label: "Open thread",
-        value: threadTitle(posts),
-        run: () => openThread(open, posts),
-      });
+    if (task && posts) {
+      const { shell } = host.store.getState();
+      const listed = shell?.threads.find((thread) => thread.id === posts);
+      const projectId = shellProjectKey(open.machineId, task.projectId);
+      // A settled thread the list left out is read once it is opened.
+      if (listed || shell?.settledLeftOut?.some((left) => left.projectId === projectId)) {
+        items.push({
+          kind: "row",
+          id: "open-thread",
+          label: "Open thread",
+          value: listed?.title ?? "",
+          run: () => openThread(open, posts, listed?.projectId ?? projectId),
+        });
+      }
     }
     items.push({
       kind: "row",

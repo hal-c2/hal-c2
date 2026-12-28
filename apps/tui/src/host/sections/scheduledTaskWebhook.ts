@@ -6,14 +6,33 @@ import { printable } from "../../controlCharacters.ts";
 // key that drops a repeated one. The editor keeps the changes, not the trigger it read, so a
 // save leaves what another client changed meanwhile as it is.
 
-/** A filter as one line, as the editor shows and takes it: "body.action equals opened". */
+/**
+ * A filter as one line, as the editor shows and takes it: "body.action equals opened". A value
+ * the line would lose something of (spaces around it, a quote it starts with) is in quotes.
+ */
 export function filterText(filter: ScheduledTaskWebhookFilter): string {
-  const value = typeof filter.value === "string" ? filter.value : (filter.value ?? []).join(", ");
+  const value =
+    typeof filter.value !== "string"
+      ? (filter.value ?? []).join(", ")
+      : filter.value === "" || filter.value !== filter.value.trim() || filter.value.startsWith('"')
+        ? JSON.stringify(filter.value)
+        : filter.value;
   return printable(`${filter.path} ${filter.op}${value === "" ? "" : ` ${value}`}`);
 }
 
 const FILTER = /^(\S+)\s+(equals|notEquals|startsWith|in|exists)(?:\s+(.*))?$/;
 const PATH = /^(body|headers|query)(\.[^.\s]+)*$/;
+
+/** The value a line gives a filter: what is inside its quotes, else the text as it is. */
+function valueOf(text: string): string {
+  if (!text.startsWith('"')) return text;
+  try {
+    const quoted: unknown = JSON.parse(text);
+    return typeof quoted === "string" ? quoted : text;
+  } catch {
+    return text;
+  }
+}
 
 /** The filter a line of text names, or what is wrong with it. */
 export function parseFilter(
@@ -51,7 +70,7 @@ export function parseFilter(
   }
   return value === ""
     ? { problem: `The filter needs a value, such as ${path} ${op} opened.` }
-    : { filter: { path, op, value } };
+    : { filter: { path, op, value: valueOf(value) } };
 }
 
 /** One change to the filters: added (no `from`), changed, or removed (no `to`). */
@@ -71,6 +90,12 @@ export const NO_WEBHOOK_EDITS: WebhookEdits = { filters: [], replayKey: null };
 
 type Schedule = ScheduledTask["schedule"] | null | undefined;
 
+/** By what they hold: two different filters can show the same text. */
+const sameFilter = (a: ScheduledTaskWebhookFilter, b: ScheduledTaskWebhookFilter): boolean =>
+  a.path === b.path &&
+  a.op === b.op &&
+  JSON.stringify(a.value ?? null) === JSON.stringify(b.value ?? null);
+
 /** The trigger's filters with the user's changes made to them. */
 export function editedFilters(
   schedule: Schedule,
@@ -78,8 +103,7 @@ export function editedFilters(
 ): ReadonlyArray<ScheduledTaskWebhookFilter> {
   const filters = schedule?.type === "webhook" ? [...(schedule.filters ?? [])] : [];
   for (const { from, to } of edits.filters) {
-    const at =
-      from === null ? -1 : filters.findIndex((one) => filterText(one) === filterText(from));
+    const at = from === null ? -1 : filters.findIndex((one) => sameFilter(one, from));
     if (at >= 0) filters.splice(at, 1, ...(to === null ? [] : [to]));
     // One removed elsewhere meanwhile: what the user wrote in its place still counts.
     else if (to !== null) filters.push(to);
