@@ -2487,6 +2487,33 @@ defmodule HalC2.Steps.Providers.Cursor do
     {entry, reads.() - before}
   end
 
+  step "a thread is using the Cursor provider", context do
+    context |> signed_in() |> run_on_cursor("full-access")
+  end
+
+  # The provider list a client gets: its slash menu and context meter both read it.
+  step "the client inspects Cursor's advertised slash commands", context do
+    {entry, context} =
+      context |> watch_providers() |> await_entry("cursor", &(&1["status"] == "ready"))
+
+    Map.put(context, :advertised, entry["slashCommands"])
+  end
+
+  # Both send the command as a message, which has to reach Cursor's own compaction.
+  step ~r{^"/compact" is advertised so the slash menu and context-meter compaction action are available$},
+       context do
+    assert [%{"name" => "compact", "description" => description}] = context.advertised
+    assert description =~ "Summarize the conversation"
+
+    Acp.follow_up(context, "Cursor", "/compact")
+    Acp.await_runs(context.threads["Cursor"], 2)
+
+    assert %{"message" => "/compress"} =
+             log(context) |> Enum.filter(&(&1["event"] == "send")) |> List.last()
+
+    context
+  end
+
   step "the MC checks the Cursor provider", context do
     Map.put(context, :catalog_check, catalog_check(context))
   end

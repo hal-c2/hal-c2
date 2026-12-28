@@ -2592,6 +2592,7 @@ defmodule HalC2.Acp do
     entry =
       entry
       |> Map.put("showInteractionModeToggle", true)
+      |> Map.put("slashCommands", if(entry["enabled"], do: [@compact], else: []))
       |> Map.put("workspaceSnapshots", workspaces(id))
 
     account = :persistent_term.get({__MODULE__, id, :account}, nil)

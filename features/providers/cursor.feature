@@ -1018,7 +1018,6 @@ Feature: Cursor
 
   # Upstream #31203: Cursor provider snapshots omitted /compact from advertised slash commands,
   # hiding it from the slash menu and disabling the context-meter compact action.
-  @backlog
   Scenario: Cursor advertises manual compaction in its provider slash commands
     Given a thread is using the Cursor provider
     When the client inspects Cursor's advertised slash commands
