@@ -63,6 +63,25 @@ describe("work a finished turn left running", () => {
     ]);
   });
 
+  it("says a lone pull request watch as it is, and counts one among other work", () => {
+    const watch = {
+      taskId: "1",
+      taskType: "pull_request_watch",
+      description: "Watching pull request #42",
+      awaited: true,
+    } as const;
+    const build = {
+      taskId: "2",
+      taskType: "local_bash",
+      description: "Build",
+      awaited: true,
+    } as const;
+    expect(leftRunning([watch])[0]?.[0]).toBe("Watching pull request #42");
+    expect(leftRunning([watch, build])[0]?.[0]).toBe(
+      "◌ Waiting on 2 background tasks · Watching pull request #42, Build",
+    );
+  });
+
   describe("when it is subagents", () => {
     const worker = (id: string, over: Record<string, unknown>) => ({
       id,

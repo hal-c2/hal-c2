@@ -930,7 +930,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the path is updated and publishing waits for a separate confirmation
 
   # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pasted GitLab URL selects the project on its own host
     Given the user adds a GitLab project
     When the user pastes "https://git.example.org/group/sub/app"

@@ -29,6 +29,33 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     "known to be broken" => {"broken", "Known broken version"}
   }
 
+  step ~r/^the MC was started from (?<place>where the release installer puts it|a release that was put anywhere else|a source checkout)$/,
+       %{args: [place]} = context do
+    case place do
+      "where the release installer puts it" ->
+        release_at(Path.join(HalC2.Paths.data_dir(), "release"))
+
+      "a release that was put anywhere else" ->
+        release_at(Path.join(HalC2.Paths.data_dir(), "elsewhere/release"))
+
+      # As these scenarios run.
+      "a source checkout" ->
+        :ok
+    end
+
+    context
+  end
+
+  step "the MC says its installation is {string}", %{args: [kind]} = context do
+    assert context.server_config["environment"]["installation"] == kind
+    context
+  end
+
+  defp release_at(root) do
+    File.mkdir_p!(root)
+    World.put_app_env(:release_root, root)
+  end
+
   # Grok, enabled and signed out, offering a browser sign-in.
   defp signed_out_grok(ctx, control \\ %{}) do
     ctx = Acp.ready(ctx)

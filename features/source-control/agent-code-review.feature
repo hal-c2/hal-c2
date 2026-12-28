@@ -1351,10 +1351,10 @@ Feature: Agent code review
     # The built-in sandbox: the plugin's "Review sandbox" setting is "os" (Bubblewrap,
     # the default) or "microvm"; "openshell" is the OpenShell sandbox above.
     # Every provider reaches its model only through the MC's per-review CLIProxyAPI
-    # gateway on loopback. The MC carries these (test/hal_c2/review_sandbox_test.exs,
-    # prop/hal_c2/review_sandbox_prop_test.exs,
-    # proof/hal_c2/agent_review_lease_proof_test.exs); their steps are not written yet.
-    @mc @backlog-mc
+    # gateway on loopback. See also test/hal_c2/review_sandbox_test.exs,
+    # prop/hal_c2/review_sandbox_prop_test.exs and
+    # proof/hal_c2/agent_review_lease_proof_test.exs.
+    @mc
     Scenario Outline: A review in the built-in sandbox has none of this machine's agent settings
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And "code-review" reviews with <agent> through the CLIProxyAPI plugin
@@ -1368,7 +1368,7 @@ Feature: Agent code review
         | Gemini |
 
     # test/hal_c2/review_agent_launch_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario Outline: A review in the built-in sandbox is given none of what the user set for its agent
       Given the user's <agent> has an API key, an argument and a variable of its own in Settings
       And pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
@@ -1384,7 +1384,7 @@ Feature: Agent code review
         | Pi          |
 
     # test/hal_c2/code_review_checkout_test.exs, prop/hal_c2/code_review_write_budget_prop_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario: A review in the built-in sandbox can read no other pull request's commits
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #13 of the same repository was reviewed before
@@ -1394,7 +1394,7 @@ Feature: Agent code review
 
     # Git goes into a submodule's folder for a status, and runs what the repository in it
     # names. test/hal_c2/code_review_checkout_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario: A sandboxed agent's repository in a submodule's folder runs nothing on this machine
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And the head of #12 pins the submodule "third_party/lib"
@@ -1404,7 +1404,7 @@ Feature: Agent code review
 
     # A client reads the skills of a thread's folder as the thread is opened, and OpenCode
     # and Pi run what a folder's configuration names. test/hal_c2/opencode_workspace_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario Outline: Opening the thread of a sandboxed review starts no provider in its folder
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And the agent of #12 made the project configuration of <provider> name a program
@@ -1419,7 +1419,7 @@ Feature: Agent code review
 
     # Tried on a Mac, its Seatbelt profile does not hold an agent that works for whoever
     # wrote the pull request. test/hal_c2/review_sandbox_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario Outline: The built-in sandbox holds no review on a Mac
       Given an MC on macOS
       And pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
@@ -1432,13 +1432,13 @@ Feature: Agent code review
         | no other machine of the cluster can open a review's sandbox | the review of #12 is failed saying to choose OpenShell          |
         | a Linux machine of the cluster can open a review's sandbox  | the Linux machine reviews #12                                   |
 
-    @mc @backlog-mc
+    @mc
     Scenario: Cursor cannot review in the built-in sandbox
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       When "code-review" reviews #12 with Cursor
       Then the review of #12 is failed saying Cursor cannot run in the sandbox yet
 
-    @mc @backlog-mc
+    @mc
     Scenario Outline: A review in the built-in sandbox reaches its model through CLIProxyAPI alone
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And "code-review" reviews with <agent> through the CLIProxyAPI plugin
@@ -1452,7 +1452,7 @@ Feature: Agent code review
         | Codex  |
         | Gemini |
 
-    @mc @backlog-mc
+    @mc
     Scenario: A review in the built-in sandbox past its token budget is stopped
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And sandboxed reviews may use 500 tokens
@@ -1463,7 +1463,7 @@ Feature: Agent code review
       And its agent's programs are stopped
 
     # test/hal_c2/review_sandbox_gateway_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario: Hanging up on its model saves a built-in sandboxed review no tokens
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And sandboxed reviews may use 500 tokens
@@ -1472,7 +1472,7 @@ Feature: Agent code review
       Then the review of #12 is failed saying it used up its token budget
 
     # test/hal_c2/review_sandbox_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario: A review in the built-in sandbox has at most 16 model calls open at once
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #12 is being reviewed
@@ -1482,7 +1482,7 @@ Feature: Agent code review
       When one of its calls ends
       Then its agent can make one more
 
-    @mc @backlog-mc
+    @mc
     Scenario Outline: A review in the built-in sandbox that fills the disk is stopped
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #12 is being reviewed
@@ -1501,7 +1501,7 @@ Feature: Agent code review
         | writes what takes over 2 minutes to measure | this machine could not measure it       |
 
     # test/hal_c2/code_review_test.exs
-    @mc @backlog-mc
+    @mc
     Scenario: A review in the built-in sandbox ends with its report
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #12 is being reviewed
@@ -1512,7 +1512,7 @@ Feature: Agent code review
       And its agent's programs are stopped
       And its gateway token no longer reaches CLIProxyAPI
 
-    @mc @backlog-mc
+    @mc
     Scenario: A program a closed built-in sandboxed review starts gets no way out
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And the review of #12 reached its time limit
