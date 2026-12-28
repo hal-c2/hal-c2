@@ -8,6 +8,7 @@ import type { FeatureKit, FeatureWorkspace } from "./kit.ts";
 import { stateOf } from "./linkedPullRequests.ts";
 
 const OLDER = "__older__";
+const AGAIN = "__again__";
 
 /** A pull request is one of a machine (its project's), a host, a repository and a number. */
 export const pullRequestKey = (
@@ -48,16 +49,15 @@ export function searchedPullRequests(
     .map(({ entry, match }) => ({ entry, inDescription: match === null }));
 }
 
-/** What the MC could not read, in its own words. */
+/** What the MC could not read, with its own reason and advice. */
 const unreadOf = ({ errors, providers }: PullRequestListing) =>
   [
-    ...errors.map((error) => `${error.projectTitle} could not be read: ${error.message}`),
-    ...providers.map((provider) =>
-      provider.detail
-        ? `${provider.host} is not set up: ${provider.detail}`
-        : `${provider.host} is not set up.`,
-    ),
-  ].join(" ");
+    ...errors.map(({ projectTitle, message }) => [`${projectTitle} could not be read`, message]),
+    ...providers.map(({ host, detail }) => [`${host} is not set up`, detail ?? ""]),
+  ].map(([what, why]) => ({ what: printable(what!), why: printable(why!) }));
+
+const unreadText = (unread: ReturnType<typeof unreadOf>) =>
+  unread.map(({ what, why }) => (why ? `${what}: ${why}` : `${what}.`)).join(" ");
 
 /**
  * The project's pull requests: the open ones, the closed and merged behind the last row. What is
@@ -76,11 +76,11 @@ export function pullRequestList(
         (listing) => {
           // An unreadable host is never taken for a project with nothing open.
           const unread = unreadOf(listing);
-          if (unread) kit.status(unread, "error");
+          if (unread.length > 0) kit.status(unreadText(unread), "error");
           else if (listing.entries.length === 0)
             kit.status(state === "open" ? "No open pull requests." : "No pull requests.", "info");
-          if (listing.entries.length === 0 && (unread || state === "all")) return;
-          show(workspace, state, listing.entries);
+          if (listing.entries.length === 0 && unread.length === 0 && state === "all") return;
+          show(workspace, state, listing.entries, unread);
         },
         (error: unknown) =>
           kit.status(`Could not list pull requests: ${reasonText(error)}`, "error"),
@@ -92,6 +92,7 @@ export function pullRequestList(
     workspace: FeatureWorkspace,
     state: "open" | "all",
     first: ReadonlyArray<PullRequestListEntry>,
+    unread: ReturnType<typeof unreadOf>,
   ) => {
     const known = new Map(first.map((entry) => [pullRequestKey(entry), entry]));
     let typed = "";
@@ -119,9 +120,18 @@ export function pullRequestList(
           value: pullRequestKey(entry),
         }),
       );
-      return state === "all" || typed !== ""
-        ? rows
-        : [...rows, { label: "Closed and merged too…", value: OLDER }];
+      if (typed !== "") return rows;
+      return [
+        ...rows,
+        // The status line cuts a long reason; under the list it is read whole.
+        ...unread.map(({ what, why }) => ({
+          label: what,
+          description: "try again",
+          detail: why,
+          value: AGAIN,
+        })),
+        ...(state === "all" ? [] : [{ label: "Closed and merged too…", value: OLDER }]),
+      ];
     };
     const refresh = () =>
       update({
@@ -143,8 +153,8 @@ export function pullRequestList(
           for (const entry of listing.entries) known.set(pullRequestKey(entry), entry);
           onlyHost = new Set(listing.entries.map(pullRequestKey));
           answered = query;
-          const unread = unreadOf(listing);
-          if (unread && query === typed) kit.status(unread, "error");
+          const failed = unreadOf(listing);
+          if (failed.length > 0 && query === typed) kit.status(unreadText(failed), "error");
         }
       } catch (error) {
         kit.status(`The search on the host failed: ${reasonText(error)}`, "error");
@@ -168,6 +178,7 @@ export function pullRequestList(
       onClose: () => (typed = ""),
       onChoose: (value) => {
         if (value === OLDER) return list(workspace, "all");
+        if (value === AGAIN) return list(workspace, state);
         const entry = known.get(value);
         if (entry) open(entry, workspace);
       },

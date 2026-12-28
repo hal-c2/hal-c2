@@ -173,6 +173,8 @@ step("the user can still stop the wait from there", async (ctx: World) => {
 const NO_GLAB = "https://gitlab.com/acme/app/-/merge_requests/12: glab is not installed";
 
 step("the MC has no glab command", async (ctx: TurnWorld) => {
+  // Wide enough for the reason to stand on one line.
+  ctx.columns = 160;
   await openTurns(ctx);
 });
 
@@ -193,7 +195,7 @@ step("the request names the missing command and saves no watch", async (ctx: Tur
   await clickText(ctx, "subscribe_pull_request");
   expect(await settle(ctx)).toContain("glab is not installed");
   await settleRun(ctx, "completed", 1);
-  expect(hostState(ctx, "pullRequests")).toBeNull();
+  expect(hostState(ctx, "pullRequests").rows).toEqual([]);
   expect(await settle(ctx)).not.toContain("Watching pull request");
   // The user who asks for the watch themselves reads the same reason, and nothing is watched.
   openPullRequest(ctx, 42);
