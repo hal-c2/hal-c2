@@ -392,6 +392,25 @@ describe("selection and row heights", () => {
       ]);
     });
 
+    it("counts the threads that use a lot only while they are out of sight in it", () => {
+      const heavyUse = { memory: { usedBytes: 9, limitBytes: 10 } } as never;
+      const threads = shell([
+        thread("calm", "p1", running),
+        thread("heavy", "p1", { ...running, heavyUse }),
+        thread("open", "p1", { ...running, heavyUse }),
+      ]);
+      const heavy = (input: Parameters<typeof build>[1]) =>
+        (build(threads, { working: true, ...input })[0] as { heavy?: number }).heavy;
+      expect(heavy({})).toBe(2);
+      // The open thread stays listed under the closed group, and says so itself.
+      expect(heavy({ selected: "open" })).toBe(1);
+      expect(heavy({ expanded: opened })).toBeUndefined();
+      const folder = (closed: string[]) =>
+        build(threads, { closed }).find((row) => row.kind === "folder") as { heavy?: number };
+      expect(folder(["p1"]).heavy).toBe(2);
+      expect(folder([]).heavy).toBeUndefined();
+    });
+
     it("keeps every thread in the inbox while the section is off", () => {
       const threads = [thread("idle", "p1"), thread("busy", "p1", running)];
       expect(ids(build(shell(threads), { working: false }))).toEqual([
