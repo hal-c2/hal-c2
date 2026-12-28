@@ -37,6 +37,9 @@ defmodule HalC2.Test.FakeOp do
   @doc "Every read fails from now on, as a locked account's does."
   def lock(op), do: File.touch!(Path.join(op, "locked"))
 
+  @doc "Reads work again, as they do once the account is unlocked."
+  def unlock(op), do: File.rm_rf!(Path.join(op, "locked"))
+
   @doc "The arguments of each call so far."
   def calls(op) do
     case File.read(Path.join(op, "calls.log")) do
