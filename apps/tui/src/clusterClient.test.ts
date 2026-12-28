@@ -63,6 +63,10 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     clusterStatus: () =>
       status ? Promise.resolve(status()) : Promise.reject(new Error("no cluster")),
+    findThread: (threadId: string) => {
+      calls.push(`find ${threadId}`);
+      return Promise.resolve("open");
+    },
     interrupt: (threadId: string) => {
       calls.push(`interrupt ${threadId}`);
       return Promise.resolve();
@@ -477,6 +481,21 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["interrupt beta"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
+  });
+
+  it("Given a link to a thread no machine lists yet, when it is found on the one the link names, then that machine is asked from then on", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([], []));
+    desktop.pushShell(shell([], []));
+    const made = "made" as Parameters<TuiClient["interrupt"]>[0];
+
+    expect(await client.findThread(made, "env-desktop")).toBe("open");
+    await client.interrupt(made);
+    expect(desktop.calls).toEqual(["find made", "interrupt made"]);
+
+    // One that names no machine asks this one.
+    await client.findThread("other" as typeof made, "");
+    expect(laptop.calls).toEqual(["find other"]);
   });
 
   it("Given a thread on another machine, when a file it shows is saved, then that machine writes it", async () => {

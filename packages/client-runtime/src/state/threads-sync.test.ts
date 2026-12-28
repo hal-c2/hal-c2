@@ -1851,6 +1851,31 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect("is live without data once the server has said it has no such thread", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ completionMarker: true });
+      yield* Queue.offer(harness.inputs, synchronized());
+      const live = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+      expect(Option.isNone(live.data)).toBe(true);
+    }),
+  );
+
+  it.effect("clears a thread whose snapshot says it was deleted", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ cached: BASE_PROJECTION });
+      yield* Queue.offer(harness.inputs, {
+        kind: "snapshot",
+        snapshotSequence: CACHED_SNAPSHOT_SEQUENCE + 1,
+        projection: {
+          ...BASE_PROJECTION,
+          thread: { ...BASE_PROJECTION.thread, deletedAt: BASE_PROJECTION.updatedAt },
+        },
+      } as OrchestrationV2ThreadStreamItem);
+      const gone = yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+      expect(Option.isNone(gone.data)).toBe(true);
+    }),
+  );
+
   it.effect("keeps replayed updates synchronizing until the completion marker arrives", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ cached: BASE_PROJECTION, completionMarker: true });
