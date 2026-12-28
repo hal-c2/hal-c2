@@ -48,7 +48,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   as a launch into a worktree leaves one: the archive cancels it with its preparation
   (upstream #20073). A task the thread delegated through the MC that is still working
   does stop an archive, which would drop its result, until it ends (upstream #26078).
-  Archiving or settling an idle thread stops
+  Archiving or settling an idle thread, or a turn's end settling it, stops
   every provider session it has, saying "Thread archived." or "Thread settled.", and
   leaves no runtime of it running; the session's stop is an outcome only, so a settled
   thread stays settled.
@@ -827,10 +827,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
         do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
         else: checks
 
-    # So does one settled, by the user or the MC: its live session stops saying why,
-    # and the session's stop, an outcome only, leaves it settled.
+    # So does one settled, by the user, the MC or the end of its turn: its live session
+    # stops saying why, and the session's stop, an outcome only, leaves it settled.
     checks =
-      if settled_idle?(state, call, expected),
+      if settled_idle?(state, next, call, expected),
         do: [{tid, released?(tid, before[tid], now[tid], "Thread settled.")} | checks],
         else: checks
 
@@ -889,11 +889,14 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp watermark(_call, _expected, before, visited, _window),
     do: visited == before.fields["lastVisitedAt"]
 
-  defp settled_idle?(state, {:call, _, fun, [tid | _]}, :ok)
+  defp settled_idle?(state, _next, {:call, _, fun, [tid | _]}, :ok)
        when fun in [:settle, :settle_after_turn, :auto_settle],
        do: not state.threads[tid].running
 
-  defp settled_idle?(_state, _call, _expected), do: false
+  defp settled_idle?(_state, next, {:call, _, :steer_queued, [tid | _]}, :ok),
+    do: next.threads[tid].override == "settled"
+
+  defp settled_idle?(_state, _next, _call, _expected), do: false
 
   defp released?(_tid, _before, nil, _reason), do: false
 
@@ -1552,10 +1555,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
     end
   end
 
-  # Whether an archived thread whose turn ended still has a session to stop. The release
-  # runs off the turn's end: it records the sessions stopped, then its runtime goes.
+  # Whether a thread archived, or settled by the turn's end, still has a session to stop.
+  # The release runs off the turn's end: it records the sessions stopped, then its runtime
+  # goes.
   defp releasing?(tid, state, deadline) do
-    if (StreamState.get(state, "thread")[tid] || %{})["archivedAt"] do
+    thread = StreamState.get(state, "thread")[tid] || %{}
+
+    settled? =
+      thread["settledOverride"] == "settled" and
+        Enum.any?(StreamState.list(state, "run"), &(&1["completedAt"] == thread["settledAt"]))
+
+    if thread["archivedAt"] || settled? do
       up? = Enum.any?(StreamState.list(state, "provider-session"), &(&1["status"] != "stopped"))
 
       unless up? do

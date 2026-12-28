@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { projectActionFromFile } from "./projectActions";
+import { projectActionFromFile } from "./projectActions.ts";
 
 test("an action imported from hal-c2.json keeps what it does as its thread settles", () => {
   const tidy = projectActionFromFile("tidy", {

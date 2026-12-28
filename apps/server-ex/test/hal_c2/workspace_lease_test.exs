@@ -79,6 +79,8 @@ defmodule HalC2.WorkspaceLeaseTest do
 
           receive do
             :release -> send(test, {:released, self()})
+          after
+            30_000 -> :ok
           end
         end)
       end)

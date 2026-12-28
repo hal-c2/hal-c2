@@ -671,6 +671,25 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{"worktreePath" => nil} = StreamState.get(state, "thread")[thread_id]
   end
 
+  test "a setup script whose terminal the user restarts has ended", %{repo: repo} do
+    blocking_setup(repo, "sleep 30")
+    thread_id = launch("list the files")
+    %{"worktreePath" => path, "setupScript" => script} = await_running_script(thread_id)
+
+    {:ok, _} =
+      HalC2.Terminal.restart(%{
+        "threadId" => thread_id,
+        "terminalId" => script["terminalId"],
+        "cwd" => path,
+        "cols" => 80,
+        "rows" => 24
+      })
+
+    assert %{"stages" => stages} = await_phase(thread_id, "failed")
+    assert %{"status" => "failed"} = Enum.find(stages, &(&1["id"] == "setup-script"))
+    {:ok, nil} = HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true})
+  end
+
   # hal-c2/hal-c2#2796: the folder was free when the setup claimed it, and another process
   # registered a worktree there before the setup's own add.
   test "a cancel leaves a worktree another process registered in the claimed folder", %{
