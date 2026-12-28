@@ -688,7 +688,7 @@ export function updatesSection(
       callOffRetry = null;
       stopFollowingConnection?.();
       stopFollowingConnection = null;
-      for (const id of [...waits.keys()]) callOffWait(id);
+      for (const id of waits.keys()) callOffWait(id);
       away.clear();
       stopFollowingProviders?.();
       stopFollowingProviders = undefined;
