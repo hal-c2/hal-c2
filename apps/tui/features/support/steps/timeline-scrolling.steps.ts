@@ -440,11 +440,11 @@ step('"Scroll to end" is no longer offered', async (ctx: ScrollWorld) => {
 
 // --- the newest turns ------------------------------------------------------------------
 
-// A client's window holds the newest runs with about 200 turn items between them
-// (client-runtime's THREAD_WINDOW_ITEMS): fifteen runs of twenty commands are more.
+// A client's window holds the newest runs with about 150 turn items between them
+// (client-runtime's THREAD_WINDOW_ITEMS): fifteen runs of fifteen commands are more.
 const RUNS = 15;
-const COMMANDS_PER_RUN = 20;
-const WINDOW_ITEMS = 200;
+const COMMANDS_PER_RUN = 15;
+const WINDOW_ITEMS = 150;
 
 step("the thread has more turns than a client loads at once", async (ctx: SyncWorld) => {
   for (let run = 0; run < RUNS; run += 1) {
@@ -459,12 +459,12 @@ step("the user opens it again", async (ctx: SyncWorld) => {
 
 step("the client asks its MC for the newest turns only", (ctx: SyncWorld) => {
   const asked = ctx.synced!.mc.subs.at(-1)!;
-  expect(asked.window).toEqual({ items: WINDOW_ITEMS });
+  expect(asked.window).toEqual({ items: WINDOW_ITEMS, partial: true });
 });
 
 step("only those turns are sent and shown", (ctx: SyncWorld) => {
   const asked = ctx.synced!.mc.subs.at(-1)!;
-  // Ten runs of twenty make the 200 items; the five before them stay with the MC.
+  // Ten runs of fifteen make the 150 items; the five before them stay with the MC.
   expect(asked.floor).toBe(RUNS - WINDOW_ITEMS / COMMANDS_PER_RUN + 1);
   const sent = asked.rows!.filter((row) => row.startsWith("turn-item:"));
   expect(sent).toHaveLength(WINDOW_ITEMS);
