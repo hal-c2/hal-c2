@@ -190,7 +190,7 @@ Feature: Archiving and deleting threads
     Then the thread and its worktree are deleted without a question
 
   # Upstream #23900: the worktree was counted as the subagent's and left behind.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread whose subagents shared its worktree removes the worktree
     Given "Old spike" and the subagents it started are the only threads using its worktree
     And the user chose to always remove orphaned worktrees
