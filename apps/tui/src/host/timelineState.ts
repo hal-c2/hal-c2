@@ -825,7 +825,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
               ? 0
               : 1000 - ((((input.nowMs - Date.parse(workingFrom!)) % 1000) + 1000) % 1000),
           text: workingText(
-            (detail as OrchestrationThread & TuiThreadExtras).runStop,
+            detail as OrchestrationThread & TuiThreadExtras,
             elapsed,
             palette,
             keyName,
@@ -955,9 +955,10 @@ function workLeftRunning(
 /**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
+ * A turn with nothing left but its subagents names them.
  */
 function workingText(
-  stop: TuiThreadExtras["runStop"],
+  { runStop: stop, awaitedSubagents }: TuiThreadExtras,
   elapsed: number | null,
   palette: Palette,
   keyName: KeyNameOf,
@@ -978,6 +979,14 @@ function workingText(
   }
   if (stop)
     return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
+  if (awaitedSubagents) {
+    const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
+    const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
+    return styled(
+      chunk("● ", { fg: palette.accent }),
+      chunk(`Waiting on ${named}${time}`, { fg: palette.dim }),
+    );
+  }
   return styled(
     chunk("● ", { fg: palette.accent }),
     elapsed === null

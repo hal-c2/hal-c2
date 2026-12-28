@@ -1570,7 +1570,7 @@ Feature: Plans and subagents
     Then its model appears with the effort chosen for that task
 
   # Upstream #36334: a parent waiting for foreground subagents says so.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: A parent waiting for foreground subagents says so
     Given the parent's only remaining activity is waiting for foreground subagents
     When the user reads the running thread

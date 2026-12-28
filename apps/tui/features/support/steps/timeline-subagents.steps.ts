@@ -584,6 +584,47 @@ step(
   },
 );
 
+// --- a turn that only waits for its subagents ---------------------------------------------
+
+step(
+  "the parent's only remaining activity is waiting for foreground subagents",
+  async (ctx: TurnWorld) => {
+    await startRun(ctx, 12);
+    await addItem(ctx, "assistant_message", { text: "Dispatching three subagents." });
+    for (const n of [1, 2, 3]) {
+      await addItem(ctx, "subagent", {
+        ...SUBAGENT,
+        subagentId: `task-${n}`,
+        origin: "provider_native",
+        title: `Reader ${n}`,
+        progress: null,
+        result: null,
+        status: n === 2 ? "completed" : "running",
+      });
+    }
+  },
+);
+
+step("the user reads the running thread", async (ctx: TurnWorld) => {
+  expect(openThreadId(ctx)).toBe("t1");
+  expect(hostState(ctx, "timeline").working).not.toBeNull();
+});
+
+step(
+  "the activity names the wait for subagents instead of showing Thinking",
+  async (ctx: TurnWorld) => {
+    const waiting = await snapshot(ctx);
+    expect(waiting).toContain("● Waiting on 2 subagents · 12s");
+    expect(waiting).not.toContain("Thinking");
+    expect(waiting).not.toContain("Working for");
+    // Once the parent does something of its own again, that is its activity.
+    await addCommand(ctx, 1, "running");
+    const working = await snapshot(ctx);
+    expect(working).not.toContain("Waiting on");
+    expect(working).toContain("Working for 12s");
+  },
+);
+
 step("the subagent's row is shown", async (ctx: TurnWorld) => {
   const row = lastOf(ctx, "work")
     .lines.map((line) => plain(line.text))

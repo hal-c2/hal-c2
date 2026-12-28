@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import {
+  awaitedSubagentsOf,
   continueWorkingSince,
   presentTuiShell,
   compactsRun,
@@ -835,6 +836,28 @@ describe("orchestration V2 TUI presentation", () => {
       unresponsive: true,
     });
     expect(stopOf("interrupted", "2026-08-11T10:00:15.000Z")).toBeUndefined();
+  });
+
+  it("waits for the subagents at the end of the running turn, not for ones it works beside", () => {
+    const run = (status: string) => ({ id: "run-1", status });
+    const agent = (id: string, status = "running", runId = "run-1") => ({
+      type: "subagent",
+      subagentId: id,
+      status,
+      runId,
+    });
+    const command = { type: "command_execution", status: "running", runId: "run-1" };
+    const awaited = (turnItems: object[], status = "running", subagents: object[] = []) =>
+      awaitedSubagentsOf({ runs: [run(status)], turnItems, subagents } as never);
+
+    expect(awaited([command, agent("a"), agent("b", "completed"), agent("c", "waiting")])).toBe(2);
+    expect(awaited([agent("a"), command])).toBe(0);
+    expect(awaited([agent("a", "completed")])).toBe(0);
+    expect(awaited([agent("a")], "completed")).toBe(0);
+    expect(awaited([agent("old", "running", "run-0")])).toBe(0);
+    const wake = (completionWake: string) => [{ id: "a", completionWake }];
+    expect(awaited([agent("a")], "running", wake("always"))).toBe(0);
+    expect(awaited([agent("a")], "running", wake("settled_only"))).toBe(1);
   });
 
   describe("a notice's actions", () => {

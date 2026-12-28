@@ -1,4 +1,5 @@
 import {
+  isOrchestrationV2WorkActive,
   type OrchestrationShellSnapshot,
   type OrchestrationThread,
   type OrchestrationThreadActivity,
@@ -881,6 +882,8 @@ export interface TuiThreadExtras {
    * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
    */
   readonly runStop?: TuiRunStop;
+  /** Subagents the running turn waits for, having done nothing since it started them. */
+  readonly awaitedSubagents?: number;
   /** Why a starting session has not started work yet. */
   readonly startingAs?: StartingState;
   /** The latest run failed on a usage limit. */
@@ -919,6 +922,30 @@ export function runStopOf(
         runId: request.runId!,
         unresponsive: request.unresponsiveAt !== undefined,
       };
+}
+
+/**
+ * How many subagents the active run waits for: the ones still working at its very end
+ * (upstream #36334). Anything the run did after them says it works on beside them, and one
+ * delegated to report back later (`completionWake` "always") is not waited for at all.
+ */
+export function awaitedSubagentsOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "subagents">,
+): number {
+  const run = projection.runs.findLast((candidate) => NOTICE_RUN_WORKING.has(candidate.status));
+  if (!run) return 0;
+  const ofRun = projection.turnItems.filter((item) => item.runId === run.id);
+  const tail = ofRun.slice(ofRun.findLastIndex((item) => item.type !== "subagent") + 1);
+  return tail.filter(
+    (item) =>
+      isOrchestrationV2WorkActive(item.status) &&
+      !projection.subagents.some(
+        (agent) =>
+          item.type === "subagent" &&
+          agent.id === item.subagentId &&
+          agent.completionWake === "always",
+      ),
+  ).length;
 }
 
 function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
@@ -1270,6 +1297,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   });
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
+  const awaitedSubagents = awaitedSubagentsOf(projection);
   const runtime = deriveThreadRuntime(settled);
   // The run Send now names (the session's active turn), so the label and the skip agree.
   const compacting = compactsRun(
@@ -1492,6 +1520,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { queueHeld: true as const }
       : {}),
     ...(runStop === null ? {} : { runStop }),
+    ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
     ...(startingAs === null ? {} : { startingAs }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
