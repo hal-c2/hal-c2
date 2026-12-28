@@ -49,6 +49,8 @@ defmodule HalC2.WorktreeSetup do
   # How long a shell's startup may take before the script has begun. A script that has
   # begun may take as long as it likes.
   @start_timeout 60_000
+  # A killed process is gone at once, unless it is in native code.
+  @killed_within 5_000
   # The escape sequences of ECMA-48: colours and cursor movement (CSI, whose parameters may
   # hold colons), titles and other strings, and the short ones (DEC's save and restore).
   # Then whatever control characters are left.
@@ -916,12 +918,8 @@ defmodule HalC2.WorktreeSetup do
   defp stop_process(nil), do: :ok
 
   defp stop_process(pid) do
-    ref = Process.monitor(pid)
     Process.exit(pid, :kill)
-
-    receive do
-      {:DOWN, ^ref, _, _, _} -> :ok
-    end
+    await_exit(pid, @killed_within)
   end
 
   defp await_exit(pid, timeout \\ :infinity)

@@ -90,6 +90,8 @@ defmodule HalC2.DelegationProofTest do
         "reads which of the caller's tasks a name the agent gave means; changes nothing",
       "HalC2.Orchestration.Delegation.running_next/0" =>
         "the hint a result of a task still working carries; changes nothing",
+      "HalC2.Orchestration.Delegation.worktree_missing_next/0" =>
+        "the hint for a message to a thread whose worktree could not be set up; changes nothing",
       "HalC2.Orchestration.Delegation.model_options/2" =>
         "filters a selection's options by its model; changes nothing",
       "HalC2.Orchestration.Delegation.model_advertised/3" =>
