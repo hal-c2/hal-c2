@@ -65,5 +65,66 @@
       "additionalProperties": false
     },
     "_meta": { "anthropic/alwaysLoad": true }
+  },
+  {
+    "name": "hal_c2_directory_register",
+    "description": "Register an absolute directory this thread made outside its worktree and $TMPDIR, such as a build target on another drive, so HAL-C2 knows whose it is. Register a directory of the thread's own only, never one that holds the user's files: when the user has turned the rule on, HAL-C2 deletes it with everything in it once every pull request linked to this thread is merged or closed and nothing is running. hal_c2_directory_list says what will go. The worktree and $TMPDIR are known without registering. Refused, with the reason: a home folder, a folder of HAL-C2, a project's checkout or anything in or around one, a mount point, another user's directory, and one that overlaps a directory of another thread. Requires a full-access/default calling thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The directory's absolute path. It must exist. Links are resolved."
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_directory_unregister",
+    "description": "Take back this thread's registration of a directory (hal_c2_directory_register). It deletes nothing: the directory stays, and HAL-C2 will not delete it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The directory's absolute path."
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_directory_list",
+    "description": "List a thread's directories with their sizes: its worktree, its $TMPDIR and those it registered. For each registered one, willGo says whether HAL-C2 deletes it at its next cleanup, and keptBecause why not. Omit threadId for this thread, or pass allThreads for the registered directories of every thread. Pass paths to ask what is known of those folders instead: one no thread registered has kind unknown and is never deleted by HAL-C2, nor should you delete it without asking the user. sizeBytes is null when a directory was too big to measure in time.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allThreads": {
+          "type": "boolean"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "description": "Absolute paths to ask about."
+        }
+      },
+      "additionalProperties": true
+    }
   }
 ]

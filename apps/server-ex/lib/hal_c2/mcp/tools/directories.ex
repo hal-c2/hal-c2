@@ -1,0 +1,135 @@
+defmodule HalC2.Mcp.Tools.Directories do
+  @moduledoc """
+  MCP tools that say what a thread keeps on disk and what may go (`HalC2.Mcp.Tools`): its
+  worktree, its temporary folder and the directories it registered
+  (`HalC2.ThreadDirectories`). No tool here deletes anything.
+  """
+
+  import HalC2.Mcp.Tools, only: [live: 1, named_thread: 3, unrestricted: 2]
+
+  alias HalC2.ThreadDirectories
+
+  @tools ~w(hal_c2_directory_register hal_c2_directory_unregister hal_c2_directory_list)
+  # The sizes one list measures share this long; what is left has none.
+  @measure_ms 30_000
+  @max_paths 50
+
+  def tools, do: @tools
+
+  # A registered directory may be deleted later by the MC, outside any sandbox or approval
+  # the agent works under, so only an agent that could delete it itself may register one.
+  def run("hal_c2_directory_register", %{"path" => path}, %{row: me} = caller) do
+    with :ok <-
+           unrestricted(caller, "Registering a directory needs a full-access/default thread."),
+         :ok <- live(caller),
+         :ok <- uncontained(me),
+         {:ok, path} <- ThreadDirectories.register(me["id"], path) do
+      {:ok, %{"path" => path, "registered" => true}}
+    else
+      {:error, reason} -> refused("#{inspect(path)} was not registered: #{reason}.")
+      error -> error
+    end
+  end
+
+  def run("hal_c2_directory_unregister", %{"path" => path}, %{row: me} = caller) do
+    with :ok <- live(caller),
+         {:ok, path} <- ThreadDirectories.unregister(me["id"], path) do
+      {:ok, %{"path" => path, "registered" => false}}
+    else
+      {:error, reason} -> refused("Nothing was taken back for #{inspect(path)}: #{reason}.")
+      error -> error
+    end
+  end
+
+  def run("hal_c2_directory_list", %{"paths" => [_ | _] = paths}, %{row: me}) do
+    if length(paths) <= @max_paths and Enum.all?(paths, &absolute?/1),
+      do: listed(for path <- paths, do: {:asked, path, me}),
+      else: refused("paths takes up to #{@max_paths} absolute paths.")
+  end
+
+  def run("hal_c2_directory_list", %{"allThreads" => true}, %{row: me}) do
+    listed(
+      for record <- ThreadDirectories.all(),
+          match?({:ok, _}, named_thread(me, record.thread_id, :look)),
+          do: {:registered, record}
+    )
+  end
+
+  def run("hal_c2_directory_list", args, %{row: me}) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :look) do
+      own =
+        for {kind, path} <- ThreadDirectories.own(row),
+            File.dir?(path),
+            do: {kind, row["id"], path}
+
+      listed(own ++ for(record <- ThreadDirectories.of(row["id"]), do: {:registered, record}))
+    end
+  end
+
+  def run(_name, _args, _caller), do: refused("path is required.")
+
+  defp refused(message), do: {:error, "invalid_request", message}
+
+  defp absolute?(path),
+    do: is_binary(path) and String.valid?(path) and Path.type(path) == :absolute
+
+  defp uncontained(me) do
+    if HalC2.Mcp.Tools.Secrets.contained?(me),
+      do: {:error, "capability_denied", "An agent in a sandbox cannot register a directory."},
+      else: :ok
+  end
+
+  defp listed(items) do
+    deadline = System.monotonic_time(:millisecond) + @measure_ms
+    entries = Enum.map(items, &entry(&1, deadline))
+    sizes = for %{"sizeBytes" => size} when is_integer(size) <- entries, do: size
+    {:ok, %{"directories" => entries, "totalBytes" => Enum.sum(sizes)}}
+  end
+
+  defp entry({:registered, record}, deadline) do
+    {size, reason} = ThreadDirectories.judge(record, deadline)
+
+    %{
+      "path" => record.path,
+      "kind" => "registered",
+      "threadId" => record.thread_id,
+      "sizeBytes" => size,
+      "willGo" => reason == nil,
+      "keptBecause" => reason
+    }
+  end
+
+  defp entry({:asked, path, me}, deadline) do
+    # A thread the caller may not look at is not told of: the folder is then unknown to it.
+    known = fn id -> match?({:ok, _}, named_thread(me, id, :look)) end
+
+    case ThreadDirectories.holder(path) do
+      {:registered, record} ->
+        if known.(record.thread_id), do: entry({:registered, record}, deadline)
+
+      {kind, id, dir} ->
+        if known.(id), do: entry({kind, id, dir}, deadline)
+
+      nil ->
+        nil
+    end || unknown(path)
+  end
+
+  defp entry({kind, id, path}, deadline) do
+    %{
+      "path" => path,
+      "kind" => Atom.to_string(kind),
+      "threadId" => id,
+      "sizeBytes" => ThreadDirectories.size(path, deadline)
+    }
+  end
+
+  defp unknown(path) do
+    %{
+      "path" => path,
+      "kind" => "unknown",
+      "willGo" => false,
+      "keptBecause" => "no thread registered it"
+    }
+  end
+end

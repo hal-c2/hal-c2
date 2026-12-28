@@ -41,6 +41,8 @@
 #   https://github.com/pingdotgg/t3code/pull/26593
 #   https://github.com/pingdotgg/t3code/pull/35397
 #   https://github.com/pingdotgg/t3code/pull/24963
+#   https://github.com/hal-c2/hal-c2/issues/3996
+#   apps/server-ex/lib/hal_c2/thread_directories.ex (registered directories)
 
 Feature: Storage cleanup
   The MC can remove worktrees and old files it created so disk use does not
@@ -687,6 +689,157 @@ Feature: Storage cleanup
       And an idle thread failed on a usage limit six days ago with its reset five days overdue and recovery unarmed
       When the MC sweeps storage
       Then the stale worktree is removed instead of being held as pending work
+
+  # Issue #3996: an agent's build directories on another drive filled it, and nothing knew whose they were.
+  Rule: A thread's directories are known, and go once its work is over
+
+    @mc
+    Scenario: An agent registers a directory to its thread
+      Given a thread "build" whose agent is at work in a worktree
+      When its agent registers a directory holding 3 files of 1,000 bytes
+      Then the thread's directories are its worktree, its temporary folder and the registered one
+      And the registered one's size counts at least those 3,000 bytes
+      And registering it again changes nothing
+
+    @mc
+    Scenario: Taking a registration back deletes nothing
+      Given a thread "build" whose agent registered a directory with a file in it
+      When its agent takes the registration back
+      Then the directory is no longer among the thread's directories
+      And the directory still holds its file
+
+    @mc
+    Scenario Outline: A directory that is not the thread's own is refused
+      Given a thread "build" whose agent is at work in a worktree
+      When its agent tries to register <directory>
+      Then the registration is refused because <reason>
+      And nothing is registered
+
+      Examples:
+        | directory                                        | reason                                     |
+        | the root of the filesystem                       | it is the root of the filesystem           |
+        | the user's home folder                           | it is a home folder                        |
+        | the folder holding the user's home folder        | it holds a home folder                     |
+        | the MC's data folder                             | it belongs to HAL-C2                       |
+        | the folder holding the MC's folders              | it holds a folder of HAL-C2                |
+        | the installed MC's data folder                   | it belongs to HAL-C2                       |
+        | the project's checkout                           | it is a project's checkout                 |
+        | the folder holding the project's checkout        | it holds a project's checkout              |
+        | a link to the project's checkout                 | it is a project's checkout                 |
+        | a mount point                                    | it is a mount point                        |
+        | a directory of another user                      | it belongs to another user                 |
+        | a directory inside one another thread registered | it overlaps a directory of another thread  |
+        | a directory holding another thread's worktree    | it overlaps a directory of another thread  |
+        | a file                                           | it is not a directory                      |
+        | a relative path                                  | it is not an absolute path                 |
+
+    @mc
+    Scenario: Registered directories go once every linked pull request is merged or closed
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      When the MC sweeps storage
+      Then the registered directory is deleted
+      And it is no longer among the thread's directories
+
+    @mc
+    Scenario: The rule is off until the user turns it on, and what would go can be read first
+      Given an idle thread "build" with a registered directory, a merged pull request and a closed one
+      When the MC sweeps storage
+      Then the registered directory is kept with its files
+      And the list says it stays because the rule is off
+      When the user turns on deleting registered directories before the next sweep
+      Then the list says the registered directory will go
+
+    @mc
+    Scenario Outline: A registered directory stays while something may still need it
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      But <exception>
+      When the MC sweeps storage
+      Then the registered directory is kept with its files
+      And the list says it stays because <reason>
+
+      Examples:
+        | exception                                           | reason                                          |
+        | a third linked pull request is open                 | a linked pull request is not merged or closed   |
+        | the thread has no linked pull request               | the thread has no linked pull request           |
+        | the thread's agent is at work                       | the thread still has work                       |
+        | the thread waits on a background command            | the thread still has work                       |
+        | a subagent of the thread is at work                 | the thread still has work                       |
+        | a terminal is open in the directory                 | a terminal is open in it                        |
+        | the directory is a git checkout with changes        | a git checkout in it has changes                |
+        | the directory holds a git checkout with a commit not pushed anywhere | a git checkout in it has unpushed commits |
+        | another directory took its place                    | another directory took its place                |
+        | a link took its place                               | it is no longer a directory                     |
+        | the folder holding it became a project              | it is inside a project's checkout               |
+
+    @mc
+    Scenario: Deleting a registered directory leaves what its links lead to
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      But the directory holds a link to a folder outside it
+      When the MC sweeps storage
+      Then the registered directory is deleted
+      And the folder outside it still holds its files
+
+    @mc
+    Scenario: A folder nobody registered is unknown and stays
+      Given the user turned on deleting registered directories
+      And an idle thread "build" with a registered directory, a merged pull request and a closed one
+      And a folder beside it that no thread registered
+      When an agent asks about both folders
+      Then the one beside it is unknown and will not go
+      When the MC sweeps storage
+      Then the registered directory is deleted
+      And the folder beside it still holds its files
+
+    @mc @backlog
+    Scenario: An agent reads the free space of each drive that holds a thread's directories
+      Given a thread "build" whose agent registered a directory with a file in it
+      When its agent lists the drives
+      Then the drive holding the registered directory is listed with its size and free space
+
+    @mc @backlog
+    Scenario: A drive falling below its limit wakes the thread that asked, once
+      Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
+      And a thread "other" that did not ask
+      When the drive falls to 40 GB free, and then to 30 GB
+      Then "build" was woken once, told of the drive, its 40 GB free and the limit
+      And "other" was not woken
+      When the drive recovers to 90 GB free and falls to 20 GB
+      Then "build" was woken a second time
+
+    @mc @backlog
+    Scenario: A thread that stops watching a drive is left alone
+      Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
+      When its agent stops watching the drive
+      And the drive falls to 40 GB free
+      Then "build" was not woken
+
+    @shared @backlog
+    Scenario: The user turns the rule for registered directories on
+      Given the rule deleting registered directories is off
+      When the user turns it on in storage settings
+      Then the machine deletes a thread's registered directories once its pull requests are merged or closed
+
+    @shared @backlog
+    Scenario: Storage settings list which registered directories will go
+      Given one registered directory that will go and one that stays
+      When the user opens storage settings
+      Then each shows its thread, its size and whether it will go
+      And the one that stays says why
+
+    @shared @backlog
+    Scenario: A thread shows the total size of its directories
+      Given a thread with a worktree of 2 GB and a registered directory of 5 GB
+      When the user opens the thread's details
+      Then they say its directories take 7 GB
+
+    @shared @backlog
+    Scenario: A drive below its limit shows on every client
+      Given a drive with a limit of 50 GB
+      When it falls to 40 GB free
+      Then the user sees which machine's drive is low and that it has 40 GB free
 
   Rule: Storage settings
 

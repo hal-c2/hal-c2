@@ -3,8 +3,8 @@ defmodule HalC2.Mcp.Tools do
   The tools of the `hal-c2` MCP server (`HalC2.Mcp`), each acting as the thread whose
   agent called it. Definitions come from `priv/mcp_tools.json` and, for moving threads
   between machines, `priv/mcp_mc_tools.json`; only the tools implemented here and in the
-  area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `PullRequests`, `Pages`
-  and `Secrets`), which share the access helpers below, are advertised.
+  area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `PullRequests`, `Pages`,
+  `Secrets` and `Directories`), which share the access helpers below, are advertised.
 
   The access rules: a caller reaches the threads of every project of this MC, bar a
   few callers and threads kept to their project (`reach/3`); a list or search starts
@@ -27,7 +27,8 @@ defmodule HalC2.Mcp.Tools do
     HalC2.Mcp.Tools.Projects,
     HalC2.Mcp.Tools.PullRequests,
     HalC2.Mcp.Tools.Pages,
-    HalC2.Mcp.Tools.Secrets
+    HalC2.Mcp.Tools.Secrets,
+    HalC2.Mcp.Tools.Directories
   ]
 
   @delegation ~w(delegate_task task_status task_cancel)
@@ -66,7 +67,8 @@ defmodule HalC2.Mcp.Tools do
                 hal_c2_queue_list hal_c2_queue_read list_thread_pull_requests
                 list_pull_request_subscriptions
                 hal_c2_page_list hal_c2_page_read hal_c2_page_search
-                hal_c2_page_links hal_c2_space_dead_links send_to_user)
+                hal_c2_page_links hal_c2_space_dead_links send_to_user
+                hal_c2_directory_list)
 
   @doc "The read-only tools' Claude names, of those this MC advertises."
   @spec read_only_allowed() :: [String.t()]
