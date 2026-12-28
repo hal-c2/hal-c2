@@ -108,23 +108,26 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     const where = workspace.cwd;
     /** Another checkout's branch: git refuses to switch to it here, so the thread goes there. */
     const elsewhere = (ref: VcsRef) => !ref.current && !!ref.worktreePath;
-    const moveTo = (ref: VcsRef) => {
+    const moveTo = async (ref: VcsRef) => {
       const project = store
         .getState()
         .shell?.projects.find((candidate) => candidate.id === workspace.projectId);
+      const folder = project?.workspaceRoot ?? where;
+      // The menu lists the branches as the thread's checkout has them, and only a list from
+      // the project's folder says which one is out there.
+      const inProject = workspace.worktree
+        ? (await client.listRefs(folder)).refs.find((candidate) => candidate.name === ref.name)
+        : ref;
       const { nextWorktreePath } = resolveBranchSelectionTarget({
-        activeProjectCwd: project?.workspaceRoot ?? where,
+        activeProjectCwd: folder,
         activeWorktreePath: workspace.worktree ? where : null,
-        refName: ref,
+        refName: { ...ref, current: inProject?.current === true },
       });
-      void report(
-        client.moveThreadToCheckout(ThreadId.make(workspace.threadId), {
-          branch: ref.name,
-          worktreePath: nextWorktreePath,
-        }),
-        () => `The thread now works on ${ref.name} in ${nextWorktreePath ?? "the project folder"}.`,
-        "Could not move the thread",
-      );
+      await client.moveThreadToCheckout(ThreadId.make(workspace.threadId), {
+        branch: ref.name,
+        worktreePath: nextWorktreePath,
+      });
+      return `The thread now works on ${ref.name} in ${nextWorktreePath ?? "the project folder"}.`;
     };
     const menu = (listed: VcsListRefsResult): PickRequest => ({
       title: "branch",
@@ -156,7 +159,10 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       onChoose: (name) => {
         if (name !== NEW) {
           const ref = listed.refs.find((candidate) => candidate.name === name);
-          if (ref && elsewhere(ref)) return moveTo(ref);
+          if (ref && elsewhere(ref)) {
+            void report(moveTo(ref), (moved) => moved, "Could not move the thread");
+            return;
+          }
           void report(client.switchRef(where, name), () => `Switched to ${name}.`, "Switch failed");
           return;
         }

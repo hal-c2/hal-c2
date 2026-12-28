@@ -325,3 +325,67 @@ describe("menus of a checkout's refs", () => {
     });
   }
 });
+
+describe("a branch out in another checkout", () => {
+  const PROJECT = "/repo/.claude/worktrees/x";
+  const WORKTREE = "/worktrees/tax";
+  const CHECKOUTS = { main: "/repo", x: PROJECT, tax: WORKTREE };
+
+  /** Picks `branch` for a thread working in `cwd` of a project in a worktree inside its repository. */
+  const pick = async (branch: string, cwd: string) => {
+    const moves: unknown[] = [];
+    const menus: Menu[] = [];
+    const pending: Array<Promise<unknown>> = [];
+    const kit = {
+      client: {
+        // As the MC lists them: current is the branch of the checkout it was asked from.
+        listRefs: async (from: string) => ({
+          refs: Object.entries(CHECKOUTS).map(([name, worktreePath]) => ({
+            name,
+            current: worktreePath === from,
+            isDefault: name === "main",
+            worktreePath,
+          })),
+        }),
+        followRefs: () => () => {},
+        moveThreadToCheckout: async (_threadId: string, to: unknown) => void moves.push(to),
+      },
+      store: {
+        getState: () => ({
+          vcsStatus: { isRepo: true },
+          detail: null,
+          selection: null,
+          shell: { projects: [{ id: "p1", workspaceRoot: PROJECT }] },
+        }),
+        subscribe: () => () => {},
+      },
+      workspace: () => ({
+        threadId: "t1",
+        projectId: "p1",
+        home: true,
+        worktree: cwd !== PROJECT,
+        cwd,
+      }),
+      menu: (spec: Menu) => void menus.push(spec),
+      status: () => {},
+      track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+    } as unknown as FeatureKit;
+    const settle = async () => {
+      while (pending.length > 0) await pending.shift();
+    };
+    createRepositoryFeature(kit).dispatch("repo.switch", null);
+    await settle();
+    menus.at(-1)!.onChoose(branch);
+    await settle();
+    return moves;
+  };
+
+  it("takes the thread to that checkout, which may be the one around the project's own", async () => {
+    expect(await pick("main", PROJECT)).toEqual([{ branch: "main", worktreePath: "/repo" }]);
+    expect(await pick("main", WORKTREE)).toEqual([{ branch: "main", worktreePath: "/repo" }]);
+  });
+
+  it("takes the thread back to the project's folder for the branch that is out there", async () => {
+    expect(await pick("x", WORKTREE)).toEqual([{ branch: "x", worktreePath: null }]);
+  });
+});

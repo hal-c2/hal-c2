@@ -279,6 +279,19 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert Handoff.transcript(state(with_images), 2) ==
              "## Run 1\n\nUser: [User attached one or more files without additional text. Respond using the conversation context and the attached files.]\n\nAssistant: a button"
 
+    # Asked for with ultrathink, its provider read that before the prompt.
+    ultrathink =
+      Enum.map(with_images, fn
+        {"message", %{"role" => "user"} = message} ->
+          {"message", %{message | "text" => "Ultrathink:"}}
+
+        row ->
+          row
+      end)
+
+    assert Handoff.transcript(state(ultrathink), 2) =~
+             "User: Ultrathink:\n[User attached one or more files without additional text."
+
     # Words of its own are replayed as stored.
     worded =
       Enum.map(with_images, fn
