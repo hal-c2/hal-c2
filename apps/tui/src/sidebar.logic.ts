@@ -1,4 +1,5 @@
 import {
+  isSubagentThread,
   projectLabel,
   type TuiThreadShell as OrchestrationThreadShell,
 } from "./orchestrationV2Adapter.ts";
@@ -177,7 +178,8 @@ export const inScope = (projectScopeIds: ReadonlyArray<string>, projectId: strin
  *
  * Settled threads a plugin started (code reviews) are left out of the shelf
  * and its count unless `showSettledPluginThreads`; the filter and the
- * selection still reach them. `isListed` keeps out the threads a running plugin
+ * selection still reach them. A delegated subagent's thread is listed only while it is the
+ * selected one. `isListed` keeps out the threads a running plugin
  * keeps out of the list.
  */
 export function buildRows(
@@ -201,6 +203,7 @@ export function buildRows(
   const visibleThreads = shell.threads.filter((thread) => {
     if (thread.archivedAt != null) return false;
     if (!isListed(thread)) return false;
+    if (isSubagentThread(thread) && thread.id !== selectedThreadId) return false;
     if (!inScope(projectScopeIds, thread.projectId)) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;

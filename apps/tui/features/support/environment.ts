@@ -2,7 +2,12 @@
 // the server's answers to thread commands. Givens shape it before the client
 // connects; after that every change is pushed as a fresh shell snapshot, as
 // the real server does. Steps read `ctx.fake.calls` for what the client asked.
-import { DEFAULT_SERVER_SETTINGS, type ThreadEnvMode, type VcsRef } from "@hal-c2/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type OrchestrationThreadShell,
+  type ThreadEnvMode,
+  type VcsRef,
+} from "@hal-c2/contracts";
 
 import type { OrchestrationShellSnapshot } from "../../src/connection.ts";
 import { boot, useClient, type World } from "./world.ts";
@@ -67,7 +72,7 @@ export interface EnvThread {
   branch: string | null;
   worktreePath: string | null;
   linkedPullRequest: unknown;
-  latestTurn: null;
+  latestTurn: OrchestrationThreadShell["latestTurn"];
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -94,6 +99,8 @@ export interface EnvThread {
   hasActionableProposedPlan: boolean;
   /** Only awaited background work is left (`waitsOnBackground`): the row reads Waiting. */
   waitingOnBackground?: boolean;
+  /** When the user last saw it, on any device; absent from an MC that keeps no visits. */
+  lastVisitedAt?: string | null;
   /** The plugin that started it, such as a code review. */
   plugin?: { id: string; kind: string; listed: boolean } | null;
 }
@@ -110,6 +117,8 @@ export interface Environment {
   settleError: string | null;
   /** The server lets a thread opt out of auto-settle (`capabilities.threadAutoSettleOptOut`). */
   autoSettleOptOut: boolean;
+  /** The server keeps what the user has seen (`capabilities.threadVisitedTracking`). */
+  visitedTracking: boolean;
   /** The server keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
   defaultThreadEnvMode: ThreadEnvMode | null;
@@ -155,6 +164,7 @@ export function env(ctx: World): Environment {
       settlement: true,
       settleError: null,
       autoSettleOptOut: true,
+      visitedTracking: false,
       projectOrganization: true,
       defaultThreadEnvMode: null,
       refs: [{ name: "main", current: true, isDefault: true, worktreePath: null } as VcsRef],
@@ -336,6 +346,7 @@ function installClient(ctx: World): void {
             threadSettlement: environment.settlement,
             threadAutoSettleOptOut: environment.autoSettleOptOut,
             projectOrganization: environment.projectOrganization,
+            threadVisitedTracking: environment.visitedTracking,
           },
         },
         keybindings: environment.keybindings,
@@ -392,6 +403,26 @@ function installClient(ctx: World): void {
       update(id, (thread) => {
         thread.autoSettleDisabledAt = enabled ? null : nowIso(ctx);
       }),
+    // HalC2.Orchestration's visit rules: a visit only moves forward, and marking unread puts
+    // it just before the latest run's end and drops a snooze that is over.
+    visitThread: (id, visitedAt) =>
+      update(id, (thread) => {
+        if (!thread.lastVisitedAt || thread.lastVisitedAt < visitedAt) {
+          thread.lastVisitedAt = visitedAt;
+        }
+      }),
+    markThreadUnread: (id) => {
+      const completedAt = environment.threads.find((thread) => thread.id === id)?.latestTurn
+        ?.completedAt;
+      if (!completedAt) return errorFor(`Thread ${id} has no completed run to mark unread.`);
+      return update(id, (thread) => {
+        thread.lastVisitedAt = new Date(Date.parse(completedAt) - 1).toISOString();
+        if (thread.snoozedUntil && thread.snoozedUntil <= nowIso(ctx)) {
+          thread.snoozedUntil = null;
+          thread.snoozedAt = null;
+        }
+      });
+    },
     stopSession: (id) =>
       update(id, (thread) => {
         thread.session = { status: "stopped" };
