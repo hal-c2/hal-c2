@@ -1191,6 +1191,8 @@ defmodule HalC2.Subprocess.Durable do
   when it is called, 0 when that was not kept. It also tells it of a program stopped since,
   whose dir is gone (`stop/2`), and is for the process that asked for it.
   """
+  # Reads only the size of the fixed `err` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
   @spec stderr_counter(Path.t()) :: (-> non_neg_integer)
   def stderr_counter(dir) do
     case File.open(Path.join(dir, "err"), [:read, :raw]) do
