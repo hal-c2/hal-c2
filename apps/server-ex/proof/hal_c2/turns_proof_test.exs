@@ -208,6 +208,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.dismiss_questions/1" => @items,
       "HalC2.Orchestration.close_stale_questions/2" => @items,
       "HalC2.Orchestration.run_taken/2" => @items,
+      "HalC2.Orchestration.selection_steered/4" =>
+        "marks a steer with the model its run went on with, which the run keeps as data: no run changes state",
       "HalC2.Orchestration.upsert/4" => @changes,
       "HalC2.Orchestration.create/3" => @changes,
       "HalC2.Orchestration.next_ordinal/1" => @changes,

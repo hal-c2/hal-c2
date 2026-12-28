@@ -3888,6 +3888,25 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
+  Has the agent of `title`'s running Codex turn ask with `method`, as the (fake) app-server
+  sends it, and waits until the thread's sidebar row holds the request; returns its id.
+  """
+  def codex_ask(context, title, method, params) do
+    {pid, runtime} = codex_runtime(context, title)
+    rpc = System.unique_integer([:positive])
+    params = Map.put(params, "itemId", "item-#{rpc}")
+    send(pid, {:json_rpc, runtime.conn, {:request, rpc, method, params}})
+    id = "runtime-request:codex:item-#{rpc}"
+
+    await_state(context, title, fn state ->
+      get_in(HalC2.StreamState.get(state, "runtime-request"), [id, "status"]) == "pending"
+    end)
+
+    :ok = HalC2.Streams.flush_shell(thread_id(context, title))
+    id
+  end
+
+  @doc """
   Ends the thread's running Codex turn as completed, as the (fake) app-server does
   when the agent finishes on its own; returns the context. A Stop would hold the queue.
   """

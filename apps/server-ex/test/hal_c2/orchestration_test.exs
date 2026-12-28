@@ -7573,9 +7573,18 @@ defmodule HalC2.OrchestrationTest do
       {:ok, _} = HalC2.Settings.put(%{"continueThreadsAfterServerUpdate" => true}, version)
 
       thread_id = launch("wait for it")
-      _ = await_run(thread_id, "running")
+      [run] = runs(await_run(thread_id, "running"))
       :ok = HalC2.Shell.subscribe(self())
       await_shell_row(thread_id, &(&1["activeRunId"] != nil))
+
+      # A steer changed the effort it began on.
+      steered =
+        Map.put(run["modelSelection"], "options", [%{"id" => "reasoningEffort", "value" => "low"}])
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", run["id"], %{"s" => %{"steeredSelection" => steered}}}
+        ])
 
       # The MC stops: its provider processes go with it.
       for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
@@ -7586,10 +7595,16 @@ defmodule HalC2.OrchestrationTest do
 
       state = await_statuses(thread_id, ["interrupted", "completed"])
 
-      assert %{"text" => "Continue where you left off." <> _, "createdBy" => "agent"} =
+      assert %{
+               "text" => "Continue where you left off." <> _,
+               "createdBy" => "agent",
+               "notification" => %{"summary" => "HAL-C2 restarted and resumed this turn"}
+             } =
                StreamState.get(state, "message")[
                  "message:restart-continuation:" <> hd(runs(state))["id"]
                ]
+
+      assert [_, %{"modelSelection" => ^steered}] = runs(state)
 
       # It asks once.
       :ok = HalC2.Orchestration.Recovery.continue()
@@ -7646,8 +7661,10 @@ defmodule HalC2.OrchestrationTest do
       # The wake says "wait", on which the fake keeps its turn running.
       state = await_statuses(thread_id, ["completed", "running"])
 
-      assert %{"text" => text} =
+      assert %{"text" => text, "notification" => notice} =
                StreamState.get(state, "message")["message:restart-continuation:" <> run["id"]]
+
+      assert notice["summary"] == "HAL-C2 restarted and stopped background work"
 
       assert text ==
                "The server stopped, which ended the background work this thread was waiting " <>

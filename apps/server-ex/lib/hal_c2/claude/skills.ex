@@ -141,16 +141,23 @@ defmodule HalC2.Claude.Skills do
     end
   end
 
+  # A plugin's own description of itself, within its folder.
+  @manifest ".claude-plugin/plugin.json"
+
   # The skills of each installed plugin that the layered settings' `enabledPlugins`
   # turn on, from its install's `skills` folder, named `<plugin>:<skill>` as Claude
   # offers them (Upstream #15662), then those of the plugins Claude synced from the
-  # account's claude.ai. An install for another project is not this one's.
+  # account's claude.ai. An install for another project is not this one's. A plugin of
+  # `CLAUDE_CODE_PLUGIN_DIRS` comes first and takes its name from both.
   # Reads only Claude's own plugin index under its config dir and the install folders
   # Claude recorded there, never a path a client sent.
   # sobelow_skip ["Traversal.FileModule"]
   defp plugin_skills(instance, config_dir, cwd, overrides) do
     enabled =
       Enum.reduce(settings_paths(config_dir, cwd), %{}, &Map.merge(&2, read_enabled(&1)))
+
+    inline = inline_plugins(instance, config_dir, enabled)
+    inline_names = MapSet.new(inline, fn {name, _path} -> name_key(name) end)
 
     installed =
       with {:ok, text} <- File.read(Path.join([config_dir, "plugins", "installed_plugins.json"])),
@@ -159,12 +166,14 @@ defmodule HalC2.Claude.Skills do
             enabled[id] == true,
             install = Enum.find(List.wrap(installs), &install_here?(&1, cwd)),
             install != nil,
-            do: {hd(String.split(id, "@")), install["installPath"]}
+            name = hd(String.split(id, "@")),
+            name_key(name) not in inline_names,
+            do: {name, install["installPath"]}
       else
         _ -> []
       end
 
-    claimed = MapSet.new(installed, fn {name, _path} -> name_key(name) end)
+    claimed = MapSet.new(inline ++ installed, fn {name, _path} -> name_key(name) end)
 
     off =
       for {id, false} <- enabled,
@@ -173,12 +182,74 @@ defmodule HalC2.Claude.Skills do
           do: id |> String.replace_suffix("@synced", "") |> name_key()
 
     Enum.flat_map(
-      installed ++ synced_plugins(instance, config_dir, cwd, off),
+      inline ++ installed ++ synced_plugins(instance, config_dir, cwd, off),
       fn {name, path} ->
         read_root(Path.join(path, "skills"), "plugin", overrides, name <> ":")
       end
     )
   end
+
+  @plugin_dirs "CLAUDE_CODE_PLUGIN_DIRS"
+
+  # The plugins Claude loads straight from the folders `CLAUDE_CODE_PLUGIN_DIRS` lists
+  # (Upstream #33341). Claude skips a relative folder. `<name>@inline` in the settings
+  # turns one on or off, else its manifest's `defaultEnabled` does, and a plugin the
+  # managed policy names is never taken from here.
+  defp inline_plugins(instance, config_dir, enabled) do
+    managed =
+      for path <- List.wrap(managed_settings_path()),
+          {id, _on} <- read_enabled(path),
+          [name, _market] <- [String.split(id, "@", parts: 2)],
+          into: MapSet.new(),
+          do: name_key(name)
+
+    for entry <- String.split(plugin_dirs(instance, config_dir), path_separator()),
+        dir = String.trim(entry),
+        String.starts_with?(dir, "~") or Path.type(dir) == :absolute,
+        path <- inline_folders(Provider.expand_home(dir)),
+        manifest = plugin_manifest(path),
+        name = plugin_name(manifest, Path.basename(path)),
+        Map.get(enabled, name <> "@inline", manifest["defaultEnabled"] != false),
+        name_key(name) not in managed,
+        uniq: true,
+        do: {name, path}
+  end
+
+  # As Claude reads it: the `env` of its settings file over the environment it starts with.
+  defp plugin_dirs(instance, config_dir) do
+    case read_settings(Path.join(config_dir, "settings.json")) do
+      %{"env" => %{@plugin_dirs => dirs}} when is_binary(dirs) -> dirs
+      _ -> HalC2.Settings.instance_env(instance)[@plugin_dirs] || System.get_env(@plugin_dirs, "")
+    end
+  end
+
+  defp path_separator, do: if(match?({:win32, _}, :os.type()), do: ";", else: ":")
+
+  # A plugin's folder itself, else the plugins with a manifest directly inside it. Lists
+  # only a folder the user named to Claude, never a path a client sent.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp inline_folders(dir) do
+    if Enum.any?([@manifest, "skills", "SKILL.md"], &File.exists?(Path.join(dir, &1))) do
+      [dir]
+    else
+      case File.ls(dir) do
+        {:ok, entries} ->
+          for entry <- Enum.sort(entries),
+              path = Path.join(dir, entry),
+              File.exists?(Path.join(path, @manifest)),
+              do: path
+
+        _ ->
+          []
+      end
+    end
+  end
+
+  defp plugin_manifest(path), do: read_settings(Path.join(path, @manifest))
+
+  # A plugin is named by its own manifest, else by its folder.
+  defp plugin_name(%{"name" => name}, _folder) when is_binary(name) and name != "", do: name
+  defp plugin_name(_manifest, folder), do: folder
 
   # Claude syncs a claude.ai account's plugins into `plugins/synced/<org>_<account>`,
   # listed by that folder's `manifest.json` and in use while `.bucket-<org>_<account>`
@@ -206,8 +277,7 @@ defmodule HalC2.Claude.Skills do
   end
 
   # A row's folder is its name as Claude spells it on disk, with `~g<n>` from the
-  # second generation on; the plugin is named by its own manifest, else by the folder.
-  # sobelow_skip ["Traversal.FileModule"]
+  # second generation on.
   defp synced_plugin(%{"name" => name} = row, bucket) when is_binary(name) do
     folder = name |> String.replace(~r/[<>:"|?*\\\/]/, "_") |> String.replace(~r/[. ]+\z/, "")
 
@@ -220,15 +290,7 @@ defmodule HalC2.Claude.Skills do
         if is_integer(generation) and generation >= 2, do: "~g#{generation}", else: ""
 
       path = Path.join(bucket, folder <> suffix)
-
-      manifest = Path.join([path, ".claude-plugin", "plugin.json"])
-
-      with {:ok, text} <- Paths.read_regular(manifest, @max_file_bytes),
-           {:ok, %{"name" => own}} when is_binary(own) and own != "" <- JSON.decode(text) do
-        [{own, path}]
-      else
-        _ -> [{folder, path}]
-      end
+      [{plugin_name(plugin_manifest(path), folder), path}]
     end
   end
 
