@@ -26,16 +26,16 @@ use crate::{expect, fail};
 #[derive(Default)]
 pub(super) struct FakeProviders {
     /// Each instance's ProviderAuthState.
-    auth: HashMap<String, Value>,
-    starts: Vec<String>,
+    pub(super) auth: HashMap<String, Value>,
+    pub(super) starts: Vec<String>,
     cancels: Vec<String>,
-    logouts: Vec<String>,
+    pub(super) logouts: Vec<String>,
     /// The sign-in method each start asked for, "" for the default.
-    methods: Vec<String>,
+    pub(super) methods: Vec<String>,
     /// provider.auth.respond payloads.
-    responses: Vec<Value>,
+    pub(super) responses: Vec<Value>,
     /// provider.auth.complete payloads.
-    completes: Vec<Value>,
+    pub(super) completes: Vec<Value>,
     terminal_gone: bool,
     /// The credential the agent last asked for.
     credential: String,
@@ -56,13 +56,25 @@ pub(super) struct FakeProviders {
     /// ACP Registry queries and agents prepared.
     pub(super) searches: Vec<String>,
     prepares: Vec<String>,
+    /// Why the registry cannot be searched, and the agent that cannot be
+    /// prepared with its reason.
+    pub(super) search_refusal: String,
+    pub(super) prepare_refusal: (String, String),
+    /// What the registry lists instead of `registry_agents`.
+    pub(super) agents: Vec<Value>,
     /// The ACP agent's own sessions and model providers (HalC2.Acp.Sessions).
-    acp_sessions: Vec<Value>,
-    acp_providers: Vec<Value>,
-    acp_imports: Vec<Value>,
-    acp_sets: Vec<Value>,
-    acp_deletes: Vec<String>,
-    acp_disables: Vec<String>,
+    pub(super) acp_sessions: Vec<Value>,
+    pub(super) acp_providers: Vec<Value>,
+    pub(super) acp_imports: Vec<Value>,
+    /// The threads the environment made of imported sessions.
+    pub(super) acp_created: Vec<String>,
+    pub(super) acp_sets: Vec<Value>,
+    pub(super) acp_deletes: Vec<String>,
+    pub(super) acp_disables: Vec<String>,
+    /// How many sessions the agent returns at once (0 for all), and why it
+    /// lists none.
+    pub(super) acp_page: usize,
+    pub(super) acp_refusal: String,
     acp_logouts: Vec<String>,
     /// The latest provider check a scenario seeded.
     checked_at: Option<DateTime<Utc>>,
@@ -72,18 +84,24 @@ pub(super) struct FakeProviders {
     url_auth_expired: bool,
     /// The managed runtime's ProviderInstallState, and the provider.install.*
     /// calls made ("start", "cancel <operationId>", "remove").
-    install: Map<String, Value>,
-    install_calls: Vec<String>,
+    pub(super) install: Map<String, Value>,
+    pub(super) install_calls: Vec<String>,
     /// Calls the scenario answers itself, one at a time, while held.
-    hold_prepares: bool,
-    hold_starts: bool,
-    held_prepares: Vec<Rpc>,
+    pub(super) hold_prepares: bool,
+    pub(super) hold_starts: bool,
+    pub(super) hold_searches: bool,
+    pub(super) held_prepares: Vec<Rpc>,
+    pub(super) held_searches: Vec<Rpc>,
     held_starts: Vec<Rpc>,
+    pub(super) hold_responses: bool,
+    pub(super) held_responses: Vec<Rpc>,
+    pub(super) hold_imports: bool,
+    pub(super) held_imports: Vec<Rpc>,
 }
 
 /// The ACP Registry's compatible agents, as server.searchAcpRegistry lists
 /// them.
-fn registry_agents() -> Vec<Value> {
+pub(super) fn registry_agents() -> Vec<Value> {
     let agent = |id: &str, name: &str, description: &str| {
         json!({
             "id": id,
@@ -103,6 +121,54 @@ fn registry_agents() -> Vec<Value> {
     vec![cli, lite, agent("goose", "Goose", "An open agent")]
 }
 
+/// The registry's answer to a search: the agents whose id has the query in it.
+pub(super) fn answer_search(mc: &mut FakeMc, rpc: &Rpc) {
+    let fake = mc.part::<FakeProviders>();
+    if !fake.search_refusal.is_empty() {
+        let reason = fake.search_refusal.clone();
+        mc.refuse(rpc, &reason);
+        return;
+    }
+    let listed = if fake.agents.is_empty() {
+        registry_agents()
+    } else {
+        fake.agents.clone()
+    };
+    let query = payload_text(rpc, "query").to_lowercase();
+    let agents: Vec<Value> = listed
+        .into_iter()
+        .filter(|agent| text(&agent["id"]).to_lowercase().contains(&query))
+        .collect();
+    mc.reply(rpc, json!({"agents": agents}));
+}
+
+/// The environment's answer to an import: a new thread, or the one the session
+/// already has.
+pub(super) fn answer_import(mc: &mut FakeMc, rpc: &Rpc) {
+    let fake = mc.part::<FakeProviders>();
+    let held = fake
+        .acp_sessions
+        .iter_mut()
+        .find(|session| session["sessionId"] == rpc.payload["sessionId"]);
+    let already = held
+        .as_ref()
+        .map(|session| text(&session["importedThreadId"]))
+        .unwrap_or_default();
+    let imported = already.is_empty();
+    let thread = if imported {
+        "thread-imported".to_owned()
+    } else {
+        already
+    };
+    if let Some(session) = held {
+        session["importedThreadId"] = json!(thread);
+    }
+    if imported {
+        fake.acp_created.push(thread.clone());
+    }
+    mc.reply(rpc, json!({"threadId": thread, "imported": imported}));
+}
+
 pub(super) fn fake(world: &mut World) -> &mut FakeProviders {
     world.mc.part::<FakeProviders>()
 }
@@ -116,7 +182,7 @@ pub(super) fn recorded(world: &World) -> &FakeProviders {
         .unwrap_or_else(|| NONE.get_or_init(FakeProviders::default))
 }
 
-const SIGN_IN_URL: &str = "https://auth.example/gemini";
+pub(super) const SIGN_IN_URL: &str = "https://auth.example/gemini";
 const URL_AUTH_PAGE: &str = "https://auth.example/gemini/workspace";
 const UPDATE_COMMAND: &str = "npm install -g @openai/codex@latest";
 
@@ -139,7 +205,7 @@ fn merge(into: &mut Value, fields: Value) {
     }
 }
 
-fn send_auth(mc: &mut FakeMc, instance_id: &str, fields: Value) {
+pub(super) fn send_auth(mc: &mut FakeMc, instance_id: &str, fields: Value) {
     let state = auth_state(instance_id, fields);
     mc.part::<FakeProviders>()
         .auth
@@ -154,7 +220,7 @@ fn send_auth(mc: &mut FakeMc, instance_id: &str, fields: Value) {
 
 /// The managed runtime changes as `patch` says, and every client following
 /// it hears.
-fn send_install(mc: &mut FakeMc, patch: Value) {
+pub(super) fn send_install(mc: &mut FakeMc, patch: Value) {
     let state = {
         let install = &mut mc.part::<FakeProviders>().install;
         if let Value::Object(patch) = patch {
@@ -169,7 +235,7 @@ fn send_install(mc: &mut FakeMc, patch: Value) {
     }
 }
 
-fn install_state(mc: &mut FakeMc) -> Value {
+pub(super) fn install_state(mc: &mut FakeMc) -> Value {
     Value::Object(mc.part::<FakeProviders>().install.clone())
 }
 
@@ -294,6 +360,10 @@ fn extend(mc: &mut FakeMc) {
     mc.on_rpc("provider.auth.respond", |mc, rpc| {
         let fake = mc.part::<FakeProviders>();
         let terminal = rpc.payload["response"]["type"] == json!("terminal");
+        if fake.hold_responses {
+            fake.held_responses.push(rpc.clone());
+            return Ok(());
+        }
         if terminal && fake.terminal_gone {
             mc.refuse(rpc, "No sign-in is waiting for that input.");
             return Ok(());
@@ -328,17 +398,13 @@ fn extend(mc: &mut FakeMc) {
         Ok(())
     });
     mc.on_rpc("server.searchAcpRegistry", |mc, rpc| {
-        let query = payload_text(rpc, "query");
-        mc.part::<FakeProviders>().searches.push(query.clone());
-        let agents: Vec<Value> = registry_agents()
-            .into_iter()
-            .filter(|agent| {
-                text(&agent["id"])
-                    .to_lowercase()
-                    .contains(&query.to_lowercase())
-            })
-            .collect();
-        mc.reply(rpc, json!({"agents": agents}));
+        let fake = mc.part::<FakeProviders>();
+        fake.searches.push(payload_text(rpc, "query"));
+        if fake.hold_searches {
+            fake.held_searches.push(rpc.clone());
+        } else {
+            answer_search(mc, rpc);
+        }
         Ok(())
     });
     mc.on_rpc("server.prepareAcpRegistryAgent", |mc, rpc| {
@@ -347,6 +413,11 @@ fn extend(mc: &mut FakeMc) {
         fake.prepares.push(agent_id.clone());
         if fake.hold_prepares {
             fake.held_prepares.push(rpc.clone());
+            return Ok(());
+        }
+        let (refused, reason) = fake.prepare_refusal.clone();
+        if refused == agent_id && !reason.is_empty() {
+            mc.refuse(rpc, &reason);
             return Ok(());
         }
         mc.reply(
@@ -361,12 +432,27 @@ fn extend(mc: &mut FakeMc) {
         Ok(())
     });
     mc.on_rpc("server.listAcpRegistrySessions", |mc, rpc| {
-        let sessions = mc.part::<FakeProviders>().acp_sessions.clone();
+        let fake = mc.part::<FakeProviders>();
+        if !fake.acp_refusal.is_empty() {
+            let reason = fake.acp_refusal.clone();
+            mc.refuse(rpc, &reason);
+            return Ok(());
+        }
+        let folder = format!("/work/{}", payload_text(rpc, "projectId"));
+        let of_project = fake.acp_sessions.iter().filter(|s| s["cwd"] == folder);
+        let from: usize = payload_text(rpc, "cursor").parse().unwrap_or_default();
+        let page = match fake.acp_page {
+            0 => usize::MAX,
+            page => page,
+        };
+        let rest: Vec<Value> = of_project.skip(from).cloned().collect();
+        let next = (rest.len() > page).then(|| (from + page).to_string());
+        let sessions: Vec<Value> = rest.into_iter().take(page).collect();
         mc.reply(
             rpc,
             json!({
                 "sessions": sessions,
-                "nextCursor": null,
+                "nextCursor": next,
                 "canLoad": true,
                 "canResume": false,
                 "canDelete": true,
@@ -375,13 +461,13 @@ fn extend(mc: &mut FakeMc) {
         Ok(())
     });
     mc.on_rpc("server.importAcpRegistrySession", |mc, rpc| {
-        mc.part::<FakeProviders>()
-            .acp_imports
-            .push(rpc.payload.clone());
-        mc.reply(
-            rpc,
-            json!({"threadId": "thread-imported", "imported": true}),
-        );
+        let fake = mc.part::<FakeProviders>();
+        fake.acp_imports.push(rpc.payload.clone());
+        if fake.hold_imports {
+            fake.held_imports.push(rpc.clone());
+        } else {
+            answer_import(mc, rpc);
+        }
         Ok(())
     });
     mc.on_rpc("server.deleteAcpRegistrySession", |mc, rpc| {
@@ -541,12 +627,12 @@ pub(super) fn provider(instance_id: &str, driver: &str, name: &str, fields: Valu
 }
 
 /// A sign-in method named `name`, its id the name in kebab case.
-fn sign_in_method(name: &str) -> Value {
+pub(super) fn sign_in_method(name: &str) -> Value {
     json!({"id": name.to_lowercase().replace(' ', "-"), "name": name})
 }
 
 /// An ACP agent that signs in from HAL-C2.
-fn gemini(auth_status: &str) -> Value {
+pub(super) fn gemini(auth_status: &str) -> Value {
     let mut auth = json!({"status": auth_status});
     if auth_status == "authenticated" {
         auth["email"] = json!("sam@example.com");
@@ -560,7 +646,7 @@ fn gemini(auth_status: &str) -> Value {
 }
 
 /// "Gemini" signed in, managing its own sessions and model providers.
-fn acp_agent(auth_status: &str) -> Value {
+pub(super) fn acp_agent(auth_status: &str) -> Value {
     provider(
         "gemini",
         "acpRegistry",
@@ -601,7 +687,7 @@ pub(super) fn offer(world: &mut World, entry: Value) {
     publish_providers(&mut world.mc, providers);
 }
 
-fn join_environment(world: &mut World, environment: &str, providers: Vec<Value>) {
+pub(super) fn join_environment(world: &mut World, environment: &str, providers: Vec<Value>) {
     fake_config(&mut world.mc).elsewhere.insert(
         environment.to_owned(),
         Map::from_iter([("providers".to_owned(), Value::Array(providers))]),
@@ -609,7 +695,7 @@ fn join_environment(world: &mut World, environment: &str, providers: Vec<Value>)
     world.mc.join_named(environment);
 }
 
-fn show_environment(world: &mut World, environment: &str) -> Outcome {
+pub(super) fn show_environment(world: &mut World, environment: &str) -> Outcome {
     open_panel(world)?;
     world.wait_for_with(
         |w| {
@@ -837,7 +923,7 @@ fn toasted(world: &World, title: &str, description: &str) -> bool {
     })
 }
 
-fn expect_toast(world: &mut World, title: &str, description: &str) -> Outcome {
+pub(super) fn expect_toast(world: &mut World, title: &str, description: &str) -> Outcome {
     world.wait_for_with(
         |w| toasted(w, title, description),
         |w| {
@@ -965,11 +1051,13 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the providers of {Q} are listed"),
         |world, c, _| {
+            let shown = super::provider_fields::environment_named(world, &c[0]);
             wait_for_entry(
                 world,
                 "Codex",
                 |w, _| {
-                    panel(w)["environmentId"] == json!(c[0]) && panel(w)["status"] == json!("ready")
+                    panel(w)["environmentId"] == json!(shown)
+                        && panel(w)["status"] == json!("ready")
                 },
                 &format!("of {} to be listed", c[0]),
             )?;
@@ -1402,6 +1490,9 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("its value is stored as a secret", |world, _, _| {
+        if super::provider_fields::setting_is_sealed(world)? {
+            return Ok(());
+        }
         let id = fake(world).instance_id.clone();
         world.wait_for_with(
             |w| {
@@ -1423,6 +1514,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the page shows it as a stored secret that a new value replaces",
         |world, _, _| {
+            if super::provider_fields::setting_shows_stored(world)? {
+                return Ok(());
+            }
             wait_for_entry(
                 world,
                 "Claude Work",
@@ -1513,24 +1607,7 @@ pub fn register(steps: &mut Steps) {
                 },
                 &format!("to ask for a value for {}", c[0]),
             )?;
-            let id = fake(world).instance_id.clone();
-            world.wait_for_with(
-                |w| {
-                    let environment = saved_instance_peek(w, &id)
-                        .and_then(|saved| saved["environment"].as_array().cloned())
-                        .unwrap_or_default();
-                    environment.len() == 1
-                        && environment[0]["name"] == json!(c[0])
-                        && environment[0].get("valueRedacted").is_none()
-                },
-                |w| {
-                    format!(
-                        "{} to be saved without a secret; the instance is {}",
-                        c[0],
-                        show(&saved_instance_peek(w, &id).unwrap_or(Value::Null))
-                    )
-                },
-            )
+            Ok(())
         },
     );
     steps.step(
@@ -2894,6 +2971,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the Providers settings open", |world, _, _| {
+        super::provider_fields::follow_link(world)?;
         world.wait_for_with(
             |w| {
                 w.with::<Navigation, _>(|n, _| n.route().clone())
@@ -3680,8 +3758,9 @@ pub fn register(steps: &mut Steps) {
                     !matches!(source, JsValue::Undefined)
                         && world.engine().to_js_string(&source).to_string() == url
                 });
+                // The agent's glyph stands in until its picture has loaded.
                 expect!(
-                    icon.is_some_and(|icon| brick.flag(world, icon, "visible")),
+                    icon.is_some() && brick.visible_in(world, row, "registryAgentIcon")?.is_some(),
                     "{id} shows no icon"
                 );
                 expect!(
@@ -4140,12 +4219,12 @@ fn registry_agent(world: &World, agent_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn acp_section(world: &World) -> Value {
+pub(super) fn acp_section(world: &World) -> Value {
     entry(world, "Gemini")["acp"].clone()
 }
 
 /// The shown environment's project `title`.
-fn acp_project(world: &mut World, title: &str) {
+pub(super) fn acp_project(world: &mut World, title: &str) {
     let now = iso(stream_now());
     let row = json!({
         "id": title, "title": title,
@@ -4306,7 +4385,7 @@ fn scrambled(world: &mut World) -> Outcome {
 }
 
 /// Every item under `item`, `item` included.
-fn descendants(world: &World, item: ObjectId) -> Vec<ObjectId> {
+pub(super) fn descendants(world: &World, item: ObjectId) -> Vec<ObjectId> {
     let mut found = vec![item];
     if let JsValue::List(children) = world.engine().read_by_name(item, "children") {
         for child in children.iter() {

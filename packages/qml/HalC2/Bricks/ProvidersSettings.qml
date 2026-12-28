@@ -32,6 +32,73 @@ Rectangle {
         configuring = Object.assign({}, configuring, { [id]: open });
     }
 
+    // A link to one instance (route.target "provider:<environment>/<instance>",
+    // the environment empty for the one shown) opens its settings, once its
+    // environment has listed what it has; one that is gone is said to be, and
+    // nothing else opens in its place. Another environment's is waited for only
+    // while this client knows that environment and the user picks no other.
+    readonly property var route: Shell.state.settingsRoute ?? null
+    readonly property int targetSeq: route?.targetSeq ?? 0
+    property string wanted: ""
+    property string wantedOn: ""
+    // The environment shown until the page has changed to the wanted one.
+    property string wantedFrom: ""
+    property bool wantedGone: false
+    readonly property string shownEnvironment: model?.environmentId ?? ""
+
+    function openTarget() {
+        const target = route?.target ?? "";
+        if (!target.startsWith("provider:"))
+            return;
+        const place = target.slice("provider:".length);
+        const slash = place.lastIndexOf("/");
+        wantedGone = false;
+        wanted = place.slice(slash + 1);
+        wantedOn = place.slice(0, Math.max(0, slash));
+        wantedFrom = shownEnvironment;
+        // One this client does not know is not asked for: the page would jump
+        // to it whenever it came.
+        if (wantedOn.length > 0 && wantedOn !== shownEnvironment && (environments.length === 0 || knows(wantedOn)))
+            Shell.dispatch("providerSettings.environment", { id: wantedOn });
+        showWanted();
+    }
+
+    function knows(environment) {
+        return environments.some(row => row.id === environment);
+    }
+
+    function showWanted() {
+        if (wanted.length === 0 || !model)
+            return;
+        if (wantedOn.length > 0 && wantedOn !== shownEnvironment) {
+            if (wantedFrom.length === 0)
+                wantedFrom = shownEnvironment;
+            const known = knows(wantedOn);
+            // Still on its way, or no environment is read yet.
+            if (known ? shownEnvironment === wantedFrom : model.status === "loading")
+                return;
+            wantedGone = !known;
+            wanted = "";
+            return;
+        }
+        wantedFrom = wantedOn;
+        if (model.status !== "ready")
+            return;
+        const index = cards.indexOf(wanted);
+        wantedGone = index < 0;
+        if (index >= 0) {
+            setConfiguring(wanted, true);
+            Qt.callLater(card => { if (card) page.bringIntoView(card); }, cardList.itemAt(index));
+        }
+        wanted = "";
+    }
+
+    // What was said is about the environment it was said on.
+    onShownEnvironmentChanged: wantedGone = false
+    onTargetSeqChanged: Qt.callLater(openTarget)
+    onModelChanged: if (wanted.length > 0) Qt.callLater(showWanted)
+    Component.onCompleted: Qt.callLater(openTarget)
+
     // Scrolls just far enough to show `item` whole.
     function bringIntoView(item) {
         const top = item.mapToItem(pageScroll.contentItem, 0, 0).y - Theme.space.md;
@@ -193,6 +260,8 @@ Rectangle {
         id: configField
 
         required property var field
+        // Apart, so a republish that leaves it as it was leaves what is typed.
+        readonly property string value: field.value
         property bool sourced: false
         signal commit(string value)
         signal commitSecret(var secret)
@@ -225,15 +294,44 @@ Rectangle {
                 onCommit: secret => configField.commitSecret(secret)
             }
 
-            ShellTextField {
-                objectName: "input"
+            RowLayout {
                 Layout.fillWidth: true
-                visible: configField.field.control !== "select" && !(fieldSource.visible && fieldSource.sourcing)
-                text: configField.field.value
-                placeholderText: configField.field.placeholder
-                echoMode: configField.field.control === "password" ? TextInput.Password : TextInput.Normal
+                visible: ["text", "password"].includes(configField.field.control) && !(fieldSource.visible && fieldSource.sourcing)
+                spacing: Theme.space.sm
+
+                ShellTextField {
+                    objectName: "input"
+                    Layout.fillWidth: true
+                    text: configField.value
+                    placeholderText: configField.field.placeholder
+                    echoMode: configField.field.control === "password" ? TextInput.Password : TextInput.Normal
+                    Accessible.name: configField.field.label
+                    onEditingFinished: {
+                        if (text === configField.value)
+                            return;
+                        configField.commit(text);
+                        // A secret is stored, not shown: the field is empty again.
+                        if (configField.field.control === "password")
+                            text = Qt.binding(() => configField.value);
+                    }
+                }
+
+                // An empty value forgets the stored secret.
+                ShellButton {
+                    objectName: "clearField"
+                    visible: configField.field.stored
+                    text: qsTr("Clear")
+                    Accessible.name: qsTr("Clear %1").arg(configField.field.label)
+                    onClicked: configField.commit("")
+                }
+            }
+
+            ShellSwitch {
+                objectName: "switch"
+                visible: configField.field.control === "switch"
+                checked: configField.field.value === "true"
                 Accessible.name: configField.field.label
-                onEditingFinished: if (text !== configField.field.value) configField.commit(text)
+                onToggled: configField.commit(checked ? "true" : "false")
             }
 
             ShellComboBox {
@@ -246,6 +344,13 @@ Rectangle {
                 currentIndex: Math.max(0, indexOfValue(configField.field.value))
                 Accessible.name: configField.field.label
                 onActivated: configField.commit(currentValue)
+            }
+
+            Note {
+                objectName: "fieldError"
+                visible: text.length > 0
+                text: configField.field.error
+                color: page.danger
             }
 
             Note {
@@ -442,6 +547,7 @@ Rectangle {
                     objectName: "registryQuery"
                     Layout.fillWidth: true
                     visible: registryPane.shown && !registryPane.registry.manual
+                    enabled: !registryPane.registry.busy
                     placeholderText: qsTr("Search ACP agents")
                     Accessible.name: qsTr("Search the ACP Registry")
                     onTextEdited: registryDebounce.restart()
@@ -459,8 +565,11 @@ Rectangle {
                 }
 
                 Note {
-                    visible: registryPane.shown && !registryPane.registry.manual && registryPane.registry.agents === null && registryPane.registry.searching
-                    text: qsTr("Searching…")
+                    readonly property int found: registryPane.registry.agents ? registryPane.registry.agents.length : 0
+
+                    objectName: "registryStatus"
+                    visible: registryPane.shown && !registryPane.registry.manual && (registryPane.registry.searching || found > 0)
+                    text: registryPane.registry.searching ? qsTr("Searching…") : found === 1 ? qsTr("1 compatible agent found") : qsTr("%1 compatible agents found").arg(found)
                 }
 
                 ColumnLayout {
@@ -490,17 +599,12 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.space.sm
 
-                        Image {
+                        // The agent's name is beside it.
+                        ProviderIcon {
                             objectName: "registryAgentIcon"
-                            Layout.preferredWidth: 20
-                            Layout.preferredHeight: 20
-                            visible: agentRow.modelData.iconUrl.length > 0
-                            source: agentRow.modelData.iconUrl
-                            sourceSize: Qt.size(20, 20)
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true
-                            // The agent's name is beside it.
-                            Accessible.ignored: true
+                            driverKind: "acpRegistry"
+                            iconUrl: agentRow.modelData.iconUrl
+                            size: 20
                         }
 
                         Item {
@@ -731,8 +835,15 @@ Rectangle {
             spacing: Theme.space.sm
 
             RowLayout {
+                objectName: "header"
                 Layout.fillWidth: true
                 spacing: Theme.space.sm
+
+                // Anywhere on the row its own controls do not take.
+                TapHandler {
+                    enabled: card.provider.editable
+                    onTapped: page.setConfiguring(card.modelData, !card.configuring)
+                }
 
                 ProviderIcon {
                     driverKind: card.provider.driver
@@ -1146,16 +1257,19 @@ Rectangle {
                 spacing: Theme.space.xs
 
                 Note {
+                    objectName: "accountStatus"
                     text: card.account ? card.account.description : ""
                 }
 
                 Note {
+                    objectName: "userCode"
                     visible: !!(card.account && card.account.userCode)
                     text: card.account ? qsTr("Enter code %1 in your browser.").arg(card.account.userCode) : ""
                     color: page.foreground
                 }
 
                 Note {
+                    objectName: "accountError"
                     visible: !!(card.account && card.account.error)
                     text: card.account ? card.account.error : ""
                     color: page.danger
@@ -1169,6 +1283,13 @@ Rectangle {
 
                         objectName: "signInMethod"
                         readonly property var methods: card.account && card.account.methods ? card.account.methods : []
+                        // Kept by id: a method the agent withdraws leaves its default.
+                        property string chosen: ""
+                        onActivated: chosen = currentValue
+                        onMethodsChanged: Qt.callLater(() => {
+                            currentIndex = Math.max(0, indexOfValue(chosen));
+                            chosen = currentValue;
+                        })
                         visible: methods.length > 1
                         outline: true
                         model: [{ id: "", name: qsTr("Provider default") }].concat(methods)
@@ -1186,6 +1307,7 @@ Rectangle {
                     }
 
                     ShellButton {
+                        objectName: "openSignIn"
                         visible: !!(card.account && card.account.url)
                         primary: true
                         text: qsTr("Open sign-in page")
@@ -1193,6 +1315,7 @@ Rectangle {
                     }
 
                     ShellButton {
+                        objectName: "copySignInLink"
                         visible: !!(card.account && card.account.url)
                         subtle: true
                         iconName: "copy"
@@ -1203,12 +1326,14 @@ Rectangle {
                     }
 
                     ShellButton {
+                        objectName: "openDocs"
                         visible: !!(card.account && card.account.docsUrl)
                         text: qsTr("Open docs")
                         onClicked: page.act("openDocs", card.provider)
                     }
 
                     ShellButton {
+                        objectName: "cancelSignIn"
                         visible: card.account !== null && card.account.canCancel
                         subtle: true
                         text: qsTr("Cancel")
@@ -1216,6 +1341,7 @@ Rectangle {
                     }
 
                     ShellButton {
+                        objectName: "signOut"
                         visible: card.account !== null && card.account.canSignOut
                         subtle: true
                         text: qsTr("Sign out")
@@ -1320,7 +1446,11 @@ Rectangle {
                         ShellTextField {
                             id: callbackUrl
 
+                            // The sign-in the address was pasted for.
+                            property string flowId: ""
+                            objectName: "callbackUrl"
                             Layout.fillWidth: true
+                            onTextEdited: flowId = card.account ? card.account.flowId : ""
                             maximumLength: 16384
                             Accessible.name: qsTr("Final sign-in address")
                             onAccepted: continueButton.clicked()
@@ -1329,10 +1459,11 @@ Rectangle {
                         ShellButton {
                             id: continueButton
 
+                            objectName: "callbackContinue"
                             enabled: callbackUrl.text.trim().length > 0
                             text: qsTr("Continue")
                             onClicked: {
-                                page.act("signInCallback", card.provider, { url: callbackUrl.text });
+                                page.act("signInCallback", card.provider, { url: callbackUrl.text, flowId: callbackUrl.flowId });
                                 callbackUrl.text = "";
                             }
                         }
@@ -1370,11 +1501,15 @@ Rectangle {
                     onCommit: hex => page.act("accent", card.provider, { color: hex })
                 }
 
+                // By count, so a republish updates a field in place and what
+                // is half typed in it stays; so are the secrets below.
                 Repeater {
-                    model: card.provider.fields
+                    model: card.provider.fields.length
 
                     delegate: ConfigField {
-                        required property var modelData
+                        required property int index
+                        // The field outlives its setting by a moment.
+                        readonly property var modelData: card.provider.fields[index] ?? { key: "", label: "", description: "", placeholder: "", control: "", options: [], value: "", stored: false, error: "", secret: null }
                         field: modelData
                         sourced: true
                         onCommit: value => page.act("field", card.provider, { key: modelData.key, value: value })
@@ -1383,12 +1518,13 @@ Rectangle {
                 }
 
                 Repeater {
-                    model: card.provider.secrets
+                    model: card.provider.secrets.length
 
                     delegate: Item {
                         id: secretRow
 
-                        required property var modelData
+                        required property int index
+                        readonly property var modelData: card.provider.secrets[index] ?? { name: "", label: "", description: "", placeholder: "", stored: false }
                         objectName: "secret_" + secretRow.modelData.name
                         Layout.fillWidth: true
                         implicitWidth: mcpCol.implicitWidth
@@ -1464,67 +1600,117 @@ Rectangle {
                     font.weight: Font.Medium
                 }
 
+                // A row for each variable, by the id it keeps whatever it is
+                // called: what is half typed in one stays with its variable
+                // as others are saved, added, renamed and moved.
+                ListModel {
+                    id: variableRows
+
+                    readonly property var variables: card.provider.variables
+
+                    function sync() {
+                        const ids = variables.map(variable => variable.id);
+                        for (let at = count - 1; at >= 0; at--)
+                            if (!ids.includes(get(at).rowId))
+                                remove(at);
+                        ids.forEach((id, at) => {
+                            let from = at;
+                            while (from < count && get(from).rowId !== id)
+                                from++;
+                            if (from === count)
+                                insert(at, { rowId: id });
+                            else if (from !== at)
+                                move(from, at, 1);
+                        });
+                    }
+
+                    onVariablesChanged: sync()
+                    Component.onCompleted: sync()
+                }
+
                 Repeater {
-                    model: card.provider.variables
+                    model: variableRows
 
-                    delegate: RowLayout {
-                        id: variableRow
+                    delegate: ColumnLayout {
+                        id: variableEntry
 
-                        required property var modelData
-                        required property int index
+                        required property int rowId
+                        // The row outlives its variable by a moment when that is removed.
+                        readonly property int index: card.provider.variables.findIndex(variable => variable.id === rowId)
+                        readonly property var modelData: card.provider.variables[index] ?? { name: "", value: "", sensitive: true, redacted: false, invalid: false, placeholder: "", notice: "", secret: null }
                         objectName: "variable_" + index
                         Layout.fillWidth: true
-                        spacing: Theme.space.sm
+                        spacing: Theme.space.xxs
 
-                        ShellTextField {
-                            objectName: "variableName"
-                            implicitWidth: 180
-                            text: variableRow.modelData.name
-                            placeholderText: "NAME"
-                            font.family: "monospace"
-                            color: variableRow.modelData.invalid ? page.danger : page.foreground
-                            Accessible.name: qsTr("Environment variable name")
-                            onEditingFinished: if (text !== variableRow.modelData.name) page.act("variable", card.provider, { index: variableRow.index, name: text })
-                        }
+                        RowLayout {
+                            id: variableRow
 
-                        SecretSource {
-                            id: variableSource
-
-                            Layout.fillWidth: sourcing
-                            visible: variableRow.modelData.sensitive && (providers.length > 1 || secret !== null)
-                            secret: variableRow.modelData.secret ?? null
-                            label: variableRow.modelData.name
-                            onCommit: secret => page.act("variable", card.provider, { index: variableRow.index, secret: secret })
-                        }
-
-                        ShellTextField {
-                            objectName: "variableValue"
+                            readonly property var modelData: variableEntry.modelData
+                            readonly property int index: variableEntry.index
+                            // Apart, so a republish that leaves them as they were
+                            // leaves what is typed over them.
+                            readonly property string name: modelData.name
+                            readonly property string value: modelData.value
                             Layout.fillWidth: true
-                            visible: !(variableSource.visible && variableSource.sourcing)
-                            text: variableRow.modelData.value
-                            placeholderText: variableRow.modelData.placeholder
-                            echoMode: variableRow.modelData.sensitive ? TextInput.Password : TextInput.Normal
-                            Accessible.name: qsTr("Environment variable value")
-                            onEditingFinished: if (text !== variableRow.modelData.value) page.act("variable", card.provider, { index: variableRow.index, value: text })
+                            spacing: Theme.space.sm
+
+                            ShellTextField {
+                                objectName: "variableName"
+                                implicitWidth: 180
+                                text: variableRow.name
+                                placeholderText: "NAME"
+                                font.family: "monospace"
+                                color: variableRow.modelData.invalid ? page.danger : page.foreground
+                                Accessible.name: qsTr("Environment variable name")
+                                onEditingFinished: if (text !== variableRow.modelData.name) page.act("variable", card.provider, { index: variableRow.index, name: text })
+                            }
+
+                            SecretSource {
+                                id: variableSource
+
+                                Layout.fillWidth: sourcing
+                                visible: variableRow.modelData.sensitive && (providers.length > 1 || secret !== null)
+                                secret: variableRow.modelData.secret ?? null
+                                label: variableRow.modelData.name
+                                onCommit: secret => page.act("variable", card.provider, { index: variableRow.index, secret: secret })
+                            }
+
+                            ShellTextField {
+                                objectName: "variableValue"
+                                Layout.fillWidth: true
+                                visible: !(variableSource.visible && variableSource.sourcing)
+                                text: variableRow.value
+                                placeholderText: variableRow.modelData.placeholder
+                                echoMode: variableRow.modelData.sensitive ? TextInput.Password : TextInput.Normal
+                                Accessible.name: qsTr("Environment variable value")
+                                onEditingFinished: if (text !== variableRow.modelData.value) page.act("variable", card.provider, { index: variableRow.index, value: text })
+                            }
+
+                            ShellButton {
+                                objectName: "sensitive"
+                                // A value read from a secret provider is always sensitive.
+                                enabled: variableRow.modelData.secret === null || variableRow.modelData.secret === undefined
+                                disabledReason: qsTr("A value read from a secret provider is always sensitive")
+                                subtle: true
+                                iconName: variableRow.modelData.sensitive ? "lock" : "lock-open"
+                                Accessible.name: variableRow.modelData.sensitive ? qsTr("Mark as not sensitive") : qsTr("Mark as sensitive")
+                                onClicked: page.act("variable", card.provider, { index: variableRow.index, sensitive: !variableRow.modelData.sensitive })
+                            }
+
+                            ShellButton {
+                                objectName: "removeVariable"
+                                subtle: true
+                                iconName: "x"
+                                Accessible.name: qsTr("Remove environment variable")
+                                onClicked: page.act("removeVariable", card.provider, { index: variableRow.index })
+                            }
                         }
 
-                        ShellButton {
-                            objectName: "sensitive"
-                            // A value read from a secret provider is always sensitive.
-                            enabled: variableRow.modelData.secret === null || variableRow.modelData.secret === undefined
-                            disabledReason: qsTr("A value read from a secret provider is always sensitive")
-                            subtle: true
-                            iconName: variableRow.modelData.sensitive ? "lock" : "lock-open"
-                            Accessible.name: variableRow.modelData.sensitive ? qsTr("Mark as not sensitive") : qsTr("Mark as sensitive")
-                            onClicked: page.act("variable", card.provider, { index: variableRow.index, sensitive: !variableRow.modelData.sensitive })
-                        }
-
-                        ShellButton {
-                            objectName: "removeVariable"
-                            subtle: true
-                            iconName: "x"
-                            Accessible.name: qsTr("Remove environment variable")
-                            onClicked: page.act("removeVariable", card.provider, { index: variableRow.index })
+                        Note {
+                            objectName: "variableNotice"
+                            visible: text.length > 0
+                            text: variableEntry.modelData.notice
+                            color: page.warning
                         }
                     }
                 }
@@ -1656,9 +1842,18 @@ Rectangle {
                 }
             }
 
+            Note {
+                objectName: "providerGone"
+                visible: page.wantedGone
+                text: qsTr("That provider instance is no longer available on this device.")
+                color: page.warning
+            }
+
             // Every provider on one list, each on its own hairline. Straight in the
             // page's column, so a card that grows lays the page out in one pass.
             Repeater {
+                id: cardList
+
                 model: page.cards
 
                 delegate: ProviderCard {}

@@ -874,9 +874,12 @@ AbstractButton {
                                 text: qsTr("Open provider setup")
                                 Accessible.name: qsTr("Open provider setup")
                                 onClicked: {
+                                    // Closing the popup lets go of the instance looked at.
+                                    const instanceId = control.setupInstance.instanceId;
                                     popup.close();
-                                    Shell.dispatch("settings.navigate", {
-                                        to: "/settings/providers"
+                                    Shell.dispatch("settings.openResult", {
+                                        to: "/settings/providers",
+                                        targetId: "provider:" + (control.catalogue?.environmentId ?? "") + "/" + instanceId
                                     });
                                 }
                             }

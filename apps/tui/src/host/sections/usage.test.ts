@@ -344,3 +344,64 @@ describe("a window read from several machines", () => {
     expect(usage.text()).toContain("b could not report usage.");
   });
 });
+
+describe("the way to the model prices", () => {
+  test("the usage page counts the models without a price, and opens them", async () => {
+    const pending: Promise<unknown>[] = [];
+    const used = (model: string, records: number, unpricedRecords: number) => ({
+      ...bucket("codex", 5, 1, records),
+      day: "2026-09-23",
+      model,
+      unpricedRecords,
+    });
+    const host = {
+      client: {
+        mcRead: async () => ({
+          contractVersion: 6,
+          sources: [],
+          buckets: [
+            used("priced", 2, 0),
+            used("partly", 2, 2),
+            used("partly", 2, 1),
+            used("none", 2, 2),
+            used("empty", 0, 0),
+          ],
+        }),
+        mcCall: async () => ({ settings: {}, version: 1 }),
+      },
+      machines: async () => [{ id: "a", label: "a", local: true, online: true }],
+      refresh: () => {},
+      select: () => {},
+      track: <T>(promise: Promise<T>) => {
+        pending.push(promise);
+        return promise;
+      },
+      now: () => Date.parse("2026-09-23T10:00:00.000Z"),
+    } as unknown as SectionHost;
+    const section = usageSection(host, memoryUsageView());
+    const settle = async () => {
+      while (pending.length > 0) await pending.shift();
+    };
+    const row = (id: string) =>
+      section.page().items.find((item: SectionItem) => "id" in item && item.id === id) as
+        | { value?: string; run: () => void }
+        | undefined;
+    section.open({});
+    await settle();
+    expect(row("prices")!.value).toBe("1 model without a price");
+    row("prices")!.run();
+    await settle();
+    expect(section.page().title).toBe("model prices");
+    expect(row("model:none")!.value).toBe("Set price");
+    for (const model of ["priced", "partly", "empty"])
+      expect(row(`model:${model}`)).toBeUndefined();
+    // Esc goes back to the usage page, then out of it.
+    expect(section.back!()).toBe(true);
+    expect(section.page().title).toBe("usage");
+    expect(section.back!()).toBe(false);
+    // The palette opens the prices themselves.
+    const entry = section.commands!().find((command) => command.title === "Model prices")!;
+    section.open(entry.payload);
+    expect(section.page().title).toBe("model prices");
+  });
+});

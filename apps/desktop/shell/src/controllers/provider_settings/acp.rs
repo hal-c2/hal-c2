@@ -2,13 +2,13 @@
 //! Providers card: the agent is asked from one of the shown environment's
 //! projects (HalC2.Acp.Sessions), one request at a time.
 //!
-//! Actions: `providerSettings.acpProject {instanceId, projectId}`,
-//! `.acpSessions {instanceId, more}` (lists them again, or the next page),
-//! `.acpImport {instanceId, sessionId}`, `.acpDelete {instanceId, sessionId}`
-//! (asks first), `.acpProviders {instanceId}`, `.acpSetProvider {instanceId,
-//! providerId, apiType, baseUrl, headers}` (headers: JSON text, empty for
-//! none), `.acpDisableProvider {instanceId, providerId}` (asks first),
-//! `.acpLogout {instanceId}`.
+//! Actions: `providerSettings.acpProject {instanceId, projectId}` (lists its
+//! sessions when the last project's were), `.acpSessions {instanceId, more}`
+//! (lists them again, or the next page), `.acpImport {instanceId, sessionId}`,
+//! `.acpDelete {instanceId, sessionId}` (asks first), `.acpProviders
+//! {instanceId}`, `.acpSetProvider {instanceId, providerId, apiType, baseUrl,
+//! headers}` (headers: JSON text, empty for none), `.acpDisableProvider
+//! {instanceId, providerId}` (asks first), `.acpLogout {instanceId}`.
 //!
 //! Each registry entry's `acp`: null when the agent offers none of it, else
 //! {canList, canImport, canDelete, canLogout, canConfigure, projects [{id,
@@ -145,14 +145,20 @@ impl ProviderSettings {
         }
         let project_id = self.acp_project(engine, &instance_id);
         if action == "providerSettings.acpProject" {
-            let acp = self.acp.entry(instance_id).or_default();
+            let acp = self.acp.entry(instance_id.clone()).or_default();
             if !acp.busy.is_empty() {
                 return true;
             }
+            let listed = acp.sessions.is_some();
+            let chosen = input_string(payload, "projectId");
             *acp = Acp {
-                project_id: input_string(payload, "projectId"),
+                project_id: chosen.clone(),
                 ..Acp::default()
             };
+            // Sessions already listed follow the project.
+            if listed {
+                self.list_acp_sessions(engine, &instance_id, &chosen, payload);
+            }
         } else if project_id.is_empty() && action != "providerSettings.acpLogout" {
             return true;
         } else {

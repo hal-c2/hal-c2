@@ -191,19 +191,19 @@ Feature: Usage and limits
       When the user sets a custom input and output rate for one model
       Then that model's cost uses the custom rates
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A custom price with no cache rates uses the input rate
       When the user sets only input and output prices for a model
       Then cache reads and writes are priced at the input rate
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Resetting a model to automatic pricing can be undone before saving
       Given a model with a custom price
       When the user resets it to automatic
       And the user discards the change
       Then the custom price remains
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A price saved to several environments reports each result
       Given the user applies a price to "laptop" and "server"
       And "server" is unreachable
@@ -212,7 +212,7 @@ Feature: Usage and limits
       And retrying only saves to "server"
 
     # Legacy: apps/web/src/components/usage/usagePriceTargets.ts, UsagePriceOverrides.tsx
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: A price save an environment refuses says to try again
       Given the user applies a price to "laptop"
       And "laptop" refuses the change
@@ -220,40 +220,40 @@ Feature: Usage and limits
       Then "laptop" reports "Not saved · Could not save. Try again."
       And the staged price is kept for another try
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: An environment removed before a retry is reported as removed
       Given a price could not be saved to "server"
       And the user removed "server" from this app
       When the user retries the failed saves
       Then "server" reports "Not saved · Environment removed"
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: Model prices say so when no environment is connected
       Given no environment is connected
       When the user opens model prices
       Then the user is told to connect an environment to set model prices
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: An environment with no custom prices says how to add one
       Given the selected environment has no custom prices
       When the user opens model prices
       Then the user is told there are no custom prices and that a row overrides automatic pricing
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Environments with different prices show the price as mixed
       Given "laptop" and "server" have different prices for "my-model"
       When the user views prices for all environments
       Then the price for "my-model" shows as mixed
 
     # Upstream #23768: a price edit saved to one environment, skipped another where the model maps to another model, and reported both saved.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A price cannot be saved to an environment where the model is mapped
       Given "my-model" has its own price on "laptop" and maps to "other-model" on "server"
       When the user edits the price of "my-model" for "laptop" and "server"
       Then the user is told "server" still maps the model, to remove it from the environments the price applies to or clear its mapping first
       And the price cannot be saved until that is resolved
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario Outline: A model price that is incomplete or invalid is not saved
       Given the user is adding a price for a model
       When the user enters <entry>
@@ -289,13 +289,13 @@ Feature: Usage and limits
         | 0,075 | the input rate is saved as 0.075                          |
         | 1,2,3 | the user is told "Use non-negative numbers for prices."   |
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: A model that already has a price row is edited there
       Given "my-model" already has a custom price
       When the user adds a new price for "my-model"
       Then the user is told "This model already has a row. Edit its prices there."
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: An explicit zero cache rate means free
       When the user sets a cache read rate of 0 for a model
       Then cache reads of that model cost nothing

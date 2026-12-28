@@ -208,7 +208,7 @@ fn click(world: &mut World, item: ObjectId) -> Outcome {
 
 /// A key pressed and let go, as a window is given it: a ComboBox picks on
 /// the release.
-fn tap(world: &mut World, spelt: &str) -> Outcome {
+pub(super) fn tap(world: &mut World, spelt: &str) -> Outcome {
     let event = key_event(spelt)?;
     world.key(&event)?;
     world.key(&KeyEvent::release(event.key).with_modifiers(event.modifiers))?;

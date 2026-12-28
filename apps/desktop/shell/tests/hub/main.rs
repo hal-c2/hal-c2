@@ -96,6 +96,7 @@ mod provider_models_prop;
 mod provider_notice_parity_prop;
 mod provider_settings;
 mod provider_update_notice;
+mod provider_variables_prop;
 mod pull_request_link_previews_parity_prop;
 mod pull_request_list;
 mod pull_request_parity;
