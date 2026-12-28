@@ -84,6 +84,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** Only awaited background work is left: the thread reads Waiting, not Working. */
     readonly waitingOnBackground?: boolean;
+    /** Why its goal stopped; absent while there is nothing to say, and from an older MC. */
+    readonly goalStatus?: OrchestrationV2ThreadShell["goalStatus"];
     /** When the user last looked at it on any device; absent where the MC keeps no visits. */
     readonly lastVisitedAt?: string | null;
     /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
@@ -274,6 +276,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
+    ...(thread.goalStatus ? { goalStatus: thread.goalStatus } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
