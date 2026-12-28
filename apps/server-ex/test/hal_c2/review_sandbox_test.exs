@@ -1318,6 +1318,38 @@ defmodule HalC2.ReviewSandboxTest do
       assert %{"ready" => true, "driver" => "bubblewrap"} = ReviewSandbox.machine_status("os")
     end
 
+    test "a review with Cursor is refused, as an instance of the user's own is", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
+
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{"work-cursor" => %{"driver" => "cursor"}})
+      )
+
+      for instance <- ["cursor", "work-cursor"] do
+        thread_id = "review-cursor-#{System.unique_integer([:positive])}"
+        on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+        assert {:error, message} =
+                 ReviewSandbox.open(%{
+                   thread_id: thread_id,
+                   owner: "code-review",
+                   tier: "os",
+                   instance: instance,
+                   checkout: checkout,
+                   clone: clone
+                 })
+
+        assert message =~ "which Cursor cannot run in yet"
+        assert ReviewSandbox.binding(thread_id) == nil
+
+        assert {:error, ^message} =
+                 ReviewSandbox.for_turn(%{ids: %{thread: thread_id, instance: instance}})
+      end
+    end
+
     # #3919: it would review on CLIProxyAPI's models instead of the one asked for.
     test "open/1 refuses a Codex whose launch arguments name another model provider",
          %{checkout: checkout, clone: clone, tmp: tmp} do

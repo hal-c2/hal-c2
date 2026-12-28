@@ -1384,28 +1384,14 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
-  defp resolve_driver(id) when is_binary(id) do
-    cond do
-      id in @drivers ->
-        id
+  # What `id` runs is asked before whether it can (`supported?/1`): Cursor runs over ACP
+  # and is no agent of the ACP Registry's.
+  defp resolve_driver(id) when id in @drivers, do: id
 
-      HalC2.Acp.agent?(id) ->
-        driver = HalC2.Acp.driver(id)
-        if driver in @drivers, do: driver, else: "acpRegistry"
-
-      true ->
-        driver = HalC2.Orchestration.driver_for(id)
-        if driver in @drivers, do: driver, else: resolve_secondary_driver(driver)
-    end
-  end
+  defp resolve_driver(id) when is_binary(id),
+    do: HalC2.Acp.driver(id) || HalC2.Orchestration.driver_for(id)
 
   defp resolve_driver(_), do: nil
-
-  defp resolve_secondary_driver(driver) when is_binary(driver) do
-    if HalC2.Acp.agent?(driver), do: "acpRegistry", else: driver
-  end
-
-  defp resolve_secondary_driver(other), do: other
 
   defp driver_name("claudeAgent"), do: "Claude"
   defp driver_name("codex"), do: "Codex"
