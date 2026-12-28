@@ -933,7 +933,9 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     context
   end
 
+  # The rows from before the run started have no request either.
   step "it returns to running when the request is resolved", context do
+    World.forget_rows()
     context = respond(context, %{"decision" => "accept"})
     row = World.await_row(World.thread_id(context, "t1"), &(&1["pendingRuntimeRequest"] == nil))
     assert row["activeRunId"] == context.running
