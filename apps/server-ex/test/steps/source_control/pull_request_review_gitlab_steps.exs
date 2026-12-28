@@ -617,6 +617,68 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     link["snapshot"]
   end
 
+  # --- reactions --------------------------------------------------------------------------
+
+  step "the user's heart on a comment of a GitLab merge request was already removed elsewhere",
+       context do
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> awards(12, [[]])
+    |> World.cli_rules(given_awards(12, []))
+  end
+
+  step "the user takes the heart back", context do
+    take_heart_back(context)
+  end
+
+  step "nothing fails", context do
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the comment shows no heart from the user", context do
+    context = read(context)
+    assert [%{"body" => "Remark 12.", "reactions" => []}] = context.activity["comments"]
+    # There was no award of the viewer's left on the host, so none was deleted.
+    assert World.cli_calls(context, "--method DELETE") == []
+    context
+  end
+
+  step "a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page",
+       context do
+    others = for id <- 1..100, do: award(id, "heart", "bo")
+    own = [award(900, "thumbsup", "tanuki"), award(901, "heart", "tanuki")]
+
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> awards(12, [others, own])
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["/notes/12/award_emoji/901", "--method", "DELETE"],
+      "stdout" => ""
+    })
+  end
+
+  step "the user removes that reaction", context do
+    take_heart_back(context)
+  end
+
+  step "the MC pages through the award list until it locates and deletes the viewer's award",
+       context do
+    assert {:ok, _} = context.reply
+
+    assert ["page=1", "page=2"] =
+             for call <- World.cli_calls(context, "/notes/12/award_emoji?per_page=100"),
+                 [_, page] = Regex.run(~r/&(page=\d+)/, Enum.join(call["args"], " ")),
+                 do: page
+
+    assert [%{"args" => deleted}] = World.cli_calls(context, "--method DELETE")
+    assert Enum.join(deleted, " ") =~ "/notes/12/award_emoji/901"
+    context
+  end
+
   # --- the merge request ------------------------------------------------------------------
 
   # A project on gitlab.com with merge request 7, or `number`, on a GitLab that keeps what
@@ -785,6 +847,61 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
   end
 
   # --- what the user does and reads -------------------------------------------------------
+
+  # The award list of note `id` as GitLab answers each page of it, a page per element.
+  defp awards(context, id, pages) do
+    World.cli_rules(
+      context,
+      for {rows, page} <- Enum.with_index(pages, 1) do
+        %{
+          "cmd" => "glab",
+          "args" => ["/notes/#{id}/award_emoji?per_page=100&page=#{page}"],
+          "stdout" => rows
+        }
+      end
+    )
+  end
+
+  defp award(id, name, by), do: %{"id" => id, "name" => name, "user" => %{"username" => by}}
+
+  # What a conversation read is told of the awards on note `id`: `names` are the viewer's.
+  defp given_awards(id, names) do
+    whole = %{"pageInfo" => %{"hasNextPage" => false}}
+    mine = for name <- names, do: %{"name" => name, "user" => %{"username" => "tanuki"}}
+
+    %{
+      "cmd" => "glab",
+      "args" => ["api graphql", "awardEmoji"],
+      "stdout" => %{
+        "data" => %{
+          "currentUser" => %{"username" => "tanuki"},
+          "project" => %{
+            "mergeRequest" => %{
+              "awardEmoji" => Map.put(whole, "nodes", []),
+              "notes" => %{
+                "nodes" => [
+                  %{
+                    "id" => "gid://gitlab/DiffNote/#{id}",
+                    "author" => %{"username" => "mona", "bot" => false},
+                    "awardEmoji" => Map.put(whole, "nodes", mine)
+                  }
+                ],
+                "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}
+              }
+            }
+          }
+        }
+      }
+    }
+  end
+
+  defp take_heart_back(context) do
+    call(context, "pullRequests.setReaction", %{
+      "subjectId" => "12",
+      "content" => "heart",
+      "reacted" => false
+    })
+  end
 
   defp written(context, summary),
     do: Map.merge(context, %{line_comments: Enum.map([11, 12, 14], &remark/1), summary: summary})

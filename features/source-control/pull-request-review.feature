@@ -1982,7 +1982,7 @@ Feature: Reviewing a pull request
     Then issue 12 is suggested first, then pull request 120, then issue 5
 
   # Upstream #30857: hosts that cannot search references suggest none.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A host that cannot search references suggests none
     Given a Forgejo project
     When the user types "#12" in a comment on one of its pull requests
@@ -3668,7 +3668,7 @@ Feature: Reviewing a pull request
       | the app "dependabot[bot]"   | no picture is made up, and the author is a bot    |
 
   # Legacy: apps/server/src/pullRequest/GitLabPullRequestCli.ts (setReaction)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Taking back a reaction that is already gone is not an error
     Given the user's heart on a comment of a GitLab merge request was already removed elsewhere
     When the user takes the heart back
@@ -4164,7 +4164,7 @@ Feature: Reviewing a pull request
 
   # Upstream #30700: removing a GitLab reaction only checked the first page of award emojis and
   # reported success without deleting reactions on later pages.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Removing a GitLab reaction finds and deletes awards beyond the first page
     Given a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page
     When the user removes that reaction

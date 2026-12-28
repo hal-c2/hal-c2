@@ -135,13 +135,15 @@ defmodule HalC2.PullRequests.GitLab do
   @doc """
   What GitLab can do here, as `PullRequestCapabilities`: the merge request is read,
   with its checks, conversation and diff, and its viewed marks kept in this
-  environment; it is merged; it is reviewed with `verdicts`, the ones its server takes
-  (`detail/2` says which), and its threads are answered and resolved.
+  environment; it is merged; it is reacted to with an award emoji; it is reviewed with
+  `verdicts`, the ones its server takes (`detail/2` says which), and its threads are
+  answered and resolved.
   """
   def capabilities(verdicts \\ ["comment", "approve"]),
     do: %{
       "diff" => true,
       "comment" => false,
+      "reactions" => true,
       "actions" => ["merge"],
       "mergeMethods" => ["merge", "squash"],
       "search" => true,
@@ -1171,6 +1173,75 @@ defmodule HalC2.PullRequests.GitLab do
   def resolve(project, number, thread_id, resolved) do
     path = path(project, number) <> "/discussions/#{encode(thread_id)}"
     with {:ok, _} <- send_json(project, "PUT", path, %{resolved: resolved == true}), do: :ok
+  end
+
+  @doc """
+  Gives the viewer `content` as an award emoji on note `subject` of `project`'s merge
+  request `number`, or on the merge request itself when `subject` is nil, and takes it
+  back when `reacted` is not true. GitLab deletes an award by its own id, so taking one
+  back reads the subject's awards, page by page, for the viewer's own; one that is
+  already gone, taken back on the host or by another client, is nothing left to delete
+  and nothing fails.
+  """
+  def react(project, number, subject, content, reacted) do
+    with {:ok, name} <- award_name(content),
+         {:ok, path} <- award_path(project, number, subject) do
+      if reacted == true,
+        do: with({:ok, _} <- send_json(project, "POST", path, %{name: name}), do: :ok),
+        else: unaward(project, path, name)
+    end
+  end
+
+  defp award_name(content) do
+    case Enum.find(@reactions, fn {ours, _gitlab} -> ours == content end) do
+      {_ours, name} -> {:ok, name}
+      nil -> {:error, {:failed, "GitLab has no reaction of that kind."}}
+    end
+  end
+
+  # The award list of the merge request itself, or of one of its notes: a comment names
+  # its note by GitLab's own id for it (`activity/2`).
+  defp award_path(project, number, nil), do: {:ok, path(project, number) <> "/award_emoji"}
+
+  defp award_path(project, number, subject) when is_binary(subject) do
+    case Integer.parse(subject) do
+      {note, ""} when note > 0 ->
+        {:ok, path(project, number) <> "/notes/#{note}/award_emoji"}
+
+      _ ->
+        {:error, {:failed, "GitLab did not recognize which comment to react to."}}
+    end
+  end
+
+  defp award_path(_project, _number, _subject),
+    do: {:error, {:failed, "GitLab did not recognize which comment to react to."}}
+
+  defp unaward(project, path, name) do
+    with {:ok, viewer} <- award_viewer(project),
+         {:ok, awards, _whole?} <- pages(project, path) do
+      own =
+        Enum.find(awards, fn award ->
+          is_map(award) and down(award["name"]) == name and
+            down(get_in(award, ["user", "username"])) == viewer
+        end)
+
+      case own do
+        %{"id" => id} when is_integer(id) ->
+          with {:ok, _} <- glab(project, ["api", "#{path}/#{id}", "--method", "DELETE"]), do: :ok
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  # Whose award is the viewer's: the account `glab` is signed in as on this host.
+  defp award_viewer(project) do
+    case get(project, "user") do
+      {:ok, %{"username" => name}} when is_binary(name) -> {:ok, down(name)}
+      {:error, _} = error -> error
+      _ -> {:error, {:failed, "GitLab did not say who is signed in."}}
+    end
   end
 
   @doc "The API path of `project`'s merge request `number`."

@@ -2348,11 +2348,21 @@ defmodule HalC2.PullRequests do
       change(
         input,
         "setReaction",
-        fn project, ctx ->
-          host = if project.kind == "forgejo", do: Forgejo, else: GitHub
-          host.react(ctx, input["subjectId"], input["content"], input["reacted"])
+        fn
+          %{kind: "gitlab"} = project, ctx ->
+            GitLab.react(
+              project,
+              ctx.number,
+              input["subjectId"],
+              input["content"],
+              input["reacted"]
+            )
+
+          project, ctx ->
+            host = if project.kind == "forgejo", do: Forgejo, else: GitHub
+            host.react(ctx, input["subjectId"], input["content"], input["reacted"])
         end,
-        ["github", "forgejo"]
+        ["github", "forgejo", "gitlab"]
       )
   end
 
@@ -2403,11 +2413,21 @@ defmodule HalC2.PullRequests do
     )
   end
 
-  @doc "`pullRequests.referenceCandidates`: what a `#` in a comment may name (`GitHub.reference_candidates/2`)."
+  @doc """
+  `pullRequests.referenceCandidates`: what a `#` in a comment may name
+  (`GitHub.reference_candidates/2`). A host with no reference search here suggests
+  nothing rather than refusing, so what the user typed is left as it is.
+  """
   def reference_candidates(ref) do
-    read(ref, "referenceCandidates", fn _project, ctx ->
-      GitHub.reference_candidates(ctx, ref["query"])
-    end)
+    read(
+      ref,
+      "referenceCandidates",
+      fn
+        %{kind: "github"}, ctx -> GitHub.reference_candidates(ctx, ref["query"])
+        _project, _ctx -> {:ok, %{"candidates" => []}}
+      end,
+      @kinds
+    )
   end
 
   def label_candidates(ref) do
