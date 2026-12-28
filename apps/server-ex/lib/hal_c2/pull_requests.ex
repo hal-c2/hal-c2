@@ -1554,7 +1554,16 @@ defmodule HalC2.PullRequests do
       end)
 
   def diff_file_contents(input),
-    do: read(input, "diffFileContents", fn _project, ctx -> GitHub.file_contents(ctx, input) end)
+    do:
+      read(
+        input,
+        "diffFileContents",
+        fn
+          %{kind: "gitlab"} = project, ctx -> GitLab.file_contents(project, ctx.number, input)
+          _project, ctx -> GitHub.file_contents(ctx, input)
+        end,
+        ["github", "gitlab"]
+      )
 
   @doc """
   `pullRequests.changeBreakdown`: the pull request's line counts split by kind of file

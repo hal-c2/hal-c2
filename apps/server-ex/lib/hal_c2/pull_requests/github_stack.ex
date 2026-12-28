@@ -13,6 +13,7 @@ defmodule HalC2.PullRequests.GitHubStack do
   alias HalC2.PullRequests.GitHub
 
   @merge_deadline_ms 5 * 60_000
+  @merge_wait_ms 10_000
 
   @doc "Runs `merge` or `update-branch` for the stack `input` names: `:ok` or `{:error, reason}`."
   def run(ctx, input) do
@@ -219,28 +220,25 @@ defmodule HalC2.PullRequests.GitHubStack do
                  "sha" => target["headSha"]
                })
            )
-           |> read(ctx) do
-      deadline =
-        Application.get_env(:hal_c2, :stack_merge_deadline_ms, @merge_deadline_ms)
-
-      await_merge(ctx, result, System.monotonic_time(:millisecond) + deadline, 0)
-    end
+           |> read(ctx),
+         do: await_merge(ctx, result, clock(:now) + @merge_deadline_ms, 0)
   end
 
-  # GitHub merges a stack asynchronously; its status is polled with backoff.
+  # GitHub merges a stack asynchronously; its status is asked for after 1, 2, 4 and 8
+  # seconds, then every ten, and a last time when the five minutes are over.
   defp await_merge(ctx, %{"status" => "pending"} = result, deadline, attempt) do
     uuid = get_in(result, ["details", "uuid"])
+    left = deadline - clock(:now)
 
     cond do
       not is_binary(uuid) ->
         failure(:invalid, 0, ctx)
 
-      System.monotonic_time(:millisecond) >= deadline ->
+      left <= 0 ->
         failure(:pending, 0, ctx)
 
       true ->
-        base = Application.get_env(:hal_c2, :stack_merge_backoff_ms, 1_000)
-        Process.sleep(min(base * Integer.pow(2, attempt), 10_000))
+        clock({:wait, Enum.min([1_000 * Integer.pow(2, attempt), @merge_wait_ms, left])})
 
         with {:ok, next} <-
                GitHub.rest_api(
@@ -260,6 +258,13 @@ defmodule HalC2.PullRequests.GitHubStack do
     do: failure(:rejected, 0, ctx)
 
   defp await_merge(ctx, _other, _deadline, _attempt), do: failure(:invalid, 0, ctx)
+
+  # The time in milliseconds (`:now`), or a pause (`{:wait, ms}`); `:stack_merge_clock`
+  # stands in for both.
+  defp clock(asked), do: Application.get_env(:hal_c2, :stack_merge_clock, &clock_time/1).(asked)
+
+  defp clock_time(:now), do: System.monotonic_time(:millisecond)
+  defp clock_time({:wait, ms}), do: Process.sleep(ms)
 
   # --- errors ----------------------------------------------------------------------------
 
