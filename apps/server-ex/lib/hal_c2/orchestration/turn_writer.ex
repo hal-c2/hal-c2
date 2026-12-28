@@ -1230,12 +1230,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp unrecorded(_state, _run), do: nil
 
   defp finish_active(state, status, failure, at) do
-    # A run the user stopped, or one whose provider turn failed, keeps what it changed,
-    # as a stopped one nothing drove does (`stopped_checkpoint/4`): its checkpoint and
-    # baselines are its own, captured before the run ends and so before the next run
-    # can start. It is no turn, but the next turn's own diff starts from it.
+    # A run the user or its agent stopped, or one whose provider turn failed, keeps what
+    # it changed, as a stopped one nothing drove does (`stopped_checkpoint/4`): its
+    # checkpoint and baselines are its own, captured before the run ends and so before the
+    # next run can start. It is no turn, but the next turn's own diff starts from it.
     checkpoint =
-      if status in ["completed", "interrupted", "failed"],
+      if status in ["completed", "interrupted", "cancelled", "failed"],
         do:
           HalC2.Traces.span("checkpoint.capture", trace_attributes(state), fn ->
             capture_checkpoint(state.turn, at)

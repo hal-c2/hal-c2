@@ -1498,6 +1498,9 @@ pub fn register(steps: &mut Steps) {
         )
     });
     steps.step("the user opens that thread", |world, _, _| {
+        if super::layout_window::opened_saved_panel(world)? {
+            return Ok(());
+        }
         open_thread(world, REVIEW_THREAD)
     });
     steps.step(

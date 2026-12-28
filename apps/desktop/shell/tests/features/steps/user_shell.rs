@@ -24,6 +24,8 @@ struct Layout {
     saves: usize,
     /// How far the user scrolled its list.
     scrolled: Option<f64>,
+    /// The user wrote a layout for the app to start with.
+    written: bool,
     /// The window's size when the layout was first shown.
     size: Option<(f64, f64)>,
 }
@@ -174,7 +176,29 @@ fn shows_shipped(world: &mut World, title: &str) -> Outcome {
     )
 }
 
+/// Starts the app on the layout the user wrote; false when they wrote none.
+pub fn starts(world: &mut World) -> Outcome<bool> {
+    if !world.part::<Layout>().written {
+        return Ok(false);
+    }
+    user_shell::open(world)?;
+    Ok(true)
+}
+
 pub fn register(steps: &mut Steps) {
+    steps.step(
+        "the user wrote their own shell layout in the HAL-C2 home",
+        |world, _, _| {
+            let state = world.part::<Layout>();
+            state.mark = "one".into();
+            state.written = true;
+            user_shell::write(world, Some(&layout("one")))
+        },
+    );
+    steps.step("the user's own shell layout has an error", |world, _, _| {
+        world.part::<Layout>().written = true;
+        user_shell::write(world, Some(BROKEN))
+    });
     // A layout the app ships, or the user's own among them.
     steps.step(&format!("the user tries the {Q} layout"), |world, c, _| {
         try_layout(world, &c[0])
@@ -297,7 +321,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
-        "the user saves a change to their shell layout(?: that loads)?",
+        "the user saves a change to (?:their shell layout(?: that loads)?|it)",
         |world, _, _| next_change(world),
     );
     steps.step(
@@ -321,7 +345,8 @@ pub fn register(steps: &mut Steps) {
         user_shell::save(world, None)
     });
     steps.step(
-        "the window shows (?:the user's layout|the layout written in Ljós's API)",
+        "the window shows (?:the user's layout|the layout written in Ljós's API)|\
+         the app uses the user's layout",
         |world, _, _| {
             let mark = world.part::<Layout>().mark.clone();
             shows_mark(world, &mark)?;
@@ -333,10 +358,13 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("the window shows the change", |world, _, _| {
-        let mark = world.part::<Layout>().mark.clone();
-        shows_mark(world, &mark)
-    });
+    steps.step(
+        "the window (?:shows the change|reloads the layout)",
+        |world, _, _| {
+            let mark = world.part::<Layout>().mark.clone();
+            shows_mark(world, &mark)
+        },
+    );
     steps.step(
         "the window still shows the user's layout as it was",
         |world, _, _| {
@@ -391,7 +419,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
-        "the shell layout's error is shown to the user",
+        "the (?:shell layout's )?error is shown to the user",
         |world, _, _| {
             world.wait_within(
                 user_shell::PATIENCE,
@@ -412,7 +440,7 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("the built-in layout is used", |world, _, _| {
+    steps.step("the (?:built-in|default) layout is used", |world, _, _| {
         world.wait_within(user_shell::PATIENCE, user_shell::built_in, |w| {
             format!("the built-in layout; {}", user_shell::describe(w))
         })

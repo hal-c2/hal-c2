@@ -439,7 +439,7 @@ fn requests_brick(world: &mut World) -> Outcome<Brick> {
 /// Whether the shell tells the user `told` anywhere a step can see:
 /// the pending approval, a toast, a settings page, the usage page, the
 /// command palette, a page's inline error or the brick on screen.
-fn tells(world: &World, told: &str) -> bool {
+pub(super) fn tells(world: &World, told: &str) -> bool {
     if listed(world, "approvals")
         .iter()
         .any(|item| text(&item["problem"]) == told)
