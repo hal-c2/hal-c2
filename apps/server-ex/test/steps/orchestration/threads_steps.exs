@@ -1566,11 +1566,7 @@ defmodule HalC2.Steps.Orchestration.Threads do
   # taken in would show as the wrong order.
   step "a user message arrives on a thread just before an agent message is dispatched on the same thread",
        context do
-    context =
-      context
-      |> World.running_turn("sender")
-      |> World.named_thread("shared")
-
+    context = context |> World.providers() |> World.named_thread("shared")
     stream = HalC2.Streams.ensure("shared")
     :ok = :sys.suspend(stream)
     ExUnit.Callbacks.on_exit(fn -> if Process.alive?(stream), do: :sys.resume(stream) end)
@@ -1585,27 +1581,27 @@ defmodule HalC2.Steps.Orchestration.Threads do
 
     :ok = WsClient.await_mailbox(stream, 1)
 
+    # As `hal_c2_thread_send` dispatches it, without what the tool reads of the thread first:
+    # one thing asked on the user's side then lets this one past.
     agent =
-      Task.async(fn ->
-        World.mcp_tool(context, "sender", "hal_c2_thread_send", %{
-          "threadId" => "shared",
-          "message" => "say from the agent"
-        })
-      end)
+      context
+      |> World.message_command("shared", "say from the agent")
+      |> Map.merge(%{"createdBy" => "agent", "creationSource" => "mcp"})
 
+    sending = Task.async(fn -> HalC2.Orchestration.dispatch(agent) end)
     :ok = WsClient.await_mailbox(stream, 2)
 
     context
     |> World.put_client(client)
-    |> Map.merge(%{thread: "shared", stream: stream, rpc: rpc, user: user, agent: agent})
+    |> Map.merge(%{stream: stream, rpc: rpc, user: user, agent: agent, sending: sending})
   end
 
   step "both messages are accepted concurrently", context do
     :ok = :sys.resume(context.stream)
-    assert {:ok, %{"messageId" => sent}} = Task.await(context.agent, 30_000)
+    assert {:ok, _} = Task.await(context.sending, 30_000)
     {reply, client} = Mc.await(World.client(context), Mc.reply?(context.rpc))
     assert reply["t"] == "rpc.result", inspect(reply)
-    context |> World.put_client(client) |> Map.put(:sent, sent)
+    World.put_client(context, client)
   end
 
   step "intake is serialized per thread before lineage lookup so the user message always keeps an earlier run ordinal",
@@ -1613,10 +1609,13 @@ defmodule HalC2.Steps.Orchestration.Threads do
     ordinals =
       Map.new(World.runs(context, "shared"), &{&1["userMessageId"], &1["ordinal"]})
 
-    assert ordinals == %{context.user["messageId"] => 1, context.sent => 2}
+    assert ordinals == %{context.user["messageId"] => 1, context.agent["messageId"] => 2}
     # The agent's keeps who sent it.
     messages = World.entities(context, "shared", "message")
-    assert %{"createdBy" => "agent"} = Enum.find(messages, &(&1["id"] == context.sent))
+
+    assert %{"createdBy" => "agent"} =
+             Enum.find(messages, &(&1["id"] == context.agent["messageId"]))
+
     context
   end
 end
