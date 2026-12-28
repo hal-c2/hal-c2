@@ -13,7 +13,10 @@ defmodule HalC2.CodexChatGptPropTest do
 
   Each instance also has a thread whose session comes, takes turns and goes. A session
   holds the login it started with, so a new login or a disconnect stops it: at once when
-  idle, as its turn ends when one runs, and never the other instance's.
+  idle, as its turn ends when one runs, and never the other instance's. Should the stop not
+  reach one, its next turn still finds it out: `ChatGpt.login_id/1` is a new id after each
+  sign-in, adoption and disconnect of the instance, and the same through all else, Codex
+  renewing or losing the login itself included.
   """
 
   use ExUnit.Case, async: false
@@ -71,6 +74,7 @@ defmodule HalC2.CodexChatGptPropTest do
   end
 
   defp setup do
+    for instance <- @instances, do: Process.delete({:login_ids, instance})
     home = HalC2.Prop.scratch_home("codex-chatgpt")
     shared = Path.join(home, "codex")
     File.mkdir_p!(shared)
@@ -108,10 +112,15 @@ defmodule HalC2.CodexChatGptPropTest do
   #
   # Per instance: its mode, the account its home's login is (`{email, plan}`, or
   # nil), the remembered account (`{email, plan, signed_in?}`, or nil), and its thread's
-  # session: nil, `:idle`, `:busy` with a turn, or `:leaving` once that turn ends.
+  # session: nil, `:idle`, `:busy` with a turn, or `:leaving` once that turn ends. `given`
+  # counts the logins HAL-C2 gave it or took from it.
 
   def initial_state,
-    do: Map.new(@instances, &{&1, %{mode: "existing", login: nil, record: nil, session: nil}})
+    do:
+      Map.new(
+        @instances,
+        &{&1, %{mode: "existing", login: nil, record: nil, session: nil, given: 0}}
+      )
 
   def command(_state) do
     instance = oneof(@instances)
@@ -161,7 +170,13 @@ defmodule HalC2.CodexChatGptPropTest do
     state
     |> Map.update!(
       instance,
-      &%{&1 | mode: "managed", login: {email, plan}, record: {email, plan, true}}
+      &%{
+        &1
+        | mode: "managed",
+          login: {email, plan},
+          record: {email, plan, true},
+          given: &1.given + 1
+      }
     )
     |> released(instance)
   end
@@ -179,7 +194,12 @@ defmodule HalC2.CodexChatGptPropTest do
     do: put_in(state, [instance, :login], nil)
 
   def next_state(state, _result, {:call, _, :logout, [instance]}),
-    do: state |> put_in([instance, :login], nil) |> signed_out(instance) |> released(instance)
+    do:
+      state
+      |> put_in([instance, :login], nil)
+      |> update_in([instance, :given], &(&1 + 1))
+      |> signed_out(instance)
+      |> released(instance)
 
   # A restarted service reads every instance again.
   def next_state(state, _result, {:call, _, :restart_limits, []}),
@@ -229,7 +249,27 @@ defmodule HalC2.CodexChatGptPropTest do
     record == model.record and method["accountEmail"] == email and
       ChatGpt.managed?(instance) == (model.mode == "managed") and
       login(instance) == model.login and
+      given(instance) == model.given and
       Orchestration.IdleSessions.live?(thread(instance)) == (model.session != nil)
+  end
+
+  # How many login ids the instance has had, read after every command: one that came back
+  # to an earlier id, or lost its id, is none of them.
+  defp given(instance) do
+    ids = Process.get({:login_ids, instance}, [nil])
+    id = ChatGpt.login_id(instance)
+
+    cond do
+      id == hd(ids) ->
+        length(ids) - 1
+
+      id in ids ->
+        :came_back
+
+      true ->
+        Process.put({:login_ids, instance}, [id | ids])
+        length(ids)
+    end
   end
 
   # --- the commands ------------------------------------------------------------------

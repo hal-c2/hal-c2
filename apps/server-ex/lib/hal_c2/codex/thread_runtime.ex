@@ -350,6 +350,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        conn_binary: nil,
        # Whether HAL-C2 signed that instance in (`HalC2.Codex.ChatGpt.managed?/1`) then.
        conn_managed: nil,
+       # Which login HAL-C2 had given it by then (`HalC2.Codex.ChatGpt.login_id/1`);
+       # `:unknown` when not recorded.
+       conn_login: :unknown,
        # Which tables of `@launch_tables` the app-server's launch arguments set. Their names
        # alone: the values can hold the user's secrets, and this state is saved for the
        # next MC.
@@ -1396,6 +1399,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
      |> Map.put_new(:conn_binary, :unknown)
+     |> Map.put_new(:conn_login, :unknown)
      |> Map.put_new(:launch_tables, [])
      |> Map.put(:v, @state_version)}
   end
@@ -2206,6 +2210,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp connect(%{conn: nil} = state, %{ids: ids} = turn) do
     instance = Entities.instance(ids)
+    # Read before Codex starts: a login that changes as it does is not taken for the one it has.
+    login = HalC2.Codex.ChatGpt.login_id(instance)
 
     cmd = HalC2.Codex.Installation.command(instance)
 
@@ -2261,6 +2267,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          conn_instance: instance,
          conn_binary: binary,
          conn_managed: HalC2.Codex.ChatGpt.managed?(instance),
+         conn_login: login,
          launch_tables: launch_tables(args)
        })}
     else
@@ -2283,7 +2290,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # instance runs (upgraded, or another earlier on the PATH): Codex's backend serves
   # each client version its own models, so an old app-server refuses models the
   # picker, read from the new Codex, offers. And so is one whose instance changed since
-  # between the Codex CLI's login and the account HAL-C2 connects: it holds the other.
+  # between the Codex CLI's login and the account HAL-C2 connects, or was signed in or out
+  # through HAL-C2 since: it holds the other login.
   #
   # One that has exited may not have been heard of here yet: its connection still winds
   # down, or its end of output is on the way. So the open one is asked what the turn
@@ -2362,9 +2370,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   # One started before the field was, or by a review's sandbox, says nothing.
   defp current_login?(%{sandboxed: true}), do: true
 
-  defp current_login?(%{conn_managed: managed?, conn_instance: instance})
-       when is_boolean(managed?),
-       do: managed? == HalC2.Codex.ChatGpt.managed?(instance)
+  defp current_login?(%{conn_managed: managed?, conn_instance: instance} = state)
+       when is_boolean(managed?) do
+    managed? == HalC2.Codex.ChatGpt.managed?(instance) and
+      (not managed? or
+         Map.get(state, :conn_login, :unknown) in [
+           :unknown,
+           HalC2.Codex.ChatGpt.login_id(instance)
+         ])
+  end
 
   defp current_login?(_state), do: true
 
@@ -2381,7 +2395,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     why =
       if current_login?(state),
         do: "started from #{started}, now #{inspect(installed(state))}",
-        else: "its instance signs in another way now"
+        else: "its instance's login changed"
 
     Logger.info("codex app-server restarts: " <> why)
   end
