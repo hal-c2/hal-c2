@@ -1,0 +1,109 @@
+import { TextBuffer, TextBufferView } from "@opentui/core";
+
+// Where a text found in the open thread is in the text drawn for it. The MC says which of an
+// entry's matches is selected (`orchestration.searchThread`), never an offset: only the client
+// has its own drawing. So the two compare alike (the MC's `HalC2.TextFold`): letter case,
+// accents and the shape of an apostrophe do not count, and any run of whitespace is one space.
+
+/** A text as it is compared, and for each code unit of it where the source of that is. */
+interface Folded {
+  readonly text: string;
+  /** Null when each code unit is its own source. */
+  readonly starts: Int32Array | null;
+  readonly ends: Int32Array | null;
+}
+
+const PLAIN = /^[\x20-\x7e]*$/;
+const SPACE = /\s/;
+const MARKS = /\p{Mn}/gu;
+const APOSTROPHES = /[’‘ʼ]/g;
+
+function fold(text: string): Folded {
+  if (PLAIN.test(text) && !text.includes("  ")) {
+    return { text: text.toLowerCase(), starts: null, ends: null };
+  }
+  let folded = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let at = 0;
+  for (const point of text) {
+    const end = at + point.length;
+    const units = SPACE.test(point)
+      ? folded.endsWith(" ")
+        ? ""
+        : " "
+      : point.normalize("NFD").replace(MARKS, "").toLowerCase().replace(APOSTROPHES, "'");
+    // An accent of its own, or more whitespace, belongs to what it follows.
+    if (units === "" && ends.length > 0) ends[ends.length - 1] = end;
+    folded += units;
+    for (let unit = 0; unit < units.length; unit += 1) {
+      starts.push(at);
+      ends.push(end);
+    }
+    at = end;
+  }
+  return { text: folded, starts: Int32Array.from(starts), ends: Int32Array.from(ends) };
+}
+
+export interface Matches {
+  readonly count: number;
+  /** Match number `index` as `[from, to)` in the text searched. */
+  readonly place: (index: number) => { readonly from: number; readonly to: number };
+}
+
+/** Every place `query` is in `text`, in order; no two overlap. */
+export function findAll(text: string, query: string): Matches {
+  const needle = fold(query).text.trim();
+  const found: number[] = [];
+  const folded = fold(text);
+  if (needle !== "") {
+    let at = folded.text.indexOf(needle);
+    while (at >= 0) {
+      found.push(at);
+      at = folded.text.indexOf(needle, at + needle.length);
+    }
+  }
+  return {
+    count: found.length,
+    place: (index) => {
+      const first = found[index]!;
+      const last = first + needle.length - 1;
+      return { from: folded.starts?.[first] ?? first, to: folded.ends?.[last] ?? last + 1 };
+    },
+  };
+}
+
+let last: { readonly text: string; readonly query: string; readonly matches: Matches } | null =
+  null;
+
+/**
+ * `findAll`, kept for the text and query asked about last: the timeline is drawn again for
+ * each match stepped to, and a message can hold hundreds of thousands of them.
+ */
+export function matchesIn(text: string, query: string): Matches {
+  if (last?.query !== query || last.text !== text) {
+    last = { text, query, matches: findAll(text, query) };
+  }
+  return last.matches;
+}
+
+/** The row `lines` drawn `width` cells wide put column `at` of the last one on, from 0. */
+export function wrappedRow(lines: ReadonlyArray<string>, at: number, width: number): number {
+  const buffer = TextBuffer.create("unicode");
+  const view = TextBufferView.create(buffer);
+  try {
+    buffer.setText(lines.join("\n"));
+    view.setWrapMode("word");
+    view.setWrapWidth(Math.max(1, width));
+    const { lineSources, lineStartCols } = view.lineInfo;
+    const first = lineSources.indexOf(lines.length - 1);
+    let row = first;
+    while (row + 1 < lineSources.length && lineStartCols[row + 1]! - lineStartCols[first]! <= at) {
+      row += 1;
+    }
+    return Math.max(0, row);
+  } finally {
+    view.destroy();
+    buffer.destroy();
+  }
+}

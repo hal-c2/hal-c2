@@ -281,6 +281,12 @@ export function fakeClient({
   getTurnDiff = async () => "",
   getFullThreadDiff = async () => "",
   getCommandOutput = async () => ({ output: "", running: false }),
+  searchThread = async () => ({
+    snapshotSequence: 0 as never,
+    totalMatches: 0 as never,
+    activeIndex: 0 as never,
+    match: null,
+  }),
   listEntries = async () => [],
   readFile = async () => null,
   hostPlatform = "linux",
@@ -336,6 +342,7 @@ export function fakeClient({
   readonly getTurnDiff?: TuiClient["getTurnDiff"];
   readonly getFullThreadDiff?: TuiClient["getFullThreadDiff"];
   readonly getCommandOutput?: TuiClient["getCommandOutput"];
+  readonly searchThread?: TuiClient["searchThread"];
   readonly listEntries?: TuiClient["listEntries"];
   readonly readFile?: TuiClient["readFile"];
   readonly hostPlatform?: NodeJS.Platform;
@@ -596,6 +603,7 @@ export function fakeClient({
     getTurnDiff,
     getFullThreadDiff,
     getCommandOutput,
+    searchThread,
     createProject,
     createThread,
     listEntries,
