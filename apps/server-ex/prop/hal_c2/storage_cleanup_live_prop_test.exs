@@ -17,8 +17,11 @@ defmodule HalC2.StorageCleanupLivePropTest do
   choice counts nothing in it, no usage limit's reset waits to resume it, and its
   thread did not settle in the last minute; the unchanged rule waits for the thread to
   settle; the merged rule believes the remote's own repository only;
-  with no rule on nothing happens; every kept worktree carries a reason; the
-  thread's branch survives a removal.
+  with no rule on nothing happens; every kept worktree carries a reason. The thread's
+  branch survives a removal, except one its own repository merged while the rule for
+  merged branches is on, and then the thread gets the worktree back at the same commit.
+  What the preview foretold right before is what the sweep then did, for the same reason,
+  and foretelling it changed nothing.
   """
 
   use ExUnit.Case, async: false
@@ -72,7 +75,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
   # the worktree or lets it go.
   defp scenario do
     let {activity, settled, status, open, kinds, commit, rules, choice, limit, only_limit?,
-         answer, only_answer?} <-
+         answer, only_answer?, branches} <-
           {oneof([5, 2 * @day, 10 * @day]), oneof([nil, 10, 3 * @day]),
            frequency([{4, "idle"}, {1, "running"}]),
            frequency([{4, nil}, {1, :terminal}, {1, :session}]), subset(@kinds), boolean(),
@@ -87,7 +90,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
              {1, :by_hand_over},
              {1, :awake}
            ]), frequency([{3, true}, {1, false}]), frequency([{2, nil}, {1, :own}, {1, :other}]),
-           frequency([{3, true}, {1, false}])} do
+           frequency([{3, true}, {1, false}]), boolean()} do
       only_answer? = answer != nil and only_answer?
       limit = if only_answer?, do: nil, else: limit
       only_limit? = only_answer? or (limit != nil and only_limit?)
@@ -102,7 +105,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
         rules: if(only_answer?, do: {nil, nil, true, false}, else: rules),
         choice: choice,
         limit: limit,
-        answer: answer
+        answer: answer,
+        branches: branches
       }
     end
   end
@@ -144,15 +148,28 @@ defmodule HalC2.StorageCleanupLivePropTest do
     end
   end
 
-  defp agrees?(s, %{exists: exists, entry: entry, branch: branch}) do
-    want = expected(s)
+  defp agrees?(s, %{exists: exists, entry: entry, head: head} = result) do
+    foretold? = result.untouched and foretold?(result.foretold, entry)
 
-    case want do
-      :untouched -> exists and entry == nil
-      :kept -> exists and kept?(entry)
-      :removed -> not exists and removed?(entry) and branch
+    case expected(s) do
+      :untouched ->
+        exists and entry == nil and result.branch == head and result.untouched
+
+      :kept ->
+        exists and kept?(entry) and result.branch == head and foretold?
+
+      :removed ->
+        merged_branch = s.branches and s.answer == :own
+
+        not exists and removed?(entry) and foretold? and result.restored == head and
+          result.branch == if(merged_branch, do: nil, else: head)
     end
   end
+
+  defp foretold?(%{"outcome" => outcome, "reason" => reason}, %{"reason" => reason} = entry),
+    do: {outcome, entry["outcome"]} in [{"remove", "removed"}, {"keep", "kept"}]
+
+  defp foretold?(_, _), do: false
 
   defp kept?(%{"outcome" => "kept", "reason" => reason}), do: is_binary(reason) and reason != ""
   defp kept?(_), do: false
@@ -236,6 +253,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
       "worktreeSettledAfterDays" => settled,
       "worktreeOnMerge" => merged,
       "worktreeUnchanged" => unchanged,
+      "branchOnMerge" => s.branches,
       "worktreeKeepWhen" => s.choice
     }
 
@@ -244,17 +262,54 @@ defmodule HalC2.StorageCleanupLivePropTest do
       "snoozeLimitedThreads" => s.limit in [:snoozed, :over]
     }
 
+    head = commit(path, "HEAD")
+    before = {files(path), commit(repo, "refs/heads/hal-c2/t")}
+
+    # Held, so that the preview comes before the sweep the changed policy starts.
+    :sys.suspend(HalC2.StorageCleanup)
     {_, version} = HalC2.Settings.get()
     {:ok, _} = HalC2.Settings.put(Map.put(limited, "storageCleanup", cleanup), version)
+
+    {foretold, _total} = HalC2.StorageCleanup.preview("p1", 0, 1)
+    untouched = before == {files(path), commit(repo, "refs/heads/hal-c2/t")}
+    :sys.resume(HalC2.StorageCleanup)
 
     # The changed policy sweeps on its own; a call queued behind that returns when it is
     # done, and its report is the one read (a second sweep would find the worktree gone).
     _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
 
     entry = Enum.find(HalC2.StorageCleanup.report(), &(&1["threadId"] == "t"))
-    {_, branch} = System.cmd("git", ~w(rev-parse --verify -q refs/heads/hal-c2/t), cd: repo)
+    exists = File.dir?(path)
+    branch = commit(repo, "refs/heads/hal-c2/t")
 
-    %{exists: File.dir?(path), entry: entry, branch: branch == 0}
+    restored =
+      unless exists do
+        :ok = HalC2.Orchestration.restore_worktree("t")
+        commit(path, "refs/heads/hal-c2/t")
+      end
+
+    %{
+      exists: exists,
+      entry: entry,
+      branch: branch,
+      head: head,
+      foretold: List.first(foretold),
+      untouched: untouched,
+      restored: restored
+    }
+  end
+
+  defp commit(cwd, ref) do
+    case System.cmd("git", ["rev-parse", "--verify", "-q", ref], cd: cwd) do
+      {commit, 0} -> String.trim(commit)
+      _ -> nil
+    end
+  end
+
+  defp files(path) do
+    for file <- Path.wildcard(Path.join(path, "**"), match_dot: true),
+        File.regular?(file),
+        do: {file, File.read!(file)}
   end
 
   # Every ssh address is served from `origin`, so nothing leaves this machine.
