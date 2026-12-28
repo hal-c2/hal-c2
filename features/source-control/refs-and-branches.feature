@@ -122,7 +122,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #27434: typing a search highlighted nothing, so Enter closed the picker without
   # choosing and the down arrow skipped the first result.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Enter picks the first result of a branch search
     Given "shop" has the branches "main", "feature/tax" and "feature/old"
     When the user searches the <list> for "feat" and presses Enter

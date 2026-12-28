@@ -1085,10 +1085,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     turnCount: number,
     restoreFiles?: boolean,
   ) => Promise<void>;
-  /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
+  /**
+   * Live git status for a worktree (folded from the snapshot/local/remote stream). Here and in
+   * the git calls below, `projectId` says whose checkout it is: two machines can have one path.
+   */
   readonly subscribeVcsStatus: (
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
+    projectId?: ProjectId,
   ) => () => void;
   /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
   readonly subscribeProjectClones: (
@@ -1110,9 +1114,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     },
     /** Sees each phase, hook and line of hook output as the server reports it. */
     onProgress?: (event: GitActionProgressEvent) => void,
+    projectId?: ProjectId,
   ) => Promise<GitRunStackedActionResult | null>;
   /** Pull the worktree's branch from its upstream. */
-  readonly runGitPull: (cwd: string) => Promise<void>;
+  readonly runGitPull: (cwd: string, projectId?: ProjectId) => Promise<void>;
   /** Fetch the unified diff for the turn that produced the given checkpoint. */
   readonly getTurnDiff: (threadId: ThreadId, toTurnCount: number) => Promise<string>;
   /** Fetch the cumulative diff of all changes in the thread up to `toTurnCount`. */

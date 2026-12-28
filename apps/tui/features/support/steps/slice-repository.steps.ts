@@ -399,7 +399,7 @@ step("the error stays visible until dismissed", async (ctx: World) => {
 });
 
 step("the git status is refreshed", (ctx: World) => {
-  expect(callsTo(ctx, "refreshVcsStatus")).toEqual([[CWD]]);
+  expect(callsTo(ctx, "refreshVcsStatus")).toEqual([[CWD, "p1"]]);
   // What the refresh found shows: the commit that did not get pushed.
   expect(gitState(ctx).syncLine).toContain("↑1");
 });
