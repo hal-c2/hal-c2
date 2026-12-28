@@ -290,7 +290,7 @@ fn ends_of(
             "positionToRectangle",
             &[Value::Int(position as i32)],
         ) {
-            Ok(Value::Rect(rect)) => Ok(rect),
+            Ok(Value::Rect(rect)) => Ok(*rect),
             Ok(other) => fail!("positionToRectangle gave {other:?}"),
             Err(error) => fail!("positionToRectangle: {error}"),
         }
@@ -1676,6 +1676,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(&format!("the agent's reply reads {Q}"), |world, c, _| {
         answer(world, &c[0])
     });
+    steps.step(&format!("the agent answers with {Q}"), |world, c, _| {
+        answer(world, &c[0])
+    });
     steps.step(&format!("the reply shows {Q}"), |world, c, _| {
         let message = reply(world, 1)?;
         let shown = words_drawn(world, message)?;
@@ -1748,12 +1751,11 @@ pub fn register(steps: &mut Steps) {
                 world,
                 "[说明](https://example.com/a（b）。) and https://example.com/%E3%80%82x now",
             )?;
+            let brick = timeline_brick(world)?;
             world.wait_for("the second reply", |w| {
-                w.part::<brick::Shown>().0.is_some_and(|brick| {
-                    messages(w, brick, false).last().is_some_and(|&m| {
-                        words_drawn(w, m).is_ok_and(|shown| shown.contains("说明"))
-                    })
-                })
+                messages(w, brick, false)
+                    .last()
+                    .is_some_and(|&m| words_drawn(w, m).is_ok_and(|shown| shown.contains("说明")))
             })?;
             links_whole(world, "说明", "https://example.com/a（b）。")?;
             links_whole(

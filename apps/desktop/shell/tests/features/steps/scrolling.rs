@@ -1280,7 +1280,7 @@ pub fn register(steps: &mut Steps) {
                 fail!("\"{}\" is bare text", c[0]);
             };
             let canvas = match brick.find(world, "jumpToLatestBand")? {
-                Some(band) => brick.text_of(world, band, "color"),
+                Some(band) => format!("{:?}", brick.read(world, band, "color")),
                 None => fail!("nothing lies under \"{}\"", c[0]),
             };
             let engine = world.engine();
@@ -1289,7 +1289,7 @@ pub fn register(steps: &mut Steps) {
                     Value::Object(border) => real(world, border, "width"),
                     _ => 0.0,
                 };
-                border > 0.0 && brick.text_of(world, face, "color") != canvas
+                border > 0.0 && format!("{:?}", engine.read_by_name(face, "color")) != canvas
             });
             expect!(raised, "\"{}\" does not stand out from the messages", c[0]);
             focus_conversation(world)?;
