@@ -190,6 +190,71 @@ defmodule HalC2.ClaudeSkillsTest do
     end
   end
 
+  # Upstream #33341: plugins loaded straight from the folders a variable lists.
+  describe "plugins of CLAUDE_CODE_PLUGIN_DIRS" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      config = Path.join(dir, "config")
+      File.mkdir_p!(config)
+      {:ok, config: config}
+    end
+
+    defp plugin(dir, folder, skill, manifest \\ nil) do
+      path = Path.join(dir, folder)
+      synced_skill(dir, folder, skill)
+      if manifest, do: json(Path.join(path, ".claude-plugin/plugin.json"), manifest)
+      path
+    end
+
+    defp list(config, dirs, enabled \\ %{}) do
+      json(Path.join(config, "settings.json"), %{
+        "env" => %{"CLAUDE_CODE_PLUGIN_DIRS" => Enum.join(dirs, ":")},
+        "enabledPlugins" => enabled
+      })
+
+      offered(config)
+    end
+
+    test "are named by their manifest, else their folder", %{tmp_dir: dir, config: config} do
+      named = plugin(dir, "named", "qa", %{"name" => "acme"})
+      assert list(config, [named, " #{plugin(dir, "plain", "lint")} "]) == ~w(acme:qa plain:lint)
+    end
+
+    test "a folder of plugins gives those with a manifest", %{tmp_dir: dir, config: config} do
+      bundle = Path.join(dir, "bundle")
+      plugin(bundle, "tools", "fmt", %{"name" => "tools"})
+      plugin(bundle, "loose", "ignored")
+      assert list(config, [bundle, Path.join(dir, "none")]) == ["tools:fmt"]
+    end
+
+    test "a relative folder is skipped", %{tmp_dir: dir, config: config} do
+      plugin(dir, "plain", "lint")
+      assert list(config, [Path.relative_to_cwd(Path.join(dir, "plain")), ""]) == []
+    end
+
+    test "the settings turn one on or off, else its manifest", %{tmp_dir: dir, config: config} do
+      muted = plugin(dir, "muted", "a")
+      quiet = plugin(dir, "quiet", "b", %{"defaultEnabled" => false})
+      assert list(config, [muted, quiet]) == ["muted:a"]
+      enabled = %{"muted@inline" => false, "quiet@inline" => true}
+      assert list(config, [muted, quiet], enabled) == ["quiet:b"]
+    end
+
+    test "one stands in for the installed plugin of its name", %{tmp_dir: dir, config: config} do
+      installed = plugin(dir, "installed", "old")
+
+      json(Path.join(config, "plugins/installed_plugins.json"), %{
+        "plugins" => %{"acme@market" => [%{"installPath" => installed}]}
+      })
+
+      enabled = %{"acme@market" => true}
+      assert list(config, [], enabled) == ["acme:old"]
+      own = plugin(dir, "own", "qa", %{"name" => "Acme"})
+      assert list(config, [own], enabled) == ["Acme:qa"]
+    end
+  end
+
   describe "plugins synced from claude.ai" do
     @describetag :tmp_dir
 

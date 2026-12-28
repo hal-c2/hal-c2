@@ -63,7 +63,7 @@ Feature: Providers settings panel
     Given the user has opened the Providers settings for the environment "Laptop"
 
   # Upstream #35612: re-picking the current model in Settings keeps its traits.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Choosing the current model again keeps its traits
     Given the user set the default model's effort to High in Settings
     When the user chooses the same model again
@@ -695,7 +695,7 @@ Feature: Providers settings panel
 
     # Upstream #23168: renaming a stored secret, or making it plain text, quietly emptied it and the
     # provider lost its key. A new value comes first, and the scenario above has the user enter it.
-    @shared @backlog-mobile @backlog-tui @priority-high
+    @shared @backlog-mobile @priority-high
     Scenario Outline: A stored secret keeps its value until the user enters a new one
       Given the instance keeps "API_KEY" as a stored secret
       When the user tries to <change> without entering a new value
@@ -790,7 +790,7 @@ Feature: Providers settings panel
       Then it is no longer listed
 
     # Upstream #29480: the reset and delete buttons removed the instance's saved settings at once.
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario Outline: <Action> an instance asks before its saved settings go
       Given <instance> has the binary path "/opt/custom/bin/codex"
       When the user chooses to <action> it
@@ -805,7 +805,7 @@ Feature: Providers settings panel
 
     # Upstream #29480: when resetting a provider that is off by default would turn it off, the
     # confirmation says so.
-    @shared @backlog-mobile @backlog-tui @priority-low
+    @shared @backlog-mobile @priority-low
     Scenario: Resetting a provider that is off by default says it will turn off
       Given Antigravity, which is off by default, is turned on and edited
       When the user chooses to reset it
@@ -947,7 +947,7 @@ Feature: Providers settings panel
       And Claude stays available instead of failing config validation
 
     # Upstream #30115: a variable row the user was still typing vanished when another client saved a variable.
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: A variable being typed survives another client's change to the instance
       Given the user is typing a new environment variable "API_URL" on the instance
       When another client saves the variable "TOKEN" on the same instance
@@ -1494,21 +1494,21 @@ Feature: Providers settings panel
   Rule: Custom models
 
     # Upstream #36906: successive custom model saves keep earlier edits.
-    @shared @backlog-mobile @backlog-tui @priority-high
+    @shared @backlog-mobile @priority-high
     Scenario: Successive custom model saves retain earlier edits
       Given the user renamed a custom model and the settings update has not arrived yet
       When the user saves another custom model on the same provider
       Then both the new name and the added model are saved
 
     # Upstream #35176: retain custom model drafts until saved.
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: A cancelled save cannot dismiss a replacement model draft
       Given the user cancelled a pending addition and began entering another model
       When the earlier save finishes
       Then the new draft remains open and unchanged
 
     # Upstream #35176: retain custom model drafts until saved.
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: A custom model draft survives a failed save
       When the user adds "my-model" and saving fails
       Then the draft still contains "my-model" ready to retry

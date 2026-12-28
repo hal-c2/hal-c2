@@ -23,6 +23,7 @@ import {
   type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestDetail,
+  type PullRequestDiffInput,
   type PullRequestListEntry,
   type PullRequestListProjectError,
   type PullRequestProviderSummary,
@@ -54,6 +55,9 @@ export interface PullRequestListing {
   /** Only the providers that are not configured; `detail` says which credential is missing. */
   readonly providers: ReadonlyArray<PullRequestProviderSummary>;
 }
+
+/** A pull request's changes, or one commit of them. */
+export type PullRequestDiffRef = Omit<PullRequestDiffInput, "cursor">;
 
 export interface TuiFeatureClient {
   /** Write a workspace file (`projects.writeFile`). */
@@ -89,8 +93,8 @@ export interface TuiFeatureClient {
   readonly openPreview: (threadId: ThreadId, url: string) => Promise<PreviewSessionSnapshot>;
   readonly refreshPreview: (threadId: ThreadId, tabId: string) => Promise<void>;
   readonly closePreview: (threadId: ThreadId, tabId: string) => Promise<void>;
-  /** Read a checkout's status again now (`vcs.refreshStatus`). */
-  readonly refreshVcsStatus: (cwd: string) => Promise<VcsStatusResult>;
+  /** Read the status of a checkout of that project again now (`vcs.refreshStatus`). */
+  readonly refreshVcsStatus: (cwd: string, projectId?: ProjectId) => Promise<VcsStatusResult>;
   /** Create a branch and, by default, switch the checkout to it (`vcs.createRef`). */
   readonly createRef: (cwd: string, refName: string) => Promise<string>;
   /** A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`). */
@@ -126,7 +130,7 @@ export interface TuiFeatureClient {
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
   /** Its changes, every file with its line counts (`POST /api/pull-requests/diff`). */
-  readonly pullRequestDiff: (ref: PullRequestRef) => Promise<ReviewDiff>;
+  readonly pullRequestDiff: (ref: PullRequestDiffRef) => Promise<ReviewDiff>;
   /** Its conversation, the review threads in it (`pullRequests.activity`). */
   readonly pullRequestActivity: (ref: PullRequestRef) => Promise<PullRequestActivity>;
   /** Answer a review thread (`pullRequests.replyToThread`). */

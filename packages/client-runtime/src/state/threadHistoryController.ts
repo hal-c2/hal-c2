@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@hal-c2/contracts";
+import type { EnvironmentId, OrchestrationV2ThreadProjection, ThreadId } from "@hal-c2/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,6 +26,8 @@ export type ThreadHistoryGoal = "run" | "turns";
 
 export type ThreadHistoryHandler = {
   readonly loadEarlier: (goal: ThreadHistoryGoal) => Effect.Effect<ThreadHistoryLoadEarlierResult>;
+  /** Shows as ended what the MC's copy of the thread says ended (`endedOnMc`). */
+  readonly adoptEnded?: (mc: OrchestrationV2ThreadProjection) => Effect.Effect<void>;
 };
 
 /**
@@ -39,8 +41,9 @@ export type ThreadHistoryRegistration = {
 };
 
 /**
- * Per-thread registration for progressive history loads. Thread state fibers
- * register while active; mobile UI dispatches through `loadEarlier`.
+ * Per-thread registration for progressive history loads, and for a Stop that finds work
+ * already ended on the MC. Thread state fibers register while active; clients dispatch
+ * through `loadEarlier` and `adoptEnded`.
  */
 export class ThreadHistoryController extends Context.Service<
   ThreadHistoryController,
@@ -56,6 +59,11 @@ export class ThreadHistoryController extends Context.Service<
       threadId: ThreadId,
       goal?: ThreadHistoryGoal,
     ) => Effect.Effect<ThreadHistoryLoadEarlierResult>;
+    /** Nothing happens for a thread no client follows. */
+    readonly adoptEnded: (
+      environmentId: EnvironmentId,
+      mc: OrchestrationV2ThreadProjection,
+    ) => Effect.Effect<void>;
   }
 >()("@hal-c2/client-runtime/state/threadHistoryController") {}
 
@@ -100,6 +108,14 @@ export const threadHistoryControllerLayer: Layer.Layer<ThreadHistoryController> 
             }
             return handler.loadEarlier(goal);
           }),
+        ),
+      adoptEnded: (environmentId, mc) =>
+        Ref.get(handlers).pipe(
+          Effect.flatMap(
+            (current) =>
+              current.get(threadKey({ environmentId, threadId: mc.thread.id }))?.adoptEnded?.(mc) ??
+              Effect.void,
+          ),
         ),
     });
   }),

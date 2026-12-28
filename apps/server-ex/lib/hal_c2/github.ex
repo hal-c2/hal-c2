@@ -807,10 +807,13 @@ defmodule HalC2.GitHub do
   defp failure(err, out, head) do
     told = String.downcase(err)
 
+    refusal = rest_error(out, err, head)
+
     detail =
-      (rest_error(out, err, head) || api_error(err) || first_line(err) || first_line(out) ||
-         "gh failed.")
+      (refusal || api_error(err) || first_line(err) || first_line(out) || "gh failed.")
       |> String.replace_prefix("gh: ", "")
+      # All gh says of an answer that is not GitHub's JSON, a proxy's page say.
+      |> String.replace(~r/^HTTP \d{3}$/, "GitHub returned \\0.")
 
     cond do
       String.contains?(told, [
@@ -823,7 +826,7 @@ defmodule HalC2.GitHub do
       ]) ->
         {:unauthenticated, detail}
 
-      limited?(told, head) ->
+      limited?(told <> "\n" <> String.downcase(refusal || ""), head) ->
         {:rate_limited, detail}
 
       String.contains?(told, ["http 404", "could not resolve to a pullrequest", "not found"]) ->
@@ -834,20 +837,19 @@ defmodule HalC2.GitHub do
     end
   end
 
-  # A 403 is a limit only when GitHub says so: in its text, or by a `Retry-After` or no
-  # quota left. Without them it is a plain refusal, which pauses nothing.
+  # A 403 is a limit only when GitHub says so: in its text, or by no quota left. Without
+  # them it is a plain refusal, which pauses nothing, `Retry-After` or not: a proxy in
+  # front of GitHub sends that header too (upstream #33676).
   defp limited?(told, head) do
     String.contains?(told, [
       "api rate limit",
       "secondary rate limit",
       "rate limit exceeded",
       "http 429",
-      "abuse detection"
+      "abuse detection mechanism"
     ]) or
       match?(%{status: 429}, head) or
-      (match?(%{status: 403}, head) and
-         (head.headers["x-ratelimit-remaining"] == "0" or
-            Map.has_key?(head.headers, "retry-after")))
+      (match?(%{status: 403}, head) and head.headers["x-ratelimit-remaining"] == "0")
   end
 
   # `gh api` puts GitHub's message and each of its `errors` on a line of their own,

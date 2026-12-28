@@ -1296,6 +1296,97 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # The MC on Windows with cmd.exe and no PowerShell: a PATH that holds a `cmd` and the
+  # programs the MC and the stand-in agent need, whatever else this machine has.
+  step "the only shell that starts on the Windows environment is cmd.exe", context do
+    context = put_setup(context, nil, "echo ran > setup-ran.txt", false)
+    bin = Mc.tmp_dir(context.mc, "windows-path")
+
+    for name <- ~w(git sh python3 env mv rm cat ps tr), path = System.find_executable(name) do
+      File.ln_s!(path, Path.join(bin, name))
+    end
+
+    ran = Path.join(bin, "cmd-ran")
+    File.write!(Path.join(bin, "cmd"), "#!/bin/sh\n: > #{sh(ran)}\nexec sh\n")
+    File.chmod!(Path.join(bin, "cmd"), 0o755)
+    World.put_env("PATH", bin)
+    World.put_app_env(:os_type, {:win32, :nt})
+    assert HalC2.Terminal.shell() == [Path.join(bin, "cmd")]
+    Map.put(context, :cmd_ran, ran)
+  end
+
+  step "the setup script stage fails saying the shell is not supported", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    said = "cmd.exe is not supported for setup scripts. Install PowerShell and try again."
+    assert %{"phase" => "failed", "error" => ^said} = snapshot
+
+    assert %{"status" => "failed", "detail" => ^said} =
+             Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+
+    assert World.setup_stage(snapshot, "agent") == "pending"
+    refute File.exists?(Path.join(snapshot["worktreePath"], "setup-ran.txt"))
+    refute File.exists?(context.cmd_ran)
+    context
+  end
+
+  step "the idle setup terminal is closed", context do
+    refute "setup" in HalC2.Terminal.running(context.setup_thread)
+    context
+  end
+
+  # The runners have no Nushell. This one reads the MC's line as Nushell would as far as a
+  # stand-in can: only `-l -c` starts it (`-i` beside `-c` never ends there), it runs the
+  # quoted script, and prints the two lines the MC looks for with the script's status.
+  step ~r/^the user's setup terminal shell is Nushell \("(?<name>[^"]+)"\)$/,
+       %{args: [name]} = context do
+    dir = Mc.tmp_dir(context.mc, "nushell")
+    shell = Path.join(dir, name)
+    line = Path.join(dir, "line")
+
+    File.write!(
+      shell,
+      ~S"""
+      #!/bin/sh
+      [ $# = 0 ] && exec cat
+      [ "$1 $2" = "-l -c" ] || exec cat
+      printf '%s' "$3" > @line@
+      sentinel=$(sed -n 's/^print "\\n\(__hal_c2_setup_[0-9a-f]*_\)start".*/\1/p' @line@)
+      script=$(sed -n 's/.*--login --commands "\([^"]*\)".*/\1/p' @line@)
+      printf '\n%sstart\n' "$sentinel"
+      sh -c "$script"
+      printf '\n%s%s\n' "$sentinel" "$?"
+      exec cat
+      """
+      |> String.replace("@line@", sh(line))
+    )
+
+    File.chmod!(shell, 0o755)
+    World.put_env("SHELL", shell)
+    Map.put(context, :nu_line, line)
+  end
+
+  step "a worktree setup script runs", context do
+    context |> ending_script(nil, "echo ran; (exit 3)", 3) |> launch("list the files")
+  end
+
+  step "the MC runs the script with Nushell-compatible exit-code reporting", context do
+    {_, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    line = File.read!(context.nu_line)
+    assert line =~ ~S|^$nu.current-exe --login --commands "echo ran; (exit 3)"|
+    assert line =~ "$env.LAST_EXIT_CODE"
+    # What Nushell has not: `$?`, `eval` and `printf`.
+    refute line =~ ~r/\$\?|\beval\b|\bprintf\b/
+    context
+  end
+
+  step "the setup stage completes and reports the script's real exit code instead of hanging",
+       context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    stage = Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+    assert %{"status" => "failed", "detail" => "exited with 3", "tail" => ["ran"]} = stage
+    context
+  end
+
   step "the setup script stage ends with the script's own exit status", context do
     context =
       if context[:script_reads] do
@@ -2558,6 +2649,52 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # --- listing the branches of a thread whose worktree is out of reach ---------------
+
+  step "the thread {string} in {string} worked in a worktree on {string}",
+       %{args: [title, project, branch]} = context do
+    assert World.project(context).root == World.project(context, project).root
+    context |> worked_in_worktree(title, branch) |> agent_running(title)
+  end
+
+  step "its worktree folder was removed by storage cleanup", context do
+    %{path: path, root: root} = context.lost
+    World.git!(root, ["worktree", "remove", "--force", path])
+    refute File.exists?(path)
+    context
+  end
+
+  step "its worktree folder cannot be looked at for lack of access", context do
+    %{path: path} = context.lost
+    ExUnit.Callbacks.on_exit(fn -> File.chmod(path, 0o755) end)
+    File.chmod!(path, 0o000)
+    context
+  end
+
+  step "the agent lists the branches and worktrees of {string}", %{args: [title]} = context do
+    Map.put(context, :listed, tool(context, "hal_c2_worktree_list", %{}, title))
+  end
+
+  step "the branches of {string} are listed from the project root",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    assert {:ok, %{"isRepo" => true, "refs" => refs}} = context.listed
+    assert %{"current" => true} = main = Enum.find(refs, &(&1["name"] == "main"))
+    assert World.logical(main["worktreePath"]) == World.logical(root)
+    assert Enum.any?(refs, &(&1["name"] == context.lost.branch))
+    context
+  end
+
+  step "the listing fails saying why, rather than listing from the project root", context do
+    assert {:error, error} = context.listed
+
+    assert error["message"] ==
+             "Could not look at the thread's worktree folder: permission denied."
+
+    refute Map.has_key?(error, "refs")
+    context
+  end
+
   # --- a thread whose worktree was deleted ------------------------------------------
 
   # A real worktree of the project on its own branch, with a commit of its own, whose
@@ -3198,15 +3335,15 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
   end
 
   # The handoff is the agent's own call, made from a turn it is running.
-  defp agent_running(context), do: World.running_turn(context, "Work")
+  defp agent_running(context, title \\ "Work"), do: World.running_turn(context, title)
 
   defp handoff(context, args),
     do: Map.put(context, :handoff, tool(context, "hal_c2_worktree_handoff", args))
 
-  # Calls one of the agent's tools as the agent of the thread "Work".
-  defp tool(context, name, arguments) do
+  # Calls one of the agent's tools as the agent of the thread `title`.
+  defp tool(context, name, arguments, title \\ "Work") do
     Mc.ensure(HalC2.Mcp)
-    %{authorization: auth} = HalC2.Mcp.server(World.thread_id(context, "Work"), "codex")
+    %{authorization: auth} = HalC2.Mcp.server(World.thread_id(context, title), "codex")
 
     body =
       JSON.encode!(%{

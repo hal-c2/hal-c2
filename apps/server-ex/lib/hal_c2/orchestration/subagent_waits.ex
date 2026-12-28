@@ -6,8 +6,8 @@ defmodule HalC2.Orchestration.SubagentWaits do
   (hal-c2#3039). Once nothing is pending the item is `"running"` again, without
   `"waitingOn"`; an ended task is left as it is, and settling it drops the field.
 
-  The child's sidebar row carries its latest pending request, so the service follows
-  the local shell rows, and on start reads them all again. A restart may have ended both
+  An approval, which only the user can give, wins over a question asked since. The child's
+  sidebar row carries its pending requests, so the service follows the local shell rows, and on start reads them all again. A restart may have ended both
   the request and the run that made it, so a child is also checked at the first row that
   says it works, whatever it waits on: its item may still read "waiting".
   Only app-owned tasks are covered: a provider's own subagent asks in its parent's
@@ -30,9 +30,12 @@ defmodule HalC2.Orchestration.SubagentWaits do
   def sync, do: GenServer.call(__MODULE__, :sync, :infinity)
 
   @doc "What a thread's sidebar row says it waits on: nil, `\"approval\"` or `\"question\"`."
-  def waiting_on(%{"pendingRuntimeRequest" => %{"kind" => "user_input"}}), do: "question"
-  def waiting_on(%{"pendingRuntimeRequest" => %{}}), do: "approval"
-  def waiting_on(_row), do: nil
+  def waiting_on(row) do
+    case Enum.map(HalC2.Projection.Shell.user_requests(row), & &1["kind"]) do
+      [] -> nil
+      kinds -> if Enum.all?(kinds, &(&1 == "user_input")), do: "question", else: "approval"
+    end
+  end
 
   @impl true
   def init(_opts) do

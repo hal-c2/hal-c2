@@ -184,7 +184,7 @@ Feature: Scheduled tasks
       And only choosing "New thread each run" unbinds it
 
     # Upstream #30326
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The task editor says deleting a one-thread task's thread deletes the task
       When the user picks the destination "One thread" for the task "Check Sentry"
       Then the editor says deleting its thread deletes the task too
@@ -407,20 +407,25 @@ Feature: Scheduled tasks
       Then the task "Check Sentry" no longer says "The flow could not start: its stream is not there"
 
     # Upstream #31764: a task that posts into one thread gave no way to get to that thread.
-    @backlog @shared
     Scenario Outline: A task that posts into one thread opens it from scheduled tasks
       Given a task that runs in the thread "Nightly triage"
       When the user opens scheduled tasks <on>
       And the user <opens>
       Then settings close and "Nightly triage" is open
 
+      @backlog @desktop @mobile
       Examples:
         | on              | opens                                         |
         | on the desktop  | chooses the task's "Nightly triage" link      |
         | on the phone    | chooses "Open thread" from the task's menu    |
 
+      @tui
+      Examples:
+        | on              | opens                                         |
+        | in the terminal | chooses "Open thread" in the task's editor    |
+
     # Upstream #31764: a task that starts a new thread each run has no single thread to link to.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A task that starts a new thread each run links to no thread
       Given a task that starts a new thread each run
       When the user opens scheduled tasks
@@ -742,7 +747,7 @@ Feature: Scheduled tasks
 
     # Upstream #36628: a scheduled task bound to an existing thread left its Model picker enabled
     # and displayed the task's unused stored model even though bound runs use the thread's model.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A scheduled task bound to a thread locks its Model field to the bound thread's model
       Given thread "go" uses model "Multi turn" and the task default model is "Showcase"
       When the user creates or edits a scheduled task bound to continue thread "go"
@@ -1067,7 +1072,7 @@ Feature: Scheduled tasks
       When a client saves the task with a daily 09:00 schedule that replaces the webhook
       Then the task runs at 09:00 and has no webhook URL
 
-    # HAL-C2 #2637: the editors have no webhook form yet; they carry the trigger through untouched.
+    # HAL-C2 #2637: no editor can swap a webhook for another trigger; they carry it through untouched.
     @shared
     Scenario: Editing a webhook task from a client without webhook forms keeps its trigger
       Given a scheduled task that runs on a webhook
@@ -1085,7 +1090,7 @@ Feature: Scheduled tasks
       And at most 20 filtered deliveries are kept
 
     # Upstream #22194
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The user sets a webhook task's filters
       Given a saved webhook task
       When the user adds the filter "body.action" equals "opened" and saves
@@ -1180,7 +1185,7 @@ Feature: Scheduled tasks
       Then repeated deliveries are dropped and deliveries for the same item wait 300 seconds to run once
 
     # Upstream #24149: "Replay key" did not say it stops duplicate runs.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: The duplicate request key says what it is for
       When the user edits a webhook task
       Then the field that drops repeated deliveries is called "Duplicate request key"

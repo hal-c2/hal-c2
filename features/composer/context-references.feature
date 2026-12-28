@@ -1272,7 +1272,7 @@ Feature: Referencing files, skills, commands and context
       | a new turn |
       | a steer    |
   # Upstream #34479: "@" file search returned no results for paths containing square brackets.
-  @backlog-mc @backlog-desktop @backlog-mobile @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: File search after @ matches paths containing square brackets
     Given the project contains "src/app/games/[id]/index.tsx"
     When the user types "@[id]" or "@games/[id]/index" in the composer
@@ -1387,7 +1387,7 @@ Feature: Referencing files, skills, commands and context
   # Upstream #33341: Claude skill discovery ignored CLAUDE_CODE_PLUGIN_DIRS (from the process
   # environment or Claude's settings.json env block), so inline plugin skills were missing from
   # mid-prompt slash menus and $skill mentions.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Skills from CLAUDE_CODE_PLUGIN_DIRS plugins appear in the composer
     Given Claude's environment or settings.json sets CLAUDE_CODE_PLUGIN_DIRS to a plugin folder with skills
     When the user opens the slash menu mid-prompt or types a "$" skill mention in a Claude thread

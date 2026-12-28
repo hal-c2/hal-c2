@@ -470,7 +470,7 @@ Feature: Links and rendering inside terminals
 
     # Upstream #36777: the integrated terminal ignored OSC 10/11 color queries, causing CLIs to
     # fall back to dark-theme colors on a light terminal background.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The integrated terminal answers OSC 10 and 11 color queries from its active theme
       Given the integrated terminal is shown in light mode
       When a CLI in the terminal sends an OSC 11 background color query

@@ -64,6 +64,7 @@ import {
   type VcsStatusResult,
   type VcsSwitchRefResult,
   McSettingsDocument,
+  NodeId,
   RunId,
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2ThreadProjection,
@@ -110,6 +111,7 @@ import {
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
+  stopSubagent,
   stopThreadWithoutRun,
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
@@ -157,6 +159,7 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -793,6 +796,7 @@ export type ProjectAdder = Pick<
   | "cloneRepository"
   | "createProject"
   | "createNewProject"
+  | "getServerConfig"
 >;
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
@@ -905,12 +909,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly terminalId: string;
       readonly cwd: string;
       readonly worktreePath: string | null;
-      readonly cols: number;
-      readonly rows: number;
+      /** The room for it, asked at every attach: a connection that comes back attaches again. */
+      readonly size: () => { readonly cols: number; readonly rows: number };
+      /** The most history a snapshot replays, its newest. */
+      readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
     },
     onEvent: (event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) => void,
+    /** The MC refused the attach; it is asked again when the connection comes back. */
+    onRefused?: (error: unknown) => void,
   ) => () => void;
   /** Start the terminal's shell (again, when it has ended) so a command can be written to it. */
   readonly terminalOpen: (input: {
@@ -972,6 +980,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
   /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
   readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
+  /** Stop one subagent the provider runs in `runId`, and nothing else (`subagent.stop`). */
+  readonly stopSubagent: (threadId: ThreadId, runId: string, subagentId: string) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
@@ -1085,10 +1095,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     turnCount: number,
     restoreFiles?: boolean,
   ) => Promise<void>;
-  /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
+  /**
+   * Live git status for a worktree (folded from the snapshot/local/remote stream). Here and in
+   * the git calls below, `projectId` says whose checkout it is: two machines can have one path.
+   */
   readonly subscribeVcsStatus: (
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
+    projectId?: ProjectId,
   ) => () => void;
   /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
   readonly subscribeProjectClones: (
@@ -1110,9 +1124,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     },
     /** Sees each phase, hook and line of hook output as the server reports it. */
     onProgress?: (event: GitActionProgressEvent) => void,
+    projectId?: ProjectId,
   ) => Promise<GitRunStackedActionResult | null>;
   /** Pull the worktree's branch from its upstream. */
-  readonly runGitPull: (cwd: string) => Promise<void>;
+  readonly runGitPull: (cwd: string, projectId?: ProjectId) => Promise<void>;
   /** Fetch the unified diff for the turn that produced the given checkpoint. */
   readonly getTurnDiff: (threadId: ThreadId, toTurnCount: number) => Promise<string>;
   /** Fetch the cumulative diff of all changes in the thread up to `toTurnCount`. */
@@ -1580,19 +1595,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     peekThread: (threadId) => latestThreads.get(threadId as string) ?? null,
 
-    subscribeTerminal: (input, onEvent) => {
-      const stream = subscribeDynamicWithSession(WS_METHODS.terminalAttach, () =>
-        Effect.succeed({
-          threadId: input.threadId,
-          terminalId: input.terminalId,
-          cwd: input.cwd,
-          worktreePath: input.worktreePath,
-          cols: input.cols,
-          rows: input.rows,
-          ...(input.env ? { env: input.env } : {}),
-          restartIfNotRunning: true,
-          acks: true,
-        }),
+    subscribeTerminal: ({ size, maxHistoryBytes, env, ...input }, onEvent, onRefused) => {
+      const stream = subscribeDynamicWithSession(
+        WS_METHODS.terminalAttach,
+        () =>
+          Effect.sync(() => ({
+            ...input,
+            ...size(),
+            ...(maxHistoryBytes ? { maxHistoryBytes: PositiveInt.make(maxHistoryBytes) } : {}),
+            ...(env ? { env } : {}),
+            restartIfNotRunning: true,
+            acks: true,
+          })),
+        {
+          onExpectedFailure: (cause) => Effect.sync(() => onRefused?.(Cause.squash(cause))),
+        },
       ).pipe(
         Stream.tap(([session, event]) =>
           Effect.sync(() =>
@@ -1759,6 +1776,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     stopWithoutRun: (threadId) =>
       runtime.runPromise(stopThreadWithoutRun({ threadId }).pipe(Effect.asVoid)),
+
+    stopSubagent: (threadId, runId, subagentId) =>
+      runtime.runPromise(
+        stopSubagent({
+          threadId,
+          runId: RunId.make(runId),
+          subagentId: NodeId.make(subagentId),
+        }).pipe(Effect.asVoid),
+      ),
 
     interruptibleRun: (threadId) =>
       runtime.runPromise(

@@ -28,7 +28,14 @@ defmodule HalC2.PushPropTest do
     * registrations survive a restart, and a turn that finished before the core
       started is not alerted (pingdotgg/t3code#13340), nor is what another MC had when
       its rows first arrive; alerts held across a restart (the plugin's own file of
-      them) are kept and sent when the quiet hours allow.
+      them) are kept and sent when the quiet hours allow;
+    * an approval or a secret the subagent under `t1` stops for is told at once, as
+      `t1`'s and once, however the threads change and the core restarts while it waits,
+      and whatever else it asks before that is answered; a question of its own is never
+      told. A thread's own requests are each told once too, in whatever order they are
+      answered: one that a newer one hid from the start is told when it shows;
+    * what a subagent needs before the thread that started it is here is told, once, when
+      that thread comes, unless it was answered by then or asked before the core started.
   """
 
   use ExUnit.Case, async: false
@@ -42,6 +49,10 @@ defmodule HalC2.PushPropTest do
 
   @sessions ~w(s1 s2)
   @threads ~w(t1 t2 t3)
+  # Works for t1.
+  @subagent "c1"
+  # Runs no turn: it only asks the user.
+  @asker "q1"
   # 2030-01-01 12:00 UTC: quiet hours are 22:00 to 07:00 UTC.
   @start 1_893_499_200_000
   # How long a thread stays done before its finished turn is told.
@@ -154,6 +165,9 @@ defmodule HalC2.PushPropTest do
   # started_at: when the service last started; appeared: threads of another MC shown so
   # far; peer_known: whether the service has had that MC's rows since it started.
   # waiting: when each thread that finished will have stayed done, `thread => ms`.
+  # asks: the requests the subagent and the asker have open, `{n, kind}` newest first;
+  # asked: how many were made; told: those that are no news; late: subagents whose starter
+  # is not here, `k => true` while what they ask is news; starters: how many there were.
   def initial_state,
     do: %{
       regs: %{},
@@ -164,7 +178,12 @@ defmodule HalC2.PushPropTest do
       started_at: @start,
       appeared: 0,
       peer_known: false,
-      waiting: %{}
+      waiting: %{},
+      asks: %{@subagent => [], @asker => []},
+      asked: 0,
+      told: MapSet.new(),
+      late: %{},
+      starters: 0
     }
 
   def command(state) do
@@ -185,14 +204,31 @@ defmodule HalC2.PushPropTest do
         {2,
          {:call, __MODULE__, :appear,
           [state.appeared + 1, oneof([state.started_at - 1, state.started_at, state.clock])]}},
-        {1, {:call, __MODULE__, :join_empty, []}}
+        {1, {:call, __MODULE__, :join_empty, []}},
+        {4,
+         {:call, __MODULE__, :ask,
+          [
+            oneof([@subagent, @asker]),
+            state.asked + 1,
+            oneof([[kind()], [kind(), kind()]]),
+            state.clock + 1000
+          ]}},
+        {1, {:call, __MODULE__, :late_ask, [state.starters + 1, state.clock + 1000]}}
       ] ++
+        for {who, [_ | _] = open} <- state.asks do
+          {3, {:call, __MODULE__, :answer, [who, oneof(for {n, _} <- open, do: n)]}}
+        end ++
+        for {k, _news} <- state.late, command <- [:starter_comes, :late_answer] do
+          {1, {:call, __MODULE__, command, [k]}}
+        end ++
         case Map.keys(state.regs) do
           [] -> []
           sessions -> [{1, {:call, __MODULE__, :gone, [oneof(sessions)]}}]
         end
     )
   end
+
+  defp kind, do: oneof([:approval, :secret, :question])
 
   defp sublist(list),
     do:
@@ -204,6 +240,20 @@ defmodule HalC2.PushPropTest do
   def precondition(state, {:call, _, :register, [_, _, _, n]}), do: n == state.endpoints + 1
   def precondition(state, {:call, _, :finish, [_, at]}), do: at == state.clock + 1000
   def precondition(state, {:call, _, :advance, [at]}), do: at > state.clock
+
+  def precondition(state, {:call, _, :ask, [_, n, _, at]}),
+    do: n == state.asked + 1 and at == state.clock + 1000
+
+  def precondition(state, {:call, _, :answer, [who, n]}),
+    do: List.keymember?(state.asks[who], n, 0)
+
+  def precondition(state, {:call, _, :late_ask, [k, at]}),
+    do: k == state.starters + 1 and at == state.clock + 1000
+
+  def precondition(state, {:call, _, command, [k]})
+      when command in [:starter_comes, :late_answer],
+      do: is_map_key(state.late, k)
+
   def precondition(state, {:call, _, :restart, [at]}), do: at == state.clock + 1
   def precondition(state, {:call, _, :finish_while_down, [_, at]}), do: at == state.clock
   def precondition(state, {:call, _, :gone, [session]}), do: Map.has_key?(state.regs, session)
@@ -245,15 +295,34 @@ defmodule HalC2.PushPropTest do
 
   defp step(state, {:call, _, :advance, [at]}), do: evaluate(%{state | clock: at}, [])
 
+  defp step(state, {:call, _, :ask, [who, n, kinds, at]}) do
+    open = Enum.reverse(Enum.with_index(kinds, &{n + &2, &1})) ++ state.asks[who]
+    state = %{state | clock: at, asked: n + length(kinds) - 1}
+    show(put_in(state.asks[who], open), who)
+  end
+
+  defp step(state, {:call, _, :answer, [who, n]}),
+    do: show(update_in(state.asks[who], &List.keydelete(&1, n, 0)), who)
+
+  defp step(state, {:call, _, :late_ask, [k, at]}),
+    do: evaluate(%{state | clock: at, starters: k, late: Map.put(state.late, k, true)}, [])
+
+  defp step(state, {:call, _, :late_answer, [k]}),
+    do: evaluate(%{state | late: Map.delete(state.late, k)}, [])
+
+  defp step(state, {:call, _, :starter_comes, [k]}) do
+    {news?, late} = Map.pop!(state.late, k)
+    evaluate(%{state | late: late}, [], if(news?, do: ["p#{k}"], else: []))
+  end
+
   # Held alerts are kept beside the registrations, and so are the turns that wait for
   # their threads to stay done; a restart forgets which other MCs it has heard from.
-  defp step(state, {:call, _, :restart, [at]}),
-    do: evaluate(%{state | clock: at, started_at: at, peer_known: false}, [])
+  defp step(state, {:call, _, :restart, [at]}), do: evaluate(started(state, at), [])
 
   # A turn finished while the service was down is not told. One that waited is: its thread
   # is done when the service looks again.
   defp step(state, {:call, _, :finish_while_down, [_thread, at]}),
-    do: evaluate(%{state | clock: at + 1, started_at: at + 1, peer_known: false}, [])
+    do: evaluate(started(state, at + 1), [])
 
   # A thread first seen finished is news only if it finished after the service started,
   # and its MC's rows came before.
@@ -268,12 +337,41 @@ defmodule HalC2.PushPropTest do
   defp step(state, {:call, _, :gone, [session]}),
     do: {%{state | dead: MapSet.put(state.dead, state.regs[session].endpoint)}, %{}}
 
-  # `finished` just did: they wait, and those that have waited long enough are due.
-  defp evaluate(state, finished) do
+  # The core started at `at`: what is open then is no news.
+  defp started(state, at) do
+    open = for {_who, asks} <- state.asks, {n, _kind} <- asks, do: n
+
+    %{
+      state
+      | clock: at,
+        started_at: at,
+        peer_known: false,
+        told: MapSet.union(state.told, MapSet.new(open)),
+        late: Map.new(state.late, fn {k, _} -> {k, false} end)
+    }
+  end
+
+  # The newest of what `who` asks the user is told unless it was before. What only the user
+  # can give the subagent is told as t1's, whatever t1 is at; a question is the agent's in
+  # t1 to answer.
+  defp show(state, who) do
+    case Enum.find(state.asks[who], fn {_, kind} -> who == @asker or kind != :question end) do
+      {n, _kind} ->
+        due = if n in state.told, do: [], else: [if(who == @asker, do: who, else: "t1")]
+        evaluate(%{state | told: MapSet.put(state.told, n)}, [], due)
+
+      nil ->
+        evaluate(state, [])
+    end
+  end
+
+  # `finished` just did: they wait, and those that have waited long enough are due, with
+  # the threads that `asked`.
+  defp evaluate(state, finished, asked \\ []) do
     until = state.clock + @stays_done
     waiting = Map.merge(state.waiting, Map.new(finished, &{&1, until}))
     {ripe, waiting} = Map.split_with(waiting, fn {_, until} -> until <= state.clock end)
-    due = Map.keys(ripe)
+    due = Map.keys(ripe) ++ asked
     state = %{state | waiting: waiting}
 
     Enum.reduce(state.regs, {state, %{}}, fn {session, reg}, {state, sent} ->
@@ -341,6 +439,54 @@ defmodule HalC2.PushPropTest do
         :ets.insert(__MODULE__, {{:running, thread}, run})
       end
     end)
+  end
+
+  # `who` stops for requests of `kinds`, the `n`th on, that show in its row together, the
+  # last made at `at`.
+  def ask(who, n, kinds, at) do
+    observe(fn ->
+      set_clock(at)
+      first = at - length(kinds) + 1
+      put_requests(who, Enum.with_index(kinds, &{n + &2, request(who, &1, first + &2)}))
+    end)
+  end
+
+  def answer(who, n), do: observe(fn -> put_requests(who, [{n, resolved()}]) end)
+
+  # A subagent asks for an approval, and the thread that started it is not here.
+  def late_ask(k, at) do
+    observe(fn ->
+      set_clock(at)
+      create_subagent("late#{k}", "p#{k}")
+      put_requests("late#{k}", [{"late", request("late#{k}", :approval, at)}])
+    end)
+  end
+
+  def late_answer(k), do: observe(fn -> put_requests("late#{k}", [{"late", resolved()}]) end)
+  def starter_comes(k), do: observe(fn -> create_thread("p#{k}") end)
+
+  defp request(thread, kind, at) do
+    fields =
+      case kind do
+        :approval -> %{"kind" => "command"}
+        :secret -> %{"kind" => "user_input", "secret" => %{"label" => "Token"}}
+        :question -> %{"kind" => "user_input"}
+      end
+
+    Map.merge(fields, %{"threadId" => thread, "status" => "pending", "createdAt" => iso(at)})
+  end
+
+  defp resolved, do: %{"status" => "resolved", "resolvedAt" => iso(clock())}
+
+  defp put_requests(thread, requests) do
+    patches =
+      for {n, fields} <- requests do
+        id = "request-#{thread}-#{n}"
+        {"runtime-request", id, %{"s" => Map.put(fields, "id", id)}}
+      end
+
+    {:ok, _} = HalC2.Streams.commit(thread, :thread, patches)
+    :ok = HalC2.Streams.flush_shell(thread)
   end
 
   def advance(at), do: observe(fn -> set_clock(at) end)
@@ -470,22 +616,42 @@ defmodule HalC2.PushPropTest do
   end
 
   defp create_threads do
-    for thread <- @threads do
-      {:ok, _} =
-        HalC2.Orchestration.dispatch(%{
-          "type" => "thread.create",
-          "threadId" => thread,
-          "projectId" => "project-1",
-          "title" => String.upcase(thread),
-          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-          "runtimeMode" => "full-access",
-          "interactionMode" => "default"
-        })
-
-      :ok = HalC2.Streams.flush_shell(thread)
-    end
-
+    for thread <- [@asker | @threads], do: create_thread(thread)
+    create_subagent(@subagent, "t1")
     :ok = Push.drain()
+  end
+
+  defp create_thread(thread) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "threadId" => thread,
+        "projectId" => "project-1",
+        "title" => String.upcase(thread),
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+
+    :ok = HalC2.Streams.flush_shell(thread)
+  end
+
+  # A subagent at work for `starter`, which need not be here.
+  defp create_subagent(thread, starter) do
+    create_thread(thread)
+
+    lineage = %{
+      "parentThreadId" => starter,
+      "rootThreadId" => starter,
+      "relationshipToParent" => "subagent"
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread, :thread, [
+        {"thread", thread, %{"s" => %{"lineage" => lineage}}}
+      ])
+
+    put_run(thread, new_run(), "running", clock(), %{})
   end
 
   defp scratch_home do

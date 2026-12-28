@@ -50,6 +50,8 @@ export type TimelineRow =
       readonly createdAt: string;
       readonly label: string;
       readonly hiddenRows: ReadonlyArray<FoldableRow>;
+      /** The last context compaction folded away, which the folded turn still says, once. */
+      readonly compacted?: string;
       /** Items of the turn that are not loaded; they come before the hidden rows. */
       readonly missing: number;
     }
@@ -76,6 +78,13 @@ export interface PartialTurn {
  */
 export const isStandaloneNotice = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "system_notice" && entry.item.origin === "extension";
+
+/** A subagent still at work, whose card stays in view until it ends. */
+const isWorkingSubagent = (entry: WorkLogEntry | null): boolean =>
+  entry?.item?.type === "subagent" &&
+  (entry.item.status === "pending" ||
+    entry.item.status === "running" ||
+    entry.item.status === "waiting");
 
 /** A reply a steer cut off mid-way (the adapter marks it); it is folded, never the answer. */
 const isCutOff = (message: OrchestrationMessage | null): boolean =>
@@ -152,7 +161,13 @@ function terminalAssistantMessageIds(ordered: ReadonlyArray<OrderedItem>): Set<s
   return new Set(lastByResponseKey.values());
 }
 
-/** Group a contiguous run of ordered items into rows, merging consecutive work entries. */
+const isCompaction = (entry: WorkLogEntry | null | undefined): boolean =>
+  entry?.item?.type === "compaction";
+
+/**
+ * Group a contiguous run of ordered items into rows, merging consecutive work entries.
+ * A context compaction is no tool call: it stands alone, where it happened.
+ */
 function groupRows(items: ReadonlyArray<OrderedItem>): FoldableRow[] {
   const rows: FoldableRow[] = [];
   let index = 0;
@@ -171,6 +186,7 @@ function groupRows(items: ReadonlyArray<OrderedItem>): FoldableRow[] {
     let cursor = index;
     while (cursor < items.length && items[cursor]?.entry) {
       const entry = items[cursor]?.entry;
+      if (group.length > 0 && (isCompaction(entry) || isCompaction(group[0]))) break;
       if (entry) group.push(entry);
       cursor += 1;
     }
@@ -187,6 +203,7 @@ interface TurnFold {
   readonly label: string;
   readonly hiddenIds: ReadonlySet<string>;
   readonly hiddenRows: ReadonlyArray<FoldableRow>;
+  readonly compacted?: string;
   readonly missing: number;
 }
 
@@ -243,7 +260,8 @@ function deriveTurnFolds(
       (item) =>
         item.message?.id !== group.terminalId &&
         item.entry?.tone !== "error" &&
-        !isStandaloneNotice(item.entry),
+        !isStandaloneNotice(item.entry) &&
+        !isWorkingSubagent(item.entry),
     );
     const missing = partial?.turnId === turnId ? partial : null;
     if (hidden.length === 0 && !missing) continue;
@@ -286,11 +304,13 @@ function deriveTurnFolds(
             ? `Worked for ${duration}`
             : "Worked";
 
+    const compacted = hidden.findLast((item) => isCompaction(item.entry))?.entry?.label;
     folds.set(first.id, {
       turnId,
       label,
       hiddenIds: new Set(hidden.map((item) => item.id)),
       hiddenRows: groupRows(hidden),
+      ...(compacted ? { compacted } : {}),
       missing: missing?.missing ?? 0,
     });
   }
@@ -298,7 +318,8 @@ function deriveTurnFolds(
 }
 
 /**
- * Interleave messages and work-log entries by createdAt, group consecutive tool
+ * Interleave messages and work-log entries by createdAt (a queued message by when it
+ * went out: what ran while it waited stands before it), group consecutive tool
  * calls, and fold settled turns behind a "Worked for <duration>" row. Stable: on
  * a timestamp tie, messages sort before work entries.
  */
@@ -311,7 +332,7 @@ export function deriveTimelineEntries(
   const ordered: OrderedItem[] = [
     ...messages.map((message): OrderedItem => ({
       id: message.id,
-      createdAt: message.createdAt,
+      createdAt: (message as { readonly wentOutAt?: string }).wentOutAt ?? message.createdAt,
       turnId: message.turnId,
       message,
       entry: null,
@@ -366,6 +387,7 @@ export function deriveTimelineEntries(
         createdAt: item.createdAt,
         label: fold.label,
         hiddenRows: fold.hiddenRows,
+        ...(fold.compacted ? { compacted: fold.compacted } : {}),
         missing: fold.missing,
       });
     }

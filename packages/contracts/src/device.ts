@@ -143,6 +143,8 @@ export const DeviceServiceState = Schema.Struct({
     Schema.Struct({
       status: DeviceHostStatus,
       detail: Schema.optional(Schema.String),
+      /** The platforms whose last listing failed: `devices` may lack some, `detail` says why. */
+      incompletePlatforms: Schema.optional(Schema.Array(DevicePlatform)),
     }),
   ),
   devices: Schema.Array(DeviceSummary),
