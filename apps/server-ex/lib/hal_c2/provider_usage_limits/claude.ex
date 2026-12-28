@@ -185,7 +185,11 @@ defmodule HalC2.ProviderUsageLimits.Claude do
         receive do
           {:claude, ^session, {:initialized, {:ok, init}}} ->
             env = HalC2.Claude.Provider.effective_env(instance)
-            account = account(init["account"], env)
+            workspace = ClaudeResetCredits.workspace_id(instance, init["account"])
+
+            account =
+              account(init["account"], env) |> Limits.put_present("workspaceId", workspace)
+
             Limits.remember_check(instance, setup, checked_at)
             Limits.remember_account(instance, account, key(account, env))
 

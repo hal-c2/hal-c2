@@ -1247,8 +1247,9 @@ for line in sys.stdin:
         if kind == "unread":
             send({"id": mid, "error": {"code": -32603, "message": "account is unavailable"}})
             continue
-        # FAKE_CODEX_PLAN is the planType the account reports (default "pro").
-        account = None if kind == "none" else {"type": None if kind == "unnamed" else kind, "email": "me@example.com", "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
+        # FAKE_CODEX_PLAN is the planType the account reports (default "pro"), and
+        # FAKE_CODEX_EMAIL its email.
+        account = None if kind == "none" else {"type": None if kind == "unnamed" else kind, "email": os.environ.get("FAKE_CODEX_EMAIL", "me@example.com"), "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").

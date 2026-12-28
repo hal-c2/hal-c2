@@ -112,6 +112,71 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
 
   defp endpoint(_url), do: nil
 
+  @doc """
+  When a limit that stopped a turn sent to `endpoint` lifts (ISO), for the
+  `request` of `c:HalC2.Plugins.UsageLimitSource.limit_reset/2`: the source at that
+  address is read now, and the first of its accounts of that driver to come back
+  says when. Nil when no source is at the address, and when `pool_reset/3` is.
+  """
+  def limit_reset(dir, %{"driver" => driver, "endpoint" => endpoint} = request, own \\ nil) do
+    source =
+      dir
+      |> targets(own)
+      |> Enum.find(fn {_, config} -> same_proxy?(config["url"], endpoint) end)
+
+    with {config, key} <- readable(dir, source),
+         {:ok, accounts} <- read_accounts(config, key, driver) do
+      pool_reset(accounts, request["model"], DateTime.utc_now())
+    else
+      _ -> nil
+    end
+  end
+
+  defp readable(_dir, {:own, %{"key" => key} = own}), do: {own, key}
+
+  defp readable(dir, {:hub, hub}),
+    do: with({:ok, key} <- Hubs.read_key(dir, hub), do: {hub, key})
+
+  defp readable(_dir, _source), do: nil
+
+  @doc """
+  When the first of a pool's `accounts` can take a turn on `model` again (ISO): each is
+  back once the last of its spent windows that limit the model resets. Nil unless every
+  account was read, has such a window and says when each resets after `now`: a pool with
+  an account to spare was stopped by something else, which no window's reset undoes.
+  """
+  def pool_reset(accounts, model, now) do
+    resets = Enum.map(accounts, &account_reset(&1["usageLimits"], model, now))
+
+    if resets != [] and Enum.all?(resets),
+      do: resets |> Enum.min(DateTime) |> DateTime.to_iso8601()
+  end
+
+  defp account_reset(%{"unavailable" => _}, _model, _now), do: nil
+
+  defp account_reset(%{"windows" => windows}, model, now) do
+    resets =
+      for %{"usedPercent" => used} = window <- windows, used >= 100, limits?(window, model) do
+        case DateTime.from_iso8601(window["resetsAt"] || "") do
+          {:ok, at, _} -> if DateTime.after?(at, now), do: at
+          _ -> nil
+        end
+      end
+
+    if resets != [] and Enum.all?(resets), do: Enum.max(resets, DateTime)
+  end
+
+  # A weekly limit of one model family (`seven_day_fable`) stops only its models. The
+  # monthly spending limit pays for turns past the others and stops none by itself.
+  defp limits?(%{"id" => "monthly_spending"}, _model), do: false
+
+  defp limits?(%{"id" => "seven_day_" <> family}, model) do
+    slug = String.replace(String.downcase(model || ""), ~r/[^a-z0-9]+/, "_")
+    String.contains?(slug, family)
+  end
+
+  defp limits?(_window, _model), do: true
+
   defp loopback(host) do
     case :inet.parse_address(to_charlist(host)) do
       {:ok, {127, _, _, _}} -> "127.0.0.1"
@@ -169,11 +234,31 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   defp failed(target, error),
     do: base(target) |> Map.merge(%{"accounts" => [], "error" => error})
 
-  defp base({:own, _own}),
-    do: %{"id" => @own_id, "label" => @own_label, "checkedAt" => now()}
+  defp base({:own, own}),
+    do: address(own["url"], %{"id" => @own_id, "label" => @own_label, "checkedAt" => now()})
 
   defp base({:hub, hub}),
-    do: %{"id" => hub["id"], "label" => label(hub), "checkedAt" => now()}
+    do: address(hub["url"], %{"id" => hub["id"], "label" => label(hub), "checkedAt" => now()})
+
+  # Where the source is served, as clients recognise one hub that several MCs report:
+  # its origin, and that with its path. Built from the parts, so a user name or a query
+  # in the URL is not told.
+  defp address(url, snapshot) do
+    case URI.parse(String.trim(url || "")) do
+      %URI{scheme: scheme, host: host, port: port, path: path}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        origin =
+          URI.to_string(%URI{scheme: scheme, host: String.downcase(host), port: port})
+
+        Map.merge(snapshot, %{
+          "origin" => origin,
+          "endpoint" => origin <> Hubs.api_path(path || "")
+        })
+
+      _ ->
+        snapshot
+    end
+  end
 
   @doc "A hub's display label: its configured one, else its host, else its id."
   def label(hub) do
@@ -194,13 +279,17 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
 
   defp non_empty(_), do: nil
 
-  @doc "`UsageLimitSourceAccount`s for the hub's enabled Codex and Claude accounts."
-  def read_accounts(config, key) do
+  @doc """
+  `UsageLimitSourceAccount`s for the hub's enabled Codex and Claude accounts, or for
+  those of `driver` alone.
+  """
+  def read_accounts(config, key, driver \\ nil) do
     case auth_files(config, key) do
       {:ok, files} ->
         accounts =
           files
           |> Enum.filter(&(&1["disabled"] != true and &1["provider"] in ["codex", "claude"]))
+          |> Enum.filter(&(driver in [nil, driver(&1)]))
           |> Task.async_stream(&read_account(config, key, &1),
             max_concurrency: 4,
             timeout: 60_000,
@@ -316,7 +405,14 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   defp account_base(account) do
     %{"id" => account["id"], "driver" => driver(account)}
     |> put_present("email", present(account["email"]))
+    |> put_present("workspaceId", workspace(account))
   end
+
+  # A Codex sign-in names its workspace; a Claude one does not.
+  defp workspace(%{"provider" => "codex", "id_token" => %{"chatgpt_account_id" => id}}),
+    do: Host.workspace_id(id)
+
+  defp workspace(_account), do: nil
 
   defp read_usage(config, key, %{"provider" => "claude"} = account, checked_at) do
     with {:ok, body} <- api_call(config, key, account, @claude_usage),
