@@ -18,7 +18,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsAzure do
 
   @doc """
   Answers for pull request `number` of `acme/shop/_git/shop` (made here unless the
-  scenario has it): its read, its policies and threads, and every change asked of it.
+  scenario has it), as `answer/4` does.
   """
   def open(context, number, threads \\ []) do
     context =
@@ -31,23 +31,36 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsAzure do
       end
 
     context
-    |> World.fake_cli(["az"])
     |> Map.merge(%{pr_repository: @repository, pr_number: number})
+    |> answer(@web, threads)
+  end
+
+  @doc """
+  Answers for the scenario's pull request in the repository at `web`: its read, with
+  `fields` over what it has, its policies and threads, and every change asked of it.
+  """
+  def answer(%{pr_number: number} = context, web, threads \\ [], fields \\ %{}) do
+    pr = Map.merge(pr(number, web), fields)
+
+    context
+    |> World.fake_cli(["az"])
     |> World.cli_rules([
-      %{"cmd" => "az", "args" => ["pr show", "--id #{number}"], "stdout" => pr(number)},
+      %{"cmd" => "az", "args" => ["pr show", "--id #{number}"], "stdout" => pr},
       %{"cmd" => "az", "args" => ["pr policy list"], "stdout" => []},
       %{
         "cmd" => "az",
         "args" => ["--resource pullRequestThreads"],
         "stdout" => %{"value" => threads}
       },
-      %{"cmd" => "az", "args" => ["pr update"], "stdout" => pr(number)},
+      %{"cmd" => "az", "args" => ["pr update"], "stdout" => pr},
       %{"cmd" => "az", "args" => ["pr reviewer"], "stdout" => []}
     ])
   end
 
-  defp pr(number),
-    do: %{
+  defp pr(number, web) do
+    name = web |> String.split("/") |> List.last()
+
+    %{
       "pullRequestId" => number,
       "title" => "Add the tax table",
       "description" => "Adds the tax table.",
@@ -59,13 +72,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsAzure do
       "createdBy" => %{"uniqueName" => "ada@example.com", "displayName" => "Ada"},
       "reviewers" => [],
       "repository" => %{
-        "id" => "shop-guid",
-        "name" => "shop",
-        "webUrl" => @web,
-        "project" => %{"id" => "project-guid", "name" => "shop"}
+        "id" => "#{name}-guid",
+        "name" => name,
+        "webUrl" => web,
+        "project" => %{"id" => "project-guid", "name" => name}
       },
-      "_links" => %{"web" => %{"href" => "#{@web}/pullrequest/#{number}"}}
+      "_links" => %{"web" => %{"href" => "#{web}/pullrequest/#{number}"}}
     }
+  end
 
   defp calls(context), do: World.cli_calls(context) |> Enum.filter(&(&1["cmd"] == "az"))
 

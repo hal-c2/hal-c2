@@ -836,10 +836,19 @@ defmodule HalC2.PullRequestsTest do
       }
     }
 
-    rules!(dir, [%{"cmd" => "glab", "args" => [path <> "/merge", "PUT"], "stdout" => %{}}, read])
+    project = %{
+      "cmd" => "glab",
+      "args" => ["api projects/acme%2Fshop?license=false"],
+      "stdout" => %{"merge_method" => "merge", "squash_option" => "default_off"}
+    }
+
+    merged = %{"cmd" => "glab", "args" => [path <> "/merge", "PUT"], "stdout" => %{}}
+    rules!(dir, [merged, project, read])
     ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
     assert {:ok, %{"number" => 7} = detail} = PullRequests.detail(ref)
-    assert detail["viewerPermissions"]["actions"] == ["merge"]
+    whoever = ~w(ready draft close reopen)
+    auto = ~w(enable-auto-merge disable-auto-merge)
+    assert detail["viewerPermissions"]["actions"] == ["merge", "update-branch"] ++ auto ++ whoever
 
     assert detail["mergeCapabilities"] == %{"merge" => true, "squash" => true, "rebase" => false}
 
@@ -854,8 +863,10 @@ defmodule HalC2.PullRequestsTest do
     # What GitLab cannot do here, or not by that method, is not asked of it.
     asked = length(calls(dir, "api "))
 
-    assert {:error, %{"_tag" => "PullRequestUnavailableError"}} =
-             PullRequests.run_action(Map.put(ref, "action", "close"))
+    assert {:error, %{"detail" => "This host cannot update a branch by merge."}} =
+             PullRequests.run_action(
+               Map.merge(ref, %{"action" => "update-branch", "updateMethod" => "merge"})
+             )
 
     assert {:error, %{"detail" => "This host cannot merge with the rebase strategy."}} =
              PullRequests.run_action(%{merge | "mergeMethod" => "rebase"})
@@ -864,10 +875,10 @@ defmodule HalC2.PullRequestsTest do
 
     # Who may not merge is not offered it, and neither is a merge request that is over.
     for change <- [%{"user" => %{"can_merge" => false}}, %{"state" => "merged"}] do
-      rules!(dir, [Map.update!(read, "stdout", &Map.merge(&1, change))])
+      rules!(dir, [project, Map.update!(read, "stdout", &Map.merge(&1, change))])
       PullRequests.invalidate(%{})
       assert {:ok, detail} = PullRequests.detail(ref)
-      assert detail["viewerPermissions"]["actions"] == []
+      assert %{"actions" => ^whoever, "updateMethods" => []} = detail["viewerPermissions"]
       assert %{"merge" => false, "squash" => false} = detail["mergeCapabilities"]
     end
   end

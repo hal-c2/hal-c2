@@ -165,7 +165,7 @@ Feature: Acting on a pull request
       | turns auto-merge on    | set to auto-merge |
 
   # Upstream #25761: a host whose reply says nothing about the pull request is read as before.
-  @backlog @mc
+  @mc
   Scenario: A pull request action whose reply says nothing is read again
     When the user merges a GitLab merge request
     Then the MC reads the merge request again to show it merged
@@ -657,7 +657,7 @@ Feature: Acting on a pull request
     When the user adds the label "tax" and the host confirms
     Then no toast appears
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Auto-merge on other hosts
     Given an open change request on <host>
     When the user enables auto-merge
@@ -1454,20 +1454,20 @@ Feature: Acting on a pull request
     Then the user is told "This host cannot merge with the rebase strategy."
     And the pull request is not merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A host that can only rebase refuses to merge the target in
     Given a GitLab merge request that is behind its target
     When the user updates its branch by merge
     Then the user is told "This host cannot update a branch by merge."
     And the merge request is not changed
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab project's own merge settings narrow the methods offered
     Given a GitLab project that does not allow squash merges
     When the user looks at the actions of one of its merge requests
     Then squash is not among the merge methods offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Merging on GitLab merges at once rather than arming auto-merge
     Given a GitLab merge request whose pipeline is still running
     When the user merges it
@@ -1475,14 +1475,14 @@ Feature: Acting on a pull request
     And auto-merge is not left armed
 
   # Upstream #21523: GitLab merges and auto-merge name the merge request's current head.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab merge is pinned to the head the user saw
     Given a GitLab project that only merges a merge request at a stated head
     When the user merges one of its merge requests or arms auto-merge
     Then the merge names the merge request's current head and GitLab accepts it
     And when that head cannot be read the user is told and nothing is merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Auto-merge keeps the method it was armed with
     Given an open change request on <host>
     When the user enables auto-merge with the squash method
@@ -1493,7 +1493,7 @@ Feature: Acting on a pull request
       | GitLab       |
       | Azure DevOps |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Cancelling auto-merge on other hosts
     Given auto-merge is armed on a change request on <host>
     When the user disables auto-merge

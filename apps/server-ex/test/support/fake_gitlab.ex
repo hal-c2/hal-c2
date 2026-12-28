@@ -1,7 +1,9 @@
 defmodule HalC2.Test.FakeGitLab do
   @moduledoc """
-  A GitLab with one merge request that remembers what is posted to it, for tests of a
-  review sent in pieces (`HalC2.PullRequests.GitLabReview`). Its `glab` is a small script
+  A GitLab with one merge request that remembers what is posted to it and what became of
+  it, for tests of a review sent in pieces (`HalC2.PullRequests.GitLabReview`) and of the
+  actions on it (`HalC2.PullRequests.GitLab.action/5`), which it answers as
+  https://docs.gitlab.com/api/merge_requests/ says. Its `glab` is a small script
   (`write_cli/2`) that hands each call to this process, so a test can say what becomes of
   the next writes (`fail/2`), the death of the process that sends them included, and read
   back what the merge request then holds (`state/1`).
@@ -22,7 +24,10 @@ defmodule HalC2.Test.FakeGitLab do
   @doc """
   Starts it with a merge request at commit `head-1`. Options: `:version` (GitLab's own,
   "18.9.0-ee"), `:refs` (false: the merge request reports no diff revisions), `:seat`
-  (false: it takes one reviewer, and somebody else is it).
+  (false: it takes one reviewer, and somebody else is it), `:mr` (fields of the merge
+  request beside or over what it has), `:squash_option` (the project's, "default_off";
+  nil: its settings cannot be read), `:pipeline` (`:running`, or `:passed`) and
+  `:stated_head` (true: the project merges only at a stated head).
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -66,6 +71,12 @@ defmodule HalC2.Test.FakeGitLab do
   @doc "Pushes a commit: the merge request's head becomes `head-<n>`."
   def push, do: GenServer.call(__MODULE__, :push)
 
+  @doc "The pipeline passes, and GitLab merges what waited on it."
+  def pass, do: GenServer.call(__MODULE__, :pass)
+
+  @doc "Merges `fields` into the merge request; a nil `\"sha\"` hides its head."
+  def change(fields), do: GenServer.call(__MODULE__, {:change, fields})
+
   @doc "Somebody else becomes the one reviewer the merge request takes, as with `seat: false`."
   def take_seat, do: GenServer.call(__MODULE__, :take_seat)
 
@@ -76,7 +87,9 @@ defmodule HalC2.Test.FakeGitLab do
   What the merge request holds: its `notes` in order (`body`, `line`, `position`,
   `author`), `approved` (the commit the user approved, or nil), `changes_requested` (how
   often they asked for changes), `standing` (nil, or "REQUESTED_CHANGES" while their
-  request stands) and `writes`, each request that asked for a change, in order.
+  request stands), `mr` (its own fields, as the API names them), `merged` (nil, or how it
+  was merged: `sha`, `squash`), `rebased` (how often) and `writes`, each request that
+  asked for a change, in order.
   """
   def state, do: GenServer.call(__MODULE__, :state)
 
@@ -101,6 +114,24 @@ defmodule HalC2.Test.FakeGitLab do
        approved: nil,
        changes_requested: 0,
        standing: nil,
+       mr:
+         Map.merge(
+           %{
+             "title" => "Cart totals",
+             "state" => "opened",
+             "draft" => false,
+             "merge_when_pipeline_succeeds" => false,
+             "squash_on_merge" => false,
+             "diverged_commits_count" => 0,
+             "user" => %{"can_merge" => true}
+           },
+           opts[:mr] || %{}
+         ),
+       squash_option: Keyword.get(opts, :squash_option, "default_off"),
+       pipeline: opts[:pipeline] || :passed,
+       stated_head: opts[:stated_head] || false,
+       merged: nil,
+       rebased: 0,
        writes: [],
        faults: [],
        notes_lost: false
@@ -150,13 +181,33 @@ defmodule HalC2.Test.FakeGitLab do
   # GitLab keeps an approval through a push unless the project says otherwise.
   def handle_call(:push, _from, state), do: {:reply, :ok, %{state | head: state.head + 1}}
 
+  def handle_call(:pass, _from, state) do
+    state = %{state | pipeline: :passed}
+    armed? = state.mr["merge_when_pipeline_succeeds"] and state.mr["state"] == "opened"
+    {:reply, :ok, if(armed?, do: merged(state), else: state)}
+  end
+
+  def handle_call({:change, fields}, _from, state),
+    do: {:reply, :ok, update_in(state.mr, &Map.merge(&1, fields))}
+
   def handle_call(:take_seat, _from, state), do: {:reply, :ok, %{state | seat: false}}
 
   def handle_call({:remark, author, body}, _from, state),
     do: {:reply, :ok, elem(note(state, author, body, nil), 1)}
 
   def handle_call(:state, _from, state) do
-    held = Map.take(state, [:notes, :approved, :changes_requested, :standing, :writes])
+    held =
+      Map.take(state, [
+        :notes,
+        :approved,
+        :changes_requested,
+        :standing,
+        :mr,
+        :merged,
+        :rebased,
+        :writes
+      ])
+
     {:reply, %{held | writes: Enum.reverse(held.writes)}, state}
   end
 
@@ -234,6 +285,66 @@ defmodule HalC2.Test.FakeGitLab do
     end
   end
 
+  # Without `auto_merge` it merges whatever the pipeline is at. A squash the project never
+  # allows is dropped without a word.
+  defp carry_out("mr/merge", body, state) do
+    squash = if is_boolean(body["squash"]), do: body["squash"], else: state.mr["squash_on_merge"]
+    squash = squash and state.squash_option != "never"
+    state = put_in(state.mr["squash_on_merge"], squash)
+
+    cond do
+      state.mr["state"] != "opened" ->
+        {{1, "glab: 405 Method Not Allowed (HTTP 405)"}, state}
+
+      state.stated_head and body["sha"] == nil ->
+        {{1, "glab: SHA must be provided when merging (HTTP 400)"}, state}
+
+      body["sha"] not in [nil, "head-#{state.head}"] ->
+        {{1, "glab: 409 SHA does not match HEAD of source branch: x (HTTP 409)"}, state}
+
+      body["auto_merge"] == true and state.pipeline == :running ->
+        state = put_in(state.mr["merge_when_pipeline_succeeds"], true)
+        {ok(mr(state)), state}
+
+      true ->
+        state = merged(state)
+        {ok(mr(state)), state}
+    end
+  end
+
+  # Nothing to cancel is answered 201, with the refusal in the body.
+  defp carry_out("mr/cancel_merge_when_pipeline_succeeds", _body, state) do
+    if state.mr["merge_when_pipeline_succeeds"] do
+      state = put_in(state.mr["merge_when_pipeline_succeeds"], false)
+      {ok(%{"status" => "success"}), state}
+    else
+      {ok(%{
+         "message" => "Can't cancel the automatic merge",
+         "status" => "error",
+         "http_status" => 406
+       }), state}
+    end
+  end
+
+  defp carry_out("mr/rebase", _body, state),
+    do: {ok(%{"rebase_in_progress" => true}), %{state | rebased: state.rebased + 1}}
+
+  defp carry_out("mr", body, state) do
+    fields =
+      Map.new(body, fn
+        {"state_event", event} -> {"state", %{"close" => "closed", "reopen" => "opened"}[event]}
+        {"title", title} -> {"title", title}
+      end)
+
+    fields =
+      if title = fields["title"],
+        do: Map.put(fields, "draft", title =~ ~r/^(\[draft\]|\(draft\)|draft:)/i),
+        else: fields
+
+    state = update_in(state.mr, &Map.merge(&1, fields))
+    {ok(mr(state)), state}
+  end
+
   # GitLab announces the request before it looks for the user among the reviewers, and
   # takes back their approval only after.
   # https://gitlab.com/gitlab-org/gitlab/-/blob/v18.9.0-ee/app/services/merge_requests/update_reviewer_state_service.rb
@@ -254,6 +365,11 @@ defmodule HalC2.Test.FakeGitLab do
            approved: if(state.seat, do: nil, else: state.approved)
        }}
     end
+  end
+
+  defp merged(state) do
+    merged = %{sha: "head-#{state.head}", squash: state.mr["squash_on_merge"]}
+    %{state | merged: merged, mr: Map.put(state.mr, "state", "merged")}
   end
 
   defp note(state, author, body, position) do
@@ -281,17 +397,13 @@ defmodule HalC2.Test.FakeGitLab do
 
   defp read("user", _body, _rest, _state), do: ok(%{"username" => @user})
 
-  defp read("mr?with_labels_details=true", body, rest, state), do: read("mr", body, rest, state)
-
-  defp read("mr", _body, _rest, state) do
-    head = "head-#{state.head}"
-
-    refs =
-      if state.refs,
-        do: %{"base_sha" => "base", "start_sha" => "start", "head_sha" => head}
-
-    ok(%{"iid" => 7, "state" => "opened", "sha" => head, "diff_refs" => refs})
+  # How far the target moved on is said only when asked.
+  defp read("mr?" <> query, _body, _rest, state) do
+    counted? = query =~ "include_diverged_commits_count=true"
+    ok(if(counted?, do: mr(state), else: Map.delete(mr(state), "diverged_commits_count")))
   end
+
+  defp read("mr", _body, _rest, state), do: ok(Map.delete(mr(state), "diverged_commits_count"))
 
   defp read("mr/diffs" <> _, _body, _rest, _state) do
     ok([%{"old_path" => "src/cart.ts", "new_path" => "src/cart.ts", "diff" => @diff}])
@@ -311,8 +423,40 @@ defmodule HalC2.Test.FakeGitLab do
     |> ok()
   end
 
+  # https://docs.gitlab.com/api/projects/
+  defp read("projects/" <> path, _body, _rest, state) do
+    cond do
+      not String.ends_with?(path, "?license=false") ->
+        listing(state)
+
+      state.squash_option ->
+        ok(%{"merge_method" => "merge", "squash_option" => state.squash_option})
+
+      true ->
+        {1, "glab: 403 Forbidden (HTTP 403)"}
+    end
+  end
+
+  # A query without variables of its own is in the arguments: what `HalC2.PullRequests.GitLab`
+  # reads beside a merge request, or the listing's approvals.
+  defp read("graphql", body, rest, state) when body == %{} do
+    if Enum.any?(rest, &(&1 =~ "metadata")), do: facts(state), else: approvals(state)
+  end
+
+  defp read(path, _body, _rest, _state), do: {1, "glab: 404 Not Found (HTTP 404) #{path}"}
+
+  defp mr(state) do
+    head = "head-#{state.head}"
+
+    refs =
+      if state.refs,
+        do: %{"base_sha" => "base", "start_sha" => "start", "head_sha" => head}
+
+    Map.merge(%{"iid" => 7, "sha" => head, "diff_refs" => refs}, state.mr)
+  end
+
   # The project's listing, and what it asks beside it (`HalC2.PullRequests.Hosts`).
-  defp read("projects/" <> _, _body, _rest, state) do
+  defp listing(state) do
     ok([
       %{
         "iid" => 7,
@@ -328,14 +472,6 @@ defmodule HalC2.Test.FakeGitLab do
       }
     ])
   end
-
-  # A query without variables of its own is in the arguments: what `HalC2.PullRequests.GitLab`
-  # reads beside a merge request, or the listing's approvals.
-  defp read("graphql", body, rest, state) when body == %{} do
-    if Enum.any?(rest, &(&1 =~ "metadata")), do: facts(state), else: approvals(state)
-  end
-
-  defp read(path, _body, _rest, _state), do: {1, "glab: 404 Not Found (HTTP 404) #{path}"}
 
   defp facts(state) do
     ok(%{

@@ -2076,16 +2076,15 @@ defmodule HalC2.PullRequests do
   end
 
   defp run_host_action(input, seen) do
-    input
-    |> change(
+    change(
+      input,
       "runAction",
       fn
         %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input, seen)
         %{kind: "gitlab"} = project, ctx -> gitlab_action(project, ctx, input, seen)
         _project, ctx -> github_action(ctx, input, seen)
       end,
-      # The rest of what GitLab can do (`@host_capabilities`) is not served here yet.
-      ["github", "azure-devops" | if(input["action"] == "merge", do: ["gitlab"], else: [])]
+      ["github", "azure-devops", "gitlab"]
     )
   end
 
@@ -2098,10 +2097,10 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  # GitLab says no to who may not merge, and to a method its project does not allow.
+  # GitLab says no to who may not.
   defp gitlab_action(project, ctx, input, seen) do
     unless_lacking(input, GitLab.capabilities(), fn ->
-      GitLab.merge(project, ctx.number, input["mergeMethod"], seen)
+      GitLab.action(project, ctx.number, input["action"], input["mergeMethod"], seen)
     end)
   end
 
@@ -2121,6 +2120,9 @@ defmodule HalC2.PullRequests do
 
       input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
         refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
+
+      input["updateMethod"] && input["updateMethod"] not in (capabilities["updateMethods"] || []) ->
+        refuse("runAction", "This host cannot update a branch by #{input["updateMethod"]}.")
 
       true ->
         fun.()
