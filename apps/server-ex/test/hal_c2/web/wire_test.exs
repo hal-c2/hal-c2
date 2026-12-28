@@ -197,7 +197,9 @@ defmodule HalC2.Web.WireTest do
       room = 256 * 1024 - byte_size(@diff)
       kept = @diff <> String.duplicate(" ", room)
 
-      assert Wire.entity("turn-item", change(%{"diffStr" => kept})) == change(%{"hasDiff" => true})
+      assert Wire.entity("turn-item", change(%{"diffStr" => kept})) ==
+               change(%{"hasDiff" => true})
+
       assert Wire.entity("turn-item", change(%{"diffStr" => kept <> " "})) == change(%{})
     end
 
