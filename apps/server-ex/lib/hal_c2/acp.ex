@@ -323,7 +323,7 @@ defmodule HalC2.Acp do
         do: [command | for(ext <- ~w(.exe .cmd .bat), do: command <> ext)],
         else: [command]
 
-    Enum.find_value(candidates, &System.find_executable/1)
+    Enum.find_value(candidates, &HalC2.Executable.find/1)
   end
 
   @doc "`command` as the MC starts it: its path when found, as given otherwise."
@@ -397,7 +397,7 @@ defmodule HalC2.Acp do
         registry_readiness(id, entry) == :ok
 
       {"pi", entry} ->
-        System.find_executable(binary(id, "pi", entry, "pi")) != nil
+        HalC2.Executable.find(binary(id, "pi", entry, "pi")) != nil
 
       {"muse", entry} ->
         executable?(binary(id, "muse", entry, "muse"))
@@ -768,7 +768,7 @@ defmodule HalC2.Acp do
   # client never waits on an entry that will not come.
   defp base_entry(id, "pi", instance) do
     cond do
-      System.find_executable(binary(id, "pi", instance, "pi")) ->
+      HalC2.Executable.find(binary(id, "pi", instance, "pi")) ->
         {:ok, %{}}
 
       enabled?(id, "pi", instance) ->
@@ -869,7 +869,7 @@ defmodule HalC2.Acp do
   # test's `:acp_commands` override counts the same as the configured binary.
   defp found?(id) do
     case command(id) do
-      {:ok, [executable | _], _env} -> System.find_executable(executable) != nil
+      {:ok, [executable | _], _env} -> HalC2.Executable.find(executable) != nil
       _ -> false
     end
   end
@@ -1451,7 +1451,7 @@ defmodule HalC2.Acp do
   defp local_version(id, entry, mode) do
     program = HalC2.ProviderCli.target(id, binary(id, "opencode", entry, "opencode"))
 
-    with path when is_binary(path) <- System.find_executable(program),
+    with path when is_binary(path) <- HalC2.Executable.find(program),
          version when is_binary(version) <- cli_version(path, instance_env(id), mode),
          do: stage(id, :version, version)
   end
@@ -1975,7 +1975,7 @@ defmodule HalC2.Acp do
   defp check_installed(id) do
     case command(id) do
       {:ok, [executable | _], _env} ->
-        if driver(id) == @registry or System.find_executable(executable) do
+        if driver(id) == @registry or HalC2.Executable.find(executable) do
           :ok
         else
           {:error,
@@ -2013,7 +2013,7 @@ defmodule HalC2.Acp do
   # a successful read ends the streak (`publish/4`).
   defp diagnose_start(id, reason) do
     with {:ok, [executable | _], _env} <- command(id),
-         path when is_binary(path) <- System.find_executable(executable) do
+         path when is_binary(path) <- HalC2.Executable.find(executable) do
       diagnosis(id, path) || reason
     else
       _ -> reason
@@ -2288,7 +2288,7 @@ defmodule HalC2.Acp do
     {program, env} = grok_program(id, entry)
 
     result =
-      with path when is_binary(path) <- System.find_executable(program) do
+      with path when is_binary(path) <- HalC2.Executable.find(program) do
         ask_version(path, env, timeout)
       else
         _ -> :failed

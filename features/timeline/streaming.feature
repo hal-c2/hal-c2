@@ -111,7 +111,7 @@ Feature: Streaming the agent's reply
     Given the agent reasoned in Markdown
     Then the reasoning is labelled "Checking the cart total a chart"
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opened reasoning keeps its newest text in view while it streams
     Given the user opened the agent's reasoning while it is still being written
     When more reasoning arrives
@@ -173,7 +173,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #29166: opening the folded work at the bottom of the timeline kept the timeline at the
   # bottom and pushed the heading out of view.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening folded work keeps its heading where it was
     Given the user is at the bottom of the timeline
     When the user opens "Worked for 2m"
@@ -181,7 +181,7 @@ Feature: Streaming the agent's reply
     And the work opens below it
 
   # Upstream #21393: the phone left the agent's progress notes beside the final answer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Progress notes fold with the work and the final answer stays
     Given the agent wrote two progress notes between its tool calls and then answered
     When the turn completes
@@ -220,7 +220,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #22783: each steer splits a finished turn's folded work; the first fold says how
   # long the whole turn took and opens only the work before the first steer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The work before the first steer folds behind the whole turn's time
     Given the agent ran two tool calls, the user steered, and the agent ran three more and answered
     When the turn completes after 2 minutes
@@ -228,7 +228,7 @@ Feature: Streaming the agent's reply
     And the three later tool calls fold behind a "Continued for" row below the steer
 
   # Upstream #22783: a steer's "Continued for" row opens only the work done after that steer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a steer's fold shows only the work after that steer
     Given a finished turn with two steers, each followed by its own "Continued for" row
     When the user opens the second steer's "Continued for" row
@@ -508,14 +508,14 @@ Feature: Streaming the agent's reply
 
   # A running thread always has events to catch up on when it opens, so its sync is set for a few
   # frames even when nothing is missing. Showing that for every open is the flicker to avoid.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A catch-up that ends within 400 milliseconds shows no sync status
     Given the user opens a thread that is running
     When the thread catches up within 400 milliseconds
     Then no sync status is shown
     And the tasks row stays visible
 
-  @shared @backlog @priority-low
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A sync status that has appeared stays for at least 400 milliseconds
     Given the thread's sync status has just appeared
     When the catch-up ends 100 milliseconds later
@@ -551,7 +551,7 @@ Feature: Streaming the agent's reply
     And the failure is shown after them
     And no "Worked for" row hides them
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A subagent resumed by a later turn leaves each turn its own fold
     Given the first turn started a subagent and answered
     When the second turn resumes that subagent and answers
@@ -583,7 +583,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #28221: a paragraph the agent finished stayed hidden until the next one began, so a
   # pause in a long turn left the last finished paragraph unseen.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A finished paragraph shows once the agent pauses
     Given the agent has written a paragraph and stopped writing mid-turn
     When about 800 milliseconds pass with nothing new
@@ -606,7 +606,7 @@ Feature: Streaming the agent's reply
     Then it reads "12m 0s"
   # Upstream #34182: a reply with no text whose run rendered an HTML preview or an MCP app was
   # also shown as "(empty response)", so a success looked like a failure.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A reply with no text is not called empty when its run shows a rendered result
     Given the agent's run rendered a page preview and ended with a reply that has no text
     Then the reply shows no "(empty response)"
@@ -635,7 +635,7 @@ Feature: Streaming the agent's reply
     But a message at least twice the folded height is folded
   # Upstream #35008: while a run was starting its provider (such as booting Claude CLI or MCP
   # registration), clients showed "Thinking" before any provider turn existed.
-  @backlog @shared @desktop @mobile
+  @shared @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A starting run says Starting with the provider name until the provider opens its turn
     Given a thread run is starting or running on Claude and its active attempt has no provider turn yet
     When the user views the live run row on desktop or mobile

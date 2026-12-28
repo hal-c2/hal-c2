@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type OrchestrationThread,
   ProjectId,
+  PROVIDER_DISPLAY_NAMES,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -768,6 +769,8 @@ export interface Composer {
   readonly outgoing: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** The MC refuses to resume a stopped turn this provider took, and asks for a message. */
   readonly cannotResume: (instanceId: string) => boolean;
+  /** The thread's next message goes to another provider instance than its latest run did. */
+  readonly handsOff: (detail: RunsOn & Pick<TuiThreadExtras, "ranOnInstance">) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
@@ -1549,6 +1552,12 @@ export function createComposer(options: ComposerOptions): Composer {
         : selection;
     return resolveModelSelection(modelOptions, listed) ?? listed;
   };
+  /** A provider the next send cannot use takes no handoff, nor does a thread nothing ran on. */
+  const handsOff: Composer["handsOff"] = (detail) => {
+    const next = threadModel(detail)?.instanceId;
+    if (detail.ranOnInstance === undefined || next === detail.ranOnInstance) return false;
+    return providers.some((account) => account.instanceId === next && providerReady(account));
+  };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
     if (!Array.isArray(draft.providersThere)) return true;
@@ -2115,7 +2124,10 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const providerName = (provider: ServerProvider) =>
-    provider.displayName ?? provider.driver ?? provider.instanceId;
+    provider.displayName ??
+    PROVIDER_DISPLAY_NAMES[provider.driver] ??
+    provider.driver ??
+    provider.instanceId;
   /** The account a selection runs on, as the user knows it. */
   const providerLabel = (model: ModelSelection): string => {
     const provider = providers.find((candidate) => candidate.instanceId === model.instanceId);
@@ -4517,7 +4529,10 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Stopping background work…");
     void track(
       client.interrupt(threadId).then(
-        () => store.setStatus("Asked the background work to stop.", "success"),
+        (asked) =>
+          asked
+            ? store.setStatus("Asked the background work to stop.", "success")
+            : store.setStatus("The background work had already ended.", "info"),
         (error: unknown) =>
           store.setStatus(`Failed to stop background work. ${errorText(error)}`, "error"),
       ),
@@ -6079,6 +6094,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const model = namedModels().get(reference);
       return model ? modelChip(model) : null;
     },
+    handsOff,
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,

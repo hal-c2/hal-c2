@@ -23,6 +23,7 @@ import {
   type TuiSpaceRow,
   type TuiSpaceState,
 } from "../../../src/host/spaceState.ts";
+import type { TuiClient } from "../../../src/connection.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import {
@@ -47,9 +48,9 @@ import {
 import { fakeSpaceMc, FakeSpaceRefusal, type FakeSpaceMc } from "../fakeSpaceMc.ts";
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
 import { mark } from "../projectsWorld.ts";
-import { chooseCommand, palette, selectThread } from "../threadUi.ts";
+import { chooseCommand, clickText, palette, selectThread } from "../threadUi.ts";
 import { recorded, message } from "../threadWorld.ts";
-import { findObject, pressKey, settle, typeText, type World } from "../world.ts";
+import { clickObject, findObject, pressKey, settle, typeText, type World } from "../world.ts";
 import { PNG } from "./composer.steps.ts";
 import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
 import { selectRow as selectFileRow } from "./files.steps.ts";
@@ -1681,6 +1682,51 @@ step("{string} links to its agent's thread", async (ctx: SpaceWorld, page: strin
 });
 
 step(
+  "the agent of {string} asks the user for an approval",
+  async (ctx: SpaceWorld, page: string) => {
+    await openPage(ctx, page);
+    await press(ctx, "A");
+    await typeText(ctx, "tidy this");
+    await press(ctx, "Enter");
+    expect(await agentSays(ctx, page)).toStartWith("An agent is working on");
+    // Only the thread's sidebar row changes: the page follows it.
+    change(ctx, () => {
+      threadNamed(ctx, AGENT_THREAD).hasPendingApprovals = true;
+    });
+    await settle(ctx);
+  },
+);
+
+step(
+  "{string} says its agent is waiting for the user and links to the question",
+  async (ctx: SpaceWorld, page: string) => {
+    expect(pane(ctx).message).toBe(
+      `The agent waits for your approval · o opens the question in “${AGENT_THREAD}” · s stops`,
+    );
+    expect(pane(ctx).status).toBe("waiting");
+    const opensThread = () => {
+      expect(pane(ctx).open).toBe(false);
+      expect(ctx.host!.state.get("page")).toMatchObject({
+        kind: "thread",
+        threadId: threadNamed(ctx, AGENT_THREAD).id,
+      });
+    };
+    await clickObject(ctx, "spaceMessage");
+    opensThread();
+    await openPage(ctx, page);
+    await press(ctx, "o");
+    opensThread();
+    // Answered: the page says its agent works again.
+    await openPage(ctx, page);
+    change(ctx, () => {
+      threadNamed(ctx, AGENT_THREAD).hasPendingApprovals = false;
+    });
+    await settle(ctx);
+    expect(pane(ctx).message).toStartWith("An agent is working on “tidy this”");
+  },
+);
+
+step(
   "the agent of {string} names a thread this client does not have",
   async (ctx: SpaceWorld, page: string) => {
     mc(ctx).agentThreadGone(pageId(ctx, page));
@@ -2642,6 +2688,55 @@ step(
       .rows.filter((row) => row.kind === "slide" && !row.first)
       .map((row) => row.text.trim());
     expect(shown).toContain(line);
+  },
+);
+
+step("the MC refuses changes to slides", async (ctx: SpaceWorld) => {
+  await start(ctx);
+  const taken = ctx.fake!.override("mcCall", ((method, ...rest) =>
+    method.startsWith("space.slide.")
+      ? Promise.reject(new Error("The MC could not save this."))
+      : taken(method, ...rest)) as TuiClient["mcCall"]);
+});
+
+step("the MC's answer to a new slide is lost", async (ctx: SpaceWorld) => {
+  await start(ctx);
+  const taken = ctx.fake!.override("mcCall", ((method, ...rest) => {
+    const answer = taken(method, ...rest);
+    if (method !== "space.slide.insert") return answer;
+    return answer.then(() => Promise.reject(new Error("The connection to the MC was lost.")));
+  }) as TuiClient["mcCall"]);
+});
+
+step("the deck {string} offers no unsaved text", async (ctx: SpaceWorld, deck: string) => {
+  await openDeck(ctx, deck);
+  expect(pane(ctx).rows.filter((row) => row.kind === "draft")).toEqual([]);
+});
+
+const unsavedRow = async (ctx: SpaceWorld, deck: string, text: string) => {
+  await openDeck(ctx, deck);
+  const row = pane(ctx).rows.find((entry) => entry.kind === "draft" && entry.text.includes(text));
+  expect(row).toBeDefined();
+  return row!;
+};
+
+step("the deck {string} offers the unsaved text {string}", async (ctx: SpaceWorld, deck, text) => {
+  expect((await unsavedRow(ctx, deck, text)).text).toContain("not saved");
+  expect(
+    mc(ctx)
+      .slides()
+      .map((slide) => slide.body),
+  ).not.toContain(text);
+});
+
+step(
+  "the user saves the unsaved text {string} of {string}",
+  async (ctx: SpaceWorld, text: string, deck: string) => {
+    await selectRow(ctx, (await unsavedRow(ctx, deck, text)).key);
+    await press(ctx, "Enter");
+    expect(findObject(ctx, "askInput").get("text")).toBe(text);
+    await answer(ctx, text);
+    expect(pane(ctx).rows.filter((row) => row.kind === "draft")).toEqual([]);
   },
 );
 
@@ -3705,6 +3800,12 @@ step(
 );
 
 step("the client starts again", async (ctx: SpaceWorld) => {
+  // The folder of unsaved text goes with the first client's other temporary ones: it moves on.
+  const drafts = ctx.spaceDraftsDir;
+  if (drafts && NodeFS.existsSync(drafts)) {
+    NodeFS.cpSync(drafts, `${drafts}-again`, { recursive: true });
+    ctx.spaceDraftsDir = `${drafts}-again`;
+  }
   for (const cleanup of ctx.cleanups.splice(0).reverse()) await cleanup();
   delete ctx.app;
   delete ctx.host;
@@ -4216,6 +4317,13 @@ step("nothing is fetched until the user asks to see it", async (ctx: SpaceWorld)
   expect(drawn.get("visible")).toBe(true);
   expect(Number(drawn.get("width"))).toBeGreaterThan(0);
   await press(ctx, "Esc");
+  expect(findObject(ctx, "spaceImage").get("visible")).toBe(false);
+  expect(pane(ctx).view).toBe("page");
+  // The mouse opens it and closes it too, the first click not both at once.
+  await clickText(ctx, "[image: A cat]");
+  await settle(ctx);
+  expect(findObject(ctx, "spaceImage").get("visible")).toBe(true);
+  await clickObject(ctx, "spaceImage");
   expect(findObject(ctx, "spaceImage").get("visible")).toBe(false);
   expect(pane(ctx).view).toBe("page");
 });

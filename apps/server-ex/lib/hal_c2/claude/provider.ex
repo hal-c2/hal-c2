@@ -984,7 +984,7 @@ defmodule HalC2.Claude.Provider do
   # another copy may run through that by now.
   defp launcher(id, path) do
     with [exe | _] <- command(id),
-         found when is_binary(found) <- System.find_executable(exe),
+         found when is_binary(found) <- HalC2.Executable.find(exe),
          true <- HalC2.ProviderCli.target(id, found) != found do
       found
     else
@@ -1093,7 +1093,7 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp not_run(path) do
-    if System.find_executable(path),
+    if HalC2.Executable.find(path),
       do: {:error, "Failed to execute Claude Agent CLI health check.", nil},
       else: {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
   end
@@ -2302,7 +2302,7 @@ defmodule HalC2.Claude.Provider do
   # The instance's `claude` on this machine, or nil when it names nothing.
   defp executable(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          do: HalC2.ProviderCli.target(id, path),
          else: (_ -> nil)
   end

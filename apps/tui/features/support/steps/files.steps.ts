@@ -15,6 +15,8 @@ import type { Environment } from "../environment.ts";
 import { project, shell } from "../fakeClient.ts";
 import { PREVIEW_FILES } from "../filePreviewFixtures.ts";
 import { chooseCommand } from "../threadUi.ts";
+import { heavyThreadOpener } from "./heavy-runs.steps.ts";
+import { foldOpener } from "./timeline-holds.steps.ts";
 import { limitedThreadOpener } from "./limited-threads.steps.ts";
 import { plannerViewOpener } from "./planner.steps.ts";
 import { reviewLinkOpener } from "./plugins-code-review-reviews.steps.ts";
@@ -312,8 +314,12 @@ step("the tree groups them into the same folders as forward slashes", async (ctx
 // its title, else a file.
 step("the user opens {string}", (ctx: FilesWorld, label: string) => {
   if (label === "Revert to checkpoint…") return openRevertPicker(ctx);
+  const fold = foldOpener(ctx, label);
+  if (fold) return fold();
   const limited = limitedThreadOpener(ctx, label);
   if (limited) return limited();
+  const heavy = heavyThreadOpener(ctx, label);
+  if (heavy) return heavy();
   const served = servedThreadOpener(ctx, label);
   if (served) return served();
   const page = spacePageOpener(ctx, label);

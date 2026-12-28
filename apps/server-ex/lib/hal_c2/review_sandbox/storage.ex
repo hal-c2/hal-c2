@@ -76,7 +76,7 @@ defmodule HalC2.ReviewSandbox.Storage do
 
   # `du` ends with the total, also of folders it could not read in full.
   defp total(args) do
-    {out, status} = System.cmd("sh", ["-c", @du, "sh" | args], env: [{"LC_ALL", "C"}])
+    {out, status} = HalC2.Executable.cmd("sh", ["-c", @du, "sh" | args], env: [{"LC_ALL", "C"}])
     if status != 1, do: raise("du could not read all of a review's folders")
 
     with [line | _] <- out |> String.split("\n", trim: true) |> Enum.reverse(),
@@ -102,5 +102,8 @@ defmodule HalC2.ReviewSandbox.Storage do
   end
 
   defp quietly(argv),
-    do: System.cmd("sh", ["-c", ~S(exec "$@" 2>/dev/null), "sh" | argv], env: [{"LC_ALL", "C"}])
+    do:
+      HalC2.Executable.cmd("sh", ["-c", ~S(exec "$@" 2>/dev/null), "sh" | argv],
+        env: [{"LC_ALL", "C"}]
+      )
 end

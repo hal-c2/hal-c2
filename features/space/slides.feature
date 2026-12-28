@@ -153,6 +153,23 @@ Feature: Slide decks in a Space
       Then the slide "One" shows the line "Up"
       And the slide "One" shows the line "Down"
 
+    Scenario: Text the MC refused is offered again, also after the client starts again
+      Given the MC refuses changes to slides
+      When the user changes the slide "One" to "One" reading "Up to ten"
+      Then the deck "Pitch" offers the unsaved text "Up to ten"
+      When the client starts again
+      Then the deck "Pitch" offers the unsaved text "Up to ten"
+      When the user saves the unsaved text "Up to ten" of "Pitch"
+      Then the slide "One" shows the line "Up to ten"
+
+    Scenario: A slide the MC added though its answer was lost is not offered again
+      Given the MC's answer to a new slide is lost
+      When the user adds the slide "Two" to "Pitch"
+      Then the slides of "Pitch" are "One, Two"
+      And the deck "Pitch" offers no unsaved text
+      When the client starts again
+      Then the deck "Pitch" offers no unsaved text
+
   @desktop
   Rule: Writing a deck's title in place
 

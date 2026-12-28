@@ -70,7 +70,12 @@ export function threadRows(ctx: TurnWorld): ThreadRow[] {
   const encoded = encodeProjection(projection(ctx)) as unknown as Record<string, unknown>;
   const thread = encoded.thread as Record<string, unknown>;
   const rows: ThreadRow[] = [["thread", String(thread.id), thread]];
-  const kinds = { runs: "run", messages: "message", turnItems: "turn-item" } as const;
+  const kinds = {
+    runs: "run",
+    messages: "message",
+    plans: "plan",
+    turnItems: "turn-item",
+  } as const;
   for (const [field, kind] of Object.entries(kinds)) {
     for (const entity of encoded[field] as Array<Record<string, unknown>>) {
       rows.push([kind, String(entity.id), entity]);

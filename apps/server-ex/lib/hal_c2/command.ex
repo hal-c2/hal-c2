@@ -64,7 +64,7 @@ defmodule HalC2.Command do
       path = if cwd, do: Path.expand(command, cwd), else: command
       if File.regular?(path), do: path
     else
-      System.find_executable(command)
+      HalC2.Executable.find(command)
     end
   end
 
@@ -74,7 +74,7 @@ defmodule HalC2.Command do
     files =
       System.get_env("PATH", "")
       |> String.split(":", trim: true)
-      |> Enum.filter(&File.regular?/1)
+      |> Enum.filter(&HalC2.Executable.regular?/1)
 
     case files do
       [] ->

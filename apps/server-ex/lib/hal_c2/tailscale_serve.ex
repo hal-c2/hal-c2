@@ -235,13 +235,18 @@ defmodule HalC2.TailscaleServe do
 
   def descriptor_at(url, headers, http) when is_binary(url) do
     request = {String.to_charlist(url <> "/.well-known/hal-c2/environment"), headers}
-    http = Keyword.merge([timeout: @alias_ms, autoredirect: false], http)
+    # Left to itself, :httpc waits out a 503's Retry-After, which is past the timeout.
+    http = Keyword.merge([timeout: @alias_ms, autoredirect: false, autoretry: 0], http)
 
     case :httpc.request(:get, request, http, [body_format: :binary], http_client()) do
       {:ok, {{_, 200, _}, _, body}} ->
         with {:ok, %{} = descriptor} <- JSON.decode(body),
              do: {:ok, descriptor},
              else: (_ -> {:error, :not_an_mc})
+
+      # An MC whose store is migrating (`HalC2.Web.Starting`), or a proxy with none behind it.
+      {:ok, {{_, 503, _}, _, _}} ->
+        {:error, {:unreachable, :starting}}
 
       {:ok, _} ->
         {:error, :not_an_mc}
@@ -327,6 +332,7 @@ defmodule HalC2.TailscaleServe do
   defp said(reason) when reason in [:econnrefused, :ehostunreach, :enetunreach, :nxdomain],
     do: to_string(:inet.format_error(reason))
 
+  defp said(:starting), do: "it is not ready yet"
   defp said(reason), do: inspect(reason)
 
   defp now, do: System.monotonic_time(:millisecond)

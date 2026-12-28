@@ -32,3 +32,8 @@ export function resolveShellConfigDir(input: DirsInput): string {
 export function resolvePromptStashDir(input: DirsInput): string {
   return pathOf(input).join(resolveHalC2Dirs(input).data, "tui", "stash");
 }
+
+/** Where text typed on a Space's pages is kept while no MC has taken it, beside the stash. */
+export function resolveSpaceDraftsDir(input: DirsInput): string {
+  return pathOf(input).join(resolveHalC2Dirs(input).data, "tui", "space-drafts");
+}
