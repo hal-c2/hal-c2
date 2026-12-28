@@ -3987,7 +3987,7 @@ defmodule HalC2.Acp do
   def model_aliases(_model), do: []
 
   # Older ACP agents, including Kimi, advertise models outside configOptions.
-  defp model_option(models) do
+  defp model_option(%{} = models) do
     %{
       "currentValue" => models["currentModelId"],
       "options" =>
@@ -3996,4 +3996,7 @@ defmodule HalC2.Acp do
         end
     }
   end
+
+  # What an agent sends there is its own: anything but an object offers no models.
+  defp model_option(_models), do: %{}
 end

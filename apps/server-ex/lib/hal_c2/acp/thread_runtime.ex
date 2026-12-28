@@ -3413,7 +3413,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # The model those options go with: the one they name, else the session's.
     model =
       Enum.find_value(options, &(&1["id"] == "model" && &1["currentValue"])) ||
-        get_in(result, ["models", "currentModelId"]) || state.model
+        current_model(result) || state.model
 
     # A session that opens without a word on its options leaves what others said.
     if Enum.any?(["configOptions", "modes", "models"], &result[&1]),
@@ -3443,6 +3443,10 @@ defmodule HalC2.Acp.ThreadRuntime do
           )
     }
   end
+
+  # The model an older agent names outside its options. Anything but an object names none.
+  defp current_model(%{"models" => %{} = models}), do: models["currentModelId"]
+  defp current_model(_result), do: nil
 
   defp set_options(state, turn) do
     if opencode?(state), do: opencode_options(state, turn), else: agent_options(state, turn)
