@@ -886,13 +886,13 @@ Feature: Runs, interruptions and the queue
     Then its elapsed time reads "1m", not "60s"
 
   # Upstream #21499: a turn blocked only in a thread wait looked busy (its label is upstream #21500).
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A turn that only waits on another thread says so
     Given a thread's agent waits for the thread "Add search" to finish
     And nothing else in the turn is running
     Then the thread shows it is waiting on another thread, not working
 
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A turn that waits on another thread and runs a command reads as working
     Given a thread's agent waits for the thread "Add search" to finish
     And the agent also runs a command
