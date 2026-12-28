@@ -225,7 +225,7 @@ export function providerUpdates(
     } catch (cause) {
       // The machine goes on with an update nobody waits for: its entry tells how that ends.
       if (lostUnanswered(cause)) {
-        host.status(`${where}: the connection was lost during the update, which may go on there.`);
+        host.status(`${where}: no answer came about the update, which may go on there.`);
       } else {
         outcomes.set(id, { text: `Failed: ${errorText(cause)}`, ok: false });
         failed(errorText(cause));

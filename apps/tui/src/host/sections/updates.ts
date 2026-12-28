@@ -21,7 +21,7 @@ export { providerOutcome } from "./providerUpdates.ts";
 export const SESSION_RETRY_MS = 30_000;
 
 /**
- * How long a machine whose update lost its connection may still tell its old version before the
+ * How long a machine that never answered its update may still tell its old version before the
  * update is said to have failed: the update may go on there with nobody waiting for it.
  */
 export const LOST_UPDATE_MS = 5 * 60_000;
@@ -245,7 +245,7 @@ export function createUpdateNotice(ctx: {
 type Outcome =
   | { readonly kind: "running" }
   /**
-   * The server took the update, or the connection was lost before it said; `from` is the
+   * The server took the update, or no answer came; `from` is the
    * version it still tells until it is back.
    */
   | {
@@ -371,7 +371,7 @@ export function updatesSection(
   /** The machines that are away, and the waits (`LOST_UPDATE_MS`) of those that are not. */
   const away = new Set<string>();
   const waits = new Map<string, () => void>();
-  /** Gives a machine whose update lost its connection so long to tell its new version. */
+  /** Gives a machine that never answered its update so long to tell its new version. */
   const awaitVersion = ({ id, label }: Machine) => {
     const outcome = serverOutcomes.get(id);
     if (outcome?.kind !== "restarting" || !outcome.lost || away.has(id) || waits.has(id)) return;
@@ -512,7 +512,7 @@ export function updatesSection(
             });
             if (host.isOpen()) awaitVersion(machine);
             host.status(
-              `The connection to ${machine.label} was lost during its update. Waiting for it to come back on ${appVersion}.`,
+              `${machine.label} has not said how its update went. Waiting for it to come back on ${appVersion}.`,
             );
             host.refresh();
             return;
@@ -663,7 +663,7 @@ export function updatesSection(
       sessionScopes = null;
       sessionFailure = null;
       // An update that is not over stays: this page saw none of what the machine did meanwhile,
-      // so one that was restarting is waited for as if its connection was lost.
+      // so one that was restarting is waited for as if it never answered.
       for (const [id, outcome] of serverOutcomes) {
         if (outcome.kind === "done" || (outcome.kind === "restarting" && outcome.failure)) {
           serverOutcomes.delete(id);

@@ -239,7 +239,7 @@ step(
     );
     expect(words(pageText(ctx))).not.toContain("failed");
     expect(statusText(ctx)).toBe(
-      `The connection to ${label} was lost during its update. Waiting for it to come back on 1.4.0.`,
+      `${label} has not said how its update went. Waiting for it to come back on 1.4.0.`,
     );
     // However long it is away: the wait for its version starts once it is back.
     expect(ctx.waits!.filter(({ ms }) => ms === LOST_UPDATE_MS)).toEqual([]);

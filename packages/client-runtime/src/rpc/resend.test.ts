@@ -100,9 +100,22 @@ describe("lostUnanswered", () => {
     );
   });
 
+  it("holds for a call the MC gave up waiting for, which goes on at its machine", () => {
+    for (const method of ["server.updateServer", "server.updateProvider", "hal-c2.readSettings"]) {
+      expect(lostUnanswered(wrapped(new ClusterRpcError(`${method} timed out`, null)))).toBe(true);
+    }
+  });
+
   it("does not hold for a call that never went out, or was answered", () => {
     expect(lostUnanswered(wrapped(new ClusterDisconnectedError("not connected")))).toBe(false);
-    expect(lostUnanswered(wrapped(new ClusterRpcError("already in progress", null)))).toBe(false);
+    for (const answer of [
+      "already in progress",
+      "The desktop app did not finish the update in time.",
+      "Codex timed out",
+      "The MC failed to finish this; its log has the details.",
+    ]) {
+      expect(lostUnanswered(wrapped(new ClusterRpcError(answer, null)))).toBe(false);
+    }
     expect(lostUnanswered(undefined)).toBe(false);
   });
 });

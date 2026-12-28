@@ -77,10 +77,12 @@ describe("provider updates on several machines", () => {
     expect(words()).toContain("Update all 2 updates on 2 machines");
   });
 
-  it("does not call an update failed whose connection was lost: the machine tells the rest", async () => {
+  it("does not call an update failed that no answer came to: the machine tells the rest", async () => {
     for (const cause of [
       new ClusterDisconnectedError("disconnected", true),
       new ClusterRpcError("MC unavailable: noconnection", null),
+      // An update may take longer than the MC waits for one it passed on.
+      new ClusterRpcError("server.updateProvider timed out", null),
     ]) {
       const { host, settings, words, status, choose } = await openProviders();
       const answer = settings.hold("server.updateProvider");
@@ -94,7 +96,7 @@ describe("provider updates on several machines", () => {
       expect(words()).toContain("Codex on laptop 1 → 2 · Updating…");
       expect(words()).not.toContain("Failed");
       expect(status().text).toBe(
-        "Codex on laptop: the connection was lost during the update, which may go on there.",
+        "Codex on laptop: no answer came about the update, which may go on there.",
       );
       settings.emitProviders([unchanged], "env-laptop");
       expect(words()).toContain("Codex on laptop Not updated: Still outdated.");

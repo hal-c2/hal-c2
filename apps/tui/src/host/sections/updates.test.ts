@@ -98,7 +98,7 @@ function bootUpdates(options: {
     },
   });
   fake.connect();
-  /** Lets the wait for the version of a machine whose update lost its connection run out. */
+  /** Lets the wait for the version of a machine that never answered its update run out. */
   const runOut = () => {
     const at = waits.findIndex(({ ms }) => ms === LOST_UPDATE_MS);
     if (at < 0) return false;
@@ -408,7 +408,7 @@ describe("how another machine's server updates", () => {
     expect(words(host)).not.toContain("reconnected on");
   });
 
-  describe("that lost the connection before the machine answered", () => {
+  describe("that got no answer", () => {
     /** The laptop's update went out, and the MC lost the laptop before it answered. */
     const lost = async (
       cause: Error = new ClusterRpcError("MC unavailable: noconnection", null),
@@ -437,7 +437,7 @@ describe("how another machine's server updates", () => {
       expect(words(host)).toContain(WAITING);
       expect(words(host)).not.toContain("failed");
       expect(status(host)).toBe(
-        "The connection to laptop was lost during its update. Waiting for it to come back on 1.4.0.",
+        "laptop has not said how its update went. Waiting for it to come back on 1.4.0.",
       );
       expect(words(host)).not.toContain("Update all machines");
       await retry(host);
@@ -521,6 +521,16 @@ describe("how another machine's server updates", () => {
       await host.settled();
       expect(words(host)).toContain("server was updated and reconnected on 1.4.0.");
       expect(runOut()).toBe(false);
+    });
+
+    it("waits just the same when the MC gave up waiting for the machine's answer", async () => {
+      const booted = await lost(new ClusterRpcError("server.updateServer timed out", null));
+      expect(words(booted.host)).toContain(WAITING);
+      expect(words(booted.host)).not.toContain("failed");
+      // Still downloading, and never away: its new version ends the wait.
+      await told(booted, { version: "1.4.0" });
+      expect(words(booted.host)).toContain(DONE);
+      expect(booted.runOut()).toBe(false);
     });
 
     it("fails at once what never went out, or the machine refused", async () => {
