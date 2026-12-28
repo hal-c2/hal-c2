@@ -149,7 +149,8 @@ defmodule HalC2.ClaudeResumePropTest do
   #   heads: the turns Claude answered, which a rewind can go back to, each the message
   #   it ended at, the message it was sent as, and its result, whose `path` names the
   #   Claude session it was in; pinned_in: that result and path of the head a rewind
-  #   pinned, whose session a new process resumes; fresh: whether the provider thread
+  #   pinned, or of the stopped turn that copied its session, which is the one a new
+  #   process resumes; fresh: whether the provider thread
   #   holds no conversation yet (a rewind to the thread's start makes it fresh again);
   #   folder: how often the thread's folder changed; at: the same, when Claude last wrote
   #   in the session a new process resumes; copied: whether the process up copied its
@@ -257,8 +258,11 @@ defmodule HalC2.ClaudeResumePropTest do
   def next_state(state, _result, {:call, _, :stopped, [_n, :halfway]}),
     do: %{message(state) | pinned: nil, fresh: false}
 
-  def next_state(state, _result, {:call, _, :stopped, [_n, :silent]}),
-    do: %{message(state) | fresh: false}
+  # Where to resume is as it was, in the copy when the turn's process made one.
+  def next_state(state, result, {:call, _, :stopped, [_n, :silent]}) do
+    state = %{message(state) | fresh: false}
+    if state.copied, do: %{state | pinned_in: %{result: result, path: [:session]}}, else: state
+  end
 
   # Claude never got the message: nothing about the conversation changed.
   def next_state(state, _result, {:call, _, :unstarted, [_n]}), do: %{state | n: state.n + 1}
@@ -442,7 +446,7 @@ defmodule HalC2.ClaudeResumePropTest do
 
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
     run = await_run(run, &(&1["status"] in ["completed", "failed", "interrupted"]))
-    %{status: run["status"], head: head()}
+    %{status: run["status"], head: head(), session: native_session()}
   end
 
   # A turn whose Claude cannot be started, so it fails before Claude gets the message.
