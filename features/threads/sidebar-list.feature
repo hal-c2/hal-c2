@@ -1150,7 +1150,7 @@ Feature: The thread list
   # Upstream #21039: an opt-in "Boring sidebar (group by project)" setting puts active threads in a
   # folder per project, between the pinned threads and the snoozed and settled shelves. It replaced
   # the legacy per-project tree upstream; users who had that on land in this mode.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: The user can group active threads into a folder per project
     Given "shop" and "docs" each have active threads and "shop" has a pinned thread
     When the user turns on "Boring sidebar (group by project)"
@@ -1161,7 +1161,7 @@ Feature: The thread list
     Then the thread list is grouped by attention again
 
   # Upstream #21039: a closed folder counts its threads and says when a hidden one needs the user.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A closed project folder says what it hides
     Given the user groups the thread list by project
     And a thread in "shop" is waiting for an approval
@@ -1173,7 +1173,7 @@ Feature: The thread list
 
   # Upstream #21039: each folder starts a thread in its project and has a menu of New thread,
   # Copy path and Project settings.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario Outline: A project folder acts on its project
     Given the user groups the thread list by project
     When the user chooses "<action>" from the folder for "docs"
@@ -1186,7 +1186,7 @@ Feature: The thread list
       | Project settings | the settings for "docs" open                   |
 
   # Upstream #21039: folders are part of the keyboard tree.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario Outline: Moving through project folders with the keyboard
     Given the user groups the thread list by project
     And the thread list has keyboard focus on <start>
@@ -1201,7 +1201,7 @@ Feature: The thread list
       | the first thread of "shop"    | Left  | the folder for "shop" is focused             |
 
   # Upstream #21039: a filter of several projects shows one folder for each.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A filter of several projects shows a folder for each
     Given the user groups the thread list by project
     When the user scopes the thread list to "shop" and "docs"
@@ -1217,7 +1217,7 @@ Feature: The thread list
 
   # Upstream #26387: a project gets a folder only while it has active threads, unless the user
   # filtered to it, so a thread can still be started there.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A project without active threads has no folder unless the user filtered to it
     Given the user groups the thread list by project
     And "docs" has only settled threads
@@ -1227,7 +1227,7 @@ Feature: The thread list
     Then the list shows an empty folder for "docs"
 
   # Upstream #26387: settling a project's last active thread takes its folder away.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: Settling a project's last active thread removes its folder
     Given the user groups the thread list by project
     And "Fix docs" is the only active thread in "docs"
@@ -1236,7 +1236,7 @@ Feature: The thread list
 
   # Upstream #26391: inside a folder, threads follow the user's latest message; agent turns and
   # wakes do not move them.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A project folder lists the thread the user last wrote to first
     Given the user groups the thread list by project
     And "Alpha", "Bravo" and "Charlie" in "shop" were started in that order
@@ -1333,7 +1333,7 @@ Feature: The thread list
     Then that thread sorts by when it was created
 
   # Upstream #35614: grouped projects no longer take one folder's name as their label.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A repository group takes its name from the repository when project names differ
     Given a group includes the repository root and its "design" folder under different spellings of "App" and "app"
     When the user reads the group's threads

@@ -310,8 +310,10 @@ step("the section shows how many threads it holds", async (ctx: World) => {
   expect(await snapshot(ctx)).toContain(`Settled (${count})`);
 });
 
-step("its threads are shown again", async (ctx: World) => {
-  expect(await snapshot(ctx)).toContain("Settled away");
+step("its threads are shown again", async (ctx: World & { hidden?: string[] }) => {
+  // The settled shelf's thread, or those a step says a closed folder hid.
+  const screen = await snapshot(ctx);
+  for (const title of ctx.hidden ?? ["Settled away"]) expect(screen).toContain(title);
 });
 
 step("the user has selected a settled thread", async (ctx: ThreadsWorld) => {

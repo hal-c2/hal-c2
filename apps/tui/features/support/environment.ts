@@ -49,7 +49,7 @@ export interface EnvProject {
   machine?: string;
   workspaceRoot: string;
   /** What makes checkouts on several machines one project. */
-  repositoryIdentity?: { canonicalKey: string } | null;
+  repositoryIdentity?: { canonicalKey: string; displayName?: string; name?: string } | null;
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;

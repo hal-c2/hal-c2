@@ -113,12 +113,24 @@ describe("threads in a folder per project", () => {
       threadNamed(ctx, "Write").hasPendingApprovals = true;
     });
     await settle(ctx);
-    expect(await snapshot(ctx)).toMatch(/▸ docs \(1\) +◆ Needs approv… \+/);
+    expect(await snapshot(ctx)).toMatch(/▸ docs \(1\) +Needs approval \+/);
 
     const next = await twoProjects(kept);
     expect(folders(next)).toEqual(["shop", "docs (1)"]);
     await clickText(next, "▸ docs");
     expect(folders(next)).toEqual(["shop", "docs"]);
+  });
+
+  it("cuts a closed folder's long title rather than what it says is waiting", async () => {
+    const ctx = await twoProjects();
+    addThread(ctx, "Port", { project: "checkout-service", hasPendingUserInput: true });
+    addThread(ctx, "Run", { project: "web", session: { status: "error" } });
+    change(ctx, () => {});
+    await chooseCommand(ctx, TURN_ON);
+    for (const title of ["checkout-service", "web"]) await clickText(ctx, `▾ ${title}`);
+    const screen = await snapshot(ctx);
+    expect(screen).toMatch(/▸ checko… \(1\) Needs answer \+/);
+    expect(screen).toMatch(/▸ web \(1\) +✕ Failed \+/);
   });
 
   it("starts a thread in its project with its +, and leaves the folder open", async () => {
