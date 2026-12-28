@@ -385,6 +385,7 @@ defmodule HalC2.StorageCleanup do
     end)
 
     step("checkpoint ref", :ok, &prune_checkpoints/0)
+    step("registered directory", :ok, &HalC2.ThreadDirectories.sweep/0)
 
     for {name, dir, key} <- [
           {"browser capture", Path.join(HalC2.Paths.data_dir(), "browser-artifacts"),
@@ -1041,7 +1042,8 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  defp session?(thread_id) do
+  @doc "Whether a provider session of `thread_id` is open."
+  def session?(thread_id) do
     Enum.any?(
       @session_registries,
       fn registry ->

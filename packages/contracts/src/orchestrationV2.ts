@@ -1851,6 +1851,13 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
    */
   owedResults: Schema.optional(Schema.Boolean),
+  /**
+   * Why the goal of the thread's active provider thread stopped; omitted while it goes on, once it
+   * is complete, and without one.
+   */
+  goalStatus: Schema.optional(
+    Schema.Literals(["paused", "blocked", "usage_limited", "budget_limited"]),
+  ),
   /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
   goalWaits: Schema.optional(Schema.Boolean),
   /** True while the thread's session shows an extension's status (its `extensionStatuses`); omitted otherwise. */

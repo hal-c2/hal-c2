@@ -23,7 +23,7 @@ import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
-import { relativeTime, THEME, visibleWokeAt, type Palette } from "../theme.ts";
+import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
@@ -490,12 +490,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
-  const waitingOnBackground = () =>
-    detail ? shellThread(detail.id)?.waitingOnBackground === true : false;
+  const openRow = () => (detail ? shellThread(detail.id) : null);
+  const waitingOnBackground = () => openRow()?.waitingOnBackground === true;
+  /** The row's word, which the header follows. */
+  const rowWord = () => {
+    const row = openRow();
+    return row ? resolveThreadStatus(row).label : null;
+  };
   /** What a delegated subagent of this thread asks the user, as its row says. */
-  const childRequest = () => (detail ? (shellThread(detail.id)?.childRequest ?? null) : null);
+  const childRequest = () => openRow()?.childRequest ?? null;
   const woke = () => {
-    const row = detail ? shellThread(detail.id) : null;
+    const row = openRow();
     return row ? visibleWokeAt(row, new Date(options.nowMs()).toISOString()) !== null : false;
   };
   /** What the timeline shows from the shell row, to tell when it changed. */
@@ -503,6 +508,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     JSON.stringify([
       threadError(),
       waitingOnBackground(),
+      rowWord(),
       childRequest(),
       woke(),
       [...linkedUrls].map(linkLabel),
@@ -539,6 +545,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       answeringApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
+      row: openRow(),
       childRequest: childRequest()?.kind ?? null,
       woke: woke(),
       view,

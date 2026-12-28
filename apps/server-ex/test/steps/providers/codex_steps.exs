@@ -191,9 +191,21 @@ defmodule HalC2.Steps.Providers.Codex do
   end
 
   step "Codex runs matching commands for the session", context do
-    assert codex_decision(context) == "acceptForSession"
+    assert codex_decision(context) == "accept"
     World.await_runs(context, @thread, ["completed"])
     assert command_status(context) == "completed"
+
+    # The next one is asked of HAL-C2, which answers without the user.
+    context = World.post_message(context, @thread, "approve")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert [_only_the_first] = World.entities(context, @thread, "runtime-request")
+
+    assert [%{"result" => %{"decision" => "accept"}}, %{"result" => %{"decision" => "accept"}}] =
+             for(
+               %{"in" => %{"id" => "approval-1"} = reply} <- World.provider_log(context, "codex"),
+               do: reply
+             )
+
     context
   end
 
@@ -2845,12 +2857,12 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # A request from Codex, delivered as the app-server would send it.
   defp codex_request(context, id, method, params) do
-    {pid, runtime} = World.codex_runtime(context, @thread)
+    # An older Codex names its conversation, and no turn.
+    params =
+      if params["conversationId"], do: params, else: Map.merge(ctx_params(context), params)
 
-    send(
-      pid,
-      {:json_rpc, runtime.conn, {:request, id, method, Map.merge(ctx_params(context), params)}}
-    )
+    {pid, runtime} = World.codex_runtime(context, @thread)
+    send(pid, {:json_rpc, runtime.conn, {:request, id, method, params}})
 
     Map.put(context, :request, World.await_request(context, @thread))
   end

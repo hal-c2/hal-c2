@@ -2063,7 +2063,11 @@ defmodule HalC2.Orchestration do
   defp response(_thread_id, %{"feedback" => feedback}),
     do: {:ok, %{"decision" => "decline", "feedback" => String.trim(feedback)}}
 
-  defp response(_thread_id, command), do: {:ok, %{"decision" => command["decision"] || "decline"}}
+  # An agent's decision (`"byAgent"`) says so: it is not the user's to allow more by.
+  defp response(_thread_id, command) do
+    decided = %{"decision" => command["decision"] || "decline"}
+    {:ok, if(command["byAgent"] == true, do: Map.put(decided, "byAgent", true), else: decided)}
+  end
 
   defp release_answers(by_question, claimed) do
     for {question, copies} <- claimed,
@@ -3317,16 +3321,51 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  @doc """
+  `restore_worktree/1` for a rewind that restores files, which also gives a worktree folder
+  left without its checkout one again, around the files in it
+  (`HalC2.Vcs.reattach_worktree/3`): `:made`, or `:there` when there was nothing to make.
+  """
+  @spec restore_checkout(String.t()) :: :made | :there | {:error, map}
+  def restore_checkout(thread_id) do
+    case StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id] do
+      %{"worktreePath" => path, "branch" => branch} = thread
+      when is_binary(path) and is_binary(branch) ->
+        HalC2.WorkspaceLease.with_lease(path, fn ->
+          make =
+            cond do
+              not File.exists?(path) -> &HalC2.Vcs.restore_worktree/3
+              HalC2.Vcs.leftover?(path, branch) -> &HalC2.Vcs.reattach_worktree/3
+              true -> nil
+            end
+
+          if make,
+            do: with(:ok <- remake(thread_id, thread, make), do: :made),
+            else: :there
+        end)
+
+      _ ->
+        :there
+    end
+  end
+
   defp recreate(thread_id, thread, folder) do
     with %{"worktreePath" => path, "branch" => branch}
          when is_binary(path) and is_binary(branch) <- thread,
          true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
-         false <- File.exists?(path),
-         root when is_binary(root) <- project_root(thread["projectId"]) do
+         false <- File.exists?(path) do
+      remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp remake(thread_id, %{"worktreePath" => path, "branch" => branch} = thread, make) do
+    with root when is_binary(root) <- project_root(thread["projectId"]) do
       require Logger
       Logger.warning("recreating the missing worktree of #{thread_id} at #{path}")
 
-      case HalC2.Vcs.restore_worktree(root, branch, path) do
+      case make.(root, branch, path) do
         {:ok, _} ->
           :ok
 
@@ -4881,9 +4920,12 @@ defmodule HalC2.Orchestration do
   # The thread's access changed. The next turn starts with it from the thread record; a
   # runtime that can change a running turn's access (`set_runtime_mode/2`, which must
   # not block) is told now, so the user's switch is not ignored until the turn ends. So is
-  # an idle Muse, whose next turn may be one it starts by itself.
+  # an idle Muse, whose next turn may be one it starts by itself, and an idle Codex, whose
+  # session keeps what the user always allowed in the mode they leave.
   defp runtime_mode_changed(thread_id, mode) do
-    for runtime <- Enum.uniq([active_runtime(thread_id, nil), HalC2.Muse.ThreadRuntime]),
+    idle_too = [HalC2.Muse.ThreadRuntime, HalC2.Codex.ThreadRuntime]
+
+    for runtime <- Enum.uniq([active_runtime(thread_id, nil) | idle_too]),
         runtime && Code.ensure_loaded?(runtime) &&
           function_exported?(runtime, :set_runtime_mode, 2),
         do: runtime.set_runtime_mode(thread_id, mode)
