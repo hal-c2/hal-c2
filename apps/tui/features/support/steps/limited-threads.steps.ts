@@ -72,7 +72,7 @@ const clock = (text: string, days = 0): string => {
 /** The Background's client, opened again with the accounts and models the user has. */
 async function connected(ctx: LimitWorld): Promise<void> {
   if (ctx.connected) return;
-  for (const cleanup of ctx.cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of ctx.cleanups.splice(0).toReversed()) await cleanup();
   delete ctx.app;
   delete ctx.host;
   delete ctx.fake;
