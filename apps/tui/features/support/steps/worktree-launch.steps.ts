@@ -85,6 +85,8 @@ step("the user edits and resends its first message", async (ctx: TurnWorld) => {
 
 step("completed setup stays hidden throughout the replacement turn", async (ctx: TurnWorld) => {
   await startRun(ctx, 0, "starting");
+  // Nor the closed row of the first turn's work, which holds it.
+  expect(conversation(ctx)).not.toContain("Worked for");
   await expectNoSetup(ctx);
   const { runs } = await turns(ctx);
   Object.assign(runs.at(-1)!, { status: "running", startedAt: runs.at(-1)!.requestedAt });
