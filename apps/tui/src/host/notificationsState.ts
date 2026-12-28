@@ -1,6 +1,7 @@
 import type { ShellDesktopNotification, ShellNotification } from "@hal-c2/contracts/shell";
 
 import type { OrchestrationShellSnapshot } from "../connection.ts";
+import { isSubagentThread } from "../orchestrationV2Adapter.ts";
 
 // In-app alerts for threads the user is not looking at, published under
 // `notifications` (the desktop toast contract). Mirrors the web's
@@ -36,7 +37,8 @@ function finishedTurn(thread: ShellThread): string | null {
 /**
  * The transitions between two shell snapshots worth an alert, oldest first.
  * `announced` holds the finished turns already seen, so a turn that is held again
- * and released does not alert twice.
+ * and released does not alert twice. A subagent's own thread raises none, as the MC's do not:
+ * what it asks shows, and alerts, on the thread that delegated to it.
  */
 export function threadTransitions(
   before: ReadonlyArray<ShellThread> | null,
@@ -54,7 +56,7 @@ export function threadTransitions(
     const finished = finishedTurn(thread);
     const news = finished !== null && !announced.has(finished);
     if (finished) announced.add(finished);
-    if (!was || thread.archivedAt) continue;
+    if (!was || thread.archivedAt || isSubagentThread(thread)) continue;
     const turn = thread.latestTurn;
     const turnChanged =
       turn !== null &&

@@ -86,13 +86,16 @@ defmodule HalC2.Steps.Providers.UsageLimits.Hub do
     }
   end
 
+  # `spent_until` (epoch seconds) has every Codex account out until then.
   defp upstream("https://chatgpt.com/backend-api/wham/usage", hub, _) do
+    used = if hub[:spent_until], do: 100, else: hub[:used] || 20
+
     %{
       "plan_type" => "pro",
       "rate_limit" => %{
         "primary_window" => %{
-          "used_percent" => if(hub[:redeemed], do: 0, else: 20),
-          "reset_at" => 1_790_000_000,
+          "used_percent" => if(hub[:redeemed], do: 0, else: used),
+          "reset_at" => hub[:spent_until] || 1_790_000_000,
           "limit_window_seconds" => 18_000
         },
         "secondary_window" => %{
@@ -262,11 +265,21 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  # The CLIProxyAPI plugin's own modules, compiled when it loads.
+  @compile {:no_warn_undefined,
+            for(
+              m <- [Hubs, Instances, UsageLimits],
+              do: Module.concat(HalC2Plugins.CliProxyApi, m)
+            )}
+
   alias HalC2.Steps.HubSetup
   alias HalC2.Steps.Providers.UsageLimits.{Hub, Vendor}
   alias HalC2.Test.FakeClaudeCredits
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+
+  # Who the scenarios about one email in several workspaces are signed in as.
+  @shared_email "same@example.com"
 
   # --- setup -----------------------------------------------------------------------
 
@@ -1770,7 +1783,422 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     Enum.any?((entry || %{})["slashCommands"] || [], &(&1["name"] == name))
   end
 
+  # --- one account, however many report it ------------------------------------------
+
+  step "the Codex instances {string} and {string} are signed in to the same account and workspace",
+       %{args: [first, second]} = context do
+    context = World.fake_providers(context)
+
+    for instance <- [first, second],
+        do: codex_login(context, instance, %{name: instance, workspace: "Shared", used: 30})
+
+    Map.put(context, :instances, [first, second])
+  end
+
+  step "that account is shown once, with the freshest usage either instance reported", context do
+    # Each instance in turn has the newest reading, and the account shows that one.
+    Enum.reduce(Enum.zip(context.instances, [10, 60]), context, fn {instance, used}, context ->
+      put_codex_used(context, instance, used)
+      {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => instance})
+      {rows, context} = account_rows(context, "codex", @shared_email)
+      assert [%{reports: [_, _], freshest: freshest}] = rows
+      assert freshest.from == {:instance, instance}
+      assert used(freshest) == used
+      Map.put(context, :account, freshest)
+    end)
+  end
+
+  step "its reset credit is redeemed through the instance that reported it", context do
+    {:instance, instance} = context.account.from
+    [other] = context.instances -- [instance]
+    assert context.account.limits["resetCredits"]["availableCount"] > 0
+    context = consume(context, %{"instanceId" => instance})
+    assert {:ok, %{"outcome" => "reset"}} = context.reply
+    assert File.exists?(login_file(context, instance, "consumed"))
+    refute File.exists?(login_file(context, other, "consumed"))
+    context
+  end
+
+  step ~r/^(?<provider>Codex|Claude) is signed in as "(?<email>[^"]+)" in the workspaces "(?<first>[^"]+)" and "(?<second>[^"]+)"$/,
+       %{args: [provider, @shared_email, first, second]} = context do
+    context = World.fake_providers(context)
+
+    {driver, login} =
+      if provider == "Codex",
+        do: {"codex", &codex_login/3},
+        else: {"claudeAgent", &claude_login/3}
+
+    login.(context, driver, %{name: first, workspace: first, used: 10})
+    login.(context, "second-login", %{name: second, workspace: second, used: 60})
+    Map.put(context, :driver, driver)
+  end
+
+  step "{string} and {string} each show their own limits under their own name",
+       %{args: [first, second]} = context do
+    {rows, context} = account_rows(context, context.driver, @shared_email)
+
+    # What Claude has used of its session is the fake's own until the window is refilled.
+    expected = if context.driver == "codex", do: {10, 60}, else: {30, 0}
+
+    assert [{first, elem(expected, 0)}, {second, elem(expected, 1)}] |> Enum.sort() ==
+             rows |> Enum.map(&{&1.freshest.name, used(&1.freshest)}) |> Enum.sort()
+
+    assert Enum.all?(rows, &match?([_], &1.reports))
+
+    # The provider's own id of a workspace stays on the MC.
+    {providers, context} = World.provider_list(context)
+    for name <- [first, second], do: refute(JSON.encode!(providers) =~ "ws-" <> name)
+    context
+  end
+
+  step "a hub reports {string} without saying which workspace", %{args: [email]} = context do
+    file = %{"id" => "codex-hub", "auth_index" => "0", "provider" => "codex", "email" => email}
+    context |> World.fake_providers() |> serve_hub() |> put_hub(:files, [file]) |> add_hub()
+  end
+
+  step ~r/^"(?<email>[^"]+)" is signed in in (?<workspaces>one workspace|two workspaces|two workspaces, one of whose limits cannot be read)$/,
+       %{args: [@shared_email, workspaces]} = context do
+    codex_login(context, "codex", %{name: "Personal", workspace: "Personal", used: 10})
+
+    if workspaces != "one workspace" do
+      unread? = workspaces != "two workspaces"
+      used = if unread?, do: "error", else: 60
+      codex_login(context, "second-login", %{name: "Business", workspace: "Business", used: used})
+    end
+
+    Map.put(context, :workspaces, workspaces)
+  end
+
+  step "the hub's report is shown with that workspace", context do
+    [_] = read_hubs()
+    {rows, context} = account_rows(context, "codex", @shared_email)
+    assert [%{reports: reports}] = rows
+
+    assert [{:instance, "codex"}, {:hub, _, "codex-hub"}] =
+             Enum.sort(Enum.map(reports, & &1.from))
+
+    # Only the instance's report names the workspace.
+    assert [_] = for(%{workspace: id} when is_binary(id) <- reports, do: id)
+    context
+  end
+
+  step "the hub's report keeps its own row and its reset credit goes to neither workspace",
+       context do
+    [%{"id" => hub}] = read_hubs()
+    {rows, context} = account_rows(context, "codex", @shared_email)
+
+    assert [{:instance, "codex"}, {:instance, "second-login"}, {:hub, ^hub, "codex-hub"}] =
+             rows |> Enum.map(fn %{reports: [report]} -> report.from end) |> Enum.sort()
+
+    # The unread workspace is known all the same.
+    unread = for %{reports: [%{limits: %{"unavailable" => _}} = r]} <- rows, do: r.name
+    assert unread == if(context.workspaces =~ "cannot be read", do: ["Business"], else: [])
+
+    %{reports: [report]} = Enum.find(rows, &match?(%{reports: [%{from: {:hub, _, _}}]}, &1))
+    credit = report.limits["resetCredits"]["nextCreditId"]
+    assert is_binary(credit)
+
+    context =
+      consume(context, %{
+        "sourceId" => hub,
+        "accountId" => "codex-hub",
+        "creditId" => credit
+      })
+
+    assert {:ok, %{"outcome" => "reset"}} = context.reply
+
+    for id <- ["codex", "second-login"],
+        do: refute(File.exists?(login_file(context, id, "consumed")))
+
+    context
+  end
+
+  # --- accounts without an email, on the hubs of two environments --------------------
+
+  step "two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier",
+       context do
+    file = %{"id" => "shared.json", "auth_index" => "0", "provider" => "codex"}
+    context |> HubSetup.ensure_plugin() |> serve_hub() |> put_hub(:files, [file])
+  end
+
+  # Both of the ways a pair of hubs can be two.
+  step "the hubs have different remote origins or run locally on different machines", context do
+    remote = remote_hubs(context, ["hub-one.test", "hub-two.test"])
+
+    Map.put(context, :pairs, [
+      environments_read(context, remote),
+      # A hub on each machine, at the address each knows its own by.
+      environments_read(context, [context.hub.url, context.hub.url])
+    ])
+  end
+
+  step "Usage Limits shows both quotas", context do
+    for pair <- context.pairs do
+      assert [%{"id" => id, "accounts" => [first]}, %{"id" => id, "accounts" => [second]}] =
+               Enum.map(pair, &elem(&1, 1))
+
+      assert %{"id" => "shared.json"} = first
+      assert second["id"] == first["id"]
+      refute first["email"] || second["email"]
+
+      assert [20, 60] =
+               pair |> hub_reports() |> rows() |> Enum.map(&used(&1.freshest)) |> Enum.sort()
+    end
+
+    context
+  end
+
+  step "two environments report the same email-less account from the same remote hub", context do
+    file = %{"id" => "shared.json", "auth_index" => "0", "provider" => "codex"}
+    context = context |> HubSetup.ensure_plugin() |> serve_hub() |> put_hub(:files, [file])
+    [url] = remote_hubs(context, ["hub-one.test"])
+
+    # One was given the hub's web page, the other its address with a slash after it.
+    Map.put(context, :pair, environments_read(context, [url <> "/management.html", url <> "/"]))
+  end
+
+  step "Usage Limits counts its quota once", context do
+    assert [%{reports: [_, _], freshest: freshest}] = context.pair |> hub_reports() |> rows()
+    assert used(freshest) == 60
+    context
+  end
+
+  # --- a turn through a hub ----------------------------------------------------------
+
+  step "the CLIProxyAPI hub reports that all accounts are cooling down for an hour", context do
+    back = System.os_time(:second) + 3600
+    files = for id <- ["a", "b"], do: %{"id" => id, "auth_index" => id, "provider" => "codex"}
+
+    context =
+      context
+      |> World.fake_providers()
+      |> add_hub()
+      |> put_hub(:files, files)
+      |> put_hub(:spent_until, back)
+
+    Map.put(context, :hub_back, back)
+  end
+
+  step "a turn hits that limit", context do
+    # Routed to the hub as the plugin's own takeover routes Codex. The limit names no reset.
+    args = HalC2Plugins.CliProxyApi.Instances.codex_args(context.hub.url)
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        "codex" => %{"driver" => "codex", "enabled" => true, "config" => %{"launchArgs" => args}}
+      }
+    })
+
+    context = World.launch_on(context, "Codex work", "codex", "unreported limit")
+    World.await_runs(context, "Codex work", ["failed"])
+    context
+  end
+
+  step "the thread offers to resume in an hour using the hub's reset", context do
+    id = World.thread_id(context, "Codex work")
+    row = World.await_row(id, &(&1["usageLimitResetAt"] != nil))
+    assert row["lastErrorClass"] == "usage_limit"
+    {:ok, at, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    assert DateTime.to_unix(at) == context.hub_back
+
+    # The offer stands: taking it schedules the resume for that time.
+    {_, context} =
+      World.dispatch(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "limitRecovery" => %{
+          "runId" => row["latestRunId"],
+          "resetAt" => row["usageLimitResetAt"],
+          "autoResume" => true
+        }
+      })
+
+    armed = World.await_row(id, &(&1["limitRecovery"]["autoResume"] == true))
+    assert armed["limitRecovery"]["resetAt"] == row["usageLimitResetAt"]
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
+
+  # What clients list of `driver`'s account `email`: one row per account, as they merge
+  # the instances' reports and the hubs'.
+  defp account_rows(context, driver, email) do
+    {providers, context} = World.provider_list(context)
+
+    native =
+      for %{"driver" => ^driver, "auth" => %{"email" => ^email} = auth} = entry <- providers,
+          do: %{
+            from: {:instance, entry["instanceId"]},
+            name: entry["displayName"],
+            driver: driver,
+            email: email,
+            workspace: auth["workspaceId"],
+            limits: entry["usageLimits"]
+          }
+
+    hubs = hub_reports([{context.mc.environment, HalC2.UsageLimitSources.current()}])
+    {rows(native ++ Enum.filter(hubs, &(&1.driver == driver and &1.email == email))), context}
+  end
+
+  # The accounts in `{environment, sources}` pairs (or `{environment, source}`).
+  defp hub_reports(environments) do
+    for {environment, sources} <- environments,
+        source <- List.wrap(sources),
+        account <- source["accounts"],
+        do: %{
+          from: {:hub, source["id"], account["id"]},
+          hub: hub_identity(environment, source),
+          name: nil,
+          driver: account["driver"],
+          email: account["email"],
+          workspace: account["workspaceId"],
+          limits: account["usageLimits"]
+        }
+  end
+
+  # One remote hub is one hub from everywhere; a local one is its own machine's.
+  defp hub_identity(environment, %{"id" => id, "endpoint" => endpoint, "origin" => origin}) do
+    assert String.starts_with?(endpoint, origin)
+
+    if URI.parse(endpoint).host in ["127.0.0.1", "localhost"],
+      do: {environment, id},
+      else: endpoint
+  end
+
+  # Reports of one account under one key: its email and workspace. A report naming no
+  # workspace is its email's only one's, and one of its own when there are several.
+  defp rows(reports) do
+    known =
+      reports
+      |> Enum.filter(&(&1.email && &1.workspace))
+      |> Enum.group_by(&{&1.driver, &1.email}, & &1.workspace)
+
+    reports
+    |> Enum.group_by(fn report ->
+      account = {report.driver, report.email}
+
+      cond do
+        report.email == nil ->
+          {report.hub, elem(report.from, 2), report.workspace}
+
+        report.workspace ->
+          {account, report.workspace}
+
+        true ->
+          with [_, _ | _] <- Enum.uniq(known[account] || []),
+               do: report.from,
+               else: (ids -> {account, List.first(ids)})
+      end
+    end)
+    |> Enum.map(fn {_, reports} ->
+      %{reports: reports, freshest: Enum.max_by(reports, & &1.limits["checkedAt"])}
+    end)
+  end
+
+  defp used(%{limits: %{"windows" => windows}}),
+    do: Enum.find(windows, &(&1["kind"] == "session"))["usedPercent"]
+
+  # A Codex instance signed in as the shared email, with a login folder, a reading (or
+  # "error" for one that cannot be read) and a redemption log of its own.
+  defp codex_login(context, instance, %{name: name, workspace: workspace, used: used}) do
+    write_json(login_file(context, instance, "auth.json"), %{
+      "tokens" => %{"account_id" => "ws-" <> workspace}
+    })
+
+    put_codex_used(context, instance, used)
+
+    login_instance(instance, "codex", name, %{
+      "CODEX_HOME" => login_file(context, instance, ""),
+      "FAKE_CODEX_EMAIL" => @shared_email,
+      "FAKE_CODEX_WORKSPACE" => "ws-" <> workspace,
+      "FAKE_CODEX_LIMITS_FILE" => login_file(context, instance, "limits.json"),
+      "FAKE_CODEX_CONSUME_LOG" => login_file(context, instance, "consumed")
+    })
+  end
+
+  defp put_codex_used(context, instance, used) do
+    window = &%{"usedPercent" => &1, "windowDurationMins" => &2, "resetsAt" => 1_790_000_000}
+
+    limits =
+      if is_integer(used),
+        do: %{
+          "limitId" => "codex",
+          "primary" => window.(used, 300),
+          "secondary" => window.(5, 10_080)
+        },
+        else: used
+
+    write_json(login_file(context, instance, "limits.json"), limits)
+  end
+
+  # The same for Claude, whose saved login names the organization. Its session window is
+  # unused in the "Business" one.
+  defp claude_login(context, instance, %{name: name, workspace: workspace}) do
+    write_json(login_file(context, instance, ".claude.json"), %{
+      "oauthAccount" => %{
+        "emailAddress" => @shared_email,
+        "organizationUuid" => "ws-" <> workspace
+      }
+    })
+
+    refilled = login_file(context, instance, "refilled")
+    if workspace == "Business", do: File.write!(refilled, "five_hour")
+
+    login_instance(instance, "claudeAgent", name, %{
+      "CLAUDE_CONFIG_DIR" => login_file(context, instance, ""),
+      "FAKE_CLAUDE_REFILLED" => refilled
+    })
+  end
+
+  defp login_instance(instance, driver, name, env) do
+    World.merge_settings(%{
+      "providerInstances" => %{
+        instance => %{
+          "driver" => driver,
+          "enabled" => true,
+          "displayName" => name,
+          "environment" => for({name, value} <- env, do: %{"name" => name, "value" => value})
+        }
+      }
+    })
+  end
+
+  defp login_file(context, instance, name),
+    do: Path.join([context.fakes.dir, "logins", instance, name])
+
+  # The hub under names that are not this machine's, which only this VM knows.
+  defp remote_hubs(context, hosts) do
+    lookup = :inet_db.res_option(:lookup)
+    :inet_db.add_host({127, 0, 0, 1}, Enum.map(hosts, &to_charlist/1))
+    :inet_db.set_lookup([:file | List.delete(lookup, :file)])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      :inet_db.set_lookup(lookup)
+      :inet_db.del_host({127, 0, 0, 1})
+    end)
+
+    for host <- hosts, do: "http://#{host}:#{URI.parse(context.hub.url).port}"
+  end
+
+  # What two environments read of a hub each, the second finding more of its quota used.
+  # Each has the plugin's folder of its own, and the ids agree, as hubs adopted from the
+  # core settings of before may.
+  defp environments_read(context, urls) do
+    for {url, {environment, used}} <-
+          Enum.zip(urls, [{context.mc.environment, 20}, {"environment-two", 60}]) do
+      dir = Path.join(context.mc.home, "hubs-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      hub = %{"kind" => "cliproxy", "url" => url, "managementKey" => "hub-key"}
+
+      :ok =
+        HalC2Plugins.CliProxyApi.Hubs.migrate_legacy(dir, %{"legacyHubs" => %{"shared" => hub}})
+
+      put_hub(context, :used, used)
+      [source] = HalC2Plugins.CliProxyApi.UsageLimits.sources(dir)
+      refute source["error"]
+      {environment, source}
+    end
+  end
 
   # Starts the MC's usage-limit service (if it is not running yet) and waits for its
   # boot probe of Codex and Claude.

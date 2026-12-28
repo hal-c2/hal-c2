@@ -1339,7 +1339,7 @@ step("an approval or a question still wins over Waiting", async (ctx: ThreadsWor
   }
 });
 
-async function expectRowReads(ctx: World, title: string, label: string): Promise<void> {
+export async function expectRowReads(ctx: World, title: string, label: string): Promise<void> {
   expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
   const lines = (await snapshot(ctx)).split("\n");
   expect(

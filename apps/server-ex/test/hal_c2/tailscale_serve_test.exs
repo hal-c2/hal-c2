@@ -130,6 +130,39 @@ defmodule HalC2.TailscaleServeTest do
     end
   end
 
+  test "a Tailscale that only proxies to loopback says which address it refused", %{tmp_dir: dir} do
+    state = TailnetFront.join(dir, @name, %{"loopback_only" => true}, @own)
+
+    assert {:error, message} = TailscaleServe.publish("http://192.168.1.20:3780", 443, @id)
+    assert message =~ "bound to 192.168.1.20."
+    assert message =~ "HAL_C2_MC_HOST=127.0.0.1"
+    assert message =~ "HAL_C2_MC_HOST=0.0.0.0"
+    assert serving(state) == %{}
+
+    assert {:ok, _} = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+  end
+
+  test "another failure of serve keeps Tailscale's own words", %{tmp_dir: dir} do
+    script = Path.join(dir, "tailscale")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$*" in
+      "status --json") echo '{"Self":{"DNSName":"#{@name}."}}' ;;
+      "serve status --json") echo '{}' ;;
+      *) echo "Access denied: serve config denied" >&2; exit 1 ;;
+    esac
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:tailscale_command, [script])
+
+    assert {:error, message} = TailscaleServe.publish("http://192.168.1.20:3780", 443, @id)
+    assert message =~ "by hand to see why"
+    assert message =~ "Access denied: serve config denied"
+    refute message =~ "HAL_C2_MC_HOST"
+  end
+
   test "a summary past the output limit is no failure", %{tmp_dir: dir} do
     TailnetFront.join(dir, @name, %{"summary_bytes" => 9 * 1024 * 1024}, @own)
     assert {:ok, _} = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)

@@ -4161,10 +4161,7 @@ Red"} <- StreamState.get(state, "message")[message],
   step "the user stopped a running Codex turn", context do
     context = World.fake_providers(context)
     World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
-    World.put_app_env(:codex_interrupt_deadline_ms, 2_000)
     context = start_waiting(context) |> Map.put(:thread, @thread)
-    {_, runtime} = World.codex_runtime(context, @thread)
-    context = Map.put(context, :stopped_turn, runtime.turn.native_turn_id)
 
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
@@ -4299,27 +4296,61 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
-  step "Codex has not ended the turn after 10 seconds", context do
-    # The deadline the MC settles a stopped turn by, shortened for the scenario
-    # in its Given; nothing arrives from Codex meanwhile.
+  # Upstream #36331. The stop's own deadline in the runtime is over before the MC's for an
+  # unanswered stop, as by default (10 s and 15 s).
+  step "Codex acknowledges Stop but never reports that the turn ended", context do
+    context = World.fake_providers(context)
+    World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    World.put_app_env(:codex_interrupt_deadline_ms, 100)
+    World.put_app_env(:stop_unanswered_ms, 1_000)
+    Mc.ensure(HalC2.Orchestration.TurnWatch)
+    context = start_waiting(context)
+    run = World.latest_run(context, @thread)["id"]
+
+    context =
+      World.command(context, %{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => run
+      })
+
+    assert {:ok, _} = context.reply
+    Map.put(context, :stopped, run)
+  end
+
+  step "the stop deadline expires", context do
+    World.await_state(context, @thread, &stop_item(&1, context.stopped)["unresponsiveAt"])
+
+    World.await_provider_log(
+      context,
+      "codex",
+      &(get_in(&1, ["in", "method"]) == "turn/interrupt")
+    )
+
     context
   end
 
-  step "what Codex sends for that turn afterwards is not added to the thread", context do
-    {_, runtime} = World.codex_runtime(context, @thread)
-    turn_id = context.stopped_turn
+  # The clients offer Force stop for a stop marked unanswered; it ends the turn.
+  step "the thread offers Force stop without reporting the turn as stopped", context do
+    state = World.state(context, @thread)
+    assert %{"status" => "running", "completedAt" => nil} = state.entities["run"][context.stopped]
+    assert stop_item(state, context.stopped)["unresponsiveAt"]
+    assert stop_item(state, context.stopped, "interrupt-result") == nil
 
-    World.codex_notify(context, @thread, "item/completed", %{
-      "threadId" => runtime.native_thread_id || "native-thread-1",
-      "turnId" => turn_id,
-      "item" => %{"type" => "agentMessage", "id" => "late-msg", "text" => "too late"}
-    })
+    context =
+      World.command(context, %{
+        "type" => "run.force-stop",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => context.stopped
+      })
 
-    {pid, _} = World.codex_runtime(context, @thread)
-    :sys.get_state(pid)
-    refute "too late" in World.replies(context, @thread)
+    assert {:ok, _} = context.reply
+    World.await_runs(context, @thread, ["interrupted"])
     context
   end
+
+  defp stop_item(state, run, signal \\ "interrupt-request"),
+    do: StreamState.get(state, "turn-item")["turn-item:run:#{run}:signal:#{signal}"]
 
   # --- persistent tools, repeated answers -----------------------------------------------------------------
 
@@ -6092,8 +6123,11 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # host-integration.feature says this too, of a command the MC runs for a client, which
   # its Given step has already run to its end: only an agent's background command
-  # (`bg_command`) is still pending here.
+  # (`bg_command`) is still pending here. Pi's feature says it of a command its fake runs.
   step "the command finishes", context do
+    if Path.basename(context[:feature_file] || "") == "pi.feature",
+      do: HalC2.Steps.Providers.PiRest.finish_command(context)
+
     if context[:bg_command] do
       World.codex_notify(context, @thread, "item/completed", %{
         "threadId" => context.native_thread,

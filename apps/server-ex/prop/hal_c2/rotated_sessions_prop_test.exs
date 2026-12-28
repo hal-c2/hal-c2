@@ -19,7 +19,12 @@ defmodule HalC2.RotatedSessionsPropTest do
     nothing more: the thread's next session is not stopped at the end of its turn;
   - the idle release (`Orchestration.release_session/2`) stops an idle session and
     leaves a busy one, which a change of secrets before it still stops at its turn's end;
-  - a change on the other instance touches neither the thread nor its mark.
+  - a change on the other instance touches neither the thread nor its mark;
+  - a session the thread has on another provider (`claudeAgent`, a stand-in), left with
+    work of its own, goes on through every change of the Codex instances' secrets, and
+    stops for its own instance's: at once when the thread is idle, once its turn ends
+    when one runs, together with the Codex one if that is marked too. The idle release
+    stops both.
 
   Turns run on the fake Codex app-server in `test/support/fake_codex.py`, through the
   bundled Codex plugin. Every message waits for a gate file of its own, so its turn runs
@@ -28,7 +33,8 @@ defmodule HalC2.RotatedSessionsPropTest do
   queue for the user. After each command the test waits on the threads' streams (and, for a
   session it stops, the runtime's exit), then compares each thread with the model: its
   runtime alive or not, the same runtime as before or a new one, a turn running or not,
-  a mark held for it or not, and a message queued or not.
+  a mark held for it or not, a message queued or not, and the other provider's session up,
+  marked or gone.
   """
 
   use ExUnit.Case, async: false
@@ -46,6 +52,29 @@ defmodule HalC2.RotatedSessionsPropTest do
   @reason "Its secrets changed."
   @marks HalC2.Orchestration.IdleSessions.Marks
   @wait_ms 15_000
+  @guest "claudeAgent"
+
+  # A thread's session on another provider, as far as a release goes.
+  defmodule Guest do
+    use GenServer
+
+    @impl true
+    def init(thread_id) do
+      {:ok, _} = Registry.register(HalC2.Claude.Registry, thread_id, nil)
+      {:ok, thread_id}
+    end
+
+    # As the runtime does, it leaves the registry before it answers.
+    @impl true
+    def handle_call(:release, _from, thread_id) do
+      :ok = Registry.unregister(HalC2.Claude.Registry, thread_id)
+      {:stop, :normal, :ok, thread_id}
+    end
+
+    # Between turns, it has nothing to stop.
+    def handle_call(_interrupt, _from, thread_id),
+      do: {:reply, {:error, "no running turn"}, thread_id}
+  end
 
   setup_all do
     HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
@@ -82,6 +111,7 @@ defmodule HalC2.RotatedSessionsPropTest do
     HalC2.Prop.put_system_env("FAKE_CODEX_GATE", gate)
     Process.put(:work, work)
     Process.put(:runtimes, %{})
+    for {tid, _} <- @threads, do: Process.delete({:guest, tid})
     Process.put(:sent, 0)
 
     HalC2.Prop.put_env(:bundled_plugins, [HalC2.Plugins.Bundled.Codex])
@@ -94,6 +124,7 @@ defmodule HalC2.RotatedSessionsPropTest do
       HalC2.Orchestration.TurnWatch,
       HalC2.Orchestration.Effects,
       {Registry, keys: :unique, name: HalC2.Codex.Registry},
+      {Registry, keys: :unique, name: HalC2.Claude.Registry},
       {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
       HalC2.Settings,
       HalC2.Plugins,
@@ -129,25 +160,29 @@ defmodule HalC2.RotatedSessionsPropTest do
   # Per thread: `session`, the generation of its runtime (nil while none runs; a new
   # runtime is the next generation), `busy`, a turn running, and `marked`, its session
   # is to stop once that turn ends, and `queued`, a message waits for that turn's end.
+  # `guest` is its session on the other provider: nil, `:up`, or `:marked` like the first.
 
   def initial_state,
     do:
       Map.new(@threads, fn {tid, _} ->
-        {tid, %{session: nil, gen: 0, busy: false, marked: false, queued: false}}
+        {tid, %{session: nil, gen: 0, busy: false, marked: false, queued: false, guest: nil}}
       end)
 
   def command(state) do
     tid = oneof(Map.keys(@threads))
     busy = for {t, %{busy: true}} <- state, do: t
     unqueued = for {t, %{busy: true, queued: false}} <- state, do: t
+    alone = for {t, %{guest: nil}} <- state, do: t
 
     frequency(
       [
         {3, {:call, __MODULE__, :send, [tid]}},
         {3,
          {:call, __MODULE__, :rotate, [oneof([["codex"], ["codex-work"], Map.values(@threads)])]}},
+        {2, {:call, __MODULE__, :rotate, [oneof([[@guest], [@guest, "codex"]])]}},
         {1, {:call, __MODULE__, :release, [tid]}}
       ] ++
+        if(alone == [], do: [], else: [{3, {:call, __MODULE__, :visit, [oneof(alone)]}}]) ++
         if(busy == [],
           do: [],
           else: [
@@ -167,6 +202,7 @@ defmodule HalC2.RotatedSessionsPropTest do
   end
 
   def precondition(state, {:call, _, :send, [tid]}), do: not state[tid].busy
+  def precondition(state, {:call, _, :visit, [tid]}), do: state[tid].guest == nil
   def precondition(state, {:call, _, :finish, [tid]}), do: state[tid].busy
 
   def precondition(state, {:call, _, :queue, [tid]}),
@@ -181,6 +217,16 @@ defmodule HalC2.RotatedSessionsPropTest do
     do: state[tid].busy and not state[tid].queued
 
   def precondition(_state, _call), do: true
+
+  def next_state(state, _result, {:call, _, :visit, [tid]}),
+    do: put_in(state[tid].guest, :up)
+
+  # A marked session of the other provider stops as the turn ends, however it ends and
+  # whatever starts next.
+  def next_state(state, result, {:call, mod, ending, [tid]})
+      when ending in [:finish, :finish_and_send, :stop, :crash] and
+             :erlang.map_get(:guest, :erlang.map_get(tid, state)) == :marked,
+      do: next_state(put_in(state[tid].guest, nil), result, {:call, mod, ending, [tid]})
 
   # A message on an idle thread starts its turn, in its session or a new one.
   def next_state(state, _result, {:call, _, :send, [tid]}) do
@@ -228,6 +274,15 @@ defmodule HalC2.RotatedSessionsPropTest do
 
   def next_state(state, _result, {:call, _, :rotate, [instances]}) do
     Map.new(state, fn {tid, t} ->
+      guest =
+        cond do
+          @guest not in instances or t.guest == nil -> t.guest
+          t.busy -> :marked
+          true -> nil
+        end
+
+      t = %{t | guest: guest}
+
       cond do
         @threads[tid] not in instances or t.session == nil -> {tid, t}
         t.busy -> {tid, %{t | marked: true}}
@@ -238,7 +293,7 @@ defmodule HalC2.RotatedSessionsPropTest do
 
   def next_state(state, _result, {:call, _, :release, [tid]}) do
     Map.update!(state, tid, fn
-      %{busy: false} = t -> %{t | session: nil}
+      %{busy: false} = t -> %{t | session: nil, guest: nil}
       t -> t
     end)
   end
@@ -246,8 +301,9 @@ defmodule HalC2.RotatedSessionsPropTest do
   def postcondition(state, {:call, _, :rotate, [instances]} = call, {released, threads}) do
     expected =
       for {tid, t} <- state,
-          @threads[tid] in instances,
-          t.session != nil and not t.busy,
+          not t.busy,
+          (@threads[tid] in instances and t.session != nil) or
+            (@guest in instances and t.guest != nil),
           do: tid
 
     Enum.sort(released) == Enum.sort(expected) and matches?(next_state(state, nil, call), threads)
@@ -261,7 +317,9 @@ defmodule HalC2.RotatedSessionsPropTest do
   def postcondition(state, call, threads), do: matches?(next_state(state, nil, call), threads)
 
   defp matches?(model, threads) do
-    Enum.all?(model, fn {tid, t} -> threads[tid] == {t.session, t.busy, t.marked, t.queued} end)
+    Enum.all?(model, fn {tid, t} ->
+      threads[tid] == {t.session, t.busy, t.marked, t.queued, t.guest}
+    end)
   end
 
   # --- commands -------------------------------------------------------------------
@@ -283,6 +341,17 @@ defmodule HalC2.RotatedSessionsPropTest do
       })
 
     await(tid, &running?/1)
+    observe()
+  end
+
+  # The thread gets a session on the other provider, as a run there leaves one whose
+  # background work goes on.
+  def visit(tid) do
+    {:ok, pid} = GenServer.start(Guest, tid)
+    Process.put({:guest, tid}, pid)
+    id = guest_session(tid)
+    session = %{"id" => id, "providerInstanceId" => @guest, "status" => "ready"}
+    {:ok, _} = HalC2.Streams.commit(tid, :thread, [{"provider-session", id, %{"s" => session}}])
     observe()
   end
 
@@ -313,6 +382,7 @@ defmodule HalC2.RotatedSessionsPropTest do
   # its turn; the marked runtime has exited by then, so that turn runs in a new one.
   def finish(tid) do
     stopping = stopping(tid)
+    guest = stopping_guest(tid)
 
     File.write!(
       Path.join(System.get_env("FAKE_CODEX_GATE"), "g-" <> Process.get({:turn, tid})),
@@ -330,6 +400,7 @@ defmodule HalC2.RotatedSessionsPropTest do
         if stopping, do: await_down(tid, stopping)
     end
 
+    if guest, do: await_down(tid, guest)
     observe()
   end
 
@@ -360,14 +431,17 @@ defmodule HalC2.RotatedSessionsPropTest do
   # The user stops the turn, with nothing queued behind it; a marked session then stops.
   def stop(tid) do
     stopping = stopping(tid)
+    guest = stopping_guest(tid)
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
     await(tid, &(not active?(&1)))
     if stopping, do: await_stop(tid, stopping)
+    if guest, do: await_down(tid, guest)
     observe()
   end
 
   # The runtime driving the turn dies, as a crash in its adapter would.
   def crash(tid) do
+    guest = stopping_guest(tid)
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
     gone = Process.monitor(pid)
     Process.exit(pid, :kill)
@@ -379,6 +453,7 @@ defmodule HalC2.RotatedSessionsPropTest do
     end
 
     await(tid, &(not active?(&1)))
+    if guest, do: await_down(tid, guest)
     observe()
   end
 
@@ -391,15 +466,31 @@ defmodule HalC2.RotatedSessionsPropTest do
 
   # --- the real side ----------------------------------------------------------------
 
-  # Each thread as `{session, busy, marked, queued}`: the generation of its live runtime
-  # (a pid seen before keeps its generation, a new one takes the next), a turn running,
-  # a mark whose runtimes are still alive, and a message queued.
+  # Each thread as `{session, busy, marked, queued, guest}`: the generation of its live
+  # runtime (a pid seen before keeps its generation, a new one takes the next), a turn
+  # running, a mark that names that runtime, a message queued, and its session on the
+  # other provider: up, marked or gone, its record as its runtime is.
   defp observe do
     Map.new(@threads, fn {tid, _} ->
       state = current(tid)
-      {tid, {generation(tid), active?(state), marked?(tid), queued?(state)}}
+      {tid, {generation(tid), active?(state), marked?(tid), queued?(state), guest(tid, state)}}
     end)
   end
+
+  defp guest(tid, state) do
+    pid = Process.get({:guest, tid})
+    up? = pid != nil and Process.alive?(pid)
+    status = (StreamState.get(state, "provider-session")[guest_session(tid)] || %{})["status"]
+
+    case {up?, status} do
+      {true, "ready"} -> if pid in marked(tid), do: :marked, else: :up
+      {false, status} when status in [nil, "stopped"] -> nil
+      differ -> differ
+    end
+  end
+
+  defp guest_session(tid),
+    do: HalC2.Orchestration.Entities.provider_session_id(@guest, tid)
 
   defp generation(tid) do
     live =
@@ -421,10 +512,14 @@ defmodule HalC2.RotatedSessionsPropTest do
     end
   end
 
-  defp marked?(tid) do
+  defp marked?(tid),
+    do: Enum.any?(Registry.lookup(HalC2.Codex.Registry, tid), &(elem(&1, 0) in marked(tid)))
+
+  # The live runtimes the thread's mark names.
+  defp marked(tid) do
     case if(:ets.whereis(@marks) == :undefined, do: [], else: :ets.lookup(@marks, tid)) do
-      [{_, _, pids, @reason}] -> Enum.any?(pids, &Process.alive?/1)
-      [] -> false
+      [{_, _, pids, @reason}] -> Enum.filter(pids, &Process.alive?/1)
+      [] -> []
     end
   end
 
@@ -436,9 +531,13 @@ defmodule HalC2.RotatedSessionsPropTest do
     end
   end
 
+  defp stopping_guest(tid), do: Enum.find(marked(tid), &(&1 == Process.get({:guest, tid})))
+
   defp await_stop(tid, pid) do
     await(tid, fn state ->
-      Enum.all?(StreamState.list(state, "provider-session"), &(&1["status"] == "stopped"))
+      StreamState.list(state, "provider-session")
+      |> Enum.reject(&(&1["id"] == guest_session(tid)))
+      |> Enum.all?(&(&1["status"] == "stopped"))
     end)
 
     await_down(tid, pid)

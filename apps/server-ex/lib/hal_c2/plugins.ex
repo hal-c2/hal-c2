@@ -958,6 +958,22 @@ defmodule HalC2.Plugins do
     end
   end
 
+  @doc """
+  When the limit that stopped a turn lifts, as the usage-limit-source plugin whose
+  source the turn ran through says (`c:HalC2.Plugins.UsageLimitSource.limit_reset/2`);
+  nil when none does.
+  """
+  def usage_limit_reset(request) do
+    Enum.find_value(running("usageLimitSource"), fn {_id, module, settings} ->
+      if function_exported?(module, :limit_reset, 2) do
+        case safely(fn -> module.limit_reset(request, settings) end) do
+          {:ok, reset} -> HalC2.ProviderUsageLimits.iso(reset)
+          _ -> nil
+        end
+      end
+    end)
+  end
+
   # --- usage sources ------------------------------------------------------------------
 
   @doc """
@@ -2173,12 +2189,15 @@ defmodule HalC2.Plugins do
   # A host updated in place by a release upgrade from before crashes were charged to the
   # supervisor that reported them: its workers are the running supervisors'. One from
   # before `threadsStay` has no table of declarations (`init/1` does not run again), and
-  # `sync/1` would crash on it: it is made here and filled from the versions loaded once
-  # the host resumes. One from before its tables had an heir hands them to it now.
+  # `sync/1` would crash on it: it is made and filled here, since the servers that resume
+  # before this one, or never stopped, read it (`threads_stay?/1`), and one left empty
+  # would let the threads of a plugin leave. One from before its tables had an heir hands
+  # them to it now.
   #
   # `sync/1` cannot run in here: it asks the provider plugins' supervisors and the
   # flows' streams, which the release handler may hold suspended until every server has
-  # taken its new code, so the upgrade would wait on them until it timed out.
+  # taken its new code, so the upgrade would wait on them until it timed out. The host
+  # fills its other tables once it resumes.
   @impl true
   def code_change(_old, state, _extra) do
     if :ets.whereis(@calls) == :undefined, do: new_calls()
@@ -2213,6 +2232,7 @@ defmodule HalC2.Plugins do
     # One from before instances were released has no retry of a refused release, and one
     # from before updates compiled apart is compiling none.
     state = state |> Map.put_new(:release_retry, nil) |> Map.put_new(:compiling, nil)
+    sync_stays(plugins)
     send(self(), :resync_after_code_change)
     {:ok, %{state | plugins: plugins, refs: refs}}
   end
@@ -3356,10 +3376,15 @@ defmodule HalC2.Plugins do
     end
   end
 
-  defp sync(state) do
-    stays = for {id, %{manifest: %{package: %{"threadsStay" => true}}}} <- state.plugins, do: {id}
+  # Asks no other process, so `code_change/3` can run it.
+  defp sync_stays(plugins) do
+    stays = for {id, %{manifest: %{package: %{"threadsStay" => true}}}} <- plugins, do: {id}
     for {id} <- :ets.tab2list(@stays), {id} not in stays, do: :ets.delete(@stays, id)
     :ets.insert(@stays, stays)
+  end
+
+  defp sync(state) do
+    sync_stays(state.plugins)
 
     bundled = HalC2.Plugins.Bundled.modules()
 

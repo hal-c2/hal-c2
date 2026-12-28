@@ -18,7 +18,7 @@ import type { Row } from "../sidebar.logic.ts";
 import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects, projectScopes } from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
-import { THEME } from "../theme.ts";
+import { isUnseen, THEME, visibleWokeAt } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import { buildThreadContextMenuItems, type ThreadContextMenuAction } from "../threadMenu.logic.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -90,6 +90,10 @@ export interface ThreadActionsContext {
   readonly settlementSupported: () => boolean;
   /** The server understands thread.auto-settle.set (`capabilities.threadAutoSettleOptOut`). */
   readonly autoSettleOptOutSupported?: () => boolean;
+  /** The server keeps what the user has seen (`capabilities.threadVisitedTracking`). */
+  readonly visitedTrackingSupported?: () => boolean;
+  /** Say the user saw that the thread woke (`visits.ts`). */
+  readonly dismissWoke?: (thread: TuiThreadShell) => Promise<void>;
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
   /** The environment's own id (from the server config); null until it is known. */
   readonly environmentId?: () => string | null;
@@ -231,6 +235,16 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     ctx.setMode("contextMenu");
   };
 
+  /** The server's rule, and a subagent's question waits on the user as the thread's own does. */
+  const maySnooze = (thread: TuiThreadShell) =>
+    thread.childRequest === undefined && canSnooze(thread, { now: ctx.now() });
+  const tracksVisits = () => ctx.visitedTrackingSupported?.() ?? false;
+  const woke = (thread: TuiThreadShell) =>
+    tracksVisits() && visibleWokeAt(thread, ctx.now()) !== null;
+  /** The MC marks a finished run unread; one that is unread already has nothing to mark. */
+  const canMarkUnread = (thread: TuiThreadShell) =>
+    tracksVisits() && thread.latestTurn?.completedAt != null && !isUnseen(thread);
+
   const openMenu = (thread: TuiThreadShell, x: number, y: number) => {
     const row = ctx
       .rows()
@@ -243,7 +257,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       settlementSupported: ctx.settlementSupported(),
       autoSettleOptOutSupported: autoSettleOptOut(),
       hasWorkspacePath: workspacePath(thread) !== null,
-      canSnooze: canSnooze(thread, { now: ctx.now() }),
+      canSnooze: maySnooze(thread),
+      woke: woke(thread),
+      canMarkUnread: canMarkUnread(thread),
       canMove: ctx.canMove(),
     });
     menuAt = { x, y, threadId: thread.id };
@@ -362,13 +378,24 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       }
       case "snooze":
         // The same rule the server enforces: a thread that waits on the user stays in view.
-        if (!canSnooze(thread, { now: ctx.now() })) {
+        if (!maySnooze(thread)) {
           store.setStatus("This thread is waiting on you and cannot be snoozed.", "warning");
           return;
         }
         return openSubmenu(thread, snoozeMenu(thread));
       case "unsnooze":
         return report(client.unsnoozeThread(thread.id as never), "Woken.", "Failed to wake thread");
+      case "woke-dismiss":
+        void ctx.dismissWoke?.(thread).catch((error: unknown) => {
+          store.setStatus(`Failed to dismiss Woke: ${errorText(error)}`, "error");
+        });
+        return;
+      case "mark-unread":
+        return report(
+          client.markThreadUnread(thread.id as never),
+          "Marked unread.",
+          "Failed to mark unread",
+        );
       case "move":
         return ctx.move(thread);
       case "archive":
@@ -475,6 +502,24 @@ export function createThreadActions(ctx: ThreadActionsContext) {
               payload,
             },
       );
+      if (woke(thread)) {
+        list.push({
+          id: "woke-dismiss",
+          title: "Dismiss woke",
+          keywords: "snooze seen clear",
+          action: "thread.wokeDismiss",
+          payload,
+        });
+      }
+      if (canMarkUnread(thread)) {
+        list.push({
+          id: "mark-unread",
+          title: "Mark unread",
+          keywords: "done unseen later",
+          action: "thread.markUnread",
+          payload,
+        });
+      }
       if (ctx.canMove()) {
         list.push({
           id: "action:move-thread",
@@ -624,6 +669,16 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       case "thread.unsnooze": {
         const thread = threadFromPayload(payload);
         if (thread) runMenuAction(thread, "unsnooze");
+        return true;
+      }
+      case "thread.wokeDismiss": {
+        const thread = threadFromPayload(payload);
+        if (thread) runMenuAction(thread, "woke-dismiss");
+        return true;
+      }
+      case "thread.markUnread": {
+        const thread = threadFromPayload(payload);
+        if (thread) runMenuAction(thread, "mark-unread");
         return true;
       }
       case "overlay.cancel":

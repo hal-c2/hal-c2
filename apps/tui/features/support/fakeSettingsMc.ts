@@ -30,6 +30,8 @@ export interface FakeMcCall {
 
 export type FakeMcHandler = (payload: any, environmentId: string | undefined) => unknown;
 
+type Capabilities = Readonly<Record<string, unknown>>;
+
 export interface FakeSettingsMc {
   readonly client: TuiSettingsClient;
   readonly calls: FakeMcCall[];
@@ -114,6 +116,8 @@ export interface FakeSettingsMc {
   readonly emitStoreSpace: (environmentId: string) => void;
   /** How many follow the stores right now, by machine ("" is this one). */
   readonly storeSpaceWatchers: () => ReadonlyArray<string>;
+  /** What a cluster member's descriptor says its server can do; null while it is out of reach. */
+  capabilitiesOf: (environmentId: string) => Capabilities | null | Promise<Capabilities | null>;
   /**
    * Each machine's plugins ("" is this machine's); null sends nothing (a machine that is
    * offline). Change what it answers, then `emitPlugins`.
@@ -287,6 +291,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     presence: null,
     providerAuth: null,
     streams: null,
+    capabilitiesOf: () => null,
     client: {
       mcCall: async <T>(method: string, payload: unknown, environmentId?: string) => {
         calls.push({ method, payload, environmentId });
@@ -311,6 +316,11 @@ export function fakeSettingsMc(): FakeSettingsMc {
           if (!fake.session.hold) return answer();
           return new Promise<void>((resolve) => heldSessions.push(resolve)).then(answer);
         }, fake.session.timers ?? undefined),
+      readCapabilities: async (environmentId) => {
+        const said = await fake.capabilitiesOf(environmentId);
+        if (said === null) throw new Error("Not in this cluster.");
+        return said;
+      },
       // An upload is a call as far as a fake MC goes; `upload` answers it if it keeps the bytes.
       uploadToMc: async (relativeUrl, bytes, mimeType) => {
         calls.push({

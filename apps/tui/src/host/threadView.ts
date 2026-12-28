@@ -23,7 +23,7 @@ import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
-import { relativeTime, THEME, type Palette } from "../theme.ts";
+import { relativeTime, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
@@ -458,9 +458,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const waitingOnBackground = () =>
     detail ? shellThread(detail.id)?.waitingOnBackground === true : false;
+  /** What a delegated subagent of this thread asks the user, as its row says. */
+  const childRequest = () => (detail ? (shellThread(detail.id)?.childRequest ?? null) : null);
+  const woke = () => {
+    const row = detail ? shellThread(detail.id) : null;
+    return row ? visibleWokeAt(row, new Date(options.nowMs()).toISOString()) !== null : false;
+  };
   /** What the timeline shows from the shell row, to tell when it changed. */
   const rowFacts = () =>
-    JSON.stringify([threadError(), waitingOnBackground(), [...linkedUrls].map(linkLabel)]);
+    JSON.stringify([
+      threadError(),
+      waitingOnBackground(),
+      childRequest(),
+      woke(),
+      [...linkedUrls].map(linkLabel),
+    ]);
   /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
     (timeline?.items ?? []).flatMap((item) =>
@@ -493,6 +505,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       answeringApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
+      childRequest: childRequest()?.kind ?? null,
+      woke: woke(),
       view,
       openTurns: interruptedTurns,
       copied,

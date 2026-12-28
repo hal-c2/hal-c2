@@ -135,10 +135,8 @@ Feature: Removing and updating projects
       When the MC starts
       Then "shop" is not pulled
 
-    # The MC already does this (HalC2.Projects.auto_pull runs as a Task child after the web server);
-    # @backlog only until its steps exist.
     # Upstream #14912: the startup project sync no longer delays the app window
-    @backlog @mc
+    @mc
     Scenario: Automatic pull does not hold the MC's readiness
       Given "shop" and "api" have automatic pull on
       And pulling "shop" fails
@@ -148,7 +146,7 @@ Feature: Removing and updating projects
       And the failure to pull "shop" is logged
 
     # Upstream #19686: an automatic pull that fails reads the project's status again.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A failed automatic pull leaves the changes up to date
       Given a project that pulls automatically
       When an automatic pull fails part-way
@@ -243,7 +241,7 @@ Feature: Removing and updating projects
       Then the client sees "api" appear without reloading
 
     # Upstream #24090: only the probe for a running server is short; the command itself waits up to ten seconds.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A project command waits for a busy MC to reply
       Given the MC is running but takes a few seconds to apply a change
       When the operator runs "hal-c2 project add ~/code/api"
@@ -266,7 +264,7 @@ Feature: Removing and updating projects
 
     # Upstream #34529: CLI project commands treated a stale server-runtime.json from a dead server
     # as live instead of ignoring it and operating on stored projects.
-    @backlog @mc
+    @mc
     Scenario: Project CLI commands ignore a stale runtime file whose server process is gone
       Given the runtime state file names a process that is no longer running
       When the operator runs "hal-c2 project list"
