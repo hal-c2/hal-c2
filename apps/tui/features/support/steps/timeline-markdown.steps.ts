@@ -16,7 +16,16 @@ import {
 } from "../fakeMermaid.ts";
 import { expectSource, type MermaidWorld } from "./mermaid.steps.ts";
 import { findObject, pressKey, settle as settleUi, snapshot, type World } from "../world.ts";
-import { clickText, hostState, plain, recorded, settle } from "../threadWorld.ts";
+import { findBar, findText, markedMatch, type FindWorld } from "../threadSearch.ts";
+import {
+  clickText,
+  hostState,
+  message,
+  plain,
+  recorded,
+  settle,
+  updateThread,
+} from "../threadWorld.ts";
 import {
   addItem,
   linesOf,
@@ -635,6 +644,39 @@ step("the message is shown on two lines", async (ctx: MarkdownWorld) => {
   expect(first).toBeGreaterThan(-1);
   expect(rows[first + 1]).toContain("What about refunds?");
 });
+
+/** The user's messages as the timeline draws them. */
+const sentMessages = (ctx: MarkdownWorld) =>
+  hostState(ctx, "timeline").items.filter(
+    (item: { kind: string; boxed: boolean }) => item.kind === "message" && item.boxed,
+  );
+
+step(
+  "both paths keep their literal tildes in the message and in thread search",
+  async (ctx: MarkdownWorld & FindWorld) => {
+    // The MC is sent the text as typed, and the thread then holds that message.
+    const [, sent] = recorded(ctx, "sendReply")[0] as [string, string];
+    await updateThread(ctx, () => ({ messages: [message("sent", "user", sent, 1)] }));
+    const shown = sentMessages(ctx);
+    expect(shown).toHaveLength(1);
+    expect(linesOf(shown[0])).toEqual(["compare ~/one with ~/two"]);
+    expect(await snapshot(ctx)).toContain("compare ~/one with ~/two");
+    // Between the two tildes nothing is struck out.
+    for (const { attributes = 0 } of shown[0].lines[0].text.chunks)
+      expect(attributes & TextAttributes.STRIKETHROUGH).toBe(0);
+    for (const [path, before] of [
+      ["~/one", "compare "],
+      ["~/two", "compare ~/one with "],
+    ] as const) {
+      await pressKey(ctx, "Ctrl+X");
+      await pressKey(ctx, "/");
+      await findText(ctx, path);
+      expect(findBar(ctx)).toMatchObject({ count: "1/1", error: "" });
+      expect(markedMatch(ctx)).toEqual({ text: path, before });
+      await pressKey(ctx, "Escape");
+    }
+  },
+);
 
 // --- Mermaid diagrams (the MC draws them in characters: fakeMermaid.ts) ----------------
 
