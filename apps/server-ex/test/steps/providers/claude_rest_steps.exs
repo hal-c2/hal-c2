@@ -2,7 +2,8 @@ defmodule HalC2.Steps.Providers.ClaudeRest do
   @moduledoc """
   Steps for `features/providers/claude.feature`: the user's own "/compact" (which the fake
   CLI leaves to the test with `FAKE_CLAUDE_HOLD_COMPACT`), the compaction size in Claude's
-  own settings, Anthropic's own tools, and what a subagent shows of itself.
+  own settings, Anthropic's own tools, what a subagent shows of itself, what Claude writes just before
+  a tool call, and the context meter over a usage limit.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -548,6 +549,122 @@ defmodule HalC2.Steps.Providers.ClaudeRest do
       "result" => "",
       "local_command" => "compact"
     }
+
+  # --- what Claude writes just before a tool call (upstream #18364) ----------------------
+
+  step ~r/^the thread runs on (?<model>Opus 5\.5|Fable 5\.1|Opus 5)$/,
+       %{args: [model]} = context do
+    World.put_os_env("FAKE_CLAUDE_VERSION", "2.1.354")
+
+    context
+    |> World.fake_providers(claude_version: "2.1.354")
+    |> Map.put(
+      :model,
+      "claude-" <> (model |> String.downcase() |> String.replace([" ", "."], "-"))
+    )
+  end
+
+  step "Claude thinks, then writes {string}, then asks the user a question",
+       %{args: [text]} = context do
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "think, then ask: #{text}", %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.model}
+      })
+
+    # The CLI writes as the model it runs does, so it must run the scenario's.
+    assert %{"kind" => "user_input"} = World.await_request(context, @thread)
+    launch = World.await_provider_log(context, "claude", & &1["argv"])["argv"]
+    assert launch |> Enum.join(" ") |> String.contains?("--model " <> context.model)
+    context
+  end
+
+  step "{string} is shown as Claude's answer ahead of the question", %{args: [text]} = context do
+    items = World.entities(context, @thread, "turn-item")
+    assert [answer] = Enum.filter(items, &(&1["type"] == "assistant_message"))
+    assert [question] = Enum.filter(items, &(&1["type"] == "user_input_request"))
+    assert %{"text" => ^text, "streaming" => false, "status" => "completed"} = answer
+    assert answer["ordinal"] < question["ordinal"]
+
+    assert [%{"text" => ^text, "streaming" => false} = message] =
+             for(
+               m <- World.entities(context, @thread, "message"),
+               m["role"] == "assistant",
+               do: m
+             )
+
+    assert message["id"] == answer["messageId"]
+    context
+  end
+
+  step "only the earlier thinking is shown as thinking", context do
+    assert ["Two files match."] ==
+             for(
+               i <- World.entities(context, @thread, "turn-item"),
+               i["type"] == "reasoning",
+               do: i["text"]
+             )
+
+    context
+  end
+
+  # --- the context meter over a usage limit ---------------------------------------------
+
+  step ~r/^a Claude thread's context meter shows (?<used>[\d,]+) tokens used$/,
+       %{args: [used]} = context do
+    used = tokens(used)
+    # Mostly read from the prompt cache, as a long conversation's request is.
+    spent = "spending 10 in, #{used - 1050} read, 940 written, 100 out, 0 thinking"
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "hello, #{spent}")
+
+    World.await_runs(context, @thread, ["completed"])
+    assert [%{"usedTokens" => ^used}] = reported_usage(context)
+    context
+  end
+
+  step "the next turn is stopped by a usage limit", context do
+    context = World.post_message(context, @thread, "usage limit until unknown")
+    World.await_runs(context, @thread, ["completed", "failed"])
+
+    World.await_row(
+      World.thread_id(context, @thread),
+      &(&1["lastErrorClass"] == "usage_limit")
+    )
+
+    context
+  end
+
+  # A client's meter is the thread's latest report, out of the model's window.
+  step ~r/^the context meter still shows (?<used>[\d,]+) tokens used, not 0%$/,
+       %{args: [used]} = context do
+    used = tokens(used)
+    assert %{"usedTokens" => ^used, "maxTokens" => max} = List.last(reported_usage(context))
+    assert max > used
+    context
+  end
+
+  # The offer is the client's, made from the same reports: the stopped turn adds none of
+  # its own, so there is no other count it could take.
+  step "the offer to continue with less context still counts those tokens", context do
+    assert [%{"usedTokens" => 244_541}] = reported_usage(context)
+    assert [_, stopped] = turns(context)
+    refute stopped["tokenUsage"]
+    context
+  end
+
+  defp tokens(text), do: text |> String.replace(",", "") |> String.to_integer()
+
+  defp turns(context),
+    do: context |> World.entities(@thread, "provider-turn") |> Enum.sort_by(& &1["ordinal"])
+
+  # Each context size Claude reported in the thread, oldest first.
+  defp reported_usage(context) do
+    for(%{"tokenUsage" => %{} = usage} <- turns(context), do: usage)
+    |> Enum.sort_by(& &1["updatedAt"])
+  end
 
   # Claude's messages, handled once this returns.
   defp says(context, thread \\ @thread, messages) do

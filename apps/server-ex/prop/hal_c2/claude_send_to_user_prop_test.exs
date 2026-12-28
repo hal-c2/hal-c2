@@ -2,14 +2,16 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   @moduledoc """
   A state machine over what a Claude thread shows of Claude's text
   (`HalC2.Claude.ThreadRuntime`), on the fake CLI in `test/support/fake_claude.py`.
-  In its turns Claude writes text, runs commands and sends the user messages with
+  In its turns Claude writes text, thinks, runs commands and sends the user messages with
   HAL-C2's `send_to_user` (under either spelling of the server's name, its call
   succeeding or failing, its message Markdown of any length or blank); turns end; and
   the runtime restarts between turns, losing what it held.
 
   The promise (upstream #36384): every message Claude sends is shown whole, as Claude's
   own text, where Claude sent it among its other text and work; a blank one shows
-  nothing, and none shows as a tool call.
+  nothing, and none shows as a tool call. And (upstream #18364) what a Claude 5.1 or
+  later model writes just before a tool call, which it sends as thinking, shows as its
+  text in that place; thinking anywhere else, or an earlier model's, stays thinking.
   """
 
   use ExUnit.Case, async: false
@@ -96,9 +98,21 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   # --- model ----------------------------------------------------------------------
 
   # shown: what the thread shows of Claude's turns, in order: `{:text, text}` for its
-  # own text (written or sent) and `:command` for a command. open: a turn is running.
-  # n: the next message number.
-  def initial_state, do: %{shown: [], open: false, n: 1}
+  # own text (written or sent), `{:thinking, text}` and `:command` for a command. open: a turn is running.
+  # n, m: the next message of the user's, and of Claude's. model: the model the running turn's messages name.
+  # thought: the message whose last block is Claude's thinking, which its next block may
+  # follow in the same message (as each block of one reply arrives in an event of its own).
+  def initial_state, do: %{shown: [], open: false, n: 1, m: 1, model: nil, thought: nil}
+
+  # Whether each writes the words before a tool call as thinking.
+  @models %{
+    "claude-opus-4-6" => false,
+    "claude-opus-5" => false,
+    "claude-sonnet-5-20260601" => false,
+    "claude-opus-5-1" => true,
+    "claude-fable-5-1" => true,
+    "claude-opus-5-5-20261001" => true
+  }
 
   @names ["mcp__hal-c2__send_to_user", "mcp__hal_c2__send_to_user"]
 
@@ -116,18 +130,23 @@ defmodule HalC2.ClaudeSendToUserPropTest do
 
   def command(%{open: false, n: n}) do
     frequency([
-      {4, {:call, __MODULE__, :open_turn, [n]}},
+      {4, {:call, __MODULE__, :open_turn, [n, oneof(Map.keys(@models))]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
 
-  def command(_state) do
+  def command(%{m: m, model: model, thought: thought}) do
+    # Most blocks after a thought are of the same message.
+    new = "said-#{m}"
+    message = if thought, do: frequency([{3, thought}, {1, new}]), else: new
+
     frequency([
-      {3, {:call, __MODULE__, :write, [exactly("Looking at it.")]}},
+      {3, {:call, __MODULE__, :write, [exactly("Looking at it."), model, message]}},
+      {4, {:call, __MODULE__, :think, [oneof([markdown(), blank()]), model, message]}},
       {5,
        {:call, __MODULE__, :send_message,
-        [oneof([markdown(), blank()]), oneof(@names), boolean()]}},
-      {2, {:call, __MODULE__, :run_command, []}},
+        [oneof([markdown(), blank()]), oneof(@names), boolean(), model, message]}},
+      {3, {:call, __MODULE__, :run_command, [model, message]}},
       {1, {:call, __MODULE__, :end_turn, []}}
     ])
   end
@@ -135,31 +154,60 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   def precondition(%{open: open}, {:call, _, fun, _}) when fun in [:open_turn, :restart],
     do: not open
 
-  def precondition(%{open: open}, _call), do: open
+  def precondition(%{open: open}, {:call, _, :end_turn, _}), do: open
 
-  def next_state(state, _result, {:call, _, :open_turn, [_n]}),
-    do: %{state | open: true, n: state.n + 1}
-
-  def next_state(state, _result, {:call, _, :restart, []}), do: state
-  def next_state(state, _result, {:call, _, :end_turn, []}), do: %{state | open: false}
-
-  def next_state(state, _result, {:call, _, :write, [text]}),
-    do: %{state | shown: state.shown ++ [{:text, text}]}
-
-  def next_state(state, _result, {:call, _, :send_message, [text, _name, _ok]}) do
-    if String.trim(text) == "",
-      do: state,
-      else: %{state | shown: state.shown ++ [{:text, text}]}
+  # The model and message come last. Shrinking can take away the turn or the thought they
+  # were written for.
+  def precondition(state, {:call, _, _said, args}) do
+    [model, message] = Enum.take(args, -2)
+    state.open and model == state.model and message in [state.thought, "said-#{state.m}"]
   end
 
-  def next_state(state, _result, {:call, _, :run_command, []}),
-    do: %{state | shown: state.shown ++ [:command]}
+  def next_state(state, _result, {:call, _, :open_turn, [_n, model]}),
+    do: %{state | open: true, n: state.n + 1, model: model, thought: nil}
+
+  def next_state(state, _result, {:call, _, :restart, []}), do: state
+
+  def next_state(state, _result, {:call, _, :end_turn, []}),
+    do: %{state | open: false, thought: nil}
+
+  def next_state(state, _result, {:call, _, :write, [text, _model, _message]}),
+    do: show(state, {:text, text})
+
+  # A blank thought shows nothing, and is no answer.
+  def next_state(state, _result, {:call, _, :think, [text, _model, message]}) do
+    if String.trim(text) == "",
+      do: next_message(state),
+      else: %{show(state, {:thinking, text}) | thought: message}
+  end
+
+  def next_state(state, _result, {:call, _, :send_message, [text, _name, _ok, _model, message]}) do
+    state = said(state, message)
+    if String.trim(text) == "", do: next_message(state), else: show(state, {:text, text})
+  end
+
+  def next_state(state, _result, {:call, _, :run_command, [_model, message]}),
+    do: state |> said(message) |> show(:command)
+
+  defp show(state, entry), do: next_message(%{state | shown: state.shown ++ [entry]})
+
+  defp next_message(state), do: %{state | m: state.m + 1, thought: nil}
+
+  # A tool call of the message whose last block was a thought.
+  defp said(%{thought: thought, model: model} = state, message)
+       when thought != nil and thought == message do
+    {before, [{:thinking, text}]} = Enum.split(state.shown, -1)
+
+    if @models[model], do: %{state | shown: before ++ [{:text, text}]}, else: state
+  end
+
+  defp said(state, _message), do: state
 
   def postcondition(state, call, seen), do: seen == next_state(state, seen, call).shown
 
   # --- commands -------------------------------------------------------------------
 
-  def open_turn(n) do
+  def open_turn(n, _model) do
     runs = run_count()
 
     {:ok, _} =
@@ -206,32 +254,28 @@ defmodule HalC2.ClaudeSendToUserPropTest do
     shown()
   end
 
-  def write(text) do
-    claude_says(%{
-      "type" => "assistant",
-      "message" => %{"id" => "m-#{unique()}", "content" => [%{"type" => "text", "text" => text}]}
-    })
-
+  def write(text, model, message) do
+    reply(model, message, %{"type" => "text", "text" => text})
     settled()
   end
 
-  def send_message(text, name, ok) do
-    call(name, %{"message" => text}, "Shown to the user. Don't repeat it.", not ok)
+  def think(text, model, message) do
+    reply(model, message, %{"type" => "thinking", "thinking" => text})
+    settled()
   end
 
-  def run_command, do: call("Bash", %{"command" => "ls"}, "a.txt\n", false)
+  def send_message(text, name, ok, model, message) do
+    input = %{"message" => text}
+    call(name, input, "Shown to the user. Don't repeat it.", not ok, model, message)
+  end
+
+  def run_command(model, message),
+    do: call("Bash", %{"command" => "ls"}, "a.txt\n", false, model, message)
 
   # Claude calls a tool and reports its result; then what the thread shows.
-  defp call(name, input, output, error) do
+  defp call(name, input, output, error, model, message) do
     id = "tool-#{unique()}"
-
-    claude_says(%{
-      "type" => "assistant",
-      "message" => %{
-        "id" => "m-#{id}",
-        "content" => [%{"type" => "tool_use", "id" => id, "name" => name, "input" => input}]
-      }
-    })
+    reply(model, message, %{"type" => "tool_use", "id" => id, "name" => name, "input" => input})
 
     claude_says(%{
       "type" => "user",
@@ -251,6 +295,12 @@ defmodule HalC2.ClaudeSendToUserPropTest do
     settled()
   end
 
+  # One block of Claude's message `id`, whole.
+  defp reply(model, id, block) do
+    message = %{"id" => id, "model" => model, "content" => [block]}
+    claude_says(%{"type" => "assistant", "message" => message})
+  end
+
   # --- what the thread shows ---------------------------------------------------------
 
   defp settled do
@@ -258,18 +308,22 @@ defmodule HalC2.ClaudeSendToUserPropTest do
     shown()
   end
 
-  # Claude's text and commands, in the thread's order. Each text item's message holds
+  # Claude's text, thinking and commands, in the thread's order. Each text item's message holds
   # the same text, and no sent message shows as a tool call.
   defp shown do
     state = current()
     items = state |> StreamState.list("turn-item") |> Enum.sort_by(& &1["ordinal"])
 
     for item <- items,
-        item["type"] in ["assistant_message", "command_execution", "dynamic_tool"] do
+        item["type"] in ["assistant_message", "reasoning", "command_execution", "dynamic_tool"],
+        item["type"] != "reasoning" or String.trim(item["text"]) != "" do
       case item["type"] do
         "assistant_message" ->
           message = StreamState.fetch(state, "message", item["messageId"])
           if message["text"] == item["text"], do: {:text, item["text"]}, else: {:split, item}
+
+        "reasoning" ->
+          {:thinking, item["text"]}
 
         "command_execution" ->
           :command
