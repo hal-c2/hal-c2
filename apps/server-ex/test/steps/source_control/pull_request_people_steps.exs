@@ -277,6 +277,37 @@ defmodule HalC2.Steps.SourceControl.PullRequestPeople do
     context
   end
 
+  # A host with no reference search of its own: the project alone says it is Forgejo. Its
+  # fake CLIs record whatever is run, so a later step can hold the MC to asking the host
+  # nothing at all.
+  step "a Forgejo project", context do
+    context = World.create_project(context, "acme/shop")
+    root = World.project(context, "acme/shop").root
+    World.git!(root, ["remote", "add", "origin", "git@codeberg.org:acme/shop.git"])
+
+    context
+    |> World.fake_cli(["fj", "gh"])
+    |> Map.merge(%{pr_repository: "acme/shop", pr_number: @number})
+  end
+
+  step "the user types {string} in a comment on one of its pull requests",
+       %{args: ["#" <> typed]} = context do
+    read(context, "pullRequests.referenceCandidates", %{"query" => typed})
+  end
+
+  step "nothing is suggested", context do
+    assert context.suggested == []
+    context
+  end
+
+  # On the MC the typed text is left alone by a read that neither refuses nor offers
+  # anything to put in its place, and that asks the host nothing.
+  step "{string} stays as typed", context do
+    assert context.suggestions == %{"candidates" => []}
+    assert World.cli_calls(context) == []
+    context
+  end
+
   # --- helpers --------------------------------------------------------------------------
 
   defp many(count), do: for(n <- 1..count, do: "name-#{n}")
