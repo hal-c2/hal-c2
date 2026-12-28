@@ -636,7 +636,8 @@ pub fn register(steps: &mut Steps) {
         },
     );
     // A dialog of the shell's own: it has no Back of its own, so the window's
-    // takes it, and the screen under the dialog is left where it is.
+    // takes it (its scrim is what says so), and the screen under the dialog is
+    // left where it is.
     steps.step(
         "the user is renaming it in a dialog over the thread",
         |world, _, _| {

@@ -305,8 +305,8 @@ Feature: Touch gestures on a phone
       | the archived threads | the list of settings shows |
 
   # A dialog of the shell's own has no Back of its own, and holds the window's
-  # keys while its field does: Android gives the app the Back, and nothing
-  # steps back under it.
+  # keys while it is up, as its scrim says: Android gives the app the Back, and
+  # nothing steps back under it.
   @mobile @priority-high
   Scenario: Back over a dialog with no back of its own stays on the thread
     Given the user opened a thread from the home screen
