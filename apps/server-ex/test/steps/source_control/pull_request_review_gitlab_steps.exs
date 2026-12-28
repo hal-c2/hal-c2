@@ -560,6 +560,55 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
   end
 
+  # A self-hosted GitLab, whose web address carries a port its SSH remote does not: every
+  # link the MC reports has to come from what that server itself says, not from gitlab.com
+  # and not from the remote.
+  step "a merge request on the GitLab at {string}", %{args: [origin]} = context do
+    web = "#{origin}/#{@repository}/-/merge_requests/7"
+    context = World.create_project(context, @repository)
+    root = World.project(context, @repository).root
+    World.git!(root, ["remote", "add", "origin", "#{origin}/#{@repository}.git"])
+
+    context
+    # The project is this step's own, so `merge_request/2` only brings the fake `glab`.
+    |> Map.merge(%{pr_repository: @repository, pr_number: 7, gitlab_web: web, gitlab_tools: []})
+    |> merge_request(%{"web_url" => web, "author" => person("mona", "Mona", origin)})
+    |> World.cli_rules(bot_notes([{11, "mona", false}, {12, "pipeline-bot", true}]))
+    |> discussions([
+      remark(11, person("mona", "Mona", origin)),
+      remark(12, person("pipeline-bot", "Pipeline", origin))
+    ])
+  end
+
+  step "the user reads it", context do
+    read(context)
+  end
+
+  step "each author's name, a bot's included links to their profile on {string}",
+       %{args: [origin]} = context do
+    assert context.activity["author"]["url"] == "#{origin}/mona"
+
+    assert [{"mona", nil}, {"pipeline-bot", true}] =
+             for(
+               comment <- context.activity["comments"],
+               do: {comment["author"]["login"], comment["author"]["isBot"]}
+             )
+
+    assert ["#{origin}/mona", "#{origin}/pipeline-bot"] ==
+             for(comment <- context.activity["comments"], do: comment["author"]["url"])
+
+    context
+  end
+
+  step "each comment's time links to that comment on the merge request's own page", context do
+    web = context.gitlab_web
+
+    assert ["#{web}#note_11", "#{web}#note_12"] ==
+             for(comment <- context.activity["comments"], do: comment["url"])
+
+    context
+  end
+
   # --- watching it ------------------------------------------------------------------------
 
   step "the user is watching a GitLab merge request", context do
@@ -670,9 +719,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     assert {:ok, _} = context.reply
 
     assert ["page=1", "page=2"] =
-             for call <- World.cli_calls(context, "/notes/12/award_emoji?per_page=100"),
-                 [_, page] = Regex.run(~r/&(page=\d+)/, Enum.join(call["args"], " ")),
-                 do: page
+             for(
+               call <- World.cli_calls(context, "/notes/12/award_emoji?per_page=100"),
+               [_, page] = Regex.run(~r/&(page=\d+)/, Enum.join(call["args"], " ")),
+               do: page
+             )
 
     assert [%{"args" => deleted}] = World.cli_calls(context, "--method DELETE")
     assert Enum.join(deleted, " ") =~ "/notes/12/award_emoji/901"
@@ -844,6 +895,49 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
   defp hunk(removed, added) do
     lines = List.duplicate("-old\n", removed) ++ List.duplicate("+new\n", added)
     "@@ -1,#{removed} +1,#{added} @@\n" <> Enum.join(lines)
+  end
+
+  # An account as GitLab's REST API gives one: `web_url` is its page on that server.
+  defp person(login, name, origin),
+    do: %{"username" => login, "name" => name, "web_url" => "#{origin}/#{login}"}
+
+  # A discussion of one note, written by `author`.
+  defp remark(id, author),
+    do: %{
+      "id" => "d#{id}",
+      "individual_note" => true,
+      "notes" => [%{note(id) | "author" => author}]
+    }
+
+  # What a conversation read is told of the notes: `{id, login, bot?}` each.
+  defp bot_notes(notes) do
+    whole = %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => []}
+
+    %{
+      "cmd" => "glab",
+      "args" => ["api graphql", "awardEmoji"],
+      "stdout" => %{
+        "data" => %{
+          "currentUser" => %{"username" => "tanuki"},
+          "project" => %{
+            "mergeRequest" => %{
+              "awardEmoji" => whole,
+              "notes" => %{
+                "nodes" =>
+                  for {id, login, bot?} <- notes do
+                    %{
+                      "id" => "gid://gitlab/DiffNote/#{id}",
+                      "author" => %{"username" => login, "bot" => bot?},
+                      "awardEmoji" => whole
+                    }
+                  end,
+                "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}
+              }
+            }
+          }
+        }
+      }
+    }
   end
 
   # --- what the user does and reads -------------------------------------------------------

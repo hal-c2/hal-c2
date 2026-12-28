@@ -895,12 +895,16 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp unexpected, do: {:error, {:failed, "GitLab answered in an unexpected shape."}}
 
+  # `web_url` is the account's own page on this GitLab, which a self-hosted one serves
+  # under its own origin, so a name can be followed back to whoever wrote it.
   defp actor(%{"username" => login} = user) when is_binary(login),
-    do: %{
-      "login" => login,
-      "name" => trimmed(user["name"]),
-      "avatarUrl" => trimmed(user["avatar_url"])
-    }
+    do:
+      %{
+        "login" => login,
+        "name" => trimmed(user["name"]),
+        "avatarUrl" => trimmed(user["avatar_url"])
+      }
+      |> put_present("url", trimmed(user["web_url"]))
 
   defp actor(_), do: nil
 

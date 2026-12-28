@@ -1609,16 +1609,16 @@ Feature: Reviewing a pull request
 
   # Upstream #30418: GitLab author names were plain text.
   # Upstream #30411: GitLab comments had no link back to their note.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: A GitLab merge request links <what> to GitLab
-    Given a merge request on the GitLab at "https://git.acme.dev:8443"
+    Given a merge request on the GitLab at "https://gitlab.acme.dev:8443"
     When the user reads it
     Then <what> links to <where>
 
     Examples:
-      | what                                   | where                                         |
-      | each author's name, a bot's included   | their profile on "https://git.acme.dev:8443"  |
-      | each comment's time                    | that comment on the merge request's own page  |
+      | what                                 | where                                           |
+      | each author's name, a bot's included | their profile on "https://gitlab.acme.dev:8443" |
+      | each comment's time                  | that comment on the merge request's own page    |
 
   # Upstream #30383: GitLab's bot accounts were never hidden by the filter.
   @mc @priority-low
