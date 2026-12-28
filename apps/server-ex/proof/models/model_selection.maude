@@ -9,7 +9,9 @@ sload model-checker
 ---
 --- A pick is a model only: clients send modes at once, without a base (each is itself
 --- the newest choice), and a message carries the model its user picked with the
---- revision it was picked against, or nothing at all.
+--- revision it was picked against, or nothing at all. The mode a message was sent in
+--- is left out: it is that run's alone, checked against nothing and never the thread's
+--- (#4315).
 
 mod MODEL-SELECTION is
   protecting NAT .

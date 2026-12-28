@@ -727,8 +727,8 @@ defmodule HalC2.OrchestrationPropTest do
     on_moded =
       for {t, m, mode} <- moded, running(threads[t]) == nil do
         if threads[t].mode == mode,
-          do: {40, {:call, __MODULE__, :switch_mode, [t, hd(@modes -- [mode])]}},
-          else: {100, {:call, __MODULE__, :start_queued, [t, m]}}
+          do: {120, {:call, __MODULE__, :switch_mode, [t, hd(@modes -- [mode])]}},
+          else: {400, {:call, __MODULE__, :start_queued, [t, m]}}
       end
 
     on_held =
