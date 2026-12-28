@@ -591,6 +591,21 @@ for line in sys.stdin:
                 send({"type": "system", "subtype": "task_updated", "session_id": session, "task_id": f"task-{tool}", "patch": {"is_backgrounded": True}})
                 threading.Thread(target=finish_survey, args=(tool,), daemon=True).start()
             continue
+        # FAKE_CLAUDE_STOP_TASKS names a file each task asked to stop is appended to. The
+        # file of that name with ".ends" holds, by task, the notice of how it ended, as
+        # JSON, or a list of what it says, the notice last; a task it does not name is
+        # answered for, but never said to have ended.
+        stop_tasks = os.environ.get("FAKE_CLAUDE_STOP_TASKS")
+        if sub == "stop_task" and stop_tasks:
+            task = msg["request"]["task_id"]
+            with open(stop_tasks, "a") as f:
+                f.write(f"{task}\n")
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
+            ends = json.load(open(stop_tasks + ".ends")) if os.path.exists(stop_tasks + ".ends") else {}
+            said = ends.get(task, [])
+            for frame in said if isinstance(said, list) else [said]:
+                send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": task, **frame})
+            continue
         if sub == "set_permission_mode":
             mode = msg["request"]["mode"]
         # Flag settings the session takes live; a model among them is the one it runs now.

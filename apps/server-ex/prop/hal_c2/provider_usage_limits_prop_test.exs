@@ -31,7 +31,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   too (`HalC2.Test.FakeClaudeCredits`).
 
   A check that fails keeps the last good windows, but not the ones read for a Codex
-  workspace the saved login has left since (upstream #17711).
+  workspace the saved login has left since (upstream #17711). Each instance is published
+  with the workspace its last good check was signed in to, as a hash that is the same on
+  every MC, and with none once no account with an email is.
 
   A failed check of a Claude shows the account of the last good one, as last known, while
   the config folder, sign-in variables and organization it was read under stand. Under any
@@ -72,6 +74,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # Told, never read (`HalC2.ProviderUsageLimits.Muse`).
   @muse "muse"
   @models ~w(m1 m2)
+
+  # What the Codex login is for: "personal" but while a check says otherwise.
+  @workspaces ~w(personal business)
   @stop_reset "2099-01-01T00:00:00Z"
 
   # An instance no probe reads, for the accounts `account/1` says a probe saw.
@@ -307,8 +312,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # instances whose last redemption failed, so their next one retries its key;
   # banked: Claude's resets left on the account, offered: those the last check of
   # claudeAgent found; unanswered: the resets asked for whose answer never came, and
-  # whether the account counted them; read_for: the Codex instances whose windows are
-  # known to be of the workspace their login was for; accounts: the setup each Claude
+  # whether the account counted them; read_for: the workspace each Codex
+  # instance's windows are known to be of; workspaces: the one it is published with; accounts: the setup each Claude
   # instance's account was read under (:same, or :unknown to an older version), nil without
   # one; failed: how its last check failed, `:kept` or `{:lost, setup}`; stopped: the
   # `{instance, model}` whose turn last stopped at a limit with a known reset; login: what
@@ -325,7 +330,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       banked: @banked,
       offered: Map.keys(@banked),
       unanswered: %{},
-      read_for: MapSet.new(@codex),
+      read_for: Map.new(@codex, &{&1, "personal"}),
+      workspaces: Map.new(@codex, &{&1, "personal"}),
       accounts: Map.new(@claude, &{&1, :same}),
       failed: %{},
       stopped: MapSet.new(),
@@ -375,7 +381,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
        {:call, __MODULE__, :claude_event_during_probe,
         [oneof(@instances), oneof(@claude), oneof(~w(five_hour seven_day)), integer(0, 100)]}},
       {1, {:call, __MODULE__, :unsupported_probe, []}},
-      {3, {:call, __MODULE__, :failing_probe, [oneof(@codex), boolean()]}},
+      {3, {:call, __MODULE__, :failing_probe, [oneof(@codex), oneof(@workspaces)]}},
+      {2, {:call, __MODULE__, :probe_signed_in_to, [oneof(@codex), oneof(@workspaces)]}},
+      {4, {:call, __MODULE__, :workspaces, []}},
       {4,
        {:call, __MODULE__, :failing_claude_probe,
         [oneof(@claude), oneof([:same, :same, :home, :key, :organization])]}},
@@ -492,6 +500,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   def next_state(state, _result, {:call, _, :unsupported_probe, []}) do
     state
     |> put_in([:windows, "codex"], %{})
+    |> put_in([:workspaces, "codex"], nil)
     |> Map.update!(:frozen, &MapSet.put(&1, "codex"))
     |> login(:api_key)
   end
@@ -532,16 +541,23 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
 
   # A failed check keeps the windows, but not those of a workspace the login has left. That
   # is told once: what turns report from then on is the new workspace's.
-  def next_state(state, _result, {:call, _, :failing_probe, [instance, switched?]}) do
+  def next_state(state, _result, {:call, _, :failing_probe, [instance, workspace]}) do
     state = Map.update!(state, :frozen, &MapSet.delete(&1, instance))
 
-    if switched? and instance in state.read_for do
+    if state.read_for[instance] in [nil, workspace] do
       state
-      |> put_in([:windows, instance], %{})
-      |> Map.update!(:read_for, &MapSet.delete(&1, instance))
     else
       state
+      |> put_in([:windows, instance], %{})
+      |> put_in([:read_for, instance], nil)
     end
+  end
+
+  def next_state(state, _result, {:call, _, :probe_signed_in_to, [instance, workspace]}) do
+    state
+    |> probed(instance)
+    |> put_in([:read_for, instance], workspace)
+    |> put_in([:workspaces, instance], workspace)
   end
 
   def next_state(state, _result, {:call, _, :failing_claude_probe, [instance, setup]}) do
@@ -593,6 +609,15 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :read, _}, view), do: view == state.windows
+
+  def postcondition(state, {:call, _, :workspaces, _}, published) do
+    claude = Map.new(@claude, &{&1, if(state.accounts[&1], do: "org-private")})
+
+    published ==
+      state.workspaces
+      |> Map.merge(claude)
+      |> Map.new(fn {instance, workspace} -> {instance, Limits.workspace_id(workspace)} end)
+  end
 
   def postcondition(state, {:call, _, :stops, _}, {stopped, windows}),
     do: stopped == state.stopped and windows == MapSet.size(stopped)
@@ -691,15 +716,14 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     redrawn(%{state | offered: offered}, instance)
   end
 
-  defp probed(state, "codex" = instance) do
+  defp probed(state, instance) when instance in @codex do
+    state = if instance == "codex", do: login(state, :chatgpt), else: state
+
     state
-    |> login(:chatgpt)
-    |> Map.update!(:read_for, &MapSet.put(&1, instance))
+    |> put_in([:read_for, instance], "personal")
+    |> put_in([:workspaces, instance], "personal")
     |> redrawn(instance)
   end
-
-  defp probed(state, instance) when instance in @codex,
-    do: state |> Map.update!(:read_for, &MapSet.put(&1, instance)) |> redrawn(instance)
 
   defp probed(state, instance), do: redrawn(state, instance)
 
@@ -936,9 +960,29 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     result
   end
 
-  # A check that Codex fails, after its login moved to another workspace if `switched?`.
-  def failing_probe(instance, switched?) do
-    if switched?, do: sign_in_to("business")
+  # A check that Codex answers while its login is for `workspace`.
+  def probe_signed_in_to(instance, workspace) do
+    sign_in_to(workspace)
+    System.put_env("FAKE_CODEX_WORKSPACE", workspace)
+    result = Limits.refresh([instance])
+    System.put_env("FAKE_CODEX_WORKSPACE", "personal")
+    sign_in_to("personal")
+    result
+  end
+
+  # The `workspaceId` each account is published with.
+  def workspaces do
+    settle()
+
+    Map.new(@instances, fn instance ->
+      entry = %{"instanceId" => instance, "auth" => %{"status" => "authenticated"}}
+      {instance, Limits.put(entry)["auth"]["workspaceId"]}
+    end)
+  end
+
+  # A check that Codex fails while its login is for `workspace`.
+  def failing_probe(instance, workspace) do
+    sign_in_to(workspace)
     Application.put_env(:hal_c2, :codex_command, ["false"])
     result = Limits.refresh([instance])
     Application.put_env(:hal_c2, :codex_command, ["python3", @fake_codex])

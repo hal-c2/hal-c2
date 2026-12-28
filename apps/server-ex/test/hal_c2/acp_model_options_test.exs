@@ -200,6 +200,18 @@ defmodule HalC2.Acp.ModelOptionsTest do
       assert List.last(Acp.runs(ctx.threads["One"]))["failure"] =~ "(model not available)"
     end
 
+    test "that lists its models with no object around them is checked and runs", %{ctx: ctx} do
+      control = %{"models" => @models, "legacyModels" => true, "modelsAsList" => true}
+      ctx = acme(ctx, control)
+      Acp.check("acme")
+      # No model of the list is offered, only the agent's own default.
+      assert %{"status" => "ready", "models" => [%{"slug" => "default"}]} =
+               HalC2.Acp.entry("acme")
+
+      ctx = launch(ctx, "One", "default", %{})
+      assert "completed" = say(ctx, "One", "default", %{})
+    end
+
     test "whose session is taken up without a word on its options still offers them",
          %{ctx: ctx} do
       ctx = ctx |> acme(Map.put(by_model(), "quietResume", true)) |> launch("One", "opus", %{})
