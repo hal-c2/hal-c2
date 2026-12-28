@@ -91,6 +91,7 @@ import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { registerSettingsSections } from "./sections/index.ts";
+import { effectiveScopes } from "./sections/secrets.ts";
 import { createMachineList } from "./sections/shared.ts";
 import { createVisits } from "./visits.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
@@ -923,9 +924,23 @@ export function createHost(options: HostOptions): Host {
     mode = next;
     state.set("mode", mode);
     publishLayout();
+    // The page that took the diff's pane is closed.
+    if (requested === "compose" && next === threadView.composeMode() && !settingsOpen) {
+      threadView.resumeDiff();
+    }
   };
   // Where keys go when a menu, prompt or palette closes (setMode resolves it).
-  const restingMode = (): TuiMode => "compose";
+  const restingMode = (): TuiMode =>
+    // An open diff has them, unless something shows over it.
+    threadView.diffOpen() &&
+    !filesOpen &&
+    !spaceOpen &&
+    !settingsOpen &&
+    !sections?.isOpen() &&
+    pluginParts.selected() === "" &&
+    !composer?.draft()
+      ? "diff"
+      : "compose";
   /** The draft's sidebar row: only a draft with a project and content is listed. */
   const sidebarDraft = () => {
     const draft = composer?.draft();
@@ -1039,6 +1054,11 @@ export function createHost(options: HostOptions): Host {
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
+    stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
+    mayOperate: async () => {
+      const scopes = await client.getSessionScopes?.();
+      return !scopes || effectiveScopes(scopes).has("orchestration:operate");
+    },
     track: (request) => {
       const done = () => void requests.delete(request);
       requests.add(request);
@@ -1202,8 +1222,7 @@ export function createHost(options: HostOptions): Host {
       publishLayout();
       if (open) setMode("files");
       // A file opened from a diff goes back to it.
-      else if (mode === "files" || mode === "fileEdit")
-        setMode(threadView.diffOpen() ? "diff" : restingMode());
+      else if (mode === "files" || mode === "fileEdit") setMode(restingMode());
     },
     status: (text, kind) => store.setStatus(text, kind),
     setEditing: (editing) => {
@@ -1237,7 +1256,7 @@ export function createHost(options: HostOptions): Host {
         files.close();
         sections!.close();
         if (settingsOpen) dispatch("settings.close");
-        if (mode === "diff") dispatch("diff.close");
+        dispatch("diff.leave");
       }
       publishLayout();
       if (open) setMode("space");
@@ -1368,7 +1387,10 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     pane: () => ({ width: layout.chatWidth, rows: layout.panesRows }),
     copyToClipboard: options.copyToClipboard,
-    openThread: (threadId) => dispatch("thread.open", { key: threadKey(threadId) }),
+    openThread: (threadId, projectId) => {
+      store.followProject(projectId);
+      dispatch("thread.open", { key: threadKey(threadId) });
+    },
     ...(options.origin ? { origin: options.origin } : {}),
     now: () => Date.parse(now()),
     publish: (next) => state.set("settingsSection", next),
@@ -1567,7 +1589,7 @@ export function createHost(options: HostOptions): Host {
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
-    setMode,
+    setMode: (next) => setMode(next === "compose" ? restingMode() : next),
     context: () => {
       const context = composer!.context();
       const detail = store.getState().detail;
@@ -1858,7 +1880,8 @@ export function createHost(options: HostOptions): Host {
         if (typeof key !== "string") return true;
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
-        setMode("compose");
+        // The thread already open keeps its diff, and that the keys.
+        setMode(restingMode());
         // A thread a link found before the list has it stays open until the list does.
         if (payloadField(payload, "unlisted") === true) store.openMade(idFromKey(key));
         else store.select({ kind: "thread", id: idFromKey(key) });
@@ -1981,8 +2004,7 @@ export function createHost(options: HostOptions): Host {
           space.close();
           sections!.close();
           if (settingsOpen) dispatch("settings.close");
-          // A diff or an image in the conversation pane gives it back, whatever has the keys:
-          // the palette this came from leaves the mode at "compose".
+          // A diff or an image in the conversation pane gives it back, whatever has the keys.
           if (threadView.paneReplaced()) {
             dispatch("diff.close");
             dispatch("image.close");
@@ -2010,7 +2032,7 @@ export function createHost(options: HostOptions): Host {
       case "section.open":
         // A settings page takes the pane from the overview, the diff and the files.
         if (settingsOpen) dispatch("settings.close");
-        if (mode === "diff") dispatch("diff.close");
+        dispatch("diff.leave");
         files.close();
         space.close();
         return sections!.dispatch(action, payload);
@@ -2023,7 +2045,7 @@ export function createHost(options: HostOptions): Host {
           options.environments !== undefined && dispatch("section.open", { id: "environments" })
         );
       case "settings.open":
-        if (mode === "diff") dispatch("diff.close");
+        dispatch("diff.leave");
         sections!.close();
         space.close();
         settingsOpen = true;

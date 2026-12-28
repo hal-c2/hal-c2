@@ -389,7 +389,7 @@ describe("createHost", () => {
     expect(get("mode")).toBe("diff");
     host.dispatch("palette.open");
     host.dispatch("palette.close");
-    expect(get("mode")).toBe("compose");
+    expect(get("mode")).toBe("diff");
     host.dispatch("agents.show");
     expect(get("diff").open).toBe(false);
     expect(get("layout").rightPanel).toMatchObject({ kind: "agents", visible: true });

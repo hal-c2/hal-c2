@@ -7,6 +7,7 @@ import {
   type Json,
   object,
   secretReferenceOf,
+  secretSettingOf,
   withInstance,
   withoutInstance,
   withoutSetting,
@@ -495,9 +496,17 @@ export function providersSection(host: SectionHost): SettingsSection {
     );
   };
 
-  /** Saves one change to the settings, behind the ones before it, and shows what they hold then. */
+  /**
+   * Saves one change to the settings, behind the ones before it, and shows what they hold
+   * then. It is saved whether or not reading them back works, so that is not waited for.
+   */
   const write = (change: (settings: Json) => Json): Promise<void> => {
-    const saved = saves.then(() => changeSettings(client, LOCAL, change)).then(load);
+    const saved = saves
+      .then(() => changeSettings(client, LOCAL, change))
+      .then((written) => {
+        settings = written;
+        void load();
+      });
     saves = saved.catch(() => {});
     return saved;
   };
@@ -555,16 +564,9 @@ export function providersSection(host: SectionHost): SettingsSection {
   };
 
   /** The row that forgets a secret setting, once the user agrees; none while it is not set. */
-  const removeSecretRow = (
-    provider: WireProvider,
-    field: ProviderField,
-    config: Json,
-  ): SectionItem[] => {
-    const stored = config[field.key];
-    if (secretReferenceOf(stored) === null && (typeof stored !== "string" || stored === "")) {
-      return [];
-    }
+  const removeSecretRow = (provider: WireProvider, field: ProviderField): SectionItem[] => {
     const { instanceId, driver } = provider;
+    if (secretSettingOf(settings, instanceId, driver, field.key) === undefined) return [];
     const remove = () => {
       picker = null;
       host.refresh();
@@ -587,7 +589,10 @@ export function providersSection(host: SectionHost): SettingsSection {
   };
 
   const fieldRow = (provider: WireProvider, field: ProviderField, config: Json): SectionItem => {
-    const stored = config[field.key];
+    const stored =
+      field.kind === "secret"
+        ? secretSettingOf(settings, provider.instanceId, provider.driver, field.key)
+        : config[field.key];
     const secret = field.kind === "secret" ? secretReferenceOf(stored) : null;
     const text =
       stored === undefined || stored === null || typeof stored === "object" ? "" : String(stored);
@@ -626,14 +631,12 @@ export function providersSection(host: SectionHost): SettingsSection {
   };
 
   /** Where the secret of the field `picker` names comes from: typed in, or a secret provider. */
-  const pickerPage = (
-    provider: WireProvider,
-    field: ProviderField,
-    config: Json,
-  ): SectionItem[] => [
+  const pickerPage = (provider: WireProvider, field: ProviderField): SectionItem[] => [
     ...secretSourceRows(host, settings, {
       name: field.label,
-      current: secretReferenceOf(config[field.key]),
+      current: secretReferenceOf(
+        secretSettingOf(settings, provider.instanceId, provider.driver, field.key),
+      ),
       typed: (text) => saveSecret(provider, field, text),
       reference: (secret) => {
         picker = null;
@@ -643,7 +646,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         }));
       },
     }),
-    ...removeSecretRow(provider, field, config),
+    ...removeSecretRow(provider, field),
   ];
 
   /**
@@ -671,6 +674,7 @@ export function providersSection(host: SectionHost): SettingsSection {
           );
         void host.track(
           write((current) => withoutInstance(current, instanceId, driver)).then(() => {
+            entries.forget(provider);
             if (builtIn || driver !== "acpRegistry" || agentId === "") return;
             // The MC decides from its own settings whether another instance still runs the agent.
             return client.mcCall("server.uninstallAcpRegistryManagedBinary", { agentId }).then(
@@ -856,7 +860,7 @@ export function providersSection(host: SectionHost): SettingsSection {
       const config = object(instance.config);
       const fields = manifestFields(provider);
       const picked = fields.find((field) => field.key === picker);
-      const inner = picked ? pickerPage(provider, picked, config) : entries.page(provider);
+      const inner = picked ? pickerPage(provider, picked) : entries.page(provider);
       if (inner !== null) return { title: "providers", items: [...items, ...inner] };
       items.push({ kind: "heading", text: provider.displayName ?? provider.instanceId });
       items.push({
@@ -908,7 +912,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         }
         // Where secrets can be read from a secret provider, the field's own page has this row.
         if (field.kind === "secret" && !secretRefs) {
-          items.push(...removeSecretRow(provider, field, config));
+          items.push(...removeSecretRow(provider, field));
         }
       }
       items.push(...entries.rows(provider));

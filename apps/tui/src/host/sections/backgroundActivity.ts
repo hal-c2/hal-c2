@@ -135,6 +135,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
   /** The profile list is open (its own page). */
   let choosing = false;
   let generation = 0;
+  let opened = false;
   /** Each machine's last save, by its id: the next one waits for it. */
   const saves = new Map<string, Promise<void>>();
 
@@ -157,6 +158,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
         .then(
           (document) => {
             if (asked !== generation || document === null) return;
+            // Read before a save that is still out: the page reads again once it is over.
+            if (activity !== null && saves.has(machine()?.id ?? "")) return;
             activity = readActivity(document.settings);
             keepAwake = document.settings.keepAwakeWhileAgentsWork !== false;
             error = null;
@@ -176,14 +179,16 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
     change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
   ) => {
     // A read still out may predate this change, so it does not land over it; the page
-    // reads again once the save is over, unless something newer has or the page closed.
-    const mine = ++generation;
+    // reads again once the machine's last save is over, if it still shows that machine.
+    generation += 1;
     const reread = () => {
-      if (mine === generation) load();
+      if (saves.get(target.id) !== saved) return;
+      saves.delete(target.id);
+      if (opened && machine()?.id === target.id) load();
     };
     host.refresh();
     // One behind the other, so the machine ends up on what the user chose last.
-    const saved = (saves.get(target.id) ?? Promise.resolve())
+    const saved: Promise<void> = (saves.get(target.id) ?? Promise.resolve())
       .then(() =>
         changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })),
       )
@@ -255,6 +260,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       return true;
     },
     open: () => {
+      opened = true;
       choosing = false;
       activity = null;
       error = null;
@@ -262,6 +268,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       load();
     },
     close: () => {
+      opened = false;
       generation += 1;
     },
     page: () => {

@@ -17,6 +17,7 @@ import { fileLink, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
+import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
 /** A Markdown link's destination, else a path with an extension standing on its own, and its line. */
 const FILE_MENTION =
@@ -261,13 +262,20 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     return true;
   };
 
+  /** The changes of a merge request are elsewhere too: a thread still looked for stays away. */
+  const openChangesLink = (url: string): boolean => {
+    if (!openMergeRequestChanges(kit, url)) return false;
+    stopLooking();
+    return true;
+  };
+
   const askForThreadLink = () =>
     kit.ask({
       label: "thread link",
-      placeholder: "hal-c2://thread/…",
+      placeholder: "hal-c2://thread/… or a merge request's changes",
       onSubmit: (text) => {
         kit.dispatch("citation.cancel");
-        if (text !== "" && !openThreadLink(text))
+        if (text !== "" && !openThreadLink(text) && !openChangesLink(text))
           kit.status("That is not a thread link.", "warning");
       },
     });
@@ -275,7 +283,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   const openLink = (url: string) => {
     // The user is going elsewhere: a quote still waiting for its reply is dropped.
     kit.dispatch("citation.cancel");
-    if (openThreadLink(url)) return;
+    if (openThreadLink(url) || openChangesLink(url)) return;
     if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
     // No clipboard either: the status line shows the link to copy by hand.
     else kit.status(url, "info");

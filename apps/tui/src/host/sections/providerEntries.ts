@@ -6,6 +6,7 @@ import {
   type EnvironmentVariable,
   environmentOf,
   type Json,
+  NEW_VALUE,
   type SecretReference,
   variableNameProblem,
   withCustomModel,
@@ -17,9 +18,10 @@ import { secretKindName, secretProvidersOf } from "./secrets.ts";
 import { errorText } from "./shared.ts";
 
 // The two lists a provider instance keeps that the user adds to: its environment
-// variables and its custom models. What the user entered stays on the page as a draft
-// of the instance it was entered on until the MC has saved it, so a save that fails or
-// another client's change loses none of it.
+// variables and its custom models. What the user changed stays on the page as a draft of
+// the instance it was entered on until the MC has saved it, so a save that fails loses none
+// of it. A draft holds only the changes: each save makes them to the entry as it is stored
+// by then, and one that no longer fits there is refused and stays.
 
 /** The instance a list belongs to. */
 export interface EntryOwner {
@@ -39,13 +41,22 @@ export interface EntriesOptions {
   readonly secretRefs: () => boolean;
 }
 
-/** An entry as the user left it. `from` is the stored one it changes; null adds one. */
+/** What the user changed on an entry, until it is saved. */
 interface Draft<Entry> {
+  /** Its row, for as long as the draft lives. */
   readonly key: string;
-  readonly from: string | null;
-  readonly entry: Entry;
+  /** The stored entry it changes, by its name, which a save may move; null adds one. */
+  from: string | null;
+  /** The whole entry as the user last left it. */
+  entry: Entry;
+  /** Every change made here, shown over the stored entry. */
+  changed: Partial<Entry>;
+  /** The changes a save has failed to land, or a new entry whole: the next save takes them. */
+  unsaved: Partial<Entry>;
   /** "typing" is not sent yet; a failed one says why. */
-  readonly state: "typing" | "saving" | Failed;
+  state: "typing" | "saving" | Failed;
+  /** How many times it was sent: only the last one's reply settles it. */
+  sent: number;
 }
 interface Failed {
   readonly failed: string;
@@ -53,40 +64,83 @@ interface Failed {
 const failureOf = (draft: Draft<unknown> | null): string | null =>
   draft !== null && typeof draft.state === "object" ? draft.state.failed : null;
 
-function createDrafts<Entry>(
-  refresh: () => void,
-  save: (owner: EntryOwner, draft: Draft<Entry>) => Promise<void>,
-) {
+/** A draft of the entry stored as `from`, or (null) of a new one, `changed` so far. */
+const newDraft = <Entry>(
+  key: string,
+  from: string | null,
+  entry: Entry,
+  changed: Partial<Entry> = {},
+): Draft<Entry> => ({ key, from, entry, changed, unsaved: changed, state: "typing", sent: 0 });
+
+function createDrafts<Entry>(options: {
+  readonly refresh: () => void;
+  readonly change: EntriesOptions["change"];
+  readonly nameOf: (entry: Entry) => string;
+  /** Makes `changes` to the entry stored as `from`; `entry` is the whole one with them. */
+  readonly apply: (
+    instance: Json,
+    from: string | null,
+    changes: Partial<Entry>,
+    entry: Entry,
+  ) => Json;
+  /** The draft of `key` is saved: its entry is the stored one of this name now. */
+  readonly saved: (owner: EntryOwner, key: string, name: string) => void;
+}) {
+  const { refresh, nameOf } = options;
   const drafts = new Map<string, Map<string, Draft<Entry>>>();
   const of = (owner: EntryOwner) => {
     const known = drafts.get(owner.instanceId) ?? new Map<string, Draft<Entry>>();
     drafts.set(owner.instanceId, known);
     return known;
   };
-  const put = (owner: EntryOwner, draft: Draft<Entry>) => {
-    of(owner).set(draft.key, draft);
-    refresh();
-  };
   return {
     of,
-    put,
-    /** Sends a draft. Its reply settles this draft alone, never one entered since. */
-    send: (owner: EntryOwner, draft: Omit<Draft<Entry>, "state">) => {
-      const sent: Draft<Entry> = { ...draft, state: "saving" };
-      put(owner, sent);
-      const settle = (next: Draft<Entry> | null) => {
-        if (of(owner).get(sent.key) !== sent) return;
-        if (next) of(owner).set(sent.key, next);
-        else of(owner).delete(sent.key);
-        refresh();
-      };
-      return save(owner, sent).then(
-        () => settle(null),
-        (cause) => settle({ ...sent, state: { failed: errorText(cause) } }),
-      );
+    put: (owner: EntryOwner, draft: Draft<Entry>) => {
+      of(owner).set(draft.key, draft);
+      refresh();
+    },
+    /** Saves changes to the entry as `shown`, with the draft's own that have not landed. */
+    send: (owner: EntryOwner, draft: Draft<Entry>, shown: Entry, changes: Partial<Entry>) => {
+      const entry = { ...shown, ...changes };
+      draft.entry = entry;
+      draft.changed = { ...draft.changed, ...changes };
+      draft.state = "saving";
+      draft.sent += 1;
+      const turn = draft.sent;
+      of(owner).set(draft.key, draft);
+      refresh();
+      // Read as the save runs: the ones before it may have failed, or moved the entry.
+      return options
+        .change(owner, (instance) =>
+          options.apply(instance, draft.from, { ...draft.unsaved, ...changes }, entry),
+        )
+        .then(
+          () => {
+            draft.from = nameOf(entry);
+            draft.unsaved = {};
+            if (turn === draft.sent) {
+              draft.changed = {};
+              if (of(owner).get(draft.key) === draft) {
+                of(owner).delete(draft.key);
+                options.saved(owner, draft.key, draft.from);
+              }
+            }
+            refresh();
+          },
+          (cause) => {
+            draft.unsaved = { ...draft.unsaved, ...changes };
+            if (turn === draft.sent) draft.state = { failed: errorText(cause) };
+            refresh();
+          },
+        );
     },
     discard: (owner: EntryOwner, key: string) => {
       of(owner).delete(key);
+      refresh();
+    },
+    /** Drops what was typed or failed to save; what is being saved settles itself. */
+    forget: (owner: EntryOwner) => {
+      for (const [key, draft] of of(owner)) if (draft.state !== "saving") of(owner).delete(key);
       refresh();
     },
   };
@@ -98,8 +152,6 @@ const draftText = (draft: Draft<unknown>): string =>
     : draft.state === "saving"
       ? "saving…"
       : `not saved: ${draft.state.failed}`;
-
-const NEW_VALUE = "Enter a new value to rename it or make it plain text.";
 
 /** What a value read from a secret provider shows: the provider's name and the reference. */
 export function referenceText(settings: Json, secret: SecretReference): string {
@@ -165,20 +217,30 @@ export function secretSourceRows(
 /** An instance's variables and custom models: their rows, and the page of the one chosen. */
 export function providerEntries(options: EntriesOptions) {
   const { host } = options;
-  /** The entry whose page is open, by its draft's key. */
-  let open: { readonly list: "variable" | "model"; readonly key: string } | null = null;
+  type List = "variable" | "model";
+  /** The entry whose page is open, by its row's key. */
+  let open: { readonly owner: string; readonly list: List; readonly key: string } | null = null;
 
-  const variables = createDrafts<EnvironmentVariable>(host.refresh, (owner, draft) =>
-    options.change(owner, (instance) => {
-      const { name, value, sensitive, secret } = draft.entry;
-      return withVariable(instance, draft.from, { name, value, sensitive, secret });
-    }),
-  );
-  const models = createDrafts<CustomModel>(host.refresh, (owner, draft) =>
-    options.change(owner, (instance) =>
-      withCustomModel(instance, draft.entry, draft.from !== null),
-    ),
-  );
+  /** Keeps a page open on an entry a save gave another name. */
+  const follow = (list: List) => (owner: EntryOwner, key: string, name: string) => {
+    if (open?.owner === owner.instanceId && open.list === list && open.key === key) {
+      open = { ...open, key: name };
+    }
+  };
+  const variables = createDrafts<EnvironmentVariable>({
+    refresh: host.refresh,
+    change: options.change,
+    nameOf: (variable) => variable.name,
+    apply: withVariable,
+    saved: follow("variable"),
+  });
+  const models = createDrafts<CustomModel>({
+    refresh: host.refresh,
+    change: options.change,
+    nameOf: (model) => model.slug,
+    apply: (instance, from, { name }, { slug }) => withCustomModel(instance, from, slug, name),
+    saved: follow("model"),
+  });
 
   /** The stored entries with the drafts over them, new ones last, each with its draft. */
   const overlay = <Entry>(
@@ -186,15 +248,20 @@ export function providerEntries(options: EntriesOptions) {
     keyOf: (entry: Entry) => string,
     drafts: ReadonlyMap<string, Draft<Entry>>,
   ) => {
-    const keys = new Set(stored.map(keyOf));
+    const unmatched = new Map(
+      [...drafts.values()].map((draft) => [draft.from ?? draft.key, draft]),
+    );
     return [
       ...stored.map((entry) => {
-        const draft = drafts.get(keyOf(entry)) ?? null;
-        return { key: keyOf(entry), entry: draft?.entry ?? entry, draft };
+        const draft = unmatched.get(keyOf(entry)) ?? null;
+        unmatched.delete(keyOf(entry));
+        return {
+          key: draft?.key ?? keyOf(entry),
+          entry: { ...entry, ...draft?.changed },
+          draft,
+        };
       }),
-      ...[...drafts.values()]
-        .filter((draft) => !keys.has(draft.key))
-        .map((draft) => ({ key: draft.key, entry: draft.entry, draft })),
+      ...[...unmatched.values()].map((draft) => ({ key: draft.key, entry: draft.entry, draft })),
     ];
   };
   const variablesOf = (owner: EntryOwner) =>
@@ -202,8 +269,8 @@ export function providerEntries(options: EntriesOptions) {
   const modelsOf = (owner: EntryOwner) =>
     overlay(customModelsOf(options.instance(owner)), (known) => known.slug, models.of(owner));
 
-  const show = (list: "variable" | "model", key: string, row: string) => {
-    open = { list, key };
+  const show = (owner: EntryOwner, list: List, key: string, row: string) => {
+    open = { owner: owner.instanceId, list, key };
     host.refresh();
     host.select(row);
   };
@@ -229,17 +296,29 @@ export function providerEntries(options: EntriesOptions) {
 
   const sendVariable = (
     owner: EntryOwner,
-    key: string,
-    from: string | null,
-    entry: Omit<EnvironmentVariable, "redacted">,
+    draft: Draft<EnvironmentVariable>,
+    shown: EnvironmentVariable,
+    changes: Partial<EnvironmentVariable>,
   ) => {
     leave();
-    void host.track(variables.send(owner, { key, from, entry: { ...entry, redacted: false } }));
+    const valued = changes.value !== undefined || (changes.secret ?? null) !== null;
+    void host.track(
+      variables.send(owner, draft, shown, {
+        // A secret typed here goes along: once saved, the MC no longer sends it back.
+        ...(shown.sensitive && !shown.redacted && shown.secret === null && shown.value !== ""
+          ? { value: shown.value }
+          : {}),
+        ...changes,
+        ...(valued ? { redacted: false } : {}),
+      }),
+    );
   };
 
   const addVariable = (owner: EntryOwner, sensitive: boolean, typed = "") =>
     host.ask({ label: "Variable name", value: typed, placeholder: "API_URL" }, (name) => {
-      const problem = variablesOf(owner).some((known) => known.entry.name === name)
+      const problem = variablesOf(owner).some(
+        ({ key, entry }) => entry.name === name || key === name,
+      )
         ? `${name} is already set.`
         : variableNameProblem(name);
       if (problem !== null) {
@@ -247,16 +326,12 @@ export function providerEntries(options: EntriesOptions) {
         addVariable(owner, sensitive, name);
         return;
       }
-      const entry = { name, value: "", sensitive, secret: null };
-      variables.put(owner, {
-        key: name,
-        from: null,
-        entry: { ...entry, redacted: false },
-        state: "typing",
-      });
+      const entry = { name, value: "", sensitive, redacted: false, secret: null };
+      const draft = newDraft<EnvironmentVariable>(name, null, entry, entry);
+      variables.put(owner, draft);
       host.select(`env-${name}`);
       host.ask({ label: name, trim: false, secret: sensitive }, (value) =>
-        sendVariable(owner, name, null, { ...entry, value }),
+        sendVariable(owner, draft, entry, { value }),
       );
     });
 
@@ -271,12 +346,15 @@ export function providerEntries(options: EntriesOptions) {
       secret: null,
     };
     const draft = known?.draft ?? null;
-    const { redacted: _, ...entry } = variable;
-    const from = draft ? draft.from : key;
-    const send = (next: Partial<typeof entry>) =>
-      sendVariable(owner, key, from, { ...entry, ...next });
+    const send = (next: Partial<EnvironmentVariable>) =>
+      sendVariable(
+        owner,
+        draft ?? newDraft(key, known ? key : null, variable, known ? {} : variable),
+        variable,
+        next,
+      );
     /** Makes a change the MC's own copy of the value cannot follow, so asks for it anew. */
-    const withNewValue = (next: Partial<typeof entry>) =>
+    const withNewValue = (next: Partial<EnvironmentVariable>) =>
       host.ask(
         {
           label: `New value for ${next.name ?? variable.name}`,
@@ -405,12 +483,12 @@ export function providerEntries(options: EntriesOptions) {
 
   const sendModel = (
     owner: EntryOwner,
-    key: string,
-    from: string | null,
-    entry: CustomModel,
+    draft: Draft<CustomModel>,
+    shown: CustomModel,
+    changes: Partial<CustomModel>,
   ): void => {
     leave();
-    void host.track(models.send(owner, { key, from, entry }));
+    void host.track(models.send(owner, draft, shown, changes));
   };
 
   const addModel = (owner: EntryOwner, typed = "") =>
@@ -425,7 +503,8 @@ export function providerEntries(options: EntriesOptions) {
         addModel(owner, slug);
         return;
       }
-      sendModel(owner, slug, null, { slug, name: slug });
+      const model = { slug, name: slug };
+      sendModel(owner, newDraft(slug, null, model), model, {});
       host.select(`custom-model-${slug}`);
     });
 
@@ -433,7 +512,8 @@ export function providerEntries(options: EntriesOptions) {
     const known = modelsOf(owner).find((each) => each.key === key);
     const model = known?.entry ?? { slug: key, name: key };
     const draft = known?.draft ?? null;
-    const from = draft ? draft.from : key;
+    const send = (next: Partial<CustomModel>) =>
+      sendModel(owner, draft ?? newDraft(key, known ? key : null, model), model, next);
     const items: SectionItem[] = [
       { kind: "heading", text: model.slug },
       {
@@ -443,11 +523,11 @@ export function providerEntries(options: EntriesOptions) {
         value: model.name,
         run: () =>
           host.ask({ label: "Model name", value: model.name, placeholder: key }, (name) =>
-            sendModel(owner, key, from, { slug: key, name: name || key }),
+            send({ name: name || key }),
           ),
       },
     ];
-    items.push(...failedRows(draft, () => sendModel(owner, key, from, model)));
+    items.push(...failedRows(draft, () => send({})));
     if (draft && draft.state !== "saving") {
       items.push(discardRow(() => models.discard(owner, key)));
     } else if (known && !draft) {
@@ -483,6 +563,11 @@ export function providerEntries(options: EntriesOptions) {
     close: () => {
       open = null;
     },
+    /** The instance was removed: what was typed for it, secrets included, goes with it. */
+    forget: (owner: EntryOwner) => {
+      variables.forget(owner);
+      models.forget(owner);
+    },
     /** The instance's lists, under its own settings. */
     rows: (owner: EntryOwner): SectionItem[] => {
       const items: SectionItem[] = [];
@@ -499,7 +584,7 @@ export function providerEntries(options: EntriesOptions) {
               ...(draft ? [draftText(draft)] : []),
             ].join(" · "),
             tone: failureOf(draft) === null ? "text" : "warning",
-            run: () => show("model", key, "model-name"),
+            run: () => show(owner, "model", key, "model-name"),
           });
         }
         items.push({
@@ -521,6 +606,7 @@ export function providerEntries(options: EntriesOptions) {
           tone: failureOf(draft) === null ? "text" : "warning",
           run: () =>
             show(
+              owner,
               "variable",
               key,
               entry.sensitive && options.secretRefs() && entry.secret !== null

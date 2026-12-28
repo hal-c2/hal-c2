@@ -69,8 +69,12 @@ function modelSettingSection(host: SectionHost, setting: ModelSetting): Settings
   /** What the machine's ready accounts run; null until they are listed. */
   let models: ReadonlyArray<ModelOption> | null = null;
   let picking: "model" | "effort" | null = null;
+  /** The model the open effort list is for. */
+  let effortFor: ModelSelection | null = null;
   let error: string | null = null;
   let generation = 0;
+  /** The load a save has landed over, so what it reads of the setting may be older. */
+  let overtaken = 0;
   let saves: Promise<void> = Promise.resolve();
   let pendingSaves = 0;
   let reloadWhenDrained = false;
@@ -129,7 +133,7 @@ function modelSettingSection(host: SectionHost, setting: ModelSetting): Settings
             reloadWhenDrained = true;
             return;
           }
-          value = readModel(document.settings, setting.key);
+          if (overtaken !== asked) value = readModel(document.settings, setting.key);
           error = null;
           host.refresh();
         })
@@ -137,11 +141,22 @@ function modelSettingSection(host: SectionHost, setting: ModelSetting): Settings
     );
   };
 
-  /** `change` is applied to the selection as the machine holds it when the save lands. */
+  /**
+   * `change` is applied to the selection as the machine holds it when the save lands, which
+   * the page then shows. It throws when it does not fit that one, and nothing is saved.
+   */
   const write = (change: (stored: ModelSelection | null) => ModelSelection | null) => {
     const target = machine();
     if (!target) return;
-    value = change(value ?? null);
+    const failed = (cause: unknown) =>
+      host.status(`Could not save the ${setting.name}: ${errorText(cause)}`, "error");
+    try {
+      value = change(value ?? null);
+    } catch (cause) {
+      failed(cause);
+      host.refresh();
+      return;
+    }
     host.refresh();
     pendingSaves += 1;
     // One save behind the other, in press order.
@@ -153,23 +168,34 @@ function modelSettingSection(host: SectionHost, setting: ModelSetting): Settings
         })),
       )
       .then(
-        () => host.status(`${setting.label} saved.`, "success"),
+        (settings) => {
+          host.status(`${setting.label} saved.`, "success");
+          return readModel(settings, setting.key);
+        },
         (cause: unknown) => {
-          host.status(`Could not save the ${setting.name}: ${errorText(cause)}`, "error");
+          failed(cause);
           reloadWhenDrained = true;
+          return null;
         },
       )
-      .then(() => {
+      .then((stored) => {
         pendingSaves -= 1;
-        if (pendingSaves > 0 || !reloadWhenDrained) return;
-        reloadWhenDrained = false;
-        load();
+        if (pendingSaves > 0) return;
+        if (reloadWhenDrained) {
+          reloadWhenDrained = false;
+          load();
+        } else if (machine()?.id === target.id) {
+          overtaken = generation;
+          value = stored;
+          host.refresh();
+        }
       });
     void host.track(saves);
   };
 
   const open = (list: "model" | "effort") => {
     picking = list;
+    effortFor = value ?? null;
     host.refresh();
   };
   const choose = (row: "model" | "effort", change: Parameters<typeof write>[0]) => {
@@ -223,29 +249,30 @@ function modelSettingSection(host: SectionHost, setting: ModelSetting): Settings
     },
     page: () => {
       const target = machine();
-      const effort = value ? reasoningChoicesForSelection(models ?? [], value) : null;
+      const effortOf = (model: ModelSelection | null | undefined) =>
+        model ? reasoningChoicesForSelection(models ?? [], model) : null;
       if (picking === "model" && value !== undefined) {
         return {
           title: `${setting.name} · Model`,
           items: models ? modelList(models) : [{ kind: "note", text: "Loading…" }],
         };
       }
-      if (picking === "effort" && value && effort) {
-        const current = value;
+      const listed = picking === "effort" ? effortOf(effortFor) : null;
+      if (listed && effortFor && value !== undefined) {
+        const current = effortFor;
         return {
           title: `${setting.name} · Effort`,
-          items: effort.choices.map((choice) => ({
+          items: listed.choices.map((choice) => ({
             kind: "row",
             id: `effort-${choice.id}`,
             label: choice.label,
             run: () =>
-              choose("effort", (stored) =>
-                withModelSelectionOption(
-                  stored && sameModel(stored, current) ? stored : current,
-                  effort.descriptorId,
-                  choice.id,
-                ),
-              ),
+              choose("effort", (stored) => {
+                if (!stored || !sameModel(stored, current)) {
+                  throw new Error("it is another model by now, which this effort was not for.");
+                }
+                return withModelSelectionOption(stored, listed.descriptorId, choice.id);
+              }),
           })),
         };
       }
@@ -272,6 +299,7 @@ function modelSettingSection(host: SectionHost, setting: ModelSetting): Settings
         return { title: setting.name, items };
       }
       const current = value;
+      const effort = effortOf(current);
       const option = models?.find(
         (entry) => entry.instanceId === current?.instanceId && entry.model === current.model,
       );

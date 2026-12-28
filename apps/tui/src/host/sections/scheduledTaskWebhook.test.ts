@@ -46,6 +46,23 @@ describe("a webhook filter as text", () => {
     expect(parseFilter(text)).toHaveProperty("problem");
   });
 
+  // Each of these is a different filter to the MC from the one without the spaces or quotes.
+  test.each([
+    [" opened", 'body.a equals " opened"'],
+    ["opened  ", 'body.a equals "opened  "'],
+    [" ", 'body.a equals " "'],
+    ["", 'body.a equals ""'],
+    ['"quoted"', String.raw`body.a equals "\"quoted\""`],
+    ['say "hi"', 'body.a equals say "hi"'],
+  ])("the value %j is shown so that reading it gives it back", (value, text) => {
+    expect(filterText(filter("body.a", value))).toBe(text);
+    expect(parseFilter(`  ${text}  `)).toEqual({ filter: filter("body.a", value) });
+  });
+
+  test("a value that only starts with a quote is read as written", () => {
+    expect(parseFilter('body.a equals "opened')).toEqual({ filter: filter("body.a", '"opened') });
+  });
+
   test("another client's filter is shown without its escape sequences", () => {
     expect(filterText(filter("body.a", "x\u001b]0;pwn\u0007y"))).toBe("body.a equals xy");
   });
@@ -66,6 +83,12 @@ describe("the user's filter changes", () => {
     expect(editedFilters(hook(theirs), removed)).toEqual([theirs]);
     const changed = { ...NO_WEBHOOK_EDITS, filters: [{ from: opened, to: closed }] };
     expect(editedFilters(hook(theirs), changed)).toEqual([theirs, closed]);
+  });
+
+  test("the filter changed is the one chosen, not one that shows the same", () => {
+    const looksAlike = filter("body.action", "ope\u0007ned");
+    const edits = { ...NO_WEBHOOK_EDITS, filters: [{ from: opened, to: closed }] };
+    expect(editedFilters(hook(looksAlike, opened), edits)).toEqual([looksAlike, closed]);
   });
 
   test("one added and then removed leaves the trigger's own", () => {

@@ -84,6 +84,29 @@ export function secretReferenceOf(value: unknown): SecretReference | null {
     : null;
 }
 
+/**
+ * An instance's secret setting as the MC reads it (`HalC2.Acp.setting/2`): its own, else, for
+ * a built-in, the one in its `providers.<driver>` slot. Undefined while neither is set.
+ */
+export function secretSettingOf(
+  settings: Json,
+  id: string,
+  driver: string,
+  key: string,
+): string | SecretReference | undefined {
+  const { config } = instanceOf(settings, id, driver);
+  const set = (value: unknown) =>
+    typeof value === "string" && value.trim() !== ""
+      ? value
+      : (secretReferenceOf(value) ?? undefined);
+  const own = set(object(config)[key]);
+  // Antigravity reads the slot only while the built-in has no `config` of its own.
+  if (own !== undefined || id !== driver || (driver === "antigravity" && config !== undefined)) {
+    return own;
+  }
+  return set(object(object(settings.providers)[driver])[key]);
+}
+
 /** One of an instance's environment variables, as the settings hold it. */
 export interface EnvironmentVariable {
   readonly name: string;
@@ -120,24 +143,49 @@ export const variableNameProblem = (name: string): string | null =>
       ? null
       : "Use letters, digits and underscores for the name, not starting with a digit.";
 
+/** What a change to a value the MC does not send back, or not as text, needs. */
+export const NEW_VALUE = "Enter a new value to rename it or make it plain text.";
+
+/** What the user changed on a variable. */
+export type VariableChanges = Partial<Pick<EnvironmentVariable, "value" | "sensitive" | "secret">>;
+
 /**
- * The instance with one variable written: over `from`, else over the one already of its
- * name, else added. The others stay as the MC sent them. Throws when a rename would land
- * on another variable.
+ * The instance with the user's `changes` made to the variable stored as `from`, and only
+ * those; null adds `variable`, which is the whole one as the user left it, name included.
+ * The others stay as the MC sent them. Throws when the changes do not fit what is stored
+ * by now: the name is another variable's, the one to change is gone (a new value adds it
+ * again), or the value they need is one the MC does not send.
  */
 export function withVariable(
   instance: Json,
   from: string | null,
+  changes: VariableChanges,
   variable: Pick<EnvironmentVariable, "name" | "value" | "sensitive" | "secret">,
 ): Json {
-  const { secret, ...plain } = variable;
-  const next = secret === null ? plain : { ...plain, value: "", sensitive: true, secret };
   const entries = list(instance.environment);
-  const named = (name: string | null) =>
-    name === null ? -1 : entries.findIndex((entry) => object(entry).name === name);
-  const [old, taken] = [named(from), named(variable.name)];
-  if (old >= 0 && taken >= 0 && old !== taken) throw new Error(`${variable.name} is already set.`);
-  const at = old >= 0 ? old : taken;
+  const named = (name: string) => entries.findIndex((entry) => object(entry).name === name);
+  const { name } = variable;
+  const at = from === null ? -1 : named(from);
+  const taken = named(name);
+  if (taken >= 0 && taken !== at) throw new Error(`${name} is already set.`);
+  const valued = changes.value !== undefined || (changes.secret ?? null) !== null;
+  if (from !== null && at < 0 && !valued) throw new Error(`${from} is no longer set.`);
+
+  const { secret, valueRedacted, ...stored } = at < 0 ? ({} as Json) : object(entries[at]);
+  const hidden = valueRedacted === true;
+  const plain = changes.sensitive === false && (hidden || secret !== undefined);
+  if (!valued && (plain || (hidden && name !== from))) throw new Error(NEW_VALUE);
+
+  const { value, sensitive, secret: reference = null } = at < 0 ? variable : changes;
+  const next: Json = {
+    ...stored,
+    name,
+    ...(value === undefined ? {} : { value }),
+    ...(sensitive === undefined ? {} : { sensitive }),
+    ...(valued || !hidden ? {} : { valueRedacted }),
+    ...(valued || secret === undefined ? {} : { secret }),
+    ...(reference === null ? {} : { value: "", sensitive: true, secret: reference }),
+  };
   return {
     ...instance,
     environment: at < 0 ? [...entries, next] : entries.map((entry, i) => (i === at ? next : entry)),
@@ -184,23 +232,28 @@ const withModels = (instance: Json, customModels: ReadonlyArray<unknown>): Json 
 });
 
 /**
- * The instance with a model added, or (`rename`) the one of its slug given its name with
- * its options kept. Adding one that another client added meanwhile keeps theirs.
+ * The instance with a model given the `name` the user chose, its options kept. One stored
+ * already (`from`) is not added again when another client removed it: this throws. Adding
+ * one that another client added meanwhile keeps theirs, but for a name the user chose.
  */
-export function withCustomModel(instance: Json, model: CustomModel, rename: boolean): Json {
+export function withCustomModel(
+  instance: Json,
+  from: string | null,
+  slug: string,
+  name: string | undefined,
+): Json {
   const entries = list(object(instance.config).customModels);
-  const saved = readCustomModelEntries(entries).find((entry) => entry.slug === model.slug);
-  if (saved && !rename) return instance;
+  const saved = readCustomModelEntries(entries).find((entry) => entry.slug === slug);
+  if (!saved && from !== null) throw new Error(`${from} is no longer saved.`);
+  if (saved && name === undefined) return instance;
   const next = toCustomModelSetting({
-    slug: model.slug,
-    name: model.name.trim() || model.slug,
+    slug,
+    name: name?.trim() || slug,
     capabilities: saved?.capabilities ?? null,
   });
   return withModels(
     instance,
-    saved
-      ? entries.map((entry) => (slugOf(entry) === model.slug ? next : entry))
-      : [...entries, next],
+    saved ? entries.map((entry) => (slugOf(entry) === slug ? next : entry)) : [...entries, next],
   );
 }
 
