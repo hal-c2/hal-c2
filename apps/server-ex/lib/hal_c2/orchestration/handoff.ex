@@ -2453,9 +2453,10 @@ defmodule HalC2.Orchestration.Handoff do
   the order they happened: `:user` and `:answer` (what the user said, a message and
   answers to the agent's questions), `:agent` (what another agent sent), `:notice`
   (`%{text, line}`, what the MC said happened), `:merged` (what the run was handed of a
-  fork's work), `:assistant` and `:command` (`%{text, input, ended}`); `files` are what its checkpoint found it changed, and what
-  only its agent reported (`"reported" => true`, a path without counts). The
-  message that opened the thread counts as the user's whoever sent it.
+  fork's work), `:assistant` and `:command` (`%{text, input, ended}`); `files` are what its
+  checkpoint found it changed, and what only its agent reported (`"reported" => true`, a
+  path without counts). The message that opened the thread counts as the user's whoever
+  sent it.
 
   Every run is whole, under its heading, when they all fit. Otherwise each run is shown
   at one of four levels, its heading saying which: in full; its newest steps (what was

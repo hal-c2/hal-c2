@@ -2614,6 +2614,41 @@ defmodule HalC2.Orchestration.HandoffTest do
     end
   end
 
+  test "work merged into a run is a step of its run in a history too long to give whole" do
+    run = fn ordinal, entries ->
+      %{ordinal: ordinal, provider: "codex", status: "completed", files: [], entries: entries}
+    end
+
+    work = "BEGIN " <> String.duplicate("w", 6_000) <> " END"
+
+    taken =
+      run.(1, [
+        {:user, "carry on"},
+        {:merged, work},
+        {:command, %{text: "ls", input: "ls", ended: "ok"}},
+        {:assistant, String.duplicate("a", 3_000)}
+      ])
+
+    runs = [taken, run.(2, [{:user, "next"}, {:assistant, "LAST"}])]
+    assert Handoff.history(runs, 20_000) =~ work
+
+    newest = Handoff.history(runs, 6_000)
+    assert newest =~ "## Run 1: newest steps only"
+    assert newest =~ "carry on"
+    assert String.length(newest) <= 6_000
+
+    condensed =
+      Enum.find_value(5_900..1_000//-100, fn max ->
+        text = Handoff.history(runs, max)
+        if text =~ "## Run 1: condensed", do: text
+      end)
+
+    assert condensed =~ "BEGIN"
+    assert condensed =~ "END"
+    refute condensed =~ work
+    assert condensed =~ "what was merged into it (its start and end)"
+  end
+
   # hal-c2#4201.
   describe "work merged back from a fork" do
     setup %{tmp_dir: dir} do
@@ -2687,6 +2722,8 @@ defmodule HalC2.Orchestration.HandoffTest do
         assert Handoff.fresh_refusal(state) =~ "Work merged"
         second = plan_run(state, 3)
         assert brings(second) == 1
+        # An agent new to the thread gets it from the run that lost it no second time.
+        assert brings(plan_run(state, 3, "po")) == 1
 
         # Run 3 took it along: run 4 is not told again.
         state = ran(state, {3, "pt", "completed", "three", @began}, second)
@@ -2740,6 +2777,49 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       lost = add(state, [provider_thread(%{"nativeThreadRef" => nil, "lastRunOrdinal" => 2})])
       assert brings(plan_run(lost, 3)) == 1
+
+      # A pull request's description is written from what was done here alone.
+      assert Handoff.transcript(state, 3) =~ "what the fork did"
+      refute Handoff.transcript(state, 3, 0, 60_000, captured: false) =~ "what the fork did"
+    end
+
+    @tag :tmp_dir
+    test "is brought as its lost run was to get it once the fork is gone" do
+      first = plan_run(waiting(), 2)
+
+      state =
+        waiting()
+        |> ran({2, "pt", "failed", "two", @unsent}, first)
+        |> then(fn state ->
+          [transfer] = HalC2.StreamState.list(state, "context-transfer")
+          add(state, [{"context-transfer", Map.put(transfer, "sourceThreadId", "gone")}])
+        end)
+
+      plan = plan_run(state, 3)
+      assert plan.context =~ "From the fork \"Fork fork\":"
+      assert brings(plan) == 1
+    end
+
+    @tag :tmp_dir
+    test "keeps to one limit, whichever run brings it and however many were lost" do
+      long = String.duplicate("much work ", 9_000)
+      :ok = fork("long", long)
+      :ok = fork("longer", long)
+      merges = [merge_back("merge", "long"), merge_back("merge-2", "longer")]
+      before = runs([{1, "pt", "completed", "one", %{}}]) ++ [provider_thread(%{})]
+
+      one = state(before ++ Enum.take(merges, 1))
+      first = plan_run(one, 2)
+      lost = plan_run(ran(one, {2, "pt", "failed", "two", @unsent}, first), 3)
+      both = plan_run(state(before ++ merges), 2)
+
+      for plan <- [lost, both] do
+        assert plan.context =~ "much work"
+        assert String.length(plan.context) <= String.length(first.context) + 1_000
+      end
+
+      assert both.context =~ "Fork long\""
+      assert both.context =~ "Fork longer\""
     end
   end
 

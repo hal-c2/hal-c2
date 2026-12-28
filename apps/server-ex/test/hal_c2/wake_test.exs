@@ -81,6 +81,23 @@ defmodule HalC2.WakeTest do
     refute_received {:tried, _}
   end
 
+  @doc false
+  def tried_and_held(test, _command) do
+    send(test, {:tried, self()})
+    Process.sleep(:infinity)
+  end
+
+  test "a wake sent while no Wake runs ends with the streams it writes to", %{thread_id: id} do
+    :ok = stop_supervised(Wake)
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :tried_and_held, [self()]})
+
+    {:ok, pid} = Wake.deliver(id, %{"text" => "Background command completed"})
+    assert_receive {:tried, ^pid}
+    ref = Process.monitor(pid)
+    :ok = stop_supervised(HalC2.Streams)
+    assert_receive {:DOWN, ^ref, _, _, _}
+  end
+
   # A follow-up of a subagent's is a task of its caller's (hal-c2#1413), but not once the
   # subagent was put away.
   test "a follow-up wake of an archived subagent is dropped and is no task", %{thread_id: id} do
