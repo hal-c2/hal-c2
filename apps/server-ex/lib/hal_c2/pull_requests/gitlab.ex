@@ -158,7 +158,8 @@ defmodule HalC2.PullRequests.GitLab do
       "diff" => true,
       "comment" => false,
       "reactions" => true,
-      "actions" => @merger_actions ++ @anyones_actions ++ ["delete-branch"],
+      "actions" => @merger_actions ++ @anyones_actions,
+      "deleteBranch" => true,
       "mergeMethods" => ["merge", "squash"],
       "updateMethods" => ["rebase"],
       "search" => true,
@@ -198,12 +199,12 @@ defmodule HalC2.PullRequests.GitLab do
     with {:ok, detail, mr} <- detail do
       {verdicts, facts} = Map.pop!(facts, "verdicts")
       {removable?, facts} = Map.pop!(facts, "removable")
-      delete = if removable? and detail["state"] != "open", do: ["delete-branch"], else: []
+      delete = if removable? and detail["state"] != "open", do: true
 
       {:ok,
        detail
        |> Map.merge(facts)
-       |> update_in(["viewerPermissions", "actions"], &(&1 ++ delete))
+       |> Map.update!("viewerPermissions", &put_present(&1, "deleteBranch", delete))
        |> Map.update!("mergeCapabilities", &by_squash_option(&1, squash))
        |> put_in(["viewerPermissions", "verdicts"], verdicts), mr}
     end

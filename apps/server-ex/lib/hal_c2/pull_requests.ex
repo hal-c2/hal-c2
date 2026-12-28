@@ -2147,7 +2147,7 @@ defmodule HalC2.PullRequests do
           "This stack action is not supported or has no expected head revision."
         )
 
-      action not in capabilities["actions"] ->
+      not can?(capabilities, action) ->
         refuse("runAction", "This host cannot #{action} a change request.")
 
       input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
@@ -2160,6 +2160,11 @@ defmodule HalC2.PullRequests do
         fun.()
     end
   end
+
+  # Deleting the branch has a field of its own: a client from before it reads no detail
+  # that names it among the actions.
+  defp can?(capabilities, "delete-branch"), do: capabilities["deleteBranch"] == true
+  defp can?(capabilities, action), do: action in capabilities["actions"]
 
   defp github_action(ctx, input, seen) do
     action = input["action"]
@@ -2175,7 +2180,7 @@ defmodule HalC2.PullRequests do
           "This stack action is not supported or has no expected head revision."
         )
 
-      action not in capabilities["actions"] ->
+      not can?(capabilities, action) ->
         refuse("runAction", "This host cannot #{action} a change request.")
 
       input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->

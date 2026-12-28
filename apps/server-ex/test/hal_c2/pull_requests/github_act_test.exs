@@ -7,6 +7,7 @@ defmodule HalC2.PullRequests.GitHubActTest do
   use ExUnit.Case, async: false
 
   alias HalC2.PullRequests.GitHub
+  alias HalC2.Test.OlderClient
 
   @moduletag :tmp_dir
   @fake_gh Path.expand("../../support/fake_gh.py", __DIR__)
@@ -205,8 +206,16 @@ defmodule HalC2.PullRequests.GitHubActTest do
         })
 
     defp offered?(c) do
-      assert {:ok, %{"actions" => actions}} = GitHub.viewer_permissions(c.ctx)
-      "delete-branch" in actions
+      assert {:ok, viewer} = GitHub.viewer_permissions(c.ctx)
+      viewer["deleteBranch"] == true
+    end
+
+    test "is offered beside the actions an older client reads", c do
+      github(c.dir, @done, "WRITE")
+      assert {:ok, viewer} = GitHub.viewer_permissions(c.ctx)
+      assert OlderClient.unknown_actions(GitHub.capabilities()) == []
+      assert OlderClient.unknown_actions(viewer) == []
+      assert GitHub.capabilities()["deleteBranch"] and offered?(c)
     end
 
     test "deletes the branch where it is, at the pull request's last commit", c do

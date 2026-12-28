@@ -37,7 +37,7 @@ defmodule HalC2.PullRequests.GitHub do
   @detail_fields @list_fields <>
                    ",body,changedFiles,closedAt,isCrossRepository,headRepositoryOwner,headRefOid,autoMergeRequest"
 
-  @actions ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge revert approve-workflows allow-maintainer-edits stop-maintainer-edits delete-branch)
+  @actions ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge revert approve-workflows allow-maintainer-edits stop-maintainer-edits)
   @verdicts ~w(comment approve request-changes)
 
   @doc "What GitHub can do, as `PullRequestCapabilities`. Stack actions are not served."
@@ -46,6 +46,7 @@ defmodule HalC2.PullRequests.GitHub do
       "diff" => true,
       "comment" => true,
       "actions" => @actions,
+      "deleteBranch" => true,
       "mergeMethods" => ~w(merge squash rebase),
       "updateMethods" => ~w(merge rebase),
       "search" => true,
@@ -2098,8 +2099,7 @@ defmodule HalC2.PullRequests.GitHub do
             nil -> []
             true -> ["stop-maintainer-edits"]
             false -> ["allow-maintainer-edits"]
-          end ++
-          if(Map.get(access, :delete_branch), do: ["delete-branch"], else: []),
+          end,
       "comment" => true,
       "resolve" => access.can_write or access.did_author,
       "verdicts" => if(access.did_author, do: ["comment"], else: @verdicts),
@@ -2107,6 +2107,7 @@ defmodule HalC2.PullRequests.GitHub do
       "labels" => access.can_triage
     }
     |> put_present("stackRebase", if(access.can_write, do: true))
+    |> put_present("deleteBranch", if(access[:delete_branch], do: true))
     |> put_present("notice", if(access.unreported, do: @unreported_access))
     |> put_present("updateMethods", if(access.can_update_branch, do: ~w(merge rebase)))
   end

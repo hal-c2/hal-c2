@@ -7,7 +7,7 @@ defmodule HalC2.PullRequests.GitLabActionsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.PullRequests.GitLab
-  alias HalC2.Test.FakeGitLab
+  alias HalC2.Test.{FakeGitLab, OlderClient}
 
   @moduletag :tmp_dir
   @head String.duplicate("a", 40)
@@ -136,7 +136,9 @@ defmodule HalC2.PullRequests.GitLabActionsTest do
   end
 
   describe "deleting the source branch" do
-    defp offered?(project), do: "delete-branch" in detail(project)["viewerPermissions"]["actions"]
+    defp offered?(project),
+      do: detail(project)["viewerPermissions"]["deleteBranch"] == true
+
     defp delete(project), do: GitLab.action(project, 7, "delete-branch")
 
     test "is offered once the merge request is done, while GitLab allows it", c do
@@ -152,6 +154,13 @@ defmodule HalC2.PullRequests.GitLabActionsTest do
       FakeGitLab.push_branch()
       refute offered?(c.project)
       assert FakeGitLab.state().writes == []
+    end
+
+    @tag mr: %{"state" => "merged"}
+    test "is offered beside the actions an older client reads", c do
+      assert OlderClient.unknown_actions(GitLab.capabilities()) == []
+      assert OlderClient.unknown_actions(detail(c.project)["viewerPermissions"]) == []
+      assert GitLab.capabilities()["deleteBranch"] and offered?(c.project)
     end
 
     @tag mr: %{"state" => "merged"}, branch: %{name: "feature/a tax", in: "sam/shop"}

@@ -106,7 +106,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestBranchDelete do
   end
 
   defp offered?(context),
-    do: "delete-branch" in Shared.pr_detail!(context)["viewerPermissions"]["actions"]
+    do: Shared.pr_detail!(context)["viewerPermissions"]["deleteBranch"] == true
 
   step "pull request {int} on GitHub has merged from the branch {string} of {string}",
        %{args: [number, "feature/tax", @repository]} = context do
