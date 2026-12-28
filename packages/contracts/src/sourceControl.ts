@@ -147,6 +147,13 @@ export const SourceControlProviderDiscoveryItem = Schema.Struct({
   kind: SourceControlProviderKind,
   ...SourceControlDiscoverySharedFields,
   auth: SourceControlProviderAuth,
+  /**
+   * Whether to offer this host when adding or publishing a project: the user's switch
+   * (`ServerSettings.offeredSourceControlProviders`), or the MC's answer where they set
+   * none. Absent on an MC from before the switches, which has none to show. A repository
+   * can be cloned by its URL whatever this says.
+   */
+  offered: Schema.optional(Schema.Boolean),
 });
 export type SourceControlProviderDiscoveryItem = typeof SourceControlProviderDiscoveryItem.Type;
 

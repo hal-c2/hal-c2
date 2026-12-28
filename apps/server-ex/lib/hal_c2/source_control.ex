@@ -46,7 +46,8 @@ defmodule HalC2.SourceControl do
   @doc """
   `server.discoverSourceControl`. The tools are asked together, each command within
   `HalC2.SourceControl.Probe.timeout/1`, and one found working is not asked again for a
-  few seconds (`HalC2.SourceControl.RecentTools`).
+  few seconds (`HalC2.SourceControl.RecentTools`). Each hosting provider says whether it is
+  offered when a project is added or published (`HalC2.SourceControl.Offered`).
   """
   def discover(_input \\ %{}) do
     HalC2.LoginShell.Refresh.refresh()
@@ -92,12 +93,14 @@ defmodule HalC2.SourceControl do
     # Each command a probe runs is bounded, so these end on their own.
     {github_gitlab, azure} = providers |> Task.await_many(:infinity) |> Enum.split(2)
 
+    found =
+      github_gitlab ++
+        [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
+
     {:ok,
      %{
        "versionControlSystems" => Task.await_many(vcs, :infinity),
-       "sourceControlProviders" =>
-         github_gitlab ++
-           [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
+       "sourceControlProviders" => HalC2.SourceControl.Offered.mark(found)
      }}
   end
 

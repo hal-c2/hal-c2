@@ -10,6 +10,8 @@ defmodule HalC2.Steps.Settings.ThreadDirectories do
 
   import ExUnit.Assertions
 
+  alias HalC2.ThreadDirectories
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @thread "build"
@@ -277,6 +279,123 @@ defmodule HalC2.Steps.Settings.ThreadDirectories do
     assert said =~ reason
     context
   end
+
+  # --- what clients are told ------------------------------------------------------------
+
+  step "one registered directory that will go and one with an open pull request", context do
+    context = context |> outside() |> World.create_project("api")
+
+    context =
+      for {thread, state} <- [{@thread, "merged"}, {"review", "open"}], reduce: context do
+        context ->
+          dir = Path.join(context.outside, thread)
+          write(dir, %{"app.o" => String.duplicate("x", 5_000)})
+
+          context
+          |> World.create_thread(thread)
+          |> World.patch_thread(thread, %{"pullRequests" => [link(1, state)]})
+          |> World.add_run(thread, "running", nil, %{"id" => "run-#{thread}"})
+          |> registered(thread, dir)
+          |> World.end_run(thread, "run-#{thread}")
+      end
+
+    World.update_settings(context, %{"storageCleanup" => %{"threadDirectoriesOnMerge" => true}})
+  end
+
+  step("a client asks for the registered directories", context, do: ask(context, %{}))
+
+  step "a client asks for the thread's directories", context do
+    ask(context, %{"threadId" => World.thread_id(context, @thread)})
+  end
+
+  step "each comes with its thread, and as not measured yet", context do
+    assert %{"measuring" => true, "directories" => directories} = context.answer
+    refute Map.has_key?(context.answer, "totalBytes")
+
+    assert Enum.sort(for(entry <- directories, do: {entry["path"], entry["threadId"]})) ==
+             for(
+               thread <- [@thread, "review"],
+               do: {Path.join(context.outside, thread), World.thread_id(context, thread)}
+             )
+
+    for entry <- directories, key <- ["sizeBytes", "measuredAt"], do: refute(entry[key])
+    context
+  end
+
+  step "only the one that stays is judged already, and says why", context do
+    assert [goes, stays] = Enum.sort_by(context.answer["directories"], & &1["path"])
+    refute Map.has_key?(goes, "willGo") or Map.has_key?(goes, "keptBecause")
+    assert %{"willGo" => false, "keptBecause" => why} = stays
+    assert why =~ "pull request"
+    context
+  end
+
+  step "they have been measured and the client asks again", context do
+    for _ <- context.answer["directories"] do
+      assert_receive {:measuring, pid}, 30_000
+      ref = Process.monitor(pid)
+      send(pid, :go_on)
+      assert_receive {:DOWN, ^ref, _, _, :normal}, 30_000
+      :sys.get_state(HalC2.DirectorySizes)
+    end
+
+    ask(context, context.asked)
+  end
+
+  step "each has its size and whether it will go, as an agent is told", context do
+    assert {:ok, %{"directories" => told}} =
+             World.mcp_tool(context, "review", "hal_c2_directory_list", %{"allThreads" => true})
+
+    said = &Map.new(&1, fn entry -> {entry["path"], said(entry)} end)
+    assert %{"measuring" => false, "directories" => directories} = context.answer
+    assert said.(directories) == said.(told)
+
+    assert [{size, true, nil}, {size, false, why}] =
+             said.(directories) |> Enum.sort() |> Enum.map(&elem(&1, 1))
+
+    assert size >= 5_000 and why =~ "pull request"
+    context
+  end
+
+  step "it gets the worktree and the registered directory, without a total", context do
+    assert %{"measuring" => true, "directories" => directories} = context.answer
+    refute Map.has_key?(context.answer, "totalBytes")
+
+    assert for(entry <- directories, do: {entry["kind"], entry["path"]}) == [
+             {"worktree", real(context.worktree.path)},
+             {"registered", context.directory}
+           ]
+
+    context
+  end
+
+  step "the total is the size of both", context do
+    assert %{"totalBytes" => total, "directories" => [%{"sizeBytes" => a}, %{"sizeBytes" => b}]} =
+             context.answer
+
+    assert a > 0 and b >= 3_000 and total == a + b
+    assert total == list(context, @thread)["totalBytes"]
+    context
+  end
+
+  # Asks as a client does, with each measurement held until a step lets it go on.
+  defp ask(context, input) do
+    World.put_app_env(:directory_measure, {__MODULE__, :measure, [self()]})
+    Mc.ensure(HalC2.DirectorySizes)
+    {answer, context} = World.call!(context, "hal-c2.threadDirectories", input)
+    Map.merge(context, %{answer: answer, asked: input})
+  end
+
+  @doc false
+  def measure(steps, directory, deadline) do
+    send(steps, {:measuring, self()})
+
+    receive do
+      :go_on -> ThreadDirectories.measure(directory, deadline)
+    end
+  end
+
+  defp said(entry), do: {entry["sizeBytes"], entry["willGo"], entry["keptBecause"]}
 
   # --- helpers ---------------------------------------------------------------------------
 
