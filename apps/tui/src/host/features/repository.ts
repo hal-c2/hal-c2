@@ -12,12 +12,13 @@ import {
   type PullRequestMergeMethod,
   type PullRequestUpdateMethod,
   type SourceControlProviderKind,
+  type VcsListRefsResult,
 } from "@hal-c2/contracts";
 import * as Option from "effect/Option";
 
 import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
 import { sigil } from "../../linkNames.ts";
-import type { DraftCheckout } from "../composerState.ts";
+import type { DraftCheckout, PickRequest } from "../composerState.ts";
 import { projectKey } from "../sidebarState.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
@@ -45,62 +46,79 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   // --- branches --------------------------------------------------------------
 
+  /**
+   * A menu of the refs of `where`; while it is open it is made again after each reconnect.
+   * `what` names what it lists, for when that fails.
+   */
+  const refsMenu = (
+    where: string,
+    what: string,
+    menu: (listed: VcsListRefsResult) => PickRequest,
+  ) =>
+    kit.track(
+      client.listRefs(where).then(
+        (listed) => {
+          let shown = menu(listed);
+          const update = kit.menu({
+            ...shown,
+            onChoose: (value) => shown.onChoose(value),
+            onClose: () => stop(),
+          });
+          const stop = client.followRefs(where, (again) => {
+            shown = menu(again);
+            update({ options: shown.options });
+          });
+        },
+        (error: unknown) => kit.status(`Could not list ${what}: ${errorText(error)}`, "error"),
+      ),
+    );
+
   const switchRef = () => {
     const where = cwd();
     if (!where) return;
-    void kit.track(
-      client.listRefs(where).then(
-        (listed) =>
-          kit.menu({
-            title: "branch",
-            searchable: true,
-            options: [
-              {
-                label: "＋ New branch…",
-                description: `Create it from ${status()?.refName ?? "the current commit"} and switch to it.`,
-                value: NEW,
-              },
-              // A remote branch is switched to by its own name: the MC checks out a local
-              // branch tracking it, or refuses, and never detaches HEAD.
-              ...listed.refs.map((ref) => ({
-                label: ref.name,
-                description: ref.current
-                  ? "current"
-                  : ref.worktreePath
-                    ? `in a worktree: ${ref.worktreePath}`
-                    : ref.isRemote === true
-                      ? "remote branch"
-                      : "local branch",
-                value: ref.name,
-              })),
-            ],
-            index: 1,
-            onChoose: (name) => {
-              if (name !== NEW) {
-                void report(
-                  client.switchRef(where, name),
-                  () => `Switched to ${name}.`,
-                  "Switch failed",
-                );
-                return;
-              }
-              kit.ask({
-                label: "new branch",
-                placeholder: "Like fix/login",
-                onSubmit: (branch) => {
-                  if (branch === "") return;
-                  void report(
-                    client.createRef(where, branch),
-                    (created) => `Created ${created} and switched to it.`,
-                    "Could not create the branch",
-                  );
-                },
-              });
-            },
-          }),
-        (error: unknown) => kit.status(`Could not list branches: ${errorText(error)}`, "error"),
-      ),
-    );
+    void refsMenu(where, "branches", (listed) => ({
+      title: "branch",
+      searchable: true,
+      options: [
+        {
+          label: "＋ New branch…",
+          description: `Create it from ${status()?.refName ?? "the current commit"} and switch to it.`,
+          value: NEW,
+        },
+        // A remote branch is switched to by its own name: the MC checks out a local
+        // branch tracking it, or refuses, and never detaches HEAD.
+        ...listed.refs.map((ref) => ({
+          label: ref.name,
+          description: ref.current
+            ? "current"
+            : ref.worktreePath
+              ? `in a worktree: ${ref.worktreePath}`
+              : ref.isRemote === true
+                ? "remote branch"
+                : "local branch",
+          value: ref.name,
+        })),
+      ],
+      index: 1,
+      onChoose: (name) => {
+        if (name !== NEW) {
+          void report(client.switchRef(where, name), () => `Switched to ${name}.`, "Switch failed");
+          return;
+        }
+        kit.ask({
+          label: "new branch",
+          placeholder: "Like fix/login",
+          onSubmit: (branch) => {
+            if (branch === "") return;
+            void report(
+              client.createRef(where, branch),
+              (created) => `Created ${created} and switched to it.`,
+              "Could not create the branch",
+            );
+          },
+        });
+      },
+    }));
   };
 
   // --- review against a base -----------------------------------------------------
@@ -109,44 +127,38 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const review = () => {
     const where = cwd();
     if (!where) return;
-    void kit.track(
-      client.listRefs(where).then(
-        (listed) =>
-          kit.menu({
-            title: "compare against",
-            searchable: true,
-            options: listed.refs
-              .filter((ref) => !ref.current)
-              .map((ref) => ({
-                label: ref.name,
-                description: ref.isDefault ? "default branch" : "",
-                value: ref.name,
-              })),
-            index: Math.max(
-              0,
-              listed.refs.filter((ref) => !ref.current).findIndex((ref) => ref.isDefault),
-            ),
-            onChoose: (base) =>
-              kit.menu({
-                title: `changes since ${base}`,
-                options: [
-                  { label: "Every change", description: "Whitespace included.", value: "all" },
-                  {
-                    label: "Ignore whitespace",
-                    description: "Leave out lines that differ only in spacing.",
-                    value: "ignore",
-                  },
-                ],
-                onChoose: (mode) =>
-                  kit.showDiff({
-                    label: `${base}…${status()?.refName ?? "HEAD"}${mode === "ignore" ? " · no whitespace" : ""}`,
-                    load: () => client.reviewDiff(where, base, mode === "ignore"),
-                  }),
-              }),
-          }),
-        (error: unknown) => kit.status(`Could not list branches: ${errorText(error)}`, "error"),
+    void refsMenu(where, "branches", (listed) => ({
+      title: "compare against",
+      searchable: true,
+      options: listed.refs
+        .filter((ref) => !ref.current)
+        .map((ref) => ({
+          label: ref.name,
+          description: ref.isDefault ? "default branch" : "",
+          value: ref.name,
+        })),
+      index: Math.max(
+        0,
+        listed.refs.filter((ref) => !ref.current).findIndex((ref) => ref.isDefault),
       ),
-    );
+      onChoose: (base) =>
+        kit.menu({
+          title: `changes since ${base}`,
+          options: [
+            { label: "Every change", description: "Whitespace included.", value: "all" },
+            {
+              label: "Ignore whitespace",
+              description: "Leave out lines that differ only in spacing.",
+              value: "ignore",
+            },
+          ],
+          onChoose: (mode) =>
+            kit.showDiff({
+              label: `${base}…${status()?.refName ?? "HEAD"}${mode === "ignore" ? " · no whitespace" : ""}`,
+              load: () => client.reviewDiff(where, base, mode === "ignore"),
+            }),
+        }),
+    }));
   };
 
   /** The uncommitted changes (untracked files too), whitespace counted or not, in the viewer. */
@@ -176,67 +188,62 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const worktrees = () => {
     const where = cwd();
     if (!where) return;
-    void kit.track(
-      client.listRefs(where).then(
-        (listed) => {
-          const existing = listed.refs.filter((ref) => ref.worktreePath !== null);
-          kit.menu({
-            title: "worktrees",
-            searchable: true,
-            options: [
-              {
-                label: "＋ New worktree…",
-                description: `A new branch off ${status()?.refName ?? "the current branch"}, in its own folder.`,
-                value: NEW,
+    void refsMenu(where, "worktrees", (listed) => {
+      const existing = listed.refs.filter((ref) => ref.worktreePath !== null);
+      return {
+        title: "worktrees",
+        searchable: true,
+        options: [
+          {
+            label: "＋ New worktree…",
+            description: `A new branch off ${status()?.refName ?? "the current branch"}, in its own folder.`,
+            value: NEW,
+          },
+          ...existing.map((ref) => ({
+            label: ref.name,
+            description: ref.worktreePath!,
+            value: ref.worktreePath!,
+          })),
+        ],
+        onChoose: (value) => {
+          if (value === NEW) {
+            kit.ask({
+              label: "worktree branch",
+              placeholder: "The branch the worktree is created for",
+              onSubmit: (branch) => {
+                if (branch === "") return;
+                void report(
+                  client.createWorktree(where, status()?.refName ?? "HEAD", branch),
+                  (worktree) => `Worktree for ${worktree.refName} at ${worktree.path}.`,
+                  "Could not create the worktree",
+                );
               },
-              ...existing.map((ref) => ({
-                label: ref.name,
-                description: ref.worktreePath!,
-                value: ref.worktreePath!,
-              })),
+            });
+            return;
+          }
+          const ref = existing.find((candidate) => candidate.worktreePath === value);
+          kit.menu({
+            title: `worktree ${ref?.name ?? value}`,
+            options: [
+              { label: "Keep it", description: value, value: "keep" },
+              {
+                label: "Remove the worktree",
+                description: `Deletes ${value}; the branch ${ref?.name ?? ""} stays.`,
+                value: "remove",
+              },
             ],
-            onChoose: (value) => {
-              if (value === NEW) {
-                kit.ask({
-                  label: "worktree branch",
-                  placeholder: "The branch the worktree is created for",
-                  onSubmit: (branch) => {
-                    if (branch === "") return;
-                    void report(
-                      client.createWorktree(where, status()?.refName ?? "HEAD", branch),
-                      (worktree) => `Worktree for ${worktree.refName} at ${worktree.path}.`,
-                      "Could not create the worktree",
-                    );
-                  },
-                });
-                return;
-              }
-              const ref = existing.find((candidate) => candidate.worktreePath === value);
-              kit.menu({
-                title: `worktree ${ref?.name ?? value}`,
-                options: [
-                  { label: "Keep it", description: value, value: "keep" },
-                  {
-                    label: "Remove the worktree",
-                    description: `Deletes ${value}; the branch ${ref?.name ?? ""} stays.`,
-                    value: "remove",
-                  },
-                ],
-                onChoose: (choice) => {
-                  if (choice !== "remove") return;
-                  void report(
-                    client.removeWorktree(where, value),
-                    () => `Removed the worktree at ${value}; ${ref?.name ?? "its branch"} is kept.`,
-                    "Could not remove the worktree",
-                  );
-                },
-              });
+            onChoose: (choice) => {
+              if (choice !== "remove") return;
+              void report(
+                client.removeWorktree(where, value),
+                () => `Removed the worktree at ${value}; ${ref?.name ?? "its branch"} is kept.`,
+                "Could not remove the worktree",
+              );
             },
           });
         },
-        (error: unknown) => kit.status(`Could not list worktrees: ${errorText(error)}`, "error"),
-      ),
-    );
+      };
+    });
   };
 
   // --- pull requests -----------------------------------------------------------
