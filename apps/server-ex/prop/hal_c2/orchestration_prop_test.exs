@@ -179,35 +179,56 @@ defmodule HalC2.OrchestrationPropTest do
   # on, whichever way it is asked; once the user writes there, their run asks as any does,
   # as does a run of the MC's own in a thread somebody watches.
   test "a question where nobody watches is refused at once, and one in the user's run is asked" do
-    Process.flag(:trap_exit, true)
-
-    cmds =
-      for {{name, args}, i} <-
-            Enum.with_index(
-              [
-                {:create, ["t1"]},
-                {:send, ["t1", "m1", :notice, "codex"]},
-                {:ask, ["t1", :live, "ask-1"]},
-                {:ask, ["t1", :message, "ask-2"]},
-                {:interrupt, ["t1"]},
-                {:send, ["t1", "m2", :auto, "codex"]},
-                {:ask, ["t1", :live, "ask-3"]},
-                {:create, ["t2"]},
-                {:send, ["t2", "m3", :notice, "codex"]},
-                {:ask, ["t2", :live, "ask-4"]}
-              ],
-              1
-            ),
-          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
-
-    {history, state, result} = run_case(cmds)
-    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+    state =
+      replay([
+        {:create, ["t1"]},
+        {:send, ["t1", "m1", :notice, "codex"]},
+        {:ask, ["t1", :live, "ask-1"]},
+        {:ask, ["t1", :message, "ask-2"]},
+        {:interrupt, ["t1"]},
+        {:send, ["t1", "m2", :auto, "codex"]},
+        {:ask, ["t1", :live, "ask-3"]},
+        {:create, ["t2"]},
+        {:send, ["t2", "m3", :notice, "codex"]},
+        {:ask, ["t2", :live, "ask-4"]}
+      ])
 
     assert %{"ask-1" => %{status: "cancelled"}, "ask-2" => %{status: "cancelled"}} =
              state.threads["t1"].requests
 
     assert state.threads["t1"].requests["ask-3"].status == "pending"
     assert state.threads["t2"].requests["ask-4"].status == "pending"
+  end
+
+  # A question the provider waited on expires with its session, however that is lost, and
+  # an answer after says so.
+  test "a question expires with the session that asked it" do
+    replay([
+      {:create, ["t2"]},
+      {:send, ["t2", "m1", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-1"]},
+      {:end_stream, ["t2"]},
+      {:answer, ["t2", "ask-1", :full]},
+      {:send, ["t2", "m2", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-2"]},
+      {:crash, ["t2"]},
+      {:answer, ["t2", "ask-2", :full]},
+      {:send, ["t2", "m3", :auto, "codex"]},
+      {:ask, ["t2", :live, "ask-3"]},
+      {:plugin, [:gave_up]}
+    ])
+  end
+
+  defp replay(steps) do
+    Process.flag(:trap_exit, true)
+
+    cmds =
+      for {{name, args}, i} <- Enum.with_index(steps, 1),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    {history, state, result} = run_case(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+    state
   end
 
   # The commands against services of their own.
@@ -1128,7 +1149,7 @@ defmodule HalC2.OrchestrationPropTest do
         th = Map.put(th, :gone, gone)
 
         if gone and running(th) != nil,
-          do: {t, th |> end_running(:failed) |> start_next()},
+          do: {t, th |> lose_session() |> start_next()},
           else: {t, th}
       end)
 
@@ -1375,7 +1396,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, _result, {:call, _, :interrupt_unknown, _args}), do: state
 
   defp step(state, _result, {:call, _, :crash, [tid]}),
-    do: update(state, tid, &(&1 |> end_running(:failed) |> start_next()))
+    do: update(state, tid, &(&1 |> lose_session() |> start_next()))
 
   # The provider's stream ending mid-turn fails the run, as its runtime crashing does.
   defp step(state, result, {:call, module, :end_stream, [tid]}),
@@ -1921,6 +1942,9 @@ defmodule HalC2.OrchestrationPropTest do
     request = state.threads[tid].requests[rid]
 
     cond do
+      request[:with_session] ->
+        {:error, "Provider session failed before this runtime request was resolved."}
+
       request.status == "expired" ->
         {:error, "The server restarted before this runtime request was resolved."}
 
@@ -2158,6 +2182,23 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp end_running(thread, status),
     do: set_runs(thread, &if(&1.status == :running, do: %{&1 | status: status}, else: &1))
+
+  # The running turn fails with its provider's session, and a question the provider
+  # waited on expires with it (`TurnWriter.close_requests/3`).
+  defp lose_session(thread) do
+    run = running(thread)
+
+    requests =
+      Map.new(thread.requests, fn
+        {rid, %{kind: :live, status: "pending"} = request} when request.run == run.msg ->
+          {rid, Map.merge(request, %{status: "expired", with_session: true})}
+
+        other ->
+          other
+      end)
+
+    end_running(%{thread | requests: requests}, :failed)
+  end
 
   defp cancel_queue(thread) do
     queued = MapSet.new(thread.queue)
