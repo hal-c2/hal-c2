@@ -87,6 +87,43 @@ defmodule HalC2.AutoPullTest do
     assert head_message(repo) == "first"
   end
 
+  # Upstream #19686. Git writes the files it can before the one its filter refuses, and
+  # leaves HEAD where it was: only a fresh read shows what the pull left behind.
+  test "a boot pull that fails part-way has the checkout's watcher read it again", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    start_supervised!({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    {_, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"projectSettingsOverrides" => %{"p1" => %{"defaultAutoPull" => true}}},
+        version
+      )
+
+    other = Path.join(dir, "other")
+    File.write!(Path.join(other, ".gitattributes"), "z.txt filter=broken\n")
+    File.write!(Path.join(other, "z.txt"), "z")
+    commit(other, "third")
+    git(other, ~w(push -q origin main))
+
+    for {key, value} <- [smudge: "false", clean: "cat", required: "true"],
+        do: git(repo, ["config", "filter.broken.#{key}", value])
+
+    assert %{"local" => %{"hasWorkingTreeChanges" => false}} =
+             HalC2.Vcs.Watch.subscribe(repo, self())
+
+    log = ExUnit.CaptureLog.capture_log(fn -> :ok = HalC2.Projects.auto_pull() end)
+    assert log =~ "automatic pull of #{repo} failed"
+    assert head_message(repo) == "first"
+
+    assert_receive {:hal_c2_vcs, ^repo, %{"local" => %{"hasWorkingTreeChanges" => true} = local}},
+                   HalC2.Test.Wait.ms()
+
+    assert "second.txt" in Enum.map(local["workingTree"]["files"], & &1["path"])
+  end
+
   # The watcher's fetch pulls with a checkout's time limit (hal-c2#3394): a pull whose git
   # hangs is stopped, with what git started, and logged as failed.
   @tag timeout: 20_000

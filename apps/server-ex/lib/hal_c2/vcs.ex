@@ -1316,12 +1316,18 @@ defmodule HalC2.Vcs do
   a checkout's time limit (`worktree_timeout/0`) and the reads around it git status's;
   one that runs past its limit is stopped, with what it started, and is an error naming it.
   `opts` are the pull's `HalC2.Git.run/3`'s: an automatic pull is `unattended: true`.
+  The checkout's watcher reads it again either way: a pull that fails part-way has
+  changed files too (upstream #19686).
   """
   def pull(%{"cwd" => cwd}, opts \\ []) do
-    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
-      {:ok, pulled} -> pulled
-      {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
-    end
+    pulled =
+      case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
+        {:ok, pulled} -> pulled
+        {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
+      end
+
+    changed(cwd)
+    pulled
   end
 
   defp do_pull(cwd, opts) do
@@ -1344,8 +1350,6 @@ defmodule HalC2.Vcs do
         before = head(cwd)
 
         with :ok <- pull_upstream(cwd, branch, before, opts) do
-          changed(cwd)
-
           upstream =
             case Git.ok(cwd, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) do
               {:ok, ref} -> String.trim(ref)
