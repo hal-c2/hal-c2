@@ -53,6 +53,31 @@ defmodule HalC2.RollbackWorktreeTest do
     end
   end
 
+  # The checkpoint a fork starts from has the place of the last run it was forked with.
+  describe "a fork outside git" do
+    setup %{context: context} do
+      folder = Path.join(context.mc.home, "plain")
+      File.mkdir_p!(folder)
+      context = rewindable(context, %{"worktreePath" => folder}, 2)
+      context = World.fork_thread(context, "t1", "fork")
+      for n <- 3..5, do: write(context, n, "fork")
+      {:ok, context: context}
+    end
+
+    test "rewinds its conversation to a run of its own", %{context: context} do
+      assert {:ok, _} = rewind(context, 3, false, "fork")
+      done = "completed"
+      assert statuses(context, "fork") == [done, done, done, "rolled_back", "rolled_back"]
+      assert statuses(context) == [done, done]
+    end
+
+    test "rewinds its conversation to its start", %{context: context} do
+      assert {:ok, _} = rewind(context, 2, false, "fork")
+      assert statuses(context, "fork") == List.duplicate("rolled_back", 5)
+      assert statuses(context) == ~w(completed completed)
+    end
+  end
+
   describe "a worktree folder left without its checkout" do
     setup :worktree
 
@@ -160,13 +185,13 @@ defmodule HalC2.RollbackWorktreeTest do
     context
   end
 
-  defp write(context, n) do
+  defp write(context, n, thread \\ "t1") do
     assert %{"status" => "completed"} =
-             World.finish_turn(context, "t1", "write run-#{n}.txt", 15_000)
+             World.finish_turn(context, thread, "write run-#{n}.txt", 15_000)
   end
 
-  defp rewind(context, ordinal, files?) do
-    id = World.thread_id(context, "t1")
+  defp rewind(context, ordinal, files?, thread \\ "t1") do
+    id = World.thread_id(context, thread)
     scope = Checkpoint.scope_id(id)
 
     HalC2.Orchestration.dispatch(%{
@@ -178,8 +203,8 @@ defmodule HalC2.RollbackWorktreeTest do
     })
   end
 
-  defp statuses(context) do
-    World.state(context, "t1")
+  defp statuses(context, thread \\ "t1") do
+    World.state(context, thread)
     |> StreamState.list("run")
     |> Enum.sort_by(& &1["ordinal"])
     |> Enum.map(& &1["status"])

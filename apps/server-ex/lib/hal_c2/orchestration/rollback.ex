@@ -411,7 +411,7 @@ defmodule HalC2.Orchestration.Rollback do
       Enum.any?(runs, &(&1["status"] in @active)) ->
         {:error, @own_turn}
 
-      not target?(checkpoint, runs, restores?(command)) ->
+      not target?(state, checkpoint, runs, restores?(command)) ->
         {:error, "Checkpoint #{command["checkpointId"]} cannot be restored."}
 
       scope == nil or scope["id"] != command["scopeId"] ->
@@ -427,7 +427,7 @@ defmodule HalC2.Orchestration.Rollback do
         {:error, refusal}
 
       true ->
-        target = run_ordinal(checkpoint)
+        target = run_ordinal(state, checkpoint, runs)
         later = Enum.filter(runs, &(&1["ordinal"] > target and &1["status"] in @finished))
         ordinals = MapSet.new(later, & &1["ordinal"])
 
@@ -498,19 +498,40 @@ defmodule HalC2.Orchestration.Rollback do
   # Whether a rewind can go back to `checkpoint`: to the start, or to a run still standing.
   # Restoring files needs the files it saved; the conversation alone does without, as
   # outside git, where no checkpoint has any (upstream #18379).
-  defp target?(nil, _runs, _restore), do: false
-  defp target?(%{"status" => "stale"}, _runs, _restore), do: false
-  defp target?(%{"status" => status}, _runs, true) when status != "ready", do: false
+  defp target?(_state, nil, _runs, _restore), do: false
+  defp target?(_state, %{"status" => "stale"}, _runs, _restore), do: false
+  defp target?(_state, %{"status" => status}, _runs, true) when status != "ready", do: false
 
-  defp target?(checkpoint, runs, _restore) do
-    ordinal = run_ordinal(checkpoint)
+  defp target?(state, checkpoint, runs, _restore) do
+    ordinal = run_ordinal(state, checkpoint, runs)
     ordinal == 0 or Enum.any?(runs, &(&1["ordinal"] == ordinal and &1["status"] in @finished))
   end
 
-  # The run a checkpoint was taken after. One without files is recorded over by the next
-  # run's baseline (`HalC2.Checkpoint.baselines/6`), which names no run but has its place.
-  defp run_ordinal(checkpoint),
-    do: checkpoint["appRunOrdinal"] || checkpoint["ordinalWithinScope"] || 0
+  # The run a checkpoint was taken after, 0 for the thread's start. A baseline names none
+  # (`HalC2.Checkpoint.baselines/6`): it was taken after the last run begun by its place,
+  # whose own checkpoint it was recorded over when that had no files. A fork's start has
+  # the place of the last run it was forked with, which is not a run of its own.
+  defp run_ordinal(_state, %{"appRunOrdinal" => ordinal}, _runs) when is_integer(ordinal),
+    do: ordinal
+
+  defp run_ordinal(state, checkpoint, runs) do
+    place = checkpoint["ordinalWithinScope"] || 0
+
+    last =
+      runs
+      |> Enum.filter(&(&1["ordinal"] <= place and &1["status"] not in ~w(queued cancelled)))
+      |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+
+    if last != nil and own_run?(state, last, checkpoint["scopeId"]),
+      do: last["ordinal"],
+      else: 0
+  end
+
+  # Not one copied into the thread by a fork, whose node keeps the scope of its source.
+  defp own_run?(state, run, scope_id) do
+    node = run["rootNodeId"] && StreamState.fetch(state, "node", run["rootNodeId"])
+    node["checkpointScopeId"] in [nil, scope_id]
+  end
 
   # The native thread a Codex rewind works in, the turns it drops there and, when that
   # is not the provider thread's current one, the first run held there (`since`). A
