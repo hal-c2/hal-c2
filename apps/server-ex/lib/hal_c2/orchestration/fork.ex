@@ -16,6 +16,11 @@ defmodule HalC2.Orchestration.Fork do
   # thread was imported with (`imported?/3`).
   @history ~w(run-attempt node message turn-item plan checkpoint mcp-app-context)
 
+  # Where the user put the source, what it waits for and where it is moving: none of it is
+  # the fork's, which starts like a new thread (upstream #28378).
+  @sources_own ~w(unsettledAt lastSnoozeWakeAt pinOrderKey activeOrderKey limitRecovery
+                  settleRequest watchesStoppedAt moving movedTo)
+
   @spec fork(map) :: :ok | {:error, String.t()}
   def fork(%{"sourceThreadId" => source_id, "targetThreadId" => target_id} = command) do
     # The turns a rewind dropped are no part of the history, recorded yet or not.
@@ -58,7 +63,7 @@ defmodule HalC2.Orchestration.Fork do
           "titleRegeneration" => nil
         })
         # The source's own run is what waits to continue again (`ContinuationRetry`).
-        |> Map.delete("continuationRetry")
+        |> Map.drop(["continuationRetry" | @sources_own])
         |> HalC2.RunUse.dropped()
         |> unwatched()
 
