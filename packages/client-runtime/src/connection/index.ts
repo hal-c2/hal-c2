@@ -1,5 +1,8 @@
+export { retryDelay, retryWithBackoff } from "./backoff.ts";
 export {
+  ConnectionBlockedError,
   ConnectionTransientError,
+  type ConnectionAttemptError,
   type PreparedConnection,
   PrimaryConnectionTarget,
   type SupervisorConnectionState,

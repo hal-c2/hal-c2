@@ -194,7 +194,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #23314: a reconnect that replaced the session left the branch list stale until the
   # next connection change.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: The branch list is read again after a reconnect
     Given the user has the branch list of "shop" open
     And a branch was created on the machine while the client was disconnected

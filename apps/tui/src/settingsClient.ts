@@ -27,7 +27,12 @@ import {
   WS_METHODS,
 } from "@hal-c2/contracts";
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
-import { type RpcSession, subscribe } from "@hal-c2/client-runtime/rpc";
+import {
+  EnvironmentRpcUnavailableError,
+  readAcrossDrops,
+  type RpcSession,
+  subscribe,
+} from "@hal-c2/client-runtime/rpc";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -66,6 +71,15 @@ export interface TuiSettingsClient {
    * when omitted. Rejects with the MC's message.
    */
   readonly mcCall: <T = unknown>(
+    method: string,
+    payload: unknown,
+    environmentId?: string,
+  ) => Promise<T>;
+  /**
+   * `mcCall` for a read a page shows as loading: without a connection, or when it is lost
+   * before the answer, the read waits for the next one instead of failing.
+   */
+  readonly mcRead: <T = unknown>(
     method: string,
     payload: unknown,
     environmentId?: string,
@@ -269,26 +283,27 @@ export function makeTuiSettingsClient(
         );
       }),
     );
+  const callMc = <T>(method: string, payload: unknown, environmentId?: string) =>
+    Effect.gen(function* () {
+      const supervisor = yield* EnvironmentSupervisor;
+      const session = yield* SubscriptionRef.get(supervisor.session);
+      if (Option.isNone(session)) {
+        return yield* new EnvironmentRpcUnavailableError({
+          environmentId: supervisor.target.environmentId,
+          message: `${supervisor.target.label} is not connected.`,
+        });
+      }
+      const call = session.value.callEnvironment;
+      if (!call) {
+        return yield* Effect.fail(new Error("This server cannot be changed from here."));
+      }
+      return (yield* call(environmentId ?? supervisor.target.environmentId, method, payload)) as T;
+    });
   return {
-    mcCall: <T>(method: string, payload: unknown, environmentId?: string) =>
-      runtime.runPromise(
-        Effect.gen(function* () {
-          const supervisor = yield* EnvironmentSupervisor;
-          const session = yield* SubscriptionRef.get(supervisor.session);
-          if (Option.isNone(session)) {
-            return yield* Effect.fail(new Error(`${supervisor.target.label} is not connected.`));
-          }
-          const call = session.value.callEnvironment;
-          if (!call) {
-            return yield* Effect.fail(new Error("This server cannot be changed from here."));
-          }
-          return (yield* call(
-            environmentId ?? supervisor.target.environmentId,
-            method,
-            payload,
-          )) as T;
-        }),
-      ),
+    mcCall: (method, payload, environmentId) =>
+      runtime.runPromise(callMc(method, payload, environmentId)),
+    mcRead: (method, payload, environmentId) =>
+      runtime.runPromise(readAcrossDrops(callMc(method, payload, environmentId))),
     getSessionScopes: async () => {
       const prepared = await runtime.runPromise(
         Effect.gen(function* () {
