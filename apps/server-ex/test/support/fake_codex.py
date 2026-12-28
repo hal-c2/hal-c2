@@ -320,6 +320,19 @@ def print_output(ctx, turn_id, size):
     send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "aggregatedOutput": "kept output\n", "exitCode": 0}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
+# Runs a command that prints each of `writes`, waiting at the gate "write-N" before the
+# Nth (from 1) of the later ones and at "written" before it ends with all it printed.
+def print_writes(ctx, turn_id, writes):
+    item = {"type": "commandExecution", "id": "cmd-writes", "command": "make", "status": "inProgress"}
+    send({"method": "item/started", "params": {**ctx, "item": item}})
+    for n, write in enumerate(writes):
+        if n > 0:
+            gate(f"write-{n}")
+        send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": item["id"], "delta": write}})
+    gate("written")
+    send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "aggregatedOutput": "".join(writes), "exitCode": 0}}})
+    send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
+
 # "say A | B" answers with one assistant message per part and ends the turn.
 def say(ctx, text):
     for i, part in enumerate(text[4:].split(" | ")):
@@ -739,6 +752,10 @@ for line in sys.stdin:
         if text.startswith("print output "):
             print_output(ctx, turn_id, int(text.split()[2]))
             continue
+        # 'print writes ["A", "B"]' runs a command that prints A, then B when its gate opens.
+        if text.startswith("print writes "):
+            print_writes(ctx, turn_id, json.loads(text[len("print writes "):]))
+            continue
         if "answer from gate" in text:
             named = re.search(r"answer from gate file (\S+)", text)
             threading.Thread(target=answer_from_gate, args=(ctx, turn_id, named.group(1) if named else "answer"), daemon=True).start()
@@ -914,6 +931,13 @@ for line in sys.stdin:
             # "... that draws": Codex makes the subagent an image.
             if "that draws" in text:
                 fake_codex_images.drawn(send, child, "child-drawing")
+            # "... that captures a page": an MCP tool returns the subagent text and an image.
+            if "that captures a page" in text:
+                capture = {"type": "mcpToolCall", "id": "child-capture", "server": "browser", "tool": "capture", "arguments": {}}
+                send({"method": "item/started", "params": {**child, "item": {**capture, "status": "inProgress"}}})
+                send({"method": "item/completed", "params": {**child, "item": {**capture, "status": "completed", "result": {"content": [
+                    {"type": "text", "text": "The page."},
+                    {"type": "image", "data": fake_codex_images.PNG_DATA, "mimeType": "image/png"}]}}}})
             # "... that sets a goal": once the gate file "goal" exists, the subagent sets its goal.
             if "that sets a goal" in text:
                 gate("goal")

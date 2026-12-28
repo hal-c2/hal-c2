@@ -35,6 +35,85 @@ defmodule HalC2.Steps.Settings.Usage do
     }
   }
 
+  # --- saved totals ---------------------------------------------------------------
+
+  step "the MC has a completed usage scan saved from earlier", context do
+    context = usage(context)
+    write(claude_dir(context), "a.jsonl", claude_line(1, 100))
+    context = summary(context)
+
+    # Since then the MC restarted and a transcript grew.
+    stop_supervised(HalC2.Usage)
+    write(claude_dir(context), "b.jsonl", claude_line(2, 30))
+    Mc.ensure(HalC2.Usage)
+    Map.put(context, :saved, context.summary)
+  end
+
+  # Every scan waits at its start until the last step, so what is answered before that did
+  # not wait for one.
+  step "the user opens the Usage page or switches the time period", context do
+    test = self()
+
+    World.put_app_env(:usage_scan_gate, fn ->
+      send(test, {:usage_scan, self()})
+
+      receive do
+        :usage_scan_go -> :ok
+      after
+        60_000 -> :ok
+      end
+    end)
+
+    opened = summary(context, %{"provisional" => true})
+    yesterday = Date.to_iso8601(yesterday())
+
+    switched =
+      summary(opened, %{
+        "provisional" => true,
+        "sinceDay" => yesterday,
+        "untilDay" => yesterday
+      })
+
+    Map.merge(switched, %{opened: opened.summary, switched: switched.summary})
+  end
+
+  step "the saved cost and token totals appear immediately while sources are marked refreshing",
+       context do
+    refute_received {:usage_scan, _}
+    assert [%{"totals" => %{"outputTokens" => 100}, "costUsd" => cost}] = context.saved["buckets"]
+    assert_in_delta cost, 10 * 0.000003 + 100 * 0.000015, 1.0e-12
+
+    for shown <- [context.opened, context.switched] do
+      assert shown["buckets"] == context.saved["buckets"]
+      claude = Enum.find(shown["sources"], &(&1["fingerprint"]["provider"] == "claude"))
+      assert claude["refreshing"] == true
+      # Codex and Grok have no history folder here, so nothing of theirs is read again.
+      assert Enum.all?(shown["sources"], &(&1["refreshing"] || &1["status"] == "missing"))
+    end
+
+    context
+  end
+
+  step "the figures update to exact totals once the background scan finishes", context do
+    id = System.unique_integer([:positive])
+    environment = context.mc.environment
+
+    client =
+      context
+      |> World.client()
+      |> Mc.rpc(environment, id, "server.getUsageSummary", period())
+
+    assert_receive {:usage_scan, usage}, 30_000
+    send(usage, :usage_scan_go)
+    {%{"t" => "rpc.result", "result" => exact}, client} = Mc.await(client, &(&1["id"] == id))
+    context = World.put_client(context, client)
+
+    assert [%{"totals" => %{"outputTokens" => 130}, "costUsd" => cost}] = exact["buckets"]
+    assert_in_delta cost, 20 * 0.000003 + 130 * 0.000015, 1.0e-12
+    refute Enum.any?(exact["sources"], & &1["refreshing"])
+    context
+  end
+
   # --- history -------------------------------------------------------------------
 
   step "Codex, Claude Code and Grok have session history on the machine", context do
@@ -668,20 +747,20 @@ defmodule HalC2.Steps.Settings.Usage do
   end
 
   defp summary(context, input \\ %{}) do
+    {{:ok, summary}, context} =
+      World.call(context, "server.getUsageSummary", Map.merge(period(), input))
+
+    Map.put(context, :summary, summary)
+  end
+
+  defp period do
     today = Date.utc_today()
 
-    input =
-      Map.merge(
-        %{
-          "sinceDay" => Date.to_iso8601(Date.add(today, -3)),
-          "untilDay" => Date.to_iso8601(Date.add(today, 1)),
-          "timeZone" => "UTC"
-        },
-        input
-      )
-
-    {{:ok, summary}, context} = World.call(context, "server.getUsageSummary", input)
-    Map.put(context, :summary, summary)
+    %{
+      "sinceDay" => Date.to_iso8601(Date.add(today, -3)),
+      "untilDay" => Date.to_iso8601(Date.add(today, 1)),
+      "timeZone" => "UTC"
+    }
   end
 
   defp claude_dir(context), do: Path.join([context.usage.claude, "projects", "proj"])
