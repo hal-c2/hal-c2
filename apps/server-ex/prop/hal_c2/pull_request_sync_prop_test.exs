@@ -1380,12 +1380,26 @@ defmodule HalC2.PullRequestSyncPropTest do
      |> Enum.sort(), links_shown()}
   end
 
-  # As `asked/1`, of a `fun` that changes nothing a client is told of.
+  # As `asked/1`, of a `fun` that changes nothing a client is told of. The one exception is
+  # a write to a thread with a damaged link (`damage/1`): it leaves that link out, so the
+  # linked threads, refused until then, are there to read, and a client is told once.
   defp quietly(fun) do
+    damaged = damaged()
     result = asked(fun)
     told = Process.get({__MODULE__, :told})
-    if told > 0, do: raise("a client was told #{told} times to read again for nothing")
+    healed = length(damaged -- damaged())
+
+    if told > healed,
+      do: raise("a client was told #{told} times to read again, #{healed} of them for a reason")
+
     result
+  end
+
+  defp damaged do
+    for thread <- @threads,
+        Process.get({__MODULE__, thread}),
+        not HalC2.Projection.PullRequests.readable?(links(thread)),
+        do: thread
   end
 
   # Reads the linked threads again if the client was told to, and checks that it shows what
