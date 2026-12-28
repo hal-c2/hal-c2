@@ -387,6 +387,8 @@ import {
   SpaceImageResult,
   SpaceCommentResult,
   SpaceCreateInput,
+  SpaceDeckAgentResult,
+  SpaceDeckAskAgentInput,
   SpaceDeckCreateFromPageInput,
   SpaceDeckCreateInput,
   SpaceDeckDeleteResult,
@@ -723,6 +725,9 @@ export const WS_METHODS = {
   spaceDeckTrash: "space.deck.trash",
   spaceDeckRestore: "space.deck.restore",
   spaceDeckDelete: "space.deck.delete",
+  spaceDeckAskAgent: "space.deck.askAgent",
+  spaceDeckStopAgent: "space.deck.stopAgent",
+  spaceDeckDismissAgent: "space.deck.dismissAgent",
   spaceSlideInsert: "space.slide.insert",
   spaceSlideUpdate: "space.slide.update",
   spaceSlideMove: "space.slide.move",
@@ -2506,6 +2511,24 @@ const WsSpaceDeckRestoreRpc = Rpc.make(WS_METHODS.spaceDeckRestore, {
   error: SpaceRpcError,
 });
 
+const WsSpaceDeckAskAgentRpc = Rpc.make(WS_METHODS.spaceDeckAskAgent, {
+  payload: SpaceDeckAskAgentInput,
+  success: SpaceDeckAgentResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckStopAgentRpc = Rpc.make(WS_METHODS.spaceDeckStopAgent, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckAgentResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckDismissAgentRpc = Rpc.make(WS_METHODS.spaceDeckDismissAgent, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckDeleteResult,
+  error: SpaceRpcError,
+});
+
 const WsSpaceDeckDeleteRpc = Rpc.make(WS_METHODS.spaceDeckDelete, {
   payload: SpaceDeckRef,
   success: SpaceDeckDeleteResult,
@@ -2857,6 +2880,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceDeckTrashRpc,
   WsSpaceDeckRestoreRpc,
   WsSpaceDeckDeleteRpc,
+  WsSpaceDeckAskAgentRpc,
+  WsSpaceDeckStopAgentRpc,
+  WsSpaceDeckDismissAgentRpc,
   WsSpaceSlideInsertRpc,
   WsSpaceSlideUpdateRpc,
   WsSpaceSlideMoveRpc,

@@ -29,6 +29,7 @@ import {
   RuntimeRequestId,
   ScheduledTaskId,
   SpaceId,
+  SpaceDeckId,
   SpacePageId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -384,6 +385,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
   /** The page this thread's agent was asked from (`space.page.askAgent`). */
   spacePage: Schema.optional(Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId })),
+  /** The slide deck this thread's agent was asked on (`space.deck.askAgent`). */
+  spaceDeck: Schema.optional(Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId })),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   lineage: OrchestrationV2AppThreadLineage,
