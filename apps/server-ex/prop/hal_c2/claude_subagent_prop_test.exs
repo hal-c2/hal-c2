@@ -143,6 +143,24 @@ defmodule HalC2.ClaudeSubagentPropTest do
     ])
   end
 
+  # As rare above: a subagent of an older MC's takes the first model a message of its names,
+  # unless its launch named one.
+  test "a subagent of an older MC's shows the first model it is known to run on" do
+    replay([
+      {:start_agent, ["a1", nil]},
+      {:start_agent, ["a2", "claude-opus-4-6"]},
+      {:older_mc, ["a1"]},
+      {:older_mc, ["a2"]},
+      {:agent_replies_on, ["a1", 1, "<synthetic>"]},
+      {:check, []},
+      {:agent_replies_on, ["a1", 2, "claude-haiku-4-5"]},
+      {:agent_replies_on, ["a2", 3, "claude-haiku-4-5"]},
+      {:check, []},
+      {:agent_replies_on, ["a1", 4, "claude-opus-4-6"]},
+      {:check, []}
+    ])
+  end
+
   # Runs `calls` against the model.
   defp replay(calls) do
     start()
@@ -340,7 +358,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
           {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_replies_on, [oneof(running), n, model()]}},
-          {1, {:call, __MODULE__, :older_mc, [oneof(running)]}},
+          {2, {:call, __MODULE__, :older_mc, [oneof(running)]}},
           {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_opens, [oneof(running), n]}},
           {1, {:call, __MODULE__, :fork_note, [oneof(running)]}}
