@@ -448,6 +448,11 @@ export const ThreadPullRequestLink = Schema.Struct({
       rebaseHead: Schema.optional(Schema.String),
       // The link's last accessRefused the thread heard.
       accessRefused: Schema.optional(IsoDateTime),
+      // The end the thread was told of, while the pull request stays so: its watch is over.
+      endTold: Schema.optional(PullRequestState),
+      // The wakes in a row that brought only comments, and whether they ended the watch.
+      commentWakes: Schema.optional(NonNegativeInt),
+      onlyComments: Schema.optional(Schema.Boolean),
     }),
   ),
   // The kinds of news that wake the thread (subscribe_pull_request); absent is every

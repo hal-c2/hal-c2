@@ -936,12 +936,7 @@ defmodule HalC2.Orchestration do
           true ->
             changed =
               if Map.has_key?(command, "drop"),
-                do:
-                  Wakes.resubscribe(
-                    link,
-                    Wakes.subscribed(link) -- (drop || Wakes.events()),
-                    Wakes.passing?(link)
-                  ),
+                do: Wakes.unsubscribe(link, drop),
                 else: Wakes.resubscribe(link, notify, command["notifyPassing"] == true)
 
             fields =

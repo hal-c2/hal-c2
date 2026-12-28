@@ -1759,6 +1759,38 @@ defmodule HalC2.Orchestration.DelegationTest do
                links("p")
     end
 
+    test "hands on a watch that ended for bringing only comments, one the agent ended not" do
+      :ok = delegate("completed")
+      :ok = link_child()
+      [link] = links("c")
+      stopped = Map.put(@heard, "onlyComments", true)
+      ended = Map.merge(link, %{"notify" => ["checks"], "heard" => stopped})
+
+      dropped =
+        link |> Map.delete("notifyPassing") |> Map.merge(%{"number" => 8, "notify" => []})
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          thread("c", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"},
+            "pullRequests" => [ended, dropped]
+          })
+        ])
+
+      assert Delegation.reconcile("p") == 1
+      assert links("c") == []
+
+      assert [
+               %{
+                 "number" => 7,
+                 "notify" => ["checks"],
+                 "notifyPassing" => true,
+                 "heard" => @heard
+               },
+               %{"number" => 8, "notify" => []}
+             ] = Enum.sort_by(links("p"), & &1["number"])
+    end
+
     # Found by prop/hal_c2/delegation_prop_test.exs: with every run rolled back no
     # run speaks for the child, yet its links are handed over, so the result names them.
     test "names it when the boot settles a task whose runs were all rolled back" do
