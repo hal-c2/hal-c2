@@ -1326,7 +1326,7 @@ Feature: The thread list
     Then the older thread keeps its place
 
   # Upstream #33873: last user message sort ignores agent-posted messages.
-  @mc @shared @backlog-mc @backlog-mobile @backlog-tui
+  @mc @shared @backlog-mobile
   Scenario: A thread with only agent notices sorts by creation time
     Given the user has never written in a thread that received agent notices
     When the user orders threads by last user message
@@ -1354,7 +1354,7 @@ Feature: The thread list
 
   # Upstream #33042: imported threads that had never run a turn sat in the Working shelf
   # labelled Waiting instead of staying settled.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: Imported threads that never ran do not sit in the Working shelf as Waiting
     Given a thread was imported from an external session and has never run a turn in HAL-C2
     When the user views the sidebar thread list

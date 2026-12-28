@@ -17,6 +17,7 @@ import {
   threadRows,
 } from "../threadUi.ts";
 import { pressKey, snapshot, typeText, type World } from "../world.ts";
+import { rowFromMc } from "./threads-lifecycle.steps.ts";
 
 const MINUTE_MS = 60_000;
 /** Later than every thread's creation, so a run or a message "now" sorts after it. */
@@ -187,18 +188,18 @@ step("threads are ordered by the user's last message", async (ctx: OrderWorld) =
  * A row's message times as the MC sends them (HalC2.Projection.Shell): a wake is stored
  * under the user role, so it moves the latest message but not the latest the user wrote.
  */
-function messageTimes(times: { user: string; any: string }) {
+function messageTimes(times: { user: string | null; any: string }) {
   const { latestUserMessageAt, latestUserAuthoredMessageAt } = presentTuiThreadShell({
     status: "idle",
     latestRunId: null,
     activeProviderThreadId: null,
     pendingRuntimeRequest: null,
-    createdAt: DateTime.makeUnsafe(times.user),
+    createdAt: DateTime.makeUnsafe(times.any),
     updatedAt: DateTime.makeUnsafe(times.any),
     archivedAt: null,
     settledAt: null,
     latestUserMessageAt: DateTime.makeUnsafe(times.any),
-    latestUserAuthoredMessageAt: DateTime.makeUnsafe(times.user),
+    latestUserAuthoredMessageAt: times.user && DateTime.makeUnsafe(times.user),
   } as unknown as OrchestrationV2ThreadShell);
   return { latestUserMessageAt, latestUserAuthoredMessageAt };
 }
@@ -218,4 +219,78 @@ step("the older thread keeps its place", async (ctx: OrderWorld) => {
   const screen = await snapshot(ctx);
   expect(screen.indexOf("Newer")).toBeGreaterThanOrEqual(0);
   expect(screen.indexOf("Older")).toBeGreaterThan(screen.indexOf("Newer"));
+});
+
+step(
+  "the user has never written in a thread that received agent notices",
+  async (ctx: OrderWorld) => {
+    await ui(ctx);
+    change(ctx, () => {
+      // Made between the two messages the user wrote, and told of something after both.
+      addThread(ctx, "Written before", {
+        ...BUSY,
+        ...messageTimes({ user: at(10), any: at(10) }),
+      });
+      addThread(ctx, "Only notices", {
+        ...BUSY,
+        createdAt: at(20),
+        updatedAt: at(90),
+        ...messageTimes({ user: null, any: at(90) }),
+      });
+      addThread(ctx, "Written after", {
+        ...BUSY,
+        ...messageTimes({ user: at(30), any: at(30) }),
+      });
+    });
+  },
+);
+
+step("the user orders threads by last user message", async (ctx: OrderWorld) => {
+  await turnOn(ctx);
+  await openWorking(ctx);
+});
+
+step("that thread sorts by when it was created", async (ctx: OrderWorld) => {
+  const order = ["Written after", "Only notices", "Written before"];
+  expect(workingTitles(ctx)).toEqual(order);
+  const screen = await snapshot(ctx);
+  const drawn = order.map((title) => screen.indexOf(title));
+  expect(drawn[0]).toBeGreaterThanOrEqual(0);
+  expect(drawn).toEqual(drawn.toSorted((a, b) => a - b));
+});
+
+// --- Imported threads ------------------------------------------------------------
+
+step(
+  "a thread was imported from an external session and has never run a turn in HAL-C2",
+  async (ctx: World) => {
+    await ui(ctx);
+    change(ctx, () => {
+      addThread(ctx, "Imported");
+      // It holds the provider's session and no run of HAL-C2's.
+      const row = rowFromMc(ctx, "Imported", {
+        status: "idle",
+        latestRunId: null,
+        activeRunId: null,
+        activityRunStatus: null,
+        latestRunRequestedAt: null,
+        latestRunStartedAt: null,
+      });
+      expect(row.latestTurn).toBeNull();
+      expect(row.session).not.toBeNull();
+      Object.assign(threadNamed(ctx, "Imported"), row);
+    });
+  },
+);
+
+step("the user views the sidebar thread list", turnOn);
+
+step("the imported thread does not appear in the Working shelf as Waiting", async (ctx: World) => {
+  const row = listedRow(ctx, "Imported");
+  expect(row?.thread.section).toBe("active");
+  expect(row?.thread.statusLabel).toBeNull();
+  expect(headers(ctx).some((header) => header.section === "working")).toBe(false);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Imported");
+  expect(screen).not.toMatch(/Working|Waiting/);
 });

@@ -7642,4 +7642,64 @@ defmodule HalC2.Steps.Threads do
     assert by_last_user_message(context) == context.order
     context
   end
+
+  # What the row gives the clients to order by when the user never wrote: no time of its
+  # own, so the thread's creation stands.
+  step "the user has never written in a thread that received agent notices", context do
+    context =
+      context
+      |> World.create_thread("Written before", "shop")
+      |> World.create_thread("Only notices", "shop")
+      |> World.create_thread("Written after", "shop")
+      |> World.add_message("Written before", "user", "tax", World.iso_from_now(-3_600_000))
+      |> World.add_message("Written after", "user", "cart", World.iso_from_now(3_600_000))
+
+    noticed = World.iso_from_now(7_200_000)
+
+    context =
+      World.add_message(context, "Only notices", "user", "the task finished", noticed, %{
+        "createdBy" => "agent",
+        "providerWake" => true
+      })
+
+    # The row has taken the notice in, under the user role.
+    World.await_row(World.thread_id(context, "Only notices"), & &1["latestUserMessageAt"])
+    context
+  end
+
+  step "the user orders threads by last user message", context do
+    rows =
+      for title <- ["Written before", "Only notices", "Written after"] do
+        wrote? = title != "Only notices"
+
+        World.await_row(World.thread_id(context, title), fn row ->
+          not wrote? or row["latestUserAuthoredMessageAt"]
+        end)
+      end
+
+    order =
+      Enum.sort_by(
+        rows,
+        &DateTime.to_unix(
+          time(&1["latestUserAuthoredMessageAt"] || &1["createdAt"]),
+          :microsecond
+        ),
+        :desc
+      )
+
+    Map.merge(context, %{rows: rows, order: Enum.map(order, & &1["title"])})
+  end
+
+  step "that thread sorts by when it was created", context do
+    row = Enum.find(context.rows, &(&1["title"] == "Only notices"))
+    assert row["latestUserAuthoredMessageAt"] == nil
+    assert row["createdAt"]
+    assert context.order == ["Written after", "Only notices", "Written before"]
+    context
+  end
+
+  defp time(iso) do
+    {:ok, time, _} = DateTime.from_iso8601(iso)
+    time
+  end
 end
