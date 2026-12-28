@@ -116,6 +116,15 @@ def markers_before(uid):
         uid = by_uuid[uid].get("parentUuid")
     return found
 
+# FAKE_CLAUDE_RESUME_FAILS_FILE: the next --resume ends at startup with the text of this file on
+# stderr, whatever became of the session, and takes the file away, so only one start does.
+resume_fails = os.environ.get("FAKE_CLAUDE_RESUME_FAILS_FILE")
+if resume_fails and "--resume" in sys.argv and os.path.exists(resume_fails):
+    with open(resume_fails) as f:
+        sys.stderr.write(f.read() + "\n")
+    os.remove(resume_fails)
+    sys.exit(1)
+
 if SESSIONS:
     folder = os.path.join(SESSIONS, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
     resume = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else None
