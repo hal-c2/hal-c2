@@ -77,6 +77,7 @@ Item {
                 flexGrow: 1
                 height: 1
                 focus: dock.auxMode === "ask"
+                masked: Shell.state.ask !== null && Shell.state.ask.secret === true
                 placeholderText: Shell.state.ask !== null ? Shell.state.ask.placeholder : ""
                 placeholderColor: Theme.colors.dim
                 cursorColor: Theme.colors.accent
@@ -431,6 +432,7 @@ Item {
                     { name: "kpenter", action: "submit" },
                     { name: "linefeed", action: "submit" }
                 ]
+                masked: dock.question.secret === true
                 placeholderText: dock.question.answerPlaceholder ?? ""
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text

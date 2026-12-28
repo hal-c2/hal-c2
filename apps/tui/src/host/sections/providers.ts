@@ -541,6 +541,7 @@ export function providersSection(host: SectionHost): SettingsSection {
             label: field.label,
             value: field.kind === "secret" ? "" : text,
             placeholder: field.description,
+            secret: field.kind === "secret",
           },
           (typed) => save(provider, field, typed),
         );
@@ -578,7 +579,12 @@ export function providersSection(host: SectionHost): SettingsSection {
         return;
       }
       host.ask(
-        { label: variable.name, value: variable.sensitive ? "" : variable.value, trim: false },
+        {
+          label: variable.name,
+          value: variable.sensitive ? "" : variable.value,
+          trim: false,
+          secret: variable.sensitive,
+        },
         (typed) =>
           saveVariable(provider, variable.name, {
             name: variable.name,
@@ -636,7 +642,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         id: "source-typed",
         label: "Type a value",
         value: current === null ? "current" : "",
-        run: () => host.ask({ label: name, value: "", trim: false }, saveTyped),
+        run: () => host.ask({ label: name, value: "", trim: false, secret: true }, saveTyped),
       },
     ];
     const sources = secretProvidersOf(settings);
