@@ -666,6 +666,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
   ) => () => void;
+  /**
+   * What the MC has under a thread id the list does not show: "missing" when it has no
+   * such thread or it was deleted. `environmentId` is the machine a link names ("" for none).
+   */
+  readonly findThread: (
+    threadId: ThreadId,
+    environmentId: string,
+  ) => Promise<"open" | "archived" | "missing">;
   /** Request the next bounded page of older turns for a live thread. */
   readonly loadOlderThreadTurns: (threadId: ThreadId) => boolean;
   /** Last-seen detail for a thread (from the warm cache), or null. Synchronous. */
@@ -1027,6 +1035,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           Stream.runForEach((value) => Effect.sync(() => onValue(value))),
         ),
       );
+      // The first value can answer what the caller was waiting for.
+      if (cancelled) runtime.runFork(Fiber.interrupt(fiber));
     });
     return () => {
       cancelled = true;
@@ -1038,6 +1048,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
   // Last-seen detail per thread, kept in sync by the UI subscription, so a
   // re-select can paint instantly (no blank) before the fresh value streams in.
   const latestThreads = new Map<string, OrchestrationThread>();
+  // Warm threads the MC had nothing for when it was asked: opened again, they are asked again.
+  const missingThreads = new Set<string>();
   let warmOrder = 0;
   let shellWarm: WarmSubscriptionRef<EnvironmentShellState> | null = null;
   // Monotonic id correlating a stacked-git-action's progress stream on the server.
@@ -1048,10 +1060,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     warmThreads.get(key)?.close();
     warmThreads.delete(key);
     latestThreads.delete(key);
+    missingThreads.delete(key);
   };
+
+  const hasNoThread = (state: EnvironmentThreadState): boolean =>
+    state.status === "deleted" || (state.status === "live" && Option.isNone(state.data));
 
   const acquireThread = (threadId: ThreadId): WarmSubscriptionRef<EnvironmentThreadState> => {
     const key = threadId as string;
+    if (missingThreads.has(key)) evictThread(key);
     const existing = warmThreads.get(key);
     if (existing) {
       existing.order = ++warmOrder;
@@ -1078,6 +1095,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 if (Option.isSome(state.data)) {
                   latestThreads.set(key, presentTuiThread(state.data.value));
                 }
+                if (hasNoThread(state)) missingThreads.add(key);
+                else missingThreads.delete(key);
                 if (state.status === "deleted") evictThread(key);
               }),
             ),
@@ -1196,6 +1215,18 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }
       });
     },
+
+    findThread: (threadId) =>
+      new Promise((resolve) => {
+        const stop = subscribeToWarmRef(acquireThread(threadId), (state) => {
+          const missing = hasNoThread(state);
+          // Held from before the connection dropped: the MC has not said yet.
+          if (!missing && state.status !== "live") return;
+          stop();
+          const thread = Option.getOrNull(state.data)?.thread;
+          resolve(missing ? "missing" : thread?.archivedAt ? "archived" : "open");
+        });
+      }),
 
     loadOlderThreadTurns: (threadId) => {
       runtime.runFork(

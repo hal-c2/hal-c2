@@ -545,8 +545,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   ) {
     if (item.kind === "synchronized") {
       yield* Ref.set(awaitingCompletion, false);
+      // Live without data: the MC has no such thread (yet).
       yield* SubscriptionRef.update(state, (current) =>
-        Option.isSome(current.data) && current.status !== "deleted" && Option.isNone(current.error)
+        current.status !== "deleted" && Option.isNone(current.error)
           ? { ...current, status: "live" as const, error: Option.none() }
           : current,
       );
@@ -555,6 +556,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     if (item.kind === "snapshot") {
       yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);
+      if (item.projection.thread.deletedAt !== null) {
+        yield* setDeleted();
+        return;
+      }
       const previous = (yield* SubscriptionRef.get(state)).history;
       const hasProgressiveHistory =
         item.historyCursor !== undefined ||

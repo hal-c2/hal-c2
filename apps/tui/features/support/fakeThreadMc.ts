@@ -101,6 +101,8 @@ export interface FakeThreadMc {
   readonly subs: StreamSub[];
   /** The newest sequence in the log. */
   readonly head: number;
+  /** How many subscriptions follow the thread now. */
+  readonly live: number;
   /** A socket URL, or a failure while the MC cannot be reached. */
   mintSocketUrl(): Promise<string>;
   /**
@@ -271,6 +273,7 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
         if (frame.t === "unsub") {
           for (const entry of live)
             if (entry.ws === ws && entry.id === frame.id) live.delete(entry);
+          changed();
         }
         if (frame.t !== "sub" || typeof frame.id !== "number") return;
         const shape = frame.shape as Entity;
@@ -296,6 +299,9 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     subs,
     get head() {
       return head();
+    },
+    get live() {
+      return live.size;
     },
     mintSocketUrl: async () => {
       if (unreachable) throw new Error("the MC cannot be reached");

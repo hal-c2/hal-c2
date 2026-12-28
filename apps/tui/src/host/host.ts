@@ -1613,7 +1613,9 @@ export function createHost(options: HostOptions): Host {
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
         setMode("compose");
-        store.select({ kind: "thread", id: idFromKey(key) });
+        // A thread a link found before the list has it stays open until the list does.
+        if (payloadField(payload, "unlisted") === true) store.openMade(idFromKey(key));
+        else store.select({ kind: "thread", id: idFromKey(key) });
         return true;
       }
       case "thread.next":

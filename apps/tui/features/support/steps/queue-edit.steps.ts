@@ -5,9 +5,9 @@ import { expect } from "bun:test";
 import type {
   ChatAttachment,
   KnownComposerContextRecord,
-  OrchestrationShellSnapshot,
   OrchestrationThread,
 } from "@hal-c2/contracts";
+import type { OrchestrationShellSnapshot } from "../../../src/connection.ts";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 
 import { step } from "../../steps.ts";
@@ -184,9 +184,8 @@ step(
 );
 
 step("the thread keeps its chosen model and mode", (ctx: EditWorld) => {
-  expect({ model: composer(ctx).selectedModel, mode: composer(ctx).interactionMode }).toEqual(
-    ctx.choice!,
-  );
+  const { selectedModel: model, interactionMode: mode } = composer(ctx);
+  expect({ model, mode: mode as string }).toEqual(ctx.choice!);
 });
 
 // --- Files on another machine --------------------------------------------------------------

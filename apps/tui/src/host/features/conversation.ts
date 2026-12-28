@@ -1,10 +1,10 @@
-import type { AssistantCitation } from "@hal-c2/contracts";
+import type { AssistantCitation, ThreadId } from "@hal-c2/contracts";
 
 import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
 import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
-import { parseThreadLink } from "../../threadLinks.ts";
+import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
@@ -52,6 +52,8 @@ export function filePaths(text: string): string[] {
   }
   return [...paths];
 }
+
+const ARCHIVED = "That thread is archived: open it from the archive.";
 
 /**
  * What the user takes out of the conversation: a message's text to the
@@ -180,15 +182,33 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * `located`, the machine the link names is where it lived, not where to look.
    * One that moved to a machine this terminal cannot reach is not listed, but
    * the cluster knows where it went (`movedAway`), and the user is told; one on a
-   * machine still loading its list is not listed yet either, and says so.
+   * machine still loading its list is not listed yet either, and says so. Any other
+   * thread the list does not have may be just made: its MC is asked. A link opens no
+   * archived thread; the archive does.
    */
+  let looking = 0;
+  const lookForThread = async (link: ThreadLink) => {
+    const look = ++looking;
+    const from = kit.store.getState().selection;
+    kit.status("Looking for the thread…", "busy");
+    const found = await kit.client.findThread(link.threadId as ThreadId, link.environmentId);
+    // The user followed another link, or went elsewhere, while the MC was asked.
+    if (look !== looking || kit.store.getState().selection !== from) return;
+    if (found === "archived") return kit.status(ARCHIVED, "warning");
+    if (found === "missing") return kit.status("Thread no longer available.", "warning");
+    kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
+    kit.status("Thread opened.", "success");
+  };
+
   const openThreadLink = (url: string): boolean => {
     const link = parseThreadLink(url);
     if (!link) return false;
     const shell = kit.store.getState().shell;
-    const listed = shell?.threads.some((row) => row.id === link.threadId);
+    const listed = shell?.threads.find((row) => row.id === link.threadId);
     const away = shell?.movedAway?.find((row) => row.id === link.threadId)?.movedTo;
-    if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
+    looking++;
+    if (listed?.archivedAt) kit.status(ARCHIVED, "warning");
+    else if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
     else if (away) {
       // A machine that is connected but has sent no list yet will list it in a moment.
       const loading = shell?.machines?.some(
@@ -200,7 +220,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else kit.status("Thread no longer available.", "warning");
+    } else void kit.track(lookForThread(link));
     return true;
   };
 
