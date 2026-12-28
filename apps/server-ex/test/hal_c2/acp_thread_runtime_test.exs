@@ -738,6 +738,40 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   end
 
   # Upstream #25704.
+  test "Mistral Vibe's retries count up on one row", %{work: work, dir: dir} do
+    thread_id = registry_thread(work, dir, "mistral-vibe", "full-access")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_statuses(thread_id, ["running"])
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    %{conn: conn, session_id: session} = :sys.get_state(runtime)
+
+    retried = fn session, detail ->
+      params = %{"sessionId" => session, "category" => "server_error", "detail" => detail}
+      send(runtime, {:json_rpc, conn, {:notification, "_session/retrying", params}})
+      :sys.get_state(runtime)
+
+      for %{"type" => "error"} = item <- StreamState.list(current(thread_id), "turn-item"),
+          do: {item["retry"]["attempt"], item["failure"]["message"]}
+    end
+
+    assert retried.(session, "Overloaded.") == [{1, "Overloaded."}]
+    assert retried.("another", "Not ours.") == [{1, "Overloaded."}]
+    assert retried.(session, "Still overloaded.") == [{2, "Still overloaded."}]
+  end
+
+  test "a turn the agent cancels keeps its checkpoint", %{work: work, dir: dir} do
+    thread_id = registry_thread(work, dir, "acme", "full-access")
+    {:ok, _} = send_message(thread_id, "m1", "stop because cancelled")
+    [run] = await_statuses(thread_id, ["cancelled"])
+
+    assert [%{"status" => "ready"}] =
+             for(
+               %{"runId" => id} = checkpoint <- StreamState.list(current(thread_id), "checkpoint"),
+               id == run["id"],
+               do: checkpoint
+             )
+  end
+
   test "a session notice is an item of its own, and the message goes on past it",
        %{work: work, dir: dir} do
     thread_id = registry_thread(work, dir, "acme", "full-access")

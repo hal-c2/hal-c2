@@ -507,11 +507,27 @@ settings/usage-limit-sources.feature:A reset credit a hub also reports*
 settings/usage-limit-sources.feature:The user adds a hub
 settings/usage-limit-sources.feature:A hub cannot be added without*
 settings/usage-limit-sources.feature:The user removes a hub
+settings/providers-panel.feature:A failed provider update says why where the user started it
+settings/providers-panel.feature:A limited-support warning on the latest release offers no update
+settings/providers-panel.feature:A long label still gets a usable instance id
+settings/providers-panel.feature:A newer provider version that does not work with this release is not offered*
+settings/providers-panel.feature:A provider still in early access is marked in the choices and on its instances*
+settings/providers-panel.feature:A provider that is up to date shows no version warning
+settings/providers-panel.feature:A provider's version is shown in one readable form*
+settings/providers-panel.feature:A version warning without a message from the MC still says what to do*
+settings/providers-panel.feature:ACP Registry agents exist only as instances the user adds
+settings/providers-panel.feature:Adding a provider leads with HAL-C2's own providers
+settings/providers-panel.feature:Adding a second account of a provider warns first*
+settings/providers-panel.feature:An instance id may not be longer than 64 characters
+settings/providers-panel.feature:Each provider keeps its own label and accent while choosing
+settings/providers-panel.feature:Jumping ahead past an invalid id stops at the identity step
+settings/providers-panel.feature:The wizard cannot be moved while an instance is being saved
 settings/providers-panel.feature:This machine is listed first*
 settings/providers-panel.feature:A disconnected environment cannot*
 settings/providers-panel.feature:An environment that reconnects*
 settings/providers-panel.feature:Leaving the Providers settings*
 settings/providers-panel.feature:The panel says when providers were last checked
+settings/providers-panel.feature:Toggling a provider or saving its settings does not wait for another provider's update
 settings/providers-panel.feature:Turning an instance off and on
 settings/providers-panel.feature:A change that cannot be saved*
 settings/providers-panel.feature:A provider's own API key can be cleared*
@@ -568,6 +584,29 @@ settings/providers-panel.feature:A custom model id is checked*
 settings/providers-panel.feature:A model lists what it can do
 settings/providers-panel.feature:A long models list*
 settings/providers-panel.feature:A custom model without options uses the provider's defaults
+settings/providers-panel.feature:* an instance asks before its saved settings go*
+settings/providers-panel.feature:A cancelled save cannot dismiss a replacement model draft
+settings/providers-panel.feature:A custom choice without a label is shown by its value
+settings/providers-panel.feature:A custom model added while filtering is shown at once
+settings/providers-panel.feature:A custom model cannot be hidden from the picker
+settings/providers-panel.feature:A custom model draft survives a failed save
+settings/providers-panel.feature:A custom model id longer than 256 characters is refused
+settings/providers-panel.feature:A custom model's name falls back to its id
+settings/providers-panel.feature:A custom option can be a switch
+settings/providers-panel.feature:A custom option offers the options the provider actually reads
+settings/providers-panel.feature:A custom option that repeats an id is named in the message*
+settings/providers-panel.feature:A short models list has no filter
+settings/providers-panel.feature:An empty models list says why*
+settings/providers-panel.feature:Antigravity's models cannot be extended with custom ones
+settings/providers-panel.feature:Changing one instance leaves the others as another client saved them
+settings/providers-panel.feature:Copying options from Claude leaves out what a custom model cannot carry
+settings/providers-panel.feature:Emptying a setting field removes it so the default applies
+settings/providers-panel.feature:Every built-in model can be disabled or enabled at once
+settings/providers-panel.feature:Favourites come first and hidden models sink to the end
+settings/providers-panel.feature:Moving a model only moves it within its group
+settings/providers-panel.feature:Resetting a provider that is off by default says it will turn off
+settings/providers-panel.feature:Resetting or deleting an instance keeps the user's model preferences
+settings/providers-panel.feature:Successive custom model saves retain earlier edits
 providers/provider-setup.feature:Signing out asks*
 threads/menu-actions.feature
 threads/moving-between-machines.feature
@@ -652,6 +691,29 @@ threads/sidebar-list.feature:Working threads keep their order*
 threads/sidebar-list.feature:A thread that stops working waits*
 threads/sidebar-list.feature:A thread's status has a spoken name
 threads/sidebar-list.feature:A thread row's time keeps clear*
+threads/sidebar-list.feature:Adding a project from an empty list
+threads/sidebar-list.feature:Adding a project from the thread list
+threads/sidebar-list.feature:Agent messages do not move threads in last user message order
+threads/sidebar-list.feature:An empty project is named in the empty list
+threads/sidebar-list.feature:A provider's own subagent threads are not sidebar rows
+threads/sidebar-list.feature:A resting row gives its title the status slot's room
+threads/sidebar-list.feature:A screen reader hears a thread's title first and which thread is open
+threads/sidebar-list.feature:A screen reader reaches the thread rows in order before the settled shelf
+threads/sidebar-list.feature:A settled thread far down a long shelf is shown when it is opened
+threads/sidebar-list.feature:A thread opened from search is brought into view in the sidebar
+threads/sidebar-list.feature:A thread row shows its project's icon
+threads/sidebar-list.feature:A thread whose run ended over a minute ago leaves the Working section at once
+threads/sidebar-list.feature:A thread with only agent notices sorts by creation time
+threads/sidebar-list.feature:Empty thread lists explain themselves*
+threads/sidebar-list.feature:Imported threads that never ran do not sit in the Working shelf as Waiting
+threads/sidebar-list.feature:Only background work the agent waits on keeps a finished thread Working*
+threads/sidebar-list.feature:Settled threads with the same settle time are listed in id order
+threads/sidebar-list.feature:Settling a thread from the list keeps the list where it was
+threads/sidebar-list.feature:Settling a thread into a collapsed settled shelf keeps the list working
+threads/sidebar-list.feature:The scope menu marks a project whose thread needs attention
+threads/sidebar-list.feature:The scope menu shows each project's icon or monogram
+threads/sidebar-list.feature:The snoozed section lists the thread that wakes first at the top
+threads/sidebar-list.feature:The thread list announces only the threads it shows
 threads/snooze.feature
 threads/settle.feature
 threads/unread-and-status.feature:A thread row names its state*
@@ -888,6 +950,31 @@ navigation/layout.feature:Opening the right panel puts the thread details*
 navigation/layout.feature:The thread details header sits below*
 navigation/layout.feature:Shrinking the window under 1400*
 navigation/layout.feature:The header's "More actions" button shows only*
+navigation/layout.feature:A broken shell layout falls back to the default
+navigation/layout.feature:A click beside the right panel's sheet closes it
+navigation/layout.feature:A docked right panel leaves the thread its room
+navigation/layout.feature:A middle click closes a right panel tab
+navigation/layout.feature:A narrow window shows the right panel over the thread
+navigation/layout.feature:A right panel that would leave the thread under 480 pixels opens over it
+navigation/layout.feature:A saved right panel whose tab kinds no longer exist opens without them
+navigation/layout.feature:A shell layout change applies without restarting
+navigation/layout.feature:A tab opened in the centre is still there when the user comes back to the thread
+navigation/layout.feature:A user's own shell layout replaces the default
+navigation/layout.feature:Clicking the sidebar's edge without dragging leaves it as it is
+navigation/layout.feature:Closing the active tab moves to the tab beside it
+navigation/layout.feature:Closing the last tab closes the right panel
+navigation/layout.feature:Each right panel tab is named after what it shows*
+navigation/layout.feature:In a narrow window the right panel opens over the thread
+navigation/layout.feature:In a narrow window the thread details open over the thread
+navigation/layout.feature:More tabs than fit can be scrolled through
+navigation/layout.feature:Opening a pull request that already has a tab goes to that tab
+navigation/layout.feature:Opening the right panel closes floating thread details
+navigation/layout.feature:Releasing a drag on the sidebar's edge is not also a click
+navigation/layout.feature:Tabs that do not fit scroll and keep the active one in view
+navigation/layout.feature:The active tab is brought into view
+navigation/layout.feature:The narrow-window right panel dialog exposes the accessible name Workspace panel
+navigation/layout.feature:The right panel is set apart from the thread by a border
+navigation/layout.feature:Thread details float when there is no room beside the conversation
 navigation/appearance.feature:Panels open and close immediately by default
 navigation/header.feature
 navigation/landing.feature

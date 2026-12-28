@@ -269,6 +269,47 @@ defmodule HalC2.Web.WireTest do
     end
   end
 
+  # Regression: a Codex call stored before calls had `attachments` kept its images in its
+  # output, or beside a structured one, neither of which reaches a client.
+  describe "the images of a tool call stored before calls had attachments" do
+    @saved %{"type" => "image", "id" => "att-1", "mimeType" => "image/png"}
+
+    defp stored(fields), do: Map.merge(%{"id" => "t", "type" => "dynamic_tool"}, fields)
+
+    test "go as its attachments, from its output and from beside a structured one" do
+      text = %{"type" => "text", "text" => "The page."}
+
+      for fields <- [
+            %{"output" => [text, @saved]},
+            %{"output" => %{"hits" => 1}, "images" => [@saved]},
+            %{"output" => [text, @saved], "attachments" => []}
+          ] do
+        item = stored(fields)
+        assert Wire.entity("turn-item", item)["attachments"] == [@saved]
+        # As a patch and as a replay of it, the client folds the same.
+        sent = Wire.patch("turn-item", %{"s" => item}, "dynamic_tool", nil)
+        assert sent["s"]["attachments"] == [@saved]
+        assert Wire.replay_patch("turn-item", %{"s" => item}, item) == {:patch, sent}
+      end
+    end
+
+    test "are not mixed with the attachments a call has" do
+      new = %{@saved | "id" => "att-2"}
+      item = stored(%{"output" => [@saved], "attachments" => [new]})
+      assert Wire.entity("turn-item", item)["attachments"] == [new]
+    end
+
+    test "leave out an image no attachment was saved for" do
+      drawn = %{"type" => "image", "path" => "/codex/drawing.png"}
+
+      for output <- [[drawn], [%{"type" => "image", "error" => "too large"}], "done", nil],
+          do:
+            refute(
+              is_map_key(Wire.entity("turn-item", stored(%{"output" => output})), "attachments")
+            )
+    end
+  end
+
   describe "the files a turn changed" do
     defp files(count) do
       for n <- 1..count//1,

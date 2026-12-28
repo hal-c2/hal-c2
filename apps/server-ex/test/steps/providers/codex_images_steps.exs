@@ -345,7 +345,7 @@ defmodule HalC2.Steps.Providers.CodexImages do
   step "the image is shown", context do
     for tool <- context.tools do
       assert [%{"type" => "image", "id" => id, "mimeType" => "image/png"}] =
-               Enum.filter(tool["output"], &(&1["type"] == "image"))
+               HalC2.Web.Wire.entity("turn-item", tool)["attachments"]
 
       resource = %{
         "_tag" => "attachment",

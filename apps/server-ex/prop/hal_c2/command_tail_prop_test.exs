@@ -4,10 +4,11 @@ defmodule HalC2.CommandTailPropTest do
   `HalC2.Orchestration.TurnWriter`) against a model of what each promises: a running
   command's output is printed into the tail, which keeps the last 64 KiB and the
   count of bytes printed, never reaching the thread but for `outputSize`; a
-  refetch returns the whole tail. A command that ends keeps the provider's output cut
+  refetch returns the whole tail, which holds no part of a character or an escape
+  sequence, however the pieces it was printed in split them. A command that ends keeps the provider's output cut
   to the last 256 KiB (or, when it gave none, what was printed, cut to the tail); one
   the turn stopped keeps what it printed. Every ended command, and every command of a
-  run that ended, has no tail left.
+  run that ended, has no tail left, but for those it left in the background, which go on.
   """
 
   use ExUnit.Case, async: false
@@ -68,10 +69,10 @@ defmodule HalC2.CommandTailPropTest do
         if(running == [],
           do: [],
           else: [
-            {8, {:call, __MODULE__, :print, [oneof(running), text()]}},
+            {8, {:call, __MODULE__, :print, [oneof(running), pieces()]}},
             {2, {:call, __MODULE__, :finish, [oneof(running), provider_output()]}},
             {1, {:call, __MODULE__, :interrupt, []}},
-            {1, {:call, __MODULE__, :run_ends, []}}
+            {2, {:call, __MODULE__, :run_ends, [list(oneof(@ids))]}}
           ]
         ) ++
         if(created == [], do: [], else: [{3, {:call, __MODULE__, :refetch, [oneof(created)]}}])
@@ -89,8 +90,8 @@ defmodule HalC2.CommandTailPropTest do
   def next_state(state, _res, {:call, _, :create, [id]}),
     do: put_in(state.items[id], %{state: :running, printed: "", kept: ""})
 
-  def next_state(state, _res, {:call, _, :print, [id, text]}),
-    do: update_in(state.items[id].printed, &(&1 <> text))
+  def next_state(state, _res, {:call, _, :print, [id, pieces]}),
+    do: update_in(state.items[id].printed, &(&1 <> Enum.join(pieces)))
 
   def next_state(state, _res, {:call, _, :finish, [id, output]}) do
     item = state.items[id]
@@ -111,13 +112,14 @@ defmodule HalC2.CommandTailPropTest do
     %{state | items: items}
   end
 
-  def next_state(state, _res, {:call, _, :run_ends, []}) do
-    # Whatever was running is gone from memory; the thread learns of it elsewhere
+  def next_state(state, _res, {:call, _, :run_ends, [background]}) do
+    # Whatever else was running is gone from memory; the thread learns of it elsewhere
     # (the run's end closes its items), so the model only demands the tail is freed.
     items =
-      Map.new(state.items, fn
-        {id, %{state: :running} = item} -> {id, %{item | state: :dropped}}
-        other -> other
+      Map.new(state.items, fn {id, item} ->
+        if item.state == :running and id not in background,
+          do: {id, %{item | state: :dropped}},
+          else: {id, item}
       end)
 
     %{state | items: items}
@@ -146,8 +148,16 @@ defmodule HalC2.CommandTailPropTest do
         :dropped ->
           tail == nil
       end
-    end) and refetched?(call, result, after_call)
+    end) and refetched?(call, result, after_call) and shown?(call, result, state)
   end
+
+  # What was shown after each piece a command printed.
+  defp shown?({:call, _, :print, [id, pieces]}, shown, state) do
+    printed = Enum.scan(pieces, state.items[id].printed, &(&2 <> &1))
+    shown == Enum.map(printed, &last(&1, @limit))
+  end
+
+  defp shown?(_call, _result, _state), do: true
 
   # A refetch returns the whole tail: what the item's printed text ends with.
   defp refetched?({:call, _, :refetch, [id]}, tail, state) do
@@ -161,9 +171,25 @@ defmodule HalC2.CommandTailPropTest do
 
   # --- generators -----------------------------------------------------------------
 
+  # A text in the one or two pieces it is printed in, split anywhere: inside a character
+  # or an escape sequence too.
+  defp pieces do
+    let {text, at} <- {text(), integer(0, 12)} do
+      case text do
+        <<first::binary-size(^at), rest::binary>> when first != "" and rest != "" -> [first, rest]
+        _ -> [text]
+      end
+    end
+  end
+
   defp text do
     frequency([
       {6, oneof(["a\n", "héllo wörld\n", "日本語", "x"])},
+      {6, oneof(["\e[1;31mred\e[0m", "\e]0;title\a", "\e[38;5;196m", "\e(B", "日\e[2K"])},
+      # Left open: what is printed next ends it, or goes on with it.
+      {2, oneof(["\e[3", "\e[", "\e"])},
+      # Around the 64 KiB, so that the cut lands in what was printed before.
+      {2, let(n <- integer(65_500, 65_540), do: String.duplicate("x", n))},
       {2, let(n <- integer(1, 20_000), do: String.duplicate("é", n))},
       {1, let(n <- integer(60_000, 90_000), do: String.duplicate("x", n))}
     ])
@@ -190,9 +216,11 @@ defmodule HalC2.CommandTailPropTest do
     :ok
   end
 
-  def print(id, text) do
-    state() |> TurnWriter.buffer(id, "output", text) |> TurnWriter.flush(:timer)
-    :ok
+  def print(id, pieces) do
+    for piece <- pieces do
+      state() |> TurnWriter.buffer(id, "output", piece) |> TurnWriter.flush(:timer)
+      refetch(id)
+    end
   end
 
   def finish(id, output) do
@@ -205,7 +233,9 @@ defmodule HalC2.CommandTailPropTest do
     :ok
   end
 
-  def run_ends, do: CommandTail.drop_thread(@thread)
+  def run_ends(background),
+    do: CommandTail.drop_thread(@thread, Enum.map(background, &"item-#{&1}"))
+
   def refetch(id), do: CommandTail.get(@thread, "item-#{id}")
 
   defp state do
@@ -222,12 +252,53 @@ defmodule HalC2.CommandTailPropTest do
     }
   end
 
-  # The last `limit` bytes of `text` from a whole character, written without
-  # `CommandTail.cut/2`.
+  # The last `limit` bytes of `text` in whole characters and escape sequences, written
+  # without `CommandTail.cut/2`: one that `text` ends inside of takes its room of them, and
+  # is not there yet.
   defp last(text, limit) do
-    chars = String.codepoints(text) |> Enum.reverse()
-    take(chars, limit, 0, [])
+    units = units(text, [])
+    held = byte_size(text) - IO.iodata_length(units)
+    take(units, limit, held, [])
   end
+
+  # The characters and escape sequences of `text`, the last one first.
+  defp units("", units), do: units
+
+  defp units("\e" <> rest = text, units) do
+    case sequence(rest) do
+      :open -> units
+      size -> unit(text, size + 1, units)
+    end
+  end
+
+  defp units(<<char::utf8, _::binary>> = text, units),
+    do: unit(text, byte_size(<<char::utf8>>), units)
+
+  # The generator splits characters but always prints the rest.
+  defp units(_start_of_a_character, units), do: units
+
+  defp unit(text, size, units) do
+    <<unit::binary-size(^size), rest::binary>> = text
+    units(rest, [unit | units])
+  end
+
+  # How many bytes a sequence has after its escape, for the kinds the generator prints.
+  defp sequence(""), do: :open
+  defp sequence("[" <> rest), do: control(rest, 1)
+  defp sequence("]" <> rest), do: title(rest, 1)
+  defp sequence("("), do: :open
+  defp sequence("(" <> _), do: 2
+  defp sequence(<<byte, _::binary>>) when byte in 0x30..0x7E, do: 1
+  defp sequence(_), do: 0
+
+  defp control("", _size), do: :open
+  defp control(<<byte, rest::binary>>, size) when byte in 0x30..0x3F, do: control(rest, size + 1)
+  defp control(<<byte, _::binary>>, size) when byte in 0x40..0x7E, do: size + 1
+  defp control(_malformed, size), do: size
+
+  defp title("", _size), do: :open
+  defp title("\a" <> _, size), do: size + 1
+  defp title(<<_, rest::binary>>, size), do: title(rest, size + 1)
 
   defp take([], _limit, _bytes, acc), do: IO.iodata_to_binary(acc)
 

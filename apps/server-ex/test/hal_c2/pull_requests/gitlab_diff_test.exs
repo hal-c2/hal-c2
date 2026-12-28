@@ -391,6 +391,54 @@ defmodule HalC2.PullRequests.GitLabDiffTest do
       end
     end
 
+    # A discussion's author says nothing of being a bot; the reactions' question does.
+    test "come with which accounts are bots, by GitLab's word and not by the name",
+         %{project: project} do
+      by = fn read, name, bot -> Map.put(read, "author", %{"username" => name, "bot" => bot}) end
+
+      wrote = fn {id, name} ->
+        %{
+          "id" => id,
+          "body" => "note #{id}",
+          "created_at" => "2026-12-01T00:0#{id}:00Z",
+          "resolvable" => true,
+          "author" => %{"username" => name}
+        }
+      end
+
+      names = [{1, "project_7_bot_89f9"}, {2, "abbot"}, {3, "Release-Helper"}]
+      many = {:cut, for(n <- 1..100, do: award("thumbsup", "u#{n}"))}
+
+      rules!(
+        project,
+        [
+          # A bot is one whether or not its note's reactions could be counted.
+          reactions(["after=next"], [by.(note(3, many), "release-helper", true)], nil, []),
+          reactions(
+            [],
+            [by.(note(1, []), "project_7_bot_89f9", true), by.(note(2, []), "abbot", false)],
+            "next",
+            []
+          ),
+          answer("#{@mr}/discussions", [%{"id" => "d", "notes" => Enum.map(names, wrote)}]),
+          answer("#{@mr}/commits", []),
+          answer(@mr, %{
+            "iid" => 5,
+            "author" => %{"username" => "project_7_bot_89f9"},
+            "reviewers" => [%{"username" => "abbot"}]
+          })
+        ]
+      )
+
+      assert {:ok, activity} = GitLab.activity(project, 5)
+      assert [%{"comments" => thread}] = activity["overviewThreads"]
+      assert [true, nil, true] = Enum.map(activity["comments"], & &1["author"]["isBot"])
+      assert [true, nil, true] = Enum.map(thread, & &1["author"]["isBot"])
+      assert activity["author"]["isBot"] == true
+      assert [reviewer] = activity["reviewers"]
+      refute Map.has_key?(reviewer, "isBot")
+    end
+
     test "a later page that fails takes nothing from the first", %{project: project} do
       rules!(
         project,

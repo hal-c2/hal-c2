@@ -264,6 +264,25 @@ defmodule HalC2.Orchestration.RecoveryTest do
 
   # Review of #1398: a subagent the last turn resumed is that turn's background work,
   # though an earlier run started it (`NativeSubagent.run/1`).
+  # Upstream #23648: nothing wakes the thread once the process that would have is gone.
+  test "a wakeup the agent scheduled for itself is gone at boot" do
+    waiting =
+      HalC2.Projection.BackgroundWork.put_wakeup(%{"id" => "p1", "status" => "idle"}, true)
+
+    {:ok, _} =
+      HalC2.Streams.commit("t1", :thread, [
+        {"thread", "t1", %{"s" => %{"id" => "t1", "title" => "Waiting"}}},
+        {"run", "r1", %{"s" => %{"id" => "r1", "ordinal" => 1, "status" => "completed"}}},
+        {"provider-thread", "p1", %{"s" => waiting}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell("t1")
+    Recovery.run()
+
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure("t1"))
+    assert %{"pendingBackgroundTasks" => []} = StreamState.get(state, "provider-thread")["p1"]
+  end
+
   test "the note at boot names a subagent the last turn resumed" do
     :ok = HalC2.Shell.subscribe(self())
     at = "2026-09-23T10:00:00.000Z"

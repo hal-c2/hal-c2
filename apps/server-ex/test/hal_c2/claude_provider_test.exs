@@ -107,6 +107,12 @@ defmodule HalC2.ClaudeProviderTest do
 
   defp models, do: Provider.entry()["models"]
 
+  test "slug/2 is the name a model Claude reports by its full id is listed under" do
+    assert Provider.slug("claude-haiku-4-5-20251001") == "claude-haiku-4-5"
+    assert Provider.slug("claude-opus-4-6") == "claude-opus-4-6"
+    assert Provider.slug("claude-unlisted-1") == "claude-unlisted-1"
+  end
+
   defp model(slug), do: Enum.find(models(), &(&1["slug"] == slug))
 
   defp option_ids(model, id) do
@@ -1101,6 +1107,18 @@ defmodule HalC2.ClaudeProviderTest do
         }
       })
     )
+  end
+
+  # Upstream #28024.
+  test "a model nobody lists gets the thinking the user chose, and none unless they did" do
+    custom_models(["my-model"])
+
+    for on? <- [true, false] do
+      launch = Provider.launch("my-model", %{"thinking" => on?})
+      assert launch.settings == %{"alwaysThinkingEnabled" => on?}
+    end
+
+    assert Provider.launch("my-model", %{"thinking" => "yes"}).settings == %{}
   end
 
   test "a custom model named like an alias of Claude Code's is sent as it is" do

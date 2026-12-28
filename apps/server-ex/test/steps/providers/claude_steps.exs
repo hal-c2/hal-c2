@@ -2194,7 +2194,18 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # A subagent a scenario left running (`:open_subagent`) is only looked at.
   step "the user opens the subagent's thread", context do
+    case context[:open_subagent] do
+      nil ->
+        resumed_subagent(context)
+
+      child ->
+        Map.put(context, :child, HalC2.Streams.Server.state(HalC2.Streams.ensure(child)))
+    end
+  end
+
+  defp resumed_subagent(context) do
     state = World.stream(context, @thread)
     # Still the one subagent, and its one thread.
     assert [%{"status" => "completed", "result" => "The tests pass"} = subagent] =
@@ -8797,6 +8808,7 @@ defmodule HalC2.Steps.Providers.Claude do
         path = Path.join(World.project(context).root, file)
         File.mkdir_p!(Path.dirname(path))
         File.write!(path, ~s({"includeCoAuthoredBy": false, "showThinkingSummaries": false}))
+        home_settings(context, file)
 
       _ ->
         :ok
@@ -8806,6 +8818,15 @@ defmodule HalC2.Steps.Providers.Claude do
     World.reset_provider_caches()
     context
   end
+
+  # One named by "~" is the user's, in the scenario's own home folder.
+  defp home_settings(context, "~/" <> file) do
+    path = Path.join(Mc.Host.home(context), file)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, ~s({"cleanupPeriodDays": 41}))
+  end
+
+  defp home_settings(_context, _file), do: :ok
 
   step ~r/^a Claude turn runs on (?<model>(?!it |that custom model$).+)$/,
        %{args: [model]} = context do

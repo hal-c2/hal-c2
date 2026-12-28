@@ -102,7 +102,7 @@ defmodule HalC2.PullRequests.GitLab do
       mergeRequest(iid: $iid) {
         awardEmoji { nodes { name user { username } } pageInfo { hasNextPage } }
         notes(first: 100, after: $after) {
-          nodes { id awardEmoji { nodes { name user { username } } pageInfo { hasNextPage } } }
+          nodes { id author { username bot } awardEmoji { nodes { name user { username } } pageInfo { hasNextPage } } }
           pageInfo { hasNextPage endCursor }
         }
       }
@@ -340,7 +340,8 @@ defmodule HalC2.PullRequests.GitLab do
   rather than failing the rest; so does either read stopping at its bound. Without the
   merge request's own read no thread is outdated and nothing links back to it. The
   reactions are read a page of notes at a time; what they could not be read of has no
-  `"reactions"`.
+  `"reactions"`. The same question says which accounts are bots (`"isBot"`), which the
+  discussions do not.
   """
   def activity(project, number) do
     path = path(project, number)
@@ -361,6 +362,7 @@ defmodule HalC2.PullRequests.GitLab do
          {:ok, commits, commits_whole?} <- partial(commits) do
       url = &note_url(mr["web_url"], &1)
       refs = diff_refs(mr)
+      actor = &actor(&1, reactions[:bots])
 
       threads =
         for d <- discussions, t = thread(d, url, refs, reactions), into: %{}, do: {d["id"], t}
@@ -372,7 +374,7 @@ defmodule HalC2.PullRequests.GitLab do
           %{
             "id" => "#{note["id"]}",
             "kind" => if(remark?(thread, at), do: "review-comment", else: "issue-comment"),
-            "author" => actor(note["author"]),
+            "author" => actor.(note["author"]),
             "body" => note["body"] || "",
             "createdAt" => note["created_at"],
             "url" => url.(note),
@@ -385,8 +387,8 @@ defmodule HalC2.PullRequests.GitLab do
 
       {:ok,
        %{
-         "author" => actor(mr["author"]),
-         "reviewers" => for(r <- mr["reviewers"] || [], a = actor(r), do: a),
+         "author" => actor.(mr["author"]),
+         "reviewers" => for(r <- mr["reviewers"] || [], a = actor.(r), do: a),
          "comments" => comments,
          "commentCount" => length(comments),
          "commentsTruncated" => not (whole? and commits_whole?),
@@ -400,16 +402,19 @@ defmodule HalC2.PullRequests.GitLab do
     end
   end
 
-  # The reactions of the merge request (`:own`) and of its notes, by a note's id: one
+  # The reactions of the merge request (`:own`) and of its notes, by a note's id, and the
+  # names of the bots who wrote any (`:bots`, by GitLab's own mark on the account): one
   # question for each hundred notes, the first thousand at most. An unanswered one leaves
   # its notes out, and so does a list of reactions that goes on: neither its counts nor
   # the viewer's own are known.
   defp reactions(project, number) do
-    Enum.reduce_while(1..@pages, {%{}, []}, fn _page, {read, cursor} ->
+    Enum.reduce_while(1..@pages, {%{bots: MapSet.new()}, []}, fn _page, {read, cursor} ->
       with {:ok, %{"data" => %{"project" => %{"mergeRequest" => %{} = mr}} = data}} <-
              graphql(project, @reactions_query, number, cursor),
            %{"nodes" => notes} when is_list(notes) <- mr["notes"] do
         viewer = get_in(data, ["currentUser", "username"])
+        bots = for %{"author" => %{"bot" => true} = bot} <- notes, do: down(bot["username"])
+        read = Map.update!(read, :bots, &MapSet.union(&1, MapSet.new(bots)))
         named = [{:own, mr} | Enum.map(notes, &{note_id(&1["id"]), &1})]
 
         read =
@@ -520,7 +525,7 @@ defmodule HalC2.PullRequests.GitLab do
           for note <- notes do
             %{
               "id" => "#{note["id"]}",
-              "author" => actor(note["author"]),
+              "author" => actor(note["author"], reactions[:bots]),
               "body" => note["body"] || "",
               "createdAt" => note["created_at"],
               "url" => url.(note)
@@ -896,6 +901,11 @@ defmodule HalC2.PullRequests.GitLab do
     }
 
   defp actor(_), do: nil
+
+  defp actor(user, bots) do
+    with %{"login" => login} = actor <- actor(user),
+         do: put_present(actor, "isBot", if(down(login) in bots, do: true))
+  end
 
   # Whether it conflicts, not whether it may be merged now, as the listing reads it:
   # `merge_status`, which every GitLab answers, says nothing until it was checked.

@@ -16,12 +16,15 @@ defmodule HalC2.Usage do
   on every scan: a proxy's requests, say, under the plugin's id as the provider.
 
   Scans run one at a time in this process; identical requests that arrived during a
-  scan share its reply, and any other request that waited finds the cache warm.
+  scan share its reply, and any other request that waited finds the cache warm. A request
+  with `"provisional"` does not wait for one: it is answered with the totals the last scans
+  saved (`HalC2.Usage.Saved`), marked as refreshing, and the client asks again without it
+  for the exact ones.
   """
 
   use GenServer
 
-  alias HalC2.Usage.{Aggregator, Pricing, Transcripts}
+  alias HalC2.Usage.{Aggregator, Models, Pricing, Saved, Transcripts}
   require Logger
 
   @contract_version 6
@@ -49,8 +52,12 @@ defmodule HalC2.Usage do
   @doc false
   # `summary/1` under the given settings.
   def summary(input, settings) do
-    with {:ok, window} <- window(input) do
-      GenServer.call(__MODULE__, {:summary, window, settings}, :timer.minutes(5))
+    with {:ok, window} <- window(input, settings) do
+      saved = if input["provisional"] == true, do: Saved.answer(window, settings)
+
+      if saved,
+        do: {:ok, saved},
+        else: GenServer.call(__MODULE__, {:summary, window, settings}, :timer.minutes(5))
     end
   end
 
@@ -60,12 +67,13 @@ defmodule HalC2.Usage do
   @doc "`server.refreshUsageRates`: refetches the rate table ahead of its daily TTL."
   def refresh_rates(_input), do: {:ok, GenServer.call(__MODULE__, :refresh_rates, 30_000)}
 
-  defp window(%{"sinceDay" => since, "untilDay" => until, "timeZone" => zone} = input)
+  defp window(%{"sinceDay" => since, "untilDay" => until, "timeZone" => zone} = input, settings)
        when is_binary(since) and is_binary(until) and is_binary(zone) do
     with {:ok, since_date} <- day(since, "sinceDay"),
          {:ok, _} <- day(until, "untilDay"),
          true <- since <= until || invalid("sinceDay '#{since}' is after untilDay '#{until}'"),
-         {:ok, hours} <- hours(input) do
+         {:ok, hours} <- hours(input),
+         {:ok, filter} <- model_filter(input, settings) do
       start = DateTime.new!(since_date, ~T[00:00:00]) |> DateTime.to_unix(:millisecond)
 
       {:ok,
@@ -74,12 +82,24 @@ defmodule HalC2.Usage do
          since: since,
          until: until,
          hours: hours,
+         filter: filter,
          files_since: elem(hours || {start, nil}, 0) - @mtime_slack_ms
        }}
     end
   end
 
-  defp window(_), do: invalid("sinceDay, untilDay, and timeZone are required")
+  defp window(_, _), do: invalid("sinceDay, untilDay, and timeZone are required")
+
+  # The request's own filter, else the one in settings; one there that cannot be read is
+  # no filter.
+  defp model_filter(%{"modelFilter" => asked}, _settings) when asked != nil do
+    with :error <- Models.filter(asked),
+         do: invalid("modelFilter must list models to include or exclude")
+  end
+
+  defp model_filter(_input, settings) do
+    with :error <- Models.filter(settings["usageModelFilter"]), do: {:ok, nil}
+  end
 
   defp day(value, field) do
     case Date.from_iso8601(value) do
@@ -197,10 +217,11 @@ defmodule HalC2.Usage do
     {dirs, state} = Enum.map_reduce(dirs, state, &parse_dir(&1, &2, window.files_since))
     plugins = HalC2.Plugins.usage_sources()
     overrides = Pricing.overrides(settings)
+    aliases = Models.aliases(settings)
+    models = dirs |> models(plugins, state.files, cutoff) |> priced_as(aliases, overrides)
 
     state =
-      %{state | rates: loaded_rates(rates, previous)}
-      |> check_unlisted(models(dirs, plugins, state.files, cutoff), overrides)
+      %{state | rates: loaded_rates(rates, previous)} |> check_unlisted(models, overrides)
 
     aggregator =
       Aggregator.new(
@@ -210,6 +231,8 @@ defmodule HalC2.Usage do
         window: window.hours,
         rates: state.rates.table,
         overrides: overrides,
+        filter: window.filter,
+        aliases: aliases,
         asked_tiers: asked_tiers(cutoff)
       )
 
@@ -236,6 +259,10 @@ defmodule HalC2.Usage do
       "scanDurationMs" => max(0, finished - started)
     }
 
+    summary =
+      if window.filter, do: Map.put(summary, "modelFilter", window.filter), else: summary
+
+    Saved.put(window, settings, summary)
     {{:ok, summary}, state}
   end
 
@@ -284,6 +311,7 @@ defmodule HalC2.Usage do
     end
   end
 
+  # The models used, each with the name the price table lists its rates under.
   defp models(dirs, plugins, files, cutoff) do
     used =
       for dir <- dirs,
@@ -291,12 +319,19 @@ defmodule HalC2.Usage do
           records <- [entry.records, entry.tail],
           record <- records,
           into: MapSet.new(),
-          do: elem(record, 1)
+          do: {elem(record, 1), elem(record, 1)}
 
     for {_plugin, source} <- plugins,
-        %{"model" => model} when is_binary(model) <- source["records"],
+        %{"model" => model} = record when is_binary(model) <- source["records"],
         into: used,
-        do: String.trim(model)
+        do: {String.trim(model), rate_model(record) || String.trim(model)}
+  end
+
+  # The names their prices are looked up by (`HalC2.Usage.Aggregator`).
+  defp priced_as(models, aliases, overrides) do
+    for {model, rate_model} <- models, into: MapSet.new() do
+      aliases[model] || if(is_map_key(overrides, model), do: model, else: rate_model)
+    end
   end
 
   # One transcript directory per provider home, however many accounts share it.
@@ -702,22 +737,23 @@ defmodule HalC2.Usage do
   # source: one row an account, however many hours and models it used.
   @doc false
   def aggregate_plugin({plugin, source}, aggregator, host) do
-    {aggregator, malformed, accounts} =
-      Enum.reduce(source["records"], {aggregator, 0, %{}}, fn record,
-                                                              {aggregator, malformed, accounts} ->
-        case plugin_record(record) do
-          {record, count, account} ->
-            case Aggregator.add(aggregator, plugin, record, count) do
-              {true, aggregator} ->
-                cost = Aggregator.cost(aggregator, plugin, record, count)
-                {aggregator, malformed, add_account(accounts, account, record, count, cost)}
+    none = %{malformed: 0, accounts: %{}, sessions: MapSet.new()}
 
-              {false, aggregator} ->
-                {aggregator, malformed, accounts}
-            end
+    {aggregator, %{malformed: malformed, accounts: accounts, sessions: sessions}} =
+      Enum.reduce(source["records"], {aggregator, none}, fn record, {aggregator, seen} ->
+        with {record, count, account} <- plugin_record(record),
+             {true, aggregator} <- Aggregator.add(aggregator, plugin, record, count) do
+          cost = Aggregator.cost(aggregator, plugin, record, count)
 
-          nil ->
-            {aggregator, malformed + 1, accounts}
+          {aggregator,
+           %{
+             seen
+             | accounts: add_account(seen.accounts, account, record, count, cost),
+               sessions: MapSet.put(seen.sessions, elem(record, 2))
+           }}
+        else
+          nil -> {aggregator, %{seen | malformed: seen.malformed + 1}}
+          {false, aggregator} -> {aggregator, seen}
         end
       end)
 
@@ -745,7 +781,7 @@ defmodule HalC2.Usage do
        "scannedFiles" => 0,
        "skippedFiles" => 0,
        "malformedRecords" => malformed,
-       "distinctSessions" => 0,
+       "distinctSessions" => sessions |> MapSet.delete("") |> MapSet.size(),
        "message" => if(message != "", do: message),
        "label" => if(label == "", do: plugin, else: label),
        "countsInTotals" => source["countsInTotals"] != false,
@@ -787,9 +823,11 @@ defmodule HalC2.Usage do
       cost = if is_number(cost) and cost >= 0, do: cost
 
       account = if is_binary(record["account"]), do: String.trim(record["account"])
+      rate_model = rate_model(record)
+      model = if rate_model, do: {model, rate_model}, else: model
 
-      {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil, nil, 0},
-       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1),
+      {{DateTime.to_unix(time, :millisecond), model, trim(record["session"]), totals, cost, nil,
+        nil, 0}, if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1),
        if(account != "", do: account)}
     else
       _ -> nil
@@ -797,6 +835,8 @@ defmodule HalC2.Usage do
   end
 
   defp plugin_record(_record), do: nil
+
+  defp rate_model(record), do: with("" <- trim(record["rateModel"]), do: nil)
 
   defp tokens(n) when is_integer(n) and n > 0, do: n
   defp tokens(_n), do: 0
