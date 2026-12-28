@@ -27,6 +27,7 @@ import {
   useClient,
   type World,
 } from "../world.ts";
+import { showsTitle } from "./launch-title.steps.ts";
 
 type Deferred = { promise: Promise<void>; resolve: () => void };
 type Overrides = {
@@ -1116,6 +1117,8 @@ async function drawerInner(ctx: World): Promise<Rect> {
 }
 
 step("the thread is titled {string}", async (ctx: TerminalWorld, title: string) => {
+  // After Claude's own rename this is what must be seen (claude-between-turns.steps.ts).
+  if (ctx.acted) return showsTitle(ctx, title);
   const threads = shell().threads.map((thread) =>
     thread.id === THREAD_ID ? { ...thread, title } : thread,
   );

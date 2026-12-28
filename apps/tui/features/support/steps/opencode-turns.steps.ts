@@ -158,10 +158,10 @@ step("the question is shown and can be answered", async (ctx: OpenCodeWorld) => 
 type Todo = readonly [text: string, status: "pending" | "running" | "completed"];
 
 /** The run's list, as `TurnWriter.write_todo/4` keeps it: a newer one replaces the unfinished. */
-async function writeTodos(ctx: OpenCodeWorld, todos: ReadonlyArray<Todo>) {
+export async function writeTodos(ctx: TurnWorld, todos: ReadonlyArray<Todo>, driver = "opencode") {
   const fixture = await turns(ctx);
   const runId = fixture.runs.at(-1)!.id;
-  const planId = `plan:opencode:acp-plan:${String(runId)}`;
+  const planId = `plan:${driver}:acp-plan:${String(runId)}`;
   const steps = todos.map(([text, status], index) => ({ id: `step-${index}`, text, status }));
   for (const plan of fixture.plans) if (plan.status === "active") plan.status = "superseded";
   fixture.plans.push({
@@ -176,7 +176,7 @@ async function writeTodos(ctx: OpenCodeWorld, todos: ReadonlyArray<Todo>) {
   await addItem(ctx, "todo_list", { planId, steps });
 }
 
-const planRows = async (ctx: OpenCodeWorld) =>
+export const planRows = async (ctx: TurnWorld) =>
   (await objectRows(ctx, "planStatus")).map((row) => row.trim());
 
 step("OpenCode's to-do list is shown in the thread", async (ctx: OpenCodeWorld) => {
@@ -207,7 +207,7 @@ step("the list shows OpenCode's latest to-dos", async (ctx: OpenCodeWorld) => {
   await settleRun(ctx, "completed", 10);
 });
 
-const noList = async (ctx: OpenCodeWorld) => {
+export const noList = async (ctx: TurnWorld) => {
   expect(ctx.host!.state.get("planStatus") as TuiPlanStatusState | null).toBeNull();
   expect(findObject(ctx, "planStatus").get("visible")).toBe(false);
   const screen = await snapshot(ctx);
