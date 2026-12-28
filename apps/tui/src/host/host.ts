@@ -1233,6 +1233,7 @@ export function createHost(options: HostOptions): Host {
         id: thread.id,
         title: thread.title,
       })),
+    moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
       const selection = store.getState().selection;
       return selection?.kind === "thread" ? selection.id : null;

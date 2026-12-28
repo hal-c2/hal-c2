@@ -2,6 +2,8 @@ export {
   EnvironmentRpcUnavailableError,
   mcMembers,
   mcRequest,
+  readSettledThreads,
+  type SettledAsk,
   mcStream,
   request,
   runStream,
