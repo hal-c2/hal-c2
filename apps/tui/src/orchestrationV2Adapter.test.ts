@@ -18,6 +18,7 @@ import {
   presentTuiShell,
   compactsRun,
   drawnMessageText,
+  mayBeSnoozed,
   presentTuiThread,
   waitsOnBackground,
   type TuiQueuedMessage,
@@ -187,8 +188,13 @@ describe("orchestration V2 TUI presentation", () => {
   });
 
   it("asks for a nested subagent on the thread that has the row, an approval first", () => {
-    const child = (id: string, parent: string, kind: string | null) =>
+    const child = (id: string, parent: string, kind: string | null, secret = false) =>
       shell({
+        // Its agent waits for the answer.
+        status: "running",
+        latestRunId: RunId.make(`run-${id}`),
+        activeRunId: RunId.make(`run-${id}`),
+        activityRunStatus: "running",
         id: ThreadId.make(id),
         lineage: {
           rootThreadId: threadId,
@@ -197,7 +203,14 @@ describe("orchestration V2 TUI presentation", () => {
         },
         ...(kind === null
           ? {}
-          : { pendingRuntimeRequest: { id: `ask-${id}`, kind, createdAt: now } as never }),
+          : {
+              pendingRuntimeRequest: {
+                id: `ask-${id}`,
+                kind,
+                createdAt: now,
+                ...(secret ? { secret } : {}),
+              } as never,
+            }),
       });
     const present = (...children: ReturnType<typeof child>[]) =>
       presentTuiShell({
@@ -218,6 +231,26 @@ describe("orchestration V2 TUI presentation", () => {
       hasPendingUserInput: false,
       childRequest: { threadId: "runs", kind: "approval" },
     });
+    // Its parent's agent can answer a question, but not give a secret.
+    const question = present(child("asks", threadId, "user_input"));
+    expect(question).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      childRequest: { threadId: "asks", kind: "input" },
+    });
+    expect(question.pendingUserInputAt).toBeUndefined();
+    expect(mayBeSnoozed(question, "2026-07-15T12:00:00.000Z")).toBe(true);
+    const secret = present(
+      child("asks", threadId, "user_input"),
+      child("signs-in", threadId, "user_input", true),
+    );
+    expect(secret).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(now),
+      childRequest: { threadId: "signs-in", kind: "secret" },
+    });
+    expect(mayBeSnoozed(secret, "2026-07-15T12:00:00.000Z")).toBe(false);
     // Two that name each other have no thread above them; nothing is asked on anyone's behalf.
     const lost = present(child("a", "b", "command"), child("b", "a", null));
     expect(lost.childRequest).toBeUndefined();

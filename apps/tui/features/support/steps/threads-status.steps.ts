@@ -258,14 +258,14 @@ step(
 const CHILD = "Write the index";
 const GRANDCHILD = "Check the index";
 
-const REQUESTS: Record<string, { kind: string; row: string; button: string }> = {
+const REQUESTS: Record<string, { ask: Fields; row: string; button: string }> = {
   "is waiting for an approval": {
-    kind: "command",
+    ask: { kind: "command" },
     row: "A subagent needs approval",
     button: "[Review]",
   },
-  "is waiting for an answer to a question": {
-    kind: "user_input",
+  "is waiting for a secret": {
+    ask: { kind: "user_input", secret: true },
     row: "A subagent needs an answer",
     button: "[Answer]",
   },
@@ -280,7 +280,7 @@ function sendFamily(ctx: ChildWorld, asking: string | null, build: Fields = {}) 
   const request = {
     pendingRuntimeRequest: {
       id: "request-1",
-      kind: REQUESTS[ctx.waits!]!.kind,
+      ...REQUESTS[ctx.waits!]!.ask,
       createdAt: ago(ctx, 1),
     },
   };

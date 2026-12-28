@@ -50,7 +50,8 @@ const said = (id: string, threadId: string, text: string, at: unknown) => ({
 
 const childOf = (title: string) => WORKERS.find((worker) => worker.title === title)!.child;
 
-function subagent(
+/** A worker as the MC's projection lists it. */
+export function subagent(
   worker: { readonly id: string; readonly title: string; readonly child: string },
   fields: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -136,7 +137,7 @@ step(
   },
 );
 
-const openPanel = async (ctx: TurnWorld) => {
+export const openPanel = async (ctx: TurnWorld) => {
   await pressKey(ctx, "Ctrl+X");
   await pressKey(ctx, "a");
   await settle();
