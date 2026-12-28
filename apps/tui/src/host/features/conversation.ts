@@ -67,6 +67,12 @@ const LOOK_MS = 10_000;
 export function createConversationFeature(kit: FeatureKit): Feature {
   const messages = () => kit.store.getState().detail?.messages ?? [];
 
+  /** What copying gives: the user's own words as they wrote them, a reply as the agent did. */
+  const copied = (message: ReturnType<typeof messages>[number]) => {
+    const text = drawnMessageText(message);
+    return message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text;
+  };
+
   const copyMessage = () => {
     const recent = messages()
       .filter((message) => message.text.trim() !== "")
@@ -79,20 +85,17 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       title: "copy message",
       searchable: true,
       options: recent.map((message) => ({
-        label: clip(withoutFileLinks(writtenOut(message.text)).text.trim().split("\n")[0]!, 120),
+        label: clip(copied(message).trim().split("\n")[0]!, 120),
         description: message.role === "user" ? "you" : "agent",
         value: message.id as string,
       })),
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const text = drawnMessageText(message);
-        const copied = kit.copy(
-          message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text,
-        );
+        const done = kit.copy(copied(message));
         kit.status(
-          copied ? "Message copied." : "This terminal has no clipboard access.",
-          copied ? "success" : "warning",
+          done ? "Message copied." : "This terminal has no clipboard access.",
+          done ? "success" : "warning",
         );
       },
     });
