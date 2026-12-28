@@ -16,7 +16,7 @@ import {
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
-import { canSnooze } from "@hal-c2/client-runtime/state/thread-settled";
+import { canSnooze, pendingUserRequests } from "@hal-c2/client-runtime/state/thread-settled";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
@@ -247,6 +247,8 @@ export function waitsOnBackground(
 
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   const startingAs = startingState(thread.activityRunStatus ?? thread.status);
+  const requests = pendingUserRequests(thread);
+  const question = requests.find((request) => request.kind === "user_input");
   return {
     id: thread.id,
     projectId: thread.projectId,
@@ -289,15 +291,10 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
-    hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
-    ...(thread.pendingRuntimeRequest?.secret ? { hasPendingSecret: true } : {}),
-    ...(thread.pendingRuntimeRequest?.kind === "user_input"
-      ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
-      : {}),
+    hasPendingApprovals: requests.some((request) => request.kind !== "user_input"),
+    hasPendingUserInput: question !== undefined,
+    ...(requests.some((request) => request.secret) ? { hasPendingSecret: true } : {}),
+    ...(question === undefined ? {} : { pendingUserInputAt: iso(question.createdAt) }),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),

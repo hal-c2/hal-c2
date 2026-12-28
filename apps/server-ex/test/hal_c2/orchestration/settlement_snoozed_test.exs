@@ -68,6 +68,28 @@ defmodule HalC2.Orchestration.SettlementSnoozedTest do
            )
   end
 
+  test "any request that needs the user wakes it, not the newest alone" do
+    asking = fn requests ->
+      requests =
+        for {kind, at} <- requests, do: %{request(kind) | "createdAt" => JS.iso(at)}
+
+      snoozed(%{"pendingRuntimeRequest" => hd(requests), "pendingRuntimeRequests" => requests})
+    end
+
+    # A token refresh asked last hides no question, nor a question the user snoozed over
+    # the approval beside it.
+    for {requests, parked?} <- [
+          {[{"auth_refresh", @now - 1_000}, {"user_input", @now - 2_000}], false},
+          {[{"user_input", @now - 2 * @hour}, {"file_change_approval", @now - 3 * @hour}], false},
+          {[{"auth_refresh", @now - 1_000}, {"user_input", @now - 2 * @hour}], true},
+          {[{"user_input", @now - 2 * @hour}, {"user_input", @now - 3 * @hour}], true}
+        ] do
+      row = asking.(requests)
+      assert {requests, Settlement.snoozed?(row, @now)} == {requests, parked?}
+      assert Settlement.blocker(row, @now) == "waiting on the user"
+    end
+  end
+
   test "a run that began and failed after the snooze wakes it" do
     refute Settlement.snoozed?(snoozed(run("failed", @now - 60_000)), @now)
   end

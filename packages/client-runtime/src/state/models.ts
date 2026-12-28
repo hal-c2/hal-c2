@@ -16,6 +16,7 @@ import type {
 import * as DateTime from "effect/DateTime";
 
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
+import { pendingUserRequests } from "./threadSettled.ts";
 
 export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly environmentId: EnvironmentId;
@@ -196,6 +197,7 @@ export function presentThreadShell(
   thread: OrchestrationV2ThreadShell,
 ): EnvironmentThreadShell {
   const updatedAt = iso(thread.updatedAt);
+  const requests = pendingUserRequests(thread);
   const latestRun =
     thread.latestRunId === null
       ? null
@@ -235,11 +237,8 @@ export function presentThreadShell(
     latestRun,
     runtime: shellRuntime(thread),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
-    hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    hasPendingApprovals: requests.some((request) => request.kind !== "user_input"),
+    hasPendingUserInput: requests.some((request) => request.kind === "user_input"),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
     providerInstanceHistory: thread.providerInstanceHistory ?? [],

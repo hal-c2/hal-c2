@@ -39,6 +39,41 @@ defmodule HalC2.OrchestrationSettleTest do
   defp stream(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
   defp thread(thread_id), do: StreamState.get(stream(thread_id), "thread")[thread_id]
 
+  # A client answers a token refresh by itself (`Shell.user_requests/1`), so it is no
+  # approval the user leaves behind.
+  test "a provider's token refresh does not refuse a snooze; an approval does", %{
+    thread_id: thread_id
+  } do
+    ask = fn kind ->
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"runtime-request", "request-1",
+           %{
+             "s" => %{
+               "id" => "request-1",
+               "kind" => kind,
+               "status" => "pending",
+               "responseCapability" => %{"type" => "live"},
+               "createdAt" => "2026-01-01T00:00:00.000Z"
+             }
+           }}
+        ])
+    end
+
+    snooze = %{
+      "type" => "thread.snooze",
+      "threadId" => thread_id,
+      "snoozedUntil" => "#{Date.add(Date.utc_today(), 2)}T09:00:00.000Z"
+    }
+
+    ask.("auth_refresh")
+    assert {:ok, _} = Orchestration.dispatch(snooze)
+
+    ask.("command_execution_approval")
+    assert {:error, reason} = Orchestration.dispatch(snooze)
+    assert inspect(reason) =~ "has a pending approval"
+  end
+
   # Settling emits thread.unsnoozed after thread.settled, and the
   # desktop's undo snoozes again because the MC ended the snooze.
   test "settling a snoozed thread ends its snooze", %{thread_id: thread_id} do

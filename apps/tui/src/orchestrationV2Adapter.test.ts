@@ -257,6 +257,45 @@ describe("orchestration V2 TUI presentation", () => {
     expect(lost.hasPendingApprovals).toBe(false);
   });
 
+  it("shows everything a thread waits on, not its newest request alone", () => {
+    const before = DateTime.makeUnsafe("2026-07-15T11:00:00.000Z");
+    const present = (...kinds: string[]) => {
+      const requests = kinds.map((kind, index) => ({
+        id: `ask-${index}`,
+        kind,
+        createdAt: index === 0 ? now : before,
+      }));
+      return presentTuiShell({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [
+          shell({
+            pendingRuntimeRequest: requests[0],
+            pendingRuntimeRequests: requests,
+          } as never),
+        ],
+        archivedThreads: [],
+      }).threads[0]!;
+    };
+    // An approval under a question asked since, and a question under a token refresh,
+    // which a client answers.
+    expect(present("user_input", "command")).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(now),
+    });
+    expect(present("auth_refresh", "user_input")).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(before),
+    });
+    expect(present("auth_refresh")).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+    });
+  });
+
   it("keeps a row's working time across runs until the user writes or it comes to rest", () => {
     const start = DateTime.makeUnsafe("2026-07-15T12:00:00.000Z");
     const later = DateTime.makeUnsafe("2026-07-15T12:30:00.000Z");

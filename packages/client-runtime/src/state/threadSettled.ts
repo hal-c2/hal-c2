@@ -4,6 +4,7 @@ import {
   MAX_SNOOZE_OPTION_MINUTES,
   type SnoozeOption,
   type SnoozeOptionDay,
+  type OrchestrationV2ThreadShell,
   type TimestampFormat,
 } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
@@ -97,8 +98,22 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
-  /** When the pending question was asked; without it the question counts as new. */
+  /** When the newest pending question was asked; without it the question counts as new. */
   readonly pendingUserInputAt?: string | null;
+}
+
+/**
+ * What the thread waits on the user for, newest first. A provider's token refresh is a
+ * client's to answer, so it is not among them. An older MC's row has the newest request
+ * alone. The MC's twin is `HalC2.Projection.Shell.user_requests/1`.
+ */
+export function pendingUserRequests(
+  thread: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest" | "pendingRuntimeRequests">,
+) {
+  const requests =
+    thread.pendingRuntimeRequests ??
+    (thread.pendingRuntimeRequest === null ? [] : [thread.pendingRuntimeRequest]);
+  return requests.filter((request) => request.kind !== "auth_refresh");
 }
 
 /** The thread's last run, under either of the names a shell gives it. */
@@ -142,9 +157,9 @@ function questionSnoozedOver(shell: ThreadSnoozeShell): boolean {
  * thread reads active in the client while the MC keeps it shelved.
  */
 export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
-  if ((shell.hasPendingApprovals || shell.hasPendingUserInput) && !questionSnoozedOver(shell)) {
-    return true;
-  }
+  // A question the user snoozed over hides no approval beside it.
+  if (shell.hasPendingApprovals) return true;
+  if (shell.hasPendingUserInput && !questionSnoozedOver(shell)) return true;
   if (!threadFailed(shell)) return false;
   // A failure the user never snoozed over.
   if (shell.snoozedAt == null) return true;

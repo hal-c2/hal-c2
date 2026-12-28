@@ -7283,7 +7283,7 @@ defmodule HalC2.Orchestration do
   # A snoozed thread rests until its wake time, so it must be able to: no approval may be
   # waiting on the user and no queued run may be about to start. A held run is not: nothing
   # starts it by itself. A question waits in the snoozed thread for its answer (upstream
-  # #20058, `Settlement.snoozed?/2`).
+  # #20058, `Settlement.snoozed?/2`), and a client answers a token refresh.
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -7292,7 +7292,7 @@ defmodule HalC2.Orchestration do
       not future?(until) ->
         {:error, "Thread #{id} snooze wake time #{until} is not in the future."}
 
-      blocking_request?(state, &(&1["kind"] != "user_input")) ->
+      blocking_request?(state, &(&1["kind"] not in ["user_input", "auth_refresh"])) ->
         {:error, "Thread #{id} has a pending approval and cannot be snoozed."}
 
       Enum.any?(
