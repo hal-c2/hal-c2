@@ -14,7 +14,8 @@ lands. An open page shows who else is on it: your other devices, and any agent w
 A page is a list of blocks: paragraphs, headings, checklists, callouts and links to its subpages.
 A page can sit inside another page, and you can move it to the top of the Space or into another
 page at any time. Comment on a block to leave a note on it, and resolve the comment when it is
-dealt with; a resolved comment can be reopened.
+dealt with; a resolved comment can be reopened. Start a comment with `@agent` to
+[ask an agent](#agents-working-in-a-space) about that block.
 
 A page you move to the trash takes the pages inside it along. It can't be edited there, and
 restoring it brings them all back. Deleting it from the trash removes it for good, with its
@@ -81,8 +82,14 @@ own beyond what the agent's mode asks for. An ask is refused on a page in the tr
 project is left on the MC, and in a project whose HAL-C2 tools are turned off. Deleting the
 agent's thread ends the ask, and the page says so.
 
+Start a comment with `@agent`, such as `@agent is this still true?`, to ask about the block it is on.
+The agent answers under your comment, and can change the page as any ask can. An agent's own comment
+never asks another agent. If the ask is refused, for one because an agent is already working on the
+page, the comment is not written.
+
 An agent in any other thread can work on a page too. While it does, the page shows it by its
-thread, and its edits are versions in the history under that thread's name.
+thread, and its edits are versions in the history under that thread's name. Agents can also make and
+edit slide decks when you ask them to in a thread.
 
 You and an agent can write in the same block at the same time. Each edit says which words it
 was made from, so changes to different words are merged and both survive. If you both changed

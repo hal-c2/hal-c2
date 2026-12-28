@@ -1,6 +1,7 @@
 defmodule HalC2.Space.PageAgent do
   @moduledoc """
-  The agent a user asks from inside a page (`features/space/agent-in-page.feature`).
+  The agent a user asks from inside a page, from a comment on it, or on a slide deck
+  (`features/space/agent-in-page.feature`).
 
   An ask starts an ordinary thread (`HalC2.Orchestration.launch_thread/2`) and records
   a `pageAgent` entity in the Space's stream, one per page and keyed by it, which is
@@ -8,10 +9,15 @@ defmodule HalC2.Space.PageAgent do
   `hal_c2_page_*` tools' edits, so page history names its thread; the entity holds no
   page content and the history fold never reads it.
 
-  The thread carries `spacePage`, naming the page back. When a run of a thread that has
-  one ends (`report/1`) and the thread is quiet, the entity settles: what the run ended
-  as says how it ended, unless the user already asked it to stop. Only the thread named
-  by the page's current entity settles it, so forks and earlier asks do nothing.
+  A deck has one agent too, a `deckAgent` entity keyed by the deck, and what is said of
+  a page here holds for it. Decks have no history: the deck itself notes that its agent
+  changed it (`HalC2.Space.Decks`).
+
+  The thread carries `spacePage` or `spaceDeck`, naming the page or deck back. When a run
+  of a thread that has one ends (`report/1`) and the thread is quiet, the entity settles:
+  what the run ended as says how it ended, unless the user already asked it to stop. Only
+  the thread named by the page's current entity settles it, so forks and earlier asks do
+  nothing.
 
   Nothing else leaves a page saying it is working. Deleting the thread and moving it off
   this MC report too, and `error` says why an agent stopped when the page did not ask. What
@@ -24,15 +30,17 @@ defmodule HalC2.Space.PageAgent do
   alias HalC2.Orchestration.{Delegation, Entities, NewThread, TurnWatch, TurnWriter}
   alias HalC2.{Patch, StreamState, Streams}
   alias HalC2.Space
-  alias HalC2.Space.{History, Pages}
+  alias HalC2.Space.{Blocks, Decks, History, Pages}
 
-  @kind "pageAgent"
+  @kinds ~w(pageAgent deckAgent)
   @active ~w(running stopping)
   @run_active ~w(preparing starting running waiting)
   @never_started "the MC restarted before its thread could start"
   # A restart, a continuation that could not start and an interrupt in the thread itself
   # all leave the same run behind. A stop from the page never says this.
   @interrupted "its run was interrupted"
+  @no_tools "If those tools are not available to you, say so plainly instead of answering " <>
+              "with the text you would have written."
 
   @doc "Whether an entity's agent is still at work."
   def active?(%{"status" => status}), do: status in @active
@@ -52,16 +60,68 @@ defmodule HalC2.Space.PageAgent do
   them into where it runs.
   """
   def ask(space_id, page_id, request, choices \\ %{}, target \\ &target/1) do
+    about = fn state ->
+      with {:ok, page} <- Pages.fetch_live(state, page_id), do: {:ok, [], page, page_agent(page)}
+    end
+
+    asked = start(space_id, about, &about_page/2, request, choices, target)
+    with {:ok, agent, _page} <- asked, do: {:ok, agent}
+  end
+
+  @doc "Asks an agent to do `request` to a slide deck, as `ask/5` does to a page."
+  def ask_deck(space_id, deck_id, request, choices \\ %{}, target \\ &target/1) do
+    about = fn state ->
+      with {:ok, deck} <- Decks.fetch_live(state, deck_id),
+           do: {:ok, [], deck, %{"id" => deck_id, "deckId" => deck_id}}
+    end
+
+    asked = start(space_id, about, &about_deck/2, request, choices, target)
+    with {:ok, agent, _deck} <- asked, do: {:ok, agent}
+  end
+
+  @doc "Whether a comment's text asks an agent: it starts with `@agent`, as the prompt has it."
+  def asks?(body), do: is_binary(body) and body =~ ~r/^\s*@agent\b/i
+
+  @doc """
+  Writes the comment `body` of a person and asks an agent to do what it says (`asks?/1`):
+  both or, refused, neither, so no comment waits for an agent that never comes. The agent
+  is told which comment to answer (`HalC2.Space.reply_to_comment/4`).
+  """
+  def ask_in_comment(space_id, page_id, block_id, body, author, target \\ &target/1) do
+    about = fn state ->
+      with {:ok, page} <- Pages.fetch_live(state, page_id),
+           {changes, {:ok, comment}} <- Blocks.comment(state, page_id, block_id, body, author) do
+        block = StreamState.get(state, "block")[block_id]
+        agent = Map.put(page_agent(page), "commentId", comment["id"])
+        {:ok, changes, %{page: page, comment: comment, block: block}, agent}
+      else
+        {[], refused} -> refused
+        refused -> refused
+      end
+    end
+
+    asked = start(space_id, about, &about_comment/2, body, %{}, target)
+    with {:ok, _agent, %{comment: comment}} <- asked, do: {:ok, comment}
+  end
+
+  defp page_agent(%{"id" => id}), do: %{"id" => id, "pageId" => id}
+
+  # `about` finds what the ask is about in the Space's state: the changes to make with it,
+  # the thing itself and the agent entity's own fields. `tell` puts it in the prompt.
+  defp start(space_id, about, tell, request, choices, target) do
     thread_id = HalC2.Environment.uuid4()
 
     with {:ok, request} <- request(request),
          :ok <- context(choices["context"]),
          {:ok, target} <- target.(choices),
          {:ok, attachments} <- attachments(thread_id, choices["attachments"]),
-         {:ok, agent, page, space} <- record(space_id, page_id, request, thread_id) do
+         {:ok, agent, thing} <- record(space_id, about, request, thread_id) do
       message = %{"attachments" => attachments, "context" => choices["context"]}
-      launch(agent, page, space, target, message)
-      {:ok, agent}
+      {title, told} = tell.(thing, space_id)
+      text = String.trim_trailing("#{request}\n\n#{told}") <> "\n"
+      message = Map.merge(message, %{"title" => title, "text" => text})
+      launch(space_id, agent, target, message)
+      {:ok, agent, thing}
     else
       refused ->
         # Images it saved for a thread that will never be.
@@ -82,8 +142,9 @@ defmodule HalC2.Space.PageAgent do
   end
 
   @doc """
-  Stops a page's agent: its runs are interrupted and it says `stopped` once they end, at
-  once when nothing is left to end. An agent no longer at work is left as it is.
+  Stops the agent of a page or a deck, by the id of either: its runs are interrupted and
+  it says `stopped` once they end, at once when nothing is left to end. An agent no longer
+  at work is left as it is.
   """
   def stop(space_id, page_id) do
     marked =
@@ -115,10 +176,10 @@ defmodule HalC2.Space.PageAgent do
           {[], no_agent(page_id)}
 
         %{"status" => status} when status in @active ->
-          {[], {:error, :invalid, "The agent is still working on this page. Stop it first."}}
+          {[], {:error, :invalid, "The agent is still at work. Stop it first."}}
 
         _ ->
-          {[{@kind, page_id, Patch.delete()}], {:ok, page_id}}
+          {[{kind(entity(state, page_id)), page_id, Patch.delete()}], {:ok, page_id}}
       end
     end)
   end
@@ -129,10 +190,7 @@ defmodule HalC2.Space.PageAgent do
   """
   def report(thread_id) do
     retrying(thread_id, fn ->
-      with %{"spacePage" => %{"spaceId" => space_id, "pageId" => page_id}} <-
-             Streams.get(thread_id, "thread", thread_id) do
-        settle(space_id, page_id, thread_id)
-      end
+      with {space_id, id} <- asked_on(thread_id), do: settle(space_id, id, thread_id)
     end)
   end
 
@@ -150,7 +208,7 @@ defmodule HalC2.Space.PageAgent do
     boot = :persistent_term.get({__MODULE__, :boot}, nil)
 
     for space_id <- Space.ids(),
-        %{"pageId" => page_id, "threadId" => thread_id, "status" => status} = agent <-
+        %{"id" => page_id, "threadId" => thread_id, "status" => status} = agent <-
           working(space_id),
         boot == nil or agent["boot"] != boot,
         status == "stopping" or thread_id not in continued do
@@ -179,8 +237,7 @@ defmodule HalC2.Space.PageAgent do
 
   @doc "Whether the page `thread_id` works on asked it to stop: a restart does not start it again."
   def stopping?(thread_id) do
-    with %{"spacePage" => %{"spaceId" => space_id, "pageId" => page_id}} <-
-           Streams.get(thread_id, "thread", thread_id),
+    with {space_id, page_id} <- asked_on(thread_id),
          %{"threadId" => ^thread_id, "status" => "stopping"} <-
            entity(Streams.state(Space.stream_id(space_id)), page_id) do
       true
@@ -193,12 +250,18 @@ defmodule HalC2.Space.PageAgent do
       false
   end
 
+  # The Space and the page or deck a thread was asked on.
+  defp asked_on(thread_id) do
+    case Streams.get(thread_id, "thread", thread_id) do
+      %{"spacePage" => %{"spaceId" => space_id, "pageId" => id}} -> {space_id, id}
+      %{"spaceDeck" => %{"spaceId" => space_id, "deckId" => id}} -> {space_id, id}
+      _ -> nil
+    end
+  end
+
   defp working(space_id) do
-    space_id
-    |> Space.stream_id()
-    |> Streams.state()
-    |> StreamState.list(@kind)
-    |> Enum.filter(&active?/1)
+    state = Streams.state(Space.stream_id(space_id))
+    for kind <- @kinds, agent <- StreamState.list(state, kind), active?(agent), do: agent
   catch
     kind, reason ->
       Logger.warning("page agents of #{space_id} not read: #{inspect({kind, reason})}")
@@ -221,17 +284,17 @@ defmodule HalC2.Space.PageAgent do
   # A thread stays marked for its page after it settled, and `edited?/3` folds the Space's
   # log, so a thread no longer this page's agent stops at the first read.
   defp settle(space_id, page_id, thread_id) do
-    with %{"threadId" => ^thread_id, "status" => status} when status in @active <-
+    with %{"threadId" => ^thread_id, "status" => status} = agent when status in @active <-
            entity(Streams.state(Space.stream_id(space_id)), page_id),
          {ended, error} <- ended(thread_id, status == "stopping") do
-      edited = edited?(space_id, page_id, thread_id)
+      edited = kind(agent) == "pageAgent" and edited?(space_id, page_id, thread_id)
 
       Space.transact(space_id, fn state ->
         case entity(state, page_id) do
           %{"threadId" => ^thread_id, "status" => status} = agent when status in @active ->
             change(agent, %{
               "status" => if(status == "stopping", do: "stopped", else: ended),
-              "edited" => edited,
+              "edited" => edited or agent["edited"],
               "error" => if(status == "stopping", do: nil, else: error),
               "endedAt" => Entities.now()
             })
@@ -273,7 +336,7 @@ defmodule HalC2.Space.PageAgent do
 
   # Spaces stay on their MC: the agent can go on over there, but not on this page.
   defp moved_away(%{"label" => label}),
-    do: "its thread moved to #{label}, where it can no longer edit this page"
+    do: "its thread moved to #{label}, where it can no longer edit this"
 
   # Of the runs that began: one cancelled reached here from the queue, and says nothing of
   # how the work ended.
@@ -356,12 +419,12 @@ defmodule HalC2.Space.PageAgent do
 
   defp request(request) when is_binary(request) do
     case request |> String.trim() |> String.replace(~r/^@agent\b/i, "") |> String.trim() do
-      "" -> {:error, :invalid, "Say what the agent should do to this page."}
+      "" -> request(nil)
       request -> {:ok, request}
     end
   end
 
-  defp request(_), do: {:error, :invalid, "Say what the agent should do to this page."}
+  defp request(_), do: {:error, :invalid, "Say what the agent should do."}
 
   # Refused here, before the page records an agent: the launch that would refuse it
   # runs after the reply.
@@ -371,58 +434,52 @@ defmodule HalC2.Space.PageAgent do
   end
 
   # In one step with the check on the page, so of two asks at once only one has a thread.
-  defp record(space_id, page_id, request, thread_id) do
+  defp record(space_id, about, request, thread_id) do
     Space.transact(space_id, fn state ->
-      with {:ok, page} <- Pages.fetch_live(state, page_id),
-           :ok <- free(state, page_id) do
-        at = Entities.now()
+      with {:ok, changes, thing, fields} <- about.(state),
+           :ok <- free(entity(state, fields["id"])) do
+        agent =
+          Map.merge(fields, %{
+            "threadId" => thread_id,
+            "request" => request,
+            "status" => "running",
+            "edited" => false,
+            "error" => nil,
+            "startedAt" => Entities.now(),
+            "endedAt" => nil,
+            "boot" => :persistent_term.get({__MODULE__, :boot}, nil)
+          })
 
-        agent = %{
-          "id" => page_id,
-          "pageId" => page_id,
-          "threadId" => thread_id,
-          "request" => request,
-          "status" => "running",
-          "edited" => false,
-          "error" => nil,
-          "startedAt" => at,
-          "endedAt" => nil,
-          "boot" => :persistent_term.get({__MODULE__, :boot}, nil)
-        }
-
-        previous = entity(state, page_id)
-
-        {[{@kind, page_id, Patch.diff(previous, agent)}],
-         {:ok, agent, page, space_name(space_id)}}
+        patch = Patch.diff(entity(state, agent["id"]), agent)
+        {changes ++ [{kind(agent), agent["id"], patch}], {:ok, agent, thing}}
       else
         refused -> {[], refused}
       end
     end)
   end
 
-  defp free(state, page_id) do
-    if active?(entity(state, page_id)),
-      do: {:error, :invalid, "An agent is already working on this page. Wait for it or stop it."},
+  defp free(agent) do
+    on = if agent["deckId"], do: "deck", else: "page"
+
+    if active?(agent),
+      do:
+        {:error, :invalid, "An agent is already working on this #{on}. Wait for it or stop it."},
       else: :ok
   end
-
-  defp space_name(space_id), do: Space.name_of(space_id)
 
   # Starting a thread can wait on the provider, so it happens off the caller. What it
   # could not start fails on the page, and an agent stopped meanwhile stops here: its
   # thread did not exist yet when the stop looked for it.
-  defp launch(agent, page, space, target, message) do
+  defp launch(space_id, agent, target, message) do
     Task.start(fn ->
       launched =
         try do
-          launcher().(input(agent, page, space, target, message))
+          launcher().(input(space_id, agent, target, message))
         rescue
           error -> {:error, Exception.message(error)}
         catch
           kind, reason -> {:error, "#{kind}: #{inspect(reason)}"}
         end
-
-      space_id = page["spaceId"]
 
       case launched do
         {:ok, _} -> after_launch(space_id, agent)
@@ -442,7 +499,7 @@ defmodule HalC2.Space.PageAgent do
   defp launcher, do: Application.get_env(:hal_c2, :page_agent_launch, &launch_thread/1)
   defp launch_thread(input), do: Orchestration.launch_thread(input, context_checked: true)
 
-  defp after_launch(space_id, %{"pageId" => page_id, "threadId" => thread_id}) do
+  defp after_launch(space_id, %{"id" => page_id, "threadId" => thread_id}) do
     retrying(thread_id, fn ->
       case entity(Streams.state(Space.stream_id(space_id)), page_id) do
         %{"threadId" => ^thread_id, "status" => "running"} ->
@@ -458,7 +515,7 @@ defmodule HalC2.Space.PageAgent do
     end)
   end
 
-  defp not_started(space_id, %{"pageId" => page_id, "threadId" => thread_id}, reason) do
+  defp not_started(space_id, %{"id" => page_id, "threadId" => thread_id}, reason) do
     drop_unstarted(thread_id)
 
     retrying(thread_id, fn ->
@@ -484,25 +541,27 @@ defmodule HalC2.Space.PageAgent do
   defp reason_text(%{"message" => message}) when is_binary(message), do: message
   defp reason_text(reason), do: inspect(reason)
 
-  defp input(agent, page, space, target, message) do
+  defp input(space_id, agent, target, message) do
     thread_id = agent["threadId"]
+    page = Map.take(agent, ~w(pageId deckId)) |> Map.put("spaceId", space_id)
+    asked_on = if agent["deckId"], do: "spaceDeck", else: "spacePage"
 
     %{
       "commandId" => "page-agent:#{thread_id}",
       "threadId" => thread_id,
       "projectId" => target.project_id,
-      "title" => title(page, agent["request"]),
+      "title" => String.slice("#{message["title"]}: #{agent["request"]}", 0, 80),
       "modelSelection" => target.model,
       "runtimeMode" => target.runtime_mode,
       "interactionMode" => target.interaction_mode,
       "workspaceStrategy" => %{"type" => "root"},
       "createdBy" => "user",
       "creationSource" => "server",
-      "spacePage" => %{"spaceId" => page["spaceId"], "pageId" => page["id"]},
+      asked_on => page,
       "initialMessage" =>
         %{
           "messageId" => "page-agent-message:#{thread_id}",
-          "text" => prompt(agent["request"], page, space),
+          "text" => message["text"],
           "attachments" => message["attachments"]
         }
         |> then(&if(message["context"], do: Map.put(&1, "context", message["context"]), else: &1))
@@ -536,23 +595,50 @@ defmodule HalC2.Space.PageAgent do
 
   defp attachments(_thread_id, _), do: {:error, :invalid, "The ask's attachments are not a list."}
 
-  defp title(page, request), do: String.slice("#{page["title"]}: #{request}", 0, 80)
+  # What follows the request, which comes first: it is what the user asked, and what the
+  # thread opens with. Each returns the title of what it is about, and the text.
+  defp about_page(page, space_id) do
+    {page["title"],
+     """
+     This is about the page "#{page["title"]}" (pageId #{page["id"]}) in the Space \
+     "#{Space.name_of(space_id)}" (spaceId #{space_id}). Read it with hal_c2_page_read and change it \
+     with hal_c2_page_block_insert, hal_c2_page_block_update and hal_c2_page_block_delete. \
+     When you update a block's text, pass the baseRevision and baseText hal_c2_page_read \
+     gave you and a short summary, so words written meanwhile merge with yours; a \
+     conflict comes back kept on the block for a person, and is not yours to retry. \
+     Your edits appear on the page as you make them, and its history names this thread. \
+     #{@no_tools}
+     """}
+  end
 
-  # The request comes first: it is what the user asked, and what the thread opens with.
-  defp prompt(request, page, space) do
-    """
-    #{request}
+  defp about_comment(%{page: page, comment: comment, block: block}, space_id) do
+    {title, told} = about_page(page, space_id)
 
-    This is about the page "#{page["title"]}" (pageId #{page["id"]}) in the Space \
-    "#{space}" (spaceId #{page["spaceId"]}). Read it with hal_c2_page_read and change it \
-    with hal_c2_page_block_insert, hal_c2_page_block_update and hal_c2_page_block_delete. \
-    When you update a block's text, pass the baseRevision and baseText hal_c2_page_read \
-    gave you and a short summary, so words written meanwhile merge with yours; a \
-    conflict comes back kept on the block for a person, and is not yours to retry. \
-    Your edits appear on the page as you make them, and its history names this thread. \
-    If those tools are not available to you, say so plainly instead of answering with \
-    the text you would have written.
-    """
+    on =
+      if block,
+        do: "the block #{block["id"]}, which reads:\n\n#{block["text"]}\n\n",
+        else: "the page as a whole. "
+
+    {title,
+     """
+     It was asked in a comment (commentId #{comment["id"]}) on #{on}\
+     When you are done, answer in the comment's thread with hal_c2_page_comment_reply: a \
+     sentence or two on what you changed, or the answer itself if it was a question.
+
+     #{told}\
+     """}
+  end
+
+  defp about_deck(deck, space_id) do
+    {deck["title"],
+     """
+     This is about the slide deck "#{deck["title"]}" (deckId #{deck["id"]}) in the Space \
+     "#{Space.name_of(space_id)}" (spaceId #{space_id}). Read it with hal_c2_deck_read and \
+     change it with hal_c2_deck_slide_insert, hal_c2_deck_slide_update, \
+     hal_c2_deck_slide_move and hal_c2_deck_slide_delete. A slide's body is plain text, a \
+     line for each point. Your edits appear on the deck as you make them and name this \
+     thread. #{@no_tools}
+     """}
   end
 
   # --- which project and model --------------------------------------------------------
@@ -565,7 +651,7 @@ defmodule HalC2.Space.PageAgent do
 
       if settings["enableAgentBrowserAccess"] == false do
         {:error, :invalid,
-         "The HAL-C2 tools are off for the project \"#{project["title"]}\", so an agent could not edit this page."}
+         "The HAL-C2 tools are off for the project \"#{project["title"]}\", so an agent could not edit anything here."}
       else
         with {:ok, model} <- model(choices["modelSelection"], settings, project, last) do
           {:ok,
@@ -696,13 +782,17 @@ defmodule HalC2.Space.PageAgent do
 
   # --- the entity ---------------------------------------------------------------------
 
-  defp entity(state, page_id), do: StreamState.get(state, @kind)[page_id]
+  # The agent of a page or a deck: no two of them share an id.
+  defp entity(state, id), do: Enum.find_value(@kinds, &StreamState.get(state, &1)[id])
+
+  defp kind(%{"deckId" => _}), do: "deckAgent"
+  defp kind(_), do: "pageAgent"
 
   defp change(agent, fields) do
     next = Map.merge(agent, fields)
-    {[{@kind, agent["id"], Patch.diff(agent, next)}], {:ok, next}}
+    {[{kind(agent), agent["id"], Patch.diff(agent, next)}], {:ok, next}}
   end
 
   defp no_agent(page_id),
-    do: {:error, :not_found, "No agent has been asked on the page #{page_id}."}
+    do: {:error, :not_found, "No agent has been asked on #{page_id}."}
 end
