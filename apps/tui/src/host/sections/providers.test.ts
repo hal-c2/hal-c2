@@ -597,9 +597,9 @@ describe("providers settings", () => {
           .then(() => act("section.input.submit", { text: "ENDPOINT" }))
           .then(() => act("section.input.submit", { text: "https://example.test" })),
         readBack.arrived.then(() => {
-          (fake.client as { getServerConfig: unknown }).getServerConfig = async () => {
+          fake.override("getServerConfig", async () => {
             throw new Error("connection lost");
-          };
+          });
           readBack.release();
         }),
       ]);
