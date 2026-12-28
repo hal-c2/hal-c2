@@ -25,6 +25,7 @@ const agent = (id: string, patch: Partial<TuiSubagent> = {}): TuiSubagent => ({
   startedAt: at(60),
   completedAt: null,
   updatedAt: at(10),
+  stop: { kind: "thread", threadId: `child-${id}` },
   ...patch,
 });
 

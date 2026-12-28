@@ -77,6 +77,7 @@ function setup(origin?: string, extra: Partial<SpaceControllerOptions> = {}) {
   const statuses: string[] = [];
   const menus: PickRequest[] = [];
   const opened: string[] = [];
+  const fetched: string[] = [];
   const onPage = new Set<string>();
   const tellPage: Array<(viewers: ReadonlyArray<SpacePresenceViewer>) => void> = [];
   const asks: AskSpec[] = [];
@@ -116,6 +117,10 @@ function setup(origin?: string, extra: Partial<SpaceControllerOptions> = {}) {
         list.push(onFrame);
         streams.set(stream, list);
         return () => {};
+      },
+      getAttachmentImage: async (_id, url) => {
+        fetched.push(url);
+        return null;
       },
       subscribeSpacePresence: (_spaceId, pageId, onViewers) => {
         onPage.add(pageId);
@@ -179,6 +184,7 @@ function setup(origin?: string, extra: Partial<SpaceControllerOptions> = {}) {
     projectFiles,
     streams,
     opened,
+    fetched,
     onPage,
     tellPage,
   };
@@ -1946,5 +1952,133 @@ describe("Space search hit scroll and highlight", () => {
     expect(t.statuses.some((text) => text.includes("is in the trash"))).toBe(true);
     expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
     t.controller.dispose();
+  });
+});
+
+describe("a page's blocks", () => {
+  const kinded = (id: string, order: string, fields: Record<string, unknown>) =>
+    ["block", id, { ...block(id, "p1", "", order)[2], ...fields }] as const;
+  const SECTION = [
+    kinded("d", "a", { kind: "details", text: "Logs" }),
+    kinded("in", "b", { text: "Tagged." }),
+    kinded("e", "c", { kind: "details_end" }),
+    kinded("after", "d", { text: "Shipped." }),
+  ];
+  const onPage = (
+    rows: Parameters<typeof inResearch>[0],
+    extra: Partial<SpaceControllerOptions> = {},
+  ) => {
+    const t = inResearch([page("p1", "Notes"), ...rows], undefined, extra);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    return t;
+  };
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  };
+  const input = (t: ReturnType<typeof setup>, method: string) =>
+    t.calls.filter((call) => call.method === method).map((call) => call.payload);
+
+  test("a click opens a section and another closes it, and a stream change leaves it so", () => {
+    const t = onPage(SECTION);
+    expect(t.texts("block")).toEqual(["▸ Logs", "Shipped."]);
+    t.controller.dispatch("space.press", { key: "block:d" });
+    t.send("space:s1", events([11, "block", "after", { s: { text: "Out." } }]));
+    expect(t.texts("block")).toEqual(["▾ Logs", "Tagged.", "└ end of Logs", "Out."]);
+    t.controller.dispatch("space.press", { key: "block:d" });
+    expect(t.texts("block")).toEqual(["▸ Logs", "Out."]);
+  });
+
+  test("a block added on a closed section goes after all of it, on an open one inside it", () => {
+    const t = onPage(SECTION);
+    const add = () => {
+      t.select("block:d");
+      t.controller.dispatch("space.new", {});
+      t.menus.at(-1)!.onChoose("divider");
+      return input(t, "space.block.insert").at(-1);
+    };
+    expect(add()).toMatchObject({ afterBlockId: "e" });
+    t.controller.dispatch("space.press", { key: "block:d" });
+    expect(add()).toMatchObject({ afterBlockId: "d" });
+  });
+
+  test("an edit under way outlives the page being left, and goes to the block it was for", async () => {
+    const t = onPage([block("b1", "p1", "Ship", "a")]);
+    t.select("block:b1");
+    t.controller.dispatch("space.edit", {});
+    t.controller.dispatch("space.back", {});
+    t.send("space:s1", events([11, "block", "b1", { s: { text: "Ship now", revision: 2 } }]));
+    t.asks.at(-1)!.onSubmit("Ship it");
+    // From the words it was opened on, so the MC merges it with what came meanwhile.
+    expect(input(t, "space.block.update")).toEqual([
+      { spaceId: "s1", blockId: "b1", text: "Ship it", baseRevision: 0, baseText: "Ship" },
+    ]);
+    t.refuse("space.block.update", new Error("The connection to the MC was lost."));
+    await settle();
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    expect(t.texts("draft")[0]).toEndWith("Ship it");
+  });
+
+  test("words for a block deleted meanwhile are added as a new block", () => {
+    const t = onPage([block("b1", "p1", "Ship", "a")]);
+    t.select("block:b1");
+    t.controller.dispatch("space.edit", {});
+    t.send("space:s1", events([11, "block", "b1", { d: true }]));
+    t.asks.at(-1)!.onSubmit("Ship it");
+    expect(input(t, "space.block.update")).toEqual([]);
+    expect(input(t, "space.block.insert")).toEqual([
+      { spaceId: "s1", pageId: "p1", kind: "paragraph", text: "Ship it" },
+    ]);
+  });
+
+  test("a refused draft is opened again as typed, from the words it started from", async () => {
+    const t = onPage([block("b1", "p1", "Ship", "a")]);
+    t.select("block:b1");
+    t.controller.dispatch("space.edit", {});
+    t.asks.at(-1)!.onSubmit("Ship it");
+    t.refuse("space.block.update", new Error("The connection to the MC was lost."));
+    await settle();
+    const draft = t.view().rows.find((row) => row.kind === "draft")!;
+    t.select(draft.key);
+    t.controller.dispatch("space.edit", {});
+    expect(t.asks.at(-1)!.value).toBe("Ship it");
+    t.asks.at(-1)!.onSubmit("Ship it!");
+    expect(input(t, "space.block.update").at(-1)).toMatchObject({
+      text: "Ship it!",
+      baseText: "Ship",
+    });
+    expect(t.texts("draft")).toEqual([]);
+  });
+
+  test("an image is fetched by a second click, never by one that only selects it", async () => {
+    const t = onPage(
+      [
+        block("b1", "p1", "Ship", "a"),
+        kinded("i", "b", { kind: "image", url: "https://example.com/a.png" }),
+        kinded("f", "c", { kind: "image", url: "file:///home/ada/key.png" }),
+      ],
+      { drawsImages: true },
+    );
+    t.controller.dispatch("space.press", { key: "block:i" });
+    await settle();
+    expect(t.fetched).toEqual([]);
+    t.controller.dispatch("space.press", { key: "block:i" });
+    await settle();
+    expect([t.view().view, ...t.fetched]).toEqual(["image", "https://example.com/a.png"]);
+    t.controller.dispatch("space.back", {});
+    t.select("block:f");
+    t.controller.dispatch("space.activate", {});
+    await settle();
+    expect([t.view().view, t.fetched.length]).toEqual(["page", 1]);
+    expect(t.statuses.at(-1)).toBe("Only an image from the web can be shown here.");
+  });
+
+  test("a terminal that draws no images fetches none", async () => {
+    const t = onPage([kinded("i", "a", { kind: "image", url: "https://example.com/a.png" })]);
+    t.select("block:i");
+    t.controller.dispatch("space.activate", {});
+    await settle();
+    expect([t.view().view, t.fetched.length]).toEqual(["page", 0]);
   });
 });

@@ -181,6 +181,14 @@ function machine(name: string, status?: () => ClusterStatus) {
       onProgress?.(`${name} commits`);
       return Promise.resolve(null);
     },
+    runGitPull: (cwd: string) => {
+      calls.push(`runGitPull ${cwd}`);
+      return Promise.resolve();
+    },
+    refreshVcsStatus: (cwd: string) => {
+      calls.push(`refreshVcsStatus ${cwd}`);
+      return Promise.resolve(null);
+    },
     subscribeVcsStatus: (cwd: string) => {
       calls.push(`subscribeVcsStatus ${cwd}`);
       return () => {};
@@ -937,6 +945,36 @@ describe("makeClusterClient", () => {
       await expect(
         client.publishRepository({ cwd: checkout.cwd } as never, THEIRS),
       ).rejects.toThrow(reason);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given both machines have a checkout at one path, when git works in one's, then its own machine does it, whatever is on screen and also after it left", async () => {
+      const { laptop, desktop, client, setStatus } = await withProjects();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      const cwd = "/src/shop";
+      const git = (projectId: string) => {
+        const of = projectId as Ref["projectId"];
+        client.subscribeVcsStatus(cwd, () => {}, of)();
+        return [
+          client.runGitStackedAction({ cwd, action: "push" }, undefined, of),
+          client.runGitPull(cwd, of),
+          client.refreshVcsStatus(cwd, of),
+        ];
+      };
+      const asked = ["subscribeVcsStatus", "runGitStackedAction", "runGitPull", "refreshVcsStatus"];
+      const calls = asked.map((method) => `${method} ${cwd}`);
+
+      client.viewProject("p1");
+      await Promise.all(git(THEIRS));
+      expect([desktop.calls.splice(0), laptop.calls]).toEqual([calls, []]);
+      client.viewProject(THEIRS);
+      await Promise.all(git("p1"));
+      expect([desktop.calls, laptop.calls.splice(0)]).toEqual([[], calls]);
+
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      const reason = "This project's MC cannot be reached: desktop has left the cluster.";
+      for (const refused of git(THEIRS)) await expect(refused).rejects.toThrow(reason);
       expect(laptop.calls).toEqual([]);
     });
 

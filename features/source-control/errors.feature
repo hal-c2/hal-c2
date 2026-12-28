@@ -252,7 +252,7 @@ Feature: When source control goes wrong
     Then the highlighted git action is "Push"
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (fetchFailureDetail)
-  @mc @backlog
+  @mc
   Scenario Outline: A fetch that fails says what to check
     Given git answers a fetch with <output>
     When the MC fetches the remote of "shop"
@@ -276,7 +276,7 @@ Feature: When source control goes wrong
     And no password prompt is shown on the machine
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (fetchRemote with a branch)
-  @mc @backlog
+  @mc
   Scenario: A fetch for one branch the remote no longer has fetches the remote instead
     Given "feature/tax" was deleted on the remote
     When the MC fetches "feature/tax" from the remote
@@ -333,8 +333,8 @@ Feature: When source control goes wrong
     Then the message names the cause
 
   # Upstream #17794: a deleted branch surfaced as a generic git failure; it is named as a missing
-  # ref, without git's output or the ref's name.
-  @backlog @mc
+  # ref, without git's output. A new worktree's failure names the branch too (#34452).
+  @mc
   Scenario Outline: A branch that no longer exists is named as missing
     Given the branch "feature/old" was deleted
     When the user <action> "feature/old"
@@ -346,7 +346,7 @@ Feature: When source control goes wrong
       | switches the checkout to               |
 
   # Upstream #33676: a proxy's 403 with Retry-After was read as a GitHub rate limit and paused reads.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: A 403 that is not GitHub's rate limit does not pause reads
     Given a proxy in front of GitHub answers with a 403 and a Retry-After header
     When the MC reads a pull request

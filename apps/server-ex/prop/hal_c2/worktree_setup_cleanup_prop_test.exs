@@ -4,10 +4,11 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
   setup and the other processes adding worktrees to the same repository. The setup checks
   that its folder and branch are free, claims them, adds its worktree locked with its own
   reason (`HalC2.Vcs.create_worktree/2`'s `:lock`), records it and unlocks it, the way the
-  worker does; another process may register the setup's folder, its branch or neither at
+  worker does. Somebody may commit in it before it is cancelled. Another process may register the setup's folder, its branch or neither at
   any point, between the check and the add included (hal-c2/hal-c2#2796). The setup's
   folder may also be there already, empty, which git's add goes ahead in. Whenever it is
-  cancelled, the setup takes away the worktree and new branch it made and nothing else:
+  cancelled, the setup takes away the worktree and new branch it made and nothing else (a
+  branch with a commit since stays, with the commit):
   every other process's worktree keeps its folder, its files and its branch, and an empty
   folder the setup did not use stays.
   """
@@ -57,14 +58,16 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
   # phase: where the setup is. made: whether its add made the worktree and branch (nil
   # until it ran). folder/branch: who holds the setup's folder and its branch (nil, :setup,
   # or a competitor's number; the folder may also be :empty, there but nobody's). others:
-  # the competitors that registered, `{n, at, branch}`.
+  # the competitors that registered, `{n, at, branch}`. committed: whether the setup's
+  # branch has a commit since.
   def initial_state,
-    do: %{phase: :idle, made: nil, folder: nil, branch: nil, others: [], n: 0}
+    do: %{phase: :idle, made: nil, folder: nil, branch: nil, others: [], n: 0, committed: false}
 
   def command(%{phase: phase} = s) do
     oneof(
       [{:call, __MODULE__, :compete, [s.n, oneof([:setup_folder, :elsewhere]), boolean()]}] ++
         if(s.folder == nil, do: [{:call, __MODULE__, :make_folder, []}], else: []) ++
+        if(commits?(s), do: [{:call, __MODULE__, :commit, []}], else: []) ++
         case phase do
           :idle -> [{:call, __MODULE__, :check, []}]
           :checked -> [{:call, __MODULE__, :add, []}, {:call, __MODULE__, :cancel, []}]
@@ -81,6 +84,7 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
     do: n == s.n and competes?(s, at, own_branch)
 
   def precondition(s, {:call, _, :make_folder, []}), do: s.folder == nil
+  def precondition(s, {:call, _, :commit, []}), do: commits?(s)
   def precondition(s, {:call, _, :check, []}), do: s.phase == :idle
   def precondition(s, {:call, _, :add, []}), do: s.phase == :checked
   def precondition(s, {:call, _, :record, []}), do: s.phase == :added and s.made == true
@@ -99,6 +103,7 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
   end
 
   def next_state(s, _res, {:call, _, :make_folder, []}), do: %{s | folder: :empty}
+  def next_state(s, _res, {:call, _, :commit, []}), do: %{s | committed: true}
   def next_state(s, _res, {:call, _, :check, []}), do: %{s | phase: :checked}
 
   def next_state(s, _res, {:call, _, :add, []}) do
@@ -114,9 +119,11 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
       s
       | phase: :cancelled,
         folder: if(s.folder == :setup, do: nil, else: s.folder),
-        branch: if(s.branch == :setup, do: nil, else: s.branch)
+        branch: if(s.branch == :setup and not s.committed, do: nil, else: s.branch)
     }
   end
+
+  defp commits?(s), do: s.phase in [:added, :recorded] and s.made == true and not s.committed
 
   # A competitor can register when the folder it wants is free and its branch is new: its
   # own branch always is, the setup's only while nobody has it.
@@ -141,6 +148,7 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
       (after_cancel.folder != nil or not File.exists?(folder())) and
       (after_cancel.folder != :empty or File.ls(folder()) == {:ok, []}) and
       (after_cancel.branch != nil or not Vcs.branch?(repo(), @branch)) and
+      (not s.committed or subject(@branch) == "mine") and
       others_intact(after_cancel)
   end
 
@@ -189,7 +197,7 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
 
   @doc "The setup checks its folder and branch and claims them, as `WorktreeSetup`'s worker does."
   def check do
-    claim = WorktreeSetup.claim(repo(), folder(), @branch, Vcs.worktree_lock())
+    claim = WorktreeSetup.claim(repo(), folder(), @branch, main(), Vcs.worktree_lock())
     Process.put(:setup, Map.merge(%{snapshot: %{}, renaming: nil, root: repo()}, claim))
     :ok
   end
@@ -215,10 +223,30 @@ defmodule HalC2.WorktreeSetupCleanupPropTest do
     :ok
   end
 
+  @doc "Somebody commits in the setup's worktree."
+  def commit do
+    {_, 0} =
+      System.cmd(
+        "git",
+        ~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m mine),
+        cd: folder()
+      )
+
+    :ok
+  end
+
   @doc "The setup is cancelled."
   def cancel, do: WorktreeSetup.discard(setup!())
 
   # --- helpers ----------------------------------------------------------------
+
+  defp main, do: git!(["rev-parse", "main"])
+  defp subject(branch), do: git!(["log", "-1", "--format=%s", branch])
+
+  defp git!(args) do
+    {out, 0} = System.cmd("git", args, cd: repo())
+    String.trim(out)
+  end
 
   defp repo, do: Process.get(:repo)
   defp setup!, do: Process.get(:setup)

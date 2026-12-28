@@ -8,9 +8,9 @@
 // the MC unreachable (no socket URL is minted), hold events back, cut a
 // catch-up after its first frame, send a `resync`, and take the thread's MC out
 // of the cluster and back. It records each stream `sub` so steps can check what
-// the client asked for and what it was sent. A window can start inside its first
-// run (`partial`) and grows by `more`, whose answer a slow connection can hold
-// back (`holdPages`). The real MC is covered by
+// the client asked for and what it was sent, and each command it was given. A
+// window can start inside its first run (`partial`) and grows by `more`, whose
+// answer a slow connection can hold back (`holdPages`). The real MC is covered by
 // `mix features` (mc/streams/*.feature).
 import type { ServerWebSocket } from "bun";
 
@@ -121,12 +121,12 @@ export interface FakeThreadMc {
   readonly origin: string;
   readonly environmentId: string;
   readonly subs: StreamSub[];
+  /** The commands the client sent (`orchestration.dispatchCommand`), all accepted. */
+  readonly commands: Entity[];
   /** The newest sequence in the log. */
   readonly head: number;
   /** How many subscriptions follow the thread now. */
   readonly live: number;
-  /** The commands the clients dispatched, in order; each is accepted. */
-  readonly commands: ReadonlyArray<Entity>;
   /** A socket URL, or a failure while the MC cannot be reached. */
   mintSocketUrl(): Promise<string>;
   /**
@@ -160,6 +160,7 @@ const UNTIL_TIMEOUT_MS = 10_000;
 export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   const log: ThreadEvent[] = [];
   const subs: StreamSub[] = [];
+  const commands: Entity[] = [];
   const live = new Set<Live>();
   const sockets = new Set<ServerWebSocket<SocketData>>();
   let unreachable = false;
@@ -167,7 +168,6 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
   let cutNext = false;
   /** The pages held back; null while they go out at once. */
   let heldPages: Array<() => void> | null = null;
-  const commands: Entity[] = [];
   let ticket = 0;
   const waiters = new Set<() => void>();
   const changed = () => {
@@ -364,14 +364,19 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
       message: (ws, raw) => {
         const frame = JSON.parse(String(raw)) as Entity & { t: string; id?: number };
         if (frame.t === "ping") send(ws, { t: "pong" });
-        if (frame.t === "rpc" && frame.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
-          commands.push(frame.payload as Entity);
-          send(ws, { t: "rpc.result", id: frame.id, result: { sequence: head() } });
-        } else if (frame.t === "rpc" && frame.method === "hal-c2.threadRows") {
-          const page = { rows: snapshotRows(), next: null, offset: head(), at: Date.now() };
-          send(ws, { t: "rpc.result", id: frame.id, result: page });
-        } else if (frame.t === "rpc") {
-          send(ws, { t: "rpc.error", id: frame.id, error: "unsupported" });
+        if (frame.t === "rpc") {
+          const { id } = frame;
+          const payload = frame.payload as Entity;
+          if (frame.method === "hal-c2.threadRows" && payload.threadId === options.threadId) {
+            const result = { rows: snapshotRows(), next: null, offset: head(), at: Date.now() };
+            send(ws, { t: "rpc.result", id, result });
+          } else if (frame.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+            commands.push(payload);
+            send(ws, { t: "rpc.result", id, result: { sequence: head() } });
+            changed();
+          } else {
+            send(ws, { t: "rpc.error", id, error: "unsupported" });
+          }
         }
         if (frame.t === "more") {
           const entry = [...live].find((one) => one.ws === ws && one.id === frame.id);
@@ -405,13 +410,13 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
     origin,
     environmentId: options.environmentId,
     subs,
+    commands,
     get head() {
       return head();
     },
     get live() {
       return live.size;
     },
-    commands,
     mintSocketUrl: async () => {
       if (unreachable) throw new Error("the MC cannot be reached");
       return `ws://127.0.0.1:${server.port}/ws?wsTicket=fake-${++ticket}`;

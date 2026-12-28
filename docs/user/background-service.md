@@ -91,7 +91,8 @@ last agent finishes or stops to wait for your answer. The screen still turns off
 locks as you set it.
 
 To let it sleep during agent work, turn off **Settings › General › Keep awake while
-agents work**. The setting belongs to each machine.
+agents work** (in the terminal, on the **Background activity** page). The setting belongs
+to each machine.
 
 To put the computer to sleep yourself while agents work:
 

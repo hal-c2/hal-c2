@@ -1554,7 +1554,8 @@ defmodule HalC2.Orchestration.Delegation do
   # provider's own wake) that a stop, a failure or a restart held waits for the user
   # to resume or discard it, so it is not work the task owes (upstream #17028). It
   # stays queued; the task ends from the run before it. A held message someone wrote
-  # still is: the caller hears of it (`held_queue/1`).
+  # still is: the caller hears of it (`held_queue/1`). So is a restart's continuation,
+  # which goes on with the task itself.
   defp owed_runs(child) do
     messages = StreamState.get(child, "message")
     child |> StreamState.list("run") |> Enum.reject(&held_wake?(messages, &1))
@@ -1562,6 +1563,9 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp held_wake?(messages, %{"status" => "queued", "queueHeld" => true} = run) do
     case messages[run["userMessageId"]] do
+      %{"id" => "message:restart-continuation:" <> _} ->
+        false
+
       %{} = message ->
         message["notification"] != nil or message["delegatedCompletion"] != nil or
           message["providerWake"] == true

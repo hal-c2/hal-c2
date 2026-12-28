@@ -70,7 +70,8 @@ defmodule HalC2.Acp.OpenCodeWorkspace do
   # still sends goes there. It answers before it removes its session, with whether it read
   # the project as a trusted one. The alias drops an answer that comes after the wait.
   defp listed(id, cwd) do
-    timeout = Application.get_env(:hal_c2, :opencode_workspace_timeout_ms, @timeout)
+    default = Application.get_env(:hal_c2, :opencode_workspace_timeout_ms, @timeout)
+    timeout = HalC2.ProbeTimeout.ms("opencode", id, default)
     reply = Process.alias([:reply])
 
     {_pid, monitor} =

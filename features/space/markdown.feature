@@ -267,7 +267,7 @@ Feature: GitHub Markdown in a page
     # after the indent that nests it, so its line reads as the MC writes it too.
     # https://github.com/hal-c2/hal-c2/issues/869
     # https://github.com/hal-c2/hal-c2/issues/877
-    @shared
+    @desktop @mobile
     Scenario: Blocks the clients do not draw yet are shown as the MC writes them
       Given the page "Plan" holds the blocks:
         | kind        | text                   | depth | start | checked | alert   | label | language | fence | url                          | marker                  |
@@ -322,6 +322,44 @@ Feature: GitHub Markdown in a page
         <details open><summary>More</summary>
         Ship it.
         </details>
+        """
+
+    # The terminal draws alerts, dividers and collapsed sections itself: see their own rules.
+    @tui
+    Scenario: Blocks the terminal does not draw yet are shown as the MC writes them
+      Given the page "Plan" holds the blocks:
+        | kind        | text                   | depth | start | checked | alert   | label | language | fence | url                          | marker                  |
+        | numbered    | Release                | -     | 3     | false   | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Ship                   | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | bullet      | Tag                    | 1     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Notes                  | 2     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Docs                   | 2     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | checklist   | Changelog              | 3     | -     | true    | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Announce               | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | paragraph   | Read the notes.[^wiki] | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | footnote    | Kept in the wiki.      | -     | -     | false   | -       | wiki  | -        | -     | -                            | -                       |
+        | code        | E = mc^2               | -     | -     | false   | -       | -     | math     | $$    | -                            | -                       |
+        | code        | a^2 + b^2 = c^2        | -     | -     | false   | -       | -     | math     | -     | -                            | -                       |
+        | image       | Logo                   | -     | -     | false   | -       | -     | -        | -     | https://example.com/logo.png | -                       |
+      When the user opens "Plan"
+      Then each block is shown as this Markdown, line for line:
+        """
+        3. Release
+        4. Ship
+           - Tag
+             1. Notes
+             2. Docs
+                - [x] Changelog
+        5. Announce
+        Read the notes.[^wiki]
+        [^wiki]: Kept in the wiki.
+        $$
+        E = mc^2
+        $$
+        ```math
+        a^2 + b^2 = c^2
+        ```
+        ![Logo](https://example.com/logo.png)
         """
 
   Rule: Headings
@@ -391,7 +429,7 @@ Feature: GitHub Markdown in a page
       And the blocks of "Plan" are of the kinds "paragraph"
 
     # https://github.com/hal-c2/hal-c2/issues/854
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user picks a heading's level
       Given the page "Plan" with a heading "Steps"
       When the user makes "Steps" a level 3 heading from the block's menu
@@ -700,7 +738,7 @@ Feature: GitHub Markdown in a page
       And a cell's formatting is shown, a "\|" as a pipe
 
     # https://github.com/hal-c2/hal-c2/issues/854
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user edits a table where it stands
       Given the page "Plan" with a table
       When the user changes a cell, adds a row and a column, then removes them
@@ -794,9 +832,8 @@ Feature: GitHub Markdown in a page
       Then its text is shown in a fixed-width face, coloured for that language where the surface can
       And its language is named on it
 
-    # The terminal copies the whole page (y), not one block.
     # https://github.com/hal-c2/hal-c2/issues/854
-    @shared @backlog-tui
+    @shared
     Scenario: The user copies a code block
       Given the page "Plan" with a code block
       When the user opens "Plan"
@@ -804,7 +841,7 @@ Feature: GitHub Markdown in a page
       Then the code is on the clipboard without its fence
 
     # https://github.com/hal-c2/hal-c2/issues/854
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user edits code and its language in a page
       Given the page "Plan" with a "sh" code block
       When the user changes its text and makes it "bash"
@@ -1020,7 +1057,7 @@ Feature: GitHub Markdown in a page
       Then each item is shown with its bullet or its number, indented under its parent
 
     # https://github.com/hal-c2/hal-c2/issues/869
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user adds, indents and outdents a list item in a page
       Given the page "Plan" with a bulleted list
       When the user adds an item, indents it, then outdents it
@@ -1107,7 +1144,7 @@ Feature: GitHub Markdown in a page
       Then the user is told "Only a callout has an alert."
 
     # https://github.com/hal-c2/hal-c2/issues/869
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: An alert is shown as its kind
       Given the page "Plan" with a "warning" callout
       When the user opens "Plan"
@@ -1165,7 +1202,7 @@ Feature: GitHub Markdown in a page
       Then the exported Markdown is "# Plan\n\nTag\n\n   ***\n\nShip\n"
 
     # https://github.com/hal-c2/hal-c2/issues/869
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A divider is shown as a line
       Given the page "Plan" with a divider between two paragraphs
       When the user opens "Plan"
@@ -1432,7 +1469,7 @@ Feature: GitHub Markdown in a page
       Then the blocks of "Plan" are of the kinds "raw"
 
     # https://github.com/hal-c2/hal-c2/issues/877
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A collapsed section opens and closes
       Given a page with a collapsed section titled "Logs"
       When the user opens the page
@@ -1462,7 +1499,7 @@ Feature: GitHub Markdown in a page
       Then the exported Markdown is "# Plan\n\n![A cat](https://example.com/cat.png)\n"
 
     # https://github.com/hal-c2/hal-c2/issues/877
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: An image from the web is shown only when the user asks
       Given a page with an image from a web address
       When the user opens the page
