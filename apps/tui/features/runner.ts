@@ -19,7 +19,7 @@ import {
   readFeature,
   tagsOf,
 } from "./scenarios.ts";
-import { matchStep, type StepContext } from "./steps.ts";
+import { matchStep, type StepContext, withCleanups } from "./steps.ts";
 
 // A hang guard above the longest chain of process waits in tui/launch.feature
 // (launchWorld.ts): a scenario fails by not finishing, never by being slow.
@@ -61,7 +61,7 @@ async function runPickle(
   locations: ReturnType<typeof stepLocations>,
 ): Promise<void> {
   let ctx: StepContext = { tags: tagsOf(pickle), cleanups: [] };
-  try {
+  const runSteps = async () => {
     for (const pickleStep of pickle.steps) {
       const where = locations.get(pickleStep.astNodeIds[0] ?? "");
       const label = `${where?.keyword ?? "*"} ${pickleStep.text}`;
@@ -91,10 +91,8 @@ async function runPickle(
         throw error;
       }
     }
-  } finally {
-    const cleanups = (ctx.cleanups ?? []) as Array<() => unknown>;
-    for (const cleanup of cleanups.toReversed()) await cleanup();
-  }
+  };
+  await withCleanups(runSteps, () => (ctx.cleanups ?? []) as Array<() => unknown>);
 }
 
 await loadSteps();

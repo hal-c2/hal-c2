@@ -496,8 +496,14 @@ export async function pairWithEnvironment(
     readonly credentialsPath: string;
     /** The id of the environment the user is adding an address to. */
     readonly addTo?: string;
-    /** Where the client knows an environment to be; the saved sessions by default. */
-    readonly originsOf?: (environmentId: string) => ReadonlyArray<string>;
+    /**
+     * Where the client knows an environment to be, and whether Settings offers to add an
+     * address to it; the saved sessions by default, which all take one.
+     */
+    readonly knownAt?: (environmentId: string) => {
+      readonly origins: ReadonlyArray<string>;
+      readonly extendable: boolean;
+    };
   } & Io,
 ): Promise<McTarget> {
   const what = "pairingUrl" in input.pair ? "link" : "code";
@@ -519,11 +525,14 @@ export async function pairWithEnvironment(
     input,
   );
   if (input.addTo === undefined) {
-    const origins = (input.originsOf ?? savedOrigins(input.credentialsPath))(mc.environmentId);
+    const { origins, extendable } = input.knownAt?.(mc.environmentId) ?? {
+      origins: savedOrigins(input.credentialsPath)(mc.environmentId),
+      extendable: true,
+    };
     if (origins.length > 0 && !origins.includes(mc.origin)) {
       throw new EnvironmentError(
         "mismatched",
-        `${mc.origin} says it is an environment this terminal client already knows at ${origins.join(" and ")}, so it was not paired. If it is the same one, add this address to it in Settings → Environments.`,
+        `${mc.origin} says it is an environment this terminal client already knows at ${origins.join(" and ")}, so it was not paired. If it is the same one, ${extendable ? "add this address to it" : "choose it in the list"} in Settings → Environments.`,
       );
     }
   } else if (mc.environmentId !== input.addTo) {

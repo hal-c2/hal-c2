@@ -325,6 +325,8 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
     Schema.Array(Schema.Struct({ name: TrimmedNonEmptyString, url: Schema.NullOr(Schema.String) })),
   ),
   mergeability: Schema.optional(PullRequestMergeability),
+  // True while the host merges it on its own once it can; absent otherwise.
+  autoMergeEnabled: Schema.optional(Schema.Boolean),
   // GitLab only: its head, while GitLab merges it only once it is rebased.
   needsRebase: Schema.optional(Schema.String),
   // The newest published review or comment from a trusted author; null when there is none.

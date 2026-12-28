@@ -80,6 +80,27 @@ export interface StepMatch {
   readonly args: unknown[];
 }
 
+/**
+ * Runs a scenario's `body`, then every one of its cleanups, last first, whatever the others did.
+ * The first error is thrown once they all ran: the body's own, before any cleanup's.
+ */
+export async function withCleanups(
+  body: () => Promise<void>,
+  cleanups: () => ReadonlyArray<() => unknown>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  const attempt = async (work: () => unknown) => {
+    try {
+      await work();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
+  await attempt(body);
+  for (const cleanup of cleanups().toReversed()) await attempt(cleanup);
+  if (errors.length > 0) throw errors[0];
+}
+
 /** The one definition matching `text`; null when none does, a throw when several do. */
 export function matchStep(text: string): StepMatch | null {
   const matches: StepMatch[] = [];

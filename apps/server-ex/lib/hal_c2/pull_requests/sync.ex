@@ -54,7 +54,7 @@ defmodule HalC2.PullRequests.Sync do
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.Refreshes
+  alias HalC2.PullRequests.{Refreshes, Reply}
 
   @interval 60_000
   # Refused reads in a row that end a pull request's watch, as upstream's (#29450).
@@ -65,7 +65,7 @@ defmodule HalC2.PullRequests.Sync do
   # How long a state told of a pull request asks its host nothing more.
   @told_for 5 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed checksAllPassed checksAwaitingApproval failedChecks mergeability needsRebase activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed checksAllPassed checksAwaitingApproval failedChecks mergeability needsRebase activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue autoMergeEnabled)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -79,6 +79,17 @@ defmodule HalC2.PullRequests.Sync do
   """
   def request(ref),
     do: GenServer.cast(__MODULE__, {:request, HalC2.PullRequests.sync_key(ref) || ref})
+
+  @doc """
+  What the host's `reply` to an action on `ref`, asked for at `asked_at`, says of it
+  (`HalC2.PullRequests.Reply`): the links that show something older take it without a read.
+  As `request/1` for a link never read or marked refused, for one the reply cannot say how
+  it is now, and for a native stack, which the reply says nothing of.
+  """
+  def follow(ref, reply, asked_at) do
+    ref = HalC2.PullRequests.sync_key(ref) || ref
+    GenServer.cast(__MODULE__, {:follow, ref, reply, asked_at})
+  end
 
   @doc """
   Reads again every pull request thread or sidebar row `row` links and shows, less the
@@ -159,6 +170,19 @@ defmodule HalC2.PullRequests.Sync do
         else: state
 
     {:noreply, request_keys(state, keys), :hibernate}
+  end
+
+  def handle_cast({:follow, ref, reply, asked_at}, state) do
+    rows = for row <- threads(), row["archivedAt"] == nil, do: row
+
+    case requested_keys(state, rows, named(ref)) do
+      {state, []} ->
+        handle_cast({:request, ref}, state)
+
+      {state, keys} ->
+        {:noreply, request_keys(state, unfollowed(state, rows, keys, reply, asked_at)),
+         :hibernate}
+    end
   end
 
   def handle_cast({:seen, pulls}, state) do
@@ -700,23 +724,73 @@ defmodule HalC2.PullRequests.Sync do
     with {_, _} <- news(link, fields, fetched, now),
          {snapshot, stack} <- row |> stored(link) |> news(fields, fetched, now) do
       result =
-        Orchestration.dispatch(%{
-          "type" => "thread.pull-request-link.sync",
-          "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
-          "threadId" => row["id"],
-          "host" => host,
-          "repository" => link["repository"],
-          "number" => link["number"],
-          "expectedLinkedAt" => link["linkedAt"],
-          "snapshot" => Map.put(snapshot, "syncedAt", HalC2.Projection.JS.iso(now)),
-          "stack" => stack,
-          "readAt" => HalC2.Projection.JS.iso(now)
-        })
+        row
+        |> link_sync(link, snapshot, now)
+        |> Map.merge(%{"stack" => stack, "readAt" => HalC2.Projection.JS.iso(now)})
+        |> Orchestration.dispatch()
 
       {ok? and match?({:ok, _}, result), linked}
     else
       nil -> {ok?, linked}
     end
+  end
+
+  # Those of `keys` still to be read once their links show what `reply` says (`follow/3`).
+  defp unfollowed(state, rows, keys, reply, asked_at) do
+    wanted = MapSet.new(keys)
+    {entries, _state} = Enum.flat_map_reduce(rows, state, &entries(&2, &1, wanted))
+
+    HalC2.CommandTurns.background(fn ->
+      for entry <- entries,
+          key = group(entry),
+          key in wanted,
+          not follow_entry(entry, state.last_synced[key] || 0, reply, asked_at),
+          uniq: true,
+          do: key
+    end)
+  end
+
+  # Whether `link`, last read at `last`, shows all there is to know after `reply`, once
+  # what it says is written. That is no read of the link: a push still waits for one
+  # (`readAt`).
+  defp follow_entry({_row, %{"accessRefused" => at}}, _last, _reply, _asked_at)
+       when is_binary(at),
+       do: false
+
+  defp follow_entry({row, %{"snapshot" => %{} = snapshot} = link}, last, reply, asked_at) do
+    # A read that changed nothing is not in the snapshot.
+    read_at = max(HalC2.Projection.JS.epoch_ms(snapshot["syncedAt"]) || 0, last)
+    shown = Map.drop(snapshot, ~w(syncedAt checksDue))
+
+    case Reply.follow(shown, read_at, reply, asked_at) do
+      {:follows, fields} ->
+        at = max(read_at, asked_at)
+        written = Orchestration.dispatch(link_sync(row, link, carried(fields, link, at), at))
+        match?({:ok, _}, written) and link["stack"] == nil
+
+      :stands ->
+        true
+
+      :unsure ->
+        false
+    end
+  end
+
+  defp follow_entry(_entry, _last, _reply, _asked_at), do: false
+
+  # The command that has `link` show `snapshot`, as of `at`, and the stack it shows.
+  defp link_sync(row, link, snapshot, at) do
+    %{
+      "type" => "thread.pull-request-link.sync",
+      "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
+      "threadId" => row["id"],
+      "host" => Links.normalize(link)["host"],
+      "repository" => link["repository"],
+      "number" => link["number"],
+      "expectedLinkedAt" => link["linkedAt"],
+      "snapshot" => Map.put(snapshot, "syncedAt", HalC2.Projection.JS.iso(at)),
+      "stack" => link["stack"]
+    }
   end
 
   # The snapshot and stack an answer gives `link`, or nil when it has them already. A read
