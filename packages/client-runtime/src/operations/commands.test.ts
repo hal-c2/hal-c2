@@ -444,6 +444,7 @@ describe("V2 environment commands", () => {
         ["auto", "start_immediately"],
         ["steer", "start_immediately"],
         ["restart", "start_immediately"],
+        ["start", "start_immediately"],
       ] as const) {
         yield* startThreadTurn({
           commandId: CommandId.make(`command-${mode}`),
@@ -455,14 +456,16 @@ describe("V2 environment commands", () => {
             attachments: [],
           },
           runtimeMode: "full-access",
-          interactionMode: "default",
+          interactionMode: "plan",
           dispatchMode: mode,
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
         expect(commands.at(-1)).toMatchObject({
           type: "message.dispatch",
           dispatchMode: { type: expectedType },
-          ...(mode === "queue" ? {} : { deliveryIntent: mode }),
+          // The run keeps the mode the message was sent in, however long it waits.
+          interactionMode: "plan",
+          ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
         });
       }
       expect(projectionRequests).toEqual([]);

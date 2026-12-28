@@ -518,7 +518,8 @@ export const OrchestrationV2Run = Schema.Struct({
   /**
    * The mode the run's message was sent in, which the run keeps from the queue to its
    * end whatever the thread's mode becomes. Absent when its message named none: the run
-   * then takes the thread's mode as it starts.
+   * then takes the thread's mode as it starts. A mode the user picks once the run is over
+   * removes it, as that is what a Resume of the run works in.
    */
   interactionMode: Schema.optional(ProviderInteractionMode),
   /**
