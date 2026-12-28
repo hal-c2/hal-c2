@@ -383,8 +383,6 @@ fn a_working_thread_counts_its_time() {
     assert_eq!(w.tl.working_label(), "");
 }
 
-// streaming.feature: "A finished turn folds its tool calls" and "A folded
-// turn can be opened and closed again".
 #[test]
 fn the_phone_knows_while_the_agent_compacts() {
     let mut world = World::new();
@@ -408,6 +406,8 @@ fn the_phone_knows_while_the_agent_compacts() {
     assert!(!world.tl.compacting());
 }
 
+// streaming.feature: "A finished turn folds its tool calls" and "A folded
+// turn can be opened and closed again".
 #[test]
 fn a_settled_turn_folds_behind_how_long_it_took() {
     let mut w = World::new();
