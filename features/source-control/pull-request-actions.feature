@@ -1039,6 +1039,25 @@ Feature: Acting on a pull request
       | github.acme.dev           | in a separate worktree |
       | a Forgejo at git.acme.dev | in this repository     |
 
+  # #4263: a fork on the checkout's own GitHub server was looked up on github.com, which
+  # is another server's repository of that name, or none.
+  @mc
+  Scenario: A fork's pull request on a self-hosted GitHub is looked up on that server
+    Given the checkout's "acme/web" is on a GitHub of its own
+    And pull request 42 comes from a fork on that GitHub
+    When the user checks out pull request 42 in this repository
+    Then the branch holds the pull request's commit from the fork
+    And it tracks the fork on that GitHub
+
+  # #4263: the port a link names is part of the server it names. A link to another port of
+  # the checkout's host was read from the checkout's host, which is someone else's server.
+  @mc
+  Scenario: A pull request link naming another port is read from that port
+    Given the checkout's "acme/web" is on a Forgejo at forgejo.acme.dev
+    And pull request 42 of "acme/web" is on the Forgejo at forgejo.acme.dev:8443, the only one signed in to
+    When the user checks out pull request 42 by its forgejo.acme.dev:8443 URL in this repository
+    Then the branch holds the pull request's commit from forgejo.acme.dev:8443
+
   # Review of #1307: an `ssh_config` alias is not another host; ssh says which host it reaches,
   # whether the remote names the user (`git@github-work:`) or ssh_config does (`github-work:`).
   @mc
