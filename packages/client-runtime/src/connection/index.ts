@@ -1,4 +1,4 @@
-export { retryDelay } from "./backoff.ts";
+export { retryDelay, retryWithBackoff } from "./backoff.ts";
 export {
   ConnectionBlockedError,
   ConnectionTransientError,

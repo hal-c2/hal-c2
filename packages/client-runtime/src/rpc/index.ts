@@ -1,4 +1,5 @@
 export {
+  EnvironmentRpcUnavailableError,
   mcMembers,
   mcRequest,
   mcStream,
@@ -8,5 +9,5 @@ export {
   subscribeDynamicWithSession,
 } from "./client.ts";
 export { makeEnvironmentHttpApiGroupClient, remoteHttpClientLayer } from "./http.ts";
-export { resendOnDrop } from "./resend.ts";
+export { readAcrossDrops, resendOnDrop } from "./resend.ts";
 export { layerWithOptions, type RpcSession, RpcSessionFactory } from "./session.ts";

@@ -184,6 +184,8 @@ const UNRECORDED = new Set([
   "clusterStatus",
   // The settings pages' calls are kept by `settings` (fakeSettingsMc.ts).
   "mcCall",
+  "mcRead",
+  "followRefs",
   "subscribeScheduledTasks",
   "subscribeResourceTelemetry",
   "subscribeUsageLimits",
@@ -675,6 +677,7 @@ export function fakeClient({
     getServerConfig,
     localPathFor,
     listRefs,
+    followRefs: () => () => {},
     switchRef,
     getAttachmentUrl,
     getAttachmentImage,

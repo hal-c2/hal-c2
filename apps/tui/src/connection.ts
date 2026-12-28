@@ -72,6 +72,7 @@ import {
   type PreparedConnection,
   PrimaryConnectionTarget,
   retryDelay,
+  retryWithBackoff,
   type SupervisorConnectionState,
 } from "@hal-c2/client-runtime/connection";
 import {
@@ -992,6 +993,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
   /** Git refs available as base branches for a project's new worktree. */
   readonly listRefs: (cwd: string) => Promise<VcsListRefsResult>;
+  /**
+   * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
+   * may have been made while the client was away. A read that fails is retried without a word.
+   */
+  readonly followRefs: (cwd: string, onListed: (listed: VcsListRefsResult) => void) => () => void;
   /** Switch the selected checkout to a ref before creating a thread in it. */
   readonly switchRef: (cwd: string, refName: string) => Promise<VcsSwitchRefResult>;
   readonly terminalWrite: (threadId: ThreadId, terminalId: string, data: string) => Promise<void>;
@@ -1091,6 +1097,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     };
   };
 
+  const readRefs = (cwd: string) =>
+    request(WS_METHODS.vcsListRefs, { cwd, limit: PositiveInt.make(100) });
+
   // ── Warm state registry (the web's caching engine) ──────────────────────────
   //
   // `makeEnvironmentThreadState`/`makeEnvironmentShellState` build a SubscriptionRef
@@ -1186,6 +1195,17 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     const ref = new Promise<SubscriptionRef.SubscriptionRef<EnvironmentThreadState>>((resolve) => {
       resolveRef = resolve;
     });
+    const entry: WarmThread = {
+      ref,
+      close: () => {
+        runtime.runFork(Fiber.interrupt(fiber));
+      },
+      order: ++warmOrder,
+      readers: 0,
+      broken: false,
+    };
+    warmThreads.set(key, entry);
+    // Runs at once up to its first wait, so what it reads is made above.
     const fiber = runtime.runFork(
       Effect.scoped(
         Effect.gen(function* () {
@@ -1207,16 +1227,6 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
     );
-    const entry: WarmThread = {
-      ref,
-      close: () => {
-        runtime.runFork(Fiber.interrupt(fiber));
-      },
-      order: ++warmOrder,
-      readers: 0,
-      broken: false,
-    };
-    warmThreads.set(key, entry);
     // Evict the least-recently-used warm thread beyond the cap (never the new one).
     if (warmThreads.size > THREAD_WARM_LIMIT) {
       let oldestKey: string | null = null;
@@ -1774,12 +1784,24 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       return "path" in answer ? { path: answer.path } : { problem: answer.message };
     },
 
-    listRefs: (cwd) =>
-      runtime.runPromise(
-        request(WS_METHODS.vcsListRefs, {
-          cwd,
-          limit: PositiveInt.make(100),
-        }),
+    listRefs: (cwd) => runtime.runPromise(readRefs(cwd)),
+
+    followRefs: (cwd, onListed) =>
+      drainStreamUntilUnsubscribe(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const { session } = yield* EnvironmentSupervisor;
+            const readOn = yield* SubscriptionRef.get(session);
+            return SubscriptionRef.changes(session).pipe(
+              Stream.filter((now) => now !== readOn),
+              Stream.switchMap((now) =>
+                Option.isNone(now)
+                  ? Stream.empty
+                  : Stream.fromEffect(retryWithBackoff("250 millis", () => readRefs(cwd))),
+              ),
+            );
+          }),
+        ).pipe(Stream.tap((listed) => Effect.sync(() => onListed(listed)))),
       ),
 
     switchRef: (cwd, refName) =>

@@ -111,6 +111,8 @@ function follow(
     orchestrationProtocolVersion: 3,
     // Pings every few milliseconds, so a held answer spans many of them.
     pingIntervalMs: 5,
+    // The fake answers every one; a busy test machine must not read as a silent MC.
+    silentPings: 1_000,
   });
   const waiters = new Set<() => void>();
   const wake = () => {

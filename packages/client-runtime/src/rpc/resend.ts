@@ -10,6 +10,7 @@ import { retryDelay } from "../connection/backoff.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { ClusterDisconnectedError, ClusterRpcError } from "../v3/clusterSocket.ts";
 import { EnvironmentRpcUnavailableError } from "./client.ts";
+import type { RpcSession } from "./session.ts";
 
 /** How often one send may lose its connection and be sent again. */
 const MAX_DROPS = 2;
@@ -35,6 +36,42 @@ const stillSending = (error: object) =>
   (error.detail as { readonly code?: unknown } | null | undefined)?.code ===
     "message_still_sending";
 
+/** True once the environment has another session than `sentOn`, false once it is blocked. */
+const nextSession = (sentOn: Option.Option<RpcSession>) =>
+  Effect.gen(function* () {
+    const { session, state } = yield* EnvironmentSupervisor;
+    return yield* Stream.merge(
+      SubscriptionRef.changes(session).pipe(
+        Stream.filter(
+          (now) => Option.isSome(now) && (Option.isNone(sentOn) || now.value !== sentOn.value),
+        ),
+        Stream.map(() => true),
+      ),
+      SubscriptionRef.changes(state).pipe(
+        Stream.filter((now) => now.phase === "blocked"),
+        Stream.map(() => false),
+      ),
+    ).pipe(Stream.runHead, Effect.map(Option.getOrElse(() => false)));
+  });
+
+/**
+ * Asks `read` again on the environment's next session each time it had none or lost it, for a
+ * page that shows what it asked for as loading meanwhile. Fails with the read's own error when
+ * the MC answered with one, or no longer takes this client.
+ */
+export const readAcrossDrops = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const { session } = yield* EnvironmentSupervisor;
+    for (;;) {
+      const askedOn = yield* SubscriptionRef.get(session);
+      const outcome = yield* Effect.result(read);
+      if (Result.isSuccess(outcome)) return outcome.success;
+      if (!causedBy(outcome.failure, lostConnection) || !(yield* nextSession(askedOn))) {
+        return yield* Effect.fail(outcome.failure);
+      }
+    }
+  });
+
 /**
  * Sends again what lost its connection before the MC answered, once the environment has
  * another one. `send` must carry the same command id every time: the MC may have taken the
@@ -44,7 +81,7 @@ const stillSending = (error: object) =>
  */
 export const resendOnDrop = <A, E, R>(send: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const { session, state } = yield* EnvironmentSupervisor;
+    const { session } = yield* EnvironmentSupervisor;
     const giveUpAt = (yield* Clock.currentTimeMillis) + GIVE_UP_AFTER_MS;
     let drops = 0;
     let asked = 0;
@@ -54,23 +91,14 @@ export const resendOnDrop = <A, E, R>(send: Effect.Effect<A, E, R>) =>
       if (Result.isSuccess(outcome)) return outcome.success;
       const error = outcome.failure;
 
-      let ready: Effect.Effect<boolean>;
+      let ready: Effect.Effect<boolean, never, EnvironmentSupervisor>;
       if (causedBy(error, stillSending)) {
         ready = retryDelay("250 millis", asked++).pipe(
           Effect.flatMap(Effect.sleep),
           Effect.as(true),
         );
       } else if (Option.isSome(sentOn) && drops++ < MAX_DROPS && causedBy(error, lostConnection)) {
-        ready = Stream.merge(
-          SubscriptionRef.changes(session).pipe(
-            Stream.filter((now) => Option.isSome(now) && now.value !== sentOn.value),
-            Stream.map(() => true),
-          ),
-          SubscriptionRef.changes(state).pipe(
-            Stream.filter((now) => now.phase === "blocked"),
-            Stream.map(() => false),
-          ),
-        ).pipe(Stream.runHead, Effect.map(Option.getOrElse(() => false)));
+        ready = nextSession(sentOn);
       } else {
         return yield* Effect.fail(error);
       }

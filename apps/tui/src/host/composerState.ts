@@ -17,6 +17,7 @@ import {
   type UsageLimitSourceSnapshots,
   type ThreadEnvMode,
   type ThreadId,
+  type VcsListRefsResult,
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
@@ -578,6 +579,8 @@ export interface PickRequest {
   readonly verbs?: { readonly enter: string; readonly escape: string };
   /** The option the cursor starts on (the first that can be chosen unless given). */
   readonly index?: number;
+  /** Runs once it is off the screen: chosen from, left, or with another in its place. */
+  readonly onClose?: () => void;
   /** Runs with the chosen option's value after the picker closed. */
   readonly onChoose: (value: string) => void;
   /** The mode that has the keys while it is open ("select" unless given). */
@@ -2162,7 +2165,9 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Pickers ──────────────────────────────────────────────────────────────
 
   const openPicker = (next: Picker) => {
+    const before = picker?.request;
     picker = next;
+    before?.onClose?.();
     options.setMode(next.request?.mode ?? "select");
     publish();
   };
@@ -2170,6 +2175,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!picker) return;
     const request = picker.request;
     picker = null;
+    request?.onClose?.();
     if (options.mode() === (request?.mode ?? "select")) {
       options.setMode(request?.returnMode ?? "compose");
     }
@@ -3099,70 +3105,74 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** The refs load whose answer the draft waits for; an earlier one's is out of date. */
   let refsLoad = 0;
+  /** Stops following the draft's refs over reconnections. */
+  let stopFollowingRefs = () => {};
 
   // A draft can move to another project (draftId stays), so a load belongs to a draft
   // only while the draft is still in the project it asked for.
   const loadRefs = (draftId: string, projectId: string, cwd: string) => {
     const load = ++refsLoad;
+    const take = (result: VcsListRefsResult) => {
+      if (load !== refsLoad || newDraft?.draftId !== draftId || newDraft.projectId !== projectId)
+        return;
+      newDraft = { ...newDraft, cloning: false };
+      // A clone writes its branches before it checks one out.
+      if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
+      if (newDraft.cloning) return;
+      if (!result.isRepo) {
+        // A plain folder has no branch to base a worktree on: the thread works in the folder,
+        // whatever the last thread or a saved draft asked for.
+        newDraft = {
+          ...newDraft,
+          plainFolder: true,
+          modeBeforePlain: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
+          workspaceMode: "current",
+          branch: null,
+          worktreePath: null,
+          contextWorktreePath: null,
+          refs: [],
+          refsStatus: "empty",
+        };
+        if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
+        publish();
+        return;
+      }
+      newDraft = { ...newDraft, ...asRepository(newDraft) };
+      newDraft = {
+        ...newDraft,
+        refs: result.refs,
+        refsStatus: result.refs.length > 0 ? "ready" : "empty",
+        branch:
+          newDraft.checkout && newDraft.branch === newDraft.checkout.branch
+            ? newDraft.branch
+            : resolveInitialBranch(
+                result.refs,
+                newDraft.branch,
+                newDraft.workspaceMode === "new-worktree" && settings.newWorktreesStartFromOrigin,
+              ),
+      };
+      updatePicker("branch", (current) => {
+        const chosen = current.options[current.index]?.value;
+        const options = branchOptions(result.refs);
+        const index = options.findIndex((option) => option.value === chosen);
+        return {
+          ...current,
+          status: options.length > 0 ? "ready" : "empty",
+          options,
+          index: Math.max(0, index),
+        };
+      });
+      publish();
+    };
+    stopFollowingRefs();
+    stopFollowingRefs = client.followRefs(cwd, take);
     return track(
-      client.listRefs(cwd).then(
-        (result) => {
-          if (
-            load !== refsLoad ||
-            newDraft?.draftId !== draftId ||
-            newDraft.projectId !== projectId
-          )
-            return;
-          newDraft = { ...newDraft, cloning: false };
-          // A clone writes its branches before it checks one out.
-          if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
-          if (newDraft.cloning) return;
-          if (!result.isRepo) {
-            // A plain folder has no branch to base a worktree on: the thread works in the folder,
-            // whatever the last thread or a saved draft asked for.
-            newDraft = {
-              ...newDraft,
-              plainFolder: true,
-              modeBeforePlain: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
-              workspaceMode: "current",
-              branch: null,
-              worktreePath: null,
-              contextWorktreePath: null,
-              refs: [],
-              refsStatus: "empty",
-            };
-            if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
-            publish();
-            return;
-          }
-          newDraft = { ...newDraft, ...asRepository(newDraft) };
-          newDraft = {
-            ...newDraft,
-            refs: result.refs,
-            refsStatus: result.refs.length > 0 ? "ready" : "empty",
-            branch:
-              newDraft.checkout && newDraft.branch === newDraft.checkout.branch
-                ? newDraft.branch
-                : resolveInitialBranch(
-                    result.refs,
-                    newDraft.branch,
-                    newDraft.workspaceMode === "new-worktree" &&
-                      settings.newWorktreesStartFromOrigin,
-                  ),
-          };
-          publish();
-        },
-        () => {
-          if (
-            load !== refsLoad ||
-            newDraft?.draftId !== draftId ||
-            newDraft.projectId !== projectId
-          )
-            return;
-          newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
-          publish();
-        },
-      ),
+      client.listRefs(cwd).then(take, () => {
+        if (load !== refsLoad || newDraft?.draftId !== draftId || newDraft.projectId !== projectId)
+          return;
+        newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
+        publish();
+      }),
     );
   };
 
@@ -3286,6 +3296,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!newDraft) return;
     newDraft = null;
     stopFollowingClone();
+    stopFollowingRefs();
     client.viewProject(null);
     switchToken += 1;
     switchPending = false;
