@@ -206,24 +206,102 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
     context
   end
 
-  step "the user answers the subagent", context do
-    answer =
-      case context.child_asked do
-        :question -> %{"answers" => %{"q1" => "Postgres"}}
-        :approval -> %{"decision" => "accept"}
-      end
+  # The follow-up keeps the subagent working, and is the scenario's task from here on.
+  step "the agent sends the finished subagent a follow-up", context do
+    parent = World.thread_id(context, World.current(context))
+    child = context.delegated["childThreadId"]
+    await_subagent_item(context, &(&1["status"] == "completed"))
 
-    assert {:ok, _} =
-             HalC2.Orchestration.dispatch(
-               Map.merge(answer, %{
-                 "type" => "runtime-request.respond",
-                 "threadId" => context.delegated["childThreadId"],
-                 "requestId" => context.child_request,
-                 "commandId" => "cmd-answer-#{System.unique_integer([:positive])}"
-               })
-             )
+    %{"structuredContent" => %{"taskId" => follow_up}} =
+      tool(parent, "hal_c2_thread_send", %{"threadId" => child, "message" => "wait for it"})
 
+    first = context.delegated["taskId"]
+    refute follow_up == first
+    context = put_in(context.delegated["taskId"], follow_up)
+    Map.put(context, :first_task, first)
+  end
+
+  step "the first task still shows as finished", context do
+    context = put_in(context.delegated["taskId"], context.first_task)
+    item = await_subagent_item(context, & &1)
+    assert item["status"] == "completed"
+    refute Map.has_key?(item, "waitingOn")
     context
+  end
+
+  step "threads go on after the MC restarts", context do
+    on = %{"continueThreadsAfterServerUpdate" => true}
+    World.update_settings(context, %{"projectSettingsOverrides" => %{project(context) => on}})
+  end
+
+  # The MC stops with the answer in and the subagent's item still waiting: the service
+  # that writes the item is held, as a crash between the two leaves it. The cut-off turn
+  # goes on in a run of its own, which stays running.
+  step "the MC restarts just as the user answers the subagent", context do
+    await_subagent_item(context, &(&1["status"] == "waiting"))
+    hold = Path.join(context.mc.home, "hold-turns")
+    File.write!(hold, "")
+    World.put_os_env("FAKE_CODEX_HOLD_TURN_FILE", hold)
+
+    :ok = :sys.suspend(HalC2.Orchestration.SubagentWaits)
+    context = answer(context)
+    assert await_subagent_item(context, & &1)["waitingOn"] == "question"
+
+    context = %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
+    World.await_runs(context, "subagent", ["interrupted", "running"])
+    context
+  end
+
+  # --- the effort a delegated task ran at ------------------------------------------------
+
+  step "a delegated task finished before the user opened the thread", context do
+    title = World.current(context)
+    context = World.working_thread(context, title)
+    HalC2.Test.Mc.ensure(HalC2.Mcp)
+    selection = World.thread(context, title)["modelSelection"]
+
+    result =
+      delegate(context, %{
+        "task" => "answer from gate",
+        "target" => %{
+          "providerInstanceId" => selection["instanceId"],
+          "options" => [%{"id" => "reasoningEffort", "value" => "high"}]
+        }
+      })
+
+    context =
+      context
+      |> Map.merge(%{delegated: result["structuredContent"], mode: :carry_on})
+      |> finish("Done")
+
+    await_subagent_item(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  # As a client reads it: the thread's record of the subagent, and the subagent's own thread.
+  step "the user inspects the subagent's lineage", context do
+    task = context.delegated["taskId"]
+    child = context.delegated["childThreadId"]
+    parent = World.thread_id(context, World.current(context))
+    [subagent] = for ["subagent", ^task, row] <- read_thread(context, parent), do: row
+    [thread] = for ["thread", ^child, row] <- read_thread(context, child), do: row
+    Map.put(context, :inspected, {subagent, thread})
+  end
+
+  step "its model appears with the effort chosen for that task", context do
+    {%{"status" => "completed", "model" => model}, thread} = context.inspected
+    assert is_binary(model)
+    assert %{"model" => ^model, "options" => options} = thread["modelSelection"]
+    assert %{"value" => "high"} = Enum.find(options, &(&1["id"] == "reasoningEffort"))
+
+    # The sidebar row, which clients list the thread's subagents from, says the same.
+    {_kind, row} = HalC2.Shell.row(node(), thread["id"])
+    assert row["modelSelection"] == thread["modelSelection"]
+    context
+  end
+
+  step "the user answers the subagent", context do
+    answer(context)
   end
 
   step "the parent's timeline shows the subagent working again", context do
@@ -723,6 +801,8 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
 
   # Calls the MC's MCP tool `delegate_task` as the current thread's provider. The
   # test process must have started `HalC2.Mcp` (`HalC2.Test.Mc.ensure/1`).
+  defp project(context), do: World.project(context).id
+
   defp delegate(context, arguments),
     do: tool(World.thread_id(context, World.current(context)), "delegate_task", arguments)
 
@@ -771,7 +851,7 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
   defp child_request(context, kind, method, params) do
     HalC2.Test.Mc.ensure(HalC2.Orchestration.SubagentWaits)
     context = put_in(context, [:threads, "subagent"], context.delegated["childThreadId"])
-    World.await_runs(context, "subagent", ["running"])
+    World.await_latest_run(context, "subagent", "running")
     {pid, runtime} = World.codex_runtime(context, "subagent")
     rpc = System.unique_integer([:positive])
     item = "item-#{rpc}"
@@ -783,6 +863,26 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
     end)
 
     Map.merge(context, %{child_request: request, child_asked: kind})
+  end
+
+  defp answer(context) do
+    reply =
+      case context.child_asked do
+        :question -> %{"answers" => %{"q1" => "Postgres"}}
+        :approval -> %{"decision" => "accept"}
+      end
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(
+               Map.merge(reply, %{
+                 "type" => "runtime-request.respond",
+                 "threadId" => context.delegated["childThreadId"],
+                 "requestId" => context.child_request,
+                 "commandId" => "cmd-answer-#{System.unique_integer([:positive])}"
+               })
+             )
+
+    context
   end
 
   # The task's item in the parent once `fun` holds for it. The item follows the child's

@@ -92,7 +92,9 @@ const KEY: Record<string, string> = {
   "sidebar.scroll": "thread.next",
   // A project folder's "+": its menu (m in the list) has "New thread" too.
   "thread.new": "menu",
-  "space.select": "space.next",
+  // A click selects a row, opens or closes a section, and opens an image already selected: Enter.
+  "space.press": "space.activate",
+  "space.blockMenuAt": "space.blockMenu",
   "terminal.scroll": "terminal.scroll.lineUp",
   "timeline.code.pan": "timeline.code.panRight",
   "composer.queue.resume": "leader.run.q",

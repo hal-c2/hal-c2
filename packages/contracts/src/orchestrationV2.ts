@@ -498,6 +498,8 @@ export const OrchestrationV2Run = Schema.Struct({
   ordinal: PositiveInt,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
+  /** What a steer moved the running run to, once its provider took it. */
+  steeredSelection: Schema.optional(ModelSelection),
   providerThreadId: Schema.NullOr(ProviderThreadId),
   userMessageId: MessageId,
   rootNodeId: Schema.NullOr(NodeId),
@@ -1069,6 +1071,8 @@ export const OrchestrationV2Notification = Schema.Struct({
       // Link keys (`host/repository#number`) of the pull requests that changed.
       pullRequests: Schema.Array(TrimmedNonEmptyString),
     }),
+    // HAL-C2 itself, such as a resumed thread.
+    Schema.Struct({ kind: Schema.Literal("system") }),
   ]),
   // Item status describes this timeline record; outcome describes the reported work.
   outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
@@ -1372,15 +1376,25 @@ export const OrchestrationV2WebSearchResult = Schema.Struct({
 });
 export type OrchestrationV2WebSearchResult = typeof OrchestrationV2WebSearchResult.Type;
 
+/**
+ * On the message a new model or effort took effect with: what changed, ready to show
+ * above it ("High → Low").
+ */
+const OrchestrationV2SelectionChangeFields = {
+  selectionChange: Schema.optional(Schema.String),
+} as const;
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("notification"),
     ...OrchestrationV2Notification.fields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2CreationFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -1917,6 +1931,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+  // Every pending request, newest first, when `pendingRuntimeRequest` is not the only one:
+  // an approval still waits under a question asked since. Absent from older MCs.
+  pendingRuntimeRequests: Schema.optional(
+    Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+  ),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   // The latest message the user typed: not an agent's, a schedule's, a wake's or a
@@ -2230,12 +2249,14 @@ const OrchestrationV2TurnItemJsonBaseFields = {
 export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("notification"),
     ...OrchestrationV2Notification.fields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     ...OrchestrationV2CreationFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2535,6 +2556,9 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  pendingRuntimeRequests: Schema.optional(
+    Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  ),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),

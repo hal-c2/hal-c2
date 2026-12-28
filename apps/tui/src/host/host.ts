@@ -1289,6 +1289,8 @@ export function createHost(options: HostOptions): Host {
     ask: (spec) => ask.ask(spec),
     menu: (spec) => composer!.pick(spec),
     copy: (text) => options.copyToClipboard?.(text) === true,
+    drawsImages: (options.inlineImages ?? null) !== null,
+    cellPixels: () => options.cellPixels?.() ?? null,
     ...(options.origin ? { origin: options.origin } : {}),
     readLocalText:
       options.readLocalText ??
