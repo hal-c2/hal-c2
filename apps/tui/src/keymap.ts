@@ -14,6 +14,7 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "n", short: "new", title: "New thread", action: "thread.new" },
   { key: "k", short: "commands", title: "Command palette", action: "palette.open" },
   { key: "f", short: "filter", title: "Filter threads", action: "sidebar.filter.focus" },
+  { key: "/", short: "find", title: "Find in thread", action: "thread.find.open" },
   { key: "l", short: "panel", title: "Source-control panel", action: "rightPanel.toggle" },
   { key: "a", short: "agents", title: "Agents panel", action: "agents.toggle" },
   { key: "e", short: "terminal", title: "Terminal", action: "terminal.toggle" },
@@ -99,6 +100,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "n",
           "k",
           "f",
+          "/",
           "l",
           "a",
           "e",
@@ -132,6 +134,18 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9"],
       },
       { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
+      {
+        keys: "Enter/↓ · Shift+Enter/↑",
+        description: "Find in thread: next / previous match",
+        chords: ["return", "down", "shift+return", "up"],
+        mode: "find",
+      },
+      {
+        keys: "Esc",
+        description: "Find in thread: close, staying at the match",
+        chords: ["escape"],
+        mode: "find",
+      },
       {
         keys: "Alt+W · Alt+←/→",
         description: "Code block with a wide line: wrap on / off, then slide it sideways",
@@ -690,6 +704,15 @@ export const KEYMAP_LAYERS = {
     "ctrl+return": "project.add.action",
     escape: "project.add.back",
   },
+  /** The bar that finds text in the open thread; other keys go to its field. */
+  find: {
+    "return, down": "thread.find.next",
+    "shift+return, up": "thread.find.previous",
+    escape: "thread.find.close",
+    pageup: "timeline.pageUp",
+    pagedown: "timeline.pageDown",
+    "ctrl+k": "palette.open",
+  },
   filter: {
     up: "thread.previous",
     down: "thread.next",
@@ -764,6 +787,7 @@ const MODE_GROUP: Record<string, string> = {
   newThread: "Conversation",
   userInput: "Conversation",
   pagePrompt: "Conversation",
+  find: "Conversation",
 };
 
 /** What the reference says a chord does in `mode`; the action's name when it is undocumented. */

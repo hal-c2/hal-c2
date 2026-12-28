@@ -114,6 +114,7 @@ const PALETTE: Record<string, string> = {
   "terminal.close": "terminal.close",
   "terminal.new": "terminal.new",
   "terminal.select": "terminal.next",
+  "thread.title.menu": "reach.threadMenu",
   "update.notice.dismiss": "update.notice.dismiss",
   "status.dismiss": "status.dismiss",
   "section.open": "section.open",
