@@ -185,6 +185,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "stops an idle session; turns.maude holds it, and a dry runtime is never idle",
       "HalC2.Codex.ThreadRuntime handle_info {:command_stop, _, _}" =>
         "notes that the user is stopping a background command, so its end wakes no one; records nothing",
+      "HalC2.Codex.ThreadRuntime handle_info :runtime_mode_set" =>
+        "ends what the user always allowed this session; records nothing",
       "HalC2.Codex.ThreadRuntime handle_call {:adopt, %{dir: _, snapshot: _}}" =>
         "programs here stop with the MC; a failed adoption settles as restart does",
       # A turn held for a left-over one is between turns for what Codex asks meanwhile.

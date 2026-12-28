@@ -480,6 +480,9 @@ defmodule HalC2.Codex.ThreadRuntime do
              stderr_tail: true
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
+      # The save can be older than the mode the user has set since.
+      restored = %{restored | allowances: Allowances.forget(restored.allowances)}
+
       # A stop that was out when the MC went keeps its deadline.
       if restored.interrupting do
         deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
@@ -947,7 +950,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   def handle_info(:runtime_mode_set, state),
-    do: {:noreply, %{state | allowances: Allowances.mode_set(state.allowances)}}
+    do: {:noreply, %{state | allowances: Allowances.forget(state.allowances)}}
 
   def handle_info({:json_rpc, _conn, {:checkpoint, checkpoint}}, state),
     do: {:noreply, Durable.checkpoint(checkpoint, __MODULE__, state, &flush(&1, :timer))}

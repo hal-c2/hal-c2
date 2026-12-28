@@ -5,7 +5,7 @@ defmodule HalC2.Codex.Allowances do
   Codex remembers such an answer for the exact command or patch it was given for, so the
   next command would ask again. This remembers the kind of request instead (`kind/2`), for
   the native thread that asked: a subagent's thread asks for itself. The user gave it for
-  one access mode, so any change of the thread's mode ends it (`mode_set/1`), and so does
+  one access mode, so any change of the thread's mode ends it (`forget/1`), and so does
   a turn in another mode (`turn/2`) and Codex opening the native thread anew (`new/1`),
   which forgets its own session approvals too. What is not plainly a request the user has
   allowed asks.
@@ -49,11 +49,12 @@ defmodule HalC2.Codex.Allowances do
   def turn(_allowances, mode), do: new(mode)
 
   @doc """
-  The user set the thread's access mode, back to the turn's or to the same one included:
-  what they allowed ends, and an approval open now allows nothing once answered.
+  Ends what the user allowed, and an approval open now allows nothing once answered: they
+  set the thread's access mode, back to the turn's or to the same one included, or the
+  runtime goes on from a saved state that may be older than that.
   """
-  @spec mode_set(t()) :: t()
-  def mode_set(allowances), do: %{allowances | kinds: [], asked: %{}}
+  @spec forget(t()) :: t()
+  def forget(allowances), do: %{allowances | kinds: [], asked: %{}}
 
   @doc "The kind an approval request's answer can allow, or nil for one that always asks."
   @spec kind(String.t(), map()) :: kind() | nil

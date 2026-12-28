@@ -76,10 +76,10 @@ defmodule HalC2.CodexAllowancesTest do
   end
 
   test "setting the mode ends the allowance and what was asked before it, back to the turn's too" do
-    refute allowing() |> Allowances.mode_set() |> allowed?(@command)
+    refute allowing() |> Allowances.forget() |> allowed?(@command)
 
     asked = Allowances.asked(Allowances.new(@supervised), "r1", {"t", "command"})
-    back = asked |> Allowances.mode_set() |> Allowances.mode_set()
+    back = asked |> Allowances.forget() |> Allowances.forget()
 
     refute allowed?(
              Allowances.answered(back, "r1", "acceptForSession", @supervised, true),
