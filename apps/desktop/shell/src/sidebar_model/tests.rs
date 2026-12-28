@@ -508,75 +508,137 @@ fn sections_follow_capabilities_and_hide_what_is_not_listed() {
     assert!(none.snoozed.is_empty() && none.settled.is_empty());
 }
 
-/// Upstream #30063: the runtime's time is the row's `updatedAt`, so by it
-/// any later rename or sync made a run that failed before the snooze read
-/// as a fresh failure, and the shelf emptied while the MC kept the thread
-/// snoozed.
+/// What wakes a snoozed thread early, row by row. The client has to answer
+/// what the MC's `HalC2.Orchestration.Settlement.snoozed?/2` answers for
+/// the same row: where the two differ the thread reads active here while
+/// the MC keeps it shelved. The same table runs over the TUI's copy of the
+/// rule in packages/client-runtime/src/state/threadSnoozed.test.ts.
+///
+/// Upstream #22202: a run that finished is not news the snooze has to end
+/// for. Upstream #30063: the row's `updatedAt` moves with every rename and
+/// sync, so only the run's own times say when it failed.
 #[test]
-fn a_run_that_failed_before_the_snooze_does_not_wake_it_when_the_thread_is_updated() {
-    let failed = json!({
-        "snoozedUntil": "2026-09-23T12:00:00Z", "snoozedAt": "2026-09-23T08:00:00Z",
-        "status": "failed", "latestRunId": "r",
-        "latestRunStartedAt": "2026-09-23T07:30:00Z",
-    });
-    // The row's updatedAt (09:00) is the update that followed the snooze,
-    // and the run never stamped a finish time of its own.
-    let stale = thread_from_row("e", &with(row("t"), failed.clone()));
-    assert_eq!(
-        stale.runtime.as_ref().map(|r| r.status.as_str()),
-        Some("failed")
-    );
-    assert!(effective_snoozed(&stale, now()));
-    assert_eq!(woke_at(&stale, now()), None);
-
-    // A run that began after the snooze and failed still wakes it.
-    let mut began_after = failed.clone();
-    began_after["latestRunStartedAt"] = "2026-09-23T08:30:00Z".into();
-    let began_after = thread_from_row("e", &with(row("t"), began_after));
-    assert!(!effective_snoozed(&began_after, now()));
-
-    // A run with no time of its own leaves only the runtime's to go by.
-    let mut timeless = failed.clone();
-    timeless["latestRunStartedAt"] = Value::Null;
-    let timeless = thread_from_row("e", &with(row("t"), timeless));
-    assert!(!effective_snoozed(&timeless, now()));
-
-    // Whatever the run's times say, asking for something wakes it.
-    let mut asked = failed.clone();
-    asked["pendingRuntimeRequest"] = json!({"kind": "approval"});
-    let asked = thread_from_row("e", &with(row("t"), asked));
-    assert!(!effective_snoozed(&asked, now()));
+fn what_wakes_a_snoozed_thread_is_what_the_mc_says() {
+    const SNOOZED_AT: &str = "2026-09-23T08:00:00Z";
+    const BEFORE: &str = "2026-09-23T07:30:00Z";
+    const BEGAN: &str = "2026-09-23T08:10:00Z";
+    const AFTER: &str = "2026-09-23T08:30:00Z";
+    let table: [(&str, Value, bool, Option<&str>); 15] = [
+        ("a quiet snooze", json!({}), false, None),
+        (
+            "a run that finished after it",
+            json!({"latestRunId": "r", "status": "idle",
+                   "latestRunStartedAt": BEGAN, "latestRunCompletedAt": AFTER}),
+            false,
+            None,
+        ),
+        (
+            "a run that finished before it",
+            json!({"latestRunId": "r", "status": "idle",
+                   "latestRunStartedAt": BEFORE, "latestRunCompletedAt": BEFORE}),
+            false,
+            None,
+        ),
+        (
+            "a run that began after it and failed",
+            json!({"latestRunId": "r", "status": "failed",
+                   "latestRunStartedAt": BEGAN, "latestRunCompletedAt": AFTER}),
+            true,
+            Some(AFTER),
+        ),
+        (
+            "a failure from a run that was already going",
+            json!({"latestRunId": "r", "status": "failed",
+                   "latestRunStartedAt": BEFORE, "latestRunCompletedAt": AFTER}),
+            false,
+            None,
+        ),
+        (
+            "a failure the run never stamped an end on",
+            json!({"latestRunId": "r", "status": "failed", "latestRunStartedAt": BEGAN}),
+            false,
+            None,
+        ),
+        (
+            "a failure with no times of its own",
+            json!({"latestRunId": "r", "status": "failed"}),
+            false,
+            None,
+        ),
+        (
+            "a failure with nothing snoozed over it",
+            json!({"snoozedAt": null, "latestRunId": "r", "status": "failed",
+                   "latestRunStartedAt": BEGAN, "latestRunCompletedAt": AFTER}),
+            true,
+            Some(AFTER),
+        ),
+        (
+            "an approval",
+            json!({"latestRunId": "r", "status": "running",
+                   "pendingRuntimeRequest": {"kind": "command_approval", "createdAt": AFTER}}),
+            true,
+            Some(AT),
+        ),
+        (
+            "a question asked after it",
+            json!({"latestRunId": "r", "status": "running",
+                   "pendingRuntimeRequest": {"kind": "user_input", "createdAt": AFTER}}),
+            true,
+            Some(AFTER),
+        ),
+        (
+            "a question the user snoozed over",
+            json!({"latestRunId": "r", "status": "running",
+                   "pendingRuntimeRequest": {"kind": "user_input", "createdAt": BEFORE}}),
+            false,
+            None,
+        ),
+        (
+            "a question with no time",
+            json!({"latestRunId": "r", "status": "running",
+                   "pendingRuntimeRequest": {"kind": "user_input"}}),
+            true,
+            Some(AT),
+        ),
+        (
+            "a refresh of the provider's credentials",
+            json!({"latestRunId": "r", "status": "running",
+                   "pendingRuntimeRequest": {"kind": "auth_refresh", "createdAt": AFTER}}),
+            false,
+            None,
+        ),
+        (
+            "a failure under a question snoozed over",
+            json!({"latestRunId": "r", "status": "failed",
+                   "latestRunStartedAt": BEGAN, "latestRunCompletedAt": AFTER,
+                   "pendingRuntimeRequest": {"kind": "user_input", "createdAt": BEFORE}}),
+            true,
+            Some(AFTER),
+        ),
+        (
+            "a run still going",
+            json!({"latestRunId": "r", "status": "running", "latestRunStartedAt": BEGAN}),
+            false,
+            None,
+        ),
+    ];
+    let snoozed = json!({"snoozedUntil": "2026-09-23T12:00:00Z", "snoozedAt": SNOOZED_AT});
+    for (name, extras, wakes, woke) in table {
+        let thread = thread_from_row("e", &with(with(row("t"), snoozed.clone()), extras));
+        assert_eq!(
+            !effective_snoozed(&thread, now()),
+            wakes,
+            "{name} wakes: {wakes}"
+        );
+        assert_eq!(woke_at(&thread, now()).as_deref(), woke, "{name} woke at");
+    }
 }
 
 #[test]
-fn a_snoozed_thread_wakes_when_it_raises_its_hand() {
-    let snoozed =
-        json!({"snoozedUntil": "2026-09-23T12:00:00Z", "snoozedAt": "2026-09-23T08:00:00Z"});
-    let quiet = thread_from_row("e", &with(row("t"), snoozed.clone()));
-    assert!(effective_snoozed(&quiet, now()));
-    assert_eq!(woke_at(&quiet, now()), None);
+fn a_wake_shows_on_the_row_until_the_thread_is_visited() {
     assert_eq!(wake_label("2026-09-23T12:00:00Z", now()), "3h");
     assert_eq!(wake_label("2026-09-23T09:00:30Z", now()), "1m");
     assert_eq!(wake_label("garbage", now()), "now");
-
-    let mut done = snoozed.clone();
-    done["latestRunId"] = "r".into();
-    done["latestRunCompletedAt"] = "2026-09-23T08:30:00Z".into();
-    let done = thread_from_row("e", &with(row("t"), done));
-    assert!(!effective_snoozed(&done, now()));
-    assert_eq!(
-        woke_at(&done, now()).as_deref(),
-        Some("2026-09-23T08:30:00Z")
-    );
-
-    // A run that finished before the snooze does not wake it.
-    let mut old = snoozed.clone();
-    old["latestRunId"] = "r".into();
-    old["latestRunCompletedAt"] = "2026-09-23T07:00:00Z".into();
-    assert!(effective_snoozed(
-        &thread_from_row("e", &with(row("t"), old)),
-        now()
-    ));
 
     // Malformed data never hides a thread; a past wake shows until visited.
     let past = with(row("t"), json!({"snoozedUntil": "2026-09-23T08:00:00Z"}));

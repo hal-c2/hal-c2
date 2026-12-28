@@ -473,9 +473,12 @@ pub fn register(steps: &mut Steps) {
                 } else if what == "the agent run fails" {
                     set_run(row, "failed", now);
                 } else if what == "a run that started after the snooze fails" {
-                    // The snooze was set 60 s ago; this run began after it.
+                    // The run began after the snooze was set and ended on
+                    // the failure: the MC stamps both times, and both are
+                    // what tell its rule the failure is news.
                     set_run(row, "failed", now);
                     row.insert("latestRunStartedAt".into(), json!(iso(now - Duration::seconds(30))));
+                    row.insert("latestRunCompletedAt".into(), json!(iso(now)));
                 } else if what.starts_with("a run that started before the snooze") {
                     // Upstream #2829: the run began before the snooze and only
                     // reports its failure now, which the row's updatedAt shows.

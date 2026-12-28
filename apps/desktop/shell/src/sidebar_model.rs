@@ -72,6 +72,14 @@ pub struct Thread {
     pub unsettled_at: Nullable,
     pub snoozed_until: Nullable,
     pub snoozed_at: Nullable,
+    /// The row's own status, and the two times the MC's snooze rule reads,
+    /// kept beside the shapes the rest of the sidebar uses: those round
+    /// their inputs off (a run the MC never stamped an end on borrows the
+    /// row's `updatedAt`, a pending request becomes a pair of flags), and
+    /// the rule has to answer what the MC answers for the same row.
+    pub status: String,
+    pub latest_run_completed_at: Nullable,
+    pub pending_user_input_at: Nullable,
     pub pinned_at: Nullable,
     pub pin_order_key: Nullable,
     pub active_order_key: Nullable,
@@ -240,9 +248,11 @@ pub fn thread_from_row(environment_id: &str, row: &Map<String, Value>) -> Thread
         ..Thread::default()
     };
     let status = string_field(row, "status").unwrap_or_else(|| "idle".into());
+    thread.status = status.clone();
+    thread.latest_run_completed_at = string_field(row, "latestRunCompletedAt");
     if let Some(run_id) = &thread.latest_run_id {
         let completed_at = if row.contains_key("latestRunCompletedAt") {
-            string_field(row, "latestRunCompletedAt")
+            thread.latest_run_completed_at.clone()
         } else if status == "idle" || terminal_run_status(&status) {
             // Rows from before the MC stamped completion close the run at updatedAt.
             Some(thread.updated_at.clone())
@@ -282,6 +292,12 @@ pub fn thread_from_row(environment_id: &str, row: &Map<String, Value>) -> Thread
         let kind = request.get("kind").and_then(Value::as_str).unwrap_or("");
         thread.has_pending_user_input = kind == "user_input";
         thread.has_pending_approvals = kind != "user_input" && kind != "auth_refresh";
+        if thread.has_pending_user_input {
+            thread.pending_user_input_at = request
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
     }
     thread
 }
@@ -399,13 +415,6 @@ fn latest_run_settled(thread: &Thread) -> bool {
         .runtime
         .as_ref()
         .is_some_and(|r| r.active_run_id.as_deref() == Some(run.run_id.as_str()))
-}
-
-fn latest_run_completed_after_snooze(thread: &Thread) -> bool {
-    let (Some(snoozed_at), Some(run)) = (parse(&thread.snoozed_at), &thread.latest_run) else {
-        return false;
-    };
-    run.status == "completed" && parse(&run.completed_at).is_some_and(|at| at > snoozed_at)
 }
 
 /// Whether the thread is busy for the Working section: its run is going or
@@ -666,32 +675,43 @@ pub fn has_queued_turn_start(thread: &Thread, now_ms: i64) -> bool {
     true
 }
 
+/// Whether a snoozed thread needs the user now: the MC's
+/// `HalC2.Orchestration.Settlement.snoozed?/2` read on the client's copy of
+/// the row. The two have to answer the same for the same row, or the thread
+/// reads active here while the MC keeps it shelved.
 pub fn raised_hand_while_snoozed(thread: &Thread) -> bool {
-    if thread.has_pending_approvals || thread.has_pending_user_input {
+    let snoozed_at = parse(&thread.snoozed_at);
+    // A question the user snoozed over waits in the thread; one asked since
+    // wakes it. An `auth_refresh` is the runtime's own errand, and is in
+    // neither flag.
+    let snoozed_over = thread.has_pending_user_input
+        && matches!(
+            (snoozed_at, parse(&thread.pending_user_input_at)),
+            (Some(snoozed), Some(asked)) if asked <= snoozed
+        );
+    if (thread.has_pending_approvals || thread.has_pending_user_input) && !snoozed_over {
         return true;
     }
-    // Only a failure from a run that began after the snooze raises the
-    // hand. The runtime's `updated_at` moves with every metadata update, so
-    // by it a run that failed long before the snooze reads as a fresh
-    // failure on the next rename or sync (upstream #30063); the run the
-    // runtime failed on says when it began. Without a run to go by, the
-    // runtime's own time is all there is.
-    if let Some(runtime) = &thread.runtime
-        && (runtime.status == "error" || runtime.status == "failed")
-    {
-        let Some(snoozed) = parse(&thread.snoozed_at) else {
-            return true;
-        };
-        let began = thread
-            .latest_run
-            .as_ref()
-            .and_then(|run| parse(&run.started_at).or_else(|| parse(&run.requested_at)))
-            .or_else(|| parse_iso(Some(&runtime.updated_at)));
-        if began.is_some_and(|at| at > snoozed) {
-            return true;
-        }
+    // A run that finished, was interrupted or cancelled is not news the
+    // snooze has to end for (upstream #22202).
+    if thread.status != "failed" {
+        return false;
     }
-    latest_run_completed_after_snooze(thread)
+    let Some(snoozed) = snoozed_at else {
+        // A failure the user never snoozed over.
+        return true;
+    };
+    // Only the failure a run ended on after the snooze, and only from a run
+    // that was not already going before it: the user snoozed on whatever
+    // that older run was doing. The row's `updatedAt` moves with every
+    // metadata update, so by it a rename reads as a fresh failure (upstream
+    // #30063); the run's own times are the ones that say when.
+    let ended = parse(&thread.latest_run_completed_at);
+    let began = thread
+        .latest_run
+        .as_ref()
+        .and_then(|run| parse(&run.started_at).or_else(|| parse(&run.requested_at)));
+    ended.is_some_and(|at| at > snoozed) && began.is_none_or(|at| at > snoozed)
 }
 
 pub fn can_snooze(thread: &Thread, now_ms: i64) -> bool {
@@ -710,8 +730,21 @@ pub fn effective_snoozed(thread: &Thread, now_ms: i64) -> bool {
 pub fn woke_at(thread: &Thread, now_ms: i64) -> Nullable {
     let wake = parse(&thread.snoozed_until)?;
     if raised_hand_while_snoozed(thread) {
-        if latest_run_completed_after_snooze(thread) {
-            return thread.latest_run.as_ref()?.completed_at.clone();
+        // What woke it, rather than when the row last changed: a visit made
+        // before the early wake must not read as having seen it. The run's
+        // failure comes first, since a question the user snoozed over is
+        // older than the snooze and would read as already seen.
+        let since_the_snooze = |at: &Nullable| {
+            parse(at).filter(|at| parse(&thread.snoozed_at).is_none_or(|from| *at > from))
+        };
+        if thread.status == "failed" && since_the_snooze(&thread.latest_run_completed_at).is_some()
+        {
+            return thread.latest_run_completed_at.clone();
+        }
+        if thread.has_pending_user_input
+            && since_the_snooze(&thread.pending_user_input_at).is_some()
+        {
+            return thread.pending_user_input_at.clone();
         }
         if let Some(runtime) = &thread.runtime {
             return Some(runtime.updated_at.clone());
