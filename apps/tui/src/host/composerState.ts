@@ -112,6 +112,7 @@ import {
   type ThreadPick,
   type ModelOptionState,
 } from "../models.ts";
+import { matchModels, modelMentions } from "../modelMentions.ts";
 import {
   newThreadValidationMessage,
   resolveInitialBranch,
@@ -159,6 +160,7 @@ import {
   type DraftFile,
   type DraftMessage,
 } from "./draft.ts";
+import { openMentionMenu } from "./mentionMenu.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -646,6 +648,10 @@ export interface PickRequest {
    * asker adds the rest with the menu's `PickUpdate`.
    */
   readonly onSearch?: (query: string) => void;
+  /** The asker lists what each search finds itself, in `onSearch`: nothing is narrowed here. */
+  readonly listsOwn?: boolean;
+  /** What the list reads with nothing in it, searched or not. */
+  readonly emptyText?: string;
   /** Each option's value is a project, which can be pinned from its row. */
   readonly projects?: boolean;
   /** Listed last while the search field is empty, and never found by a search. */
@@ -654,7 +660,7 @@ export interface PickRequest {
 
 /** Replaces an open picker's status and options (`Composer.pick`). */
 export type PickUpdate = (
-  next: Pick<PickRequest, "status" | "options"> & { readonly title?: string },
+  next: Pick<PickRequest, "status" | "options" | "emptyText"> & { readonly title?: string },
 ) => void;
 
 let citationSeq = 0;
@@ -2355,7 +2361,7 @@ export function createComposer(options: ComposerOptions): Composer {
               ? "No models found"
               : picker.query && picker.request?.noMatchText
                 ? picker.request.noMatchText
-                : "nothing to choose",
+                : (picker.request?.emptyText ?? "nothing to choose"),
           rows: selectRows(picker),
           ...detailState(picker),
         }
@@ -2391,6 +2397,7 @@ export function createComposer(options: ComposerOptions): Composer {
       : 0;
   /** A choice's options whose label or description holds the query (all of them when empty). */
   const narrow = (spec: PickRequest, query: string): SelectOption[] => {
+    if (spec.listsOwn) return spec.options.map(selectOption);
     const needle = query.trim().toLowerCase();
     return spec.options
       .filter(
@@ -2413,7 +2420,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const needle = query.trim().toLowerCase();
-    const matches = narrow(spec, query);
+    const matches = spec.listsOwn ? [] : narrow(spec, query);
     picker = {
       ...picker,
       query,
@@ -2530,7 +2537,11 @@ export function createComposer(options: ComposerOptions): Composer {
       // Closed, or another choice took its place: nothing to update.
       if (!picker || picker.request !== asked) return;
       const under = picker.options[picker.index]?.value;
-      asked = { ...asked, options: next.options };
+      asked = {
+        ...asked,
+        options: next.options,
+        ...(next.emptyText === undefined ? {} : { emptyText: next.emptyText }),
+      };
       const listed = narrow(asked, picker.query ?? "");
       const kept = listed.findIndex((option) => option.value === under && !option.disabled);
       picker = {
@@ -5075,6 +5086,13 @@ export function createComposer(options: ComposerOptions): Composer {
   const referencesIn = (draft: Draft) =>
     (draft.references ?? []).filter((path) => draft.text.includes(`@${path}`));
 
+  /** The models a message can name, those the user hid left out. */
+  const mentionable = () =>
+    modelMentions(
+      modelOptions.filter(({ instanceId, model }) => !isModelHidden(settings, instanceId, model)),
+      providers,
+    );
+
   /** The trigger just typed: "/" opening the prompt, "$" or "@" opening a word. */
   const typedTrigger = (before: string, text: string): "/" | "$" | "@" | null => {
     if (text.length !== before.length + 1 || !text.startsWith(before)) return null;
@@ -5097,7 +5115,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /**
    * "/" lists the provider's commands, "$" its skills and "@" the workspace's
-   * files, each in a searchable picker. Esc leaves the character as typed.
+   * files and the models, each in a searchable picker. Esc leaves the character as typed.
    */
   const openTriggerPicker = (trigger: "/" | "$" | "@") => {
     // A "/" after other text on the draft (not its start) searches skills by name.
@@ -5105,37 +5123,27 @@ export function createComposer(options: ComposerOptions): Composer {
     const model = activeModel();
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
-      const key = target();
       // On a page, "@agent" leads the list: an ask, not a file.
-      const asking = openPage() !== null && draftFor(key).text === "@";
-      const offer = (entries: Awaited<ReturnType<TuiClient["listEntries"]>>) => {
-        // Nothing to offer, or the user typed on (or left) meanwhile: the "@" stays text.
-        const listed = entries.filter((entry) => entry.ignored !== true);
-        if (
-          (listed.length === 0 && !asking) ||
-          target() !== key ||
-          !draftFor(key).text.endsWith("@")
-        ) {
-          return;
-        }
-        if (picker !== null) return;
-        pick({
-          title: "files",
-          searchable: true,
-          options: [
-            ...(asking
-              ? [{ label: "@agent", description: "Ask an agent about this page", value: "" }]
-              : []),
-            ...listed.map((entry) => ({
-              label: entry.kind === "directory" ? `${entry.path}/` : entry.path,
-              value: entry.path,
-            })),
-          ],
-          onChoose: (path) =>
-            path === "" ? completeTrigger("@", "@agent") : completeTrigger("@", `@${path}`, path),
-        });
-      };
-      void track(client.listEntries(composerCwd()).then(offer, () => offer([])));
+      const asking = openPage() !== null && draftFor(target()).text === "@";
+      const cwd = composerCwd();
+      openMentionMenu({
+        pick,
+        search: (query, limit) => track(client.searchEntries(cwd, query, limit)),
+        above: (query) => [
+          ...(asking && "@agent".includes(query.toLowerCase())
+            ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
+            : []),
+          ...matchModels(mentionable(), query).map(({ token, name, provider, icon }) => ({
+            label: `${icon} ${name}`,
+            description: provider,
+            value: token,
+          })),
+        ],
+        onChoose: (value) =>
+          value.startsWith("@") && !(asking && value === "@agent")
+            ? completeTrigger("@", value, value.slice(1))
+            : completeTrigger("@", value),
+      });
       return;
     }
     // A provider with no commands (or skills) opens nothing: the character is just text.
