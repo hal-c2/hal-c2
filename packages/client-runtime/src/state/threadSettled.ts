@@ -4,6 +4,7 @@ import {
   MAX_SNOOZE_OPTION_MINUTES,
   type SnoozeOption,
   type SnoozeOptionDay,
+  type TimestampFormat,
 } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -253,8 +254,12 @@ export interface SnoozePreset {
   readonly snoozedUntil: string;
 }
 
-function snoozeTimeOfDayLabel(date: Date): string {
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+function snoozeTimeOfDayLabel(date: Date, format: TimestampFormat): string {
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(format === "locale" ? {} : { hour12: format === "12-hour" }),
+  });
 }
 
 // Calendar-day advance instead of adding DAY_MS: fixed millisecond offsets
@@ -305,13 +310,17 @@ interface ResolvedOption extends SnoozePreset {
   readonly namesDay: boolean;
 }
 
-function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
+function resolveOption(
+  option: SnoozeOption,
+  now: Date,
+  format: TimestampFormat,
+): ResolvedOption | null {
   if (option.kind === "after") {
     const wake = DateTime.toDate(DateTime.makeUnsafe(now.getTime() + option.minutes * MINUTE_MS));
     return {
       id: `after:${option.minutes}`,
       label: afterLabel(option.minutes),
-      whenLabel: snoozeTimeOfDayLabel(wake),
+      whenLabel: snoozeTimeOfDayLabel(wake, format),
       snoozedUntil: wake.toISOString(),
       wakeMs: wake.getTime(),
       namesDay: false,
@@ -328,7 +337,7 @@ function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
   return {
     id: `at:${option.day}:${option.time}`,
     label,
-    whenLabel: snoozeTimeOfDayLabel(wake),
+    whenLabel: snoozeTimeOfDayLabel(wake, format),
     snoozedUntil: wake.toISOString(),
     wakeMs: wake.getTime(),
     namesDay: label !== "Next week",
@@ -341,17 +350,18 @@ function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
  * minute collapse into the first one in the user's list: on Sundays
  * "Tomorrow" and "Next week" are both Monday morning, so only "Tomorrow" is
  * offered. A choice waking on another day whose label does not say so shows
- * the weekday beside its time.
+ * the weekday beside its time. Times are written in the user's `timestampFormat`.
  */
 export function resolveSnoozePresets(
   now: Date,
   snoozeOptions: ReadonlyArray<SnoozeOption> = DEFAULT_SNOOZE_OPTIONS,
+  timestampFormat: TimestampFormat = "locale",
 ): ReadonlyArray<SnoozePreset> {
   // Duplicates go in the user's order, before the sort: within a minute the
   // seconds would otherwise pick the one kept.
   const minutes = new Set<number>();
   const resolved = snoozeOptions
-    .map((option) => resolveOption(option, now))
+    .map((option) => resolveOption(option, now, timestampFormat))
     .filter((option): option is ResolvedOption => {
       if (option === null) return false;
       const minute = Math.floor(option.wakeMs / MINUTE_MS);

@@ -211,7 +211,8 @@ threads** in **Settings › General** on desktop, or **Settings › Thread
 behavior** on mobile, to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. Sending a new message, archiving, or settling the
-thread prevents a pending continuation from starting.
+thread prevents a pending continuation from starting. Unsettling does not bring
+it back; choose **Resume at reset** again.
 
 In the terminal client, choose **Resume thread** on the limit notice, in the thread's
 menu or in the command palette to continue right away, for example after switching to
