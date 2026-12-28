@@ -12,6 +12,7 @@ import {
   type TextChunk,
 } from "@opentui/core";
 
+import { powershellScopes, readShell } from "../shellScript.ts";
 import type { Palette } from "../theme.ts";
 
 // Code coloured by its fence's language with OpenTUI's tree-sitter, which reads it in a
@@ -21,8 +22,8 @@ import type { Palette } from "../theme.ts";
 // the new palette. A block still being written is read up to its last finished line; the
 // line being written waits, and while a longer read is under way the lines read before
 // keep their colours. Languages without a grammar, and code past `MAX_CHARS`, stay plain.
-// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them, and JSON is
-// read here (`jsonScopes`). Replies, pages and the file viewer share one of these.
+// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them, and JSON,
+// shell and PowerShell are read here (`LOCAL`). Replies, pages and the file viewer share one of these.
 
 /**
  * The grammars OpenTUI ships none of. They sit next to the bundle (`dist/grammars`, copied
@@ -77,9 +78,9 @@ export interface CodeColours {
   readonly settled: () => Promise<void>;
 }
 
-/** JSON's scopes: its keys, strings, numbers and words. */
+/** JSON's scopes: its keys, strings (one never closed too), numbers and words. */
 function jsonScopes(text: string): SimpleHighlight[] {
-  const parts = /("(?:[^"\\\n]|\\.)*")(\s*:)?|-?\d[\d.eE+-]*|\b(?:true|false|null)\b/g;
+  const parts = /("(?:[^"\\\n]|\\.)*"?)(\s*:)?|-?\d[\d.eE+-]*|\b(?:true|false|null)\b/g;
   return [...text.matchAll(parts)].map(([part, string, colon], at, all) => {
     const start = all[at]!.index;
     if (!string) return [start, start + part.length, "number"];
@@ -87,9 +88,22 @@ function jsonScopes(text: string): SimpleHighlight[] {
   });
 }
 
+const shellScopes = (text: string) => readShell(text).scopes;
+
+/** The languages read here rather than by a grammar. */
+const LOCAL: Readonly<Record<string, (text: string) => SimpleHighlight[]>> = {
+  json: jsonScopes,
+  bash: shellScopes,
+  shell: shellScopes,
+  shellscript: shellScopes,
+  powershell: powershellScopes,
+  pwsh: powershellScopes,
+};
+
 /** OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships. */
 export const readWithTreeSitter: ReadCode = async (text, filetype) => {
-  if (filetype === "json") return jsonScopes(text);
+  const local = LOCAL[filetype];
+  if (local) return local(text);
   const client = getTreeSitterClient();
   // Only `highlightOnce` starts the worker by itself; asking for a parser first needs it
   // started, or there is no grammar yet to find.

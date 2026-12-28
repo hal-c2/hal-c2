@@ -1269,8 +1269,11 @@ step("the user opens the call's details", async (ctx: ReturnsWorld) => {
 step(
   "the details show neither {string} nor {string}",
   async (ctx: ReturnsWorld, ...placeholders: string[]) => {
-    // The image is all that is under the call's row.
-    expect(returnedRows(ctx, "Read")).toHaveLength(1);
+    // The image is all that is under what the call was given.
+    const [given, image, ...rest] = returnedRows(ctx, "Read");
+    expect(given).toBe('{"file_path":"assets/logo.png"}');
+    expect(image).toStartWith("▣ ");
+    expect(rest).toHaveLength(0);
     const screen = await snapshot(ctx);
     for (const placeholder of placeholders) expect(screen).not.toContain(placeholder);
   },
@@ -1918,14 +1921,16 @@ step("a tool call returned ten images", async (ctx: ReturnsWorld) => {
 });
 
 step("the first eight images are shown", async (ctx: ReturnsWorld) => {
-  const rows = returnedRows(ctx, "Read");
+  const [given, ...rows] = returnedRows(ctx, "Read");
+  expect(given).toBe('{"file_path":"shots.pdf"}');
   times(8, (n) => expect(rows[n - 1]).toStartWith(`▣ page-${n} `));
   const drawn = (await drawnRows(ctx)).join("\n");
   times(8, (n) => expect(drawn).toContain(`▣ page-${n} `));
 });
 
 step("the other two are each marked {string}", async (ctx: ReturnsWorld, mark: string) => {
-  expect(returnedRows(ctx, "Read").slice(8)).toEqual([mark, mark]);
+  // After what the call was given and the eight that are drawn.
+  expect(returnedRows(ctx, "Read").slice(1 + 8)).toEqual([mark, mark]);
   const drawn = await snapshot(ctx);
   expect(drawn.split(mark)).toHaveLength(3);
   expect(drawn).not.toMatch(/page-(9|10)/);

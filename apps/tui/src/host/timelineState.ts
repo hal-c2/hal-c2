@@ -101,6 +101,7 @@ import {
   type StyledText,
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
+import { callInputRows } from "./callInput.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
@@ -2498,7 +2499,8 @@ function threadRead(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null
 
 /**
  * A command or a tool call, whose row opens into what it returned: the text the MC keeps for
- * it, asked for once the row opens, and its images. One that returned nothing does not open.
+ * it, asked for once the row opens, and its images, below what the call was given. One with
+ * nothing to add to its row does not open.
  */
 function openedCallLines(
   item: Readonly<Record<string, unknown>>,
@@ -2516,7 +2518,9 @@ function openedCallLines(
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
   const printed = output !== null && "lines" in output ? output : null;
-  if (printed?.lines.length === 0 && images.length === 0 && !working) return [line(text)];
+  const given = callInputRows(item, Math.max(8, ctx.width - 6), ctx.codeColours, ctx.palette);
+  if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
+    return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
   const body = printed?.lines.length
     ? outputRows(
@@ -2528,10 +2532,11 @@ function openedCallLines(
       ? said("Loading output…")
       : !printed
         ? said("Output unavailable")
-        : images.length > 0
+        : images.length > 0 || !working
           ? []
           : said("No output yet");
   const below = [
+    ...given.map((row) => line(row)),
     ...body.map((row) => line(row)),
     ...images.slice(0, SHOWN_IMAGES).flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
     // The rest are marked where they would be, rather than fetched and drawn or left out.
@@ -2631,7 +2636,8 @@ function callShown(
   const item = entry.item;
   if (item?.type === "command_execution" && typeof item.input === "string") {
     return {
-      label: commandDisplayText(item.input),
+      // A blank command goes by what the call is.
+      label: commandDisplayText(item.input) || workLogLabel(entry),
       preview: typeof item.exitCode === "number" ? `exit ${item.exitCode}` : null,
     };
   }

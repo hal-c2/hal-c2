@@ -7,6 +7,11 @@ import { addCommand, addItem, startRun } from "../turnWorld.ts";
 import { pressKey, snapshot } from "../world.ts";
 import { servesReturned, type ReturnsWorld } from "./timeline-tool-calls.steps.ts";
 
+export interface RevealWorld extends ReturnsWorld {
+  /** What the rows "the user expands it" opens say, when not the one command's. */
+  expands?: ReadonlyArray<string>;
+}
+
 const PRINTED = Array.from({ length: 12 }, (_, n) => `test ${n + 1} passed`);
 
 /** The timeline's rows on the screen: the main pane's, down to the offer to scroll to the end. */
@@ -39,9 +44,11 @@ step("a command's row sits just above the composer", async (ctx: ReturnsWorld) =
   expect(await last()).toContain("bun test cart-1");
 });
 
-step("the user expands it", async (ctx: ReturnsWorld) => {
-  await clickText(ctx, "bun test cart-1");
-  await settle();
+step("the user expands it", async (ctx: RevealWorld) => {
+  for (const label of ctx.expands ?? ["bun test cart-1"]) {
+    await clickText(ctx, label);
+    await settle();
+  }
   await snapshot(ctx);
 });
 

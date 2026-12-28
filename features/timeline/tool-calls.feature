@@ -1258,7 +1258,7 @@ Feature: Tool calls and file changes
     When the user opens that row
     Then the run's tool calls show below it and close again when it is closed
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Tool inputs that are JSON are highlighted
     Given a tool call whose input is valid JSON
     When the user inspects the call
@@ -1335,7 +1335,7 @@ Feature: Tool calls and file changes
     When they are shown
     Then they keep their command and diff display and are not grouped as an integration
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: An expanded shell command is syntax highlighted
     Given a command row with a chained command, or a script inside a heredoc or a shell wrapper
     When the user expands it

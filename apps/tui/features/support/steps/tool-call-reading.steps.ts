@@ -73,7 +73,7 @@ async function outputCell(ctx: CommandWorld, column: number): Promise<string> {
   const call = rows.findIndex((row) => row.includes("bun test cart-1"));
   // The output is set in four columns from its call's icon.
   const left = Bun.stringWidth(rows[call]!.slice(0, rows[call]!.indexOf("$"))) + 4;
-  const { width, buffers } = ctx.app!.setup.renderer.currentRenderBuffer;
+  const { width, buffers } = ctx.app!.renderer.currentRenderBuffer;
   return String.fromCodePoint(buffers.char[(call + 1) * width + left + column - 1]!);
 }
 
