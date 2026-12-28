@@ -46,6 +46,30 @@ export function withoutInstance(settings: Json, id: string, driver: string): Jso
   return { ...settings, providerInstances, providers };
 }
 
+/**
+ * The settings without one of an instance's own settings. A built-in's goes from its
+ * `providers.<driver>` slot too: the MC reads that one where the instance has none.
+ */
+export function withoutSetting(settings: Json, id: string, driver: string, key: string): Json {
+  const without = (holder: unknown, name: string, change: (held: Json) => Json): Json => {
+    const held = object(holder);
+    return Object.hasOwn(held, name) ? { ...held, [name]: change(object(held[name])) } : held;
+  };
+  const drop = ({ [key]: _value, ...rest }: Json): Json => rest;
+  const next = { ...settings };
+  if (Object.hasOwn(object(settings.providerInstances), id)) {
+    next.providerInstances = without(settings.providerInstances, id, (instance) => {
+      const { config, ...rest } = instance;
+      const kept = drop(object(config));
+      return Object.keys(kept).length > 0 ? { ...rest, config: kept } : rest;
+    });
+  }
+  if (id === driver && Object.hasOwn(object(settings.providers), driver)) {
+    next.providers = without(settings.providers, driver, drop);
+  }
+  return next;
+}
+
 /** Where a secret value is read from: a secret provider's id and the reference in it. */
 export interface SecretReference {
   readonly provider: string;

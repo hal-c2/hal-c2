@@ -8,6 +8,7 @@ import {
   secretReferenceOf,
   withInstance,
   withoutInstance,
+  withoutSetting,
 } from "./providerInstance.ts";
 import { changeSettings, errorText, isWebLink, type Machine, readSettings } from "./shared.ts";
 
@@ -463,6 +464,50 @@ export function providersSection(host: SectionHost): SettingsSection {
       return Object.keys(config).length > 0 ? { ...rest, config } : rest;
     });
 
+  /**
+   * Saves a secret the user typed. The page never shows what it holds, so an empty entry is
+   * no change to it: `removeSecretRow` clears one.
+   */
+  const saveSecret = (provider: WireProvider, field: ProviderField, text: string) => {
+    if (fieldValue(field, text) === "") host.status(`${field.label} was not changed.`);
+    else {
+      picker = null;
+      save(provider, field, text);
+    }
+  };
+
+  /** The row that forgets a secret setting, once the user agrees; none while it is not set. */
+  const removeSecretRow = (
+    provider: WireProvider,
+    field: ProviderField,
+    config: Json,
+  ): SectionItem[] => {
+    const stored = config[field.key];
+    if (secretReferenceOf(stored) === null && (typeof stored !== "string" || stored === "")) {
+      return [];
+    }
+    const { instanceId, driver } = provider;
+    const remove = () => {
+      picker = null;
+      host.refresh();
+      host.select(`field-${field.key}`);
+      void host.track(
+        write((current) => withoutSetting(current, instanceId, driver, field.key)).catch((cause) =>
+          host.status(`Could not remove ${field.label}: ${errorText(cause)}`, "error"),
+        ),
+      );
+    };
+    return [
+      {
+        kind: "row",
+        id: `remove-field-${field.key}`,
+        label: `Remove ${field.label}`,
+        value: "",
+        run: () => host.confirm(`Remove ${field.label}? Its saved value is forgotten.`, remove),
+      },
+    ];
+  };
+
   const fieldRow = (provider: WireProvider, field: ProviderField, config: Json): SectionItem => {
     const stored = config[field.key];
     const secret = field.kind === "secret" ? secretReferenceOf(stored) : null;
@@ -495,7 +540,7 @@ export function providersSection(host: SectionHost): SettingsSection {
             placeholder: field.description,
             secret: field.kind === "secret",
           },
-          (typed) => save(provider, field, typed),
+          (typed) => (field.kind === "secret" ? saveSecret : save)(provider, field, typed),
         );
       }
     };
@@ -503,14 +548,15 @@ export function providersSection(host: SectionHost): SettingsSection {
   };
 
   /** Where the secret of the field `picker` names comes from: typed in, or a secret provider. */
-  const pickerPage = (provider: WireProvider, field: ProviderField, config: Json): SectionItem[] =>
-    secretSourceRows(host, settings, {
+  const pickerPage = (
+    provider: WireProvider,
+    field: ProviderField,
+    config: Json,
+  ): SectionItem[] => [
+    ...secretSourceRows(host, settings, {
       name: field.label,
       current: secretReferenceOf(config[field.key]),
-      typed: (text) => {
-        picker = null;
-        save(provider, field, text);
-      },
+      typed: (text) => saveSecret(provider, field, text),
       reference: (secret) => {
         picker = null;
         edit(provider, (current) => ({
@@ -518,7 +564,9 @@ export function providersSection(host: SectionHost): SettingsSection {
           config: { ...object(current.config), [field.key]: secret },
         }));
       },
-    });
+    }),
+    ...removeSecretRow(provider, field, config),
+  ];
 
   /**
    * Removes what the settings hold of an instance, once the user agrees: a built-in is back
@@ -771,6 +819,10 @@ export function providersSection(host: SectionHost): SettingsSection {
         items.push(fieldRow(provider, field, config));
         if (field.description !== "") {
           items.push({ kind: "note", indent: 2, text: field.description, tone: "dim" });
+        }
+        // Where secrets can be read from a secret provider, the field's own page has this row.
+        if (field.kind === "secret" && !secretRefs) {
+          items.push(...removeSecretRow(provider, field, config));
         }
       }
       items.push(...entries.rows(provider));
