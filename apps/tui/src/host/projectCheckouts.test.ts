@@ -213,3 +213,21 @@ test("a filter names a project once when it holds every checkout, else by machin
   // One its machine no longer lists goes by its id.
   expect(scopeNames(rows, ["gone"])).toEqual(["gone"]);
 });
+
+test("a group is called what its checkouts agree on, else after its repository", () => {
+  const checkout = (id: string, title: string, names: { displayName?: string; name?: string }) => ({
+    ...row(id, "github.com/acme/app", title, id),
+    machineId: id,
+    repositoryIdentity: { canonicalKey: "github.com/acme/app", ...names },
+  });
+  const label = (...rows: CheckoutRow[]) => projectScopes(rows)[0]!.label;
+  const named = { displayName: "acme/App", name: "App" };
+
+  expect(label(checkout("a", "Shop", named), checkout("b", "shop", named))).toBe("Shop");
+  expect(label(checkout("a", "design", named), checkout("b", "App", named))).toBe("acme/App");
+  // One machine spells it otherwise, or an older one does not say.
+  const other = { displayName: "ACME/app" };
+  expect(label(checkout("a", "design", other), checkout("b", "App", named))).toBe("ACME/app");
+  expect(label(checkout("a", "design", {}), checkout("b", "App", { name: "App" }))).toBe("App");
+  expect(label(checkout("a", "design", {}), checkout("b", "App", {}))).toBe("design");
+});

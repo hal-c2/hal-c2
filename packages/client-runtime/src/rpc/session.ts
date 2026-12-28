@@ -46,7 +46,7 @@ import { environmentMismatchError } from "../connection/errors.ts";
 import { SHAPE_PROTOCOL_VERSION } from "../connection/compatibility.ts";
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
 import { connectV3Session, ThreadResumes } from "../v3/session.ts";
-import { ShellRows } from "../v3/shellShape.ts";
+import { type SettledAsk, ShellRows } from "../v3/shellShape.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
 
@@ -69,6 +69,12 @@ export interface RpcSession {
    * fails with the MC's message. Absent on a TypeScript server's session.
    */
   readonly mcCall?: (method: string, payload: unknown) => Effect.Effect<unknown, Error>;
+  /**
+   * Reads settled threads the shell left out (`OrchestrationV2ShellSnapshot.settledLeftOut`)
+   * into it: the next of some projects', those a search finds, or named threads. Nothing
+   * happens when none were left out. Only protocol-3 sessions have it.
+   */
+  readonly readSettled?: (ask: SettledAsk) => Effect.Effect<void, Error>;
   /**
    * Asks for the turns before the window of an open thread subscription. They arrive
    * on that subscription as a snapshot of the longer thread. Only protocol-3

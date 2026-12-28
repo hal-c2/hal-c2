@@ -58,6 +58,7 @@ import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
+import type { LocalFile } from "./uploads.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
@@ -202,6 +203,8 @@ export interface HostOptions {
   readonly runEditor?: (command: EditorCommand, file: string) => Promise<void>;
   /** Read an image pasted as an absolute path on this machine. */
   readonly readLocalImage?: (path: string) => Promise<Uint8Array>;
+  /** Open a file of this machine to upload it to the MC (default: from its disk). */
+  readonly openLocalFile?: (path: string) => Promise<LocalFile>;
   /** Read a Markdown file on this machine to import it as a Space page (`~` expands). */
   readonly readLocalText?: (path: string) => Promise<string>;
   /** Read an image file on this machine to add it to a Space (`~` expands). */
@@ -292,6 +295,16 @@ async function readLocalImageFile(path: string): Promise<Uint8Array> {
     throw new Error("Image exceeds the 10MB attachment limit.");
   }
   return new Uint8Array(await NodeFSP.readFile(path));
+}
+
+async function openLocalFile(path: string): Promise<LocalFile> {
+  const stat = await NodeFSP.stat(path);
+  if (!stat.isFile()) throw new Error("not a file");
+  return {
+    sizeBytes: stat.size,
+    mimeType: Bun.file(path).type.split(";")[0] || "application/octet-stream",
+    read: async () => new Uint8Array(await NodeFSP.readFile(path)),
+  };
 }
 
 export interface Host {
@@ -610,7 +623,10 @@ export function createHost(options: HostOptions): Host {
     agentName: (instanceId) => composer?.agentName(instanceId),
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
-    giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
+    giveBack: (threadId, text, records, files) =>
+      composer?.giveBack(threadId, text, records, files),
+    uploads: () => composer?.uploads,
+    outgoing: (threadId) => composer?.outgoing(threadId) ?? [],
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
@@ -1233,6 +1249,7 @@ export function createHost(options: HostOptions): Host {
         id: thread.id,
         title: thread.title,
       })),
+    moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
       const selection = store.getState().selection;
       return selection?.kind === "thread" ? selection.id : null;
@@ -1355,7 +1372,8 @@ export function createHost(options: HostOptions): Host {
     if ((state.get("git") as TuiGitState).commitPrompt !== null) {
       return "Finish or cancel the commit before leaving this environment.";
     }
-    return composer!.sending() && !offline()
+    // Offline it may take long: a message the MC was asked to take is asked about on return.
+    return composer!.mustAnswer() || (composer!.sending() && !offline())
       ? "Your message is still being sent. Try again once it has gone."
       : null;
   };
@@ -1484,12 +1502,20 @@ export function createHost(options: HostOptions): Host {
     question: () => threadView.question(),
     childQuestion: () => threadView.childQuestion(),
     declineApprovals: () => threadView.declineApprovals(),
+    answers: {
+      files: threadView.answerFiles,
+      open: threadView.openAnswer,
+      attach: threadView.attachToAnswer,
+    },
+    ask: (spec) => ask.ask(spec),
+    onUploads: () => threadView.uploadsChanged(),
     startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
     homeDir: home,
     runEditor: options.runEditor ?? (() => Promise.reject(new Error("no editor runner"))),
     readLocalImage: options.readLocalImage ?? readLocalImageFile,
+    openLocalFile: options.openLocalFile ?? openLocalFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
     ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
@@ -1748,7 +1774,16 @@ export function createHost(options: HostOptions): Host {
     // A paste the composer does not take (plain text) is inserted by the prompt.
     if (action === "composer.paste") return composer!.dispatch(action, payload);
     // A comment held by the open question comes off before the prompt's chips.
-    if (action === "composer.context.remove" && threadView.dispatch(action, payload)) return true;
+    // The open question's own comments and files come before the draft's.
+    if (
+      [
+        "composer.context.remove",
+        "composer.attachment.remove",
+        "composer.attachment.retry",
+      ].includes(action) &&
+      threadView.dispatch(action, payload)
+    )
+      return true;
     if (composer!.dispatch(action, payload)) return true;
     if (threadActions.dispatch(action, payload)) return true;
     // ↑/↓ walk the approvals only while the prompt is empty (then they edit it).
@@ -2460,6 +2495,7 @@ export function createHost(options: HostOptions): Host {
     if (phase === "reconnecting") {
       space.connectionLost();
       threadView.connectionLost();
+      composer!.uploads.connectionLost();
     }
     if (before === "connected" && phase === "reconnecting") {
       cancelDropNotice?.();
@@ -2490,6 +2526,7 @@ export function createHost(options: HostOptions): Host {
     }
     // A report belongs to the socket it was sent on: a new connection sends it again.
     if (phase === "connected") {
+      composer!.uploads.connectionBack();
       clientActivity.renew();
       visits?.sync();
       // A diagram the lost connection refused is asked for again.
@@ -2505,6 +2542,8 @@ export function createHost(options: HostOptions): Host {
   const unsubscribeCluster = client.subscribeCluster(() => {
     void cluster.refresh();
     followMachines();
+    // A machine that was away takes the files meant for it now.
+    if (!offline()) composer!.uploads.connectionBack();
   });
   store.start();
 

@@ -8,6 +8,7 @@ import type {
 } from "./connection.ts";
 import { memoryProjectFilter } from "./host/projectFilterSetting.ts";
 import { memoryProjectFolders } from "./host/projectFoldersSetting.ts";
+import { SIDEBAR_SETTLED_SECTION_ID } from "./sidebar.logic.ts";
 import { createStore, outcomeLines } from "./store.ts";
 
 /** A fake TuiClient that captures the shell/thread callbacks so the test can drive them. */
@@ -410,5 +411,88 @@ describe("project folders", () => {
     expect(store.foldList("out")).toBe(false);
     store.setProjectFolders(true);
     expect([...start(kept).store.getState().closedFolders]).toEqual(["p1"]);
+  });
+});
+
+describe("settled threads the shell left out", () => {
+  const at = "2020-01-01T00:00:00.000Z";
+  const leftOut = (...left: ReadonlyArray<[projectId: string, plugin: boolean]>) =>
+    ({
+      ...shell(
+        [{ id: "p1", title: "Shop" }],
+        [{ id: "t1", title: "Now", projectId: "p1", updatedAt: at }],
+      ),
+      settledLeftOut: left.map(([projectId, plugin]) => ({ projectId, plugin, count: 40 })),
+    }) as unknown as OrchestrationShellSnapshot;
+  /** A store on a list that left some out; the test answers each read. */
+  const reading = (snapshot = leftOut(["p1", false], ["p1", true])) => {
+    const f = fakeClient();
+    const asked: Array<{ ask: unknown; answer: PromiseWithResolvers<void> }> = [];
+    const readSettledThreads = (ask: unknown) => {
+      const answer = Promise.withResolvers<void>();
+      asked.push({ ask, answer });
+      return answer.promise;
+    };
+    const store = createStore({ ...f.client, readSettledThreads } as TuiClient);
+    store.start();
+    f.pushShell(snapshot);
+    return { ...f, store, asked, asks: () => asked.map(({ ask }) => ask) };
+  };
+
+  it("are counted in the status", () => {
+    expect(reading().store.getState().status).toBe("1 project(s) · 81 thread(s)");
+  });
+
+  it("are read a page at a time, a plugin's only while those are shown", () => {
+    const { store, asks } = reading();
+    store.loadMore(SIDEBAR_SETTLED_SECTION_ID);
+    expect(asks()).toEqual([{ projectIds: ["p1"], plugin: false, limit: 25 }]);
+    store.setShowSettledPluginThreads(true);
+    store.loadMore(SIDEBAR_SETTLED_SECTION_ID);
+    expect(asks().slice(1)).toEqual([
+      { projectIds: ["p1"], plugin: false, limit: 25 },
+      { projectIds: ["p1"], plugin: true, limit: 25 },
+    ]);
+  });
+
+  it("are searched one search at a time, for the last words typed", async () => {
+    const { store, asked, asks } = reading();
+    for (const filter of ["b", "bi", "bill"]) store.setFilter(filter);
+    expect(asks()).toEqual([{ query: "b" }]);
+    asked[0]!.answer.resolve();
+    await asked[0]!.answer.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(asks()).toEqual([{ query: "b" }, { query: "bill" }]);
+  });
+
+  it("are read by id when one is opened, which stays open meanwhile", () => {
+    const { store, asks, pushShell } = reading();
+    store.select({ kind: "thread", id: "old" });
+    pushShell(leftOut(["p1", false]));
+    expect(asks()).toEqual([{ threadIds: ["old"] }]);
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "old" });
+    store.select({ kind: "thread", id: "t1" });
+    expect(asks()).toHaveLength(1);
+  });
+
+  it("say why when they cannot be read", async () => {
+    const { store, asked } = reading();
+    store.loadMore(SIDEBAR_SETTLED_SECTION_ID);
+    asked[0]!.answer.reject(new Error("no answer"));
+    await asked[0]!.answer.promise.catch(() => {});
+    await Promise.resolve();
+    expect(store.getState()).toMatchObject({
+      status: "Older settled threads could not be read: no answer",
+      statusKind: "error",
+    });
+  });
+
+  it("are not asked for when the list has every thread", () => {
+    const { store, asks } = reading(leftOut());
+    store.loadMore(SIDEBAR_SETTLED_SECTION_ID);
+    store.setFilter("bill");
+    store.select({ kind: "thread", id: "gone" });
+    expect(asks()).toEqual([]);
   });
 });

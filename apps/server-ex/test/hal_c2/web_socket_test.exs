@@ -254,10 +254,16 @@ defmodule HalC2.Web.SocketTest do
   # A client with a settled limit is told, with the rows sent whole, how many it was
   # not sent; rows merged on top of the reset keep the counts, and other frames have none.
   test "a reset carries the settled threads left out", %{port: port} do
-    left_out = %{epoch: "e2", rev: 0, reset: true, settled_left_out: %{"shop" => 3}}
+    counts = %{"shop" => 3, {:plugin, "docs"} => 2}
+    left_out = %{epoch: "e2", rev: 0, reset: true, settled_left_out: counts}
 
     assert [
-             %{"reset" => true, "rev" => 1, "settledLeftOut" => %{"shop" => 3}},
+             %{
+               "reset" => true,
+               "rev" => 1,
+               "settledLeftOut" => %{"shop" => 3},
+               "settledPluginLeftOut" => %{"docs" => 2}
+             },
              %{"rev" => 2} = later
            ] =
              shell_frames(port, [

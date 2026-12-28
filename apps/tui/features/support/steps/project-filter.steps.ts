@@ -34,7 +34,7 @@ import { chooseInPicker, select } from "./controls.steps.ts";
 
 const settled = { settledOverride: "settled", settledAt: "2026-07-15T11:00:00.000Z" } as const;
 
-async function openFilter(ctx: World): Promise<void> {
+export async function openFilter(ctx: World): Promise<void> {
   await ui(ctx);
   const { renderable } = findObject(ctx, "sidebarProjectScope") as unknown as {
     renderable: { x: number; y: number };
@@ -44,7 +44,7 @@ async function openFilter(ctx: World): Promise<void> {
 }
 
 /** Space on each project, as the picker's hint says. */
-async function add(ctx: World, ...projects: string[]): Promise<void> {
+export async function addToFilter(ctx: World, ...projects: string[]): Promise<void> {
   expect(select(ctx).hint).toContain("Space add/remove");
   for (const project of projects) {
     const target = select(ctx).options.findIndex((option) => option.label === project);
@@ -81,7 +81,7 @@ step("the environment also has the project {string}", (ctx: World, title: string
 step("the user opens the project filter", openFilter);
 
 step("the user adds {string} and {string} to the filter", (ctx: World, a: string, b: string) =>
-  add(ctx, a, b),
+  addToFilter(ctx, a, b),
 );
 
 step("the filter is still open", async (ctx: World) => {
@@ -149,7 +149,7 @@ step("the thread list groups both under one {string}", async (ctx: World, title:
   // One machine's checkout can still be listed alone, and taken out of the two.
   await openFilter(ctx);
   expect(select(ctx).options.filter(({ checked }) => checked)).toHaveLength(3);
-  await add(ctx, `${title} · server`);
+  await addToFilter(ctx, `${title} · server`);
   expect(listedTitles(ctx)).toEqual(["Fix on laptop"]);
   await pressKey(ctx, "Esc");
   expect(await snapshot(ctx)).toContain(`Project ${title} · laptop`);
@@ -172,7 +172,7 @@ step("the user scoped the list to {string} and {string}", async (ctx: World, a, 
     projectFilter: fileProjectFilter(NodePath.join(dir, "filter.json"), "env-local"),
   };
   await openFilter(ctx);
-  await add(ctx, a, b);
+  await addToFilter(ctx, a, b);
   await pressKey(ctx, "Esc");
 });
 

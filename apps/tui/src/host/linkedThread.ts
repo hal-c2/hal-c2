@@ -46,7 +46,8 @@ export function linkedThreads(
  * What the thread links of one drawing read, by address; null keeps the label as written.
  * A title comes from another machine or an agent, so it is cleaned to one line of plain
  * text and cut to fit. A link naming an environment whose list is held, and no thread in
- * it, is one that was deleted; a link without an environment cannot say so.
+ * it, is one that was deleted, unless the list left settled threads out; a link without an
+ * environment cannot say so.
  */
 export function threadLinkLabels(
   shell: TuiShellSnapshot | null,
@@ -58,6 +59,11 @@ export function threadLinkLabels(
     ownEnvironmentId !== null &&
     (env === ownEnvironmentId ||
       (shell?.projects.some((project) => project.machineId === env) ?? false));
+  const leftOut = new Set(shell?.settledLeftOut?.map(({ projectId }) => projectId as string));
+  const whole = (env: string) =>
+    !shell?.projects.some(
+      (project) => leftOut.has(project.id) && (project.machineId ?? ownEnvironmentId) === env,
+    );
   return (url) => {
     const link = parseThreadLink(url);
     if (!link || !shell) return null;
@@ -66,6 +72,6 @@ export function threadLinkLabels(
       return clip(oneLine(plainLines(found.thread.title)).trim(), TITLE_CELLS) || null;
     }
     if (found.kind !== "unlisted") return UNREACHABLE_LINK;
-    return held(link.environmentId) ? GONE_LINK : null;
+    return held(link.environmentId) && whole(link.environmentId) ? GONE_LINK : null;
   };
 }

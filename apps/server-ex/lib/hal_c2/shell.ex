@@ -266,7 +266,8 @@ defmodule HalC2.Shell do
 
   With `settled_limit: n`, an MC sent whole leaves out all but the `n` newest settled
   threads of each project, and its entry says how many it left out of each
-  (`settled_left_out`). So do the resets this client is sent later.
+  (`settled_left_out`, `HalC2.Shell.Settled.left_out/0`). So do the resets this client is
+  sent later. `HalC2.Shell.settled/1` reads them.
 
   With `omit_idle_subagents: true` the rows returned here leave out idle subagent
   threads (`idle_subagent?/2`) of each MC sent whole (`reset`): a cold connect pays
@@ -325,29 +326,62 @@ defmodule HalC2.Shell do
   shell holds no row for the thread.
   """
   @spec family(String.t()) :: [{node, String.t(), String.t(), map}]
-  def family(thread_id) do
-    by_id =
-      Map.new(
-        for {{mc, id}, {"thread", row}} <- query(kind: "thread"),
-            do: {id, {mc, id, "thread", row}}
+  def family(thread_id), do: families(query(kind: "thread"), [thread_id])
+
+  # The families of the threads `ids` among `rows` (`rows/0` tuples), each row once.
+  defp families(rows, ids) do
+    by_id = Map.new(rows, fn {{mc, id}, {"thread", row}} -> {id, {mc, id, "thread", row}} end)
+
+    children =
+      Enum.group_by(
+        Map.values(by_id),
+        fn {_, _, _, row} -> (row["lineage"] || %{})["parentThreadId"] end,
+        fn {_, id, _, row} -> {id, (row["lineage"] || %{})["relationshipToParent"]} end
       )
 
-    case by_id[thread_id] do
-      nil ->
-        []
+    ids
+    |> Enum.filter(&is_map_key(by_id, &1))
+    |> Enum.flat_map(fn id ->
+      ancestors = lineage_chain(by_id, id, MapSet.new([id]))
+      ancestors ++ [id] ++ tree(children, [id], MapSet.new([id | ancestors]))
+    end)
+    |> Enum.uniq()
+    |> Enum.map(&by_id[&1])
+  end
 
-      _ ->
-        ancestors = lineage_chain(by_id, thread_id, MapSet.new([thread_id]))
+  @settled_most 100
 
-        children =
-          Enum.group_by(
-            Map.values(by_id),
-            fn {_, _, _, row} -> (row["lineage"] || %{})["parentThreadId"] end,
-            fn {_, id, _, row} -> {id, (row["lineage"] || %{})["relationshipToParent"]} end
-          )
+  @doc """
+  This MC's settled threads a client with a `settled_limit` was left out of, as shell rows
+  (`{mc, id, "thread", row}`), and how many are left on each shelf asked for:
 
-        descendants = tree(children, [thread_id], MapSet.new([thread_id | ancestors]))
-        for id <- ancestors ++ [thread_id] ++ descendants, do: by_id[id]
+    * `{:page, shelves, limit}`: the next of the shelf (`HalC2.Shell.Settled.page/4`)
+    * `{:search, query}`: those with `query` in their title, with their families
+    * `{:threads, ids}`: these threads, settled or not, with their families
+
+  At most #{@settled_most} threads a call, before their families.
+  """
+  @spec settled(
+          {:page, %{HalC2.Shell.Settled.shelf() => tuple | nil}, pos_integer}
+          | {:search, String.t()}
+          | {:threads, [String.t()]}
+        ) :: {[{node, String.t(), String.t(), map}], HalC2.Shell.Settled.left_out()}
+  def settled(ask) do
+    rows = query(mc: :local, kind: "thread")
+    entries = fn -> for {{_mc, id}, kind_row} <- rows, do: {id, kind_row} end
+
+    case ask do
+      {:page, shelves, limit} ->
+        {page, left_out} =
+          HalC2.Shell.Settled.page(entries.(), shelves, min(limit, @settled_most))
+
+        {for({id, {kind, row}} <- page, do: {node(), id, kind, row}), left_out}
+
+      {:search, query} ->
+        {families(rows, HalC2.Shell.Settled.matching(entries.(), query, @settled_most)), %{}}
+
+      {:threads, ids} ->
+        {families(rows, Enum.take(ids, @settled_most)), %{}}
     end
   end
 

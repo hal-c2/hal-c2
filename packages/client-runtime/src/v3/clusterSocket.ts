@@ -199,6 +199,8 @@ interface Subscription {
   refused?: boolean;
   /** The shell's rows as the client holds them, read on every sub: the MC sends only what came after. */
   readonly have?: () => Readonly<Record<string, readonly [string, number]>>;
+  /** The shell: an MC's rows sent whole hold only this many settled threads of each project. */
+  readonly settledLimit?: number;
 }
 
 /** Where a windowed thread stream is: what a subscription on another socket resumes from. */
@@ -317,12 +319,20 @@ export class ClusterSocket {
   /**
    * Subscribes to the cluster shell, saying on every sub (each socket's first, and a
    * resubscription) which rows the client holds, so the MC answers with what it lacks.
+   * With a `settledLimit`, rows sent whole leave out each project's older settled threads.
    */
   subscribeShell(
     onFrame: (frame: ShapeFrame) => void,
     have: () => Readonly<Record<string, readonly [string, number]>>,
+    settledLimit?: number,
   ): () => void {
-    return this.add({ shape: { type: "shell" }, onFrame, offset: null, have }).unsubscribe;
+    return this.add({
+      shape: { type: "shell" },
+      onFrame,
+      offset: null,
+      have,
+      ...(settledLimit === undefined ? {} : { settledLimit }),
+    }).unsubscribe;
   }
 
   /**
@@ -534,6 +544,9 @@ export class ClusterSocket {
         offset,
         ...(subscription.acks ? { acks: true } : {}),
         ...(subscription.have ? { have: subscription.have() } : {}),
+        ...(subscription.settledLimit === undefined
+          ? {}
+          : { settledLimit: subscription.settledLimit }),
       });
       return;
     }

@@ -112,11 +112,13 @@ defmodule HalC2.Web.Protocol do
         (the rows the client lacks: all of an MC marked "reset", whose rows the
         client held are dropped, else those after the "have" it sent; an MC sent
         whole to a client with "settledLimit" also has "settledLeftOut":
-        {projectId: n}, the settled threads of each project it was not sent)
+        {projectId: n}, the settled threads of each project it was not sent, and
+        "settledPluginLeftOut", the same of the ones plugins started; it reads them
+        with the RPC hal-c2.settledThreads)
       {"t": "shell.environment", "id", "mc", "environment"}
       {"t": "shell.rows", "id", "mc", "rows": [[id, kind, row]], "epoch", "rev", "reset"}
         (they bring that MC's rows to [epoch, rev], what a client sends as "have";
-        a "reset" to a client with "settledLimit" carries "settledLeftOut" as above)
+        a "reset" to a client with "settledLimit" carries both counts as above)
       {"t": "shell.mc", "id", "mc", "online", "trying"}
         (with "removed": true once the machine was removed or switched off: its
         environment and rows are no longer part of the shell; "trying" is false for

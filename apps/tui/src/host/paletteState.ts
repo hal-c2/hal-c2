@@ -107,6 +107,10 @@ export interface PaletteContext {
   /** Where a new thread can start, as the options of "New thread in...". */
   readonly projects: ReadonlyArray<PaletteOption>;
   readonly attachmentCount: number;
+  /** Attached files that did not reach the MC. */
+  readonly failedUploads?: number;
+  /** The open thread's last message still waits for its files. */
+  readonly canTakeBack?: boolean;
   readonly referenceCount: number;
 }
 
@@ -370,6 +374,30 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       title: "Remove last file reference",
       keywords: "mention chip context",
       action: "composer.reference.remove",
+    });
+  }
+  if (composing && !context.page) {
+    list.push({
+      id: "attach-file",
+      title: "Attach a file…",
+      keywords: "upload image path",
+      action: "composer.attach",
+    });
+  }
+  if (composing && context.failedUploads) {
+    list.push({
+      id: "retry-uploads",
+      title: "Retry failed uploads",
+      keywords: "attachment file again",
+      action: "composer.attachment.retry",
+    });
+  }
+  if (composing && context.canTakeBack) {
+    list.push({
+      id: "take-back",
+      title: "Take back the message being sent",
+      keywords: "undo send upload edit",
+      action: "composer.outgoing.takeBack",
     });
   }
   if (composing && context.attachmentCount > 0) {

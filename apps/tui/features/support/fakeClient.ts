@@ -496,6 +496,7 @@ export function fakeClient({
       for (const subscriber of vcsSubscribers) subscriber(status);
     },
   });
+  let uploaded = 0;
   const client = {
     ...feature.client,
     ...settings.client,
@@ -586,6 +587,7 @@ export function fakeClient({
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
+    readSettledThreads: async () => {},
     findThread: async () => "missing",
     subscribeVcsStatus: (_cwd: string, onStatus: (status: VcsStatusResult) => void) => {
       vcsSubscribers.add(onStatus);
@@ -609,6 +611,9 @@ export function fakeClient({
       };
     },
     sendReply,
+    // Each upload is its own pending attachment, as the MC names them.
+    uploadFile: async () => `pending-${(uploaded += 1)}`,
+    discardUpload: async () => {},
     respondUserInput,
     implementPlan,
     revertCheckpoint,

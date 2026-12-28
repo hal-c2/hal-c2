@@ -77,6 +77,8 @@ defmodule HalC2.Environment do
         "projectWorktreeCleanup" => true,
         # Thread commands `HalC2.Orchestration` understands (`@thread_updates`).
         "threadSettlement" => true,
+        # Reads the settled threads a `settledLimit` left out (`HalC2.Shell.settled/1`).
+        "settledThreads" => true,
         "threadSnooze" => true,
         "threadPinning" => true,
         "threadPinReorder" => true,
