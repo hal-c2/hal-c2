@@ -502,6 +502,19 @@ defmodule HalC2.StreamsTest do
     assert Enum.map(events, & &1.entity) == ~w(item-3 item-9 item-11)
   end
 
+  test "a cut named with another log's handle is not taken: the floor's run is sent whole" do
+    seq = long_run("th-45")
+    :ok = Streams.subscribe("th-45", self(), nil, @partial)
+    {^seq, meta, _rows} = client_snapshot("th-45")
+    Streams.unsubscribe("th-45", self())
+
+    held = %{partial: true, handle: "another", window: {:floor, meta.floor}, cut: meta.cut}
+    :ok = Streams.subscribe("th-45", self(), seq, held)
+    {^seq, sent, rows} = client_snapshot("th-45")
+    refute is_map_key(sent, :cut)
+    assert length(ids(rows, "turn-item")) == 11
+  end
+
   test "a run held in part leaves the window whole when it is rolled back" do
     _ = long_run("th-43")
     :ok = Streams.subscribe("th-43", self(), nil, @partial)

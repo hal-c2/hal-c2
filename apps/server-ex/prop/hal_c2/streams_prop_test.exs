@@ -14,7 +14,8 @@ defmodule HalC2.StreamsPropTest do
   `HalC2.Prop.StreamsCollector` processes named `p1`..`p3` that fold what they are
   sent as a client does, and resume from what they hold. Commands commit and
   transact, subscribe plainly, as clients (kinds and windows) and as watchers, resume,
-  unsubscribe, page a window back, crash subscribers, stop streams idle, crash them, restart the stream supervisor and the
+  unsubscribe, page a window back, change rows a client was not sent of a long turn, crash
+  subscribers, stop streams idle, crash them, restart the stream supervisor and the
   store, and append enough at once to push a subscriber past what a replay carries.
   Some turn items are subagents whose prompt, progress and result grow by long appends, past
   the limit `HalC2.Web.Wire` cuts them at, or are emptied and grown again in one
@@ -202,6 +203,7 @@ defmodule HalC2.StreamsPropTest do
     base = [
       {8, changes_call(state, :commit)},
       {6, reply_call(state)},
+      {4, long_turn_call(state)},
       {3, changes_call(state, :transact)},
       {2, changes_call(state, :write_behind)},
       {3, {:call, __MODULE__, :subscribe_plain, [name(), stream(), oneof([:fresh, :bogus])]}},
@@ -234,6 +236,32 @@ defmodule HalC2.StreamsPropTest do
       {2, {:call, __MODULE__, :remake_shell, [stream()]}},
       {3, {:call, __MODULE__, :debounce, [stream()]}}
     ]
+
+    # A client that opens a turn longer than it asks for, and then what changes in the
+    # rows of it the client was not sent.
+    long = for {id, %{fold: fold}} <- state.streams, long_turn?(fold), do: id
+    lacking = for {key, sub} <- state.subs, lacks(sub, fold(state, elem(key, 1))) != [], do: key
+
+    with_cuts =
+      if long == [],
+        do: [],
+        else: [
+          {6,
+           {:call, __MODULE__, :subscribe_client,
+            [name(), oneof(long), 0, {:partial, oneof([1, 2, 3])}, new_tag(state)]}}
+        ]
+
+    with_cuts =
+      if lacking == [],
+        do: with_cuts,
+        else: [
+          {12, old_rows_call(state, lacking)},
+          {3,
+           let {name, id} <- oneof(lacking) do
+             {:call, __MODULE__, :unsubscribe, [name, id]}
+           end}
+          | with_cuts
+        ]
 
     reads = Map.keys(state.reads)
 
@@ -277,7 +305,7 @@ defmodule HalC2.StreamsPropTest do
            end}
         ]
 
-    frequency(base ++ with_subs ++ with_reads)
+    frequency(base ++ with_cuts ++ with_subs ++ with_reads)
   end
 
   defp stream, do: oneof(@streams)
@@ -313,6 +341,89 @@ defmodule HalC2.StreamsPropTest do
       {:call, __MODULE__, :stream_reply, [id, resolve(intents, fold(state, id))]}
     end
   end
+
+  # A turn of many rows, in any order and of every kind a client reads out of turn, after
+  # another turn or as the first one.
+  defp long_turn_call(state) do
+    item = fn id ->
+      frequency([
+        {5, {:item, id, "t"}},
+        {1, {:said, id}},
+        {1, {:work, id, "command_execution", oneof(~w(running completed))}},
+        {1, {:work, id, "subagent", "completed"}},
+        {2, {:under, id, oneof(@items)}}
+      ])
+    end
+
+    rows =
+      for({id, "r1"} <- @run_of, id in @items, do: item.(id)) ++ [{:message, "m1"}, {:node, "d1"}]
+
+    let [
+      id <- stream(),
+      before <- oneof([[], [{:run, "r2", "completed"}, {:item, "i3", "t"}]]),
+      rows <- rows,
+      order <- vector(length(rows), integer(0, 1_000)),
+      status <- oneof(["running", "completed"])
+    ] do
+      rows = order |> Enum.zip(rows) |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1))
+      intents = before ++ [{:run, "r1", "running"} | rows] ++ [{:run, "r1", status}]
+      {:call, __MODULE__, :commit, [id, resolve(intents, fold(state, id))]}
+    end
+  end
+
+  # Whether a run has more items than a client may ask to be sent of it.
+  defp long_turn?(fold), do: Enum.any?(StreamState.item_counts(fold), &(elem(&1, 1) > 1))
+
+  # Changes to rows a client was not sent of the run it holds in part, or the end of it.
+  defp old_rows_call(state, lacking) do
+    let {_, id} = key <- oneof(lacking) do
+      fold = fold(state, id)
+      sub = state.subs[key]
+
+      change =
+        oneof(
+          for {kind, row, _} <- lacks(sub, fold) do
+            case kind do
+              "turn-item" ->
+                frequency([
+                  {4, {:append, row, oneof(["a", "bc"])}},
+                  {2, {:item, row, "new"}},
+                  {2, {:work, row, "command_execution", oneof(~w(running completed))}},
+                  {1, {:said, row}},
+                  {1, {:under, row, oneof(@items)}},
+                  {1, {:delete, {kind, row}}}
+                ])
+
+              "message" ->
+                {:message, row}
+
+              "node" ->
+                {:node, row}
+            end
+          end
+        )
+
+      let intents <-
+            frequency([
+              {8, resize(3, non_empty(list(change)))},
+              {1, [{:run, sub.window.cut.run, oneof(["rolled_back", "queued"])}]}
+            ]) do
+        {:call, __MODULE__, :old_rows, [key, resolve(intents, fold)]}
+      end
+    end
+  end
+
+  # The rows of the run a client holds in part that it was not sent.
+  defp lacks(%{window: %{cut: cut}} = sub, st) do
+    view = %{kinds: nil, window: sub.window}
+
+    for {kind, id, entity} = row <- StreamState.rows(st),
+        kind in StreamState.windowed() and entity["runId"] == cut.run,
+        not View.holds?(view, st, kind, id, entity),
+        do: row
+  end
+
+  defp lacks(_sub, _st), do: []
 
   # The stream's own thread, which gives it a sidebar row.
   defp own_thread({"thread", :own, %{"s" => thread}}, id),
@@ -662,7 +773,8 @@ defmodule HalC2.StreamsPropTest do
       new_tag?(state, tag)
   end
 
-  def precondition(state, {:call, _, :check, [key]}), do: Map.has_key?(state.subs, key)
+  def precondition(state, {:call, _, call, [key | _]}) when call in [:check, :old_rows],
+    do: Map.has_key?(state.subs, key)
 
   def precondition(state, {:call, _, :open_read, [reader, _]}),
     do: not Map.has_key?(state.reads, reader)
@@ -678,6 +790,9 @@ defmodule HalC2.StreamsPropTest do
   def next_state(state, _result, {:call, _, call, [id, changes]})
       when call in [:commit, :transact],
       do: append(state, id, changes)
+
+  def next_state(state, _result, {:call, _, :old_rows, [{_, id}, changes]}),
+    do: append(state, id, changes)
 
   # Its subscribers were sent none of what was written behind it, and are ended.
   def next_state(state, _result, {:call, _, :write_behind, [id, changes]}),
@@ -717,11 +832,16 @@ defmodule HalC2.StreamsPropTest do
   end
 
   def next_state(state, _result, {:call, _, :rekind, [{name, id} = key, kinds, _, tag]}) do
+    old = state.subs[key]
+    kinds = Enum.at(@kinds, kinds)
+
     sub = %{
       mode: :client,
-      kinds: Enum.at(@kinds, kinds),
-      window: state.subs[key].window,
-      partial: state.subs[key].partial,
+      kinds: kinds,
+      # What it held is no copy of other kinds, so it is sent its floor's run whole.
+      window:
+        if(kinds == old.kinds, do: old.window, else: old.window && Map.take(old.window, [:floor])),
+      partial: old.partial,
       tag: tag
     }
 
@@ -893,6 +1013,15 @@ defmodule HalC2.StreamsPropTest do
       [] -> result == {:ok, fold(state, id).seq}
       _ -> result == {:ok, state.seq + length(kept)}
     end
+  end
+
+  # Whatever became of the rows a client lacks, it holds what the view says.
+  def postcondition(state, {:call, _, :old_rows, [{_, id} = key, changes]} = c, got) do
+    tagged(
+      :old_rows,
+      postcondition(state, {:call, __MODULE__, :commit, [id, changes]}, got.committed)
+    ) and
+      postcondition(next_state(state, got, c), {:call, __MODULE__, :check, [key]}, got.held)
   end
 
   # The function sees the stream as the model has it.
@@ -1175,6 +1304,9 @@ defmodule HalC2.StreamsPropTest do
   defp collector(name), do: Process.get({:collector, name})
 
   def commit(id, changes), do: Streams.commit(id, :thread, changes) |> timer_set(id)
+
+  def old_rows({name, id}, changes),
+    do: %{committed: commit(id, changes), held: Collector.get(collector(name), id)}
 
   def transact(id, changes),
     do: Streams.transact(id, :thread, fn st -> {changes, comparable(st)} end) |> timer_set(id)

@@ -1018,7 +1018,10 @@ defmodule HalC2.Streams.Server do
           stream |> View.take(nil, items, partial?) |> elem(1)
 
         {:floor, floor} ->
-          if cut = partial? && client[:cut], do: %{floor: floor, cut: cut}, else: %{floor: floor}
+          # A cut names places in one log, and says nothing of another.
+          if cut = partial? && same_log? && client[:cut],
+            do: %{floor: floor, cut: cut},
+            else: %{floor: floor}
 
         nil ->
           nil
