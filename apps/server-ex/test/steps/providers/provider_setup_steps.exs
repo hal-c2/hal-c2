@@ -29,7 +29,8 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     "known to be broken" => {"broken", "Known broken version"}
   }
 
-  step ~r/^the MC was started from (?<place>.+)$/, %{args: [place]} = context do
+  step ~r/^the MC was started from (?<place>where the release installer puts it|a release that was put anywhere else|a source checkout)$/,
+       %{args: [place]} = context do
     case place do
       "where the release installer puts it" ->
         release_at(Path.join(HalC2.Paths.data_dir(), "release"))
