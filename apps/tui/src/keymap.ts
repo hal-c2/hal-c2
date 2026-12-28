@@ -38,6 +38,12 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   },
   { key: "i", short: "stop the turn", title: "Stop the turn", action: "composer.interrupt" },
   { key: "x", short: "force stop", title: "Force stop", action: "composer.forceStop" },
+  {
+    key: "h",
+    short: "stop heavy",
+    title: "Stop a thread that uses a lot",
+    action: "thread.heavy.stop",
+  },
   { key: "r", short: "resume", title: "Resume", action: "composer.run.resume" },
   {
     key: "w",
@@ -115,6 +121,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "d",
           "i",
           "x",
+          "h",
           "r",
           "w",
           "c",

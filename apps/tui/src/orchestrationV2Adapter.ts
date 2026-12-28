@@ -49,6 +49,7 @@ import {
   type TuiBackgroundTask,
   type WorkflowMember,
 } from "./subagents.ts";
+import { ranOnInstance, selectionChanges } from "./timelineMarks.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -117,6 +118,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
+    /** What its agent keeps using a lot of; absent while nothing is, and from an older MC. */
+    readonly heavyUse?: OrchestrationV2ThreadShell["heavyUse"];
     /** The label of the machine it lives on, when the shell spans several. */
     readonly machine?: string;
   };
@@ -302,6 +305,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.goalStatus ? { goalStatus: thread.goalStatus } : {}),
+    ...(thread.heavyUse ? { heavyUse: thread.heavyUse } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
@@ -776,7 +780,7 @@ function itemPayload(
       return item.workerThreadId
         ? {
             title: itemSummary(item),
-            detail: item.detail,
+            detail: [item.selectionChange, item.detail].filter(Boolean).join(" · ") || undefined,
             icon: "subagent",
             status:
               item.outcome === "failed"
@@ -786,7 +790,12 @@ function itemPayload(
                   : status,
             childThreadId: item.workerThreadId,
           }
-        : { title: itemSummary(item), status, data: item };
+        : {
+            title: itemSummary(item),
+            status,
+            data: item,
+            ...(item.selectionChange ? { detail: item.selectionChange } : {}),
+          };
     }
     case "system_notice": {
       // A titled notice's row shows its title, so the message moves to the detail.
@@ -855,6 +864,15 @@ function itemActivityKind(
   return item.status === "running" || item.status === "waiting" ? "tool.updated" : "tool.completed";
 }
 
+/** HAL-C2's own notice (a restart) with the prompt the agent received, which its row opens into. */
+function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2ThreadProjection) {
+  if (item.type !== "notification" || item.source.kind !== "system") return item;
+  const sent = projection.messages.find(
+    (message) => message.runId === item.runId && message.notification?.source.kind === "system",
+  );
+  return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
+}
+
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
@@ -882,7 +900,7 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call's own fields, made safe to draw, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: item },
+    payload: { ...itemPayload(item, projection), turnItem: withPrompt(item, projection) },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
@@ -936,6 +954,8 @@ export interface TuiThreadExtras {
   readonly resumableTakenBy?: string;
   /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
   readonly allowableHost?: { readonly itemId: string; readonly host: string };
+  /** The provider instance the latest run went to; absent before the first one. */
+  readonly ranOnInstance?: string;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -1360,6 +1380,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const freshFrom = new Set(
     projection.runs.flatMap((run) => (run.freshSession ? [run.userMessageId as string] : [])),
   );
+  const changes = selectionChanges(projection.turnItems);
+  const ranOn = ranOnInstance(projection.runs);
   const intents = new Map<string, TuiMessageIntent>();
   // When a message that did not start its turn at once reached the agent: one that waited in
   // the queue keeps the time it was queued as its own.
@@ -1587,12 +1609,16 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
-      // HAL-C2 sent this itself (the /compact of an idle Claude thread, or going on once a
-      // usage limit reset, which the MC writes as the user's).
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread, going on once a usage
+      // limit reset, which the MC writes as the user's, or an older MC's going on after a
+      // restart, which it wrote as an agent's though no agent sent it).
       ...(message.role === "user" &&
-      (message.createdBy === "system" || message.usageLimitContinuationOfRunId !== undefined)
+      (message.createdBy === "system" ||
+        message.usageLimitContinuationOfRunId !== undefined ||
+        (message.createdBy === "agent" && sender === null))
         ? { sentByHalC2: true }
         : {}),
+      ...(changes.has(message.id) ? { selectionChange: printable(changes.get(message.id)!) } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(wentOut.has(message.id) ? { wentOutAt: wentOut.get(message.id)! } : {}),
       ...(freshFrom.has(message.id) ||
@@ -1649,6 +1675,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(workingFrom ? { workingSince: workingFrom } : {}),
+    ...(ranOn === null ? {} : { ranOnInstance: ranOn }),
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
       ? {
