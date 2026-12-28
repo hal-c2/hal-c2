@@ -197,6 +197,12 @@ defmodule HalC2.ThreadDirectoriesTest do
       assert File.dir?(later)
     end
 
+    test "stays when the user turns the rule off while it is looked through", %{dir: dir} do
+      judged([dir], fn -> rule(false) end)
+      Directories.sweep()
+      assert File.dir?(dir)
+    end
+
     test "is not taken back by another thread", %{dir: dir} do
       thread("u")
       assert {:error, "this thread has not registered it"} = Directories.unregister("u", dir)

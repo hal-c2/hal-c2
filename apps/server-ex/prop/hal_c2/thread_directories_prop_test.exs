@@ -72,7 +72,10 @@ defmodule HalC2.ThreadDirectoriesPropTest do
     Process.put(:outside, outside)
     Process.put(:moved, 0)
 
-    # Most of what keeps a directory is off to start with, so a case gets to each alone.
+    # Little is missing for a directory to go, so a case gets to each reason alone.
+    make("a")
+    make("b")
+
     for id <- @threads do
       commit(id, "thread", id, %{"id" => id})
       links(id, :over)
@@ -95,8 +98,8 @@ defmodule HalC2.ThreadDirectoriesPropTest do
   # links: each thread's pull requests. working: threads with a run. deleted: threads.
   def initial_state,
     do: %{
-      disk: %{"a" => nil, "a/in" => nil, "b" => nil},
-      made: 0,
+      disk: %{"a" => {:dir, 1}, "a/in" => nil, "b" => {:dir, 2}},
+      made: 2,
       broken: [],
       registered: %{},
       links: %{"t" => :over, "u" => :over},
@@ -107,8 +110,8 @@ defmodule HalC2.ThreadDirectoriesPropTest do
 
   def command(_state) do
     frequency([
-      {4, {:call, __MODULE__, :make, [oneof(@slots)]}},
-      {6, {:call, __MODULE__, :register, [oneof(["t", "t", "u"]), oneof(@slots)]}},
+      {6, {:call, __MODULE__, :make, [oneof(@slots)]}},
+      {12, {:call, __MODULE__, :register, [oneof(["t", "t", "t", "u"]), oneof(@slots)]}},
       {1, {:call, __MODULE__, :unregister, [oneof(@threads), oneof(@slots)]}},
       {2, {:call, __MODULE__, :swap, [oneof(@slots), oneof([:dir, :link, :gone])]}},
       {1, {:call, __MODULE__, :break, [oneof(@slots)]}},
@@ -117,7 +120,7 @@ defmodule HalC2.ThreadDirectoriesPropTest do
       {1, {:call, __MODULE__, :delete, [oneof(@threads)]}},
       {1, {:call, __MODULE__, :rule, [oneof([true, true, false])]}},
       {1, {:call, __MODULE__, :restart_store, []}},
-      {6, {:call, __MODULE__, :sweep, [oneof([nil, nil, nil, late()])]}}
+      {5, {:call, __MODULE__, :sweep, [oneof([nil, late(), late()])]}}
     ])
   end
 
@@ -129,6 +132,7 @@ defmodule HalC2.ThreadDirectoriesPropTest do
       {:work, [oneof(["t", "sub"]), true]},
       {:rule, [false]},
       {:swap, [oneof(["a", "b"]), oneof([:dir, :link, :gone])]},
+      {:unregister, ["t", "b"]},
       {:unregister, ["t", "b"]}
     ])
   end
@@ -250,6 +254,7 @@ defmodule HalC2.ThreadDirectoriesPropTest do
     {state, _late} =
       Enum.reduce(registered(state), {state, late}, fn slot, {state, late} ->
         cond do
+          not Map.has_key?(state.registered, slot) -> {state, late}
           state.disk[slot] == nil -> {forget(state, slot), late}
           not goes?(state, slot) -> {state, late}
           true -> state |> late(late, slot) |> last_look(slot)
