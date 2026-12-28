@@ -235,10 +235,21 @@ defmodule HalC2.PullRequests.Azure do
           }
         })
         |> put_present("headSha", commit_id(pr["lastMergeSourceCommit"]))
+        |> Map.merge(auto_complete(pr))
 
       {:ok, detail, pr, complete?}
     end
   end
+
+  # Auto-complete is on while somebody is named as having set it.
+  # https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-request
+  defp auto_complete(%{"autoCompleteSetBy" => %{}} = pr) do
+    options = pr["completionOptions"] || %{}
+    squash? = options["mergeStrategy"] == "squash" or options["squashMerge"] == true
+    %{"autoMergeEnabled" => true, "autoMergeMethod" => if(squash?, do: "squash", else: "merge")}
+  end
+
+  defp auto_complete(_pr), do: %{"autoMergeEnabled" => false}
 
   @doc """
   `project`'s pull request `number` as a watch's summary (`HalC2.PullRequests.summaries/1`),
