@@ -684,6 +684,49 @@ describe("orchestration V2 TUI presentation", () => {
     expect(result.latestTurn).toMatchObject({ turnId: "run-ran", state: "error" });
   });
 
+  it("leaves out what the runs of an earlier rewind said and planned", () => {
+    const run = (id: string, ordinal: number, status: string) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal,
+      status,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      queuePosition: null,
+    });
+    const message = (runId: string | null) => ({
+      id: `m-${runId}`,
+      threadId,
+      runId: runId === null ? null : RunId.make(runId),
+      nodeId: null,
+      role: "user",
+      text: "Go",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const plan = (runId: string) => ({
+      id: `plan-${runId}`,
+      kind: "proposed_plan",
+      runId: RunId.make(runId),
+      markdown: "# Plan",
+      status: "active",
+    });
+    const result = presentTuiThread({
+      ...projection(),
+      runs: [run("kept", 1, "completed"), run("rewound", 2, "rolled_back")],
+      messages: [message(null), message("kept"), message("rewound")],
+      plans: [plan("kept"), plan("rewound")],
+    } as never);
+
+    expect(result.messages.map((entry) => entry.id as string)).toEqual(["m-null", "m-kept"]);
+    expect(result.proposedPlans.map((entry) => entry.id as string)).toEqual(["plan-kept"]);
+  });
+
   it("offers to skip the compaction on a queued message only while the active run is a bare /compact", () => {
     const base = projection();
     const run = (id: string, fields: Record<string, unknown>) => ({

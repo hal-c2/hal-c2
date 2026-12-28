@@ -2053,7 +2053,7 @@ Feature: Formatted messages
     Then the code is visible before the user turns wrapping on
 
   # Upstream #35859: preserve single tildes in sent user messages.
-  @backlog-tui @shared @priority-high
+  @shared @priority-high
   Scenario: Single tildes survive in sent paths
     When the user sends "compare ~/one with ~/two"
     Then both paths keep their literal tildes in the message and in thread search

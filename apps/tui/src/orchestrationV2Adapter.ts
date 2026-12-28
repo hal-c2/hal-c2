@@ -1277,8 +1277,19 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     projection.messages,
   );
   const mustWait = mustWaitFor(projection, runtime?.activeRunId ?? null);
+  // A rewind marks its runs and leaves what they said in the projection; none of it is on the
+  // thread any more.
+  const rewound = new Set(
+    projection.runs.flatMap((run) => (run.status === "rolled_back" ? [run.id as string] : [])),
+  );
+  const isRewound = (runId: string | null) => runId !== null && rewound.has(runId);
+  // What the MC sent the agent for itself (a delegated task's result, the provider's own
+  // wake-up) is its notification row, not a message of the user's.
+  const conversation = projection.messages.filter(
+    (message) => isConversation(message) && !isRewound(message.runId),
+  );
   const proposedPlans = projection.plans.flatMap((plan) => {
-    if (plan.kind !== "proposed_plan") return [];
+    if (plan.kind !== "proposed_plan" || isRewound(plan.runId)) return [];
     const item = projection.turnItems.findLast(
       (candidate) => candidate.type === "proposed_plan" && candidate.planId === plan.id,
     );
@@ -1375,9 +1386,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: iso(thread.titleRegeneration.startedAt),
           },
     deletedAt: nullableIso(thread.deletedAt),
-    // What the MC sent the agent for itself (a delegated task's result, the
-    // provider's own wake-up) is its notification row, not a message of the user's.
-    messages: projection.messages.filter(isConversation).map((message) => ({
+    messages: conversation.map((message) => ({
       id: message.id,
       role: message.role,
       // The user's own words go back to the prompt as they were (a rewind, a queued edit).
