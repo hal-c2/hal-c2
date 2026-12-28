@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { fakeClient } from "../../../features/support/fakeClient.ts";
-import { backgroundActivitySection } from "./backgroundActivity.ts";
+import { backgroundActivitySection, parseInterval } from "./backgroundActivity.ts";
 import type { SectionHost } from "../settingsSections.ts";
 
 const LOCAL = { id: "here", label: "Here", local: true, online: true };
@@ -98,6 +98,21 @@ test("two quick presses of a row end on the last one", async () => {
   await page.settled();
   expect(page.document.settings.keepAwakeWhileAgentsWork).toBe(true);
   expect(page.row("keep-awake").value).toBe("on");
+});
+
+test.each([
+  ["90", 90_000],
+  ["7.4", 7_000],
+  ["7.6s", 8_000],
+  ["0.4", 0],
+  ["-5", 0],
+  ["2m", 120_000],
+  ["1.5 h", 5_400_000],
+  ["", null],
+  ["soon", null],
+  ["- 5", null],
+])("an interval entered as %j is %j ms", (text, ms) => {
+  expect(parseInterval(text)).toBe(ms);
 });
 
 for (const { what, during } of [

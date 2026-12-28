@@ -404,6 +404,25 @@ defmodule HalC2.EditorsTest do
       assert launch("vscode", dir, socket) == ["code", ":7", "/mc/own", "", "--new-window", dir]
     end
 
+    test "a file manager opened after the login is on the session's bus",
+         %{tmp_dir: dir, launches: socket} do
+      file_manager_host(dir, socket)
+      fake(dir, "bin/xdg-open", socket, "xdg-open", ~s|"$DISPLAY" "$DBUS_SESSION_BUS_ADDRESS"|)
+      System.delete_env("DISPLAY")
+
+      # The login keeps no display yet, only the bus every session has.
+      systemd(dir, "echo DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/7/bus")
+      refute "file-manager" in HalC2.Editors.available()
+
+      systemd(
+        dir,
+        ~s|printf '%s\\n' DISPLAY=:7 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/7/bus|
+      )
+
+      assert "file-manager" in HalC2.Editors.available()
+      assert show(dir, %{}, socket) == ["xdg-open", ":7", "unix:path=/run/user/7/bus", dir]
+    end
+
     test "with nobody logged in to a desktop the editor is refused, not started",
          %{tmp_dir: dir, launches: socket} do
       fake(dir, "bin/code", socket)

@@ -21,6 +21,8 @@ interface Rule {
   readonly unset?: number;
   /** The fewest days it takes (1 unless said). */
   readonly min?: number;
+  /** What turning it on deletes, asked first: it takes folders HAL-C2 did not make. */
+  readonly warning?: string;
 }
 
 /** The most days a rule takes: ten years. */
@@ -32,6 +34,13 @@ export const STORAGE_RULES: ReadonlyArray<Rule> = [
   { key: "worktreeAfterDays", label: "Delete inactive worktrees", days: true },
   { key: "worktreeOnMerge", label: "Delete merged worktrees", days: false },
   { key: "worktreeUnchanged", label: "Delete unchanged worktrees", days: false },
+  {
+    key: "threadDirectoriesOnMerge",
+    label: "Delete registered directories of merged threads",
+    days: false,
+    warning:
+      "Each directory an agent registered to its thread is deleted with everything in it once all the thread's pull requests are merged or closed. Those of threads already done go right away.",
+  },
   {
     key: "worktreeSettledAfterDays",
     label: "Delete worktrees of settled threads",
@@ -192,7 +201,12 @@ export function storageSection(host: SectionHost): SettingsSection {
   /** Machines the last change could not reach. */
   let failed: string[] = [];
   let loading = true;
+  /** Counts the page's reads: only the latest one asked is shown. */
   let generation = 0;
+  /** Counts openings: what a change came to is told on the page it was made on. */
+  let opening = 0;
+  /** Each machine's last save, by its id: the next one waits for it. */
+  const saves = new Map<string, Promise<string | null>>();
   /** Delete now's run, one per machine in scope when it was chosen; null before. */
   let lastRun: LastRun[] | null = null;
   const running = () => lastRun?.some((run) => run.entries === null && run.error === null) ?? false;
@@ -336,33 +350,55 @@ export function storageSection(host: SectionHost): SettingsSection {
     host.refresh();
   };
 
-  const set = (rule: Pick<Rule, "key">, value: StorageValue | string) =>
-    change((settings) => ({
-      ...settings,
-      storageCleanup: {
-        ...(settings.storageCleanup as object | undefined),
-        [rule.key]: value,
-      },
-    }));
+  const set = (rule: Pick<Rule, "key">, value: StorageValue | string, on = targets()) =>
+    change(
+      (settings) => ({
+        ...settings,
+        storageCleanup: {
+          ...(settings.storageCleanup as object | undefined),
+          [rule.key]: value,
+        },
+      }),
+      on,
+    );
 
-  const change = (update: (settings: SettingsDocument["settings"]) => Record<string, unknown>) => {
-    const asked = generation;
+  /** Turn a rule on or off; one with a warning asks before it goes on, for the machines it names. */
+  const toggle = (rule: Rule, on: boolean) => {
+    const asked = targets();
+    if (!on || rule.warning === undefined) return set(rule, on, asked);
+    const names = asked.map((machine) => machine.label).join(", ");
+    host.confirm(`${rule.label} on ${names}? ${rule.warning}`, () => set(rule, true, asked));
+  };
+
+  const change = (
+    update: (settings: SettingsDocument["settings"]) => Record<string, unknown>,
+    on = targets(),
+  ) => {
+    const [mine, scoped] = [opening, scope];
     void host.track(
       Promise.all(
-        targets().map((machine) =>
-          changeSettings(client, machine, update).then(
-            () => null,
-            () => machine.label,
-          ),
-        ),
+        on.map((machine) => {
+          // One behind the other, so a machine ends up on what the user chose last.
+          const saved = (saves.get(machine.id) ?? Promise.resolve(null)).then(() =>
+            changeSettings(client, machine, update).then(
+              () => null,
+              () => machine.label,
+            ),
+          );
+          saves.set(machine.id, saved);
+          return saved;
+        }),
       ).then((results) => {
-        if (asked !== generation) return;
-        failed = results.filter((label): label is string => label !== null);
-        if (failed.length === 0) host.status("Storage setting saved.", "success");
-        else if (failed.length === results.length)
-          host.status("Could not save the setting", "error");
-        else host.status("Setting saved on some environments", "error");
-        load();
+        const missed = results.filter((label): label is string => label !== null);
+        if (mine === opening) {
+          if (scope === scoped) failed = missed;
+          if (missed.length === 0) host.status("Storage setting saved.", "success");
+          else if (missed.length === results.length)
+            host.status("Could not save the setting", "error");
+          else host.status("Setting saved on some environments", "error");
+        }
+        // Whatever was read since the change was made, the page shows what it left behind.
+        if (host.isOpen()) load();
       }),
     );
   };
@@ -370,7 +406,6 @@ export function storageSection(host: SectionHost): SettingsSection {
   /** Delete now: each machine runs its cleanup rules once, after any sweep under way. */
   const deleteNow = () => {
     if (running()) return;
-    const asked = generation;
     const runs = targets().map((machine) => ({
       machine,
       run: { label: machine.label, entries: null, bytesRecovered: 0, error: null } as LastRun,
@@ -396,9 +431,7 @@ export function storageSection(host: SectionHost): SettingsSection {
               },
             ),
         ),
-      ).then(() => {
-        if (asked === generation) host.refresh();
-      }),
+      ).then(() => host.refresh()),
     );
   };
 
@@ -421,6 +454,7 @@ export function storageSection(host: SectionHost): SettingsSection {
       },
     ],
     open: () => {
+      opening += 1;
       documents.clear();
       machines = [];
       scope = null;
@@ -432,6 +466,7 @@ export function storageSection(host: SectionHost): SettingsSection {
     },
     close: () => {
       generation += 1;
+      opening += 1;
       unfollow();
     },
     page: () => {
@@ -554,7 +589,7 @@ export function storageSection(host: SectionHost): SettingsSection {
                     else host.status("Enter a whole number of days", "warning");
                   },
                 )
-            : () => set(rule, mixed ? true : value !== true),
+            : () => toggle(rule, mixed || value !== true),
         });
       }
       const folder = read[0] === undefined ? "" : folderOf(read[0]);

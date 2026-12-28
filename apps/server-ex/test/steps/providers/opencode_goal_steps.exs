@@ -1,12 +1,12 @@
 defmodule HalC2.Steps.Providers.OpencodeGoal do
   @moduledoc """
-  Steps for `features/providers/opencode.feature`: OpenCode's own goal commands.
+  Steps for `features/providers/opencode.feature`: OpenCode's own goals.
 
-  OpenCode keeps its goals itself and takes `/goal …` as prompt text, so the MC neither
-  holds a goal of its own for an OpenCode thread nor refuses a goal command it cannot
-  check (`HalC2.Orchestration.goal_refusal/2` only speaks for Claude). Clearing or
-  pausing a goal that was never set is therefore an ordinary turn: the text reaches
-  OpenCode as it was written and the run completes.
+  OpenCode keeps its goals itself and takes `/goal …` as prompt text. OpenCode 2 reports each
+  change of one, which the thread's provider conversation mirrors; the MC makes none up, nor
+  refuses a goal command it cannot check (`HalC2.Orchestration.goal_refusal/2` only speaks for
+  Claude). Clearing or pausing a goal that was never set is therefore an ordinary turn: the
+  text reaches OpenCode as it was written and the run completes.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -17,8 +17,7 @@ defmodule HalC2.Steps.Providers.OpencodeGoal do
 
   @thread "Work"
 
-  # Every goal the thread's provider conversations hold (`HalC2.Codex.ThreadRuntime` keeps
-  # one on the `provider-thread` entity); OpenCode threads hold none.
+  # Every goal the thread's provider conversations hold (the `provider-thread` entity's).
   defp goals(context) do
     context
     |> World.state(@thread)
@@ -67,6 +66,70 @@ defmodule HalC2.Steps.Providers.OpencodeGoal do
     assert [%{"status" => "completed"}, %{"status" => "completed"}] =
              World.runs(context, @thread)
 
+    context
+  end
+
+  # --- a goal OpenCode reports ---
+
+  # What OpenCode 2 sends for each change of a session's goal, nil once it is cleared.
+  defp goal(status) do
+    goal =
+      status &&
+        %{
+          "id" => "goal-1",
+          "objective" => "Ship the release",
+          "status" => status,
+          "rounds" => 0,
+          "maxRounds" => 50,
+          "boot" => "boot-1",
+          "updatedAt" => 1_790_000_000_000
+        }
+
+    %{"sessionUpdate" => "session_info_update", "_meta" => %{"opencode/goal" => goal}}
+  end
+
+  defp turn(context, text, count) do
+    context = FakeAcp.send_message(context, text)
+    FakeAcp.await_runs(context, count)
+    context
+  end
+
+  step "OpenCode sets a goal for the session", context do
+    turns =
+      for {text, status} <- [
+            {"/goal pause", "paused"},
+            {"/goal clear", nil},
+            {"/goal", "active"}
+          ],
+          do: %{"match" => text, "steps" => [%{"update" => goal(status)}, %{"text" => "OK."}]}
+
+    context
+    |> FakeAcp.install("opencode", %{"version" => "2.4.5", "turns" => turns}, enabled: true)
+    |> FakeAcp.thread(@thread)
+    |> turn("/goal Ship the release", 1)
+  end
+
+  step "the thread shows the goal and its state", context do
+    assert [%{"objective" => "Ship the release", "status" => "active"}] = goals(context)
+    context
+  end
+
+  step "the goal follows OpenCode when it changes or ends", context do
+    context = turn(context, "/goal pause", 2)
+    assert [%{"objective" => "Ship the release", "status" => "paused"}] = goals(context)
+    # The thread's row says why it is at rest.
+    World.await_row(World.thread_id(context, @thread), &(&1["goalStatus"] == "paused"))
+
+    # OpenCode's reviewer finds it met with no turn of the thread's under way.
+    [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, World.thread_id(context, @thread))
+    %{conn: conn, session_id: session} = :sys.get_state(pid)
+    params = %{"sessionId" => session, "update" => goal("complete")}
+    send(pid, {:json_rpc, conn, {:notification, "session/update", params}})
+    :sys.get_state(pid)
+    assert [%{"status" => "complete"}] = goals(context)
+
+    context = turn(context, "/goal clear", 3)
+    assert goals(context) == []
     context
   end
 end

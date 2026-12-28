@@ -51,7 +51,7 @@ defmodule HalC2.SourceControl.Cli do
   @doc "Where the CLI `exe` is on this machine, or `nil` when it is not installed."
   @spec executable(String.t()) :: String.t() | nil
   def executable(exe),
-    do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
+    do: HalC2.Executable.find(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
   defp run("glab", path, ["api" | _] = args, opts) do
     Glab.api(opts[:host], fn ->

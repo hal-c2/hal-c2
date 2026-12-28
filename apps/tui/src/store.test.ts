@@ -532,9 +532,9 @@ describe("settled threads the shell left out", () => {
   /** A store on a list that left some out; the test answers each read. */
   const reading = (snapshot = leftOut(["p1", false], ["p1", true])) => {
     const f = fakeClient();
-    const asked: Array<{ ask: unknown; answer: PromiseWithResolvers<void> }> = [];
+    const asked: Array<{ ask: unknown; answer: PromiseWithResolvers<ReadonlyArray<string>> }> = [];
     const readSettledThreads = (ask: unknown) => {
-      const answer = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<ReadonlyArray<string>>();
       asked.push({ ask, answer });
       return answer.promise;
     };
@@ -564,7 +564,7 @@ describe("settled threads the shell left out", () => {
     const { store, asked, asks } = reading();
     for (const filter of ["b", "bi", "bill"]) store.setFilter(filter);
     expect(asks()).toEqual([{ query: "b" }]);
-    asked[0]!.answer.resolve();
+    asked[0]!.answer.resolve([]);
     await asked[0]!.answer.promise;
     await Promise.resolve();
     await Promise.resolve();

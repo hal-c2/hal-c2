@@ -294,6 +294,11 @@ def finish_turn(pid, sid, allowed=True):
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "msg-1", "content": {"type": "text", "text": part}})
     end_prompt(pid, sid)
 
+def agent_rules():
+    # The permission rules of the agent OpenCode's own configuration makes the default.
+    config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
+    return config.get("agent", {}).get(config.get("default_agent"), {}).get("permission")
+
 def answer_title():
     # Text generation: log what the agent was allowed, then answer the schema's keys.
     global titling
@@ -304,6 +309,7 @@ def answer_title():
     with open(os.environ["FAKE_TEXT_LOG"], "a") as f:
         f.write(json.dumps({"acp": INSTANCE, "argv": sys.argv[1:], "cwd": cwd, "listing": os.listdir(cwd),
                             "prompt": text, "model": model, "refused": answers,
+                            "rules": agent_rules(),
                             "account": os.environ.get("FAKE_CURSOR_ACCOUNT"),
                             "images": titling_images}) + "\n")
     out = {"title": "%s title" % INSTANCE, "needsRefinement": False}

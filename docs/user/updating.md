@@ -126,6 +126,9 @@ when it starts. Choose **Update** to run the provider's update command on the MC
 open **Settings › Providers** when the update has to be done by hand. A dismissed offer
 returns when a newer release comes out.
 
+In the terminal client, **Settings › Providers** updates the providers of every connected machine:
+**Update all** runs the updates listed there, and **Refresh** checks for new versions first.
+
 While an update runs, and after it finishes, a notice at the bottom of the sidebar says how
 it went; choose it to open the provider settings. When the offer covers several connected
 machines, each machine gets its own row and updates on its own. A machine that has not

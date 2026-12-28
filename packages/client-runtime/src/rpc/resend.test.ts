@@ -16,7 +16,7 @@ import {
 } from "../connection/model.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { ClusterDisconnectedError, ClusterRpcError } from "../v3/clusterSocket.ts";
-import { readAcrossDrops, resendOnDrop } from "./resend.ts";
+import { lostUnanswered, readAcrossDrops, resendOnDrop } from "./resend.ts";
 import type { RpcSession } from "./session.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -91,6 +91,34 @@ const harness = (answers: ReadonlyArray<Error>, connected = true) =>
       }).pipe(Effect.andThen(settle)),
     };
   });
+
+describe("lostUnanswered", () => {
+  it("holds for a call whose answer the connection took with it, here or between MCs", () => {
+    expect(lostUnanswered(wrapped(new ClusterDisconnectedError("disconnected", true)))).toBe(true);
+    expect(lostUnanswered(wrapped(new ClusterRpcError("MC unavailable: noconnection", null)))).toBe(
+      true,
+    );
+  });
+
+  it("holds for a call the MC gave up waiting for, which goes on at its machine", () => {
+    for (const method of ["server.updateServer", "server.updateProvider", "hal-c2.readSettings"]) {
+      expect(lostUnanswered(wrapped(new ClusterRpcError(`${method} timed out`, null)))).toBe(true);
+    }
+  });
+
+  it("does not hold for a call that never went out, or was answered", () => {
+    expect(lostUnanswered(wrapped(new ClusterDisconnectedError("not connected")))).toBe(false);
+    for (const answer of [
+      "already in progress",
+      "The desktop app did not finish the update in time.",
+      "Codex timed out",
+      "The MC failed to finish this; its log has the details.",
+    ]) {
+      expect(lostUnanswered(wrapped(new ClusterRpcError(answer, null)))).toBe(false);
+    }
+    expect(lostUnanswered(undefined)).toBe(false);
+  });
+});
 
 describe("resendOnDrop", () => {
   it.effect("sends again on the next connection, not on the one it was lost with", () =>

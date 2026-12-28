@@ -46,7 +46,8 @@ const START_HINT = "Start one with `mise run mc` first.";
 export class LaunchError extends Error {}
 
 /**
- * Why an environment cannot be used. `unreachable`: nothing answered;
+ * Why an environment cannot be used. `unreachable`: nothing answered, or an MC that is
+ * still starting did;
  * `untrusted`: something answered but its secure connection failed; `spent`: the
  * link or code was refused; `revoked`: it no longer accepts the saved session;
  * `unpaired`: there is no session for it; `mismatched`: it says it is an
@@ -215,6 +216,11 @@ const NO_ANSWER: Readonly<Record<string, string>> = {
   ENETUNREACH: "there is no route to it",
 };
 
+/** An MC says 503 for as long as it prepares its data after an update. */
+const isStarting = (error: unknown) =>
+  tagOf(error) === "RemoteEnvironmentAuthUndeclaredStatusError" &&
+  (error as { status?: unknown }).status === 503;
+
 /** Turns a failed call into what the user is told; `answered` words a reply that is not the wanted one. */
 function asEnvironmentError(
   origin: string,
@@ -226,6 +232,7 @@ function asEnvironmentError(
   const unreachable = (why: string) =>
     new EnvironmentError("unreachable", `The HAL-C2 MC at ${origin} could not be reached: ${why}.`);
   if (tag === "RemoteEnvironmentAuthTimeoutError") return unreachable(NO_ANSWER.ETIMEDOUT!);
+  if (isStarting(error)) return unreachable("it is still starting. Try again in a moment");
   if (tag !== "RemoteEnvironmentAuthFetchError") return answered();
   const code = connectionCode(error);
   if (code !== null && code in NO_ANSWER) return unreachable(NO_ANSWER[code]!);
@@ -279,7 +286,7 @@ async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget>
         error,
         () => new EnvironmentError("notHalC2", `${origin} answered, but not as a HAL-C2 MC.`),
       );
-      if (failure.problem !== "unreachable") throw failure;
+      if (failure.problem !== "unreachable" || isStarting(error)) throw failure;
     }
   }
   throw failure!;

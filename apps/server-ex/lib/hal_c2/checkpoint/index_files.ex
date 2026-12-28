@@ -366,7 +366,7 @@ defmodule HalC2.Checkpoint.IndexFiles do
   end
 
   defp uid({:unix, _}) do
-    with {uid, 0} <- System.cmd("id", ["-u"]),
+    with {uid, 0} <- HalC2.Executable.cmd("id", ["-u"]),
          do: String.to_integer(String.trim(uid)),
          else: (_ -> nil)
   rescue

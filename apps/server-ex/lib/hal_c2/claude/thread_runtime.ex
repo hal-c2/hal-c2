@@ -3174,7 +3174,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     (path || "/bin:/usr/bin")
     |> String.split(":")
     |> Enum.map(&Path.join(Path.expand(&1, cd), exe))
-    |> Enum.find(&match?({:ok, %{type: :regular}}, File.stat(&1)))
+    |> Enum.find(&HalC2.Executable.regular?/1)
   end
 
   # A sandboxed review's CLI runs in its sandbox (#1412) with the sandbox's environment

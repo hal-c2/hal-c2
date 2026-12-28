@@ -317,6 +317,143 @@ step("the agent's reply links to a thread that has been deleted", async (ctx: Li
 step("the user points at the link", (ctx: LinkWorld) => render(ctx));
 step("it says {string}", (ctx: LinkWorld, words: string) => expectOpensNothing(ctx, words));
 
+// --- a thread the list left out --------------------------------------------------------------
+
+/** What the MC has of the threads its list leaves out, and what the client asked it for. */
+interface LeftOut {
+  readonly rows: Map<string, ReturnType<typeof leftOutRow>>;
+  readonly asked: string[][];
+  /** The MC answers once this is settled. */
+  answer: PromiseWithResolvers<void>;
+}
+type LeftOutWorld = LinkWorld & { leftOut?: LeftOut };
+
+const threadUrl = (id: string) => `hal-c2://thread/${ENVIRONMENT_ID}/${id}`;
+const leftOutRow = (ctx: LinkWorld, id: string, title: string, fields = {}) => ({
+  ...ctx.fake!.latestShell().threads[0],
+  id: id as string,
+  title,
+  projectId: "p-laptop",
+  ...fields,
+});
+
+step(
+  "a reply links to thread {string}, titled {string} in the project {string}",
+  async (ctx: LeftOutWorld, id: string, title: string, project: string) => {
+    await connect(ctx);
+    await changeShell(ctx, (shell) => ({
+      projects: [
+        ...shell.projects,
+        {
+          ...shell.projects[0],
+          id: "p-laptop",
+          title: project,
+          machineId: ENVIRONMENT_ID,
+          projectIcon: { kind: "emoji", emoji: "🛒" },
+        },
+      ],
+      settledLeftOut: [{ projectId: "p-laptop", plugin: false, count: 3 }],
+    }));
+    const leftOut: LeftOut = {
+      rows: new Map([[id, leftOutRow(ctx, id, title)]]),
+      asked: [],
+      answer: Promise.withResolvers(),
+    };
+    ctx.leftOut = leftOut;
+    ctx.fake!.override("readSettledThreads", async (ask) => {
+      const ids = "threadIds" in ask ? [...ask.threadIds] : [];
+      leftOut.asked.push(ids);
+      await leftOut.answer.promise;
+      const found = ids.flatMap((asked) => leftOut.rows.get(asked) ?? []);
+      const shell = ctx.fake!.latestShell();
+      if (found.length > 0)
+        ctx.fake!.emitShell({ ...shell, threads: [...shell.threads, ...found] } as Shell);
+      return found.map((thread) => thread.id);
+    });
+    await linkTo(ctx, id, threadUrl(id));
+  },
+);
+
+step("the client has not loaded {string}", (ctx: LeftOutWorld, id: string) => {
+  expect(ctx.fake!.latestShell().threads.map((thread) => thread.id as string)).not.toContain(id);
+});
+
+/** The MC answers what it was asked, and the links that answer names are drawn. */
+async function answerLeftOut(ctx: LeftOutWorld) {
+  ctx.leftOut!.answer.resolve();
+  await render(ctx);
+}
+
+step(
+  "the link reads {string} with the icon of {string}",
+  async (ctx: LeftOutWorld, title: string, project: string) => {
+    // As the agent wrote it until the MC answers, never as a thread that is gone.
+    expect(links(ctx).map((link) => link.text)).toEqual(["Old name"]);
+    await answerLeftOut(ctx);
+    const shop = ctx.fake!.latestShell().projects.find((entry) => entry.id === "p-laptop") as any;
+    expect(shop.title).toBe(project);
+    expect(links(ctx).map((link) => link.text)).toEqual([`${shop.projectIcon.emoji} ${title}`]);
+    expect(await linkLine(ctx)).toContain(`${title} when you are ready.`);
+    // Asked for once, however often the timeline was drawn.
+    expect(ctx.leftOut!.asked).toEqual([[ctx.linked!]]);
+  },
+);
+
+/** Another thread the list left out, linked by the reply; what is known of one asked for is kept. */
+async function another(ctx: LeftOutWorld, id: string, fields: object | null) {
+  ctx.leftOut!.answer = Promise.withResolvers();
+  if (fields) ctx.leftOut!.rows.set(id, leftOutRow(ctx, id, "Fix checkout", fields));
+  await updateThread(ctx, (detail) => ({
+    messages: detail.messages.filter((entry) => entry.id !== "m-link"),
+  }));
+  await linkTo(ctx, id, threadUrl(id));
+  expect(ctx.leftOut!.asked.at(-1)).toEqual([id]);
+  expect(links(ctx).map((link) => link.text)).toEqual(["Old name"]);
+}
+
+step(
+  "it opens {string} even while its title is still being read or the client is offline",
+  async (ctx: LeftOutWorld, id: string) => {
+    const back = async () => {
+      ctx.host!.dispatch("thread.open", { key: threadKey("t1" as never) });
+      await render(ctx);
+      expect(selectedThread(ctx)).toBe("t1");
+    };
+    await clickText(ctx, "Fix checkout when");
+    await render(ctx);
+    expect(selectedThread(ctx)).toBe(id);
+    await back();
+    ctx.fake!.override("findThread", async () => "open");
+    await another(ctx, "t2-reading", {});
+    await clickText(ctx, "Old name when");
+    await render(ctx);
+    expect(selectedThread(ctx)).toBe("t2-reading");
+    await back();
+    // Offline nothing answers, not even whether the thread is there.
+    ctx.fake!.override("findThread", () => new Promise(() => {}));
+    await another(ctx, "t2-offline", {});
+    ctx.fake!.emitConnection("reconnecting");
+    await render(ctx);
+    await clickText(ctx, "Old name when");
+    await render(ctx);
+    expect(selectedThread(ctx)).toBe("t2-offline");
+    ctx.fake!.emitConnection("connected");
+    await back();
+  },
+);
+
+step(
+  "an archived {string} is shown the same way, but a deleted one reads {string}",
+  async (ctx: LeftOutWorld, id: string, gone: string) => {
+    await another(ctx, `${id}-archived`, { archivedAt: "2026-01-01T00:00:00.000Z" });
+    await answerLeftOut(ctx);
+    expect(links(ctx).map((link) => link.text)).toEqual(["🛒 Fix checkout"]);
+    await another(ctx, `${id}-deleted`, null);
+    await answerLeftOut(ctx);
+    await expectOpensNothing(ctx, gone);
+  },
+);
+
 // --- quotes in sent messages ---------------------------------------------------------------
 
 const sentenceOf = (id: string) => `Second paragraph of ${id.replace("-", " ")}.`;
