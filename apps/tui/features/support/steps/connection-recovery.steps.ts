@@ -586,16 +586,15 @@ step(
   },
 );
 
-step("the chat offers {string}", async (ctx: RecoveryWorld, name: string) => {
-  expect(name).toBe(RETRY);
+step('the chat offers "Retry now"', async (ctx: RecoveryWorld) => {
   await until(ctx, (screen) => screen.includes("retry now"), "the offer beside the chat");
   expect(await offersInPalette(ctx)).toBe(true);
   // It is an offer: the client is still waiting by itself.
   expect(ctx.following!.mc.minted()).toBe(1);
 });
 
-step("the user chooses {string}", async (ctx: RecoveryWorld, name: string) => {
-  await chooseCommand(ctx, name);
+step('the user chooses "Retry now"', async (ctx: RecoveryWorld) => {
+  await chooseCommand(ctx, RETRY);
 });
 
 step("the environment tries to connect at once", async (ctx: RecoveryWorld) => {
