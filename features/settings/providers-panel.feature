@@ -1264,7 +1264,7 @@ Feature: Providers settings panel
       Then the user is told "Codex" could not be updated
 
     # Upstream #16958: a bare spinner could not tell downloading from stuck.
-    @backlog @mc @desktop @mobile @priority-low
+    @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: A provider update shows each step as it runs
       Given "Claude" is behind its latest release
       When the user updates "Claude"
@@ -1273,7 +1273,7 @@ Feature: Providers settings panel
       And then the updater's latest line, such as "Updating · Downloading 2.1.293... 66%"
       And then "Updating · Verifying the installed version"
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An updater's output is sent to clients at most once a second, plain and short
       Given a provider updater redraws a coloured progress bar many times a second
       When the user updates that provider
@@ -1281,7 +1281,7 @@ Feature: Providers settings panel
       And the line has no colour codes and is cut to 200 characters
 
     # Upstream #26823: an updater redrawing its spinner in place had every frame joined into one long line.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An updater that redraws its line in place shows only the latest frame
       Given a provider updater redraws "Upgrading" with a spinner by moving back to the start of the line
       When the user updates that provider
