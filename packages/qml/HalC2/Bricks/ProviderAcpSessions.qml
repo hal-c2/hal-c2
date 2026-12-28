@@ -292,7 +292,7 @@ Item {
 
                         objectName: "acpHeaders"
                         Layout.fillWidth: true
-                        placeholderText: qsTr("{\"Authorization\": \"Bearer …\"}")
+                        placeholderText: qsTr("Headers, write-only: {\"Authorization\": \"Bearer …\"}")
                         font.family: "monospace"
                         Accessible.name: qsTr("%1 write-only headers JSON").arg(providerRow.modelData.providerId)
                     }

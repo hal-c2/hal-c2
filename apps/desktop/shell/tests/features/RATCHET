@@ -2512,6 +2512,7 @@ settings/providers-panel.feature: <Action> an instance asks before its saved set
 settings/providers-panel.feature: <Action> an instance asks before its saved settings go [Resetting, reset, the built-in "codex"]
 settings/providers-panel.feature: A cancelled save cannot dismiss a replacement model draft
 settings/providers-panel.feature: A change that cannot be saved is reported
+settings/providers-panel.feature: A custom binary path is not hidden by a managed install
 settings/providers-panel.feature: A custom choice without a label is shown by its value
 settings/providers-panel.feature: A custom model added while filtering is shown at once
 settings/providers-panel.feature: A custom model cannot be hidden from the picker
@@ -2531,17 +2532,34 @@ settings/providers-panel.feature: A custom option offers the options the provide
 settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" and "effort", Option 2: id "effort" is used twice.]
 settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with a choice that has no value, Option 1 has a choice without a value.]
 settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with the choices "low" and "low", Option 1: choice "low" is used twice.]
+settings/providers-panel.feature: A device code is shown to type in the browser
 settings/providers-panel.feature: A disconnected environment cannot be configured
 settings/providers-panel.feature: A downloaded runtime is removed after asking
 settings/providers-panel.feature: A failed provider update says why where the user started it
+settings/providers-panel.feature: A failed send to the sign-in terminal drops what was still queued
+settings/providers-panel.feature: A failed session or provider operation is reported with its reason
 settings/providers-panel.feature: A limited-support warning on the latest release offers no update
+settings/providers-panel.feature: A link to a provider on another environment opens it there
+settings/providers-panel.feature: A link to a provider on another environment opens it while this machine's are shown
+settings/providers-panel.feature: A link to a provider on an environment this device does not know says it is gone
+settings/providers-panel.feature: A link to a provider opens that instance
+settings/providers-panel.feature: A link to a provider that was removed does not open another account
 settings/providers-panel.feature: A login terminal that has gone says so
 settings/providers-panel.feature: A long label still gets a usable instance id
+settings/providers-panel.feature: A long list of native sessions loads more on request
 settings/providers-panel.feature: A long models list can be filtered and counted
+settings/providers-panel.feature: A long pasted answer reaches the sign-in terminal in pieces in order
+settings/providers-panel.feature: A method the agent no longer offers is not sent
 settings/providers-panel.feature: A model lists what it can do
+settings/providers-panel.feature: A model provider needs an API type and a base URL before saving [the API type]
+settings/providers-panel.feature: A model provider needs an API type and a base URL before saving [the base URL]
+settings/providers-panel.feature: A model provider shows whether it is configured
+settings/providers-panel.feature: A model provider's API type is chosen from what the agent supports
 settings/providers-panel.feature: A newer provider version that does not work with this release is not offered [known to be broken]
 settings/providers-panel.feature: A newer provider version that does not work with this release is not offered [unsupported]
+settings/providers-panel.feature: A pasted return address shows signed in only once the environment confirms it
 settings/providers-panel.feature: A provider behind its latest release offers to update now
+settings/providers-panel.feature: A provider setting entered like a password is stored as a secret
 settings/providers-panel.feature: A provider still in early access is marked in the choices and on its instances [ACP Registry, Early Access]
 settings/providers-panel.feature: A provider still in early access is marked in the choices and on its instances [Pi, Early Access]
 settings/providers-panel.feature: A provider that is up to date shows no version warning
@@ -2557,14 +2575,25 @@ settings/providers-panel.feature: A provider's version is shown in one readable 
 settings/providers-panel.feature: A provider's version is shown in one readable form [v1.2.3, v1.2.3]
 settings/providers-panel.feature: A recommended version is installed instead of the latest
 settings/providers-panel.feature: A registry agent in the results shows its details
+settings/providers-panel.feature: A registry that cannot be reached reports why
 settings/providers-panel.feature: A runtime download can be cancelled from the card
+settings/providers-panel.feature: A saved secret setting can be cleared
 settings/providers-panel.feature: A search with no compatible agent suggests a broader search
+settings/providers-panel.feature: A session without a title is named by its id when deleting
 settings/providers-panel.feature: A short models list has no filter
 settings/providers-panel.feature: A sign-in answered after switching environments and back does not free a newer one
 settings/providers-panel.feature: A sign-in in progress can be cancelled and tried again
+settings/providers-panel.feature: A sign-in is finished from the pasted address only while it is current
 settings/providers-panel.feature: A sign-in page an agent waits on is continued from the panel
+settings/providers-panel.feature: A sign-in page that cannot be opened offers the link
 settings/providers-panel.feature: A sign-in that fails says why
+settings/providers-panel.feature: A stored secret keeps its value until the user enters a new one [make it plain text]
+settings/providers-panel.feature: A stored secret keeps its value until the user enters a new one [rename it to "OPENAI_KEY"]
+settings/providers-panel.feature: A switch left at its default is not stored [off, on, off, the setting is no longer stored]
+settings/providers-panel.feature: A switch left at its default is not stored [on, off, on, the setting is no longer stored]
+settings/providers-panel.feature: A switch left at its default is not stored [on, unset, off, the setting is stored as off]
 settings/providers-panel.feature: A taken instance id gets a number
+settings/providers-panel.feature: A variable being typed survives another client's change to the instance
 settings/providers-panel.feature: A version warning without a message from the MC still says what to do ["1.14.19" is the recommended version, Use v1.14.19 for full support.]
 settings/providers-panel.feature: A version warning without a message from the MC still says what to do [no version or range is recommended, Update for full support.]
 settings/providers-panel.feature: A version warning without a message from the MC still says what to do [the supported range is "1.14 to 1.16", Use 1.14 to 1.16 for full support.]
@@ -2575,65 +2604,116 @@ settings/providers-panel.feature: Adding a second account of a provider warns fi
 settings/providers-panel.feature: Adding a second account of a provider warns first [Codex]
 settings/providers-panel.feature: Adding a second instance of a provider
 settings/providers-panel.feature: An agent already added is marked instead of offered again
+settings/providers-panel.feature: An agent being prepared says what is happening [gemini-cli, as a binary, Downloading]
+settings/providers-panel.feature: An agent being prepared says what is happening [other-cli, as a package, Preparing]
 settings/providers-panel.feature: An agent prepared after its wizard was closed does not fill a new one
+settings/providers-panel.feature: An agent that cannot be prepared says why and the user can try another
 settings/providers-panel.feature: An empty models list says why [the provider has not reported any models, No models reported for this provider yet.]
 settings/providers-panel.feature: An empty models list says why [the user filtered the models by "zzz", No models match.]
 settings/providers-panel.feature: An environment that reconnects can be configured again
 settings/providers-panel.feature: An imported session cannot be deleted before its thread
 settings/providers-panel.feature: An instance id may not be longer than 64 characters
 settings/providers-panel.feature: An instance that cannot be saved is reported
+settings/providers-panel.feature: An invalid provider setting value is refused at its field instead of taking the provider offline
 settings/providers-panel.feature: An update that cannot run offers the command to copy
 settings/providers-panel.feature: An update that fails is reported
 settings/providers-panel.feature: Antigravity's models cannot be extended with custom ones
 settings/providers-panel.feature: Changing one instance leaves the others as another client saved them
 settings/providers-panel.feature: Choosing a registry agent names the new instance after it
 settings/providers-panel.feature: Choosing how to sign in
+settings/providers-panel.feature: Clicking anywhere on a provider row selects it without toggling its switch
 settings/providers-panel.feature: Continuing a sign-in page the agent stopped waiting on says so
 settings/providers-panel.feature: Copying options from Claude leaves out what a custom model cannot carry
 settings/providers-panel.feature: Copying options from a built-in model
 settings/providers-panel.feature: Declining to sign out keeps the account signed in
+settings/providers-panel.feature: Deleting a native session asks first and names it
 settings/providers-panel.feature: Deleting a native session that was not imported
 settings/providers-panel.feature: Deleting an instance
 settings/providers-panel.feature: Deleting an instance whose managed files remain is reported
+settings/providers-panel.feature: Disabling a model provider asks first
 settings/providers-panel.feature: Each provider keeps its own label and accent while choosing
 settings/providers-panel.feature: Emptying a setting field removes it so the default applies
 settings/providers-panel.feature: Every built-in model can be disabled or enabled at once
 settings/providers-panel.feature: Favourites come first and hidden models sink to the end
 settings/providers-panel.feature: Going back in the wizard is always allowed
 settings/providers-panel.feature: Importing a native session continues it as a thread
+settings/providers-panel.feature: Importing a session that was already imported says so
 settings/providers-panel.feature: Installing the managed runtime shows its download
 settings/providers-panel.feature: Installing the recommended version
 settings/providers-panel.feature: Jumping ahead past an invalid id stops at the identity step
 settings/providers-panel.feature: Leaving the Providers settings stops following providers
+settings/providers-panel.feature: Logging out is offered only when the agent cannot be signed in from HAL-C2 [signs in from HAL-C2, is not offered]
+settings/providers-panel.feature: Logging out is offered only when the agent cannot be signed in from HAL-C2 [signs in from its own terminal, is offered]
 settings/providers-panel.feature: Logging out of an ACP agent
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{"Authorization": 1}, Headers must be a JSON object with string values.]
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{not json, Headers must be valid JSON.]
 settings/providers-panel.feature: Moving a model only moves it within its group
+settings/providers-panel.feature: Native sessions are listed for one project at a time
+settings/providers-panel.feature: Native sessions need a project to import into
+settings/providers-panel.feature: One session operation at a time per project
+settings/providers-panel.feature: Only what the agent supports is offered for native sessions [can list but not delete, sessions are listed without delete]
+settings/providers-panel.feature: Only what the agent supports is offered for native sessions [can list but not resume or load, sessions are listed but cannot be imported]
+settings/providers-panel.feature: Only what the agent supports is offered for native sessions [cannot list sessions, no session list is offered]
 settings/providers-panel.feature: Pasting the final sign-in address when its page does not load
+settings/providers-panel.feature: Picking another environment ends a link that is still waiting
 settings/providers-panel.feature: Pointing an agent's model provider at an API and disabling it
+settings/providers-panel.feature: Pressing sign in twice starts one sign-in
+settings/providers-panel.feature: Registry icons are only fetched from the official registry
 settings/providers-panel.feature: Removing an environment variable
+settings/providers-panel.feature: Removing the runtime says what is kept
 settings/providers-panel.feature: Renaming a stored secret asks for its value again
 settings/providers-panel.feature: Renaming an instance changes how it is shown
 settings/providers-panel.feature: Resetting a provider that is off by default says it will turn off
 settings/providers-panel.feature: Resetting or deleting an instance keeps the user's model preferences
+settings/providers-panel.feature: Saved headers are never shown again
+settings/providers-panel.feature: Searching again for the same text refreshes the results
 settings/providers-panel.feature: Sensitive environment variables are stored separately
+settings/providers-panel.feature: Sign-in actions follow what is known about the account [signed in earlier but its credentials expired, sign in again]
+settings/providers-panel.feature: Sign-in actions follow what is known about the account [signed in, with the runtime unable to name the account, change account and sign out]
+settings/providers-panel.feature: Sign-in actions follow what is known about the account [signed out, sign in only]
+settings/providers-panel.feature: Sign-in actions follow what is known about the account [unknown, sign in only]
 settings/providers-panel.feature: Signing in finishes in the browser
 settings/providers-panel.feature: Signing in through the agent's login terminal
 settings/providers-panel.feature: Signing in with credentials
+settings/providers-panel.feature: Signing out says what it will stop
 settings/providers-panel.feature: Successive custom model saves retain earlier edits
+settings/providers-panel.feature: The environment shown falls back when the chosen one is gone ["Build box" and this machine were removed and "Laptop" is left, Laptop]
+settings/providers-panel.feature: The environment shown falls back when the chosen one is gone ["Build box" was removed and this machine is still there, This machine]
 settings/providers-panel.feature: The health check interval controls background refreshes [0, never]
 settings/providers-panel.feature: The health check interval controls background refreshes [300, every five minutes]
+settings/providers-panel.feature: The install action names what it will do [a managed runtime is not installed yet, Install managed runtime]
+settings/providers-panel.feature: The install action names what it will do [a newer runtime is available, Update Antigravity]
+settings/providers-panel.feature: The install action names what it will do [nothing is installed, Install Antigravity]
+settings/providers-panel.feature: The install action names what it will do [the last installation failed, Retry installation]
+settings/providers-panel.feature: The install action names what it will do [the runtime is installed and current, Reinstall Antigravity]
 settings/providers-panel.feature: The instance id must be valid before the user moves on [, Instance ID is required.]
 settings/providers-panel.feature: The instance id must be valid before the user moves on [9lives, Instance ID must start with a letter and use only letters, digits, '-', or '_'.]
 settings/providers-panel.feature: The instance id must be valid before the user moves on [claudeAgent_work, An instance named 'claudeAgent_work' already exists.]
+settings/providers-panel.feature: The panel says what sign-in is possible [the agent advertises no sign-in the app can run, No in-app sign-in advertised. Follow the provider's docs to finish setup.]
+settings/providers-panel.feature: The panel says what sign-in is possible [the agent can sign in and the user is signed out, Sign in on Laptop.]
+settings/providers-panel.feature: The panel says what sign-in is possible [the agent has not yet advertised its sign-in methods, Discovering sign-in methods…]
 settings/providers-panel.feature: The panel says when providers were last checked
+settings/providers-panel.feature: The registry is searched when typing pauses
+settings/providers-panel.feature: The registry step lists compatible agents before the user types
 settings/providers-panel.feature: The registry step needs an agent or a manual setup
+settings/providers-panel.feature: The runtime card says where the runtime stands [12.5 MB of a 140 MB download have arrived, Downloading 12.5 MB of 140.0 MB.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [a custom binary path is set and nothing runs there, The configured Antigravity runtime is unavailable.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [a custom binary path is set and the instance is off, The configured Antigravity runtime has not been checked.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [the download is being checked, Checking the downloaded runtime.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [the download is being unpacked, Extracting Antigravity.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [the runtime is installed, Installed.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [the runtime is not installed and its size is not known, Not installed.]
+settings/providers-panel.feature: The runtime card says where the runtime stands [the runtime is not installed and the download is 140 MB, 140 MB download.]
+settings/providers-panel.feature: The same status message is shown once
+settings/providers-panel.feature: The sign-in link can be copied
 settings/providers-panel.feature: The signed-in account email stays hidden until asked
 settings/providers-panel.feature: The wizard cannot be moved while an instance is being saved
 settings/providers-panel.feature: This machine is listed first among environments
 settings/providers-panel.feature: Toggling a provider or saving its settings does not wait for another provider's update
 settings/providers-panel.feature: Turning an instance off and on
+settings/providers-panel.feature: With no providers configured the panel says so
 settings/providers-panel.feature: With nothing to show the panel says what is missing [no environment is connected, Connect an execution environment before configuring providers.]
+settings/providers-panel.feature: With nothing to show the panel says what is missing [the environments are still being read, Reading connected execution environments.]
 settings/resource-telemetry.feature: Processes are grouped by what they are for
 settings/saving-settings.feature: A change before the MC's settings are read is not saved
 settings/saving-settings.feature: A change is saved at the version the desktop read

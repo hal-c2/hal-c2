@@ -675,6 +675,11 @@ pub fn register(steps: &mut Steps) {
         world.dispatch("connections.pairingLink.copy", Value::Null)
     });
     steps.step("the link is on the clipboard", |world, _, _| {
+        // A sign-in link copied from a provider's card.
+        if let Some(copied) = super::provider_account::link_copied(world) {
+            expect!(copied, "copied \"{}\"", world.clipboard());
+            return Ok(());
+        }
         let page = connections(world)?;
         let url = text(at(&page, "created.url"));
         let copied = world.clipboard();
