@@ -29,12 +29,13 @@ defmodule HalC2.PullRequests.Wakes do
   are on, so nothing is lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
   it the same way, link by link: while that host's bundled plugin is off, the
   link's news — news recorded before it was turned off included — wakes nothing
-  and is not marked heard; the link and its subscription stay. This process follows
-  the plugin host and sweeps once such a plugin runs again, which tells it. Sync is not gated by the wakes
-  switch: links stay fresh for the UI, and a delegated child's handover still
-  runs. A host whose plugin is off answers no summaries, so its links are not
-  synced then (`HalC2.PullRequests.summaries/1`); this gate is what stops the
-  news synced before it went off.
+  and is not marked heard; the link and its subscription stay. This process
+  follows the plugin host and sweeps once such a plugin runs again, which tells
+  it. Sync is not gated by the wakes switch: links stay fresh for the UI, and a
+  delegated child's handover still runs. A host whose plugin is off answers no
+  summaries, so its links are not synced then
+  (`HalC2.PullRequests.summaries/1`); this gate is what stops the news synced
+  before it went off.
   Unlinking drops the link and what it heard.
   The user's Stop ends the watches until the thread's next run (`stopped?/2`): it hears
   nothing meanwhile, as a settled one does. So does a thread whose provider is at its
