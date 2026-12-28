@@ -99,6 +99,42 @@ export function projectScopes(projects: ReadonlyArray<CheckoutRow>): ProjectScop
   });
 }
 
+/** A project's folder in the thread list: its checkouts on every machine go together. */
+export interface ProjectFolder {
+  /** Its first checkout's project id. */
+  readonly id: string;
+  readonly title: string;
+  readonly projectIds: ReadonlyArray<string>;
+  /** Pinned and not archived: such a project keeps its folder with nothing in it. */
+  readonly kept: boolean;
+}
+
+/**
+ * A folder for each project `listed` lets through, in the order the pickers have them (the
+ * pinned ones first), and the archived ones below. One checkout of several is named after
+ * its machine too, as the project filter names it.
+ */
+export function projectFolders(
+  projects: ReadonlyArray<CheckoutRow>,
+  listed: (projectId: string) => boolean,
+): ProjectFolder[] {
+  const { pickable, pinned, archived } = organizeProjects(projects);
+  const rows = [...pickable, ...archived].filter((row) => listed(row.id));
+  const several = new Map(
+    severalCheckouts(rows).flatMap((group) => group.map((row) => [row, group] as const)),
+  );
+  return rows.flatMap((row) => {
+    const group = several.get(row);
+    if (group && group[0] !== row) return [];
+    return {
+      id: row.id,
+      title: group ? row.title : projectLabel(row),
+      projectIds: (group ?? [row]).map(({ id }) => id),
+      kept: pinned.has(row.id) && !archived.includes(row),
+    };
+  });
+}
+
 /** What a filter of `ids` is called: a project once when every checkout of it is chosen. */
 export function scopeNames(
   projects: ReadonlyArray<CheckoutRow>,

@@ -297,7 +297,7 @@ step(
   async (ctx: KeymapWorld, key: string) => {
     await focusList(ctx);
     const before = selectedThread(ctx);
-    expect(await press(ctx, key)).toEqual(["thread.next"]);
+    expect(await press(ctx, key)).toEqual(["sidebar.list.next"]);
     expect(selectedThread(ctx)).not.toBe(before);
   },
 );
@@ -494,7 +494,7 @@ step("the composer has focus", async (ctx: KeymapWorld) => {
 
 step("{string} is added to the draft", (ctx: KeymapWorld, text: string) => {
   expect((ctx.host!.state.get("composer") as { text: string }).text).toContain(text);
-  expect(actions(ctx)).not.toContain("thread.next");
+  expect(actions(ctx)).not.toContain("sidebar.list.next");
 });
 
 step(
