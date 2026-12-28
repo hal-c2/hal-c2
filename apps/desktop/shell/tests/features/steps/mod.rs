@@ -82,6 +82,7 @@ pub mod mermaid;
 pub mod model;
 pub mod move_;
 pub mod navigation;
+pub mod office;
 pub mod onboarding;
 pub mod opencode;
 pub mod orchestration_view;
@@ -280,6 +281,7 @@ pub fn register(steps: &mut Steps) {
     model::register(steps);
     move_::register(steps);
     navigation::register(steps);
+    office::register(steps);
     onboarding::register(steps);
     opencode::register(steps);
     orchestration_view::register(steps);
