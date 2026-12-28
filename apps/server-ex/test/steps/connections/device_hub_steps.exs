@@ -2504,6 +2504,9 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  # The last chunk of every PNG, with its checksum.
+  @png_end <<0::32, "IEND", 0xAE, 0x42, 0x60, 0x82>>
+
   step "an Android device's screencap output includes warning lines around the PNG payload",
        context do
     context =
@@ -2517,7 +2520,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     # The hub itself hands on what adb printed: text, the picture, more text.
     {:ok, 200, printed} = hub_get("/vendor/serve-emu/api/screenshot?device=emulator-5580")
     refute String.starts_with?(printed, <<0x89, "PNG">>)
-    refute String.ends_with?(printed, "IEND" <> <<0xAE, 0x42, 0x60, 0x82>>)
+    refute String.ends_with?(printed, @png_end)
     context
   end
 
@@ -2528,8 +2531,8 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   step "HAL-C2 extracts the valid PNG image and returns it cleanly", context do
     assert %{status: 200, body: png, headers: headers} = context.user_shot
     assert {"content-type", "image/png"} in headers
-    assert <<0x89, "PNG", _::binary>> = png
-    assert HalC2.Devices.Png.extract(png) == {:ok, png}
+    assert <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, _::binary>> = png
+    assert String.ends_with?(png, @png_end)
 
     assert %{"structuredContent" => shot, "content" => [_text, image]} = context.agent_result
     assert %{"screenshot" => %{"width" => 390, "height" => 844}} = shot
