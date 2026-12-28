@@ -241,6 +241,8 @@ export interface HostOptions {
   readonly keymapOverrides?: Record<string, unknown> | undefined;
   /** Put the prompt's cursor after its text (see promptCursor.ts); runs once the text is set. */
   readonly promptCursorToEnd?: (text: string) => void;
+  /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
+  readonly pasteAtPromptCursor?: (text: string) => string | null;
   /** What the feature areas need from the entry (see features/index.ts). */
   readonly features?: FeatureOptions;
   /** Where this device keeps which plugins are turned off and where they came from. */
@@ -1345,6 +1347,7 @@ export function createHost(options: HostOptions): Host {
     runEditor: options.runEditor ?? (() => Promise.reject(new Error("no editor runner"))),
     readLocalImage: options.readLocalImage ?? readLocalImageFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
+    ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
     onDraftChange: () => {
       publishSidebar();

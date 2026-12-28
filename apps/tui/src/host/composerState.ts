@@ -46,6 +46,7 @@ import {
   prepareComposerImage,
   prepareComposerImageBytes,
   replacePromptLines,
+  unreadableImage,
   type ComposerImageAttachment,
   type ImageDecoder,
 } from "../composerAttachments.ts";
@@ -166,6 +167,8 @@ export interface ComposerOptions {
   readonly decodeImage?: ImageDecoder;
   /** The host completed the prompt's text (a picked command, skill or file): the cursor follows. */
   readonly onTextCompleted?: (text: string) => void;
+  /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
+  readonly pasteAtCursor?: (text: string) => string | null;
   /** A new-thread draft opened or closed: the sidebar row and the page follow it. */
   readonly onDraftChange?: () => void;
   /** How the composer names the effort: its word, or rising bars (Settings' effort display). */
@@ -1077,7 +1080,11 @@ export function createComposer(options: ComposerOptions): Composer {
   let switchPending = false;
   let draftCount = 0;
   let switchToken = 0;
-  let imageLoads = 0;
+  /** The images being read, each by the draft it is for. */
+  const imageLoads = new Set<{ readonly key: string }>();
+  /** Which load an attached image came from: a draft lists them as they were added. */
+  const loadOrder = new WeakMap<ComposerImageAttachment, number>();
+  let loadCount = 0;
   let clipboardSequence = 0;
   const inflight = new Set<Promise<unknown>>();
 
@@ -3948,7 +3955,7 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Answer the pending question before attaching an image.", "warning");
       return false;
     }
-    if (attachmentCount(draftFor(key)) + imageLoads >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+    if (attachmentCount(draftFor(key)) + imageLoads.size >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
       store.setStatus(
         `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} images.`,
         "warning",
@@ -3958,21 +3965,49 @@ export function createComposer(options: ComposerOptions): Composer {
     return true;
   };
 
-  const addImage = (key: string, image: ComposerImageAttachment) =>
-    setDraft(key, (current) =>
-      attachmentCount(current) >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
-      current.images.some((entry) => entry.relativePath === image.relativePath)
-        ? current
-        : { ...current, images: [...current.images, image] },
-    );
+  /** Take a place in the draft for an image being read: `add` puts it there, `end` lets go. */
+  const startImageLoad = (key: string) => {
+    const load = { key };
+    const order = (loadCount += 1);
+    imageLoads.add(load);
+    return {
+      add: (image: ComposerImageAttachment) => {
+        loadOrder.set(image, order);
+        setDraft(key, (current) => {
+          if (
+            attachmentCount(current) >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
+            current.images.some((entry) => entry.relativePath === image.relativePath)
+          )
+            return current;
+          const after = current.images.findIndex((entry) => (loadOrder.get(entry) ?? 0) > order);
+          const at = after < 0 ? current.images.length : after;
+          return { ...current, images: current.images.toSpliced(at, 0, image) };
+        });
+      },
+      end: () => imageLoads.delete(load),
+    };
+  };
+
+  /** An image still being read would miss a message sent now: the draft waits for it. */
+  const waitsForImage = (): boolean => {
+    const key = target();
+    if (![...imageLoads].some((load) => load.key === key)) return false;
+    store.setStatus("Still adding an image. Send again once it is attached.", "info");
+    return true;
+  };
 
   const loadImage = async (key: string, imagePath: string): Promise<boolean> => {
+    const refused = unreadableImage(imagePath);
+    if (refused) {
+      store.setStatus(refused, "warning");
+      return false;
+    }
     if (draftFor(key).images.some((image) => image.relativePath === imagePath)) {
       store.setStatus(`${NodePath.basename(imagePath)} is already attached.`, "info");
       return true;
     }
     if (!canAttach(key)) return false;
-    imageLoads += 1;
+    const load = startImageLoad(key);
     store.setStatus(`Adding ${NodePath.basename(imagePath)}…`, "busy");
     try {
       const platformPath = client.hostPlatform === "win32" ? NodePath.win32 : NodePath.posix;
@@ -3999,14 +4034,14 @@ export function createComposer(options: ComposerOptions): Composer {
         store.setStatus(errorText(error), "warning");
         return false;
       }
-      addImage(key, image);
+      load.add(image);
       store.setStatus(`Attached ${image.upload.name}.`, "success");
       return true;
     } catch (error) {
       store.setStatus(errorText(error), "error");
       return false;
     } finally {
-      imageLoads = Math.max(0, imageLoads - 1);
+      load.end();
     }
   };
 
@@ -4022,6 +4057,11 @@ export function createComposer(options: ComposerOptions): Composer {
   const pasteBytes = (bytes: Uint8Array, mimeType: string) => {
     const key = target();
     if (!canAttach(key)) return;
+    const refused = unreadableImage("clipboard image", mimeType);
+    if (refused) {
+      store.setStatus(refused, "warning");
+      return;
+    }
     const extension = imageExtensionForMimeType(mimeType);
     if (!extension) {
       store.setStatus("Paste a supported image format.", "warning");
@@ -4029,25 +4069,26 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     clipboardSequence += 1;
     const name = `clipboard-image-${clipboardSequence}.${extension}`;
-    imageLoads += 1;
+    const load = startImageLoad(key);
     store.setStatus("Adding pasted image…", "busy");
     void track(
       prepareComposerImageBytes(name, mimeType, bytes, decode)
         .then(
           (image) => {
-            addImage(key, image);
+            load.add(image);
             store.setStatus(`Attached ${image.upload.name}.`, "success");
           },
           // A decoder failure means the bytes are not an image we can show.
           () => store.setStatus("Paste a supported image format.", "warning"),
         )
-        .finally(() => {
-          imageLoads = Math.max(0, imageLoads - 1);
-        }),
+        .finally(load.end),
     );
   };
 
-  /** A paste that names an image: attach it, then put the rest of the text in the prompt. */
+  /**
+   * A paste that names an image: the rest of its text goes in the prompt at once, ahead of what
+   * is typed while the image is read, and so does the whole of it when it cannot be attached.
+   */
   const pastePath = (text: string): boolean => {
     const key = target();
     if (!key) return false;
@@ -4058,10 +4099,23 @@ export function createComposer(options: ComposerOptions): Composer {
       client.hostPlatform,
     );
     if (!pasted) return false;
+    const rest = pasted.remainingText;
+    let ahead = options.pasteAtCursor?.(rest) ?? null;
+    if (ahead === null) {
+      ahead = draftFor(key).text;
+      setDraft(key, (draft) => ({ ...draft, text: draft.text + rest }));
+    }
+    const upToRest = ahead + rest;
     void track(
       loadImage(key, pasted.imagePath).then((attached) => {
-        const insert = attached ? pasted.remainingText : text;
-        if (insert.length > 0) setDraft(key, (draft) => ({ ...draft, text: draft.text + insert }));
+        if (attached) return;
+        setDraft(key, (draft) => ({
+          ...draft,
+          text: draft.text.startsWith(upToRest)
+            ? `${ahead}${text}${draft.text.slice(upToRest.length)}`
+            : `${draft.text}${text}`,
+        }));
+        if (key === target()) options.onTextCompleted?.(draftFor(key).text);
       }),
     );
     return true;
@@ -4495,6 +4549,7 @@ export function createComposer(options: ComposerOptions): Composer {
         return recallPrompt("next");
       case "composer.submit": {
         const page = openPage();
+        if (waitsForImage()) return true;
         if (newDraft) submitNewThread();
         else if (page) submitPage(page);
         else sendReply();
@@ -4504,7 +4559,7 @@ export function createComposer(options: ComposerOptions): Composer {
         // The palette's "Queue message": only while a turn runs on the open thread.
         const detail = selectedDetail();
         if (newDraft || openPage() || !detail || !isWorking(detail)) return true;
-        sendReply("queue");
+        if (!waitsForImage()) sendReply("queue");
         return true;
       }
       case "composer.page.ask": {
@@ -4823,14 +4878,14 @@ export function createComposer(options: ComposerOptions): Composer {
           (provider) =>
             provider.instanceId === instanceId && provider.supportsConversationRollback === false,
         ),
-      pending: () => imageLoads > 0,
+      pending: () => imageLoads.size > 0,
       attachments: (threadId) => attachmentCount(draftFor(threadTarget(threadId))),
       restore: async (threadId, prompt, images) => {
         const key = threadTarget(threadId);
         const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
         give({ text: prompt, images: [] });
-        imageLoads += images.length;
-        for (const file of images) {
+        const loads = images.map(() => startImageLoad(key));
+        for (const [at, file] of images.entries()) {
           try {
             const { name, mimeType, bytes } = file;
             give({
@@ -4840,7 +4895,7 @@ export function createComposer(options: ComposerOptions): Composer {
           } catch (error) {
             store.setStatus(`${file.name}: ${errorText(error)}`, "warning");
           } finally {
-            imageLoads = Math.max(0, imageLoads - 1);
+            loads[at]!.end();
           }
         }
       },

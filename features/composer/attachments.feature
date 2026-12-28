@@ -349,7 +349,7 @@ Feature: Attaching images and files to a message
   Scenario: An image in a format no provider reads is refused, not attached as a file
     When the user attaches the image "scan.tiff"
     Then nothing is attached
-    And the user is told "'scan.tiff' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images."
+    And the user is told "'scan.tiff' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, SVG, or WebP images."
 
   @backlog @desktop
   Scenario Outline: An image the system gives no type for is recognised by its name
@@ -867,7 +867,7 @@ Feature: Attaching images and files to a message
     Then the agent reads the literal "_x000D_" in that cell
 
   # Upstream #35528: pasted images stay at their original insertion point.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A pasted image keeps its place while the user types
     When the user pastes an image and types "hello" before it finishes loading
     Then the image precedes "hello" and typing continues after "hello"
