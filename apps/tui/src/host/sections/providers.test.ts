@@ -133,7 +133,7 @@ describe("providers settings", () => {
       log: () => {},
     });
     fake.connect();
-    return { host, document };
+    return { host, document, fake };
   }
 
   /** Two Codex instances, neither signed in, whose sign-ins the test counts. */
@@ -493,7 +493,7 @@ describe("providers settings", () => {
     ];
 
     async function openGrok(settings: Record<string, unknown>, secretReferences: boolean) {
-      const { host, document } = grokHost(settings, FIELDS, { secretReferences });
+      const { host, document, fake } = grokHost(settings, FIELDS, { secretReferences });
       const act = async (action: string, args: object = {}) => {
         host.dispatch(action, args);
         await host.settled();
@@ -502,7 +502,7 @@ describe("providers settings", () => {
       const rows = () => page().rows.map((row) => row.id);
       await act("section.open", { id: "providers" });
       await act("section.activate", { id: "provider-grok" });
-      return { host, document, act, page, rows };
+      return { host, document, fake, act, page, rows };
     }
 
     const held = (apiKey: unknown) => ({
@@ -559,6 +559,72 @@ describe("providers settings", () => {
         providers: { grok: { enabled: true }, codex: { enabled: true } },
         providerInstances: { grok: { driver: "grok" } },
       });
+      host.destroy();
+    });
+
+    // The MC falls back to the slot where the instance has none of its own, or a blank one.
+    for (const own of [{}, { config: { apiKey: " " } }]) {
+      for (const { way, apiKey, secretReferences } of ways) {
+        it(`is shown and removed from an old slot under ${JSON.stringify(own)} (${way})`, async () => {
+          const { host, document, act, page } = await openGrok(
+            {
+              providers: { grok: { apiKey } },
+              providerInstances: { grok: { driver: "grok", ...own } },
+            },
+            secretReferences,
+          );
+          const shown = () => page().rows.find((row) => row.id === "field-apiKey")?.text;
+          expect(shown()).toContain(apiKey === REFERENCE ? REFERENCE.reference : "set");
+          expect(shown()).not.toContain("not set");
+          if (secretReferences) await act("section.activate", { id: "field-apiKey" });
+          await act("section.activate", { id: "remove-field-apiKey" });
+          await act("section.confirm.yes");
+          expect(document.settings).toEqual({
+            providers: { grok: {} },
+            providerInstances: { grok: { driver: "grok" } },
+          });
+          expect(shown()).toContain("not set");
+          host.destroy();
+        });
+      }
+    }
+
+    it("a change that saved still shows when reading the settings back fails", async () => {
+      const { host, document, fake, act, page } = await openGrok(held(STORED), false);
+      const readBack = fake.settings.hold("hal-c2.writeSettings");
+      await Promise.all([
+        act("section.activate", { id: "add-variable" })
+          .then(() => act("section.input.submit", { text: "ENDPOINT" }))
+          .then(() => act("section.input.submit", { text: "https://example.test" })),
+        readBack.arrived.then(() => {
+          (fake.client as { getServerConfig: unknown }).getServerConfig = async () => {
+            throw new Error("connection lost");
+          };
+          readBack.release();
+        }),
+      ]);
+      const row = page().rows.find((each) => each.id === "env-ENDPOINT")?.text;
+      expect(row).toContain("https://example.test");
+      expect(row).not.toContain("saving");
+      expect(page().lines.join("\n")).toContain("connection lost");
+      expect(fake.settings.callsTo("hal-c2.writeSettings")).toHaveLength(1);
+      expect(document.version).toBe(2);
+      host.destroy();
+    });
+
+    it("resetting the provider forgets a secret that failed to save", async () => {
+      const { host, fake, act, page, rows } = await openGrok(held(STORED), false);
+      const failing = fake.settings.hold("hal-c2.writeSettings");
+      await Promise.all([
+        act("section.activate", { id: "add-secret-variable" })
+          .then(() => act("section.input.submit", { text: "TOKEN" }))
+          .then(() => act("section.input.submit", { text: "s3cret" })),
+        failing.arrived.then(() => failing.release(new Error("disk full"))),
+      ]);
+      expect(page().rows.find((row) => row.id === "env-TOKEN")?.text).toContain("disk full");
+      await act("section.activate", { id: "remove-instance" });
+      await act("section.confirm.yes");
+      expect(rows()).not.toContain("env-TOKEN");
       host.destroy();
     });
 

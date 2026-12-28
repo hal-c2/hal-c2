@@ -420,6 +420,8 @@ step(
     const stored = { pick: { shade: 3 }, applied: { "env-a": 7, other: "kept" } };
     NodeFS.writeFileSync(ctx.themeFile!, JSON.stringify(stored));
     ctx.hostOptions = { colourTheme: fileColourTheme(ctx.themeFile, "env-a") };
+    // Colours on, whatever this run's own environment says (NO_COLOR).
+    setColourTheme("terminal");
     await openWorkedThread(ctx);
   },
 );

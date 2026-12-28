@@ -147,6 +147,171 @@ describe("a provider instance's variables", () => {
     expect(page.instances.work!.environment).toEqual([variable("A", "1"), variable("B", "theirs")]);
     expect(page.value(work, "env-A")).toContain("not saved: B is already set.");
   });
+
+  test("a rename keeps the value another client gave the variable meanwhile", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "original")] } });
+    page.press(work, "env-A");
+    page.press(work, "variable-name");
+    page.type("B");
+    page.instances.work = { environment: [variable("A", "updated elsewhere")] };
+    await page.saves[0]!.land();
+    expect(page.instances.work!.environment).toEqual([variable("B", "updated elsewhere")]);
+  });
+
+  test("a change that failed shows, and saves again, over what is stored by then", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "original")] } });
+    page.press(work, "env-A");
+    page.press(work, "variable-name");
+    page.type("B");
+    await page.saves[0]!.fail("disk full");
+    page.instances.work = { environment: [variable("A", "updated elsewhere")] };
+    expect(page.value(work, "env-A")).toBe("updated elsewhere · not saved: disk full");
+    page.press(work, "env-A");
+    page.press(work, "entry-retry");
+    await page.saves[1]!.land();
+    expect(page.instances.work!.environment).toEqual([variable("B", "updated elsewhere")]);
+  });
+
+  test("two renames in a row leave one variable, of the last name", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "1")] } });
+    for (const name of ["B", "C"]) {
+      page.press(work, "env-A");
+      page.press(work, "variable-name");
+      page.type(name);
+    }
+    await page.saves[0]!.land();
+    expect(page.value(work, "env-A")).toBe("1 · saving…");
+    expect(page.value(work, "env-B")).toBeUndefined();
+    await page.saves[1]!.land();
+    expect(page.instances.work!.environment).toEqual([variable("C", "1")]);
+  });
+
+  test("a change after one that failed saves both", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "1")] } });
+    page.press(work, "env-A");
+    page.press(work, "source-typed");
+    page.type("2");
+    page.press(work, "env-A");
+    page.press(work, "variable-name");
+    page.type("B");
+    await page.saves[0]!.fail("connection lost");
+    await page.saves[1]!.land();
+    expect(page.instances.work!.environment).toEqual([variable("B", "2")]);
+  });
+
+  test("a secret just typed is renamed with its value, though the MC no longer sends it", async () => {
+    const page = entriesOn({ work: { environment: [token] } });
+    page.press(work, "env-TOKEN");
+    page.press(work, "source-typed");
+    page.type("s3cret");
+    page.press(work, "env-TOKEN");
+    page.press(work, "variable-name");
+    page.type("KEY");
+    await page.saves[0]!.land();
+    // The MC keeps the value to itself from here on.
+    page.instances.work = { environment: [token] };
+    await page.saves[1]!.land();
+    expect(page.instances.work!.environment).toEqual([
+      { name: "KEY", value: "s3cret", sensitive: true },
+    ]);
+  });
+
+  test("a name a change has not left yet is not free for a new variable", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "1")] } });
+    page.press(work, "env-A");
+    page.press(work, "variable-name");
+    page.type("B");
+    await page.saves[0]!.fail("disk full");
+    page.press(work, "add-variable");
+    page.type("A");
+    expect(page.said.at(-1)).toBe("A is already set.");
+    expect(page.value(work, "env-A")).toBe("1 · not saved: disk full");
+  });
+
+  test("a page left open on a variable follows it to its new name", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "1")] } });
+    page.press(work, "env-A");
+    page.press(work, "variable-name");
+    page.type("B");
+    page.press(work, "env-A");
+    await page.saves[0]!.land();
+    expect(page.value(work, "source-typed")).toBe("1");
+    expect(page.value(work, "entry-remove")).toBeDefined();
+  });
+
+  test("a rename of a variable another client removed is refused", async () => {
+    const page = entriesOn({ work: { environment: [variable("A", "1")] } });
+    page.press(work, "env-A");
+    page.press(work, "variable-name");
+    page.type("B");
+    page.instances.work = { environment: [] };
+    await page.saves[0]!.land();
+    expect(page.instances.work!.environment).toEqual([]);
+    expect(page.value(work, "env-A")).toContain("not saved: A is no longer set.");
+  });
+
+  test("a rename of a variable another client made a secret asks for its value", async () => {
+    const page = entriesOn({ work: { environment: [variable("TOKEN", "1")] } });
+    page.press(work, "env-TOKEN");
+    page.press(work, "variable-name");
+    page.type("KEY");
+    page.instances.work = { environment: [token] };
+    await page.saves[0]!.land();
+    expect(page.instances.work!.environment).toEqual([token]);
+    expect(page.value(work, "env-TOKEN")).toContain("not saved: Enter a new value");
+  });
+
+  test("a new variable does not replace one of its name another client added meanwhile", async () => {
+    const page = entriesOn({ work: { environment: [] } });
+    page.press(work, "add-variable");
+    page.type("B");
+    page.type("mine");
+    page.instances.work = { environment: [variable("B", "theirs")] };
+    await page.saves[0]!.land();
+    expect(page.instances.work!.environment).toEqual([variable("B", "theirs")]);
+    expect(page.value(work, "env-B")).toBe("mine · not saved: B is already set.");
+    page.press(work, "env-B");
+    page.press(work, "entry-discard");
+    expect(page.value(work, "env-B")).toBe("theirs");
+  });
+
+  test("an instance that is removed takes its failed changes with it, no other's", async () => {
+    const page = entriesOn({ work: { environment: [token] }, home: { environment: [token] } });
+    for (const owner of [work, home]) {
+      page.press(owner, "env-TOKEN");
+      page.press(owner, "source-typed");
+      page.type("s3cret");
+      await page.saves.at(-1)!.fail("disk full");
+    }
+    page.entries.forget(work);
+    expect(page.value(work, "env-TOKEN")).toBe("set");
+    expect(page.value(home, "env-TOKEN")).toBe("set · not saved: disk full");
+  });
+});
+
+test("a name given to a custom model still being added is saved once it is", async () => {
+  const page = entriesOn({ work: {} });
+  page.press(work, "add-model");
+  page.type("mine");
+  page.press(work, "custom-model-mine");
+  page.press(work, "model-name");
+  page.type("Renamed");
+  await page.saves[0]!.land();
+  await page.saves[1]!.land();
+  expect(page.instances.work).toEqual({
+    config: { customModels: [{ slug: "mine", name: "Renamed" }] },
+  });
+});
+
+test("a name for a custom model another client removed does not add it again", async () => {
+  const page = entriesOn({ work: { config: { customModels: ["mine"] } } });
+  page.press(work, "custom-model-mine");
+  page.press(work, "model-name");
+  page.type("Renamed");
+  page.instances.work = { config: { customModels: [] } };
+  await page.saves[0]!.land();
+  expect(page.instances.work).toEqual({ config: { customModels: [] } });
+  expect(page.value(work, "custom-model-mine")).toContain("not saved: mine is no longer saved.");
 });
 
 test("a custom model another client added while mine was saving stays, and mine is added", async () => {

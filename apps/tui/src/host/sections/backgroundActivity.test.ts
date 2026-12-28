@@ -99,3 +99,35 @@ test("two quick presses of a row end on the last one", async () => {
   expect(page.document.settings.keepAwakeWhileAgentsWork).toBe(true);
   expect(page.row("keep-awake").value).toBe("on");
 });
+
+for (const { what, during } of [
+  {
+    what: "the machines changed",
+    during: (page: ReturnType<typeof pageOn>) => page.section.machinesChanged!(),
+  },
+  {
+    what: "the page was left and opened again",
+    during: (page: ReturnType<typeof pageOn>) => {
+      page.section.close!();
+      page.section.open({});
+    },
+  },
+]) {
+  test(`a save out while ${what} shows once it lands`, async () => {
+    const page = pageOn({ keepAwakeWhileAgentsWork: true });
+    page.section.open({});
+    await page.settled();
+    // The save is still reading the settings it changes.
+    const saving = page.fake.settings.hold("hal-c2.readSettings");
+    page.row("keep-awake").run!();
+    await saving.arrived;
+    during(page);
+    // The page's own read answers before the save is through.
+    await new Promise((done) => setTimeout(done, 0));
+    if (what === "the machines changed") expect(page.row("keep-awake").value).toBe("off");
+    saving.release();
+    await page.settled();
+    expect(page.document.settings.keepAwakeWhileAgentsWork).toBe(false);
+    expect(page.row("keep-awake").value).toBe("off");
+  });
+}
