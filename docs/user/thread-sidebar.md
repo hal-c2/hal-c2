@@ -116,6 +116,20 @@ While the section is on, the active list keeps the order threads came back in, s
 rearrange it; drags into other sections still work. Turn it off with **Working section** in
 Settings › General to arrange the active list yourself.
 
+### Group threads by project
+
+In the terminal client, choose **Turn on Boring sidebar (group by project)** in the command
+palette to list active threads in a folder per project, between your pinned threads and
+**Snoozed**. The setting is kept on this device and starts off.
+
+Click a folder to close or open it, its **+** to start a thread there, and right-click it to pin
+the project, copy its path or open its settings. A closed folder shows how many threads it holds
+and whether one needs you. With **Go to the thread list** in the command palette, use the arrow
+keys: `Left` closes a folder, `Right` opens it, and `m` opens its menu.
+
+A project without active threads has no folder unless you pin it or filter the list to it.
+There is no Working section while threads are grouped.
+
 ## Settle finished work
 
 Choose **Settle thread** from its menu to move finished work out of the active list
