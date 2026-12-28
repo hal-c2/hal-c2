@@ -551,6 +551,47 @@ defmodule HalC2.Steps.Preview.Surfaces do
     })
   end
 
+  step "a desktop browser tab is open remotely", context do
+    url = "http://localhost:5173/"
+
+    context
+    |> open(%{"url" => url})
+    |> report(named(url, "Original title"))
+    |> drain()
+    |> Map.put(:url, url)
+  end
+
+  step "the page changes its title without navigating", context do
+    before = listed(context, context.tab)
+
+    context
+    |> Map.put(:before, before)
+    |> report(named(context.url, "(1) Inbox"))
+  end
+
+  # The MC's half: every other client is told, and one that lists the tabs later reads it.
+  # Recent pages are each device's own, made of the tab it is told of.
+  step "the remote tab and recent pages show the new title", context do
+    {told, context} = event(context, &(&1["tabId"] == context.tab))
+
+    assert %{"type" => "navigated", "snapshot" => snapshot} = told
+
+    assert snapshot["navStatus"] ==
+             %{"_tag" => "Success", "url" => context.url, "title" => "(1) Inbox"}
+
+    assert listed(context, context.tab) == snapshot
+
+    assert Map.drop(snapshot, ~w(navStatus updatedAt)) ==
+             Map.drop(context.before, ~w(navStatus updatedAt))
+
+    # A title of any length reaches them as one they can read.
+    context = report(context, named(context.url, String.duplicate("😀", 5_000)))
+    {told, context} = event(context, &(&1["tabId"] == context.tab))
+    assert told["snapshot"]["navStatus"]["title"] == String.duplicate("😀", 256)
+    assert listed(context, context.tab) == told["snapshot"]
+    context
+  end
+
   step "every watching client is still told the tab failed with that error", context do
     {events, context} = event(context, nil, :all)
     mine = Enum.filter(events, &(&1["tabId"] == context.tab))
@@ -1385,6 +1426,15 @@ defmodule HalC2.Steps.Preview.Surfaces do
     {reply, context} = rpc(context, "preview.reportStatus", Map.put(input, "tabId", context.tab))
     assert {:ok, nil} = reply
     context
+  end
+
+  # The desktop's report of a loaded page and what it calls itself.
+  defp named(url, title) do
+    %{
+      "navStatus" => %{"_tag" => "Success", "url" => url, "title" => title},
+      "canGoBack" => true,
+      "canGoForward" => false
+    }
   end
 
   defp sessions(context) do
