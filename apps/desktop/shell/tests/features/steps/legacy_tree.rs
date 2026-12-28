@@ -16,7 +16,7 @@ use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::world::World;
 use crate::{expect, fail};
 
-fn write_device(world: &mut World, key: &str, value: Value) -> Outcome {
+pub(super) fn write_device(world: &mut World, key: &str, value: Value) -> Outcome {
     expect!(
         Settings::of(world.engine()).write_device(world.engine(), key, value),
         "{key} was not written"
@@ -40,7 +40,7 @@ fn member_key(world: &World, project_id: &str) -> String {
 }
 
 /// The tree's project the MC's project `project_id` is a folder of.
-fn tree_project(world: &World, project_id: &str) -> Outcome<Value> {
+pub(super) fn tree_project(world: &World, project_id: &str) -> Outcome<Value> {
     let member = member_key(world, project_id);
     for project in tree(world) {
         let members: Vec<String> = at(&project, "memberKeys")
@@ -59,7 +59,7 @@ fn tree_project(world: &World, project_id: &str) -> Outcome<Value> {
     )
 }
 
-fn titles(project: &Value) -> Vec<String> {
+pub(super) fn titles(project: &Value) -> Vec<String> {
     project["threads"]
         .as_array()
         .into_iter()

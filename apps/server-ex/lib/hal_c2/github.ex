@@ -521,6 +521,22 @@ defmodule HalC2.GitHub do
     {host, who}
   end
 
+  @doc """
+  Which credential `gh/3` calls `host` with, for a message that names it and never its
+  value: `:saved` in Settings, `{:env, name}` of the MC's environment, or gh's own `:login`.
+  """
+  @spec credential(String.t()) :: :saved | {:env, String.t()} | :login
+  def credential(host) do
+    host = String.downcase(host)
+
+    if HostTokens.fetch("github", host) == :none do
+      name = Enum.find(EnvTokens.github_names(host), &set/1)
+      if name, do: {:env, name}, else: :login
+    else
+      :saved
+    end
+  end
+
   defp digest(token),
     do: "token:" <> (:crypto.hash(:sha256, token) |> binary_part(0, 12) |> Base.encode16())
 

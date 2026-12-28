@@ -527,7 +527,7 @@ Feature: Follow-ups while the agent is working
     And "c" is still queued and not shown in the conversation
 
   # Upstream #26355: a message that went back to the queue can be sent now again.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A queued message that returned to the queue can be sent now again
     Given the user sent "a" now from the queue and it went back to the queue
     When the user sends "a" now again
@@ -793,7 +793,7 @@ Feature: Follow-ups while the agent is working
     And if the queued message leaves the queue mid-edit, the edit draft is cleared when moved to the composer
 
   # Upstream #34597: steering that cut off a streaming Claude reply did not mark the cut-off reply as interrupted.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Steering that cuts off a streaming Claude reply marks the reply as interrupted
     Given Claude is streaming a reply to a turn
     When the user steers the running turn and cuts off that streaming reply
@@ -847,7 +847,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #29699: editing a queued message to remove an attachment left its stored file on disk
   # indefinitely, while cleanup must still keep files referenced by thread history or a live fork.
-  @backlog @mc
+  @mc
   Scenario: Removing an attachment while editing a queued message cleans up the dropped file
     Given a queued message carries a unique attachment and another attachment also shown in thread history or a live fork
     When the user saves an edit that removes both attachments from the queued message

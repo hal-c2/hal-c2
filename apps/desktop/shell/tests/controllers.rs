@@ -388,10 +388,32 @@ fn css_colours_become_hex() {
         canonical_color("oklch(100% 0 0)").as_deref(),
         Some("#ffffff")
     );
-    // QColor's names: SVG 1.1's, so not CSS 4's rebeccapurple.
+    // SVG 1.1's names, as QColor takes them, and CSS 4's rebeccapurple.
     assert_eq!(canonical_color("Tomato").as_deref(), Some("#ff6347"));
     assert_eq!(canonical_color("alice blue").as_deref(), Some("#f0f8ff"));
-    assert_eq!(canonical_color("rebeccapurple"), None);
+    assert_eq!(canonical_color("rebeccapurple").as_deref(), Some("#663399"));
+    assert_eq!(canonical_color("transparent").as_deref(), Some("#00000000"));
+    // The functions, in both of their spellings.
+    for (css, hex) in [
+        ("rgb(10, 20, 30)", "#0a141e"),
+        ("rgb(10 20 30 / 50%)", "#0a141e80"),
+        ("rgba(100%, 0%, 0%, 0.5)", "#ff000080"),
+        ("hsl(350 80% 50%)", "#e6193c"),
+        ("hsla(-10deg, 80%, 50%, 1)", "#e6193c"),
+        ("color(display-p3 1 1 1)", "#ffffff"),
+        ("color(srgb 0.2 0.4 0.6)", "#336699"),
+    ] {
+        assert_eq!(canonical_color(css).as_deref(), Some(hex), "{css}");
+    }
+    for css in [
+        "rgb(1 2)",
+        "hsl(1 2% x)",
+        "color(rec2020 1 0 0)",
+        "var(--x)",
+        "rgb(nan 0 0)",
+    ] {
+        assert_eq!(canonical_color(css), None, "{css}");
+    }
 }
 
 const THEMED: &str = r##"

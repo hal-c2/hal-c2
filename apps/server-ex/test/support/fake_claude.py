@@ -168,6 +168,7 @@ pending_tool = None  # the Bash call a "leave a tool pending" turn has not answe
 pending_kind = "cancelled"  # how Claude marks that call when a steer cuts it off
 goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
 stop_hook = None  # the callback id of the host's Stop hook (initialize)
+streaming = None  # the message a "stream halfway" turn has not reported complete yet
 stopping = None  # (request id, result) of a turn whose end waits on the Stop hook's answer
 unmet = True  # whether the goal's own check, run at the turn's end, finds it unmet
 
@@ -689,6 +690,7 @@ for line in sys.stdin:
         if sub == "interrupt":
             pending_elicit = None
             pending_tool = None
+            streaming = None
             foreground = None
             stopping = None
             foreground_agent = None
@@ -755,6 +757,9 @@ for line in sys.stdin:
                   "tool_result_meta": [{"id": pending_tool, "non_execution_kind": pending_kind}]})
             pending_tool = None
         if "fold" not in steer_text:
+            if streaming:
+                send(streaming)
+                streaming = None
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
         part = spending(steer_text)
         # A steer saying "and keep going" leaves the turn running, for another to cut short.
@@ -1081,6 +1086,25 @@ for line in sys.stdin:
     if "answer halfway" in text.split("</conversation_history>")[-1]:
         lifecycle("started")
         send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
+        continue
+    # "stream halfway": the answer's text has started streaming and stays open. A steer that
+    # cuts it off has Claude report the text it was at as a complete message first, unless
+    # the prompt says "unreported".
+    if "stream halfway" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        for event in ({"type": "message_start", "message": {"id": f"m{turn}h"}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Half an answer\n\nand the"}}):
+            send({"type": "stream_event", "session_id": session, "event": event})
+        if "unreported" not in text:
+            streaming = {"type": "assistant", "session_id": session, "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer\n\nand the"}]}}
+        continue
+    # "answer, then go on": Claude writes a whole answer, says why it stopped, and stays at
+    # the turn, as when a hook holds it.
+    if "answer, then go on" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        send({"type": "assistant", "session_id": session, "uuid": f"whole-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "A whole answer"}]}})
+        send({"type": "stream_event", "session_id": session, "event": {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}})
         continue
     # "stop halfway yourself": Claude writes part of its answer, then reports that the turn
     # was aborted, which no one asked of it.

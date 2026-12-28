@@ -23,7 +23,7 @@
 #   apps/web/src/components/settings/customModelEditor.logic.ts
 #   apps/web/src/components/settings/RedactedSensitiveText.tsx
 #   apps/web/src/components/settings/ProviderSetupSection.tsx (the managed Antigravity runtime)
-#   upstream pingdotgg/t3code packages/provider-muse/src/client.ts (Muse Code's "Beta" badge)
+#   upstream pingdotgg/t3code packages/provider-muse/src/client.ts (Muse Code; #25753 dropped its "Beta" badge)
 #   apps/server-ex/lib/hal_c2/acp/antigravity/installation.ex (provider.install.start, provider.install.cancel, provider.install.remove)
 #   apps/server-ex/lib/hal_c2/acp/url_auth.ex (Continue authentication, server.acceptAcpRegistryUrlAuth)
 #   apps/web/src/components/settings/providerStatus.ts (version advisory titles, Update now, Install <version>)
@@ -262,12 +262,12 @@ Feature: Providers settings panel
       When the user goes back to choosing a driver
       Then the choices already made are kept
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: An instance id may not be longer than 64 characters
       When the user enters an instance id of 65 letters and continues
       Then the user stays on the identity step and is told "Instance ID must be 64 characters or fewer."
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A long label still gets a usable instance id
       Given an instance with the id suggested for a 100 character label exists
       When the user adds a "Claude" provider with that label
@@ -279,20 +279,20 @@ Feature: Providers settings panel
       Then an instance with the id "claudeAgent" is listed
       And it is shown with the provider's own name
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Jumping ahead past an invalid id stops at the identity step
       Given the instance id is invalid
       When the user jumps straight to the configuration step
       Then the user lands on the identity step
       And the problem with the id is shown
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Each provider keeps its own label and accent while choosing
       Given the user typed the label "Work" for "Claude" and picked a green accent
       When the user chooses "Codex" and then "Claude" again
       Then "Claude" still has the label "Work" and the green accent
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: The wizard cannot be moved while an instance is being saved
       Given the user is adding a provider instance and saving has started
       When the user tries to move to another step or add it again
@@ -306,7 +306,7 @@ Feature: Providers settings panel
       Then the user is told the provider instance could not be added
 
     # Legacy: apps/web/src/components/settings/providerDriverMeta.ts (badgeLabel, hasDefaultInstance)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A provider still in early access is marked in the choices and on its instances
       When the user opens the choice of providers to add
       Then "<provider>" is marked "<mark>"
@@ -319,7 +319,7 @@ Feature: Providers settings panel
         | ACP Registry | Early Access |
 
     # Upstream #25753: the providers HAL-C2 carries lead; the ACP Registry waits under Show more.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Adding a provider leads with HAL-C2's own providers
       When the user opens the choice of providers to add
       Then Codex, Claude and HAL-C2's other own providers are offered first
@@ -345,7 +345,7 @@ Feature: Providers settings panel
         | gemini   | antigravity-acp |
 
     # Upstream #25475: a non-blocking note before a second account of the same Claude or Codex.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: Adding a second account of a provider warns first
       Given "Laptop" already has a signed-in <provider> account
       When the user adds another "<provider>" provider on "Laptop"
@@ -358,7 +358,7 @@ Feature: Providers settings panel
         | Codex    |
 
     # Legacy: apps/web/src/components/settings/providerDriverMeta.ts (hasDefaultInstance: false)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: ACP Registry agents exist only as instances the user adds
       Given no ACP Registry agent has been added
       When the user opens the provider settings
@@ -794,7 +794,7 @@ Feature: Providers settings panel
       Then it is no longer listed
 
     # Upstream #29480: the reset and delete buttons removed the instance's saved settings at once.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario Outline: <Action> an instance asks before its saved settings go
       Given <instance> has the binary path "/opt/custom/bin/codex"
       When the user chooses to <action> it
@@ -809,7 +809,7 @@ Feature: Providers settings panel
 
     # Upstream #29480: when resetting a provider that is off by default would turn it off, the
     # confirmation says so.
-    @backlog @shared @priority-low
+    @shared @backlog-mobile @backlog-tui @priority-low
     Scenario: Resetting a provider that is off by default says it will turn off
       Given Antigravity, which is off by default, is turned on and edited
       When the user chooses to reset it
@@ -821,7 +821,7 @@ Feature: Providers settings panel
       When the user deletes the instance
       Then the user is told the provider was deleted but managed files remain
 
-    @backlog @desktop
+    @desktop
     Scenario: Emptying a setting field removes it so the default applies
       Given an OpenCode instance has the server URL "http://127.0.0.1:4096"
       When the user empties the server URL
@@ -878,14 +878,14 @@ Feature: Providers settings panel
       When the user opens the Providers settings
       Then the user is told no providers are configured
 
-    @backlog @desktop
+    @desktop
     Scenario: Changing one instance leaves the others as another client saved them
       Given another client changed the display name of "claudeAgent_work" after this panel loaded
       When the user turns "codex" off in this panel
       Then only "codex" changes
       And "claudeAgent_work" keeps the name the other client saved
 
-    @backlog @desktop
+    @desktop
     Scenario: Resetting or deleting an instance keeps the user's model preferences
       Given the user favourited and hid models of "codex" on this device
       When the user resets "codex" to its defaults
@@ -1264,7 +1264,7 @@ Feature: Providers settings panel
       Then the user is told "Codex" could not be updated
 
     # Upstream #16958: a bare spinner could not tell downloading from stuck.
-    @backlog @mc @desktop @mobile @priority-low
+    @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: A provider update shows each step as it runs
       Given "Claude" is behind its latest release
       When the user updates "Claude"
@@ -1273,7 +1273,7 @@ Feature: Providers settings panel
       And then the updater's latest line, such as "Updating · Downloading 2.1.293... 66%"
       And then "Updating · Verifying the installed version"
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An updater's output is sent to clients at most once a second, plain and short
       Given a provider updater redraws a coloured progress bar many times a second
       When the user updates that provider
@@ -1281,13 +1281,13 @@ Feature: Providers settings panel
       And the line has no colour codes and is cut to 200 characters
 
     # Upstream #26823: an updater redrawing its spinner in place had every frame joined into one long line.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An updater that redraws its line in place shows only the latest frame
       Given a provider updater redraws "Upgrading" with a spinner by moving back to the start of the line
       When the user updates that provider
       Then the update shows only the latest frame, such as "Updating · Upgrading ⠋"
 
-    @backlog @desktop @mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A failed provider update says why where the user started it
       Given updating "Claude" fails with "npm exited with status 1"
       When the user updates "Claude" from its version details
@@ -1320,7 +1320,7 @@ Feature: Providers settings panel
       Then the environment installs "1.14.19" of "OpenCode"
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionLabel)
-    @backlog @desktop
+    @desktop
     Scenario Outline: A provider's version is shown in one readable form
       Given a provider reports the version "<reported>"
       When the user looks at the provider
@@ -1335,7 +1335,7 @@ Feature: Providers settings panel
         | agy_acp_server_20260818_01      | 2026-08-18 |
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionAdvisoryPresentation)
-    @backlog @desktop
+    @desktop
     Scenario Outline: A version warning without a message from the MC still says what to do
       Given the installed "OpenCode" is of limited support and the MC gave no message
       And <recommendation>
@@ -1349,7 +1349,7 @@ Feature: Providers settings panel
         | no version or range is recommended              | Update for full support.       |
 
     # Upstream #17676: no update is offered that cannot clear a limited-support warning.
-    @backlog @desktop
+    @desktop
     Scenario: A limited-support warning on the latest release offers no update
       Given "Codex" is on its latest release
       And the installed "Codex" is of limited support for this HAL-C2 release
@@ -1358,7 +1358,7 @@ Feature: Providers settings panel
       And no update is offered
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionAdvisoryPresentation)
-    @backlog @desktop
+    @desktop
     Scenario Outline: A newer provider version that does not work with this release is not offered
       Given "Codex" is behind its latest release
       And the latest release is <status> for this HAL-C2 release
@@ -1371,7 +1371,7 @@ Feature: Providers settings panel
         | unsupported         |
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionAdvisoryPresentation)
-    @backlog @desktop
+    @desktop
     Scenario: A provider that is up to date shows no version warning
       Given "Codex" is on its latest release
       When the user opens the version details of "Codex"
@@ -1379,7 +1379,7 @@ Feature: Providers settings panel
 
     # Upstream #34858: toggling a provider or saving provider settings waited behind an in-flight
     # update of another provider.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-mc
     Scenario: Toggling a provider or saving its settings does not wait for another provider's update
       Given "Codex" is currently running a provider update
       When the user disables "Claude" or saves a setting on "Claude"
@@ -1415,7 +1415,7 @@ Feature: Providers settings panel
       When the user filters the models by "mini"
       Then only models whose name or id has "mini" are listed
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: An empty models list says why
       Given <state>
       When the user opens the provider's models
@@ -1426,20 +1426,20 @@ Feature: Providers settings panel
         | the provider has not reported any models  | No models reported for this provider yet. |
         | the user filtered the models by "zzz"     | No models match.                         |
 
-    @backlog @desktop
+    @desktop
     Scenario: Favourites come first and hidden models sink to the end
       Given Codex has the models "a", "b" and "c", "c" is a favourite and "a" is hidden
       When the user opens Codex's models
       Then the list shows "c", then "b", then "a"
 
-    @backlog @desktop
+    @desktop
     Scenario: Moving a model only moves it within its group
       Given "b" is the last visible model and "a" is hidden below it
       When the user moves "b" down
       Then "b" stays above "a"
       And the order is kept on this device
 
-    @backlog @desktop
+    @desktop
     Scenario: Every built-in model can be disabled or enabled at once
       Given Codex has built-in models "a" and "b", a custom model "mine" and a hidden entry for a model that is gone
       When the user disables all models
@@ -1449,7 +1449,7 @@ Feature: Providers settings panel
       Then "a" and "b" are offered again
       And the hidden entry for the model that is gone is kept
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model cannot be hidden from the picker
       When the user looks at the picker switch of a custom model
       Then the switch is on and cannot be turned off
@@ -1458,21 +1458,21 @@ Feature: Providers settings panel
   Rule: Custom models
 
     # Upstream #36906: successive custom model saves keep earlier edits.
-    @backlog @shared @priority-high
+    @shared @backlog-mobile @backlog-tui @priority-high
     Scenario: Successive custom model saves retain earlier edits
       Given the user renamed a custom model and the settings update has not arrived yet
       When the user saves another custom model on the same provider
       Then both the new name and the added model are saved
 
     # Upstream #35176: retain custom model drafts until saved.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario: A cancelled save cannot dismiss a replacement model draft
       Given the user cancelled a pending addition and began entering another model
       When the earlier save finishes
       Then the new draft remains open and unchanged
 
     # Upstream #35176: retain custom model drafts until saved.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario: A custom model draft survives a failed save
       When the user adds "my-model" and saving fails
       Then the draft still contains "my-model" ready to retry
@@ -1514,14 +1514,14 @@ Feature: Providers settings panel
         | my-model         | That custom model is already saved. |
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (handleAdd, MAX_CUSTOM_MODEL_LENGTH)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model id longer than 256 characters is refused
       When the user adds a custom model to Claude whose id has 257 characters
       Then the user is told "Model slugs must be 256 characters or less."
       And nothing is saved
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (FILTER_THRESHOLD, handleAdd)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A short models list has no filter
       Given Codex reports eight models
       When the user opens Codex's models
@@ -1530,7 +1530,7 @@ Feature: Providers settings panel
       Then the models can be filtered
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (handleAdd clears the filter)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model added while filtering is shown at once
       Given Codex reports twelve models and the user filtered them by "mini"
       When the user adds the custom model "my-model" to Codex
@@ -1538,7 +1538,7 @@ Feature: Providers settings panel
       And "my-model" is listed and brought into view
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (driverKind antigravity)
-    @backlog @desktop @plugin-antigravity @priority-low
+    @desktop @plugin-antigravity @priority-low
     Scenario: Antigravity's models cannot be extended with custom ones
       When the user opens Antigravity's models
       Then no custom model can be added
@@ -1548,7 +1548,7 @@ Feature: Providers settings panel
       When the user adds a custom model with no options
       Then the composer uses the provider's default options for it
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A custom option that repeats an id is named in the message
       Given the custom model "my-model" has the options <options>
       When the user saves the custom model
@@ -1561,30 +1561,30 @@ Feature: Providers settings panel
         | "effort" with the choices "low" and "low"          | Option 1: choice "low" is used twice.  |
         | "effort" with a choice that has no value           | Option 1 has a choice without a value. |
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model's name falls back to its id
       When the user adds the custom model "my-model" and leaves its name empty
       Then the model is listed as "my-model"
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom choice without a label is shown by its value
       When the user adds a choice with the value "high" and no label to a custom option
       Then the composer lists that choice as "high"
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom option offers the options the provider actually reads
       When the user adds an option to a custom Claude model
       Then the suggested options are reasoning, fast mode and thinking
       And an option with any other id is saved as typed
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Copying options from Claude leaves out what a custom model cannot carry
       Given a built-in Claude model offers an "ultrathink" reasoning choice and a context window
       When the user copies the options of that model into a custom model
       Then the copy offers the reasoning choices except "ultrathink"
       And the copy does not offer the context window
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom option can be a switch
       When the user adds a custom option that is on or off
       Then the composer offers it as a switch

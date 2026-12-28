@@ -827,8 +827,8 @@ Feature: Referencing files, skills, commands and context
     Then the skill "deploy" is still offered
 
   # Legacy: packages/client-runtime/src/providerSkills.ts (formatProviderSkillDisplayName)
-  # Passes today; upstream #27741 shows the id as written instead, see the backlog scenario below.
-  @desktop
+  # Dropped: upstream #27741 replaced it, a skill is shown by its own name as written (the scenario below).
+  @dropped @desktop
   Scenario Outline: A skill without a display name is named from its id
     Given the provider offers the skill "<id>" with no display name
     When the user types "$" into the composer
@@ -844,7 +844,7 @@ Feature: Referencing files, skills, commands and context
   # "-", so "frontend-design:frontend-design" read "Frontend Design Frontend Design". It is now
   # shown as written, in the skill menu and the composer's and messages' chips.
   # Upstream #26311: the same fix for Claude plugin skills named "<plugin>:<skill>".
-  @backlog @desktop
+  @desktop
   Scenario Outline: A skill without a display name is shown by its own name
     Given the provider offers the skill "<id>" with no display name
     When the user types "$" into the composer

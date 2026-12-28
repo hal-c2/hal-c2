@@ -49,6 +49,29 @@ defmodule HalC2.Acp.PromptErrorsTest do
     assert PromptErrors.idle(%{idle | "state" => "running"}) == nil
   end
 
+  test "Mistral Vibe's own rate limit code is a usage limit of Vibe alone" do
+    limited = PromptErrors.vibe_failure("Slow down", -31_001)
+    assert %{"class" => "usage_limit", "message" => "Slow down", "code" => "-31001"} = limited
+    assert PromptErrors.failure("Slow down", -31_001)["class"] != "usage_limit"
+
+    for code <- [-32_000, -32_603, nil],
+        do: assert(PromptErrors.vibe_failure("No", code) == PromptErrors.failure("No", code))
+  end
+
+  test "Mistral Vibe's retries are classed by the reason it gives" do
+    for {category, class} <- [
+          {"rate_limited", "usage_limit"},
+          {"server_error", "transport_error"},
+          {"timed_out", "transport_error"},
+          {"connection", "transport_error"},
+          {"new_reason", "provider_error"},
+          {nil, "provider_error"}
+        ] do
+      assert PromptErrors.vibe_retry(category, "Trying again") ==
+               %{"class" => class, "message" => "Trying again", "code" => nil}
+    end
+  end
+
   describe "a registry agent" do
     setup %{tmp_dir: dir} do
       Env.put_app(:acp_busy_retry_ms, 10)
