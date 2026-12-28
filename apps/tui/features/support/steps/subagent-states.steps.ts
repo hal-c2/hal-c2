@@ -440,7 +440,12 @@ step("a subagent that HAL-C2 started is running", async (ctx: StateWorld) => {
     // A Codex subagent of the turn itself, and one that already ended.
     subagent(
       { id: "native", title: "Reader", child: "thread-reader" },
-      { origin: "provider_native", childThreadId: null },
+      {
+        origin: "provider_native",
+        childThreadId: null,
+        runId: currentRun(ctx),
+        nativeTaskRef: { driver: "codex", nativeId: "reader", strength: "strong" },
+      },
     ),
     subagent(
       { id: "ended", title: "Docs", child: "thread-docs" },
@@ -989,13 +994,15 @@ step(
   },
 );
 
-/** Every line of the timeline, with the settled turns' folds opened. */
+/** Every line of the timeline, with the settled turns' folds and the groups in them opened. */
 async function unfolded(ctx: TurnWorld) {
-  const closed = () =>
-    itemsOf(ctx, "fold")
-      .map((item) => linesOf(item)[0]!)
-      .find((line) => line.startsWith("▸ "));
-  for (let label = closed(); label; label = closed()) await clickText(ctx, label);
+  const closed = () => shownLines(ctx).find((line) => line.startsWith("▸ "));
+  for (let label = closed(); label; label = closed()) {
+    const before = shownLines(ctx);
+    await clickText(ctx, label);
+    // Each click opens one, so this ends.
+    expect(shownLines(ctx)).not.toEqual(before);
+  }
   return shownLines(ctx);
 }
 
