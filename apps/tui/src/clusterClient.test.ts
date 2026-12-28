@@ -642,6 +642,16 @@ describe("makeClusterClient", () => {
     expect(desktop.calls).toEqual(["listRefs /src/docs", "listRefs /src/shop"]);
     expect(laptop.calls).toEqual([]);
 
+    // A thread read beside it leaves the open one on screen.
+    const read = client.subscribeThread(
+      "alpha" as Parameters<TuiClient["subscribeThread"]>[0],
+      () => {},
+      { beside: true },
+    );
+    await client.listRefs("/src/shop");
+    expect(laptop.calls).toEqual([]);
+    read();
+
     // A draft opened in the laptop's project over that thread means the laptop's checkout.
     client.viewProject("p-laptop");
     await client.listRefs("/src/shop");
@@ -651,6 +661,7 @@ describe("makeClusterClient", () => {
     await client.listRefs("/src/shop");
     expect(desktop.calls).toEqual([
       "listRefs /src/docs",
+      "listRefs /src/shop",
       "listRefs /src/shop",
       "listRefs /src/shop",
     ]);

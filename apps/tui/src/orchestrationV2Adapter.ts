@@ -1,4 +1,5 @@
 import {
+  isOrchestrationV2WorkActive,
   type OrchestrationShellSnapshot,
   type OrchestrationThread,
   type OrchestrationThreadActivity,
@@ -23,6 +24,10 @@ import {
   derivePendingBackgroundWork,
   type PendingBackgroundWorkTask,
 } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
+import {
+  collectComposerContextReferences,
+  replaceComposerContextReferences,
+} from "@hal-c2/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import {
   AGENT_STATES,
@@ -32,7 +37,9 @@ import {
   subagentStateWord,
 } from "./agentStates.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
+import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { servedModelName } from "./modelNames.ts";
+import { withoutUltrathinkPrefix } from "./models.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -882,6 +889,8 @@ export interface TuiThreadExtras {
    * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
    */
   readonly runStop?: TuiRunStop;
+  /** Subagents the running turn waits for, having done nothing since it started them. */
+  readonly awaitedSubagents?: number;
   /** Why a starting session has not started work yet. */
   readonly startingAs?: StartingState;
   /** The latest run failed on a usage limit. */
@@ -920,6 +929,30 @@ export function runStopOf(
         runId: request.runId!,
         unresponsive: request.unresponsiveAt !== undefined,
       };
+}
+
+/**
+ * How many subagents the active run waits for: the ones still working at its very end
+ * (upstream #36334). Anything the run did after them says it works on beside them, and one
+ * delegated to report back later (`completionWake` "always") is not waited for at all.
+ */
+export function awaitedSubagentsOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "subagents">,
+): number {
+  const run = projection.runs.findLast((candidate) => NOTICE_RUN_WORKING.has(candidate.status));
+  if (!run) return 0;
+  const ofRun = projection.turnItems.filter((item) => item.runId === run.id);
+  const tail = ofRun.slice(ofRun.findLastIndex((item) => item.type !== "subagent") + 1);
+  return tail.filter(
+    (item) =>
+      isOrchestrationV2WorkActive(item.status) &&
+      !projection.subagents.some(
+        (agent) =>
+          item.type === "subagent" &&
+          agent.id === item.subagentId &&
+          agent.completionWake === "always",
+      ),
+  ).length;
 }
 
 function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
@@ -976,9 +1009,9 @@ const otherMode = (
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
 export type TuiMessageIntent = "queued_turn" | "steer" | "promoted_queued_to_steer";
 
-/** What the adapter adds to a user's message that holds control characters. */
+/** What the adapter adds to a user's message that is not drawn as it was sent. */
 interface DrawnMessage {
-  /** The message without them; `text` stays as the user sent it. */
+  /** Without control characters, and empty for only images; `text` stays as the user sent it. */
   readonly drawnText?: string;
 }
 
@@ -987,6 +1020,27 @@ export const drawnMessageText = (message: OrchestrationThread["messages"][number
   (message as DrawnMessage).drawnText ?? message.text;
 
 type ProjectedMessage = OrchestrationV2ThreadProjection["messages"][number];
+
+// What an agent is given for attachments sent without words. The MC keeps it from the thread, but
+// a thread imported from T3 Code has it as the message's text.
+const ATTACHMENTS_ONLY_PROMPT =
+  "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+/** A user's message as they sent it, and as it is drawn when that differs. */
+function sentText(message: ProjectedMessage): { readonly text: string } & DrawnMessage {
+  const attached = message.attachments.length > 0;
+  const wordsOf = (text: string) => withoutUltrathinkPrefix(text).trim();
+  const text =
+    attached && wordsOf(message.text) === ATTACHMENTS_ONLY_PROMPT
+      ? message.text.slice(0, message.text.indexOf(ATTACHMENTS_ONLY_PROMPT))
+      : message.text;
+  const onlyImages =
+    attached &&
+    collectComposerContextReferences(text).every(({ kind }) => kind === "image") &&
+    wordsOf(replaceComposerContextReferences(text, () => "")) === "";
+  const drawnText = onlyImages ? "" : printableEntity(message).text;
+  return drawnText === text ? { text } : { text, drawnText };
+}
 
 // <delegated_task_result taskId="…" title="…" status="…" childThreadId="…">
 const DELEGATED_RESULT =
@@ -1282,6 +1336,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   });
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
+  const awaitedSubagents = awaitedSubagentsOf(projection);
   const runtime = deriveThreadRuntime(settled);
   // The run Send now names (the session's active turn), so the label and the skip agree.
   const compacting = compactsRun(
@@ -1289,8 +1344,19 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     projection.messages,
   );
   const mustWait = mustWaitFor(projection, runtime?.activeRunId ?? null);
+  // A rewind marks its runs and leaves what they said in the projection; none of it is on the
+  // thread any more.
+  const rewound = new Set(
+    projection.runs.flatMap((run) => (run.status === "rolled_back" ? [run.id as string] : [])),
+  );
+  const isRewound = (runId: string | null) => runId !== null && rewound.has(runId);
+  // What the MC sent the agent for itself (a delegated task's result, the provider's own
+  // wake-up) is its notification row, not a message of the user's.
+  const conversation = projection.messages.filter(
+    (message) => isConversation(message) && !isRewound(message.runId),
+  );
   const proposedPlans = projection.plans.flatMap((plan) => {
-    if (plan.kind !== "proposed_plan") return [];
+    if (plan.kind !== "proposed_plan" || isRewound(plan.runId)) return [];
     const item = projection.turnItems.findLast(
       (candidate) => candidate.type === "proposed_plan" && candidate.planId === plan.id,
     );
@@ -1387,20 +1453,13 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: iso(thread.titleRegeneration.startedAt),
           },
     deletedAt: nullableIso(thread.deletedAt),
-    // What the MC sent the agent for itself (a delegated task's result, the
-    // provider's own wake-up) is its notification row, not a message of the user's.
-    messages: projection.messages.filter(isConversation).map((message) => ({
+    messages: conversation.map((message) => ({
       id: message.id,
       role: message.role,
       // The user's own words go back to the prompt as they were (a rewind, a queued edit).
       ...(message.role === "user"
-        ? {
-            text: message.text,
-            ...(printableEntity(message) === message
-              ? {}
-              : { drawnText: printableEntity(message).text }),
-          }
-        : { text: printableEntity(message).text }),
+        ? sentText(message)
+        : { text: withCodexFileCitations(printableEntity(message).text) }),
       attachments: message.attachments,
       // What the text's context links name, for an edit of a queued message to send again.
       ...(message.role === "user" && message.context ? { context: message.context } : {}),
@@ -1496,6 +1555,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { queueHeld: true as const }
       : {}),
     ...(runStop === null ? {} : { runStop }),
+    ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
     ...(startingAs === null ? {} : { startingAs }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)

@@ -31,6 +31,7 @@ import { THEME } from "../../../src/theme.ts";
 import { block, cellAt, cellOn, expectColour, objectRows, rectOf, textAt } from "../design.ts";
 import { vcsStatus } from "../gitWorld.ts";
 import { chooseCommand, clickText, statusText } from "../threadUi.ts";
+import { openSearchable } from "../threadSearch.ts";
 import { message, shownText } from "../threadWorld.ts";
 import {
   boot,
@@ -1012,6 +1013,8 @@ step("the user is starting a new thread in the project", async (ctx: World) => {
 });
 
 step("the user sends {string}", async (ctx: World, text: string) => {
+  // A Background that only names the thread the user is looking at: open it, empty.
+  if (!ctx.app && "subject" in ctx) await openSearchable(ctx, []);
   await typeText(ctx, text);
   await settle(ctx);
   // A "/" opens the provider's command menu and what follows narrows it: Enter picks the

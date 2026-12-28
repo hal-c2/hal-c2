@@ -834,10 +834,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly subscribeShell: (
     onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
   ) => () => void;
-  /** Live detail (messages, session, activities) for one thread. */
+  /**
+   * Live detail (messages, session, activities) for one thread: the one on screen, or with
+   * `beside` one that is read while another is on screen.
+   */
   readonly subscribeThread: (
     threadId: ThreadId,
     onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
+    options?: { readonly beside?: boolean },
   ) => () => void;
   /**
    * What the MC has under a thread id the list does not show: "missing" when it has no

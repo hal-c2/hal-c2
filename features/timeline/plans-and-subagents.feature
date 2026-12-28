@@ -1532,7 +1532,7 @@ Feature: Plans and subagents
 
   # Upstream #16634: the parent only read Waiting while the child, hidden from the sidebar,
   # waited on a question.
-  @backlog @shared @mobile @priority-high
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-high
   Scenario: A subagent's waiting question is shown on its parent
     Given a delegated subagent hidden from the sidebar asks "Which colour?"
     When the user opens the parent thread
@@ -1570,7 +1570,7 @@ Feature: Plans and subagents
     Then its model appears with the effort chosen for that task
 
   # Upstream #36334: a parent waiting for foreground subagents says so.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: A parent waiting for foreground subagents says so
     Given the parent's only remaining activity is waiting for foreground subagents
     When the user reads the running thread

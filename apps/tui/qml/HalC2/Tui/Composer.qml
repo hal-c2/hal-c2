@@ -174,7 +174,7 @@ Item {
             }
         }
 
-        // A subagent waits on the user: its request is answered in its own thread.
+        // A subagent waits on the user: its question is answered here, an approval in its thread.
         Item {
             objectName: "composerChildRequest"
             visible: dock.model.childRequest !== null
@@ -193,7 +193,7 @@ Item {
                 wrapMode: "none"
                 text: dock.model.childRequest ? "[" + dock.model.childRequest.open + "]" : ""
                 color: Theme.colors.accent
-                onMouseDown: Shell.dispatch("thread.open", { key: dock.model.childRequest.key })
+                onMouseDown: Shell.dispatch(dock.model.childRequest.action, dock.model.childRequest.payload)
             }
         }
 
