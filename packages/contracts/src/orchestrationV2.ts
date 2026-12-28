@@ -1020,6 +1020,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   // A Resume: the stopped run whose unsent request this message sends again, or, with
   // no text of its own, whose turn the provider goes on with.
   resumedRunId: Schema.optional(RunId),
+  // The MC went on with this run, which a usage limit had stopped, once the limit reset.
+  usageLimitContinuationOfRunId: Schema.optional(RunId),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   delegatedCompletion: Schema.optional(

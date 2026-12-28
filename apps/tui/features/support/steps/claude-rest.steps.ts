@@ -479,11 +479,11 @@ step(
 step("the pool's reset time remains unknown", async (ctx: ClaudeRestWorld) => {
   expect(await limitLine(ctx)).toBe("⚠ Usage limit reached");
   const screen = await snapshot(ctx);
-  expect(screen).not.toContain("retry at");
+  expect(screen).not.toContain("resets ");
   expect(screen).not.toContain("reset after");
 });
 
 step("the pool's cooldown ends in 5 minutes", async (ctx: ClaudeRestWorld) => {
   // 10:00 on 9/23 plus the proxy's 5 minutes, not its last error's hour.
-  expect(await limitLine(ctx)).toBe("⚠ Usage limit reached · retry at 9/23 10:05 AM");
+  expect(await limitLine(ctx)).toBe("⚠ Usage limit reached · resets 10:05 AM");
 });

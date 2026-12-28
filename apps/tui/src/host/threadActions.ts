@@ -14,6 +14,7 @@ import {
   resolveContextMenuLayout,
 } from "../contextMenu.logic.ts";
 import { clip } from "../format.ts";
+import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects, projectScopes } from "./projectCheckouts.ts";
@@ -104,6 +105,8 @@ export interface ThreadActionsContext {
   /** Moving to another machine of the cluster (moveState.ts); offered only when there is one. */
   readonly canMove: () => boolean;
   readonly move: (thread: TuiThreadShell) => void;
+  /** Goes on from the usage limit that stopped the thread (composerState.ts: `resumeLimited`). */
+  readonly resume?: (thread: TuiThreadShell) => void;
 }
 
 /** A second menu where the first was (snooze times): its items and what choosing does. */
@@ -261,6 +264,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       woke: woke(thread),
       canMarkUnread: canMarkUnread(thread),
       canMove: ctx.canMove(),
+      canResume: ctx.resume !== undefined && limitedRun(thread) !== null,
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
@@ -346,6 +350,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   const runMenuAction = (thread: TuiThreadShell, action: ThreadContextMenuAction) => {
     switch (action) {
+      case "resume":
+        return ctx.resume?.(thread);
       case "settle":
         return settle(thread);
       case "unsettle":

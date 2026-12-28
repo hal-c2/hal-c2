@@ -87,6 +87,8 @@ export interface PaletteContext {
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** A usage limit stopped the selected thread, and it can go on now. */
+  readonly limited?: boolean;
   /** The host a sandbox refusal notice offers to allow, if one does. */
   readonly allowableHost?: string | false | undefined;
   /** The default a fallback notice offers to use after all, by name, if one shows. */
@@ -299,12 +301,12 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.forceStop",
     });
   }
-  if (context.threadId !== null && context.resumable) {
+  if (context.threadId !== null && (context.resumable || context.limited)) {
     list.push({
       id: "resume-run",
-      title: "Resume",
+      title: context.limited ? "Resume thread" : "Resume",
       keyOf: "composer.run.resume",
-      keywords: "stopped turn continue run",
+      keywords: "stopped turn continue run usage limit",
       action: "composer.run.resume",
     });
   }
