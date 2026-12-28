@@ -1396,38 +1396,139 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{"status" => "completed"} = await_message_run(thread_id, "m2", "completed")
   end
 
-  # The thread went on in the project checkout after its worktree failed: from then on
-  # a Stop holds and the user's next message resumes, as on any thread.
-  test "a thread the user went on with in the checkout resumes its held queue", %{repo: repo} do
+  # A thread an MC from before let go on in the project checkout after its worktree
+  # failed: from then on a Stop holds and the user's next message resumes, as on any thread.
+  test "a thread that went on in the checkout resumes its held queue", %{repo: repo} do
     project(repo, [])
     thread_id = launch("list the files", %{"baseRef" => "later"})
     assert %{"worktreePath" => nil} = await_phase(thread_id, "failed")
 
-    send_message = fn id, text, mode ->
-      {:ok, _} =
-        Orchestration.dispatch(%{
-          "type" => "message.dispatch",
-          "threadId" => thread_id,
-          "messageId" => id,
-          "text" => text,
-          "attachments" => [],
-          "dispatchMode" => %{"type" => mode}
-        })
-    end
+    {:ok, _} =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        run =
+          state
+          |> StreamState.list("run")
+          |> hd()
+          |> Map.delete("workspacePreparation")
+          |> Map.merge(%{"id" => "in-checkout", "ordinal" => 2, "status" => "completed"})
+          |> Map.put("startedAt", "2026-12-01T10:00:00.000Z")
 
-    send_message.("m2", "list them again", "start_immediately")
-    assert %{"status" => "completed"} = await_message_run(thread_id, "m2", "completed")
-    send_message.("m3", "wait for me", "start_immediately")
+        {[{"run", "in-checkout", %{"s" => run}}], {:ok, nil}}
+      end)
+
+    send_message(thread_id, "m3", "wait for me")
     _ = await_message_run(thread_id, "m3", "running")
-    send_message.("m4", "and then the tests", "queue_after_active")
+    send_message(thread_id, "m4", "and then the tests", "queue_after_active")
     refute await_message_run(thread_id, "m4", "queued")["queueHeld"]
 
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
     _ = await_message_run(thread_id, "m3", "interrupted")
     assert %{"status" => "queued", "queueHeld" => true} = message_run(thread_id, "m4")
 
-    send_message.("m5", "go on", "start_immediately")
+    send_message(thread_id, "m5", "go on")
     refute message_run(thread_id, "m4")["queueHeld"]
+  end
+
+  # Upstream #23618: the message ran in the project's own checkout.
+  test "a message sent after a failed setup waits for the retry, and runs once in the worktree",
+       %{repo: repo} do
+    project(repo, [])
+    thread_id = launch("list the files", %{"baseRef" => "later"})
+    assert %{"worktreePath" => nil} = await_phase(thread_id, "failed")
+
+    send_message(thread_id, "m2", "list them again")
+    assert_waits(thread_id, "m2")
+
+    {_, 0} = System.cmd("git", ~w(branch later), cd: repo)
+    assert {:ok, %{"retried" => true}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
+    assert %{"worktreePath" => path} = await_phase(thread_id, "done")
+    assert %{"status" => "completed"} = await_message_run(thread_id, "m2", "completed")
+    assert_ran_in(thread_id, path, [{"m1", "completed"}, {"m2", "completed"}])
+    assert {:ok, %{"retried" => false}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
+  end
+
+  # The user stopped the first message, so the one after it goes ahead, not both.
+  test "a message sent after a stopped setup waits, shown as a setup to retry", %{repo: repo} do
+    blocking_setup(repo, ~S(test -e "$HAL_C2_PROJECT_ROOT/.pass" || sleep 60))
+    thread_id = launch("list the files")
+    await_running_script(thread_id)
+    assert {:ok, %{"cancelled" => true}} = HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id})
+    assert %{"worktreePath" => nil} = StreamState.get(current(thread_id), "thread")[thread_id]
+
+    send_message(thread_id, "m2", "list them again")
+    assert_waits(thread_id, "m2")
+    assert %{"error" => "This thread has no worktree yet" <> _} = await_phase(thread_id, "failed")
+
+    File.write!(Path.join(repo, ".pass"), "")
+    assert {:ok, %{"retried" => true}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
+    assert %{"worktreePath" => path} = await_phase(thread_id, "done")
+    assert %{"status" => "completed"} = await_message_run(thread_id, "m2", "completed")
+    assert_ran_in(thread_id, path, [{"m1", "cancelled"}, {"m2", "completed"}])
+  end
+
+  # The setup server keeps nothing: what waits is read from the thread's stream.
+  test "a message waiting for the worktree is retried after a restart, from the same base",
+       %{repo: repo} do
+    project(repo, [])
+    thread_id = launch("list the files", %{"baseRef" => "later", "branch" => "cart-totals"})
+    assert %{"worktreePath" => nil} = await_phase(thread_id, "failed")
+    send_message(thread_id, "m2", "list them again")
+
+    :ok = stop_supervised(HalC2.WorktreeSetup)
+    :ok = stop_supervised(HalC2.Streams)
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.WorktreeSetup)
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+    assert %{"phase" => "failed", "baseRef" => "later", "branch" => "cart-totals"} =
+             HalC2.WorktreeSetup.subscribe(thread_id, self())
+
+    assert_waits(thread_id, "m2")
+    commit_on(repo, "later", "later.txt", "later")
+    assert {:ok, %{"retried" => true}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
+    assert %{"worktreePath" => path, "branch" => "cart-totals"} = await_phase(thread_id, "done")
+    assert File.exists?(Path.join(path, "later.txt"))
+    assert %{"status" => "completed"} = await_message_run(thread_id, "m2", "completed")
+    assert_ran_in(thread_id, path, [{"m1", "completed"}, {"m2", "completed"}])
+  end
+
+  defp send_message(thread_id, id, text, mode \\ "start_immediately") do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => id,
+        "text" => text,
+        "attachments" => [],
+        "dispatchMode" => %{"type" => mode}
+      })
+  end
+
+  # Held, and none of the ways to start a queue starts it.
+  defp assert_waits(thread_id, message_id) do
+    assert %{"status" => "queued", "queueHeld" => true, "id" => run_id} =
+             message_run(thread_id, message_id)
+
+    :ok = Orchestration.start_next(thread_id)
+
+    for command <- [
+          %{"type" => "queue.resume"},
+          %{"type" => "queued-run.start", "runId" => run_id}
+        ] do
+      assert {:error, reason} = Orchestration.dispatch(Map.put(command, "threadId", thread_id))
+      assert inspect(reason) =~ "Retry the setup"
+    end
+
+    assert %{"status" => "queued", "queueHeld" => true} = message_run(thread_id, message_id)
+  end
+
+  defp assert_ran_in(thread_id, path, runs) do
+    state = current(thread_id)
+    listed = StreamState.list(state, "run")
+    assert Enum.map(listed, &{&1["userMessageId"], &1["status"]}) |> Enum.sort() == runs
+    assert %{"worktreePath" => ^path} = StreamState.get(state, "thread")[thread_id]
+    assert File.dir?(path)
+    assert [%{"cwd" => ^path}] = StreamState.list(state, "provider-session")
   end
 
   defp message_run(thread_id, message_id),

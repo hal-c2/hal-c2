@@ -13,10 +13,12 @@ defmodule HalC2.WorktreeSetup do
   cancelled, which removes the worktree and cancels the run. One that failed before the
   agent can be retried: the same run goes on from the worktree, if it got that far.
 
-  Snapshots live in memory: after a restart a thread shows no setup. A finished one stays
-  readable for half a minute, so a late subscriber sees how it ended, then goes. One that
-  can be retried stays until the retry, or until the thread goes on without it. A crash of
-  this server fails the runs it was preparing, as nothing would be left to release them.
+  Snapshots live in memory: after a restart a thread that got its worktree shows no setup.
+  A finished one stays readable for half a minute, so a late subscriber sees how it ended,
+  then goes. One that can be retried stays until the retry, or until the thread goes on
+  without it. A crash of this server fails the runs it was preparing, as nothing would be
+  left to release them. A message that waits for a worktree nobody makes any more is read
+  from the thread's stream and shown as a failed setup to retry (`awaited/1`).
   """
 
   use GenServer
@@ -24,6 +26,7 @@ defmodule HalC2.WorktreeSetup do
   require Logger
 
   alias HalC2.Orchestration
+  alias HalC2.Orchestration.AwaitedWorktree
 
   # A `submodules` stage joins after `checkout` when the worktree has submodules.
   @stages ~w(fetch checkout setup-script agent)
@@ -44,7 +47,8 @@ defmodule HalC2.WorktreeSetup do
   @terminal_control ~r/\e\[[0-?]*[ -\/]*[@-~]|\e[\]PX^_][^\a\e]*(?:\a|\e\\)|\e[ -\/]*[0-~]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
   @import_required "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
-  @lost "The worktree setup stopped before it finished. Send the message in a new thread to try again."
+  @lost "The worktree setup stopped before it finished. Retry the setup to try again."
+  @awaited "This thread has no worktree yet, and a message waits for it. Retry the setup to make the worktree and run the message."
   @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings › Project to allow repository commands"
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -76,10 +80,44 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   Adds `pid` as a subscriber under `ref` (`HalC2.Watchers`); returns the snapshot, or nil
-  when none is tracked.
+  when none is tracked and no message waits for the thread's worktree (`awaited/1`).
   """
-  def subscribe(thread_id, pid, ref \\ nil),
-    do: GenServer.call(__MODULE__, {:subscribe, thread_id, pid, ref})
+  def subscribe(thread_id, pid, ref \\ nil) do
+    with nil <- GenServer.call(__MODULE__, {:subscribe, thread_id, pid, ref}),
+         %{} = launch <- awaiting_known(thread_id),
+         do: GenServer.call(__MODULE__, {:awaited, thread_id, launch})
+  end
+
+  @doc """
+  A message waits for the worktree the thread could not get
+  (`HalC2.Orchestration.AwaitedWorktree`). Unless its failed setup is still here to
+  retry, one takes its place, made from what the thread's stream has: the setup was
+  stopped, or went with the MC that ran it.
+  """
+  def awaited(thread_id),
+    do: GenServer.cast(__MODULE__, {:awaited, thread_id, awaiting(thread_id)})
+
+  # A client may ask about a thread that is not here, whose stream must not start.
+  defp awaiting_known(thread_id) do
+    with {"thread", _} <- HalC2.Shell.row(node(), thread_id),
+         do: awaiting(thread_id),
+         else: (_ -> nil)
+  end
+
+  # What a retry would set up, read in the caller: a busy thread does not keep the server.
+  defp awaiting(thread_id) do
+    state = HalC2.Streams.state(thread_id)
+
+    with %{} = thread <- HalC2.StreamState.get(state, "thread")[thread_id],
+         %{"id" => run_id} = run <- AwaitedWorktree.run(state, thread),
+         {"project", project} <- HalC2.Shell.row(node(), thread["projectId"]) do
+      message = HalC2.StreamState.fetch(state, "message", run["userMessageId"]) || %{}
+      strategy = AwaitedWorktree.strategy(state, thread)
+      %{run_id: run_id, launch: {project, strategy, message["text"] || ""}}
+    else
+      _ -> nil
+    end
+  end
 
   def unsubscribe(thread_id, pid, ref \\ nil),
     do: GenServer.cast(__MODULE__, {:unsubscribe, thread_id, pid, ref})
@@ -95,10 +133,24 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   `worktreeSetup.retry`: runs again a setup that failed before the agent started, in the
-  worktree it made. A thread that has gone on without it cannot.
+  worktree it made, or one that a message still waits for (`awaited/1`). A thread that
+  has gone on without it cannot.
   """
-  def retry(%{"threadId" => thread_id}),
-    do: {:ok, %{"retried" => GenServer.call(__MODULE__, {:retry, thread_id})}}
+  def retry(%{"threadId" => thread_id}) do
+    retried =
+      GenServer.call(__MODULE__, {:retry, thread_id}) or
+        case awaiting_known(thread_id) do
+          nil ->
+            GenServer.cast(__MODULE__, {:awaited, thread_id, nil})
+            false
+
+          launch ->
+            GenServer.call(__MODULE__, {:awaited, thread_id, launch})
+            GenServer.call(__MODULE__, {:retry, thread_id})
+        end
+
+    {:ok, %{"retried" => retried}}
+  end
 
   @doc """
   The thread went on without its setup: a new turn, or it was deleted or moved. A failed
@@ -158,47 +210,15 @@ defmodule HalC2.WorktreeSetup do
 
   @impl true
   def handle_call({:start, thread_id, run_id, project, strategy, text}, _from, state) do
-    at = now()
-    previous = state.setups[thread_id]
-    with %{expiry: {timer, _}} <- previous, do: Process.cancel_timer(timer)
-
-    snapshot = %{
-      "threadId" => thread_id,
-      "phase" => "running",
-      "startedAt" => at,
-      "endedAt" => nil,
-      "branch" => strategy["branch"],
-      "baseRef" => strategy["baseRef"],
-      "worktreePath" => nil,
-      "setupScript" => nil,
-      "stages" => Enum.map(@stages, &stage/1),
-      "error" => nil,
-      # Clients keep the highest they saw, so a replacing setup counts on.
-      "sequence" => if(previous, do: previous.snapshot["sequence"] + 1, else: 0)
-    }
-
     server = self()
     worker = spawn_link(fn -> run(server, thread_id, run_id, project, strategy, text) end)
 
-    setup = %{
-      snapshot: snapshot,
-      worker: worker,
-      run_id: run_id,
-      launch: {project, strategy, text},
-      root: project["workspaceRoot"],
-      claimed: nil,
-      fresh: false,
-      new_branch: nil,
-      lock: nil,
-      naming: nil,
-      renaming: nil,
-      cancelling: false,
-      cancellable: true,
-      superseded: false
-    }
+    state =
+      track(state, thread_id, %{
+        setup(state, thread_id, run_id, {project, strategy, text})
+        | worker: worker
+      })
 
-    state = put_in(state.setups[thread_id], setup)
-    broadcast(state, thread_id)
     {:reply, :ok, state}
   end
 
@@ -206,6 +226,11 @@ defmodule HalC2.WorktreeSetup do
     thread_watchers = HalC2.Watchers.add(Map.get(state.watchers, thread_id, %{}), pid, ref)
     watchers = Map.put(state.watchers, thread_id, thread_watchers)
     {:reply, get_in(state.setups, [thread_id, :snapshot]), %{state | watchers: watchers}}
+  end
+
+  def handle_call({:awaited, thread_id, launch}, _from, state) do
+    state = await(state, thread_id, launch)
+    {:reply, get_in(state.setups, [thread_id, :snapshot]), state}
   end
 
   # The removal can take minutes, and every other thread's setup talks to this server, so
@@ -232,7 +257,7 @@ defmodule HalC2.WorktreeSetup do
       server = self()
       path = snapshot["worktreePath"]
       worker = spawn_link(fn -> rerun(server, thread_id, run_id, launch, path) end)
-      state = put_in(state.setups[thread_id], retried(setup, worker))
+      state = put_in(state.setups[thread_id], retried(%{setup | awaited: false}, worker))
       broadcast(state, thread_id)
       {:reply, true, state}
     else
@@ -326,6 +351,9 @@ defmodule HalC2.WorktreeSetup do
     {:noreply, %{state | watchers: watchers}}
   end
 
+  def handle_cast({:awaited, thread_id, launch}, state),
+    do: {:noreply, await(state, thread_id, launch)}
+
   def handle_cast({:interrupted, thread_id, run_id}, state) do
     case state.setups[thread_id] do
       %{run_id: ^run_id, worker: worker} = setup when is_pid(worker) ->
@@ -394,6 +422,11 @@ defmodule HalC2.WorktreeSetup do
   def handle_info({:expire, thread_id, ref}, state) do
     case state.setups[thread_id] do
       %{expiry: {_, ^ref}} ->
+        # What was sent meanwhile, or was queued behind it, may wait for the worktree.
+        Task.start(fn ->
+          GenServer.cast(__MODULE__, {:awaited, thread_id, awaiting_known(thread_id)})
+        end)
+
         {:noreply, forget(state, thread_id)}
 
       _ ->
@@ -446,10 +479,85 @@ defmodule HalC2.WorktreeSetup do
       Map.new(state.setups, fn {id, setup} ->
         setup = Map.put_new(setup, :superseded, not is_map_key(setup, :launch))
         setup = Map.put_new(setup, :fresh, Map.get(setup, :claimed) != nil)
-        {id, Map.put_new(setup, :lock, nil)}
+        {id, setup |> Map.put_new(:lock, nil) |> Map.put_new(:awaited, false)}
       end)
 
     {:ok, %{state | watchers: watchers, setups: setups}}
+  end
+
+  # Puts a failed setup a retry can run in the thread's place for one, unless one is
+  # running, just made the worktree, or is there to retry already. Without a `launch`
+  # nothing waits any more, and the one put there goes.
+  defp await(state, thread_id, nil) do
+    case state.setups[thread_id] do
+      %{awaited: true} -> forget(state, thread_id)
+      _ -> state
+    end
+  end
+
+  defp await(state, thread_id, %{run_id: run_id, launch: launch}) do
+    case state.setups[thread_id] do
+      %{snapshot: %{"phase" => phase}} when phase in ["running", "done"] ->
+        state
+
+      %{run_id: ^run_id, snapshot: %{"phase" => "failed"}} = setup ->
+        if can_retry?(setup), do: state, else: put_awaited(state, thread_id, run_id, launch)
+
+      _ ->
+        put_awaited(state, thread_id, run_id, launch)
+    end
+  end
+
+  defp put_awaited(state, thread_id, run_id, launch) do
+    setup = setup(state, thread_id, run_id, launch)
+    snapshot = finish(setup.snapshot, "failed", @awaited)
+    track(state, thread_id, %{setup | snapshot: snapshot, awaited: true})
+  end
+
+  # A setup of `launch` as it starts, with no worker yet.
+  defp setup(state, thread_id, run_id, {project, strategy, _text} = launch) do
+    previous = state.setups[thread_id]
+
+    snapshot = %{
+      "threadId" => thread_id,
+      "phase" => "running",
+      "startedAt" => now(),
+      "endedAt" => nil,
+      "branch" => strategy["branch"],
+      "baseRef" => strategy["baseRef"],
+      "worktreePath" => nil,
+      "setupScript" => nil,
+      "stages" => Enum.map(@stages, &stage/1),
+      "error" => nil,
+      # Clients keep the highest they saw, so a replacing setup counts on.
+      "sequence" => if(previous, do: previous.snapshot["sequence"] + 1, else: 0)
+    }
+
+    %{
+      snapshot: snapshot,
+      worker: nil,
+      run_id: run_id,
+      launch: launch,
+      root: project["workspaceRoot"],
+      claimed: nil,
+      fresh: false,
+      new_branch: nil,
+      lock: nil,
+      naming: nil,
+      renaming: nil,
+      cancelling: false,
+      cancellable: true,
+      superseded: false,
+      awaited: false
+    }
+  end
+
+  # Takes the place of the thread's setup before it, whose way out is called off.
+  defp track(state, thread_id, setup) do
+    with %{expiry: {timer, _}} <- state.setups[thread_id], do: Process.cancel_timer(timer)
+    state = put_in(state.setups[thread_id], setup)
+    broadcast(state, thread_id)
+    state
   end
 
   defp forget(state, thread_id) do

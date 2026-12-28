@@ -16,7 +16,8 @@ defmodule HalC2.Orchestration do
   `HalC2.Claude.ThreadRuntime`), which streams the turn back into the same log.
   """
 
-  alias HalC2.Orchestration.{ContinuationRetry, Entities, FileDiff, Handoff, IdleSessions}
+  alias HalC2.Orchestration.{AwaitedWorktree, ContinuationRetry, Entities, FileDiff}
+  alias HalC2.Orchestration.{Handoff, IdleSessions}
   alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
@@ -1330,7 +1331,7 @@ defmodule HalC2.Orchestration do
     with :ok <- unarchived(thread_id),
          {:ok, result} <-
            queue_change(thread_id, fn state ->
-             if refusal = continuation_refusal(state, command) do
+             if refusal = continuation_refusal(state, command) || awaited(state, thread_id) do
                {:error, refusal}
              else
                for {run, index} <- Enum.with_index(queued_runs(state)),
@@ -3855,7 +3856,7 @@ defmodule HalC2.Orchestration do
     in_worktree =
       cond do
         command == nil -> nil
-        strategy["type"] == "worktree" -> in_worktree(thread_id, thread, command)
+        strategy["type"] == "worktree" -> in_worktree(thread_id, thread, strategy, command)
         command["sourcePlanRef"] == nil -> in_place(thread_id, command)
         true -> nil
       end
@@ -4060,7 +4061,7 @@ defmodule HalC2.Orchestration do
   # The project a new worktree is made from, and the first message as it waits for
   # it: its attachments claimed and its run deferred, along with the files created so
   # `release_unused_worktree_claims/2` can clean them up if the launch does not record them.
-  defp in_worktree(thread_id, thread, command) do
+  defp in_worktree(thread_id, thread, strategy, command) do
     project =
       case HalC2.Shell.row(node(), thread["projectId"]) do
         {"project", row} -> row
@@ -4078,7 +4079,7 @@ defmodule HalC2.Orchestration do
       command =
         command
         |> Map.put("dispatchMode", %{"type" => "defer_start"})
-        |> Map.put("workspacePreparation", %{"type" => "worktree"})
+        |> Map.put("workspacePreparation", AwaitedWorktree.preparation(strategy))
 
       {:ok, project, command, {copies(uploads, attachments), folded}}
     end
@@ -4479,7 +4480,7 @@ defmodule HalC2.Orchestration do
               end
 
             # Without the worktree, what was queued behind it would start in the
-            # project checkout: it waits for the user (`worktree_missing?/2`). A
+            # project checkout: it waits for the user (`AwaitedWorktree.missing?/2`). A
             # caller that knows (`HalC2.WorktreeSetup`) passes `hold_queue`; left
             # to the run and thread (a `prepared-run.fail`), that is a worktree
             # preparation on a thread that has no worktree yet.
@@ -4543,50 +4544,86 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
-  Puts a run whose workspace could not be prepared back to waiting for it
-  (`HalC2.WorktreeSetup.retry/1`). Only while no other run of the thread ever started:
-  one that ran means the thread went on without it, in the worktree a retry works in.
-  The messages still queued behind it (held for the worktree, `worktree_missing?/2`)
-  follow it again; ones the user took out of the queue stay out. The failure is
-  resolved, so the error item it left goes.
+  Puts a run back to waiting for its workspace (`HalC2.WorktreeSetup.retry/1`): the one
+  the thread's missing worktree is made for (`AwaitedWorktree.run/2`), or, with the
+  worktree there, the run whose setup failed in it. That one only while no other run of
+  the thread ever started: one that ran means the thread went on without it, in the
+  worktree a retry works in. The messages still queued behind it (held for the
+  worktree, `AwaitedWorktree.missing?/2`) follow it again; ones the user took out of
+  the queue stay out. The failure is resolved, so the error item it left goes.
   """
   def retry_prepared(thread_id, run_id) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
-      project_id = (StreamState.get(state, "thread")[thread_id] || %{})["projectId"]
-      runs = StreamState.get(state, "run")
-      {retried, others} = Map.pop(runs, run_id)
-      others = Map.values(others)
+      thread = StreamState.get(state, "thread")[thread_id]
 
-      case retried do
-        %{"status" => "failed"} = run ->
-          cond do
-            not Enum.all?(others, &never_started?/1) ->
-              {[], {:error, "Run #{run_id} cannot be retried."}}
-
-            # A run whose provider was turned off meanwhile would only fail once ready.
-            reason = HalC2.Settings.provider_off(project_id, run["providerInstanceId"] || "codex") ->
-              {[], {:error, reason}}
-
-            true ->
-              retry_run(state, run, Enum.filter(others, &(&1["status"] == "queued")))
-          end
-
-        _ ->
-          {[], {:error, "Run #{run_id} cannot be retried."}}
+      with %{} = run <- StreamState.get(state, "run")[run_id],
+           true <- retries?(state, thread, run),
+           # A run whose provider was turned off meanwhile would only fail once ready.
+           nil <-
+             HalC2.Settings.provider_off(
+               thread["projectId"],
+               run["providerInstanceId"] || "codex"
+             ) do
+        retry_run(state, thread, run)
+      else
+        reason when is_binary(reason) -> {[], {:error, reason}}
+        _ -> {[], {:error, "Run #{run_id} cannot be retried."}}
       end
     end)
+  end
+
+  defp retries?(state, thread, %{"id" => run_id} = run) do
+    if AwaitedWorktree.missing?(state, thread) do
+      match?(%{"id" => ^run_id}, AwaitedWorktree.run(state, thread))
+    else
+      run["status"] == "failed" and
+        state
+        |> StreamState.list("run")
+        |> Enum.all?(&(&1["id"] == run_id or never_started?(&1)))
+    end
   end
 
   # Still queued, or cancelled from the queue before it started.
   defp never_started?(run),
     do: run["status"] == "queued" or HalC2.Projection.Shell.cancelled_unstarted?(run)
 
-  defp retry_run(state, %{"id" => run_id} = run, queued) do
+  defp retry_run(state, thread, run) do
+    {shown, strategy} =
+      if run["status"] == "queued",
+        do: {taken_over(state, thread, run), AwaitedWorktree.strategy(state, thread)},
+        else: {shown_again(state, run["id"]), run["workspacePreparation"]}
+
+    {ordinal, renumbered} =
+      if run["status"] == "queued",
+        do: start_ordinal(state, StreamState.list(state, "run"), run),
+        else: {run["ordinal"], []}
+
     waiting =
-      upsert(state, "run", run_id, fn _ ->
-        Map.merge(run, %{"status" => "preparing", "completedAt" => nil})
+      upsert(state, "run", run["id"], fn run ->
+        run
+        |> Map.drop(~w(queueHeld steersRunId unsent cutOffBy))
+        |> Map.merge(%{
+          "status" => "preparing",
+          "ordinal" => ordinal,
+          "queuePosition" => nil,
+          "completedAt" => nil,
+          "workspacePreparation" => strategy
+        })
       end)
 
+    changes = Enum.reject([waiting | shown ++ renumbered], &is_nil/1)
+    ready = applied(state, changes)
+
+    freed =
+      for queued <- queued_runs(ready),
+          do: upsert(ready, "run", queued["id"], &Map.put(&1, "queueHeld", false))
+
+    freed = Enum.reject(freed, &is_nil/1)
+    {changes ++ freed ++ renumber(applied(ready, freed)), :ok}
+  end
+
+  # The items of a run prepared before, as it is prepared again.
+  defp shown_again(state, run_id) do
     item =
       preparation(state, run_id, %{
         "status" => "running",
@@ -4596,14 +4633,17 @@ defmodule HalC2.Orchestration do
         "completedAt" => nil
       })
 
-    error = "turn-item:workspace-preparation-failure:#{run_id}"
-    resolved = {"turn-item", error, Patch.delete()}
+    [
+      item,
+      {"turn-item", "turn-item:workspace-preparation-failure:#{run_id}", Patch.delete()}
+    ]
+  end
 
-    freed =
-      for queued <- queued,
-          do: upsert(state, "run", queued["id"], &Map.put(&1, "queueHeld", false))
-
-    {Enum.reject([waiting, item, resolved | freed], &is_nil/1), :ok}
+  # A queued message that goes ahead for a run the user stopped shows as one a launch
+  # prepares (`prepare_run/4`).
+  defp taken_over(state, thread, run) do
+    message = StreamState.fetch(state, "message", run["userMessageId"]) || %{}
+    prepared_items(state, thread, run, message, Entities.now())
   end
 
   defp not_preparing(run_id), do: "Run #{run_id} is not awaiting workspace preparation."
@@ -5495,6 +5535,10 @@ defmodule HalC2.Orchestration do
   def dispatched(thread_id, command, {:ok, decided}) do
     case decided do
       status when status in [:queued, :sent] ->
+        {:ok, %{"sequence" => sequence(thread_id)}}
+
+      :awaits_worktree ->
+        HalC2.WorktreeSetup.awaited(thread_id)
         {:ok, %{"sequence" => sequence(thread_id)}}
 
       {:steer, run, message_id} ->
@@ -8179,6 +8223,16 @@ defmodule HalC2.Orchestration do
       else: :ok
   end
 
+  @no_worktree "This thread's worktree could not be set up. Retry the setup to run what waits for it."
+
+  # Why nothing in the thread's queue may start: the worktree that could not be made.
+  # One still being made holds nothing back for the user to resume.
+  defp awaited(state, thread_id) do
+    if AwaitedWorktree.missing?(state, StreamState.get(state, "thread")[thread_id]) and
+         not Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "preparing")),
+       do: @no_worktree
+  end
+
   # Why `queued-run.start` did not start `run_id` (`decide_next/3` said idle). The
   # named run is checked before any active turn: it may itself be that turn (the
   # queue started it, or a double click), and then it is not queued at all.
@@ -8209,6 +8263,9 @@ defmodule HalC2.Orchestration do
 
       Enum.any?(runs, &(&1["status"] in @active_statuses)) ->
         "Another turn started first, so the message stays queued. Steer the running turn with it instead."
+
+      AwaitedWorktree.missing?(state, thread) ->
+        @no_worktree
 
       true ->
         "Queued run #{run_id} is not queued."
@@ -8261,7 +8318,7 @@ defmodule HalC2.Orchestration do
     newest = runs |> Enum.filter(& &1["startedAt"]) |> Enum.max_by(& &1["ordinal"], fn -> nil end)
 
     if runnable?(thread) and match?(%{"status" => "completed"}, newest) and
-         not worktree_missing?(state, thread) do
+         not AwaitedWorktree.missing?(state, thread) do
       limited = limit_held(state, newest["providerInstanceId"] || "codex")
 
       for %{"queueHeld" => true, "id" => id} = run <- queued_runs(state),
@@ -8327,8 +8384,9 @@ defmodule HalC2.Orchestration do
     # unarchived and the queue resumed or another turn ends. A moving or moved
     # thread starts nothing here either: this is the transaction that starts a
     # run, so the guard cannot be raced by a move marked after an earlier
-    # caller's check (a refused promote's interrupt, say).
-    with true <- runnable?(thread),
+    # caller's check (a refused promote's interrupt, say). Nor does one whose worktree
+    # could not be made: the run would work in the project's own checkout.
+    with true <- runnable?(thread) and not AwaitedWorktree.missing?(state, thread),
          false <- Enum.any?(runs, &(&1["status"] in @active_statuses)),
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
@@ -8530,17 +8588,20 @@ defmodule HalC2.Orchestration do
 
       true ->
         {released, released_state} = release(state, thread, command)
+        awaits_worktree = AwaitedWorktree.missing?(state, thread)
 
         # A message the user queues while the queue stays held waits there, held too
-        # (`queue_run/5`), as does one queued after the thread's worktree could not be
-        # made: started, it would run in the project checkout.
-        if released == [] and queued_by_user?(command) and
-             (worktree_missing?(state, thread) or
+        # (`queue_run/5`). While the thread's worktree could not be made, any message
+        # does, whoever sent it and however: started, it would run in the project
+        # checkout (upstream #23618).
+        if awaits_worktree or
+             (released == [] and queued_by_user?(command) and
                 waits_held?(state, thread, command)) do
-          {[{"run", id, %{"s" => run}} | rest], result} =
+          {[{"run", id, %{"s" => run}} | rest], {:ok, :queued}} =
             queue_run(state, thread, runs, command, nil)
 
-          {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest], result}
+          {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest],
+           {:ok, if(awaits_worktree, do: :awaits_worktree, else: :queued)}}
         else
           case behind_ready_queue(released_state, thread, runs, command) do
             {changes, {:ok, _turn} = result} ->
@@ -8701,7 +8762,7 @@ defmodule HalC2.Orchestration do
   # (`limit_held/2`) stays held.
   defp release(state, thread, command) do
     released =
-      if sent_by_user?(command) and not worktree_missing?(state, thread) do
+      if sent_by_user?(command) and not AwaitedWorktree.missing?(state, thread) do
         limited = limit_held(state, message_instance(thread, command))
 
         for %{"queueHeld" => true, "id" => id} <- queued_runs(state),
@@ -8755,27 +8816,6 @@ defmodule HalC2.Orchestration do
       command["scheduledTaskId"] == nil and command["fromSteer"] != true and
       command["deliveryIntent"] not in ["steer", "restart"] and
       get_in(command, ["dispatchMode", "type"]) not in ["steer_active", "restart_active"]
-  end
-
-  # The thread was to work in a worktree of its own that could not be made, and
-  # still has none: what it was sent waits for one. Only since the last run that
-  # started: a thread the user went on with in the project checkout works there.
-  defp worktree_missing?(state, thread) do
-    {waiting, others} =
-      state
-      |> StreamState.list("run")
-      |> Enum.split_with(
-        &(get_in(&1, ["workspacePreparation", "type"]) == "worktree" and
-            &1["status"] in ~w(preparing failed cancelled interrupted))
-      )
-
-    last_started =
-      others
-      |> Enum.filter(& &1["startedAt"])
-      |> Enum.map(& &1["ordinal"])
-      |> Enum.max(fn -> 0 end)
-
-    thread["worktreePath"] == nil and Enum.any?(waiting, &(&1["ordinal"] > last_started))
   end
 
   # The delivery of a message whose turn moved on before it arrived.
@@ -9088,7 +9128,7 @@ defmodule HalC2.Orchestration do
 
     # The only workspace a run waits for is a worktree (a launch defers its start
     # for nothing else), so every prepared run carries it: a failure to make it
-    # holds what is queued behind the run (`fail_prepared/5`, `worktree_missing?/2`).
+    # holds what is queued behind the run (`fail_prepared/5`, `AwaitedWorktree.missing?/2`).
     run =
       Map.merge(run, %{
         "status" => "preparing",
@@ -9096,8 +9136,13 @@ defmodule HalC2.Orchestration do
         "workspacePreparation" => command["workspacePreparation"] || %{"type" => "worktree"}
       })
 
-    at = run["requestedAt"]
-    message_id = run["userMessageId"]
+    {[{"run", run_id, %{"s" => run}} | rest] ++
+       prepared_items(state, thread, run, command, run["requestedAt"]),
+     {:ok, {:prepared, run_id}}}
+  end
+
+  # The user's `message` on the thread, then the "Preparing workspace" item.
+  defp prepared_items(state, thread, %{"id" => run_id} = run, message, at) do
     ordinal = next_ordinal(state)
 
     ids = %{
@@ -9107,7 +9152,7 @@ defmodule HalC2.Orchestration do
       provider_thread: run["providerThreadId"]
     }
 
-    user_item = message_item(ids, message_id, ordinal, at, command, "turn_start")
+    user_item = message_item(ids, run["userMessageId"], ordinal, at, message, "turn_start")
 
     preparation =
       Entities.turn_item(
@@ -9123,11 +9168,10 @@ defmodule HalC2.Orchestration do
         }
       )
 
-    {[{"run", run_id, %{"s" => run}} | rest] ++
-       [
-         create("turn-item", user_item["id"], user_item),
-         create("turn-item", preparation["id"], preparation)
-       ], {:ok, {:prepared, run_id}}}
+    [
+      create("turn-item", user_item["id"], user_item),
+      create("turn-item", preparation["id"], preparation)
+    ]
   end
 
   defp preparation_item_id(run_id), do: "turn-item:workspace-preparation:#{run_id}"

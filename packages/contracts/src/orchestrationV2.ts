@@ -507,8 +507,19 @@ export const OrchestrationV2Run = Schema.Struct({
    * worktree that could not be set up holds it until they resume the queue or send.
    */
   queueHeld: Schema.optional(Schema.Boolean),
-  /** A run that set up the thread's worktree as it started. */
-  workspacePreparation: Schema.optional(Schema.Struct({ type: Schema.String })),
+  /**
+   * A run that set up the thread's worktree as it started, with what the launch asked for,
+   * so that the setup can be retried after a restart.
+   */
+  workspacePreparation: Schema.optional(
+    Schema.Struct({
+      type: Schema.String,
+      baseRef: Schema.optional(Schema.NullOr(Schema.String)),
+      branch: Schema.optional(Schema.NullOr(Schema.String)),
+      startFromOrigin: Schema.optional(Schema.NullOr(Schema.Boolean)),
+      fallbackBase: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    }),
+  ),
   /**
    * A queued user message's: whether its model is the user's pick. A pick gives way to
    * a later change of the thread's, and then the run names the thread's choice. Absent

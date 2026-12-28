@@ -332,7 +332,7 @@ Feature: Preparing a new thread's worktree
 
   # Upstream #23618: sending a fresh message after a stopped or failed worktree setup ran the
   # turn directly in the main project checkout instead of keeping the thread waiting for retry.
-  @backlog @mc
+  @mc
   Scenario: A message sent after a stopped or failed worktree setup waits instead of running in the main checkout
     Given a new worktree thread's setup was stopped or failed before the worktree was ready
     When the user sends a fresh message in that thread
