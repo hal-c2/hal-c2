@@ -33,6 +33,9 @@ interface Watched {
   holds: boolean;
   turn: number;
   checksState: "pending" | "passing";
+  /** What else the MC's row says of it. */
+  also?: Record<string, unknown>;
+  pullRequest?: { state?: string; notify?: string[] };
 }
 
 interface WatchWorld extends World {
@@ -47,8 +50,9 @@ const link = (thread: Watched) => ({
   source: "agent",
   linkedAt: at,
   stack: null,
+  ...(thread.pullRequest?.notify ? { notify: thread.pullRequest.notify } : {}),
   snapshot: {
-    state: "open",
+    state: thread.pullRequest?.state ?? "open",
     title: thread.title,
     headBranch: "fix",
     headSha: "head-0",
@@ -104,6 +108,7 @@ function row(thread: Partial<Watched> & Pick<Watched, "id" | "title">) {
     settledOverride: null,
     settledAt: null,
     deletedAt: null,
+    ...thread.also,
   };
 }
 
@@ -286,3 +291,69 @@ step("the thread keeps waiting for checks on the new head", async (ctx: WatchWor
   expect(listedRow(ctx, "Cart totals")?.thread.section).toBe("active");
   expect(completions(ctx)).toEqual(["Cart totals"]);
 });
+
+/** How each wait ends, by the thread it ends on: the MC drops the task (`check_waits`). */
+const ENDINGS: Record<string, Partial<Watched>> = {
+  "Checks finish": { checksState: "passing" },
+  "Watch ends": { pullRequest: { notify: [] } },
+  "Pull request merges": { pullRequest: { state: "merged" } },
+  "Pull request closes": { pullRequest: { state: "closed" } },
+  "Agent asks": {
+    also: {
+      status: "waiting",
+      activityRunStatus: "waiting",
+      pendingRuntimeRequest: { id: "request-1", kind: "user_input", createdAt: at },
+    },
+  },
+  "Run fails": { also: { status: "failed", activityRunStatus: "failed" } },
+};
+
+step(
+  "a thread whose agent ended its turn while watching a pull request",
+  async (ctx: WatchWorld) => {
+    await watch(
+      ctx,
+      Object.keys(ENDINGS).map((title, index) => ({
+        id: `t${index}`,
+        title,
+        number: 42 + index,
+        run: "running",
+        holds: true,
+        turn: 1,
+        checksState: "pending",
+      })),
+    );
+    for (const thread of ctx.watched!) thread.run = "completed";
+    await push(ctx);
+  },
+);
+
+step("checks are still running and nothing has woken it yet", (ctx: WatchWorld) => push(ctx));
+
+step(
+  "the thread stays in Working with a {string} status and does not settle by itself",
+  async (ctx: WatchWorld, status: string) => {
+    expect(status).toBe("Waiting");
+    for (const { title } of ctx.watched!) expectWaiting(ctx, title);
+    expect(await snapshot(ctx)).toContain("Waiting 1d 2h");
+    // A day later nothing was put away from here, and nothing said to be done.
+    expect(ctx.fake!.calls.filter(({ method }) => /settle/iu.test(method))).toEqual([]);
+    expect(completions(ctx)).toEqual([]);
+  },
+);
+
+step(
+  "it returns to the inbox when the checks finish, the watch ends, the pull request merges or closes, the agent asks a question, or the run fails",
+  async (ctx: WatchWorld) => {
+    for (const thread of ctx.watched!) {
+      Object.assign(thread, ENDINGS[thread.title], { holds: false });
+      await push(ctx);
+      const { section, statusLabel } = listedRow(ctx, thread.title)!.thread;
+      expect([thread.title, section]).toEqual([thread.title, "active"]);
+      expect(statusLabel ?? "").not.toContain("Waiting 1d");
+      // The others wait on.
+      const next = ctx.watched![ctx.watched!.indexOf(thread) + 1];
+      if (next) expectWaiting(ctx, next.title);
+    }
+  },
+);

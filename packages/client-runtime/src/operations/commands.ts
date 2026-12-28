@@ -1190,11 +1190,26 @@ export type UnlinkThreadPullRequestInput = Omit<
   "type" | "commandId"
 > &
   CommandMetadata;
+export type WatchThreadPullRequestInput = Omit<
+  Extract<OrchestrationV2Command, { type: "thread.pull-request-link.notify" }>,
+  "type" | "commandId"
+> &
+  CommandMetadata;
 export const linkThreadPullRequest = Effect.fn("EnvironmentCommands.linkThreadPullRequest")(
   function* (input: LinkThreadPullRequestInput) {
     return yield* dispatch({
       ...input,
       type: "thread.pull-request.link",
+      commandId: yield* allocateCommandId(input),
+    });
+  },
+);
+/** Which news of a linked pull request wakes the thread: null is every kind, none ends the watch. */
+export const watchThreadPullRequest = Effect.fn("EnvironmentCommands.watchThreadPullRequest")(
+  function* (input: WatchThreadPullRequestInput) {
+    return yield* dispatch({
+      ...input,
+      type: "thread.pull-request-link.notify",
       commandId: yield* allocateCommandId(input),
     });
   },

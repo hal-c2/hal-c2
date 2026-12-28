@@ -1080,25 +1080,30 @@ function workLeftRunning(
     workTitle(task) ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
   const others = left.filter((task) => !isCommand(task));
+  // Its description says what the thread does ("Watching pull request #42"), not what it waits on.
+  const watch =
+    awaited.length === 1 && awaited[0]!.taskType === "pull_request_watch" ? awaited[0]! : null;
   const rows = [
     ...(awaited.length === 0
       ? []
-      : workers
-        ? [workersLine(workers, ctx)]
-        : [
-            line(
-              styled(
-                chunk("◌ ", { fg: palette.accent }),
-                chunk(
-                  awaited.length === 1
-                    ? "Waiting on background task"
-                    : `Waiting on ${awaited.length} background tasks`,
-                  { fg: palette.text },
+      : watch
+        ? [line(styled(chunk(named(watch), { fg: palette.text })))]
+        : workers
+          ? [workersLine(workers, ctx)]
+          : [
+              line(
+                styled(
+                  chunk("◌ ", { fg: palette.accent }),
+                  chunk(
+                    awaited.length === 1
+                      ? "Waiting on background task"
+                      : `Waiting on ${awaited.length} background tasks`,
+                    { fg: palette.text },
+                  ),
+                  chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
                 ),
-                chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
               ),
-            ),
-          ]),
+            ]),
     ...left
       .filter(isCommand)
       .flatMap((task) => runningCommandLines(task, named(task), activities, ctx)),
