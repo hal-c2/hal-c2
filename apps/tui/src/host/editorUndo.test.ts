@@ -131,7 +131,7 @@ it("takes back an edit of the lines in one step, the caret staying in its word",
 });
 
 it("leaves the prompt alone when there is nothing to nest, or text is selected", async () => {
-  const { app, text } = await editor();
+  const { app } = await editor();
   await app.typeText("plain");
   expect(editAtPromptCursor(app.root, nestItem)).toBe(false);
   app.root.set("text", "1. a\n2. b");

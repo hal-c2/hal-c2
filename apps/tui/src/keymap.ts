@@ -480,10 +480,7 @@ const COMPOSE: KeymapLayer = {
   down: "approval.next",
   "ctrl+up": "composer.grow",
   "ctrl+down": "composer.shrink",
-  "ctrl+b": "composer.interactionMode.toggle",
-  tab: "composer.list.indent",
-  // Outside a nested list item it toggles, as ^B does.
-  "shift+tab": "composer.list.outdent",
+  "ctrl+b, shift+tab": "composer.interactionMode.toggle",
   "ctrl+o": "composer.runtimePicker.toggle",
   "ctrl+shift+m": "composer.modelPicker.toggle",
   "ctrl+shift+e": "composer.effortPicker.toggle",
@@ -525,6 +522,12 @@ export const KEYMAP_LAYERS = {
   },
   compose: COMPOSE,
   newThread: COMPOSE,
+  // Over the prompt's own layers. The host declines both outside a list, and the keys go on to
+  // what the prompt does with them.
+  promptList: {
+    tab: "composer.list.indent",
+    "shift+tab": "composer.list.outdent",
+  },
   userInput: {
     up: "userInput.previous",
     down: "userInput.next",
@@ -697,10 +700,7 @@ export const KEYMAP_LAYERS = {
     pagedown: "space.pageDown",
     "ctrl+up": "composer.grow",
     "ctrl+down": "composer.shrink",
-    "ctrl+b": "composer.interactionMode.toggle",
-    tab: "composer.list.indent",
-    // Outside a nested list item it toggles, as ^B does.
-    "shift+tab": "composer.list.outdent",
+    "ctrl+b, shift+tab": "composer.interactionMode.toggle",
     "ctrl+o": "composer.runtimePicker.toggle",
     "ctrl+shift+m": "composer.modelPicker.toggle",
     "ctrl+shift+e": "composer.effortPicker.toggle",

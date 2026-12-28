@@ -358,6 +358,7 @@ const DECLINABLE_ACTIONS = new Set([
   "composer.stash",
   "composer.list.indent",
   "composer.list.newLine",
+  "composer.list.outdent",
   "approval.approve",
   "approval.decline",
   "approval.reply",

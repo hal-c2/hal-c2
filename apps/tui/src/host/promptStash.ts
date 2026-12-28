@@ -71,7 +71,7 @@ export function filePromptStash(
       return names
         .filter((name) => ID.test(name))
         .sort()
-        .reverse()
+        .toReversed()
         .flatMap(load);
     },
     add: (prompt, images) => {

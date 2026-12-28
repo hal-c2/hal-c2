@@ -5704,9 +5704,7 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.list.newLine":
         return options.editAtCursor?.(newLineInList) ?? false;
       case "composer.list.outdent":
-        if (options.editAtCursor?.(liftItem)) return true;
-        toggleInteractionMode();
-        return true;
+        return options.editAtCursor?.(liftItem) ?? false;
       case "composer.interactionMode.toggle":
         toggleInteractionMode();
         return true;
