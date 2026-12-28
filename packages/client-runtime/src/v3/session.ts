@@ -1542,6 +1542,8 @@ export function makeV3Session(input: {
           WS_METHODS.deviceList,
           WS_METHODS.deviceConfigure,
           WS_METHODS.deviceTestHost,
+          WS_METHODS.deviceEasAccount,
+          WS_METHODS.deviceSimlockIdentity,
           WS_METHODS.deviceOpen,
           WS_METHODS.deviceClose,
           WS_METHODS.deviceShutdown,

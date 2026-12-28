@@ -1436,10 +1436,18 @@ defmodule HalC2.Orchestration.Recovery do
                true ->
                  nil
              end},
+            # The wakeup Claude scheduled went with its process.
             {"provider-thread",
-             &if(&1["status"] == "active",
-               do: Map.merge(&1, %{"status" => "idle", "updatedAt" => at})
-             )}
+             fn thread ->
+               thread =
+                 if thread["pendingBackgroundTasks"] in [nil, []],
+                   do: thread,
+                   else: BackgroundWork.put_wakeup(thread, false)
+
+               if thread["status"] == "active",
+                 do: Map.merge(thread, %{"status" => "idle", "updatedAt" => at}),
+                 else: thread
+             end}
           ],
           {id, entity} <- entities(state, kind),
           id not in left and entity["runId"] not in capturing,

@@ -12,6 +12,9 @@ defmodule HalC2.Acp.ClientTerminals.Output do
   # costs no more memory than its output.
   @chunk 64 * 1024
 
+  # Read and kept beyond the limit, so that a cut sees the escape sequence it lands in.
+  @margin 4 * 1024
+
   defstruct [:limit, total: 0, held: 0, full: :queue.new(), last: "", partial: %{}]
 
   @type t :: %__MODULE__{}
@@ -23,7 +26,7 @@ defmodule HalC2.Acp.ClientTerminals.Output do
   @spec add(t, atom, binary) :: t
   def add(out, stream, data) do
     data = Map.get(out.partial, stream, "") <> data
-    whole = byte_size(data) - unfinished(data)
+    whole = byte_size(data) - CommandTail.unfinished_character(data)
     <<text::binary-size(^whole), partial::binary>> = data
     put(%{out | partial: Map.put(out.partial, stream, :binary.copy(partial))}, text)
   end
@@ -37,16 +40,34 @@ defmodule HalC2.Acp.ClientTerminals.Output do
   @spec text(t) :: String.t()
   def text(out), do: newest(out, out.limit)
 
-  @doc "At most the last `bytes` of the output, from a whole character."
-  @spec newest(t, non_neg_integer) :: String.t()
-  def newest(out, bytes) do
+  @doc """
+  The output after its first `from` bytes, exactly as it goes on from there, so that it can
+  be added to what was read before. When that is more than `most` or the limit, the newest
+  part of it (`CommandTail.cut/2`).
+  """
+  @spec since(t, non_neg_integer, non_neg_integer) :: String.t()
+  def since(out, from, most) do
+    new = max(out.total - from, 0)
+
+    if new <= min(most, out.limit) do
+      text = gathered(out, new)
+      binary_part(text, byte_size(text) - new, new)
+    else
+      newest(out, most)
+    end
+  end
+
+  defp newest(out, bytes) do
     bytes = min(bytes, out.limit)
-    out.last |> gather(byte_size(out.last), out.full, bytes) |> CommandTail.cut(bytes)
+    out |> gathered(bytes + @margin) |> CommandTail.cut(bytes)
   end
 
   @doc "Whether output was dropped to stay within the limit."
   @spec truncated?(t) :: boolean
   def truncated?(out), do: out.total > out.limit
+
+  # At least the last `bytes` of the output, or all there is.
+  defp gathered(out, bytes), do: gather(out.last, byte_size(out.last), out.full, bytes)
 
   defp gather(newer, size, full, bytes) when size < bytes do
     case :queue.out_r(full) do
@@ -78,16 +99,8 @@ defmodule HalC2.Acp.ClientTerminals.Output do
   defp drop(out) do
     size = byte_size(:queue.get(out.full))
 
-    if out.held - size >= out.limit and out.held > size,
+    if out.held - size >= out.limit + @margin and out.held > size,
       do: drop(%{out | full: :queue.drop(out.full), held: out.held - size}),
       else: out
-  end
-
-  # How many bytes at the end start a character whose other bytes were not read yet.
-  defp unfinished(data) do
-    Enum.find(1..min(3, byte_size(data))//1, 0, fn back ->
-      rest = binary_part(data, byte_size(data) - back, back)
-      match?({:incomplete, "", _}, :unicode.characters_to_binary(rest))
-    end)
   end
 end

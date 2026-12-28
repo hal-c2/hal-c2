@@ -367,6 +367,142 @@ defmodule HalC2.ClaudeSubagentTest do
     assert World.await_stream(child, &(advisor_calls(&1) == ended))
   end
 
+  # The effort a call names is the subagent's from its start; its transcript, which may
+  # name another, is not asked (upstream #29651).
+  test "a subagent called with an effort keeps it", %{context: context, tmp_dir: dir} do
+    World.put_os_env("CLAUDE_CONFIG_DIR", dir)
+
+    for message <- [
+          assistant("p1", [
+            tool_use("agent-1", "Agent", %{
+              "prompt" => "Survey",
+              "effort" => "low",
+              "model" => "claude-opus-5-5"
+            })
+          ]),
+          task("task_started", %{"prompt" => "Survey", "task_type" => "local_agent"})
+        ],
+        do: claude_says(context, message)
+
+    transcript(context, dir, %{"effort" => "max", "model" => "claude-haiku-4-5"})
+    claude_says(context, user([result("agent-1", "Done")]))
+    claude_says(context, %{"type" => "result", "subtype" => "success"})
+    World.await_runs(context, @thread, ["completed"])
+
+    assert %{"model" => "claude-opus-5-5", "options" => options} = child_selection(context)
+    assert [%{"value" => "low"}] = Enum.filter(options, &(&1["id"] == "effort"))
+  end
+
+  # The reply may reach the transcript just after the task's end does (upstream #34848).
+  test "an effort written after the subagent ended is read once more", %{
+    context: context,
+    tmp_dir: dir
+  } do
+    World.put_os_env("CLAUDE_CONFIG_DIR", dir)
+    World.put_app_env(:claude_transcript_flush_ms, 3_600_000)
+
+    for message <- [
+          assistant("p1", [
+            tool_use("agent-1", "Agent", %{"prompt" => "Survey", "model" => "claude-opus-5-5"})
+          ]),
+          task("task_started", %{"prompt" => "Survey", "task_type" => "local_agent"}),
+          user([result("agent-1", "Done")]),
+          %{"type" => "result", "subtype" => "success"}
+        ],
+        do: claude_says(context, message)
+
+    World.await_runs(context, @thread, ["completed"])
+    refute Enum.any?(child_selection(context)["options"] || [], &(&1["id"] == "effort"))
+
+    transcript(context, dir, %{"effort" => "max", "model" => "claude-opus-5-5"})
+    [sub] = StreamState.list(World.stream(context, @thread), "subagent")
+    pid = runtime(context)
+
+    # The second look, which the runtime's timer asks for.
+    send(
+      pid,
+      {:subagent_transcript,
+       %{
+         sub: %{id: sub["id"], thread: sub["threadId"], child: sub["childThreadId"]},
+         what: :effort,
+         dir: dir,
+         session: :sys.get_state(pid).session_id,
+         task: "task-agent-1",
+         instance: "claudeAgent",
+         again: false
+       }}
+    )
+
+    _ = :sys.get_state(pid)
+    options = child_selection(context)["options"]
+    assert [%{"value" => "max"}] = Enum.filter(options, &(&1["id"] == "effort"))
+  end
+
+  test "a command left in the background goes on showing its output between turns, and keeps it",
+       %{context: context, tmp_dir: dir} do
+    World.put_app_env(:claude_output_poll_ms, 3_600_000)
+    pid = runtime(context)
+    root = Path.join(dir, "claude-#{File.stat!(dir).uid}")
+    :sys.replace_state(pid, &Map.put(&1, :output_root, root))
+    session = :sys.get_state(pid).session_id
+    folder = Path.join([root, "-work", session, "tasks"])
+    File.mkdir_p!(folder)
+    file = Path.join(folder, "task-bash.output")
+    File.write!(file, "one\n")
+    bash = %{"task_id" => "task-bash", "tool_use_id" => "bash-1"}
+
+    for message <- [
+          assistant("p1", [
+            tool_use("bash-1", "Bash", %{"command" => "make", "run_in_background" => true})
+          ]),
+          task("task_started", Map.merge(bash, %{"task_type" => "local_bash"})),
+          user([result("bash-1", "Command running in background with ID: task-bash")]),
+          %{"type" => "result", "subtype" => "success"}
+        ],
+        do: claude_says(context, message)
+
+    World.await_runs(context, @thread, ["completed"])
+
+    item = fn ->
+      World.stream(context, @thread)
+      |> StreamState.list("turn-item")
+      |> Enum.find(&(&1["type"] == "command_execution"))
+    end
+
+    %{"id" => id, "status" => "running"} = item.()
+    tail = fn -> HalC2.Orchestration.CommandTail.get(World.thread_id(context, @thread), id) end
+
+    [follower] = Map.values(:sys.get_state(pid).outputs)
+    File.write!(file, "two\n", [:append])
+    send(follower, :read)
+    _ = :sys.get_state(follower)
+    assert tail.() == "one\ntwo\n"
+
+    File.write!(file, "three\n", [:append])
+    ended = %{"status" => "completed", "summary" => "Build finished"}
+    claude_says(context, task("task_notification", Map.merge(bash, ended)))
+    _ = :sys.get_state(pid)
+    assert %{"status" => "completed", "output" => "one\ntwo\nthree\n"} = item.()
+    assert tail.() == nil
+    assert :sys.get_state(pid).outputs == %{}
+    refute Process.alive?(follower)
+  end
+
+  defp child_selection(context) do
+    [%{"childThreadId" => child}] = StreamState.list(World.stream(context, @thread), "subagent")
+    [thread] = child |> HalC2.Streams.state() |> StreamState.list("thread")
+    thread["modelSelection"]
+  end
+
+  # The transcript Claude keeps of the subagent, whose one reply says `said`.
+  defp transcript(context, dir, %{"effort" => effort, "model" => model}) do
+    session = :sys.get_state(runtime(context)).session_id
+    folder = Path.join([dir, "projects", "-work", session, "subagents"])
+    File.mkdir_p!(folder)
+    reply = %{"type" => "assistant", "effort" => effort, "message" => %{"model" => model}}
+    File.write!(Path.join(folder, "agent-task-agent-1.jsonl"), JSON.encode!(reply) <> "\n")
+  end
+
   defp advisor_calls(state) do
     for %{"type" => "dynamic_tool"} = item <-
           Enum.sort_by(StreamState.list(state, "turn-item"), & &1["ordinal"]),

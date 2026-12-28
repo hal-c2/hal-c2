@@ -1603,8 +1603,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
     TurnWatch.release(ids.run)
-    # A command the run left running has no more output to show.
-    CommandTail.drop_thread(state.thread_id)
+    # A command the run left running has no more output to show, unless it is Claude's
+    # background work.
+    background = for {_, %{item: %{id: id}}} <- Map.get(state, :work, %{}), do: id
+    CommandTail.drop_thread(state.thread_id, background)
 
     # The turn may have changed the checkout; clients watching it see the result.
     if cwd = state.turn.cwd do

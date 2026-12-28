@@ -166,6 +166,37 @@ defmodule HalC2.DevicesTest do
     refute_received {:DOWN, ^down, :process, _, _}
   end
 
+  # Exile monitors the hub's process for the server, which hears of a normal end that way
+  # as well: that is not a job that failed. The reader is held until the server has the exit
+  # status, as a hub it still has to stop is no longer monitored.
+  test "a hub that ends normally is not logged as a failed job" do
+    {:ok, %{"hostStatus" => "ready"}} = HalC2.Devices.configure(%{"enabled" => true})
+    %{proc: proc, reader: reader} = :sys.get_state(HalC2.Devices).hub_process
+    %{exit_ref: exit_ref, monitor_ref: monitor} = proc
+    server = Process.whereis(HalC2.Devices)
+    :erlang.suspend_process(reader)
+
+    exit =
+      {String.to_charlist(HalC2.Devices.hub_origin() <> "/fake/exit"), [], ~c"text/plain", ""}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :erlang.trace(server, true, [:receive])
+        {:ok, {{_, 200, _}, _, _}} = :httpc.request(:post, exit, [timeout: 5_000], [])
+        assert_receive {:trace, ^server, :receive, {^exit_ref, {:ok, _}}}, 5_000
+        _ = HalC2.Devices.state()
+        :erlang.resume_process(reader)
+
+        assert_receive {:trace, ^server, :receive, {:DOWN, ^monitor, :process, _, :normal}},
+                       5_000
+
+        :erlang.trace(server, false, [:receive])
+        _ = HalC2.Devices.state()
+      end)
+
+    refute log =~ "device job failed"
+  end
+
   # A hub can answer /readyz and exit before the server handles its job's result. The job
   # here is stood in for, its ready hub handed back once the hub's output has ended.
   test "a hub that exits before its job's result is handled is restarted, not ready" do
