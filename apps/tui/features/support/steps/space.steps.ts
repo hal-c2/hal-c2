@@ -48,7 +48,7 @@ import { fakeSpaceMc, FakeSpaceRefusal, type FakeSpaceMc } from "../fakeSpaceMc.
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
 import { mark } from "../projectsWorld.ts";
 import { chooseCommand, palette, selectThread } from "../threadUi.ts";
-import { message } from "../threadWorld.ts";
+import { recorded, message } from "../threadWorld.ts";
 import { findObject, pressKey, settle, typeText, type World } from "../world.ts";
 import { PNG } from "./composer.steps.ts";
 import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
@@ -4196,19 +4196,15 @@ step("its caption and address are shown in its place", (ctx: SpaceWorld) => {
 });
 
 step("nothing is fetched until the user asks to see it", async (ctx: SpaceWorld) => {
-  const fetched: string[] = [];
+  // Counted from the start: opening the page fetched nothing either.
+  const fetched = () => recorded(ctx, "getAttachmentImage").map(([, url]) => url);
   const image = Promise.withResolvers<ImagePreview | null>();
-  Object.assign(ctx.fake!.client, {
-    getAttachmentImage: (_id: string, url: string) => {
-      fetched.push(url);
-      return image.promise;
-    },
-  });
+  ctx.fake!.override("getAttachmentImage", () => image.promise);
   await selectRow(ctx, blockKey(ctx, "A cat"));
   await settle(ctx);
-  expect(fetched).toEqual([]);
+  expect(fetched()).toEqual([]);
   await press(ctx, "Enter");
-  expect(fetched).toEqual([WEB_IMAGE]);
+  expect(fetched()).toEqual([WEB_IMAGE]);
   expect(pane(ctx).message).toContain("Loading image");
   image.resolve({
     source: new Uint8Array([1]),

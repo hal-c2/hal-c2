@@ -37,7 +37,7 @@ export function pageSections(
         id: opening.id,
         endId: block.id,
         summary: opening.text,
-        open: chosen.get(opening.id) ?? /^<details open>/.test(opening.marker ?? ""),
+        open: chosen.get(opening.id) ?? (opening.marker ?? "").startsWith("<details open>"),
       };
       at.set(opening.id, section);
       at.set(block.id, section);

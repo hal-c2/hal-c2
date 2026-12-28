@@ -3,7 +3,7 @@
 // older revision becomes, and what a table is after one edit.
 import type { SpaceAuthor } from "@hal-c2/contracts";
 
-// oxlint-disable-next-line typescript/no-explicit-any -- The wire's shapes, as the fake MC holds them.
+// The wire's shapes, as the fake MC holds them.
 type Entity = Record<string, any>;
 type Refuse = (reason: string, message: string) => never;
 

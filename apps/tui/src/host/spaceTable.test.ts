@@ -34,7 +34,7 @@ describe("a place picked in a table that changed meanwhile", () => {
   });
 
   test("is not guessed once the columns changed", () => {
-    const swapped = TABLE.map((row) => [...row].reverse());
+    const swapped = TABLE.map((row) => row.toReversed());
     expect(findCell(TABLE, swapped, 1, 0)).toBeNull();
     expect(findColumn(TABLE, swapped, 0)).toBe(1);
     expect(findRow(TABLE, [], 1)).toBeNull();
