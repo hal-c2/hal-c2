@@ -1140,7 +1140,16 @@ export function createHost(options: HostOptions): Host {
   const addProject = createAddProjectController({
     client,
     store,
-    currentProjectCwd: () => {
+    // The other machines are reached through the MC this client is paired with.
+    machines: () => {
+      if (offline()) return [];
+      const listed = store.getState().shell?.machines ?? [];
+      return listed.length === 0
+        ? [{ id: null, label: "" }]
+        : listed.filter((machine) => machine.online);
+    },
+    openConnections: () => dispatch("settings.environments"),
+    currentProject: () => {
       const current = store.getState();
       const selection = current.selection;
       const projectId =
@@ -1149,9 +1158,7 @@ export function createHost(options: HostOptions): Host {
           : selection?.kind === "thread"
             ? current.shell?.threads.find((thread) => thread.id === selection.id)?.projectId
             : soleProjectScope(current);
-      return (
-        current.shell?.projects.find((project) => project.id === projectId)?.workspaceRoot ?? null
-      );
+      return current.shell?.projects.find((project) => project.id === projectId) ?? null;
     },
     // Pending the settings key: new paths start in the home folder.
     baseDirectory: () => null,
