@@ -63,7 +63,7 @@ Feature: Preparing a new thread's worktree
 
   # Upstream #29781: the rollback removed the worktree but kept the branch it had created, and
   # the leftover name pushed the next launch to a "-1" suffix.
-  @backlog @mc
+  @mc
   Scenario Outline: A setup that is <ended> deletes the branch it created
     Given the setup created a new branch for "Cart totals"
     When the setup is <ended> before the agent starts
@@ -296,7 +296,7 @@ Feature: Preparing a new thread's worktree
 
   # Upstream #34781: a new worktree thread started the agent before the generated branch rename
   # finished, so the agent ran on the temporary branch name.
-  @backlog @mc
+  @mc
   Scenario: A new worktree thread's agent starts on its renamed branch
     Given the user starts a new worktree thread whose generated branch name is "fix/cart-rounding"
     When workspace preparation runs
@@ -325,14 +325,14 @@ Feature: Preparing a new thread's worktree
     Then completed setup stays hidden throughout the replacement turn
 
   # Upstream #34452: a worktree launch from a missing base branch names the branch.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A failed worktree launch identifies the missing base branch
     When the user starts a new worktree thread from the missing branch "release-old"
     Then the launch error says the base branch "release-old" was not found
 
   # Upstream #23618: sending a fresh message after a stopped or failed worktree setup ran the
   # turn directly in the main project checkout instead of keeping the thread waiting for retry.
-  @backlog @mc
+  @mc
   Scenario: A message sent after a stopped or failed worktree setup waits instead of running in the main checkout
     Given a new worktree thread's setup was stopped or failed before the worktree was ready
     When the user sends a fresh message in that thread
@@ -341,7 +341,7 @@ Feature: Preparing a new thread's worktree
 
   # Upstream #34894: if a worktree directory lost its .git checkout file on disk, sending a turn
   # failed instead of recreating the worktree, and archive cleanup risked removing non-git folders.
-  @backlog @mc
+  @mc
   Scenario: Sending a turn recreates a worktree folder that lost its checkout while archive keeps non-git leftovers safe
     Given a worktree thread's folder on disk lost its ".git" checkout metadata
     When the user sends a turn in that thread

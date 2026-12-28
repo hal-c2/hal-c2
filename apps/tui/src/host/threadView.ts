@@ -34,6 +34,8 @@ import { type CommandOutput, parseCommandOutput, parseToolResult } from "../comm
 import { clip, oneLine, wrapCells } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
+import { drawnMessageText } from "../orchestrationV2Adapter.ts";
+import { otherLabel, sentByOther } from "../sentByOthers.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
   type UserInputQuestion,
@@ -44,6 +46,9 @@ import type { AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
 import type { DraftFile } from "./draft.ts";
 import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
+import { createAutomationTitles } from "./automationTitles.ts";
+import { findAll } from "./findText.ts";
+import { openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import { imageGroup, type ImageGroup } from "./toolImages.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -544,6 +549,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shellThread = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId) ?? null;
   const threadTitle = (threadId: string) => shellThread(threadId)?.title ?? null;
+  const automations = createAutomationTitles({ client, changed: () => publishTimeline() });
   /** The threads the timeline names by title: a rename or archive of one of those redraws. */
   const namedThreads = new Set<string>();
   const openableTitle = (threadId: string) => {
@@ -653,7 +659,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       childRequest(),
       woke(),
       [...linkedUrls].map(linkLabel),
-      [...namedThreads].map(openableTitle),
+      [...namedThreads].map((id) => [threadTitle(id), openableTitle(id)]),
     ]);
   /** The code blocks and tables wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
@@ -725,7 +731,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       view,
       openTurns: interruptedTurns,
       copied,
-      threadTitle,
+      threadTitle: (threadId) => {
+        namedThreads.add(threadId);
+        return threadTitle(threadId);
+      },
+      automations,
       openableTitle: (threadId) => {
         namedThreads.add(threadId);
         return openableTitle(threadId);
@@ -849,6 +859,86 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         message.role === "assistant" && !message.streaming && message.text.trim().length > 0,
     ) ?? null;
 
+  /** The keyboard's way to what automations and other agents sent, and to what an opened one offers. */
+  const othersCommands = (): PaletteCommand[] => {
+    const named = (detail?.messages ?? []).flatMap((message) => {
+      const sender = sentByOther(message);
+      if (!sender) return [];
+      const label = otherLabel(
+        sender,
+        titleOfSender(sender, { threadTitle, automations }),
+        drawnMessageText(message),
+      );
+      const title = [label.name, label.detail].filter((part) => part !== "").join(" · ");
+      return [{ message, sender, title: clip(title, 80) }];
+    });
+    if (named.length === 0) return [];
+    // The one opened last.
+    const opened = [...view.expandedMessages]
+      .flatMap((id) => named.find(({ message }) => message.id === id) ?? [])
+      .at(-1);
+    const automation = opened ? openAutomation(opened.sender, { automations }) : null;
+    return [
+      {
+        id: "others-open",
+        title: "Open a message from an automation or agent…",
+        keywords: "unfold expand scheduled task sender",
+        action: "palette.submenu",
+        options: () =>
+          named.toReversed().map(({ message, title }) => ({
+            title,
+            hint: relativeTime(message.createdAt),
+            action: "timeline.message.show",
+            payload: { id: message.id },
+          })),
+      },
+      ...(opened
+        ? [
+            {
+              id: "others-fold",
+              title: `Fold message: ${opened.title}`,
+              keywords: "close collapse",
+              action: "timeline.message.toggle",
+              payload: { id: opened.message.id },
+            },
+            {
+              id: "others-copy",
+              title: `Copy message: ${opened.title}`,
+              keywords: "clipboard prompt",
+              action: "timeline.copy",
+              payload: {
+                key: `${opened.message.id}:message`,
+                text: drawnMessageText(opened.message),
+                label: "Message",
+              },
+            },
+          ]
+        : []),
+      ...(opened && automation
+        ? [
+            {
+              id: "others-automation",
+              title: `Open automation: ${opened.title}`,
+              keywords: "scheduled task",
+              action: "section.open",
+              payload: automation,
+            },
+          ]
+        : []),
+      ...(opened?.sender.kind === "agent" && opened.sender.threadId !== null
+        ? [
+            {
+              id: "others-thread",
+              title: `Open thread: ${opened.title}`,
+              keywords: "sender agent",
+              action: "link.open",
+              payload: { url: senderThreadLink(opened.sender.threadId) },
+            },
+          ]
+        : []),
+    ];
+  };
+
   const paletteCommands = (): PaletteCommand[] => [
     ...(viewedThreadId !== null
       ? [
@@ -882,6 +972,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           },
         ]
       : []),
+    ...othersCommands(),
   ];
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
@@ -1209,10 +1300,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
   };
 
-  const markOf = ({ entryId, query, occurrence }: FoundMatch): TimelineMark => ({
-    messageId: entryId,
-    place: { query, occurrence },
-  });
+  const markOf = ({ entryId, query, occurrence }: FoundMatch): TimelineMark => {
+    // The MC counts the matches in the prefix an older one wrote too, which is not drawn.
+    const message = detail?.messages.find(({ id }) => id === entryId);
+    const sender = message ? sentByOther(message) : null;
+    const prefix = sender?.kind === "automation" ? sender.prefix : "";
+    const drawn = occurrence - (prefix === "" ? 0 : findAll(prefix, query).count);
+    return { messageId: entryId, place: drawn < 0 ? null : { query, occurrence: drawn } };
+  };
 
   const showMatch = (match: FoundMatch): boolean => {
     if (showRow(isMessage(match.entryId), markOf(match))) return true;
@@ -2056,6 +2151,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishRevert();
   };
 
+  /** "Edit from here" on one message: the picker at it, asking. */
+  const editFrom = (id: string) => {
+    const index = editable().findIndex((message) => message.id === id);
+    if (index < 0) return;
+    openEdit();
+    revertIndex = index;
+    confirmEdit();
+  };
+
   const confirmEdit = () => {
     const list = editable();
     const message = list[revertIndex];
@@ -2562,6 +2666,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       if (!next.detail) publishTimeline();
     }
 
+    automations.follow(
+      next,
+      next.detail?.messages.some((message) => sentByOther(message)?.kind === "automation") ?? false,
+    );
+
     if (prev && prev.detail === next.detail && prev.threadPage === next.threadPage) {
       if (diff.open && callFacts() !== shownCall) publishDiff();
       // The error and Waiting come from the shell row, which changes without the thread.
@@ -2831,6 +2940,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.message.toggle":
         setView({ expandedMessages: toggled(view.expandedMessages, String(field(payload, "id"))) });
         return true;
+      case "timeline.message.show":
+        showRow(isMessage(String(field(payload, "id"))), null);
+        return true;
       case "timeline.files.toggleDir":
         toggleDir(Number(field(payload, "turnCount")), String(field(payload, "path")));
         return true;
@@ -2974,6 +3086,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "checkpoint.edit.open":
         openEdit();
         return true;
+      case "checkpoint.edit.message":
+        editFrom(String(field(payload, "id")));
+        return true;
       case "checkpoint.edit.files":
         editFiles = !editFiles;
         publishRevert();
@@ -3077,6 +3192,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     },
     dispose: () => {
       child?.stop();
+      automations.dispose();
       if (copiedTimer) clearTimeout(copiedTimer);
       dropCommandOutputs();
       stopDiagrams();

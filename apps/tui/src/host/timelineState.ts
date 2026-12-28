@@ -21,6 +21,8 @@ import {
 } from "../orchestrationV2Adapter.ts";
 import { awaitedWorkers, type TuiBackgroundTask, workedMs } from "../subagents.ts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
+import { type Burst, burstAt } from "../messageBursts.ts";
+import { sentByOther } from "../sentByOthers.ts";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
@@ -87,7 +89,9 @@ import {
   type WorkLogEntry,
 } from "../worklog.ts";
 import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews.ts";
+import type { AutomationTitles } from "./automationTitles.ts";
 import type { OutgoingRow } from "./composerState.ts";
+import { otherActions, otherHeader, partsWidth, titleOfSender } from "./othersMessage.ts";
 import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
 import { agentTitle } from "./agentsState.ts";
@@ -405,6 +409,8 @@ export interface TimelineInput {
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
   readonly marked?: TimelineMark | null;
+  /** The automations that wrote into the thread, by the names they have now. */
+  readonly automations?: Pick<AutomationTitles, "title" | "environmentId"> | undefined;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
@@ -653,6 +659,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     limitedTurn: input.error?.usageLimit ? (detail.latestTurn?.turnId ?? null) : null,
     agentName: input.agentName ?? "the agent",
     marked: input.marked ?? null,
+    automations: input.automations ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
@@ -722,7 +729,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
       ),
     );
   }
-  for (const row of rows.slice(window.start, window.end)) pushRow(items, row, ctx);
+  for (let at = window.start; at < window.end; at += 1) {
+    pushRow(items, rows[at]!, ctx, burstAt(rows, at));
+  }
   if (!showingLatest) {
     items.push(
       item(
@@ -1316,6 +1325,7 @@ interface RowContext {
   readonly limitedTurn: string | null;
   readonly agentName: string;
   readonly marked: TimelineMark | null;
+  readonly automations: Pick<AutomationTitles, "title" | "environmentId"> | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
@@ -1397,6 +1407,18 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
     return "Originally queued, then promoted to steer the active turn";
   }
   return null;
+}
+
+/** How a message reached the agent, or what its steer still waits for. */
+function sentMarker(message: object, agentName: string): string | null {
+  const { steerPending, steerWaiting, intent } = message as {
+    readonly steerPending?: boolean;
+    readonly steerWaiting?: boolean;
+    readonly intent?: TuiMessageIntent;
+  };
+  if (steerPending) return `Waiting for ${agentName} to take this steer`;
+  if (steerWaiting) return `Waiting for ${agentName} to read this steer`;
+  return intentMarker(intent);
 }
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
@@ -1556,7 +1578,7 @@ const drawnWidth = ({ text, tiles }: TimelineLine): number =>
     ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
     : Bun.stringWidth(plainText(text));
 
-function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
+function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext, burst: Burst): void {
   if (row.kind === "notice") {
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
     return;
@@ -1566,7 +1588,7 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
     return;
   }
   if (row.kind !== "turn-fold") {
-    pushFoldable(items, row, ctx);
+    pushFoldable(items, row, ctx, null, burst);
     return;
   }
   const expanded = ctx.view.expandedFolds.has(row.id) !== ctx.openTurns.has(row.turnId);
@@ -1617,8 +1639,13 @@ function pushMissing(items: TimelineItem[], missing: number, ctx: RowContext): v
 /** An extension's notification on its own: every line of it, wrapped under its mark. */
 function noticeLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
   const message = typeof entry.item?.message === "string" ? entry.item.message : entry.label;
+  // MCs between #4267 and `tone` saved a warning as the notice's level.
+  const warns = entry.item?.tone === "warning" || entry.item?.level === "warning";
+  const mark = warns
+    ? chunk("⚠ ", { fg: ctx.palette.warning })
+    : chunk("• ", { fg: ctx.palette.dim });
   return wrapCells(message, Math.max(1, ctx.width - 2)).map((text, index) =>
-    line(styled(chunk(index === 0 ? "• " : "  ", { fg: ctx.palette.dim }), chunk(text))),
+    line(styled(index === 0 ? mark : chunk("  "), chunk(text))),
   );
 }
 
@@ -1631,6 +1658,7 @@ function pushFoldable(
   row: FoldableRow,
   ctx: RowContext,
   settled: { readonly startsOpen: boolean } | null = null,
+  burst: Burst | null = null,
 ): void {
   const { palette, width } = ctx;
   if (row.kind === "work") {
@@ -1664,6 +1692,17 @@ function pushFoldable(
     // MessagesTimeline's bubble: its longest line plus chrome, at most some 80% of
     // the column, and wide enough for an attachment's label, link and preview.
     const maxBubble = Math.max(8, Math.round(width * 0.8));
+    // The agent was given nothing from above this line.
+    if ((message as { startsSession?: boolean }).startsSession)
+      items.push(
+        item(
+          `${row.id}:session`,
+          "notice",
+          width,
+          [line(styled(chunk(ruled("New session", width), { fg: palette.dim })))],
+          { marginTop: 1 },
+        ),
+      );
     const longest = rawBody
       .split("\n")
       .reduce((max, text) => Math.max(max, Bun.stringWidth(text)), 1);
@@ -1683,22 +1722,52 @@ function pushFoldable(
           )
         : 1;
     // A message another agent sent says which thread it came from, and opens it.
-    const senderThreadId = (message as { senderThreadId?: string }).senderThreadId;
+    const other = sentByOther(message);
+    const senderThreadId = other
+      ? undefined
+      : (message as { senderThreadId?: string }).senderThreadId;
     const sender = senderThreadId
       ? `↩ from ${ctx.threadTitle(senderThreadId) ?? "another agent"}`
       : null;
-    // A message HAL-C2 sent the agent itself says so.
-    const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
+    // A message HAL-C2 sent the agent itself says so; an automation's is named by its line.
+    const byHalC2 =
+      !other && (message as { sentByHalC2?: boolean }).sentByHalC2
+        ? queued
+          ? "Sent by HAL-C2"
+          : "↩ from HAL-C2"
+        : null;
     const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
-    const marker = (message as { steerPending?: boolean }).steerPending
-      ? `Waiting for ${ctx.agentName} to take this steer`
-      : intentMarker((message as { intent?: TuiMessageIntent }).intent);
+    const steer = message as { steerPending?: boolean; steerWaiting?: boolean };
+    const marked = sentMarker(message, ctx.agentName);
+    // Of steers sent back to back, only the first says so; one still waiting says that.
+    const repeats =
+      burst?.after != null &&
+      !steer.steerPending &&
+      !steer.steerWaiting &&
+      sentMarker(burst.after, ctx.agentName) === marked;
+    const marker = repeats ? null : marked;
     const outgoing = (message as { outgoing?: OutgoingRow }).outgoing;
-    const canCollapse = shouldCollapseUserMessage(rawBody);
+    const canCollapse = other === null && shouldCollapseUserMessage(rawBody);
     const expanded = ctx.view.expandedMessages.has(message.id);
+    // What an automation or another agent sent is one line until it is opened.
+    const header = other
+      ? otherHeader(
+          {
+            id: message.id,
+            sender: other,
+            title: titleOfSender(other, ctx),
+            text: sent.words,
+            attachments: images.length,
+            open: expanded,
+          },
+          maxBubble - 4,
+          palette,
+        )
+      : null;
+    const actions = other && expanded ? otherActions(message, other, queued != null, ctx) : null;
     const toggle = expanded ? "⌃ Show less" : "⌄ Show full message";
     const bubbleWidth = Math.max(
       attachmentMinWidth,
@@ -1708,6 +1777,8 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
+          header ? drawnWidth(header) : 0,
+          actions ? partsWidth(actions) : 0,
           byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
@@ -1716,6 +1787,23 @@ function pushFoldable(
         ) + 4,
       ),
     );
+    if (header && !expanded) {
+      const above = [
+        ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
+        ...(steer.steerPending || steer.steerWaiting
+          ? [line(styled(chunk(marker!, { fg: palette.dim })))]
+          : []),
+      ];
+      const folded = Math.max(drawnWidth(header), ...above.map(partsWidth)) + 4;
+      items.push(
+        item(row.id, "message", Math.min(width, folded), [...above, header], {
+          align: "right",
+          boxed: true,
+          marginBottom: 1,
+        }),
+      );
+      return;
+    }
     const innerWidth = Math.max(1, bubbleWidth - 4);
     // What stands around right-to-left words stands on their side.
     const written = [body, ...quotes.map(({ text }) => text)]
@@ -1747,6 +1835,7 @@ function pushFoldable(
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
       ...(outgoing ? [outgoingLine(outgoing, innerWidth, palette)] : []),
+      ...(header ? [header] : []),
       ...(sender && senderThreadId
         ? [
             line(styled(chunk(sender, { fg: palette.dim })), "thread.open", {
@@ -1762,17 +1851,6 @@ function pushFoldable(
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
-    // The agent was given nothing from above this line.
-    if ((message as { startsSession?: boolean }).startsSession)
-      items.push(
-        item(
-          `${row.id}:session`,
-          "notice",
-          width,
-          [line(styled(chunk(ruled("New session", width), { fg: palette.dim })))],
-          { marginTop: 1 },
-        ),
-      );
     items.push(
       item(
         row.id,
@@ -1790,6 +1868,7 @@ function pushFoldable(
           ...head,
           ...shown,
           ...quoted,
+          ...(actions ? [actions] : []),
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1801,7 +1880,7 @@ function pushFoldable(
         {
           align: "right",
           boxed: !onlyImages,
-          marginTop: 1,
+          marginTop: burst?.after ? 0 : 1,
           // Under the border and what stands above the text.
           ...(markedRow === null
             ? {}
@@ -1821,7 +1900,7 @@ function pushFoldable(
     items.push(
       item(`stamp:${message.id}`, "stamp", Bun.stringWidth(plainText(stamp.text)), [stamp], {
         align: "right",
-        marginBottom: 1,
+        marginBottom: burst?.continues ? 0 : 1,
       }),
     );
     return;

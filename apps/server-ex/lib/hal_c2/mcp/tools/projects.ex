@@ -89,8 +89,9 @@ defmodule HalC2.Mcp.Tools.Projects do
   end
 
   def run("hal_c2_worktree_list", args, %{row: me}) do
-    with %{} = project <- project_row(me["projectId"]) || not_found() do
-      HalC2.Vcs.list_refs(Map.put(args, "cwd", me["worktreePath"] || project["workspaceRoot"]))
+    with %{} = project <- project_row(me["projectId"]) || not_found(),
+         {:ok, cwd} <- checkout(me["worktreePath"], project["workspaceRoot"]) do
+      HalC2.Vcs.list_refs(Map.put(args, "cwd", cwd))
     end
   end
 
@@ -411,6 +412,25 @@ defmodule HalC2.Mcp.Tools.Projects do
          }) do
       {:ok, _} -> %{"status" => "scheduled", "delivery" => "queue_after_active"}
       {:error, reason} -> %{"status" => "failed", "detail" => inspect(reason)}
+    end
+  end
+
+  # Where a thread's branches are read: its worktree, or the project's folder once storage
+  # cleanup removed that (upstream #29645). A folder that cannot be looked at may still
+  # hold the worktree, so it is an error.
+  defp checkout(nil, root), do: {:ok, root}
+
+  defp checkout(worktree, root) do
+    case File.ls(worktree) do
+      {:ok, _} ->
+        {:ok, worktree}
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        {:ok, root}
+
+      {:error, reason} ->
+        {:error, "operation_failed",
+         "Could not look at the thread's worktree folder: #{:file.format_error(reason)}."}
     end
   end
 

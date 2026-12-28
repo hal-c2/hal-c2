@@ -77,6 +77,7 @@ function limitsPage(
     restingMode: () => "compose",
     pane: () => ({ width: 200, rows: 60 }),
     copyToClipboard: undefined,
+    openThread: () => {},
     now: () => NOW,
     publish: (next) => {
       state = next;

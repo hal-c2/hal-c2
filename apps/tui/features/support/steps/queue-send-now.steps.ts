@@ -139,6 +139,52 @@ step(
   },
 );
 
+// --- A message that went back to the queue ------------------------------------------------
+
+step(
+  "the user sent {string} now from the queue and it went back to the queue",
+  async (ctx: World, text: string) => {
+    await queue(ctx, [text], true, false);
+    await sendNow(ctx, text);
+    expect(
+      timeline(ctx)
+        .items.flatMap((item) => item.lines)
+        .map(isQueuedRow),
+    ).not.toContain(true);
+    // The steer did not reach the agent, so the MC has the message wait again.
+    await updateThread(ctx, (detail) => ({
+      ...detail,
+      messages: detail.messages.map((m) =>
+        m.text === text
+          ? ({ ...m, queued: { runId: runOf(text), position: 1, held: false } } as typeof m)
+          : m,
+      ),
+    }));
+    expect(labels(ctx, text)).toEqual(["⏩ Send now", "✎ Edit", "✕ Remove"]);
+  },
+);
+
+step("the user sends {string} now again", async (ctx: World, text: string) => {
+  await sendNow(ctx, text);
+});
+
+const isQueuedRow = (row: TimelineState["items"][number]["lines"][number]) =>
+  shownText(row.text).startsWith("⏸ queued");
+
+step(
+  "{string} is shown once in the conversation and no longer in the queue",
+  async (ctx: World, text: string) => {
+    // Both times the MC was asked for this message and nothing else.
+    expect(callsTo(ctx, "sendQueuedNow").map((call) => call.args.slice(1))).toEqual([
+      [runOf(text), "turn-live"],
+      [runOf(text), "turn-live"],
+    ]);
+    const rows = timeline(ctx).items.flatMap((item) => item.lines);
+    expect(rows.filter((row) => shownText(row.text) === text)).toHaveLength(1);
+    expect(rows.filter(isQueuedRow)).toEqual([]);
+  },
+);
+
 // --- Editing a queued message in place ---------------------------------------------------
 
 /** Saves of an edit the MC has not answered yet, oldest first. */

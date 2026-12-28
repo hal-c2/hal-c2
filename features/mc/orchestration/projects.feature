@@ -152,7 +152,7 @@ Feature: Projects on an MC
     And "~/code/other" belongs to project "outer"
 
   # Upstream #31661: t3 project add brings back an archived project instead of refusing it.
-  @backlog @mc
+  @mc
   Scenario: Adding an archived folder from the command line restores its project
     Given the folder belongs to an archived project
     When the user adds that folder again from the command line
@@ -274,7 +274,7 @@ Feature: Projects on an MC
       Then project "p1" is a checkout of that repository rooted at "~/code/app"
 
     # Legacy: apps/server/src/project/ProjectEnrichmentService.ts
-    @mc @backlog
+    @mc
     Scenario: Repository and icon lookups never hold up the project list
       Given many projects were added whose checkouts are slow to inspect
       When a client reads the project list
@@ -390,7 +390,7 @@ Feature: Projects on an MC
 
   # Upstream #32359: a project's repository read as none once a minute while it refreshed, so it
   # split out of its repository's group.
-  @backlog @mc
+  @mc
   Scenario: A project keeps its repository while the MC checks it again
     Given project "p1" is a checkout of "github.com/acme/shop"
     When the MC is checking the repository again
@@ -408,7 +408,7 @@ Feature: Projects on an MC
   # Upstream #35005: when a repository has a single default remote set via "gh repo set-default"
   # (remote.<name>.gh-resolved = base), project repository identity now prefers it ahead of
   # upstream and origin.
-  @backlog @mc
+  @mc
   Scenario: Repository identity follows the default remote chosen with gh repo set-default
     Given a project repository has both an "origin" fork remote and a single remote configured as the gh default base
     When the MC resolves the project's repository identity
@@ -416,7 +416,7 @@ Feature: Projects on an MC
 
   # Upstream #35080: Git remote URLs containing spaces (such as Azure DevOps project names)
   # failed URL parsing and left the project with no repository identity.
-  @backlog @mc
+  @mc
   Scenario: A project whose Git remote URL contains spaces resolves its repository identity
     Given a project repository has a Git remote URL whose path contains a space
     When the MC resolves the project's repository identity
@@ -425,7 +425,7 @@ Feature: Projects on an MC
     # Upstream #21574: repository identity also resolves gh-resolved OWNER/REPO marks to the
     # matching fetch remote on that host, keeping upstream/origin/alphabetical fallback when
     # missing, ambiguous, or unmatched.
-    @backlog @mc
+    @mc
     Scenario: Repository identity resolves a gh-resolved OWNER/REPO remote and falls back when unmatched
       Given a fork checkout with remotes "origin" and "upstream" has remote.origin.gh-resolved set to "octocat/shop"
       When the MC resolves the project repository identity

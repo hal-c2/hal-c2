@@ -206,7 +206,23 @@ interface Session {
    * one still being sent, or one recovering from a run an earlier process left behind.
    */
   stopped: boolean;
+  /**
+   * The text of a prompt stopped before Cursor finished it. Cursor drops a cancelled run
+   * from the agent's history, so the next message carries it (upstream #32583).
+   */
+  interrupted: string | undefined;
 }
+
+/** `asked`, with the interrupted request it follows. A slash command stays first. */
+const withInterrupted = (asked: string, interrupted: string | undefined): string => {
+  if (!interrupted) return asked;
+  const request =
+    "Your previous turn was interrupted and is missing from your history. " +
+    `Some of its work may already be done. Its request was:\n\n${interrupted}`;
+  return asked.trimStart().startsWith("/")
+    ? `${asked}\n\n${request}`
+    : `${request}\n\nThe new message, which may continue or change that request:\n\n${asked}`;
+};
 
 export function makeCursorAcp(input: {
   readonly sdk: CursorSdk;
@@ -269,8 +285,8 @@ export function makeCursorAcp(input: {
    * The model catalog, time-boxed: a refused key and a free-plan account are
    * answers about the sign-in, a hang or a network failure is the catalog's.
    */
-  const catalog = async (key: string, stored: boolean, clearOnFree = true) => {
-    const timeoutMs = input.catalogTimeoutMs ?? 10_000;
+  const catalog = async (key: string, stored: boolean, clearOnFree = true, longerMs = 0) => {
+    const timeoutMs = Math.max(input.catalogTimeoutMs ?? 10_000, longerMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const models = await Promise.race([
@@ -407,11 +423,20 @@ export function makeCursorAcp(input: {
   /**
    * The model picker's options. A `probe` asks for a list that timed out once more, since
    * one slow answer is no outage (upstream #34553); a thread's session never waits twice.
+   * It waits `longerMs` where the user gave Cursor's checks longer (upstream #33275).
    */
-  const modelOption = async (key: string, current: string, stored: boolean, probe: boolean) => {
-    const first = await catalog(key, stored);
+  const modelOption = async (
+    key: string,
+    current: string,
+    stored: boolean,
+    probe: boolean,
+    longerMs: number,
+  ) => {
+    const first = await catalog(key, stored, true, longerMs);
     const { models, catalogError } =
-      probe && first.catalogError === "timeout" ? await catalog(key, stored) : first;
+      probe && first.catalogError === "timeout"
+        ? await catalog(key, stored, true, longerMs)
+        : first;
     // The newest list replaces the last whole: Cursor can give an alias to another model.
     if (catalogError === undefined) {
       variantsByModel.clear();
@@ -473,12 +498,17 @@ export function makeCursorAcp(input: {
     const cwd = String(params.cwd ?? process.cwd());
     const model: ModelSelection = { id: "default" };
     const meta = params._meta as
-      | { readonly probe?: unknown; readonly sessionCwd?: unknown }
+      | {
+          readonly probe?: unknown;
+          readonly sessionCwd?: unknown;
+          readonly catalogTimeoutMs?: unknown;
+        }
       | undefined;
     const probe = meta?.probe === true;
+    const longerMs = probe && typeof meta.catalogTimeoutMs === "number" ? meta.catalogTimeoutMs : 0;
     // Everything that can refuse the session runs before an agent exists, so
     // a refused open never orphans one. The account read is the probe's alone.
-    const { options, catalogError } = await modelOption(key, model.id, stored, probe);
+    const { options, catalogError } = await modelOption(key, model.id, stored, probe, longerMs);
     // Where the session was started, when its thread has moved since (a worktree).
     const storeCwd =
       typeof meta?.sessionCwd === "string" && meta.sessionCwd !== cwd ? meta.sessionCwd : undefined;
@@ -490,7 +520,8 @@ export function makeCursorAcp(input: {
         ? sdk.createAgent(agentOptions(cwd, key, model, servers))
         : sdk.resumeAgent(agentId, agentOptions(cwd, key, model, servers), storeCwd),
     );
-    sessions.get(agent.agentId)?.agent.close();
+    const before = sessions.get(agent.agentId);
+    before?.agent.close();
     sessions.set(agent.agentId, {
       agent,
       model,
@@ -499,6 +530,7 @@ export function makeCursorAcp(input: {
       warnedNoSandbox: false,
       recoverActiveRun: agentId !== undefined,
       stopped: false,
+      interrupted: before?.interrupted,
     });
     return {
       ...(agentId === undefined ? { sessionId: agent.agentId } : {}),
@@ -549,11 +581,14 @@ export function makeCursorAcp(input: {
     // HAL-C2's `/compact` is Cursor's own `/compress`, whole and unadorned; its
     // summary is the new context, not a reply in the chat.
     const compacting = asked.trim() === "/compact" && images.length === 0;
-    const message: string | SDKUserMessage = compacting
-      ? "/compress"
-      : images.length === 0
-        ? asked
-        : { text: asked, images };
+    // A compaction carries nothing: the interrupted request waits for the next message.
+    const said = compacting ? "/compress" : withInterrupted(asked, current.interrupted);
+    const message: string | SDKUserMessage = images.length === 0 ? said : { text: said, images };
+    // The requests themselves are kept, so a row of interrupted ones is introduced once.
+    const requests = [current.interrupted, asked].filter(Boolean).join("\n\n");
+    const keepInterrupted = () => {
+      if (!compacting) current.interrupted = requests;
+    };
     const notify = (target: string, update: object) =>
       write({
         jsonrpc: "2.0",
@@ -603,12 +638,17 @@ export function makeCursorAcp(input: {
       // A Stop while the old run was found and cancelled is not undone by a resend.
       return current.stopped ? undefined : send();
     });
-    if (run === undefined) return { stopReason: "cancelled" };
+    if (run === undefined) {
+      keepInterrupted();
+      return { stopReason: "cancelled" };
+    }
     current.run = run;
+    if (!compacting) current.interrupted = undefined;
     // A Stop that came while the run was being sent stops it now that it exists.
     if (current.stopped) await run.cancel();
     try {
       const result = await run.wait();
+      if (result.status === "cancelled") keepInterrupted();
       const failure = updates.finish(result);
       if (failure === undefined || result.status === "cancelled") {
         // The context meter: Cursor keeps the fill on its checkpoint, not its deltas.
@@ -784,7 +824,6 @@ export function makeUpdateTranslator(
   let afterTurnEnded = false;
   const openTools = new Map<string, ToolCall>();
   const childTranslators = new Map<string, ReturnType<typeof makeUpdateTranslator>>();
-  const shellOutput = new Map<string, string>();
 
   // Compaction's own reply is classified like any other (a transport failure still fails
   // the turn) but never shown: only the presentation is suppressed.
@@ -951,16 +990,14 @@ export function makeUpdateTranslator(
           .toReversed()
           .find(([, toolCall]) => toolCall.type === "shell");
         if (shell === undefined) return;
-        const [callId, toolCall] = shell;
-        const appended = (shellOutput.get(callId) ?? "") + shellOutputText(update.event);
-        const soFar = shellTail(appended);
-        shellOutput.set(callId, soFar);
+        const text = shellOutputText(update.event);
+        if (text === "") return;
+        // Only what is new: the MC keeps the running command's tail (`CommandTail`).
         emit({
           sessionUpdate: "tool_call_update",
-          toolCallId: callId,
+          toolCallId: shell[0],
           status: "in_progress",
-          ...toolFields(toolCall),
-          content: [{ type: "content", content: { type: "text", text: soFar } }],
+          _meta: { outputDelta: text },
         });
         return;
       }
@@ -1290,23 +1327,18 @@ function toolRawOutput(toolCall: ToolCall): Record<string, unknown> | undefined 
 }
 
 /**
- * The tail of a running shell's output worth re-sending on each delta: the MC
- * keeps only this much of a command's output (`CommandTail.kept/0`), so more
- * only costs pipe traffic that grows with the output already sent.
+ * What a shell event printed: `{ case: "stdout" | "stderr", value: { data } }`. The SDK
+ * types it as an open record. Its other cases (the shell's start and exit) print nothing.
  */
-const shellTailBytes = 256 * 1024;
-
-function shellTail(text: string): string {
-  if (text.length <= shellTailBytes) return text;
-  const cut = text.slice(text.length - shellTailBytes);
-  // A cut can land inside a surrogate pair: its leftover half goes.
-  return cut.charCodeAt(0) >= 0xdc00 && cut.charCodeAt(0) <= 0xdfff ? cut.slice(1) : cut;
-}
-
 function shellOutputText(event: Record<string, unknown>): string {
-  return [event.text, event.output, event.data, event.stdout, event.stderr, event.chunk]
-    .filter((value): value is string => typeof value === "string")
-    .join("");
+  if (event.case !== "stdout" && event.case !== "stderr") return "";
+  const value = event.value;
+  return typeof value === "object" &&
+    value !== null &&
+    "data" in value &&
+    typeof value.data === "string"
+    ? value.data
+    : "";
 }
 
 // A standalone Cursor transport diagnostic, tracked line by line without

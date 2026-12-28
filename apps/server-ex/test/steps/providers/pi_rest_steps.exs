@@ -356,7 +356,15 @@ defmodule HalC2.Steps.Providers.PiRest do
     |> tap(&FakeAcp.await_run(&1, "running"))
   end
 
+  # The agent the scenario started says how it is steered, when it is not Pi.
   step "the user steers it", context do
+    case context do
+      %{steer: steer} -> steer.(context)
+      _ -> steer_pi(context)
+    end
+  end
+
+  defp steer_pi(context) do
     # The turn takes a steer once its prompt reached Pi, which its first words show.
     World.await_stream(World.thread_id(context, context.thread), fn state ->
       Enum.find(StreamState.list(state, "message"), &(&1["role"] == "assistant"))
