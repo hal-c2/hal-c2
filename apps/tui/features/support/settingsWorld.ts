@@ -31,7 +31,8 @@ export interface SettingsFixture {
   /** Project ids are their titles ("api"); empty leaves the fake client's default shell. */
   readonly projects: string[];
   /** The projects' threads as the shell lists them: [project id, title]. */
-  threads?: Array<[string, string]>;
+  /** Project, title and, where a scenario needs it, the thread's model. */
+  threads?: Array<[string, string, { instanceId: string; model: string }?]>;
   readonly links: FakeLink[];
   /** This machine as its descriptor names it. */
   readonly local: {
@@ -174,10 +175,11 @@ export async function connected(ctx: SettingsWorld): Promise<void> {
     fake.emitConnection("connected");
     fake.emitShell(
       shell(
-        (ctx.settingsFixture?.threads ?? []).map(([projectId, title]) => ({
+        (ctx.settingsFixture?.threads ?? []).map(([projectId, title, modelSelection]) => ({
           id: `thread-${title}`,
           projectId,
           title,
+          ...(modelSelection ? { modelSelection } : {}),
           updatedAt: "2026-07-13T00:00:00.000Z",
           session: { status: "idle" },
           latestTurn: null,

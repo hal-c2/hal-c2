@@ -1,0 +1,89 @@
+import { describe, expect, test } from "bun:test";
+import type { ScheduledTask, ScheduledTaskWebhookFilter } from "@hal-c2/contracts";
+
+import {
+  editedFilters,
+  filterText,
+  NO_WEBHOOK_EDITS,
+  parseFilter,
+  webhookUpsert,
+} from "./scheduledTaskWebhook.ts";
+
+const filter = (path: string, value: string): ScheduledTaskWebhookFilter => ({
+  path,
+  op: "equals",
+  value,
+});
+const hook = (...filters: ScheduledTaskWebhookFilter[]) =>
+  ({ type: "webhook", filters }) as ScheduledTask["schedule"];
+
+describe("a webhook filter as text", () => {
+  test.each([
+    ["body.action equals opened", { path: "body.action", op: "equals", value: "opened" }],
+    [
+      "body.title startsWith Fix the  build",
+      { path: "body.title", op: "startsWith", value: "Fix the  build" },
+    ],
+    [
+      "body.action in opened, reopened",
+      { path: "body.action", op: "in", value: ["opened", "reopened"] },
+    ],
+    ["headers.x-hub exists", { path: "headers.x-hub", op: "exists" }],
+  ] as const)("%s reads and shows as written", (text, expected) => {
+    expect(parseFilter(text)).toEqual({ filter: expected as ScheduledTaskWebhookFilter });
+    expect(filterText(expected as ScheduledTaskWebhookFilter)).toBe(text);
+  });
+
+  test.each([
+    "body.action",
+    "body.action is opened",
+    "action equals opened",
+    "body..action equals opened",
+    "body.action equals",
+    "body.action in ,",
+    "body.action exists opened",
+  ])("%s is refused", (text) => {
+    expect(parseFilter(text)).toHaveProperty("problem");
+  });
+
+  test("another client's filter is shown without its escape sequences", () => {
+    expect(filterText(filter("body.a", "x\u001b]0;pwn\u0007y"))).toBe("body.a equals xy");
+  });
+});
+
+describe("the user's filter changes", () => {
+  const opened = filter("body.action", "opened");
+  const closed = filter("body.action", "closed");
+  const theirs = filter("body.draft", "false");
+
+  test("a changed filter keeps its place beside one another client added", () => {
+    const edits = { ...NO_WEBHOOK_EDITS, filters: [{ from: opened, to: closed }] };
+    expect(editedFilters(hook(opened, theirs), edits)).toEqual([closed, theirs]);
+  });
+
+  test("a filter another client removed is not brought back by removing it, but is by changing it", () => {
+    const removed = { ...NO_WEBHOOK_EDITS, filters: [{ from: opened, to: null }] };
+    expect(editedFilters(hook(theirs), removed)).toEqual([theirs]);
+    const changed = { ...NO_WEBHOOK_EDITS, filters: [{ from: opened, to: closed }] };
+    expect(editedFilters(hook(theirs), changed)).toEqual([theirs, closed]);
+  });
+
+  test("one added and then removed leaves the trigger's own", () => {
+    const edits = {
+      ...NO_WEBHOOK_EDITS,
+      filters: [
+        { from: null, to: closed },
+        { from: closed, to: null },
+      ],
+    };
+    expect(editedFilters(hook(opened), edits)).toEqual([opened]);
+  });
+
+  test("a save sends the changed fields alone, and an emptied key as none", () => {
+    expect(webhookUpsert(hook(opened), NO_WEBHOOK_EDITS)).toEqual({ type: "webhook" });
+    expect(webhookUpsert(hook(opened), { filters: [], replayKey: "" })).toEqual({
+      type: "webhook",
+      dedupe: { replayKey: null },
+    });
+  });
+});

@@ -13,6 +13,17 @@ import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
 import { organizeProjects } from "../projectCheckouts.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import {
+  editedFilters,
+  editedReplayKey,
+  type FilterEdit,
+  filterText,
+  NO_WEBHOOK_EDITS,
+  parseFilter,
+  type WebhookEdits,
+  webhookEdited,
+  webhookUpsert,
+} from "./scheduledTaskWebhook.ts";
 import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
 // Scheduled tasks: a saved prompt the MC sends to a project on a timer. The
@@ -37,6 +48,8 @@ export interface TaskDraft {
   readonly savedRunAt: string | null;
   /** A trigger this editor has no form for (a webhook): saved back as it was read. */
   readonly keptSchedule: ScheduledTask["schedule"] | null;
+  /** What the user changed of a webhook trigger; the rest of it is the task's own. */
+  readonly webhook: WebhookEdits;
   /** 0 is Sunday; a fixed-time task runs on at least one day. */
   readonly weekdays: ReadonlyArray<number>;
   readonly projectId: string;
@@ -144,6 +157,7 @@ export function newTaskDraft(input: {
     runAt: tomorrowMorning(),
     savedRunAt: null,
     keptSchedule: null,
+    webhook: NO_WEBHOOK_EDITS,
     weekdays: WEEKDAYS,
     projectId: input.projectId,
     threadId: null,
@@ -187,6 +201,7 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
       schedule.type === "interval" || schedule.type === "once" || schedule.type === "fixed_time"
         ? null
         : schedule,
+    webhook: NO_WEBHOOK_EDITS,
     weekdays:
       schedule.type === "fixed_time" && schedule.weekdays && schedule.weekdays.length > 0
         ? schedule.weekdays
@@ -229,9 +244,13 @@ export function destinationAfterProjectChange(
 
 export type DraftProblem = { readonly title: string; readonly detail: string };
 
-/** The `scheduledTasks.upsert` payload for a draft, or what is wrong with it. */
+/**
+ * The `scheduledTasks.upsert` payload for a draft, or what is wrong with it. `current` is the
+ * trigger the task has now, which another client may have changed since the editor opened.
+ */
 export function draftToUpsert(
   draft: TaskDraft,
+  current: ScheduledTask["schedule"] | null = draft.keptSchedule,
 ): { readonly input: Record<string, unknown> } | { readonly problem: DraftProblem } {
   const title = draft.title.trim();
   const prompt = draft.prompt.trim();
@@ -243,14 +262,14 @@ export function draftToUpsert(
       },
     };
   }
-  // A trigger this editor cannot show (a webhook) is left out, so the MC keeps the one it
-  // has now, not the copy read when the editor opened.
+  // A webhook the user did not change, or a trigger this editor cannot show, is left out, so
+  // the MC keeps the one it has now, not the copy read when the editor opened.
   let schedule: Record<string, unknown> | null;
   if (draft.scheduleMode === "kept" && draft.keptSchedule !== null) {
-    schedule = null;
+    schedule = webhookEdited(draft.webhook) ? webhookUpsert(current, draft.webhook) : null;
   } else if (draft.scheduleMode === "webhook") {
-    // Its signature, filters and URL are the MC's; a new webhook task starts with none.
-    schedule = { type: "webhook" };
+    // Its signature and URL are the MC's; a new webhook task starts without a signature.
+    schedule = webhookUpsert(null, draft.webhook);
   } else if (draft.scheduleMode === "interval") {
     const minutes = Number(draft.intervalMinutes.trim());
     if (draft.intervalMinutes.trim() === "" || !Number.isFinite(minutes) || minutes < 1) {
@@ -441,6 +460,8 @@ interface Editor {
   readonly seq: number;
   readonly machineId: string;
   draft: TaskDraft;
+  /** The user changed the draft: leaving the editor would lose it. */
+  changed: boolean;
   saving: boolean;
   problem: DraftProblem | null;
   /** The task was deleted elsewhere while it was open. */
@@ -821,6 +842,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       seq: ++editorSeq,
       machineId: selectedId(),
       draft,
+      changed: false,
       saving: false,
       problem: null,
       missing: false,
@@ -856,6 +878,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const change = (patch: Partial<TaskDraft>) => {
     if (!editor) return;
     editor.draft = { ...editor.draft, ...patch };
+    editor.changed = true;
     editor.problem = null;
     host.refresh();
   };
@@ -884,7 +907,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   };
 
   const send = (saving: Editor) => {
-    const built = draftToUpsert(saving.draft);
+    const built = draftToUpsert(saving.draft, storedTask(saving)?.schedule);
     if ("problem" in built) {
       fail(saving, built.problem, "warning");
       return;
@@ -977,7 +1000,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       machine,
       (result) => {
         if (result.task) upsertLocally(machine, result.task);
-        if (editor?.draft.editingId === id) change({ enabled });
+        // Saved already, so not a change the user still has to save.
+        if (editor?.draft.editingId === id) editor.draft = { ...editor.draft, enabled };
+        host.refresh();
         if (enabled && result.task?.triggerError) {
           host.status(`Scheduled task resumed, but: ${result.task.triggerError}`, "error");
         } else {
@@ -1057,13 +1082,39 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const threadTitle = (id: string) =>
     host.store.getState().shell?.threads.find((thread) => thread.id === id)?.title ?? id;
 
+  /** The task being edited as its machine has it now, once listed. */
+  const storedTask = (open: Editor) => {
+    const listing = listings.get(open.machineId);
+    return listing?.status === "ready"
+      ? listing.tasks.find((task) => task.id === open.draft.editingId)
+      : undefined;
+  };
+
+  /**
+   * The one thread the draft's runs go into, or null (a thread each run, or none made yet). A
+   * first run may have bound one since the editor opened, and a save that picks none keeps it.
+   */
+  const boundThread = (open: Editor): string | null => {
+    const { threadMode, pickedThreadId, threadId, projectId } = open.draft;
+    if (threadMode === "new_thread") return null;
+    const task = storedTask(open);
+    const kept = task && task.projectId === projectId ? (task.threadId ?? null) : null;
+    return pickedThreadId ?? kept ?? threadId;
+  };
+
   /** Where runs go, as the editor says it: "One thread: Ops log". */
-  const destinationLabel = (draft: TaskDraft) => {
-    const label = THREAD_MODE_LABEL[draft.threadMode];
-    const bound = draft.pickedThreadId ?? draft.threadId;
-    return draft.threadMode === "new_thread" || bound === null
-      ? label
-      : `${label}: ${threadTitle(bound)}`;
+  const destinationLabel = (open: Editor) => {
+    const label = THREAD_MODE_LABEL[open.draft.threadMode];
+    const bound = boundThread(open);
+    return bound === null ? label : `${label}: ${threadTitle(bound)}`;
+  };
+
+  /** Leaves settings for the thread the saved task runs in, asking first when that loses edits. */
+  const openThread = (open: Editor, threadId: string) => {
+    if (!open.changed) return host.openThread(threadId);
+    host.confirm("Open the thread without saving your changes to this task?", () =>
+      host.openThread(threadId),
+    );
   };
 
   /**
@@ -1186,7 +1237,13 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           }
         : {}),
     });
-    const model = draft.modelSelection;
+    const bound = boundThread(open);
+    // Runs into a thread use the thread's own model, not the one kept with the task.
+    const model =
+      bound === null
+        ? draft.modelSelection
+        : (host.store.getState().shell?.threads.find((thread) => thread.id === bound)
+            ?.modelSelection ?? null);
     const modelOption = models.find(
       (option) => option.instanceId === model?.instanceId && option.model === model?.model,
     );
@@ -1198,8 +1255,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         ? modelOption
           ? `${modelOption.providerLabel} · ${modelOption.label}`
           : `${model.instanceId} · ${model.model}`
-        : "—",
-      ...(here
+        : bound === null
+          ? "—"
+          : "The thread's model",
+      ...(here && bound === null
         ? {
             run: () =>
               pick({
@@ -1228,6 +1287,13 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           }
         : {}),
     });
+    if (bound !== null) {
+      items.push({
+        kind: "note",
+        text: "Runs use the thread's model. Change it in the thread.",
+        tone: "dim",
+      });
+    }
     items.push({ kind: "blank" });
     const mode = draft.scheduleMode;
     if (mode === "kept") {
@@ -1239,9 +1305,14 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       });
       items.push({
         kind: "note",
-        text: "This app cannot change this trigger yet; saving keeps it.",
+        text: isWebhook(open)
+          ? "This app cannot change this trigger to another or edit its signature; saving keeps them."
+          : "This app cannot change this trigger yet; saving keeps it.",
         tone: "dim",
       });
+      if (isWebhook(open)) {
+        items.push(...webhookRules(open, storedTask(open)?.schedule ?? draft.keptSchedule));
+      }
       if (isWebhook(open) && !open.missing) items.push(...webhookItems(open));
     } else {
       items.push({
@@ -1274,6 +1345,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         text("intervalMinutes", "Every (minutes)", draft.intervalMinutes, "intervalMinutes", "15"),
       );
     } else if (mode === "webhook") {
+      items.push(...webhookRules(open, null));
       items.push({
         kind: "note",
         text: "Saving gives the task a secret URL. Open the task to copy it.",
@@ -1285,9 +1357,27 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       kind: "row",
       id: "field-destination",
       label: "Destination",
-      value: destinationLabel(draft),
+      value: destinationLabel(open),
       run: () => pickDestination(""),
     });
+    if (draft.threadMode !== "new_thread") {
+      items.push({
+        kind: "note",
+        text: "Deleting its thread deletes this task too.",
+        tone: "dim",
+      });
+    }
+    const task = storedTask(open);
+    const posts = task && scheduledTaskThreadMode(task) !== "new_thread" ? task.threadId : null;
+    if (posts && host.store.getState().shell?.threads.some((thread) => thread.id === posts)) {
+      items.push({
+        kind: "row",
+        id: "open-thread",
+        label: "Open thread",
+        value: threadTitle(posts),
+        run: () => openThread(open, posts),
+      });
+    }
     items.push({
       kind: "row",
       id: "field-workspaceMode",
@@ -1373,6 +1463,82 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       items.push({ kind: "blank" });
       items.push(...historyItems(open));
     }
+    return items;
+  };
+
+  /** Asks for a filter as text; one it cannot read is asked for again, as it was typed. */
+  const askFilter = (typed: string, from: FilterEdit["from"]) =>
+    host.ask(
+      {
+        label: from === null ? "Add a filter" : "Filter (empty removes it)",
+        value: typed,
+        placeholder: "body.action equals opened",
+      },
+      (text) => {
+        if (!editor) return;
+        const add = (to: FilterEdit["to"]) => {
+          const edits = editor!.draft.webhook;
+          change({ webhook: { ...edits, filters: [...edits.filters, { from, to }] } });
+        };
+        if (text === (from === null ? "" : filterText(from))) return;
+        if (text === "") return add(null);
+        const parsed = parseFilter(text);
+        if ("filter" in parsed) return add(parsed.filter);
+        host.status(parsed.problem, "warning");
+        askFilter(text, from);
+      },
+    );
+
+  /** Which requests a webhook task runs for, and the key that drops a repeated one. */
+  const webhookRules = (open: Editor, schedule: ScheduledTask["schedule"] | null) => {
+    const edits = open.draft.webhook;
+    const filters = editedFilters(schedule, edits);
+    const replayKey = editedReplayKey(schedule, edits);
+    const items: SectionItem[] = filters.map((filter, index) => ({
+      kind: "row",
+      id: `field-filter-${index}`,
+      label: `Filter ${index + 1}`,
+      value: filterText(filter),
+      run: () => askFilter(filterText(filter), filter),
+    }));
+    items.push({
+      kind: "row",
+      id: "field-filter-add",
+      label: "+ Add a filter",
+      run: () => askFilter("", null),
+    });
+    items.push({
+      kind: "note",
+      text:
+        filters.length === 0
+          ? "Every request runs the task."
+          : "Only a request every filter matches runs the task.",
+      tone: "dim",
+    });
+    items.push({
+      kind: "row",
+      id: "field-replayKey",
+      label: "Duplicate request key",
+      value: replayKey === "" ? "—" : replayKey,
+      run: () =>
+        host.ask(
+          {
+            label: "Duplicate request key",
+            value: replayKey,
+            placeholder: "{{headers.x-github-delivery}}",
+          },
+          (typed) => {
+            if (editor && typed !== replayKey) {
+              change({ webhook: { ...editor.draft.webhook, replayKey: typed } });
+            }
+          },
+        ),
+    });
+    items.push({
+      kind: "note",
+      text: "A request whose key was seen in the last seven days is dropped.",
+      tone: "dim",
+    });
     return items;
   };
 
