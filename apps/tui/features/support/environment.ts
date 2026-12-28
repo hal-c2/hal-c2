@@ -111,6 +111,7 @@ export interface EnvThread {
     rootThreadId: string;
     parentThreadId: string | null;
     relationshipToParent: "subagent" | "fork" | null;
+    sideChat?: boolean;
   };
 }
 

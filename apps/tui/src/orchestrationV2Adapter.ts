@@ -346,11 +346,16 @@ export const isSubagentThread = (thread: {
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
 }): boolean => thread.lineage?.relationshipToParent === "subagent";
 
+/** Whether this is a side chat of the thread it was forked from, which it opens beside and goes with. */
+export const isSideChat = (thread: {
+  readonly lineage?: TuiThreadShell["lineage"] | undefined;
+}): boolean => thread.lineage?.sideChat === true;
+
 /** Whether the sidebar counts and lists this thread as one of the user's own. */
 export const isOwnThread = (thread: {
   readonly archivedAt?: string | null | undefined;
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
-}): boolean => thread.archivedAt == null && !isSubagentThread(thread);
+}): boolean => thread.archivedAt == null && !isSubagentThread(thread) && !isSideChat(thread);
 
 /**
  * A delegated subagent's thread has no row, so what it asks the user shows on the nearest

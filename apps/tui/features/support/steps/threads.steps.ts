@@ -77,13 +77,15 @@ import {
 import type { TuiPluginTabsState } from "../../../src/host/pluginParts.ts";
 import { select } from "./controls.steps.ts";
 
-interface ThreadsWorld extends World {
+export interface ThreadsWorld extends World {
   /** The thread a scenario is about when a step does not name it. */
   subject?: string;
   /** The list order a scenario captured to compare against. */
   order?: string[];
   /** A scenario about a call that read the thread (timeline-tool-calls.steps.ts) archives or deletes it. */
   threadBecomes?: (state: string) => Promise<void>;
+  /** A scenario about what a deletion does, not about its question: the user says yes to it. */
+  saysYes?: boolean;
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -1119,9 +1121,13 @@ step(/^"([^"]*)" (?:returns to the thread list|is back in the thread list)$/, (c
 
 // --- Delete -----------------------------------------------------------------
 
-step(/^the user deletes (?:the thread )?"([^"]*)"$/, (ctx: World, title) =>
-  fromMenu(ctx, title, "Delete"),
-);
+step(/^the user deletes (?:the thread )?"([^"]*)"$/, async (ctx: ThreadsWorld, title) => {
+  await fromMenu(ctx, title, "Delete");
+  if (!ctx.saysYes) return;
+  expect(overlay(ctx)).toMatchObject({ kind: "confirmDelete", title });
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
 
 step(
   /^the (?:client is asking|user was asked) to confirm deleting "([^"]*)"$/,

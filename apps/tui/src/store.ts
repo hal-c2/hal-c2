@@ -355,7 +355,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   // absence says nothing, least of all that it was deleted.
   let unlisted: string | null = null;
 
-  const ensureValidSelection = (listed: Row[], movedByList = false) => {
+  /** `leftFrom` is the project of an open thread the list just lost, whose others come first. */
+  const ensureValidSelection = (
+    listed: Row[],
+    movedByList = false,
+    leftFrom: string | null = null,
+  ) => {
     const rows = selectable(listed);
     if (unlisted !== null) {
       if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
@@ -389,7 +394,9 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (state.selection && rows.some((row) => selectionEquals(state.selection, row))) {
       return;
     }
-    const fallback = rows.find((row) => row.kind === "thread") ?? rows[0];
+    const threads = rows.filter((row) => row.kind === "thread");
+    const fallback =
+      threads.find((row) => row.thread.projectId === leftFrom) ?? threads[0] ?? rows[0];
     applySelection(fallback ? selectionFromRow(fallback) : null, movedByList);
   };
 
@@ -465,6 +472,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     },
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
+        const open = state.shell?.threads.find((thread) => thread.id === selectedThreadId());
         const nextShell = continueWorkingSince(state.shell, shell);
         const projectScopeIds = listedScope(nextShell);
         state = {
@@ -474,7 +482,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           status: shellSummary(nextShell, projectScopeIds),
           statusKind: "info",
         };
-        ensureValidSelection(rowsNow(), true);
+        ensureValidSelection(rowsNow(), true, open?.projectId ?? null);
         emit();
       });
     },

@@ -22,14 +22,14 @@ function archived(ctx: World, title: string, days: number, project = "shop") {
   });
 }
 
-async function openArchive(ctx: World) {
+export async function openArchive(ctx: World) {
   await ui(ctx);
   await chooseCommand(ctx, "Open archived threads");
   expect(select(ctx)).toMatchObject({ open: true, title: "archive", searchable: true });
 }
 
 /** Move the highlight to `label` and press Enter. */
-async function choose(ctx: World, label: string) {
+export async function chooseArchived(ctx: World, label: string) {
   const index = listed(ctx).indexOf(label);
   expect(index, `"${label}" is not in the picker`).toBeGreaterThanOrEqual(0);
   const moves = index - select(ctx).index;
@@ -74,7 +74,7 @@ step("archived threads are listed with search and sort by date", async (ctx: Wor
   expect(listed(ctx)).toHaveLength(4);
 
   // Sort: the first row switches the order.
-  await choose(ctx, "Sort: newest first");
+  await chooseArchived(ctx, "Sort: newest first");
   expect(listed(ctx)).toEqual([
     "Sort: oldest first",
     "Spike the docs search",
@@ -89,7 +89,7 @@ step("the archive lists the thread {string}", async (ctx: World, title: string) 
   archived(ctx, title, 3);
   await openArchive(ctx);
   expect(listed(ctx)).toContain(title);
-  await choose(ctx, title);
+  await chooseArchived(ctx, title);
   expect(select(ctx).open).toBe(false);
   expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", title });
 });

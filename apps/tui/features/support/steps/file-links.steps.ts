@@ -22,6 +22,8 @@ import {
 import { project } from "../fakeClient.ts";
 import { ENVIRONMENT_ID } from "../environment.ts";
 import { resize, settle as settleUi, snapshot } from "../world.ts";
+import { threadOpens } from "./thread-deletion.steps.ts";
+import type { ThreadsWorld } from "./threads.steps.ts";
 
 const FILES: Record<string, string> = { "data/q3.csv": "Region,Total\nNorth,12\nSouth,30\n" };
 
@@ -209,7 +211,9 @@ async function expectOpen(ctx: LinkedWorld, path: string, line = 1) {
   );
 }
 
-step("{string} opens", (ctx: LinkedWorld, path: string) => expectOpen(ctx, path));
+step("{string} opens", (ctx: LinkedWorld & ThreadsWorld, name: string) =>
+  ctx.saysYes ? threadOpens(ctx, name) : expectOpen(ctx, name),
+);
 step("{string} opens at line {int}", expectOpen);
 step("{string} in the thread's workspace opens", async (ctx: LinkedWorld, path: string) => {
   await expectOpen(ctx, path);

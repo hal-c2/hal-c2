@@ -1,5 +1,5 @@
 import {
-  isSubagentThread,
+  isOwnThread,
   projectLabel,
   type TuiThreadShell as OrchestrationThreadShell,
 } from "./orchestrationV2Adapter.ts";
@@ -277,7 +277,7 @@ export function buildRows(
   const visibleThreads = shell.threads.filter((thread) => {
     if (thread.archivedAt != null) return false;
     if (!isListed(thread)) return false;
-    if (isSubagentThread(thread) && thread.id !== selectedThreadId) return false;
+    if (!isOwnThread(thread) && thread.id !== selectedThreadId) return false;
     if (!inScope(projectScopeIds, thread.projectId)) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;
