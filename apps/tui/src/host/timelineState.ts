@@ -1180,27 +1180,32 @@ function workLeftRunning(
   const awaitedNames = ` · ${awaited
     .map((task) => `${named(task)}${clockOf(task, nowMs)}`)
     .join(", ")}`;
+  // Its description says what the thread does ("Watching pull request #42"), not what it waits on.
+  const watch =
+    awaited.length === 1 && awaited[0]!.taskType === "pull_request_watch" ? awaited[0]! : null;
   const rows = [
     ...(awaited.length === 0
       ? []
-      : workers
-        ? [workersLine(workers, ctx)]
-        : awaited.some(ctx.launchHeld)
-          ? openableWork(
-              "background",
-              { icon: "◌ ", lead: waiting, head: awaitedNames },
-              () => awaited.flatMap((task) => taskLines(task, ctx)),
-              ctx,
-            )
-          : [
-              line(
-                styled(
-                  chunk("◌ ", { fg: palette.accent }),
-                  chunk(waiting, { fg: palette.text }),
-                  chunk(awaitedNames, { fg: palette.dim }),
+      : watch
+        ? [line(styled(chunk(named(watch), { fg: palette.text })))]
+        : workers
+          ? [workersLine(workers, ctx)]
+          : awaited.some(ctx.launchHeld)
+            ? openableWork(
+                "background",
+                { icon: "◌ ", lead: waiting, head: awaitedNames },
+                () => awaited.flatMap((task) => taskLines(task, ctx)),
+                ctx,
+              )
+            : [
+                line(
+                  styled(
+                    chunk("◌ ", { fg: palette.accent }),
+                    chunk(waiting, { fg: palette.text }),
+                    chunk(awaitedNames, { fg: palette.dim }),
+                  ),
                 ),
-              ),
-            ]),
+              ]),
     ...left.filter(isCommandTask).flatMap((task) => runningCommandLines(task, named(task), ctx)),
     ...(others.length === 0 ? [] : listedWork(others, ctx)),
   ];

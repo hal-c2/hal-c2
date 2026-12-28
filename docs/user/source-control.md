@@ -154,6 +154,10 @@ To work on an existing pull request, run **Start a thread on a pull request…**
 palette, paste its link or number, and choose the local checkout or a new worktree once its title
 and branches are shown.
 
+In the terminal client, **Pull request actions…** lists the project's open pull requests; type to
+search them, here and on the host. Choose one and then **Continue in a thread…** to open a thread
+already on it or start a new one, or **Watch for changes** to have its news wake the thread you are in.
+
 ## Review and merge
 
 Open **Pull requests** to review changes and comments, request reviewers, check out a branch,
@@ -234,7 +238,8 @@ also lists the threads that link to it, including archived threads, so you can r
 
 Thread badges show a stack's layer count or the current review number with a count of additional
 links. On mobile, the Git overview lists linked reviews and their stacks; tap a review to open it.
-Linking and unlinking are available in the desktop client.
+Linking and unlinking are available in the desktop client; in the
+terminal client, **Watch for changes** links the pull request too.
 
 The **Linked pull requests** panel lists every review and groups stacks. Unlink a review from its
 row menu. An unlinked stack layer, or a pull request the thread opened, is not linked again

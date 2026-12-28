@@ -387,6 +387,8 @@ import {
   SpaceImageResult,
   SpaceCommentResult,
   SpaceCreateInput,
+  SpaceDeckAgentResult,
+  SpaceDeckAskAgentInput,
   SpaceDeckCreateFromPageInput,
   SpaceDeckCreateInput,
   SpaceDeckDeleteResult,
@@ -411,6 +413,7 @@ import {
   SpacePagePublishResult,
   SpacePageUnpublishResult,
   SpacePageImportMarkdownInput,
+  SpacePageCopyInput,
   SpacePageOpenFileInput,
   SpacePageOpenFileResult,
   SpaceFilesListResult,
@@ -685,6 +688,7 @@ export const WS_METHODS = {
   spacePageUnpublish: "space.page.unpublish",
   spacePageExportMarkdown: "space.page.exportMarkdown",
   spacePageImportMarkdown: "space.page.importMarkdown",
+  spacePageCopy: "space.page.copy",
   spacePageOpenFile: "space.page.openFile",
   spacePageSyncFile: "space.page.syncFile",
   spaceFilesList: "space.files.list",
@@ -721,6 +725,9 @@ export const WS_METHODS = {
   spaceDeckTrash: "space.deck.trash",
   spaceDeckRestore: "space.deck.restore",
   spaceDeckDelete: "space.deck.delete",
+  spaceDeckAskAgent: "space.deck.askAgent",
+  spaceDeckStopAgent: "space.deck.stopAgent",
+  spaceDeckDismissAgent: "space.deck.dismissAgent",
   spaceSlideInsert: "space.slide.insert",
   spaceSlideUpdate: "space.slide.update",
   spaceSlideMove: "space.slide.move",
@@ -2287,6 +2294,12 @@ const WsSpacePageImportMarkdownRpc = Rpc.make(WS_METHODS.spacePageImportMarkdown
   error: SpaceRpcError,
 });
 
+const WsSpacePageCopyRpc = Rpc.make(WS_METHODS.spacePageCopy, {
+  payload: SpacePageCopyInput,
+  success: SpacePageResult,
+  error: SpaceRpcError,
+});
+
 const WsSpacePageOpenFileRpc = Rpc.make(WS_METHODS.spacePageOpenFile, {
   payload: SpacePageOpenFileInput,
   success: SpacePageOpenFileResult,
@@ -2495,6 +2508,24 @@ const WsSpaceDeckTrashRpc = Rpc.make(WS_METHODS.spaceDeckTrash, {
 const WsSpaceDeckRestoreRpc = Rpc.make(WS_METHODS.spaceDeckRestore, {
   payload: SpaceDeckRef,
   success: SpaceDeckResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckAskAgentRpc = Rpc.make(WS_METHODS.spaceDeckAskAgent, {
+  payload: SpaceDeckAskAgentInput,
+  success: SpaceDeckAgentResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckStopAgentRpc = Rpc.make(WS_METHODS.spaceDeckStopAgent, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckAgentResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckDismissAgentRpc = Rpc.make(WS_METHODS.spaceDeckDismissAgent, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckDeleteResult,
   error: SpaceRpcError,
 });
 
@@ -2812,6 +2843,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpacePageUnpublishRpc,
   WsSpacePageExportMarkdownRpc,
   WsSpacePageImportMarkdownRpc,
+  WsSpacePageCopyRpc,
   WsSpacePageOpenFileRpc,
   WsSpacePageSyncFileRpc,
   WsSpaceFilesListRpc,
@@ -2848,6 +2880,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceDeckTrashRpc,
   WsSpaceDeckRestoreRpc,
   WsSpaceDeckDeleteRpc,
+  WsSpaceDeckAskAgentRpc,
+  WsSpaceDeckStopAgentRpc,
+  WsSpaceDeckDismissAgentRpc,
   WsSpaceSlideInsertRpc,
   WsSpaceSlideUpdateRpc,
   WsSpaceSlideMoveRpc,

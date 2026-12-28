@@ -98,6 +98,14 @@ defmodule HalC2.Steps.Parity.Rpc do
     context
   end
 
+  step "the MC answers with the registered directories and whether any is being measured",
+       context do
+    {:rpc, _, {:ok, result}} = context.answer
+    # None is registered, so nothing is left to measure.
+    assert result == %{"directories" => [], "totalBytes" => 0, "measuring" => false}
+    context
+  end
+
   step "the MC answers with the settings document with its version", context do
     {:rpc, _, {:ok, result}} = context.answer
     assert %{"settings" => %{}, "version" => version} = result
@@ -351,6 +359,10 @@ defmodule HalC2.Steps.Parity.Fixtures do
 
       "hal-c2.deleteStorageNow" ->
         {%{}, World.start_storage_cleanup(context)}
+
+      "hal-c2.threadDirectories" ->
+        Mc.ensure(HalC2.DirectorySizes)
+        {%{}, context}
 
       "server.removeKeybinding" ->
         {keybinding(), with_keybinding(context)}
