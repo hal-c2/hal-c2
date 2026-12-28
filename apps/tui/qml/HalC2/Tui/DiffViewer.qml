@@ -75,15 +75,16 @@ Rectangle {
             Repeater {
                 model: viewer.diff.files
                 delegate: Item {
-                    objectName: "diffFile-" + modelData.path
+                    objectName: "diffFile-" + modelData.key
                     flexDirection: "column"
                     flexShrink: 0
                     marginBottom: 1
                     Item {
                         flexDirection: "row"
                         Text {
+                            objectName: "diffFold-" + modelData.key
                             flexShrink: 0
-                            onMouseDown: Shell.dispatch("diff.toggleFile", { path: modelData.path })
+                            onMouseDown: Shell.dispatch("diff.toggleFile", { key: modelData.key })
                             text: modelData.folded ? "▸ " : "▾ "
                             color: modelData.current ? Theme.colors.accent : Theme.colors.dim
                         }
@@ -92,19 +93,19 @@ Rectangle {
                             color: modelData.current ? Theme.colors.accent : Theme.colors.text
                             font.bold: true
                             onMouseDown: {
-                                if (modelData.openPath === null) Shell.dispatch("diff.toggleFile", { path: modelData.path });
-                                else Shell.dispatch("diff.openFile", { path: modelData.path });
+                                if (modelData.openPath === null) Shell.dispatch("diff.toggleFile", { key: modelData.key });
+                                else Shell.dispatch("diff.openFile", { key: modelData.key });
                             }
                         }
                         Text {
                             flexGrow: 1
-                            onMouseDown: Shell.dispatch("diff.toggleFile", { path: modelData.path })
+                            onMouseDown: Shell.dispatch("diff.toggleFile", { key: modelData.key })
                             text: modelData.label
                             color: Theme.colors.dim
                         }
                     }
                     Diff {
-                        objectName: "diffBody-" + modelData.path
+                        objectName: "diffBody-" + modelData.key
                         visible: !modelData.folded
                         text: modelData.body
                         filetype: modelData.filetype

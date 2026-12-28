@@ -22,8 +22,9 @@ import {
   type PendingApproval,
 } from "../approvals.ts";
 import type { TuiClient } from "../connection.ts";
-import { isCutDiff, splitUnifiedDiff, withoutCut, type DiffChange } from "../diffSplit.ts";
+import { isCutDiff, type DiffChange } from "../diffSplit.ts";
 import type { ReviewDiff } from "../featureClient.ts";
+import { createDiffSections } from "./diffSections.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
@@ -186,6 +187,8 @@ export interface ThreadView {
   readonly paneReplaced: () => boolean;
   /** The diff viewer is open, under the file browser too. */
   readonly diffOpen: () => boolean;
+  /** Show the diff again that a page or another thread took the pane from; false for none. */
+  readonly resumeDiff: () => boolean;
   /** Open the diff viewer on a diff that is not a checkpoint's (a base ref compare). */
   readonly showReview: (review: DiffReview) => void;
   /** The user stopped this turn from this client. */
@@ -470,9 +473,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** An edit's rollback also puts the workspace's files back. */
   let editFiles = true;
   let diff: DiffState = CLOSED_DIFF;
-  /** The files the user folded in the thread's diffs, by path; kept while the viewer is closed. */
+  /** What the viewer showed in the threads left with it open, and the turn when it was one's. */
+  const leftDiffs = new Map<string, { readonly diff: DiffState; readonly turn: number | null }>();
+  /** The sections the user folded in the thread's diffs, by key; kept while the viewer is closed. */
   let foldedFiles: ReadonlySet<string> = new Set();
-  /** The file the diff's fold key acts on, by path; the first one shown until the user moves. */
+  const sections = createDiffSections();
+  /** The section the diff's fold key acts on, by key; the first one shown until the user moves. */
   let diffFile: string | null = null;
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
@@ -2166,7 +2172,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         : `turn ${checkpoint?.checkpointTurnCount ?? "?"}`;
     const shown = diff.status === "ready";
     const cut = shown && isCutDiff(diff.text);
-    const allFiles = shown ? splitUnifiedDiff(withoutCut(diff.text)) : [];
+    const allFiles = shown ? sections.of(diff.text) : [];
     const focused = diff.focusPath ? allFiles.filter((file) => file.path === diff.focusPath) : [];
     const files = focused.length > 0 ? focused : allFiles;
     const listed = new Set(allFiles.map((file) => file.path));
@@ -2184,12 +2190,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       .join(" ");
     // The MC's own counts hold where the patch lacks some of a file's lines.
     const counted = new Map((diff.preview?.files ?? []).map((file) => [file.path, file]));
-    const lineCounts = (file: { path: string; additions: number; deletions: number }) => {
-      const { additions, deletions } = counted.get(file.path) ?? file;
+    const lineCounts = (file: {
+      path: string;
+      additions: number;
+      deletions: number;
+      repeated?: boolean;
+    }) => {
+      const { additions, deletions } = (file.repeated ? null : counted.get(file.path)) ?? file;
       return additions + deletions > 0 ? `+${additions} -${deletions}` : "";
     };
     const count = files.length + unshown.length;
-    const current = files.some((file) => file.path === diffFile) ? diffFile : files[0]?.path;
+    const current = files.some((file) => file.key === diffFile) ? diffFile : files[0]?.key;
     const status: DiffStatus =
       diff.status === "ready" && count === 0 && notice === "" ? "empty" : diff.status;
     state.set("diff", {
@@ -2202,7 +2213,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       header: `  ${count} file${count === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
         diff.view === "unified" ? "split" : "stacked"
       } · Tab file · Enter fold${
-        files.some((file) => file.path === current && openPath(file) !== null) ? " · o open" : ""
+        files.some((file) => file.key === current && openPath(file) !== null) ? " · o open" : ""
       } · PgUp/PgDn scroll · Esc close`,
       message:
         status === "loading"
@@ -2222,12 +2233,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       unshownMore:
         unshown.length > UNSHOWN_FILES_CAP ? `+${unshown.length - UNSHOWN_FILES_CAP} more` : "",
       files: files.map((file) => ({
+        key: file.key,
         path: file.path,
         filetype: file.filetype ?? "",
         label: fileLabel(file.change, file.filetype, lineCounts(file)),
         body: file.body,
-        folded: foldedFiles.has(file.path),
-        current: file.path === current,
+        folded: foldedFiles.has(file.key),
+        current: file.key === current,
         openPath: openPath(file),
       })),
     });
@@ -2236,7 +2248,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shownDiffFiles = () =>
     (
       state.get("diff") as {
-        files: { path: string; current: boolean; openPath: string | null }[];
+        files: { key: string; path: string; current: boolean; openPath: string | null }[];
       }
     ).files;
 
@@ -2244,17 +2256,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const files = shownDiffFiles();
     if (files.length === 0) return;
     const at = files.findIndex((file) => file.current);
-    diffFile = files[(at + delta + files.length) % files.length]!.path;
+    diffFile = files[(at + delta + files.length) % files.length]!.key;
     publishDiff();
   };
 
   /** Fold a file's changes away, or show them again. */
-  const toggleDiffFile = (path = shownDiffFiles().find((file) => file.current)?.path) => {
-    if (path === undefined) return;
+  const toggleDiffFile = (key = shownDiffFiles().find((file) => file.current)?.key) => {
+    if (key === undefined) return;
     const folded = new Set(foldedFiles);
-    if (!folded.delete(path)) folded.add(path);
+    if (!folded.delete(key)) folded.add(key);
     foldedFiles = folded;
-    diffFile = path;
+    diffFile = key;
     publishDiff();
   };
 
@@ -2305,7 +2317,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         : checkpoints().findIndex((checkpoint) => checkpoint.checkpointTurnCount === turnCount);
     const wasOpen = diff.open;
     // A file asked for by name is asked for to be read.
-    if (path !== null) foldedFiles = new Set([...foldedFiles].filter((file) => file !== path));
+    if (path !== null) {
+      foldedFiles = new Set(
+        [...foldedFiles].filter((key) => key !== path && !key.startsWith(`${path}#`)),
+      );
+    }
     diff = {
       ...diff,
       open: true,
@@ -2358,13 +2374,45 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     loadDiff();
   };
 
-  const closeDiff = () => {
+  const hideDiff = () => {
     diffRequest += 1;
     const wasOpen = diff.open;
     diff = { ...CLOSED_DIFF, view: diff.view };
+    sections.forget();
     if (wasOpen) options.paneReplacedChanged?.();
+  };
+
+  const closeDiff = () => {
+    hideDiff();
     options.setMode("compose");
     publishDiff();
+  };
+
+  /** The viewer gives its pane to a page or another thread, and is back with this one. */
+  const leaveDiff = (threadId: string | undefined, turns = checkpoints()) => {
+    if (!diff.open) return;
+    const { text: _text, preview: _preview, ...left } = diff;
+    const turn = turns[diff.index - 1]?.checkpointTurnCount ?? null;
+    hideDiff();
+    if (options.mode() === "diff") options.setMode("compose");
+    // Kept last: the mode's change would bring it straight back.
+    if (threadId) leftDiffs.set(threadId, { diff: { ...left, text: "" }, turn });
+    publishDiff();
+  };
+
+  /** Shows again what the viewer showed when the open thread was left; false when it was closed. */
+  const resumeDiff = (): boolean => {
+    const left = detail && !diff.open ? leftDiffs.get(detail.id) : undefined;
+    if (!detail || !left) return false;
+    leftDiffs.delete(detail.id);
+    // Turns that ran since moved the places of those before them.
+    const at = checkpoints().findIndex((entry) => entry.checkpointTurnCount === left.turn);
+    diff = { ...left.diff, view: diff.view, index: left.turn === null ? 0 : at + 1 };
+    options.paneReplacedChanged?.();
+    const mode = options.mode();
+    if (mode === "compose" || mode === "userInput") options.setMode("diff");
+    loadDiff();
+    return true;
   };
 
   // --- notifications -------------------------------------------------------
@@ -2488,6 +2536,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return;
     }
     const threadChanged = (detail?.id ?? null) !== (next.detail?.id ?? null);
+    const left = { id: detail?.id, turns: checkpoints() };
     detail = next.detail;
     page = next.threadPage;
     if (threadChanged) {
@@ -2497,7 +2546,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       pendingOlder = null;
       approvalIndex = 0;
       foldedFiles = new Set();
-      if (diff.open) closeDiff();
+      leaveDiff(left.id, left.turns);
       if (options.mode() === "revert") closeRevert();
       closeImage();
       attachments.forgetFailures();
@@ -2525,6 +2574,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     if (diff.open && callFacts() !== shownCall) publishDiff();
+    if (threadChanged && ["compose", "userInput", "list", "filter"].includes(options.mode())) {
+      resumeDiff();
+    }
     reconcileMode();
   };
 
@@ -2835,9 +2887,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         return true;
       // The file named, else the one Tab is on, in the file viewer.
       case "diff.openFile": {
-        const path = field(payload, "path");
+        const key = field(payload, "key");
         const file = shownDiffFiles().find((shown) =>
-          typeof path === "string" ? shown.path === path : shown.current,
+          typeof key === "string" ? shown.key === key : shown.current,
         );
         if (file?.openPath) options.openFile?.(file.openPath);
         return true;
@@ -2862,12 +2914,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         moveDiffFile(-1);
         return true;
       case "diff.toggleFile": {
-        const path = field(payload, "path");
-        toggleDiffFile(typeof path === "string" ? path : undefined);
+        const key = field(payload, "key");
+        toggleDiffFile(typeof key === "string" ? key : undefined);
         return true;
       }
       case "diff.close":
         closeDiff();
+        return true;
+      // A page takes the pane; `resumeDiff` brings the diff back once the page closes.
+      case "diff.leave":
+        leaveDiff(detail?.id);
         return true;
       case "diff.refresh":
         // The same scope again, kept on screen while it loads.
@@ -2968,6 +3024,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     },
     paneReplaced: () => diff.open || imageViewer !== null,
     diffOpen: () => diff.open,
+    resumeDiff,
     showReview,
     modelsChanged: () => {
       if (rowFacts() !== shownRow) publishTimeline();
