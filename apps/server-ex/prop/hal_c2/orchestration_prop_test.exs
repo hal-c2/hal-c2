@@ -657,7 +657,10 @@ defmodule HalC2.OrchestrationPropTest do
         else: [
           {12,
            let(
-             [{t, r} <- oneof(asked), how <- oneof([:full, :with_context, :number])],
+             [
+               {t, r} <- oneof(asked),
+               how <- oneof([:full, :with_context, :with_file, :lost_file, :number])
+             ],
              do: {:call, __MODULE__, :answer, [t, r, how]}
            )},
           {5, let({t, r} <- oneof(asked), do: {:call, __MODULE__, :dismiss, [t, r]})}
@@ -1035,18 +1038,20 @@ defmodule HalC2.OrchestrationPropTest do
       seen = MapSet.new(Map.keys(thread.messages))
 
       # One no one could answer is dismissed as it is asked.
-      request =
+      status =
         if kind == :unanswerable or nobody_there?(tid, thread, run),
-          do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
-          else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
+          do: "cancelled",
+          else: "pending"
 
-      put_in(thread.requests[rid], request)
+      kind = if kind == :unanswerable, do: :live, else: kind
+      put_in(thread.requests[rid], %{kind: kind, status: status, run: run.msg, seen: seen})
     end)
   end
 
   # An answer by message goes to the agent as the user's message: into the running
   # turn, or as the thread's next one.
-  defp step(state, _result, {:call, _, :answer, [tid, rid, how]}) when how != :number do
+  defp step(state, _result, {:call, _, :answer, [tid, rid, how]})
+       when how not in [:number, :lost_file] do
     case state.threads[tid].requests[rid] do
       %{status: "pending", kind: :message} ->
         if off_refusal(state.threads[tid], state.threads[tid].instance),
@@ -1937,11 +1942,21 @@ defmodule HalC2.OrchestrationPropTest do
 
   # Answers are refused before they reach a provider when the request cannot be
   # resumed or the answers are not text; a closed question refuses the rest, except an
-  # answer by message sent again.
+  # answer by message sent again. A file that was never uploaded refuses the answer, and
+  # leaves the question as it was.
   defp expected_reply(state, :answer, [tid, rid, how]) do
     request = state.threads[tid].requests[rid]
 
     cond do
+      how in [:with_file, :lost_file] and request.kind != :message and
+          request.status != "pending" ->
+        {:error, "This question is no longer pending."}
+
+      how == :lost_file and request.status == "pending" ->
+        {:error,
+         "Attachment 'a.txt' was not uploaded." <>
+           if(request.kind == :message, do: "", else: " Attach it again.")}
+
       request[:with_session] ->
         {:error, "Provider session failed before this runtime request was resolved."}
 
@@ -2126,6 +2141,8 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp answer_text(rid, :with_context),
     do: answer_text(rid, :full) <> " [it](hal-c2-context://v1/preview-annotation/a1)"
+
+  defp answer_text(rid, :with_file), do: answer_text(rid, :full) <> "\nAttached: a.txt"
 
   defp answer_text(rid, _how), do: "wait #{rid}\nRed"
 
@@ -3202,8 +3219,10 @@ defmodule HalC2.OrchestrationPropTest do
       )
   end
 
-  # Answers in text (`:full`), in text linking to context (`:with_context`), or a number
-  # where text belongs (`:number`). An answer by message keeps its context.
+  # Answers in text (`:full`), in text linking to context (`:with_context`), with a file
+  # (`:with_file`) or one that was never uploaded (`:lost_file`), or a number where text
+  # belongs (`:number`). An answer by message keeps its context, and its file once: sent
+  # again, or refused, it leaves no other copy.
   def answer(tid, rid, how) do
     request = request_of(current(tid), rid)
     # A question asked to be answered by message is "0"; one Codex waited on keeps its
@@ -3211,6 +3230,10 @@ defmodule HalC2.OrchestrationPropTest do
     question = if request["id"] =~ ":async:", do: "0", else: "q1"
     by_message? = request["responseCapability"]["type"] == "message"
     ending = active_runs(tid)
+    message_id = "async-answer:" <> request["id"]
+    earlier = StreamState.get(current(tid), "message")[message_id]
+    file = if how in [:with_file, :lost_file], do: upload(how == :with_file)
+    stored = length(attachment_files())
 
     context = %{
       "version" => 1,
@@ -3227,12 +3250,15 @@ defmodule HalC2.OrchestrationPropTest do
             question =>
               case how do
                 :number -> 5432
-                :full -> "Red"
+                how when how in [:full, :with_file, :lost_file] -> "Red"
                 :with_context -> "Red [it](hal-c2-context://v1/preview-annotation/a1)"
               end
           }
         }
         |> then(&if(how == :with_context, do: Map.put(&1, "context", context), else: &1))
+        |> then(
+          &if(file, do: Map.put(&1, "attachmentsByQuestionId", %{question => [file]}), else: &1)
+        )
       )
 
     # Only an answer by message steers the running turn, and so ends it.
@@ -3240,14 +3266,54 @@ defmodule HalC2.OrchestrationPropTest do
       match?({:ok, _}, result) and how != :number and by_message? and
         request["status"] == "pending"
 
-    message = StreamState.get(current(tid), "message")["async-answer:" <> request["id"]]
+    message = StreamState.get(current(tid), "message")[message_id]
+    files = (message || %{})["attachments"] || []
+    sent_file? = steers? and how == :with_file
 
     result =
-      if steers? and how == :with_context and message["context"] != context,
-        do: {:error, {:context_lost, message}},
-        else: result
+      cond do
+        steers? and how == :with_context and message["context"] != context ->
+          {:error, {:context_lost, message}}
+
+        sent_file? and
+            not match?([%{"name" => "a.txt"}], Enum.filter(files, &stored?/1)) ->
+          {:error, {:file_lost, message}}
+
+        earlier != nil and message != nil and files != (earlier["attachments"] || []) ->
+          {:error, {:files_changed, earlier, message}}
+
+        by_message? and length(attachment_files()) != stored + if(sent_file?, do: 1, else: 0) ->
+          {:error, {:copies_left, stored, attachment_files()}}
+
+        true ->
+          result
+      end
 
     reply(result, if(steers?, do: ending, else: []))
+  end
+
+  defp stored?(file), do: File.exists?(HalC2.Attachments.path(file) || "")
+
+  defp attachment_files, do: HalC2.Attachments.dir() |> Path.join("*") |> Path.wildcard()
+
+  defp upload(stored?) do
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "a.txt",
+        "mimeType" => "text/plain",
+        "sizeBytes" => 1
+      })
+
+    if stored?, do: :ok = HalC2.Attachments.store(token, "a")
+
+    %{
+      "type" => "file",
+      "id" => id,
+      "name" => "a.txt",
+      "mimeType" => "text/plain",
+      "sizeBytes" => 1
+    }
   end
 
   def dismiss(tid, rid) do

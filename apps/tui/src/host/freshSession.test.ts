@@ -60,11 +60,11 @@ describe("the next message after /clear", () => {
     ctx.fake!.override("sendReply", () => Promise.resolve(undefined));
     await pressKey(ctx, "Enter");
     await settle(ctx);
-    expect(sent(ctx).map((args) => args[7])).toEqual([true, true]);
+    expect(sent(ctx).map((args) => args[8])).toEqual([true, true]);
     expect(composer(ctx).freshNotice).toBeNull();
 
     await send(ctx, "And the tax line");
-    expect(sent(ctx).at(-1)!.slice(6)).toEqual([undefined]);
+    expect(sent(ctx).at(-1)![8]).toBeUndefined();
   });
 
   it("waits for the running turn: what that asks stays to be answered, and it steers nothing", async () => {
@@ -76,7 +76,7 @@ describe("the next message after /clear", () => {
     ctx.host!.dispatch("composer.submit");
     await settle(ctx);
     expect(callsTo(ctx, "approve")).toEqual([]);
-    expect(sent(ctx).map((args) => args.slice(6))).toEqual([[undefined, true]]);
+    expect(sent(ctx).map((args) => [args[6], args[8]])).toEqual([[undefined, true]]);
   });
 });
 

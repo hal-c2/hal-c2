@@ -80,6 +80,7 @@ import {
   type WorkLogEntry,
 } from "../worklog.ts";
 import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews.ts";
+import type { OutgoingRow } from "./composerState.ts";
 import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
 import { threadKey } from "./sidebarState.ts";
@@ -451,6 +452,18 @@ const SKIP_COMPACTION = "⏩ Skip compaction and send";
 const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
 const queuedControlsWidth = (queued: TuiQueuedMessage) =>
   Bun.stringWidth(`  ${queued.mustWait ? "" : `${sendNowLabel(queued)} · `}✎ Edit · ✕ Remove`);
+
+/** What a message on its way waits for, and the way to have it back meanwhile. */
+const TAKE_BACK = "✕ Take back";
+const outgoingLine = (row: OutgoingRow, width: number, palette: Palette): TimelineLine => {
+  if (!row.canTakeBack) return line(styled(chunk(row.note, { fg: palette.dim })));
+  const note = clip(row.note, Math.max(1, width - Bun.stringWidth(` · ${TAKE_BACK}`)));
+  const shown = styled(
+    chunk(`${note} · `, { fg: palette.warning }),
+    chunk(TAKE_BACK, { fg: palette.accent }),
+  );
+  return line(shown, "composer.outgoing.takeBack", { id: row.id });
+};
 
 const queuedLine = (waiting: string, queued: TuiQueuedMessage, palette: Palette): TimelineLine => ({
   ...line(styled(chunk(waiting, { fg: palette.warning }))),
@@ -1533,6 +1546,7 @@ function pushFoldable(
     const marker = (message as { steerPending?: boolean }).steerPending
       ? `Waiting for ${ctx.agentName} to take this steer`
       : intentMarker((message as { intent?: TuiMessageIntent }).intent);
+    const outgoing = (message as { outgoing?: OutgoingRow }).outgoing;
     const canCollapse = shouldCollapseUserMessage(rawBody);
     const expanded = ctx.view.expandedMessages.has(message.id);
     const toggle = expanded ? "⌃ Show less" : "⌄ Show full message";
@@ -1547,6 +1561,7 @@ function pushFoldable(
           byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
+          outgoing ? Bun.stringWidth(`${outgoing.note} · ${TAKE_BACK}`) : 0,
           // `❝ “…”`
           ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
         ) + 4,
@@ -1572,6 +1587,7 @@ function pushFoldable(
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
+      ...(outgoing ? [outgoingLine(outgoing, innerWidth, palette)] : []),
       ...(sender && senderThreadId
         ? [
             line(styled(chunk(sender, { fg: palette.dim })), "thread.open", {
@@ -1641,6 +1657,7 @@ function pushFoldable(
         },
       ),
     );
+    if (outgoing) return;
     const stamp = stampLine(message.createdAt, ctx);
     items.push(
       item(`stamp:${message.id}`, "stamp", Bun.stringWidth(plainText(stamp.text)), [stamp], {

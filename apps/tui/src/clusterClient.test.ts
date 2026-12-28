@@ -137,6 +137,14 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`runPullRequestAction ${input.projectId} ${input.action}`);
       return Promise.resolve();
     },
+    uploadFile: (_machineId: string | null, file: { readonly name: string }) => {
+      calls.push(`uploadFile ${file.name}`);
+      return Promise.resolve(`pending on ${name}`);
+    },
+    discardUpload: (_machineId: string | null, attachmentId: string) => {
+      calls.push(`discardUpload ${attachmentId}`);
+      return Promise.resolve();
+    },
     snoozeThread: (threadId: string, until: string) => {
       calls.push(`snoozeThread ${threadId} ${until}`);
       return Promise.resolve();
@@ -1070,6 +1078,31 @@ describe("makeClusterClient", () => {
 
     expect(rows(last())).toEqual(["beta@workstation"]);
     expect(last().projects.map((project) => project.machine)).toEqual(["workstation"]);
+  });
+
+  it("Given a file for a machine of the cluster, when it is uploaded or discarded, then that machine's MC is asked", async () => {
+    const { laptop, desktop, client, setStatus } = await clustered();
+    const file = { name: "design.pdf", mimeType: "application/pdf", sizeBytes: 3 };
+    const read = () => Promise.resolve(new Uint8Array(3));
+    laptop.calls.splice(0);
+
+    expect(await client.uploadFile("env-desktop", file, read)).toBe("pending on desktop");
+    await client.discardUpload("env-desktop", "pending-1");
+    expect(desktop.calls).toEqual(["uploadFile design.pdf", "discardUpload pending-1"]);
+    expect(laptop.calls).toEqual([]);
+
+    expect(await client.uploadFile("env-laptop", file, read)).toBe("pending on laptop");
+    expect(await client.uploadFile(null, file, read)).toBe("pending on laptop");
+    expect(desktop.calls).toHaveLength(2);
+
+    // A machine that left gets nothing, and this one is not given its file instead.
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    laptop.calls.splice(0);
+    await expect(client.uploadFile("env-desktop", file, read)).rejects.toThrow(
+      "desktop has left the cluster.",
+    );
+    expect(laptop.calls).toEqual([]);
   });
 
   it("Given a thread moving between machines, when the one it leaves lets its terminal go last, then the terminal stays", async () => {
