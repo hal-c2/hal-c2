@@ -163,86 +163,7 @@ defmodule HalC2.OrchestrationPropTest do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            home = HalC2.Prop.scratch_home("orchestration")
-            work = Path.join(home, "work")
-            File.mkdir_p!(work)
-            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-            Process.put(:work, work)
-            log = Path.join(home, "codex-requests.log")
-            Process.put(:codex_log, log)
-            Process.put(:reject_steer, Path.join(home, "reject-steer"))
-            Process.put(:hold_steer, Path.join(home, "hold-steer"))
-            Process.put(:hold_interrupt, Path.join(home, "hold-interrupt"))
-            Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
-            Process.put(:refused_steers, [])
-            Process.put(:steer_log, {0, []})
-            # The plugin starts enabled each run; a run that ended with it gone must not leak.
-            Process.put(:gone, false)
-            Process.put(:gave_up, false)
-
-            Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
-
-            Application.put_env(:hal_c2, :codex_command, [
-              "env",
-              "FAKE_CODEX_LOG=#{log}",
-              "FAKE_CODEX_REJECT_STEER=#{Process.get(:reject_steer)}",
-              "FAKE_CODEX_HOLD_STEER=#{Process.get(:hold_steer)}",
-              "FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{Process.get(:ignore_interrupt)}",
-              "python3",
-              "-u",
-              @fake_codex
-            ])
-
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams,
-              HalC2.Shell,
-              HalC2.Orchestration.TurnWatch,
-              HalC2.Orchestration.Effects,
-              {Registry, keys: :unique, name: HalC2.Codex.Registry},
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
-                id: :claude_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
-                id: :acp_registry
-              ),
-              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
-                id: :pi_registry
-              ),
-              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-              HalC2.Settings,
-              HalC2.Plugins
-            ])
-
-            # A call behind the plugin host's first scan: Codex runs as the bundled plugin
-            # it is on an MC, so its runtime is the plugin's module.
-            _ = :sys.get_state(HalC2.Plugins, 60_000)
-
-            # Each instance's fake Codex names its threads and turns after the instance and
-            # cannot resume another's thread, as a Codex in another home cannot.
-            named = &[%{"name" => "FAKE_CODEX_INSTANCE", "value" => &1}]
-
-            {:ok, _} =
-              HalC2.Settings.put(
-                %{
-                  "providerInstances" => %{
-                    "codex" => %{"environment" => named.("codex")},
-                    "codex-work" => %{
-                      "driver" => "codex",
-                      "enabled" => true,
-                      "environment" => named.("codex-work")
-                    },
-                    @disabled => %{"driver" => "codex", "enabled" => false}
-                  }
-                },
-                elem(HalC2.Settings.get(), 1)
-              )
-
-            subscribe()
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            File.rm(Process.get(:hold_interrupt))
-            HalC2.Prop.stop_services()
-            Application.delete_env(:hal_c2, :bundled_plugins)
+            {history, state, result} = run_case(cmds)
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -252,6 +173,126 @@ defmodule HalC2.OrchestrationPropTest do
         )
       end
     end
+  end
+
+  # #4224: a question in a run nobody watches is refused as it is asked and the turn goes
+  # on, whichever way it is asked; once the user writes there, their run asks as any does,
+  # as does a run of the MC's own in a thread somebody watches.
+  test "a question where nobody watches is refused at once, and one in the user's run is asked" do
+    Process.flag(:trap_exit, true)
+
+    cmds =
+      for {{name, args}, i} <-
+            Enum.with_index(
+              [
+                {:create, ["t1"]},
+                {:send, ["t1", "m1", :notice, "codex"]},
+                {:ask, ["t1", :live, "ask-1"]},
+                {:ask, ["t1", :message, "ask-2"]},
+                {:interrupt, ["t1"]},
+                {:send, ["t1", "m2", :auto, "codex"]},
+                {:ask, ["t1", :live, "ask-3"]},
+                {:create, ["t2"]},
+                {:send, ["t2", "m3", :notice, "codex"]},
+                {:ask, ["t2", :live, "ask-4"]}
+              ],
+              1
+            ),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    {history, state, result} = run_case(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+
+    assert %{"ask-1" => %{status: "cancelled"}, "ask-2" => %{status: "cancelled"}} =
+             state.threads["t1"].requests
+
+    assert state.threads["t1"].requests["ask-3"].status == "pending"
+    assert state.threads["t2"].requests["ask-4"].status == "pending"
+  end
+
+  # The commands against services of their own.
+  defp run_case(cmds) do
+    home = HalC2.Prop.scratch_home("orchestration")
+    work = Path.join(home, "work")
+    File.mkdir_p!(work)
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+    Process.put(:work, work)
+    log = Path.join(home, "codex-requests.log")
+    Process.put(:codex_log, log)
+    Process.put(:reject_steer, Path.join(home, "reject-steer"))
+    Process.put(:hold_steer, Path.join(home, "hold-steer"))
+    Process.put(:hold_interrupt, Path.join(home, "hold-interrupt"))
+    Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
+    Process.put(:refused_steers, [])
+    Process.put(:steer_log, {0, []})
+    # The plugin starts enabled each run; a run that ended with it gone must not leak.
+    Process.put(:gone, false)
+    Process.put(:gave_up, false)
+
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+
+    Application.put_env(:hal_c2, :codex_command, [
+      "env",
+      "FAKE_CODEX_LOG=#{log}",
+      "FAKE_CODEX_REJECT_STEER=#{Process.get(:reject_steer)}",
+      "FAKE_CODEX_HOLD_STEER=#{Process.get(:hold_steer)}",
+      "FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{Process.get(:ignore_interrupt)}",
+      "python3",
+      "-u",
+      @fake_codex
+    ])
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      HalC2.Shell,
+      HalC2.Orchestration.TurnWatch,
+      HalC2.Orchestration.Effects,
+      {Registry, keys: :unique, name: HalC2.Codex.Registry},
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
+        id: :claude_registry
+      ),
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
+        id: :acp_registry
+      ),
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
+        id: :pi_registry
+      ),
+      {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+      HalC2.Settings,
+      HalC2.Plugins
+    ])
+
+    # A call behind the plugin host's first scan: Codex runs as the bundled plugin
+    # it is on an MC, so its runtime is the plugin's module.
+    _ = :sys.get_state(HalC2.Plugins, 60_000)
+
+    # Each instance's fake Codex names its threads and turns after the instance and
+    # cannot resume another's thread, as a Codex in another home cannot.
+    named = &[%{"name" => "FAKE_CODEX_INSTANCE", "value" => &1}]
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{
+          "providerInstances" => %{
+            "codex" => %{"environment" => named.("codex")},
+            "codex-work" => %{
+              "driver" => "codex",
+              "enabled" => true,
+              "environment" => named.("codex-work")
+            },
+            @disabled => %{"driver" => "codex", "enabled" => false}
+          }
+        },
+        elem(HalC2.Settings.get(), 1)
+      )
+
+    subscribe()
+    ran = run_commands(__MODULE__, cmds)
+    File.rm(Process.get(:hold_interrupt))
+    HalC2.Prop.stop_services()
+    Application.delete_env(:hal_c2, :bundled_plugins)
+    ran
   end
 
   # --- model ----------------------------------------------------------------------
@@ -523,6 +564,17 @@ defmodule HalC2.OrchestrationPropTest do
           {t, m, :promote, nil}
         end
 
+    # Runs nobody watches are few: their questions are favoured.
+    unwatched = for t <- running, nobody_there?(t, threads[t], running(threads[t])), do: t
+
+    on_unwatched =
+      if unwatched == [],
+        do: [],
+        else: [
+          {20,
+           {:call, __MODULE__, :ask, [oneof(unwatched), oneof([:live, :message]), "ask-#{next}"]}}
+        ]
+
     on_running =
       if running == [],
         do: [],
@@ -573,6 +625,7 @@ defmodule HalC2.OrchestrationPropTest do
           {14,
            {:call, __MODULE__, :ask,
             [oneof(running), oneof([:live, :message, :unanswerable]), "ask-#{next}"]}}
+          | on_unwatched
         ]
 
     asked = for {t, thread} <- threads, rid <- Map.keys(thread.requests), do: {t, rid}
