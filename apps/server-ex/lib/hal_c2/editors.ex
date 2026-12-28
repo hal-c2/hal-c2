@@ -41,6 +41,9 @@ defmodule HalC2.Editors do
   # The variables that lead a program to the user's desktop.
   @display ~w(DISPLAY WAYLAND_DISPLAY XAUTHORITY)
 
+  # The variables that lead a program to the session bus, where the file manager answers.
+  @session_bus ~w(DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR)
+
   # Mac editors found by their application bundle, `{bundle name, launcher in the bundle}`.
   # A bundle may carry a version (`IntelliJ IDEA 2026.1.4.app`) but no other word, so
   # `Visual Studio Code - Insiders.app` is not `Visual Studio Code`.
@@ -874,12 +877,17 @@ defmodule HalC2.Editors do
   # An MC started before the user logged in to the desktop has no display of its own, but
   # the login hands its display to systemd's user manager. The display variables it keeps,
   # or nil when there is nothing to ask: the MC has a display, the host is not a Linux
-  # desktop, or systemd cannot say in time. `config :hal_c2, editor_systemctl:` names the
-  # command in tests, false for none.
+  # desktop, or systemd cannot say in time.
   defp session_display do
+    if own_display?(), do: nil, else: session_variables(@display)
+  end
+
+  # Those of `names` the systemd user manager keeps, or nil when there is nothing to ask:
+  # the host is not a Linux desktop, or systemd cannot say in time.
+  # `config :hal_c2, editor_systemctl:` names the command in tests, false for none.
+  defp session_variables(names) do
     with {:unix, :linux} <- os_type(),
          false <- wsl?(),
-         false <- own_display?(),
          name when is_binary(name) <-
            Application.get_env(:hal_c2, :editor_systemctl, "systemctl"),
          systemctl when systemctl != nil <- System.find_executable(name) do
@@ -887,7 +895,7 @@ defmodule HalC2.Editors do
         fn ->
           Exile.stream!([systemctl, "--user", "show-environment"], stderr: :disable)
           |> Enum.join()
-          |> display_variables()
+          |> variables(names)
         end,
         nil
       )
@@ -897,10 +905,10 @@ defmodule HalC2.Editors do
   end
 
   # `NAME=value` lines; systemd writes a value with unusual characters as `$'...'`.
-  defp display_variables(environment) do
+  defp variables(environment, names) do
     for line <- String.split(environment, "\n"),
         [name, value] <- [String.split(line, "=", parts: 2)],
-        name in @display,
+        name in names,
         value = unquoted(value),
         value != "",
         into: %{},
@@ -981,10 +989,12 @@ defmodule HalC2.Editors do
            --object-path /org/freedesktop/FileManager1
            --method org.freedesktop.FileManager1.ShowItems) ++ [~s(["#{uri}"]), ""]
 
+      env = bus_env()
+
       lookup(
         fn ->
           # Raises when gdbus fails.
-          Exile.stream!([gdbus | call], stderr: :disable) |> Stream.run()
+          Exile.stream!([gdbus | call], env: env, stderr: :disable) |> Stream.run()
           true
         end,
         false
@@ -992,6 +1002,25 @@ defmodule HalC2.Editors do
     else
       _ -> false
     end
+  end
+
+  # What the probe is given, rather than whatever the MC happens to hold: the MC's own
+  # environment less what a release put there (`HalC2.Subprocess.Env.overlay/1`), plus the
+  # session bus variables the MC has none of. An MC started as a service, before the user
+  # logged in, has no `DBUS_SESSION_BUS_ADDRESS`, and the login hands that to systemd's
+  # user manager, which is where the display comes from too (`session_display/0`). Nothing
+  # is added when the MC already has them or systemd cannot say; gdbus then reaches no bus
+  # and the caller opens the folder instead, inside `lookup/2`'s deadline either way.
+  defp bus_env do
+    session =
+      with [_ | _] = missing <- Enum.reject(@session_bus, &(System.get_env(&1, "") != "")),
+           kept when is_map(kept) <- session_variables(missing) do
+        Map.to_list(kept)
+      else
+        _ -> []
+      end
+
+    HalC2.Subprocess.Env.overlay(session)
   end
 
   # `config :hal_c2, host_root:` puts a stand-in host's folders (a drive that exists only
