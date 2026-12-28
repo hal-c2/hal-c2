@@ -1133,6 +1133,12 @@ fn register_images(steps: &mut Steps) {
                 "the prompt is not on Codex's own pick: {}",
                 show(&prompt)
             );
+            // Where the picker's setup links lead.
+            let environment = text(&world.state("modelPicker")["environmentId"]);
+            expect!(
+                environment == world.mc.environment_id,
+                "the models are of the environment \"{environment}\""
+            );
             Ok(())
         },
     );

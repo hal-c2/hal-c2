@@ -647,7 +647,7 @@ struct Wizard {
     /// another client added them first.
     refused: BTreeSet<String>,
     /// Settings typed and refused, by driver.
-    refused_fields: HashMap<String, instances::Refused>,
+    refused_fields: HashMap<String, instances::TypedFields>,
 }
 
 impl Wizard {
@@ -713,8 +713,11 @@ pub struct ProviderSettings {
     wizards: u64,
     /// Variable rows being edited, by instance, until they are saved.
     variables: HashMap<String, instances::VariableDraft>,
-    /// Settings typed and refused, by instance.
-    refused: HashMap<String, instances::Refused>,
+    row_ids: instances::RowIds,
+    /// Settings typed and not saved, by instance.
+    typed: HashMap<String, instances::TypedFields>,
+    /// Counts the edits of those.
+    field_edits: u64,
     /// The custom model being edited ({slug, name, options}), and why the
     /// last custom model change was refused, by instance.
     model_draft: HashMap<String, Json>,
@@ -755,7 +758,9 @@ impl Controller for ProviderSettings {
         let me = init.me.clone();
         scope.on_changed(move |engine| {
             me.run(engine, |c, engine| {
+                c.settle_fields();
                 c.settle_variables();
+                c.release_variables();
                 c.publish(engine);
             })
         });
@@ -794,7 +799,9 @@ impl Controller for ProviderSettings {
             wizard: None,
             wizards: 0,
             variables: HashMap::new(),
-            refused: HashMap::new(),
+            row_ids: instances::RowIds::default(),
+            typed: HashMap::new(),
+            field_edits: 0,
             model_draft: HashMap::new(),
             model_error: HashMap::new(),
             model_filter: HashMap::new(),
@@ -991,9 +998,11 @@ impl Controller for ProviderSettings {
                 }
                 // It finishes only the sign-in it was pasted for.
                 let pasted_for = input_string(payload, "flowId");
-                if flow_id.is_empty() || (!pasted_for.is_empty() && pasted_for != flow_id) {
+                let over = flow_id.is_empty() || !signing_in(&auth);
+                if over || (!pasted_for.is_empty() && pasted_for != flow_id) {
                     self.reread_auth(engine, &instance_id);
-                    self.auth_error.insert(instance_id, REPLACED.to_owned());
+                    let why = if over { OVER } else { REPLACED };
+                    self.auth_error.insert(instance_id, why.to_owned());
                     self.publish(engine);
                     return true;
                 }
@@ -1097,6 +1106,12 @@ const TERMINAL_GONE: &str = "The provider sign-in terminal is no longer availabl
 const NOT_OPENED: &str =
     "Could not open the sign-in page. Copy the sign-in link and open it in a browser.";
 const REPLACED: &str = "That address belongs to an earlier sign-in. Finish the current one.";
+const OVER: &str = "That sign-in is over. Start a new one.";
+
+/// Whether a sign-in is under way; its state stays when it has ended.
+fn signing_in(auth: &Json) -> bool {
+    matches!(str_at(auth, "phase"), "starting" | "waiting" | "verifying")
+}
 
 /// The sign-in's page: a browser or device code interaction's, else the
 /// state's authorization URL.
@@ -1230,7 +1245,8 @@ impl ProviderSettings {
         self.terminal_queue.clear();
         self.wizard = None;
         self.variables.clear();
-        self.refused.clear();
+        self.row_ids.forget();
+        self.typed.clear();
         self.model_draft.clear();
         self.model_slug.clear();
         self.model_added.clear();
@@ -1572,8 +1588,9 @@ impl ProviderSettings {
         if url.is_empty() {
             return;
         }
+        // Why the last try did not open it.
+        self.auth_error.remove(instance_id);
         if str_at(interaction, "type") != "browser" || !bool_at(interaction, "requiresConsent") {
-            self.auth_error.remove(instance_id);
             self.open_sign_in_page(engine, instance_id, &url);
             self.publish(engine);
             return;
@@ -2063,7 +2080,7 @@ impl ProviderSettings {
         let phase = str_at(state, "phase");
         let interaction = at(state, "interaction");
         let interaction_type = str_at(interaction, "type");
-        let active = matches!(phase, "starting" | "waiting" | "verifying");
+        let active = signing_in(state);
         let auth_status = str_at(auth, "status");
         let signed_in =
             auth_status == "authenticated" || (auth_status == "unknown" && phase == "succeeded");

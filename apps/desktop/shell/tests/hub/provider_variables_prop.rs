@@ -6,7 +6,7 @@
 //! The environment here keeps secrets as the MC does (`HalC2.ProviderSecrets`):
 //! it seals their values and shows them redacted. Its settings pushes come in
 //! order, before or after the answer to the save they are of, but before the
-//! answer to any later save. The user gives no two rows one name.
+//! answer to any later save.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -35,6 +35,9 @@ enum Step {
     /// Another client saves a variable, as a secret or in plain text.
     TheySet(usize, bool),
     TheyRemove(usize),
+    /// Another client removes a variable and, once the page has heard that,
+    /// saves a secret of its name.
+    TheyRenew(usize),
     /// The oldest read is answered.
     Read,
     /// The oldest write is accepted or refused (a stale one always is), its
@@ -54,7 +57,8 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (row.clone(), any::<bool>()).prop_map(|(r, on)| Step::Secret(r, on)),
         2 => row.prop_map(Step::Remove),
         3 => (theirs.clone(), any::<bool>()).prop_map(|(n, s)| Step::TheySet(n, s)),
-        2 => theirs.prop_map(Step::TheyRemove),
+        2 => theirs.clone().prop_map(Step::TheyRemove),
+        2 => theirs.prop_map(Step::TheyRenew),
         7 => Just(Step::Read),
         7 => (prop::bool::weighted(0.8), any::<bool>()).prop_map(|(ok, first)| Step::Write(ok, first)),
         5 => Just(Step::Push),
@@ -65,7 +69,9 @@ fn step() -> impl Strategy<Value = Step> {
 #[derive(Clone, Debug)]
 struct Typed {
     row: Json,
-    /// The stored secret it waits for a new value of.
+    /// It waits for a new value of a stored secret.
+    waits: bool,
+    /// The name of that secret, while it is the one the row was made of.
     stored: Option<String>,
     /// The environment has held it as typed.
     landed: bool,
@@ -74,8 +80,18 @@ struct Typed {
 }
 
 impl Typed {
+    fn new(row: Json, waits: bool, stored: Option<String>) -> Self {
+        Typed {
+            row,
+            waits,
+            stored,
+            landed: false,
+            theirs: false,
+        }
+    }
+
     fn complete(&self) -> bool {
-        self.stored.is_none() && self.row["invalid"] == false && self.row["name"] != ""
+        !self.waits && self.row["invalid"] == false && self.row["name"] != ""
     }
 }
 
@@ -197,12 +213,7 @@ impl Model {
     fn add(&mut self) {
         self.act("addVariable", json!({}));
         let row = self.rows().pop().expect("the row added");
-        self.typed.push(Typed {
-            row,
-            stored: None,
-            landed: false,
-            theirs: false,
-        });
+        self.typed.push(Typed::new(row, false, None));
     }
 
     /// Edits row `at` (or removes it: None). `replaces` tells whether the edit
@@ -221,9 +232,10 @@ impl Model {
         // One that landed may show as the environment tells it since.
         self.typed
             .retain(|t| !(t.landed && t.row["name"] == row["name"]));
-        let stored = match &typed {
-            Some(typed) => typed.stored.clone(),
-            None => (row["redacted"] == true).then(|| name.clone()),
+        let (waited, stored) = match &typed {
+            Some(typed) => (typed.waits, typed.stored.clone()),
+            None if row["redacted"] == true => (true, Some(name.clone())),
+            None => (false, None),
         };
         // The environment's own row is the user's from here, a stored secret
         // only once they replace it.
@@ -240,25 +252,22 @@ impl Model {
                 let rows = self.rows();
                 let now = rows.get(at).cloned().unwrap_or_default();
                 let waits = now["notice"].as_str().is_some_and(|n| !n.is_empty());
-                match stored.filter(|_| !replaces) {
+                if !waited || replaces {
+                    // Rows before it may have gone.
+                    let now = rows.into_iter().find(|r| r["id"] == row["id"]);
+                    prop_assert!(now.is_some(), "the edited row is gone: {}", row);
+                    self.enter(Typed::new(now.unwrap(), false, None));
+                } else if waits {
+                    self.typed.push(Typed::new(now, true, stored));
+                } else {
                     // Its old name back: the stored secret again, or what
                     // another client made of it.
-                    Some(_) if !waits && (now["redacted"] == true || self.follows(&rows)) => {}
-                    Some(stored) => {
-                        prop_assert!(waits, "a stored secret left its row: {} -> {}", row, now);
-                        self.typed.push(Typed {
-                            row: now,
-                            stored: Some(stored),
-                            landed: false,
-                            theirs: false,
-                        });
-                    }
-                    None => self.typed.push(Typed {
-                        row: now,
-                        stored: None,
-                        landed: false,
-                        theirs: false,
-                    }),
+                    prop_assert!(
+                        stored.is_some() && (now["redacted"] == true || self.follows(&rows)),
+                        "a stored secret left its row: {} -> {}",
+                        row,
+                        now
+                    );
                 }
             }
         }
@@ -276,6 +285,20 @@ impl Model {
         Ok(())
     }
 
+    /// The user's row, once complete, is the variable of its name: another row
+    /// of it goes, unless that waits for a value, and a row waiting to rename
+    /// the secret of that name has none to rename.
+    fn enter(&mut self, entered: Typed) {
+        if entered.complete() {
+            let name = entered.row["name"].clone();
+            self.typed.retain(|t| t.waits || t.row["name"] != name);
+            for typed in &mut self.typed {
+                typed.stored.take_if(|stored| name == **stored);
+            }
+        }
+        self.typed.push(entered);
+    }
+
     /// Whether every row nobody types in is one the page was told of.
     fn follows(&self, rows: &[Json]) -> bool {
         rows.iter().all(|row| {
@@ -289,36 +312,18 @@ impl Model {
         match step {
             Step::Add if rows.len() < 5 => self.add(),
             Step::Name(at, name) => {
-                let name = NAMES[*name];
-                // No two rows of one name.
-                if !rows
-                    .iter()
-                    .zip(0..)
-                    .any(|(r, i)| i != *at && r["name"] == name)
-                {
-                    self.edit(*at, Some(json!({"name": name})), false)?;
-                }
+                self.edit(*at, Some(json!({"name": NAMES[*name]})), false)?;
             }
             Step::Value(at, some) => {
-                let twice = rows.get(*at).is_some_and(|row| {
-                    rows.iter().filter(|r| r["name"] == row["name"]).count() > 1
-                });
-                if !twice {
-                    let value = if *some { self.value() } else { String::new() };
-                    self.edit(*at, Some(json!({"value": value})), *some)?;
-                }
+                let value = if *some { self.value() } else { String::new() };
+                self.edit(*at, Some(json!({"value": value})), *some)?;
             }
             Step::Sensitive(at, on) => {
                 self.edit(*at, Some(json!({"sensitive": on})), false)?;
             }
             Step::Secret(at, true) => {
-                let twice = rows.get(*at).is_some_and(|row| {
-                    rows.iter().filter(|r| r["name"] == row["name"]).count() > 1
-                });
-                if !twice {
-                    let reference = json!({"provider": "vault", "reference": self.value()});
-                    self.edit(*at, Some(json!({"secret": reference})), true)?;
-                }
+                let reference = json!({"provider": "vault", "reference": self.value()});
+                self.edit(*at, Some(json!({"secret": reference})), true)?;
             }
             Step::Secret(at, false) => self.edit(*at, Some(json!({"secret": null})), false)?,
             Step::Remove(at) => self.edit(*at, None, true)?,
@@ -357,6 +362,12 @@ impl Model {
     fn push(&mut self) {
         if let Some(held) = self.pushes.pop_front() {
             self.heard = held.iter().map(told).collect();
+            for typed in &mut self.typed {
+                let heard = &self.heard;
+                typed.stored.take_if(|stored| {
+                    find(heard, stored).is_none_or(|v| v["valueRedacted"] != true)
+                });
+            }
             self.hub.mc.frame(
                 &self.hub.engine,
                 "config",
@@ -402,6 +413,7 @@ impl Model {
             .flatten()
         {
             let name = sent["name"].as_str().unwrap();
+            prop_assert!(find(&next, name).is_none(), "{} is saved twice", name);
             let before = find(&self.held, name);
             let secret = before.filter(|v| told(v)["valueRedacted"] == true);
             if sent["valueRedacted"] == true {
@@ -453,6 +465,12 @@ impl Model {
             );
         }
         let rows = self.rows();
+        let ids: BTreeSet<_> = rows.iter().map(|r| r["id"].as_u64()).collect();
+        prop_assert!(
+            ids.len() == rows.len() && !ids.contains(&None),
+            "two rows of one id: {:?}",
+            rows
+        );
         for typed in &mut self.typed {
             typed.landed |= typed.complete()
                 && find(&self.held, typed.row["name"].as_str().unwrap())
@@ -538,7 +556,7 @@ proptest! {
     /// interleave: what another client saved stays unless the user edited or
     /// removed the row of that name; a stored secret never goes to another
     /// name or into plain text, and is never saved as empty; a row being typed
-    /// in stays as typed; and once every save is answered and every row
+    /// in stays as typed; no name is saved twice; and once every save is answered and every row
     /// complete, the rows are the environment's.
     #[test]
     fn variables_merge_with_another_clients(
@@ -552,6 +570,14 @@ proptest! {
                     model.they(NAMES[*name], Some(variable(NAMES[*name], &value, *secret)));
                 }
                 Step::TheyRemove(name) => model.they(NAMES[*name], None),
+                Step::TheyRenew(name) => {
+                    model.they(NAMES[*name], None);
+                    while !model.pushes.is_empty() {
+                        model.push();
+                    }
+                    let value = model.value();
+                    model.they(NAMES[*name], Some(variable(NAMES[*name], &value, true)));
+                }
                 Step::Read => model.read(),
                 Step::Write(accepted, first) => model.write(*accepted, *first)?,
                 Step::Push => model.push(),

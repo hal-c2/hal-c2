@@ -53,17 +53,21 @@ pub(super) fn options_of(selection: &Obj) -> Vec<Json> {
         .unwrap_or_default()
 }
 
-/// The environment `target`, a thread or a draft, runs on; empty for neither.
-fn target_environment(engine: &Engine, target: &str) -> String {
-    match drafts::draft(engine, target) {
-        Some(draft) => draft.environment_id,
-        None => thread_of(engine, target)
-            .map(|t| t.environment_id)
-            .unwrap_or_default(),
-    }
-}
-
 impl Composer {
+    /// The environment `target` runs on: a thread's, a draft's, or the one a
+    /// page and a Space's images are on; empty for none of them.
+    fn target_environment(&self, engine: &Engine, target: &str) -> String {
+        if self.on_page() || self.on_images() {
+            return self.mc.environment();
+        }
+        match drafts::draft(engine, target) {
+            Some(draft) => draft.environment_id,
+            None => thread_of(engine, target)
+                .map(|t| t.environment_id)
+                .unwrap_or_default(),
+        }
+    }
+
     /// The route thread's requests, plan and queue; a draft's sending.
     pub(super) fn turn_state(&self, engine: &Engine) -> Json {
         if self.on_page() {
@@ -580,7 +584,7 @@ impl Composer {
         } else {
             "refine"
         };
-        let environment_id = target_environment(engine, &target);
+        let environment_id = self.target_environment(engine, &target);
         let offline = !store::with(engine, |s| s.environment_online(&environment_id));
         let no_provider = !self.catalogue.iter().any(Instance::ready);
         let busy = is_draft && self.launching.contains(&target);
@@ -792,7 +796,7 @@ impl Composer {
         let stand_in = model::no_provider_stand_in(&self.catalogue);
         json!({
             // Whose providers these are.
-            "environmentId": target_environment(engine, &target),
+            "environmentId": self.target_environment(engine, &target),
             "instances": instances,
             "locked": !images && thread.as_ref().is_some_and(|t| t.runtime.is_some()),
             // What stands where the model would be when no provider can run

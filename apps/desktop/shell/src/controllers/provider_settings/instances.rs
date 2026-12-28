@@ -26,8 +26,9 @@
 //! label}], value (a switch's is `true` or `false`), stored (a secret one the
 //! environment holds and does not send), error (why what was typed, its
 //! `value`, is not saved), secret}], secrets [{name, label, description, placeholder, stored}],
-//! variables [{name, value, sensitive, redacted, invalid, placeholder,
-//! notice (why the row is not saved yet), secret}],
+//! variables [{id (the row's own, whatever its name), name, value, sensitive,
+//! redacted, invalid, placeholder, notice (why the row is not saved yet),
+//! secret}],
 //! pending (added but not yet reported by the environment), takesModels,
 //! customModels [{slug, name, options}], modelPresets and copyFrom [{slug,
 //! name, options}] (options to start from), modelDraft (null | {slug, name,
@@ -254,9 +255,79 @@ fn refusal(field: &FormField, text: &str) -> Option<String> {
     })
 }
 
-/// The refused texts of a form's fields, by key: what was typed and why it
-/// was not saved.
-pub(super) type Refused = HashMap<String, (String, String)>;
+/// The texts typed in a form's fields that show in place of what is stored,
+/// by key.
+pub(super) type TypedFields = HashMap<String, TypedField>;
+
+/// What was typed in a field and refused, or corrects what was until that is
+/// saved.
+#[derive(Default)]
+pub(super) struct TypedField {
+    text: String,
+    /// Why it is not saved; empty while it is being.
+    why: String,
+    /// The edit it is of: a save of an earlier one says nothing about it.
+    edit: u64,
+    /// It is saved, and the environment's settings with it are still to come.
+    saved: bool,
+}
+
+/// The ids of the variable rows, so the page can tell one from another
+/// whatever they are called: a row keeps its own while the user renames it,
+/// and another variable never gets it.
+#[derive(Default)]
+pub(super) struct RowIds {
+    last: Cell<u64>,
+    /// Those of the rows that are the environment's, by instance, name, and
+    /// how many of that name come before: an environment can hold two.
+    held: RefCell<HashMap<(String, String, usize), u64>>,
+}
+
+impl RowIds {
+    fn next(&self) -> u64 {
+        self.last.set(self.last.get() + 1);
+        self.last.get()
+    }
+
+    fn key(instance_id: &str, rows: &[Json], index: usize) -> (String, String, usize) {
+        let name = str_at(&rows[index], "name");
+        let before = rows[..index]
+            .iter()
+            .filter(|row| !edited(row) && str_at(row, "name") == name)
+            .count();
+        (instance_id.to_owned(), name.to_owned(), before)
+    }
+
+    fn of(&self, instance_id: &str, rows: &[Json], index: usize) -> u64 {
+        if let Some(id) = rows[index]["id"].as_u64() {
+            return id;
+        }
+        *self
+            .held
+            .borrow_mut()
+            .entry(Self::key(instance_id, rows, index))
+            .or_insert_with(|| self.next())
+    }
+
+    /// The user edits the environment's row: from here it carries its id.
+    fn take(&self, instance_id: &str, rows: &mut [Json], index: usize) {
+        rows[index]["id"] = json!(self.of(instance_id, rows, index));
+        let key = Self::key(instance_id, rows, index);
+        self.held.borrow_mut().remove(&key);
+    }
+
+    /// The row is the environment's again.
+    fn give(&self, instance_id: &str, rows: &[Json], index: usize) {
+        if let Some(id) = rows[index]["id"].as_u64() {
+            let key = Self::key(instance_id, rows, index);
+            self.held.borrow_mut().insert(key, id);
+        }
+    }
+
+    pub(super) fn forget(&self) {
+        self.held.borrow_mut().clear();
+    }
+}
 
 /// A driver's form fields: its manifest's, when the MC sent them on a
 /// provider entry, and the static table only as the fallback for an MC (or a
@@ -276,8 +347,12 @@ fn form_fields(driver: &str, entry: &Json) -> Vec<FormField> {
 const SEALED: &str = "••••••";
 
 /// A driver's settings with `config`'s values, or what was typed over one
-/// and refused.
-fn fields(form: &[FormField], config: &Map<String, Json>, refused: Option<&Refused>) -> Vec<Json> {
+/// and is not saved.
+fn fields(
+    form: &[FormField],
+    config: &Map<String, Json>,
+    typed: Option<&TypedFields>,
+) -> Vec<Json> {
     form.iter()
         .map(|field| {
             let options: Vec<Json> = field
@@ -291,10 +366,10 @@ fn fields(form: &[FormField], config: &Map<String, Json>, refused: Option<&Refus
             } else {
                 None
             };
-            let refused = refused.and_then(|refused| refused.get(&field.key));
+            let typed = typed.and_then(|typed| typed.get(&field.key));
             let sealed = field.control == "password" && stored.as_str() == Some(SEALED);
-            let mut value = match refused {
-                Some((typed, _)) => typed.clone(),
+            let mut value = match typed {
+                Some(typed) => typed.text.clone(),
                 None if sealed => String::new(),
                 None => config_text(stored),
             };
@@ -318,7 +393,7 @@ fn fields(form: &[FormField], config: &Map<String, Json>, refused: Option<&Refus
                 "options": options,
                 "value": value,
                 "stored": sealed,
-                "error": refused.map(|(_, why)| why.as_str()).unwrap_or_default(),
+                "error": typed.map(|typed| typed.why.as_str()).unwrap_or_default(),
                 "secret": secret.unwrap_or(Json::Null),
             })
         })
@@ -352,7 +427,9 @@ pub(super) fn secret_reference(value: &Json) -> Option<Json> {
 /// as `edited` and stays as they left it until it is saved; the others follow
 /// the environment. One whose stored secret cannot go with its new name, or
 /// into plain text, carries that secret's name as `stored` until it gets a
-/// value: until then nothing about it is saved.
+/// value: until then nothing about it is saved. Once another client changed or
+/// removed that secret, `stored` is null: the row waits, and claims nothing the
+/// environment holds.
 #[derive(Clone, Debug, Default)]
 pub(super) struct VariableDraft {
     rows: Vec<Json>,
@@ -423,7 +500,7 @@ impl VariableDraft {
         let row = &self.rows[index];
         let name = held_name(row).to_owned();
         // Under that name it is the environment's, or was sent to it.
-        if !edited(row) || awaiting(row) || self.gone.contains_key(&name) {
+        if !name.is_empty() && (!edited(row) || awaiting(row) || self.gone.contains_key(&name)) {
             self.gone.insert(name.clone(), self.edits);
         }
         let Some(payload) = payload else {
@@ -434,6 +511,36 @@ impl VariableDraft {
         // The stored secret as it was.
         if !edited(&self.rows[index]) {
             self.gone.remove(&name);
+        }
+        self.claim(index);
+    }
+
+    /// The row at `index`, once complete, is the variable of its name: another
+    /// row of that name goes, and one waiting to rename the secret held under
+    /// it has none left to rename.
+    fn claim(&mut self, index: usize) {
+        let row = &self.rows[index];
+        let name = str_at(row, "name").trim().to_owned();
+        if !edited(row) || awaiting(row) || name.is_empty() || invalid(row) {
+            return;
+        }
+        self.release(|stored| stored == name);
+        let mut at = 0;
+        self.rows.retain(|row| {
+            at += 1;
+            at - 1 == index || awaiting(row) || str_at(row, "name").trim() != name
+        });
+    }
+
+    /// The secrets waiting rows are to replace, by the `lost` ones' names, are
+    /// not theirs any more.
+    fn release(&mut self, lost: impl Fn(&str) -> bool) {
+        for row in self.rows.iter_mut().filter(|row| awaiting(row)) {
+            let stored = str_at(row, "stored").to_owned();
+            if !stored.is_empty() && lost(&stored) {
+                row["stored"] = Json::Null;
+                self.gone.remove(&stored);
+            }
         }
     }
 
@@ -448,15 +555,18 @@ impl VariableDraft {
     }
 
     /// The edits up to `edit` are saved: their rows follow the environment
-    /// again, all but the ones that were held back. Whether that is every one.
-    fn settle(&mut self, edit: u64) -> bool {
-        for row in &mut self.rows {
+    /// again, all but the ones that were held back. `ours` hears of each, by
+    /// its index. Whether that is every one.
+    fn settle(&mut self, edit: u64, ours: impl Fn(&[Json], usize)) -> bool {
+        for index in 0..self.rows.len() {
+            let row = &mut self.rows[index];
             if !blank(row)
                 && !awaiting(row)
                 && row["edited"].as_u64().is_some_and(|n| n <= edit)
                 && let Some(row) = row.as_object_mut()
             {
                 row.remove("edited");
+                ours(&self.rows, index);
             }
         }
         self.gone.retain(|_, n| *n > edit);
@@ -708,8 +818,73 @@ impl ProviderSettings {
     /// them again. The MC tells of a save before it answers a later one, so
     /// these are the settings with it.
     pub(super) fn settle_variables(&mut self) {
-        self.variables
-            .retain(|_, draft| !draft.saved.take().is_some_and(|edit| draft.settle(edit)));
+        let ids = &self.row_ids;
+        self.variables.retain(|id, draft| {
+            !draft
+                .saved
+                .take()
+                .is_some_and(|edit| draft.settle(edit, |rows, at| ids.give(id, rows, at)))
+        });
+    }
+
+    /// Settings came in which a secret a row waits to replace is gone, or no
+    /// longer held: a variable of that name is another client's from here on.
+    pub(super) fn release_variables(&mut self) {
+        if self.shown_settings().is_none() {
+            return;
+        }
+        let mut drafts = std::mem::take(&mut self.variables);
+        for (id, draft) in &mut drafts {
+            let held = self.held_variables(id, &self.driver_of(id));
+            draft.release(|stored| {
+                !held.iter().any(|v| {
+                    str_at(v, "name") == stored
+                        && super::bool_at(v, "valueRedacted")
+                        && secret_reference(at(v, "secret")).is_none()
+                })
+            });
+        }
+        self.variables = drafts;
+    }
+
+    /// The environment's settings came: the fields saved before them show
+    /// what they hold again.
+    pub(super) fn settle_fields(&mut self) {
+        for typed in self.typed.values_mut() {
+            typed.retain(|_, field| !field.saved);
+        }
+    }
+
+    /// The save of the `edit`th edit of a field that had been refused was
+    /// answered. `shows` tells whether it is still to show in the settings.
+    fn field_answered(
+        &mut self,
+        instance_id: &str,
+        field: &FormField,
+        edit: u64,
+        saved: bool,
+        shows: bool,
+    ) {
+        let Some(fields) = self.typed.get_mut(instance_id) else {
+            return;
+        };
+        let Some(typed) = fields.get_mut(&field.key).filter(|t| t.edit == edit) else {
+            return;
+        };
+        if !saved {
+            typed.why = format!("{} was not saved.", field.label);
+        } else if shows {
+            typed.saved = true;
+        } else {
+            fields.remove(&field.key);
+        }
+    }
+
+    /// What the environment's settings hold of an instance's field.
+    fn held_field(&self, instance_id: &str, driver: &str, key: &str) -> Json {
+        let settings = self.shown_settings().unwrap_or_else(|| json!({}));
+        let instance = instances::of(&settings, instance_id, driver);
+        at(at(&instance, "config"), key).clone()
     }
 
     /// The rows as edited; they are saved once each is complete.
@@ -818,17 +993,32 @@ impl ProviderSettings {
                     return true;
                 };
                 let value = input_string(payload, "value");
-                let refused = self.refused.entry(instance_id.clone()).or_default();
+                self.field_edits += 1;
+                let edit = self.field_edits;
+                let refused = self.typed.entry(instance_id.clone()).or_default();
                 let was_refused = refused.remove(&found.key).is_some();
-                if !has(payload, "secret")
-                    && let Some(why) = refusal(&found, &value)
-                {
-                    refused.insert(found.key, (value, why));
-                    self.publish(engine);
-                    return true;
+                let why = (!has(payload, "secret"))
+                    .then(|| refusal(&found, &value))
+                    .flatten();
+                let is_refused = why.is_some();
+                // What corrects a refused text stands until it is saved too.
+                let stands = was_refused && !has(payload, "secret");
+                if is_refused || stands {
+                    refused.insert(
+                        found.key.clone(),
+                        TypedField {
+                            text: value.clone(),
+                            why: why.unwrap_or_default(),
+                            edit,
+                            saved: false,
+                        },
+                    );
                 }
-                if was_refused {
+                if is_refused || was_refused {
                     self.publish(engine);
+                }
+                if is_refused {
+                    return true;
                 }
                 let typed = if has(payload, "secret") {
                     if found.control != "password" {
@@ -838,21 +1028,38 @@ impl ProviderSettings {
                 } else {
                     field_value(&found, &value)
                 };
-                let key = found.key;
+                let key = found.key.clone();
                 let keep_empty = found.keep_empty && !found.boolean && !found.number;
+                // What the save was made over, and what it left of the field.
+                let carried = Rc::new(RefCell::new((Json::Null, Json::Null)));
+                let carry = carried.clone();
+                let id = instance_id.clone();
+                let done: Saved = Box::new(move |c: &mut ProviderSettings, engine, saved| {
+                    let (before, after) = carried.take();
+                    let after = if found.control == "password" && !config_text(&after).is_empty() {
+                        json!(SEALED)
+                    } else {
+                        after
+                    };
+                    let shows = before != after && c.held_field(&id, &driver, &found.key) == before;
+                    c.field_answered(&id, &found, edit, saved, shows);
+                    c.publish(engine);
+                });
                 self.edit_instance(
                     engine,
                     &instance_id,
                     move |instance| {
+                        let before = at(at(&instance, "config"), &key).clone();
                         let mut instance = instances::with_config(instance, &key, &typed);
                         if keep_empty && value.trim().is_empty() {
                             let mut config = object_at(&instance, "config");
                             config.insert(key.clone(), Json::String(String::new()));
                             instance["config"] = Json::Object(config);
                         }
+                        carry.replace((before, at(at(&instance, "config"), &key).clone()));
                         instance
                     },
-                    None,
+                    stands.then_some(done),
                 );
             }
             "providerSettings.secret" => {
@@ -897,9 +1104,10 @@ impl ProviderSettings {
                     .or_insert_with(|| VariableDraft::new(now.clone()));
                 draft.rebase(&now);
                 if action == "providerSettings.addVariable" {
-                    draft.rows.push(
-                        json!({"name": "", "value": "", "sensitive": true, "edited": draft.edits}),
-                    );
+                    draft.rows.push(json!({
+                        "id": self.row_ids.next(), "name": "", "value": "", "sensitive": true,
+                        "edited": draft.edits,
+                    }));
                     self.publish(engine);
                     return true;
                 }
@@ -913,7 +1121,13 @@ impl ProviderSettings {
                 }
                 let index = index as usize;
                 let change = action != "providerSettings.removeVariable";
+                if !edited(&draft.rows[index]) {
+                    self.row_ids.take(&instance_id, &mut draft.rows, index);
+                }
                 draft.edit(index, change.then_some(payload));
+                if change && draft.rows.get(index).is_some_and(|row| !edited(row)) {
+                    self.row_ids.give(&instance_id, &draft.rows, index);
+                }
                 self.save_variables(engine, &instance_id, &driver);
             }
             "providerSettings.delete" => {
@@ -1085,7 +1299,14 @@ impl ProviderSettings {
                     .or_default();
                 refused.remove(&found.key);
                 if let Some(why) = refusal(&found, &value) {
-                    refused.insert(found.key, (value, why));
+                    refused.insert(
+                        found.key,
+                        TypedField {
+                            text: value,
+                            why,
+                            ..TypedField::default()
+                        },
+                    );
                     return true;
                 }
                 let config = instances::with_config(
@@ -1254,7 +1475,7 @@ impl ProviderSettings {
 
     fn reset_instance(&mut self, engine: &Engine, driver: &str) {
         self.variables.remove(driver);
-        self.refused.remove(driver);
+        self.typed.remove(driver);
         let driver = driver.to_owned();
         self.save(
             engine,
@@ -1282,7 +1503,7 @@ impl ProviderSettings {
         let environment = self.followed.clone();
         let registry = driver == REGISTRY;
         self.variables.remove(instance_id);
-        self.refused.remove(instance_id);
+        self.typed.remove(instance_id);
         let id = instance_id.to_owned();
         self.save(
             engine,
@@ -1466,7 +1687,7 @@ impl ProviderSettings {
             Json::Array(fields(
                 &form_fields(driver, &self.provider(instance_id)),
                 &object_at(&instance, "config"),
-                self.refused.get(instance_id),
+                self.typed.get(instance_id),
             )),
         );
         let environment = array_at(&instance, "environment");
@@ -1494,10 +1715,12 @@ impl ProviderSettings {
         };
         let variables: Vec<Json> = rows
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(index, row)| {
                 let secret = secret_reference(at(row, "secret"));
                 let redacted = secret.is_none() && super::bool_at(row, "valueRedacted");
                 json!({
+                    "id": self.row_ids.of(instance_id, &rows, index),
                     "name": str_at(row, "name"),
                     "value": if redacted || secret.is_some() { "" } else { str_at(row, "value") },
                     "sensitive": secret.is_some() || super::bool_at(row, "sensitive"),

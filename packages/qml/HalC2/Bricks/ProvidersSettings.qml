@@ -1600,24 +1600,31 @@ Rectangle {
                     font.weight: Font.Medium
                 }
 
-                // A row for each variable, kept as they are saved and as other
-                // clients save theirs, so what is half typed in one stays.
+                // A row for each variable, by the id it keeps whatever it is
+                // called: what is half typed in one stays with its variable
+                // as others are saved, added, renamed and moved.
                 ListModel {
                     id: variableRows
 
-                    readonly property var names: card.provider.variables.map(variable => variable.name)
-                    property var shown: []
+                    readonly property var variables: card.provider.variables
 
                     function sync() {
-                        const gone = shown.findIndex((name, at) => name !== names[at]);
-                        while (count > names.length)
-                            remove(gone >= 0 && gone < count ? gone : count - 1);
-                        while (count < names.length)
-                            append({});
-                        shown = names;
+                        const ids = variables.map(variable => variable.id);
+                        for (let at = count - 1; at >= 0; at--)
+                            if (!ids.includes(get(at).rowId))
+                                remove(at);
+                        ids.forEach((id, at) => {
+                            let from = at;
+                            while (from < count && get(from).rowId !== id)
+                                from++;
+                            if (from === count)
+                                insert(at, { rowId: id });
+                            else if (from !== at)
+                                move(from, at, 1);
+                        });
                     }
 
-                    onNamesChanged: sync()
+                    onVariablesChanged: sync()
                     Component.onCompleted: sync()
                 }
 
@@ -1627,8 +1634,9 @@ Rectangle {
                     delegate: ColumnLayout {
                         id: variableEntry
 
-                        required property int index
+                        required property int rowId
                         // The row outlives its variable by a moment when that is removed.
+                        readonly property int index: card.provider.variables.findIndex(variable => variable.id === rowId)
                         readonly property var modelData: card.provider.variables[index] ?? { name: "", value: "", sensitive: true, redacted: false, invalid: false, placeholder: "", notice: "", secret: null }
                         objectName: "variable_" + index
                         Layout.fillWidth: true

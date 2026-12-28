@@ -972,6 +972,93 @@ fn a_value_the_manifest_refuses_is_not_saved_and_says_so() {
     );
 }
 
+/// What corrects a refused value shows from the edit until the environment's
+/// settings hold it, whether the save is answered before those or after, and
+/// stays with the reason when it is not saved.
+#[test]
+fn a_corrected_value_stays_shown_while_it_is_saved() {
+    let mut claude = provider("claudeAgent", "claudeAgent");
+    claude["instanceSettings"] = json!([{
+        "key": "autoCompactWindow", "label": "Auto-compact after", "type": "text",
+        "pattern": "^(?:|[1-9][0-9]{5}|1000000)$",
+    }]);
+    let holds = |value: &str| {
+        json!({"providerInstances": {"claudeAgent": {
+            "driver": "claudeAgent", "config": {"autoCompactWindow": value},
+        }}})
+    };
+    for pushed_first in [true, false] {
+        let (hub, _dir) = opened(holds("300000"), vec![claude.clone()], true);
+        let shown = || {
+            let field = card(&hub, "claudeAgent")["fields"][0].clone();
+            (field["value"].clone(), field["error"].clone())
+        };
+        let typed = |value: &str| {
+            hub.dispatch(
+                "providerSettings.field",
+                json!({"instanceId": "claudeAgent", "key": "autoCompactWindow", "value": value}),
+            )
+        };
+        let push = |value: &str, version: i64| {
+            let config = json!({"settings": holds(value), "providers": [claude.clone()]});
+            send_config(&hub, config, version);
+        };
+        typed("300k");
+        typed("400000");
+        assert_eq!(shown(), (json!("400000"), json!("")), "before it is saved");
+        settle(&hub);
+        assert_eq!(shown(), (json!("400000"), json!("")), "while it is saved");
+        answer(&hub, "env-1", WRITE, Err(failure("Refused")));
+        assert_eq!(
+            shown(),
+            (json!("400000"), json!("Auto-compact after was not saved."))
+        );
+
+        typed("500000");
+        settle(&hub);
+        if pushed_first {
+            push("500000", 2);
+        }
+        answer(&hub, "env-1", WRITE, Ok(json!({"version": 2})));
+        assert_eq!(shown(), (json!("500000"), json!("")), "once it is saved");
+        if !pushed_first {
+            push("500000", 2);
+        }
+        // From here the field is the environment's.
+        push("600000", 3);
+        assert_eq!(shown(), (json!("600000"), json!("")));
+    }
+}
+
+/// A correction back to what is stored changes nothing, so no settings come.
+#[test]
+fn a_value_corrected_to_the_stored_one_leaves_the_field_to_the_environment() {
+    let mut claude = provider("claudeAgent", "claudeAgent");
+    claude["instanceSettings"] = json!([{
+        "key": "autoCompactWindow", "label": "Auto-compact after", "type": "text",
+        "pattern": "^(?:|[1-9][0-9]{5}|1000000)$",
+    }]);
+    let holds = |value: &str| {
+        json!({"providerInstances": {"claudeAgent": {
+            "driver": "claudeAgent", "config": {"autoCompactWindow": value},
+        }}})
+    };
+    let (hub, _dir) = opened(holds("300000"), vec![claude.clone()], true);
+    for value in ["300k", "300000"] {
+        hub.dispatch(
+            "providerSettings.field",
+            json!({"instanceId": "claudeAgent", "key": "autoCompactWindow", "value": value}),
+        );
+    }
+    settle(&hub);
+    if hub.mc.pending_on("env-1", WRITE).is_some() {
+        answer(&hub, "env-1", WRITE, Ok(json!({"version": 1})));
+    }
+    let config = json!({"settings": holds("600000"), "providers": [claude]});
+    send_config(&hub, config, 2);
+    assert_eq!(card(&hub, "claudeAgent")["fields"][0]["value"], "600000");
+}
+
 #[test]
 fn a_switch_put_at_its_default_is_stored_no_longer() {
     let mut grok = provider("grok", "grok");
@@ -1453,6 +1540,115 @@ fn a_secret_waiting_for_a_value_does_not_hide_another_clients_variable() {
     row(&hub, 2, json!({"name": "MINE", "value": "2"}));
     let sent = sent_variables(&hub);
     assert_eq!((&sent[0], &sent[1]), (&stored_secret(), &theirs));
+
+    // With its value the row is the variable of that name, and the only one.
+    row(&hub, 0, json!({"value": "sk-new"}));
+    assert_eq!(variable_names(&hub), ["NEW_KEY", "MINE"]);
+    answer(&hub, "env-1", WRITE, Ok(json!({"version": 3})));
+    hear_variables(&hub, sent, 3);
+    assert_eq!(
+        sent_variables(&hub),
+        json!([
+            {"name": "NEW_KEY", "value": "sk-new", "sensitive": true},
+            {"name": "MINE", "value": "2", "sensitive": true},
+        ])
+    );
+}
+
+/// A renamed secret waits for its value while the user enters a variable of
+/// its old name: that one takes the secret's place, and one is saved.
+#[test]
+fn a_variable_of_a_waiting_secrets_name_takes_its_place() {
+    let (hub, _dir) = codex_with_a_secret();
+    row(&hub, 0, json!({"name": "NEW_KEY"}));
+    hub.dispatch(
+        "providerSettings.addVariable",
+        json!({"instanceId": "codex"}),
+    );
+    row(&hub, 1, json!({"name": "API_KEY", "value": "sk-new"}));
+    assert_eq!(variable_names(&hub), ["NEW_KEY", "API_KEY"]);
+    assert_eq!(
+        sent_variables(&hub),
+        json!([{"name": "API_KEY", "value": "sk-new", "sensitive": true}])
+    );
+}
+
+/// The secret a renamed row waits to replace is gone, or a plain variable or
+/// a reference by now: one of that name is another client's, and stays.
+#[test]
+fn a_waiting_row_lets_go_of_a_secret_another_client_replaced() {
+    let plain = json!({"name": "API_KEY", "value": "theirs", "sensitive": false});
+    let vault = json!({"name": "API_KEY", "value": "", "sensitive": true,
+                       "secret": {"provider": "vault", "reference": "theirs"}});
+    for heard in [
+        vec![json!([]), json!([stored_secret()])],
+        vec![json!([plain])],
+        vec![json!([vault])],
+    ] {
+        let (hub, _dir) = codex_with_a_secret();
+        row(&hub, 0, json!({"name": "NEW_KEY"}));
+        let mut version = 1;
+        for environment in &heard {
+            version += 1;
+            hear_variables(&hub, environment.clone(), version);
+        }
+        assert_eq!(variable_names(&hub), ["NEW_KEY", "API_KEY"], "{heard:?}");
+        assert_ne!(card(&hub, "codex")["variables"][0]["notice"], "");
+        row(&hub, 0, json!({"value": "sk-new"}));
+        assert_eq!(
+            sent_variables(&hub),
+            json!([
+                {"name": "NEW_KEY", "value": "sk-new", "sensitive": true},
+                heard.last().unwrap()[0],
+            ])
+        );
+    }
+}
+
+/// The page tells the rows apart by id: a row keeps its own as it is renamed
+/// and saved, and no other variable gets it.
+#[test]
+fn a_variables_row_keeps_its_id_whatever_it_is_called() {
+    let theirs = |name: &str| json!({"name": name, "value": "1", "sensitive": false});
+    let settings = json!({"providerInstances": {"codex": {
+        "driver": "codex", "environment": [theirs("ONE"), theirs("TWO")],
+    }}});
+    let (hub, _dir) = opened(settings, vec![provider("codex", "codex")], true);
+    let ids = || -> Vec<(String, u64)> {
+        let card = card(&hub, "codex");
+        let rows = card["variables"].as_array().unwrap();
+        rows.iter()
+            .map(|r| {
+                (
+                    r["name"].as_str().unwrap().into(),
+                    r["id"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let before = ids();
+    assert_ne!(before[0].1, before[1].1);
+
+    row(&hub, 0, json!({"name": "RENAMED"}));
+    assert_eq!(ids()[0], ("RENAMED".to_owned(), before[0].1));
+    let saved = sent_variables(&hub);
+    assert_eq!(saved[0], theirs("RENAMED"), "the id is the page's own");
+    accept_write(&hub, 2);
+    assert_eq!(
+        ids(),
+        [("RENAMED".to_owned(), before[0].1), before[1].clone()]
+    );
+
+    // Another client puts one of the old name first.
+    hear_variables(
+        &hub,
+        json!([theirs("ONE"), theirs("TWO"), theirs("RENAMED")]),
+        3,
+    );
+    let after = ids();
+    assert!(!before.iter().any(|(_, id)| *id == after[0].1), "{after:?}");
+    assert_eq!(after[1], before[1]);
+    assert_eq!(after[2], ("RENAMED".to_owned(), before[0].1));
 }
 
 /// Given its own name back, a stored secret is the environment's again: one
@@ -1799,6 +1995,14 @@ impl ljos::prelude::OpenUrlService for NoBrowser {
     }
 }
 
+struct ABrowser;
+
+impl ljos::prelude::OpenUrlService for ABrowser {
+    fn open(&self, _url: &str) -> bool {
+        true
+    }
+}
+
 #[test]
 fn a_callback_from_an_earlier_sign_in_is_not_sent() {
     let (hub, _dir) = codex_and_claude();
@@ -1829,6 +2033,26 @@ fn a_callback_from_an_earlier_sign_in_is_not_sent() {
 }
 
 #[test]
+fn a_callback_after_the_sign_in_ended_says_to_start_a_new_one() {
+    let mut ended = browser_flow("codex");
+    ended["phase"] = json!("failed");
+    for state in [signed_out("codex"), ended] {
+        let (hub, _dir) = codex_and_claude();
+        auth(&hub, "codex", browser_flow("codex"));
+        auth(&hub, "codex", state);
+        hub.dispatch(
+            "providerSettings.signInCallback",
+            json!({"instanceId": "codex", "url": "http://localhost:1455/cb", "flowId": "flow-1"}),
+        );
+        assert_eq!(count(&hub, "provider.auth.complete"), 0);
+        assert_eq!(
+            card(&hub, "codex")["account"]["error"],
+            "That sign-in is over. Start a new one."
+        );
+    }
+}
+
+#[test]
 fn a_sign_in_page_that_does_not_open_says_how_to_reach_it() {
     let (hub, _dir) = codex_and_claude();
     Platform::of(&hub.engine).set_open_url(Rc::new(NoBrowser));
@@ -1845,6 +2069,29 @@ fn a_sign_in_page_that_does_not_open_says_how_to_reach_it() {
         "providerSettings.copySignInLink",
         json!({"instanceId": "codex"}),
     );
+    assert_eq!(card(&hub, "codex")["account"]["error"], "");
+}
+
+/// The reason the last try failed goes with the next one, for a page the MC
+/// opens once the user agrees too.
+#[test]
+fn a_sign_in_page_opened_at_last_says_nothing_of_the_failure() {
+    let (hub, _dir) = codex_and_claude();
+    let mut flow = browser_flow("codex");
+    flow["interaction"]["requiresConsent"] = json!(true);
+    auth(&hub, "codex", flow);
+    let open = || {
+        hub.dispatch(
+            "providerSettings.openSignIn",
+            json!({"instanceId": "codex"}),
+        )
+    };
+    Platform::of(&hub.engine).set_open_url(Rc::new(NoBrowser));
+    open();
+    answer(&hub, "env-1", "provider.auth.respond", Ok(json!({})));
+    assert_ne!(card(&hub, "codex")["account"]["error"], "");
+    Platform::of(&hub.engine).set_open_url(Rc::new(ABrowser));
+    open();
     assert_eq!(card(&hub, "codex")["account"]["error"], "");
 }
 
