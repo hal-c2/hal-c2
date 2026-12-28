@@ -16,7 +16,9 @@ import {
   type TuiThreadShell,
   NOTICE_HINTS,
   noticeHint,
+  type TuiSubagent,
 } from "../orchestrationV2Adapter.ts";
+import { awaitedWorkers, type TuiBackgroundTask, workedMs } from "../subagents.ts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
@@ -83,6 +85,7 @@ import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews
 import type { OutgoingRow } from "./composerState.ts";
 import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
+import { agentTitle } from "./agentsState.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
@@ -332,6 +335,8 @@ export interface TimelineState {
   readonly rowCount: number;
   readonly windowStart: number;
   readonly windowEnd: number;
+  /** When the background work line's time next changes, as `working.refreshInMs`; 0 for never. */
+  readonly backgroundRefreshInMs: number;
   /** The working row; `refreshInMs` is when its time next changes (`timeline.tick`). */
   readonly working: {
     readonly text: StyledText;
@@ -591,6 +596,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       approvalAnchor: null,
       windowStart: 0,
       windowEnd: 0,
+      backgroundRefreshInMs: 0,
       working: null,
       plan: null,
       queueHeld: null,
@@ -723,7 +729,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         width,
         isWorking(detail)
           ? listedWork(background, palette)
-          : workLeftRunning(background, detail.activities, ctx),
+          : workLeftRunning(background, detail, ctx),
         { marginTop: 1 },
       ),
     );
@@ -875,6 +881,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
     windowStart: window.start,
     windowEnd: window.end,
+    backgroundRefreshInMs: !working && showingLatest ? workerRefreshInMs(detail, input.nowMs) : 0,
     working: working
       ? {
           elapsedSeconds: elapsed,
@@ -944,6 +951,14 @@ function drawTimeline(input: TimelineInput): TimelineState {
   };
 }
 
+/** When the running time of the lone subagent a finished turn waits on next changes; 0 with none. */
+function workerRefreshInMs(detail: OrchestrationThread & TuiThreadExtras, nowMs: number): number {
+  const awaited = holdingBackgroundWork(detail.pendingBackgroundTasks ?? []);
+  const workers = awaitedWorkers(awaited, detail.subagents ?? []);
+  const worked = workers?.length === 1 ? workedMs(workers[0]!, nowMs) : null;
+  return worked === null ? 0 : 1000 - (worked % 1000);
+}
+
 /** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
 const listedWork = (
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
@@ -969,16 +984,17 @@ const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
 
 /**
  * What a finished turn left running, with the Stop that ends it: what the agent goes on from
- * reads "Waiting on", a command it left behind "Running: <command>", and anything else (a
+ * reads "Waiting on" (a lone subagent opens from there and is stopped by itself), a command it left behind "Running: <command>", and anything else (a
  * monitor) is listed as background work, for it is no command.
  */
 function workLeftRunning(
-  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  tasks: ReadonlyArray<TuiBackgroundTask>,
+  { activities, subagents = [] }: OrchestrationThread & TuiThreadExtras,
   ctx: RowContext,
 ): TimelineLine[] {
   const { palette } = ctx;
   const awaited = holdingBackgroundWork(tasks);
+  const workers = awaitedWorkers(awaited, subagents);
   const named = (task: PendingBackgroundWorkTask) =>
     task.description ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
@@ -987,34 +1003,78 @@ function workLeftRunning(
   const rows = [
     ...(awaited.length === 0
       ? []
-      : [
-          line(
-            styled(
-              chunk("◌ ", { fg: palette.accent }),
-              chunk(
-                awaited.length === 1
-                  ? "Waiting on background task"
-                  : `Waiting on ${awaited.length} background tasks`,
-                { fg: palette.text },
+      : workers
+        ? [workersLine(workers, ctx)]
+        : [
+            line(
+              styled(
+                chunk("◌ ", { fg: palette.accent }),
+                chunk(
+                  awaited.length === 1
+                    ? "Waiting on background task"
+                    : `Waiting on ${awaited.length} background tasks`,
+                  { fg: palette.text },
+                ),
+                chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
               ),
-              chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
             ),
-          ),
-        ]),
+          ]),
     ...left
       .filter(isCommand)
       .flatMap((task) => runningCommandLines(task, named(task), activities, ctx)),
     ...(others.length === 0 ? [] : listedWork(others, palette)),
   ];
+  // With nothing beside it, a lone subagent's Stop asks for it alone.
+  const only = rows.length === 1 && workers?.length === 1 && workers[0]!.stop ? workers[0]! : null;
   return rows.map((row, index) =>
     index > 0
       ? row
       : line(row.text, row.action, row.payload, {
-          action: "composer.interrupt",
-          payload: null,
+          action: only ? "agents.stop" : "composer.interrupt",
+          payload: only ? { id: only.id } : null,
           text: styled(chunk("■ Stop", { fg: palette.error })),
         }),
   );
+}
+
+/**
+ * The subagents a finished turn waits on: how many and what the one heard from last is doing,
+ * or for a lone one its name, how long it has worked and what it is doing.
+ */
+function workersLine(
+  workers: ReadonlyArray<TuiSubagent>,
+  { palette, width, nowMs }: RowContext,
+): TimelineLine {
+  const lone = workers.length === 1 ? workers[0]! : null;
+  const doing = (worker: TuiSubagent) => oneLine(worker.progress ?? "").trim();
+  const latest = workers
+    .filter((worker) => doing(worker) !== "")
+    .toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+  const worked = lone && workedMs(lone, nowMs);
+  const about = lone
+    ? [worked !== null && formatWorkingTimer(Math.floor(worked / 1000)), doing(lone)]
+    : [latest ? `${agentTitle(latest)}: ${doing(latest)}` : workers.map(agentTitle).join(", ")];
+  const head = clip(
+    `Waiting on ${lone ? agentTitle(lone) : `${workers.length} subagents`}`,
+    Math.max(12, width - STOP_CELLS - 2),
+  );
+  const text = styled(
+    chunk("◌ ", { fg: palette.accent }),
+    chunk(head, { fg: palette.text }),
+    chunk(
+      clip(
+        about
+          .filter(Boolean)
+          .map((part) => ` · ${part}`)
+          .join(""),
+        Math.max(0, width - STOP_CELLS - 2 - Bun.stringWidth(head)),
+      ),
+      { fg: palette.dim },
+    ),
+  );
+  return lone?.childThreadId
+    ? line(text, "thread.open", { key: threadKey(lone.childThreadId) })
+    : line(text);
 }
 
 /** The cells a "Running:" row leaves for its Stop. */

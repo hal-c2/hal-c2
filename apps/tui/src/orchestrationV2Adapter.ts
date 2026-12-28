@@ -7,6 +7,7 @@ import {
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2ThreadMoveTarget,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -39,7 +40,15 @@ import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { servedModelName } from "./modelNames.ts";
 import { withoutUltrathinkPrefix } from "./models.ts";
-import { onePerWorker, resumedNotification } from "./subagents.ts";
+import {
+  namedBackgroundTasks,
+  onePerWorker,
+  resumedNotification,
+  subagentStop,
+  type SubagentStop,
+  type TuiBackgroundTask,
+  type WorkflowMember,
+} from "./subagents.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -906,7 +915,7 @@ export interface TuiThreadExtras {
     readonly checks?: number;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
-  readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundWorkTask>;
+  readonly pendingBackgroundTasks?: ReadonlyArray<TuiBackgroundTask>;
   /**
    * The MC holds the queue (a Stop, an MC restart, a usage limit) and something waits in
    * it, provider wakes included: it starts again on `queue.resume` or the user's next message.
@@ -1010,6 +1019,12 @@ export interface TuiSubagent {
   readonly workedSpans?: ReadonlyArray<{ readonly from: string | null; readonly to: string }>;
   readonly completedAt: string | null;
   readonly updatedAt: string;
+  /** How the user stops it alone; null when only its turn's stop ends it. */
+  readonly stop: SubagentStop | null;
+  /** The workflow it runs, whose members are listed under it (`workflowMembers`). */
+  readonly workflow?: OrchestrationV2SubagentWorkflow;
+  /** On a row for a workflow's member. */
+  readonly member?: WorkflowMember;
 }
 
 /** A queued run's place in line, on its user message. */
@@ -1352,7 +1367,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { ...projection, runs: begun }
       : projection;
   const workingFrom = workingSince(projection);
-  const pendingBackgroundTasks = derivePendingBackgroundWork({
+  const backgroundTasks = derivePendingBackgroundWork({
     latestRun: latestUnheldRun(projection),
     providerThreads: projection.providerThreads,
     turnItems: projection.turnItems,
@@ -1362,6 +1377,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     // settled turn stays listed while the next turn runs.
     listDuringActiveRun: true,
   });
+  const pendingBackgroundTasks = namedBackgroundTasks(backgroundTasks, projection);
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
   const awaitedSubagents = awaitedSubagentsOf(projection);
@@ -1606,6 +1622,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
                 : {}),
               completedAt: nullableIso(entry.completedAt),
               updatedAt: iso(entry.updatedAt),
+              stop: subagentStop(entry),
+              ...(entry.workflow ? { workflow: entry.workflow } : {}),
             })),
         }
       : {}),

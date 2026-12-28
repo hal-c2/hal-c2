@@ -9,9 +9,10 @@ import {
   subagentStateKey,
   subagentStateWord,
 } from "../agentStates.ts";
+import { formatTokens } from "../contextWindow.ts";
 import { clip, padClip } from "../format.ts";
 import type { TuiSubagent } from "../orchestrationV2Adapter.ts";
-import { workedMs } from "../subagents.ts";
+import { phaseCounts, workedMs, workflowMembers } from "../subagents.ts";
 
 /** What a worker is doing, as the panel colours it. */
 export type AgentState =
@@ -46,7 +47,7 @@ export interface TuiAgentRow {
   readonly activity: string;
   /** Its own branch, when it works on another than the thread that started it. */
   readonly branch: string | null;
-  /** A worker with its own thread can be opened and stopped. */
+  /** A worker with its own thread can be opened. */
   readonly childThreadId: string | null;
   readonly selected: boolean;
   /** The row's place in `all`, for mouse selection. */
@@ -68,6 +69,8 @@ export interface TuiAgentsState {
   /** Something still works: the elapsed times move (`agents.tick` once a second). */
   readonly live: boolean;
   readonly blocked: number;
+  /** The selected worker is at work and can be stopped by itself (`agents.stop`). */
+  readonly stoppable: boolean;
   /**
    * The panel is too short for its title, hint and one whole worker: it shows
    * only the selected worker, on the lines it has, without the title and hint.
@@ -126,15 +129,24 @@ export function formatModelSlug(slug: string): string {
   );
 }
 
-/** "Claude · Opus 4.7": the model without the family its provider already names. */
-function providerAndModel(driver: string, model: string | null): string {
-  const provider = PROVIDER_DISPLAY_NAMES[driver as ProviderDriverKind] ?? driver;
-  if (!model) return provider;
+const providerName = (driver: string) =>
+  PROVIDER_DISPLAY_NAMES[driver as ProviderDriverKind] ?? driver;
+
+/** "Opus 4.7": the model without the family its provider already names. */
+function modelName(driver: string, model: string): string {
   const named = formatModelSlug(model);
-  const family = `${provider} `;
-  const short =
-    named.startsWith(family) && named.length > family.length ? named.slice(family.length) : named;
-  return `${provider} · ${short}`;
+  const family = `${providerName(driver)} `;
+  return named.startsWith(family) && named.length > family.length
+    ? named.slice(family.length)
+    : named;
+}
+
+/** What a worker runs with; a workflow's member leaves the provider to the workflow's row. */
+function ranWith({ driver, model, member }: TuiSubagent): string {
+  const named = model && modelName(driver, model);
+  return (member ? [named, member.effort, member.speed] : [providerName(driver), named])
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** The title the user gave it, else its prompt's first line (formatSubagentDisplayTitle). */
@@ -185,15 +197,35 @@ const stateLabel = (state: AgentState, block: AgentBlock | undefined) =>
 const isLive = (state: AgentState) =>
   state === "blocked" || state === "working" || state === "queued";
 
+/** A workflow member's phase and counts, from the workflow: its own words are in its thread. */
+function memberDetail(member: NonNullable<TuiSubagent["member"]>): string {
+  const { phase, toolCalls, totalTokens, waitedMs } = member;
+  return [
+    phase,
+    toolCalls !== null && `${toolCalls} tool ${toolCalls === 1 ? "call" : "calls"}`,
+    totalTokens !== null && `${formatTokens(totalTokens)} tokens`,
+    waitedMs !== null && waitedMs >= 1000 && `waited ${formatElapsed(waitedMs)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Every worker the panel lists: a workflow's members beside the workflow. */
+export const listedAgents = (agents: ReadonlyArray<TuiSubagent>): ReadonlyArray<TuiSubagent> =>
+  agents.flatMap((agent) => [agent, ...workflowMembers(agent)]);
+
 /** Its latest word: a live worker's progress, an ended one's answer, never the MC's placeholder. */
 function activity(agent: TuiSubagent, live: boolean): string {
+  if (agent.member) return memberDetail(agent.member);
   const words = (text: string | null) => {
     const trimmed = text?.replace(/\s+/g, " ").trim() ?? "";
     return PLACEHOLDER.test(trimmed) ? "" : trimmed;
   };
-  return live
+  const said = live
     ? words(agent.progress) || words(agent.result)
     : words(agent.result) || words(agent.progress);
+  const phases = agent.workflow ? phaseCounts(agent.workflow) : "";
+  return [phases, said].filter(Boolean).join(" · ");
 }
 
 const ms = (iso: string | null) => (iso === null ? Number.NaN : Date.parse(iso));
@@ -226,19 +258,26 @@ export function buildTuiAgentsState(input: {
   /** The rows the panel gives its title, hint and workers, border included. */
   readonly height: number;
 }): TuiAgentsState {
+  const entry = (agent: TuiSubagent) => {
+    const block = agent.childThreadId ? input.blocks.get(agent.childThreadId) : undefined;
+    return { agent, block, state: agentState(agent, block) };
+  };
   const ordered = input.agents
     .map((agent) => {
-      const block = agent.childThreadId ? input.blocks.get(agent.childThreadId) : undefined;
-      return { agent, block, state: agentState(agent, block) };
+      const members = workflowMembers(agent).map(entry);
+      const own = entry(agent);
+      // A workflow stands where its most pressing member would.
+      return { ...own, members, rank: Math.min(...[own, ...members].map((e) => rank(e.state))) };
     })
     .toSorted((a, b) => {
-      const byRank = rank(a.state) - rank(b.state);
+      const byRank = a.rank - b.rank;
       if (byRank !== 0) return byRank;
-      if (rank(a.state) < 3) {
+      if (a.rank < 3) {
         return (ms(a.agent.startedAt) || 0) - (ms(b.agent.startedAt) || 0);
       }
       return (ended(b.agent) || 0) - (ended(a.agent) || 0);
-    });
+    })
+    .flatMap(({ members, ...own }) => [own, ...members]);
 
   const found = ordered.findIndex(({ agent }) => agent.id === input.selectedId);
   const selectedIndex = found >= 0 ? found : 0;
@@ -277,7 +316,8 @@ export function buildTuiAgentsState(input: {
     const worked = workedMs(agent, input.nowMs);
     const elapsed = worked === null ? "" : formatElapsed(worked);
     const label = stateLabel(state, block);
-    const meta = providerAndModel(agent.driver, agent.model);
+    const meta = ranWith(agent);
+    const title = agent.member ? `└ ${agentTitle(agent)}` : agentTitle(agent);
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
     const labelText = clip(label, inner - 2);
     const latest = activity(agent, live);
@@ -286,12 +326,12 @@ export function buildTuiAgentsState(input: {
       id: agent.id,
       state,
       glyph: GLYPHS[state],
-      title: padClip(agentTitle(agent), titleWidth),
+      title: padClip(title, titleWidth),
       elapsed,
       stateLabel: labelText,
       // Two lines keep the state and the latest word; the model gives way.
       meta: clip(
-        lines === 2 && latest ? ` · ${latest}` : ` · ${meta}`,
+        lines === 2 && latest ? ` · ${latest}` : meta && ` · ${meta}`,
         inner - 2 - Bun.stringWidth(labelText),
       ),
       // The branch leads: it is what tells the worker's checkout from its parent's.
@@ -304,6 +344,7 @@ export function buildTuiAgentsState(input: {
     };
   });
 
+  const selected = ordered[selectedIndex];
   const count = (state: AgentState) => ordered.filter((entry) => entry.state === state).length;
   // Blocked first: it is what the user has to act on.
   const counts = (
@@ -337,6 +378,7 @@ export function buildTuiAgentsState(input: {
     // A queued worker has no time to move yet.
     live: ordered.some(({ state }) => state !== "queued" && isLive(state)),
     blocked: count("blocked"),
+    stoppable: selected !== undefined && isLive(selected.state) && selected.agent.stop !== null,
     compact,
   };
 }

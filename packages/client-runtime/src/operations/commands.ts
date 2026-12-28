@@ -20,6 +20,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type NodeId,
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
@@ -866,6 +867,27 @@ export const stopThreadWithoutRun = Effect.fn("EnvironmentCommands.stopThreadWit
     });
   },
 );
+
+export interface StopSubagentInput extends ThreadCommandInput {
+  readonly runId: RunId;
+  readonly subagentId: NodeId;
+}
+
+/**
+ * The user's Stop of one subagent the provider runs itself (`subagent.stop`): the run it works
+ * for and its siblings go on. The MC refuses one the provider does not confirm.
+ */
+export const stopSubagent = Effect.fn("EnvironmentCommands.stopSubagent")(function* (
+  input: StopSubagentInput,
+) {
+  return yield* dispatch({
+    type: "subagent.stop",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
+    subagentId: input.subagentId,
+  });
+});
 
 /**
  * Force stop a run whose agent did not answer the user's Stop (`run.force-stop`): the MC

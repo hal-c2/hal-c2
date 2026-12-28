@@ -51,6 +51,7 @@ import {
   revertThreadCheckpoint,
   settleThread,
   startThreadTurn,
+  stopSubagent,
   stopThreadWithoutRun,
   unsettleThread,
   updateProject,
@@ -1156,6 +1157,30 @@ describe("V2 environment commands", () => {
           commandId: "stop-without-run",
           threadId: v2ThreadId,
           stopDelegated: true,
+        },
+      ]);
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
+  it.effect("stops one subagent without naming a run to interrupt", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [], projectionRequests: [] });
+
+      yield* stopSubagent({
+        commandId: CommandId.make("stop-subagent"),
+        threadId: v2ThreadId,
+        runId: RunId.make("active-run"),
+        subagentId: NodeId.make("subagent-2"),
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toEqual([
+        {
+          type: "subagent.stop",
+          commandId: "stop-subagent",
+          threadId: v2ThreadId,
+          runId: "active-run",
+          subagentId: "subagent-2",
         },
       ]);
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),

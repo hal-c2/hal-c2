@@ -3,8 +3,10 @@
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
+  type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2TurnItem,
 } from "@hal-c2/contracts";
+import type { PendingBackgroundWorkTask } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 
 import { subagentStateKey, subagentStateWord } from "./agentStates.ts";
 
@@ -95,4 +97,153 @@ export function resumedNotification(
     statusLabel: subagentStateWord(state),
     childThreadId: worker ?? active.childThreadId,
   };
+}
+
+/** What a stop asks for: the run of its own thread, or the one task of the provider's run. */
+export type SubagentStop =
+  | { readonly kind: "thread"; readonly threadId: string }
+  | { readonly kind: "task"; readonly runId: string };
+
+/**
+ * How the user stops a subagent, or null when nothing stops it alone. Only Claude can end one
+ * task of its run, so another provider's subagent ends with its turn.
+ */
+export function subagentStop(
+  task: Pick<
+    OrchestrationV2Subagent,
+    "origin" | "driver" | "childThreadId" | "nativeTaskRef" | "runId"
+  >,
+): SubagentStop | null {
+  if (task.origin === "app_owned") {
+    return task.childThreadId === null ? null : { kind: "thread", threadId: task.childThreadId };
+  }
+  return task.driver === "claudeAgent" && task.nativeTaskRef !== null && task.runId !== null
+    ? { kind: "task", runId: task.runId }
+    : null;
+}
+
+type WorkflowAgent = OrchestrationV2SubagentWorkflow["agents"][number];
+
+const memberEnded = (agent: WorkflowAgent) => agent.state !== "queued" && agent.state !== "running";
+
+/** "Find 2/3 · Verify 0/2": how many of each phase's members have ended. */
+export function phaseCounts(workflow: OrchestrationV2SubagentWorkflow): string {
+  const count = (title: string, agents: ReadonlyArray<WorkflowAgent>) =>
+    agents.length === 0 ? title : `${title} ${agents.filter(memberEnded).length}/${agents.length}`;
+  if (workflow.phases.length === 0) {
+    return workflow.agents.length === 0 ? "" : count("Members", workflow.agents);
+  }
+  return workflow.phases
+    .toSorted((a, b) => a.index - b.index)
+    .map((phase) =>
+      count(
+        phase.title,
+        workflow.agents.filter((agent) => agent.phaseIndex === phase.index),
+      ),
+    )
+    .join(" · ");
+}
+
+/** What a workflow's member says beside its status, as the workflow recorded it. */
+export interface WorkflowMember {
+  readonly phase: string | null;
+  readonly effort: string | null;
+  readonly speed: string | null;
+  readonly toolCalls: number | null;
+  readonly totalTokens: number | null;
+  /** How long it waited for a slot, once it has started. */
+  readonly waitedMs: number | null;
+}
+
+/** A workflow's members, listed by phase. They have no run of their own to stop. */
+export function workflowMembers<
+  T extends {
+    readonly id: string;
+    readonly driver: string;
+    readonly updatedAt: string;
+    readonly workflow?: OrchestrationV2SubagentWorkflow;
+  },
+>(owner: T) {
+  const { workflow } = owner;
+  if (!workflow) return [];
+  const at = (epochMs: number | undefined) =>
+    epochMs === undefined ? null : new Date(epochMs).toISOString();
+  const phases = new Map(workflow.phases.map((phase) => [phase.index, phase.title]));
+  return workflow.agents
+    .toSorted(
+      (a, b) => (a.phaseIndex ?? Infinity) - (b.phaseIndex ?? Infinity) || a.index - b.index,
+    )
+    .map((agent) => ({
+      id: `${owner.id}:member:${agent.index}`,
+      childThreadId: agent.childThreadId ?? null,
+      title: agent.label,
+      prompt: agent.label,
+      driver: owner.driver,
+      model: agent.model ?? null,
+      status: agent.state === "queued" ? ("pending" as const) : agent.state,
+      progress: null,
+      result: null,
+      startedAt: at(agent.startedAt),
+      completedAt: at(agent.completedAt),
+      updatedAt: at(agent.completedAt) ?? owner.updatedAt,
+      stop: null,
+      member: {
+        phase:
+          agent.phaseTitle ??
+          (agent.phaseIndex === undefined ? null : (phases.get(agent.phaseIndex) ?? null)),
+        effort: agent.effort ?? null,
+        speed: agent.speed ?? null,
+        toolCalls: agent.toolCalls ?? null,
+        totalTokens: agent.totalTokens ?? null,
+        waitedMs:
+          agent.state === "queued" || agent.startedAt === undefined || agent.queuedAt === undefined
+            ? null
+            : Math.max(0, agent.startedAt - agent.queuedAt),
+      } satisfies WorkflowMember,
+    }));
+}
+
+/** Background work, with the listed subagent it is when it is one. */
+export type TuiBackgroundTask = PendingBackgroundWorkTask & { readonly subagentId?: string };
+
+/** Names the subagent behind each background task, by the row or the provider's id it runs as. */
+export function namedBackgroundTasks(
+  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
+  projection: {
+    readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  },
+): ReadonlyArray<TuiBackgroundTask> {
+  if (tasks.length === 0 || projection.subagents.length === 0) return tasks;
+  const listed = onePerWorker(projection.subagents);
+  return tasks.map((task) => {
+    const row = projection.turnItems.findLast(
+      (item) =>
+        item.type === "subagent" &&
+        (item.id === task.taskId || item.nativeItemRef?.nativeId === task.taskId),
+    );
+    const known = projection.subagents.find(
+      (agent) =>
+        (row?.type === "subagent" && row.subagentId === agent.id) ||
+        agent.nativeTaskRef?.nativeId === task.taskId,
+    );
+    const shown =
+      known &&
+      listed.find(
+        (agent) =>
+          agent.id === known.id ||
+          (agent.childThreadId !== null && agent.childThreadId === known.childThreadId),
+      );
+    return shown ? { ...task, subagentId: shown.id } : task;
+  });
+}
+
+/** The subagents `tasks` wait on, each once, or null when anything else is waited on too. */
+export function awaitedWorkers<T extends { readonly id: string }>(
+  tasks: ReadonlyArray<TuiBackgroundTask>,
+  subagents: ReadonlyArray<T>,
+): ReadonlyArray<T> | null {
+  const ids = new Set(tasks.map((task) => task.subagentId));
+  const workers = subagents.filter((agent) => ids.has(agent.id));
+  return workers.length > 0 && workers.length === ids.size ? workers : null;
 }

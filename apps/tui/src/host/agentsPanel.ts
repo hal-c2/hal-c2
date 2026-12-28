@@ -1,11 +1,13 @@
+import { isOrchestrationV2WorkActive } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { OrchestrationThread } from "../connection.ts";
-import type { TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import type { TuiSubagent, TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import type { Store, StoreState } from "../store.ts";
 import {
   agentTitle,
   buildTuiAgentsState,
+  listedAgents,
   type AgentBlock,
   type TuiAgentsState,
 } from "./agentsState.ts";
@@ -14,11 +16,13 @@ import type { PickRequest } from "./composerState.ts";
 /** The `layout.rightPanel.kind` of the agents panel. */
 export const AGENTS_PANEL = "agents";
 
+const field = (payload: unknown, name: string): unknown =>
+  typeof payload === "object" && payload !== null
+    ? (payload as Record<string, unknown>)[name]
+    : undefined;
+
 const payloadIndex = (payload: unknown): number | undefined => {
-  const index =
-    typeof payload === "object" && payload !== null
-      ? (payload as Record<string, unknown>).index
-      : undefined;
+  const index = field(payload, "index");
   return typeof index === "number" && Number.isInteger(index) ? index : undefined;
 };
 
@@ -47,6 +51,10 @@ export function createAgentsPanel(deps: {
   readonly interrupt: (threadId: string, runId: string) => Promise<void>;
   /** Stop a worker's thread that has no run: its parent's task still lists it as working. */
   readonly stopWithoutRun: (threadId: string) => Promise<void>;
+  /** Stop one subagent of a provider's run, and nothing else (`subagent.stop`). */
+  readonly stopSubagent: (threadId: string, runId: string, subagentId: string) => Promise<void>;
+  /** Whether this client may change the thread; a client that may not is offered no stop. */
+  readonly mayOperate: () => Promise<boolean>;
   /** The run of a thread an interrupt would stop now, or null when it has none. */
   readonly interruptibleRun: (threadId: string) => Promise<string | null>;
   /** Count a request in `Host.idle()` until it settles. */
@@ -57,6 +65,7 @@ export function createAgentsPanel(deps: {
   // Counts the stop questions asked: one whose run arrives after the user left the
   // panel, or its thread, is not asked any more.
   let asking = 0;
+  let mayOperate = true;
 
   const blocks = (shell: StoreState["shell"]): ReadonlyMap<string, AgentBlock> =>
     new Map(
@@ -100,17 +109,19 @@ export function createAgentsPanel(deps: {
     const agents = (detail as (OrchestrationThread & TuiThreadExtras) | null)?.subagents ?? [];
     const parent = parentId();
     const size = deps.size();
+    const built = buildTuiAgentsState({
+      agents,
+      blocks: blocks(shell),
+      branches: branches(shell),
+      selectedId,
+      nowMs: deps.nowMs(),
+      width: size.width,
+      // The "↳ parent" line takes a row from the workers.
+      height: size.height - (parent ? 1 : 0),
+    });
     return {
-      ...buildTuiAgentsState({
-        agents,
-        blocks: blocks(shell),
-        branches: branches(shell),
-        selectedId,
-        nowMs: deps.nowMs(),
-        width: size.width,
-        // The "↳ parent" line takes a row from the workers.
-        height: size.height - (parent ? 1 : 0),
-      }),
+      ...built,
+      stoppable: built.stoppable && mayOperate,
       parent: parent
         ? (shell?.threads.find((thread) => thread.id === parent)?.title ?? "its parent thread")
         : null,
@@ -124,99 +135,128 @@ export function createAgentsPanel(deps: {
     state.set("agents", shown);
   };
 
+  const worker = (id: unknown): TuiSubagent | null => {
+    const detail = store.getState().detail as (OrchestrationThread & TuiThreadExtras) | null;
+    return listedAgents(detail?.subagents ?? []).find((agent) => agent.id === id) ?? null;
+  };
+
   /** The worker a key or a click acts on: the one at `index`, else the selected one. */
-  const target = (payload: unknown) => {
+  const target = (payload: unknown): TuiSubagent | null => {
     const index = payloadIndex(payload);
     if (index !== undefined && shown.ids[index]) {
       selectedId = shown.ids[index]!;
       publishAgents();
     }
-    const id = shown.ids[shown.selectedIndex];
-    const detail = store.getState().detail as (OrchestrationThread & TuiThreadExtras) | null;
-    const agent = detail?.subagents?.find((entry) => entry.id === id) ?? null;
-    const row = shown.rows.find((entry) => entry.id === id) ?? null;
-    return agent && row ? { agent, row } : null;
+    return worker(shown.ids[shown.selectedIndex]);
   };
 
   const open = (payload: unknown) => {
-    const found = target(payload);
-    if (!found) return;
-    if (!found.agent.childThreadId) {
+    const agent = target(payload);
+    if (!agent) return;
+    if (!agent.childThreadId) {
       store.setStatus("This subagent runs inside its provider's turn; it has no thread to open.");
       return;
     }
-    deps.openThread(found.agent.childThreadId);
+    deps.openThread(agent.childThreadId);
   };
 
+  /** Asks, then stops one worker: the one named by `id` (the timeline's line), else as `target`. */
   const stop = (payload: unknown) => {
-    const found = target(payload);
-    if (!found) return;
-    const { agent, row } = found;
+    const named = field(payload, "id");
+    const agent = named === undefined ? target(payload) : worker(named);
+    if (!agent) return;
     const title = agentTitle(agent);
-    if (row.state !== "working" && row.state !== "blocked" && row.state !== "queued") {
+    if (!isOrchestrationV2WorkActive(agent.status)) {
       store.setStatus(`${title} already ended.`);
       return;
     }
-    if (!agent.childThreadId) {
-      store.setStatus("This subagent runs inside its provider's turn; stop the turn instead.");
+    if (!mayOperate) {
+      store.setStatus("This client may only read the thread.");
       return;
     }
-    const childThreadId = agent.childThreadId;
+    const { stop: how } = agent;
+    if (how === null) {
+      store.setStatus(
+        agent.member
+          ? "A workflow's member cannot be stopped alone; stop the workflow instead."
+          : "This subagent runs inside its provider's turn; stop the turn instead.",
+      );
+      return;
+    }
     const returnMode = deps.panel().focused ? AGENTS_PANEL : "compose";
     const ask = ++asking;
     const threadId = store.getState().detail?.id;
-    // Still on the panel (and the thread) the question was asked from.
+    // Still on the panel (and the thread) the question was asked from; the timeline's line
+    // asks with the panel closed.
     const current = () =>
       ask === asking &&
       store.getState().detail?.id === threadId &&
-      (returnMode === AGENTS_PANEL ? deps.panel().focused : deps.panel().open);
+      (returnMode === AGENTS_PANEL
+        ? deps.panel().focused
+        : named !== undefined || deps.panel().open);
     // A lookup that failed is reported only to the question still asked.
     const failed = () => {
       if (current()) store.setStatus(`Could not stop ${title}.`, "error");
     };
+    const asked = () => store.setStatus(`Asked ${title} to stop.`);
+    const question = (effect: string, onStop: () => Promise<void>) =>
+      deps.menu({
+        title: `Stop ${title}?`,
+        returnMode,
+        options: [
+          { label: "Stop the worker", description: effect, value: "stop" },
+          { label: "Keep it running", description: "Nothing is stopped.", value: "keep" },
+        ],
+        index: 1,
+        onChoose: (choice) => {
+          if (choice === "stop") deps.track(onStop());
+        },
+      });
+    if (how.kind === "task") {
+      question(
+        agent.workflow
+          ? "The workflow ends with all its members; the run it works for goes on."
+          : "It ends alone; the run it works for and its other subagents go on.",
+        // Its row keeps what the MC says of it: a stop the provider does not confirm is
+        // refused, and the subagent goes on.
+        () =>
+          deps
+            .stopSubagent(threadId as string, how.runId, agent.id)
+            .then(asked, (error: unknown) => {
+              const reason = error instanceof Error ? error.message : String(error);
+              store.setStatus(`Could not stop ${title}: ${reason}`, "error");
+            }),
+      );
+      return;
+    }
     // The run is read when the user is asked, and only that run is interrupted:
     // a run started while the question is open is not stopped by its answer.
     deps.track(
-      deps.interruptibleRun(childThreadId).then((runId) => {
+      deps.interruptibleRun(how.threadId).then((runId) => {
         if (!current()) return;
-        deps.menu({
-          title: `Stop ${title}?`,
-          returnMode,
-          options: [
-            {
-              label: "Stop the worker",
-              description:
+        question(
+          runId === null
+            ? "Its task is ended, with what it delegated; the thread that started it is told."
+            : "Its run is interrupted, with what it delegated; the thread that started it is told.",
+          () =>
+            deps.interruptibleRun(how.threadId).then((now) => {
+              if (now !== runId) {
+                store.setStatus(
+                  now === null
+                    ? `${title}'s run already ended; nothing was stopped.`
+                    : `${title} started another run; ${named === undefined ? "press c again to stop it" : "nothing was stopped"}.`,
+                );
+                return;
+              }
+              // No run at all: the MC still lists its task as working (a subagent that was
+              // never given a run, or a client that missed the task's end), and ends it.
+              return (
                 runId === null
-                  ? "Its task is ended, with what it delegated; the thread that started it is told."
-                  : "Its run is interrupted, with what it delegated; the thread that started it is told.",
-              value: "stop",
-            },
-            { label: "Keep it running", description: "Nothing is stopped.", value: "keep" },
-          ],
-          index: 1,
-          onChoose: (choice) => {
-            if (choice !== "stop") return;
-            deps.track(
-              deps.interruptibleRun(childThreadId).then((current) => {
-                if (current !== runId) {
-                  store.setStatus(
-                    current === null
-                      ? `${title}'s run already ended; nothing was stopped.`
-                      : `${title} started another run; press c again to stop it.`,
-                  );
-                  return;
-                }
-                // No run at all: the MC still lists its task as working (a subagent that was
-                // never given a run, or a client that missed the task's end), and ends it.
-                return (
-                  runId === null
-                    ? deps.stopWithoutRun(childThreadId)
-                    : deps.interrupt(childThreadId, runId)
-                ).then(() => store.setStatus(`Asked ${title} to stop.`), failed);
-              }, failed),
-            );
-          },
-        });
+                  ? deps.stopWithoutRun(how.threadId)
+                  : deps.interrupt(how.threadId, runId)
+              ).then(asked, failed);
+            }, failed),
+        );
       }, failed),
     );
   };
@@ -279,8 +319,19 @@ export function createAgentsPanel(deps: {
     },
     /** The panel opened (highlight the first worker that needs the user) or closed. */
     panelChanged: (open: boolean) => {
-      if (open) selectedId = null;
-      else asking += 1;
+      if (open) {
+        selectedId = null;
+        // Not known: the MC decides what a stop may do.
+        deps.track(
+          deps.mayOperate().then(
+            (allowed) => {
+              mayOperate = allowed;
+              publishAgents();
+            },
+            () => {},
+          ),
+        );
+      } else asking += 1;
       publishAgents();
     },
   };
