@@ -52,6 +52,23 @@ defmodule HalC2.Steps.Plugins.Office do
     save(context, %{"idleHours" => n})
   end
 
+  # A save the plugin turns down (`validate_settings/1`): the reply is kept instead of
+  # asserted, and the office goes on with the settings it had.
+  step "the office plugin is asked to seat at most {int} people", %{args: [n]} = context do
+    asked(context, %{"maxPeople" => n})
+  end
+
+  step "the office plugin is asked to keep idle threads for {int} hours",
+       %{args: [n]} = context do
+    asked(context, %{"idleHours" => n})
+  end
+
+  step "the office plugin refuses the save saying {string}", %{args: [text]} = context do
+    assert {:error, message, %{"_tag" => "PluginSettingsInvalid"}} = context.reply
+    assert message =~ text
+    context
+  end
+
   # --- threads ---------------------------------------------------------------------------
 
   step "a thread {string} in the project {string}", %{args: [title, project]} = context do
@@ -663,6 +680,13 @@ defmodule HalC2.Steps.Plugins.Office do
   defp earlier(iso) do
     {:ok, at, _} = DateTime.from_iso8601(iso)
     at |> DateTime.add(-30_000, :millisecond) |> DateTime.to_iso8601()
+  end
+
+  defp asked(context, patch) do
+    {reply, context} =
+      World.call(context, "plugins.saveSettings", %{"id" => @id, "settings" => patch})
+
+    Map.put(context, :reply, reply)
   end
 
   defp save(context, patch) do
