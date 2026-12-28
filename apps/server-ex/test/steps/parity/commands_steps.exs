@@ -480,6 +480,36 @@ defmodule HalC2.Steps.Parity.Commands do
     run_becomes(tid, %{"threadId" => tid, "runId" => run["id"]}, run["id"], "interrupted")
   end
 
+  # A subagent Claude runs itself, which it says it stopped.
+  defp prepare("subagent.stop", context) do
+    stops = Path.join(context.mc.home, "stops")
+    World.put_env("FAKE_CLAUDE_STOP_TASKS", stops)
+    selection = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "haiku"}}
+
+    tid =
+      context
+      |> World.create_thread("Claude thread", nil, selection)
+      |> World.thread_id("Claude thread")
+
+    send!(tid, "survey in the background, only the subagent")
+
+    # Claude names its task just after the call that starts it.
+    state =
+      await_state(
+        tid,
+        &match?([%{"nativeTaskId" => "task-" <> _}], StreamState.list(&1, "subagent"))
+      )
+
+    [%{"id" => id, "nativeTaskId" => task} = subagent] = StreamState.list(state, "subagent")
+    File.write!(stops <> ".ends", JSON.encode!(%{task => %{"status" => "stopped"}}))
+
+    %{
+      command: %{"threadId" => tid, "runId" => subagent["runId"], "subagentId" => id},
+      follow: tid,
+      change: &match?(%{"status" => "cancelled"}, &1[{"subagent", id}])
+    }
+  end
+
   defp prepare("queued-message.promote-to-steer", context) do
     {tid, [active, queued]} = queue(context, 1)
 

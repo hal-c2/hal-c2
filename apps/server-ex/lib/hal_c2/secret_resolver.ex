@@ -119,6 +119,21 @@ defmodule HalC2.SecretResolver do
     end
   end
 
+  @doc """
+  Reads `reference` here and now, holding nothing: for a value that goes to a private
+  file of its own rather than to what a provider runs with (a secret card answered with
+  a reference, `HalC2.Orchestration.SecretRequests`). `{:ok, value}`, or `{:error,
+  message}` with the reason for the user. Bounded like every other read; the caller
+  waits for it.
+  """
+  @spec read_once(map) :: {:ok, String.t()} | {:error, String.t()}
+  def read_once(reference) do
+    settings = settings()
+    source = HalC2.SecretProviders.source(settings, reference)
+    [{_ref, {_source, result}}] = read([{reference, source}], settings)
+    result
+  end
+
   # A fresh read of `refs`: the instances that read one whose held value it changed.
   defp read_fresh(refs) do
     changed = GenServer.call(__MODULE__, {:read, refs}, :infinity)

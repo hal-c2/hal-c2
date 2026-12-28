@@ -112,6 +112,22 @@ defmodule HalC2.ClaudeWakeupTest do
     assert {:ok, ^state} = ThreadRuntime.code_change(nil, older, nil)
   end
 
+  # What a runtime's state had in its first version. All it gained since, an MC updating in
+  # place gives the runtimes it has: a new field needs its `code_change`.
+  @first ~w(v thread_id session session_id turn items buffer flush_timer blocks message_id
+            interrupted requests steered)a
+
+  test "a runtime of any older MC is upgraded to all a new one has" do
+    {:ok, state} = ThreadRuntime.init("t-older")
+    gained = Map.keys(state) -- @first
+    upgraded = &(ThreadRuntime.code_change(nil, &1, nil) |> elem(1))
+
+    # Each MC's had some of them.
+    assert Enum.reject(gained, &(upgraded.(Map.delete(state, &1)) == state)) == []
+    assert upgraded.(state |> Map.take(@first) |> Map.merge(%{v: 1, steered: false})) == state
+    assert upgraded.(state) == state
+  end
+
   defp scheduled(at),
     do: %{
       "type" => "user",

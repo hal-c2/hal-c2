@@ -3,7 +3,8 @@ defmodule HalC2.Steps.Providers.ClaudeWork do
   Steps for `features/providers/claude.feature`: what the thread shows of the work Claude
   runs. A command's output as Claude Code writes it to its file, the launch of a monitor
   and of a background command, the model and effort of a subagent, which only its
-  transcript tells, and why Claude refused full access as root.
+  transcript tells, what the agents of a workflow do, which only theirs tell, and why
+  Claude refused full access as root.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -337,6 +338,70 @@ defmodule HalC2.Steps.Providers.ClaudeWork do
     context
   end
 
+  # --- the agents of a workflow (upstream #20856) ------------------------------------------
+
+  step ~r/^a Claude workflow is running with an agent "(?<agent>[^"]+)"$/,
+       %{args: [agent]} = context do
+    workflow(context, agent)
+  end
+
+  step ~r/^"(?<agent>[^"]+)" thinks, calls tools and replies$/, %{args: [agent]} = context do
+    work = [
+      said("w1", %{"type" => "thinking", "thinking" => "Where are the tests?"}),
+      said("w2", bash("find", "ls test")),
+      returned("w3", "find", "a_test.exs"),
+      said("w4", %{"type" => "text", "text" => "There is one. Running it."}),
+      said("w5", bash("run", "mix test")),
+      returned("w6", "run", "1 passed"),
+      said("w7", %{"type" => "text", "text" => "It passes"})
+    ]
+
+    # Some of it is read while it works, the rest as it ends.
+    {early, late} = Enum.split(work, 4)
+    agent_writes(context, early)
+    await_member(context, agent, &(length(&1) == 4))
+    agent_writes(context, late)
+    agent_reports(context, agent, "done")
+    context
+  end
+
+  step ~r/^the thread of "(?<agent>[^"]+)" shows its thinking, its tool calls with their results and its replies in the order they happened$/,
+       %{args: [agent]} = context do
+    await_member_end(context, agent, "completed")
+
+    assert context |> member(agent) |> Map.fetch!("childThreadId") |> member_work() == [
+             {"user_message", "Check the tests", nil, "completed"},
+             {"reasoning", "Where are the tests?", nil, "completed"},
+             {"command_execution", "ls test", "a_test.exs", "completed"},
+             {"assistant_message", "There is one. Running it.", nil, "completed"},
+             {"command_execution", "mix test", "1 passed", "completed"},
+             {"assistant_message", "It passes", nil, "completed"}
+           ]
+
+    context
+  end
+
+  step ~r/^the Claude workflow agent "(?<agent>[^"]+)" has a tool call that has not returned$/,
+       %{args: [agent]} = context do
+    context = workflow(context, agent)
+    agent_writes(context, [said("w1", bash("run", "mix test"))])
+    await_member(context, agent, &match?([_, {_, "mix test", _, "running"}], &1))
+    context
+  end
+
+  step ~r/^"(?<agent>[^"]+)" finishes$/, %{args: [agent]} = context do
+    agent_reports(context, agent, "done")
+    await_member_end(context, agent, "completed")
+    context
+  end
+
+  step "that tool call is shown as interrupted, not as still running", context do
+    assert [_, {"command_execution", "mix test", _, "interrupted"}] =
+             context |> member("researcher") |> Map.fetch!("childThreadId") |> member_work()
+
+    context
+  end
+
   # --- helpers --------------------------------------------------------------------------
 
   defp failure(context) do
@@ -564,6 +629,120 @@ defmodule HalC2.Steps.Providers.ClaudeWork do
       {:logged, :warning, line} -> if line =~ text, do: line, else: await_log(text)
     after
       HalC2.Test.Wait.ms() -> flunk("nothing was logged about #{text}")
+    end
+  end
+
+  # A workflow Claude launched, with `agent` at work. What it does is read often.
+  defp workflow(context, agent) do
+    World.put_app_env(:claude_members_poll_ms, 20)
+    World.put_app_env(:claude_transcript_flush_ms, 20)
+    context = open_turn(context, @thread, "high")
+    session = :sys.get_state(runtime(context, @thread)).session_id
+
+    folder =
+      Path.join([
+        System.fetch_env!("CLAUDE_CONFIG_DIR"),
+        "projects",
+        "-work-shop",
+        session,
+        "subagents/workflows/wf-1"
+      ])
+
+    File.mkdir_p!(folder)
+    call = %{"type" => "tool_use", "id" => "flow-1", "name" => "Workflow", "input" => %{}}
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m", "content" => [call]}
+    })
+
+    claude_says(
+      context,
+      Map.merge(workflow_task("task_started"), %{
+        "task_type" => "local_workflow",
+        "workflow_name" => "review-all",
+        "description" => "Review every module",
+        "is_backgrounded" => true
+      })
+    )
+
+    launched = %{"taskType" => "local_workflow", "runId" => "wf-1", "transcriptDir" => folder}
+    ack = tool_result("flow-1", "Workflow launched in background. Task ID: task-flow-1")
+    claude_says(context, Map.put(ack, "tool_use_result", launched))
+    agent_reports(context, agent, "progress")
+    context = Map.put(context, :agent_transcript, Path.join(folder, "agent-a1.jsonl"))
+    await_member(context, agent, &match?([_], &1))
+    context
+  end
+
+  defp workflow_task(subtype) do
+    %{
+      "type" => "system",
+      "subtype" => subtype,
+      "task_id" => "task-flow-1",
+      "tool_use_id" => "flow-1"
+    }
+  end
+
+  defp agent_reports(context, agent, state) do
+    entry = %{
+      "type" => "workflow_agent",
+      "index" => 0,
+      "label" => agent,
+      "state" => state,
+      "agentId" => "a1",
+      "attempt" => 1,
+      "promptPreview" => "Check the tests"
+    }
+
+    claude_says(context, Map.put(workflow_task("task_progress"), "workflow_progress", [entry]))
+  end
+
+  defp agent_writes(context, entries) do
+    lines = Enum.map(entries, &[JSON.encode!(&1), "\n"])
+    File.write!(context.agent_transcript, lines, [:append])
+  end
+
+  defp said(uuid, block) do
+    message = %{"role" => "assistant", "content" => [block]}
+    %{"type" => "assistant", "uuid" => uuid, "message" => message}
+  end
+
+  defp returned(uuid, id, output), do: Map.put(tool_result(id, output), "uuid", uuid)
+
+  defp bash(id, command),
+    do: %{"type" => "tool_use", "id" => id, "name" => "Bash", "input" => %{"command" => command}}
+
+  # The subagent `agent` is in the workflow's own thread.
+  defp member(context, agent) do
+    World.await_stream(subagent_thread(context), &find_member(&1, agent))
+  end
+
+  defp subagent_thread(context) do
+    World.await_value(context, @thread, fn state ->
+      Enum.find_value(StreamState.list(state, "subagent"), & &1["childThreadId"])
+    end)
+  end
+
+  defp find_member(state, agent),
+    do: Enum.find(StreamState.list(state, "subagent"), &(&1["title"] == agent))
+
+  defp await_member(context, agent, pred) do
+    child = member(context, agent)["childThreadId"]
+    World.await_stream(child, &pred.(work_of(&1)))
+  end
+
+  defp await_member_end(context, agent, status) do
+    World.await_stream(subagent_thread(context), fn state ->
+      match?(%{"status" => ^status}, find_member(state, agent))
+    end)
+  end
+
+  defp member_work(child), do: child |> HalC2.Streams.state() |> work_of()
+
+  defp work_of(state) do
+    for item <- Enum.sort_by(StreamState.list(state, "turn-item"), & &1["ordinal"]) do
+      {item["type"], item["text"] || item["input"], item["output"], item["status"]}
     end
   end
 
