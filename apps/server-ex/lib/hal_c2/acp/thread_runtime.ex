@@ -5439,9 +5439,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   # the parent thread's calls take.
   # An update carries only what changed, so it is merged into the call the child
   # announced before the item is computed, as the parent's calls are. A tool call also
-  # ends the message before it: what the child says after it is a new message.
+  # ends the message before it: what the child says after it is a new message. News of a
+  # call it already made ends none: the child may be saying something meanwhile.
   defp child_tool(sub, call_id, call, state) do
     calls = Map.get(sub, :calls, %{})
+    made? = call["sessionUpdate"] == "tool_call" or not is_map_key(calls, call_id)
     changed = call |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
     call = Map.merge(Map.get(calls, call_id, %{}), changed)
     {type, status, fields} = child_item(call, state)
@@ -5451,7 +5453,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     sub
     |> Map.merge(%{
       calls: Map.put(calls, call_id, compact_child_call(call, fields)),
-      segment: Map.get(sub, :segment, 0) + 1
+      segment: Map.get(sub, :segment, 0) + if(made?, do: 1, else: 0)
     })
     |> NativeSubagent.item("cursor-task-tool:#{call_id}", type, status, fields)
   end

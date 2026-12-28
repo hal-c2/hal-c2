@@ -865,7 +865,6 @@ Feature: Cursor
     And other threads are unaffected
 
   # Upstream #32583: steering Cursor lost the prompt it was working on.
-  @backlog
   Scenario: Steering Cursor keeps the prompt it was interrupted on
     Given Cursor is working on the user's prompt
     When the user steers it
@@ -942,7 +941,7 @@ Feature: Cursor
       | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   # Upstream #34843: Cursor shell commands buffered stdout and stderr until the command exited.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Cursor shell commands stream output while running
     Given Cursor runs a shell command that prints progress lines before exiting
     Then the thread shows the command's stdout and stderr lines as they arrive
@@ -1012,7 +1011,7 @@ Feature: Cursor
 
   # Upstream #30539: Cursor Task subagent progress only appeared after completion because nested
   # tool-call-delta / taskUpdate events were ignored while the child ran.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Cursor streams Task subagent thinking, tools, and text into child threads live
     Given a running Cursor turn spawns a Task subagent and emits live taskUpdate deltas
     When the user opens the child thread while the Task is still running

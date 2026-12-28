@@ -130,6 +130,27 @@ defmodule HalC2.Acp.CursorChildThreadTest do
     assert StreamState.fetch(thread, "subagent", sub.id)["result"] == nil
   end
 
+  test "a tool that ends while the child speaks does not split what it says", %{state: state} do
+    state =
+      state
+      |> update(%{
+        "sessionUpdate" => "tool_call",
+        "toolCallId" => "c1",
+        "kind" => "execute",
+        "rawInput" => %{"command" => "make test"}
+      })
+      |> update(said(nil, "While that "))
+      |> update(%{
+        "sessionUpdate" => "tool_call_update",
+        "toolCallId" => "c1",
+        "status" => "completed"
+      })
+      |> update(said(nil, "runs"))
+
+    NativeSubagent.write_held(state.subagents["task-1"].sub)
+    assert texts(state) == ["While that runs"]
+  end
+
   test "a sparse update keeps the command the child announced", %{state: state} do
     state =
       state

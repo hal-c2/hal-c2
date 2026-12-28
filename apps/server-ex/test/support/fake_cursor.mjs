@@ -302,6 +302,11 @@ const makeAgent = (options, resumed) => {
         started(callId, toolCall);
         completed(callId, toolCall, value);
       };
+      // The SDK passes on the shell's own stream events, whose text is under `value.data`.
+      const printed = (stream, data) =>
+        sendOptions.onDelta({
+          update: { type: "shell-output-delta", event: { case: stream, value: { data } } },
+        });
       const untilReleased = (file) =>
         Promise.race([
           cancelled,
@@ -320,6 +325,11 @@ const makeAgent = (options, resumed) => {
         wait: async () => {
           // Triggers read what the user asked, never HAL-C2's own instructions
           // wrapped around it (they name tools such as hal_c2_thread_wait).
+          // Nor a request the user interrupted, which the adapter sends along with the next.
+          message = message
+            .split("\n\nThe new message, which may continue or change that request:\n\n")
+            .at(-1)
+            .split("\n\nYour previous turn was interrupted")[0];
           message = /<user_request>\n([\s\S]*?)\n<\/user_request>/.exec(message)?.[1] ?? message;
           if (
             control.textGenFailsSandboxed !== undefined &&
@@ -458,9 +468,7 @@ const makeAgent = (options, resumed) => {
           if (message.includes("stream a long command")) {
             const shell = { type: "shell", args: { command: "npm run build --watch" } };
             started("cmd-long", shell);
-            sendOptions.onDelta({
-              update: { type: "shell-output-delta", event: { text: "compiling…\n" } },
-            });
+            printed("stdout", "compiling…\n");
             await untilReleased(`${name}.release`);
             completed("cmd-long", shell, {
               stdout: "compiling…\ndone\n",
@@ -468,6 +476,24 @@ const makeAgent = (options, resumed) => {
               exitCode: 0,
             });
             say("Build finished.");
+            return { status: "finished" };
+          }
+          if (message.includes("print progress lines")) {
+            const shell = { type: "shell", args: { command: "npm test" } };
+            started("cmd-lines", shell);
+            printed("stdout", "step 1\n");
+            await untilReleased(`${name}.line-2`);
+            printed("stderr", "warning: slow\n");
+            await untilReleased(`${name}.line-3`);
+            printed("stdout", "step 2\n");
+            await untilReleased(`${name}.release`);
+            // The result has no order between the two streams.
+            completed("cmd-lines", shell, {
+              stdout: "step 1\nstep 2\n",
+              stderr: "warning: slow\n",
+              exitCode: 0,
+            });
+            say("Tests pass.");
             return { status: "finished" };
           }
           if (message.includes("tour:")) {
@@ -650,6 +676,39 @@ const makeAgent = (options, resumed) => {
                 update: { type: "tool-call-delta", callId: "task-1", taskUpdate },
               });
             nested({ type: "text-delta", text: "Looking around." });
+            if (message.includes("step by step")) {
+              const read = { type: "read", args: { path: "lib/app.ex" } };
+              nested({ type: "thinking-delta", text: "Modules live " });
+              nested({ type: "thinking-delta", text: "in lib." });
+              nested({ type: "tool-call-started", callId: "sub-live", toolCall: read });
+              await untilReleased(`${name}.sub-read`);
+              nested({
+                type: "tool-call-completed",
+                callId: "sub-live",
+                toolCall: {
+                  ...read,
+                  result: {
+                    status: "success",
+                    value: { content: "defmodule App", totalLines: 1, fileSize: 14 },
+                  },
+                },
+              });
+              nested({ type: "text-delta", text: "There are " });
+              nested({ type: "text-delta", text: "three modules." });
+              await untilReleased(`${name}.release`);
+              // The task's result tells all of its work again.
+              completed("task-1", task, {
+                isBackground: false,
+                backgroundReason: "unspecified",
+                conversationSteps: [
+                  { type: "assistantMessage", message: { text: "Looking around." } },
+                  { type: "thinkingMessage", message: { text: "Modules live in lib." } },
+                  { type: "assistantMessage", message: { text: "There are three modules." } },
+                ],
+              });
+              say("The survey is in.");
+              return { status: "finished" };
+            }
             if (message.includes("and say nothing more about it")) {
               // The subagent never reports back; the run ends however the
               // control file (or a cancel) ends it.

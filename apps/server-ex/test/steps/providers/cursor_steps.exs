@@ -381,6 +381,41 @@ defmodule HalC2.Steps.Providers.Cursor do
     Map.put(ctx, :thread, "Cursor")
   end
 
+  # --- steering --------------------------------------------------------------------------
+
+  @working_on "rename the module, then wait for me"
+  @steer "and update the changelog"
+
+  step "Cursor is working on the user's prompt", context do
+    ctx = context |> ready_cursor() |> launch_cursor(@working_on)
+
+    Acp.await_stream(ctx.threads["Cursor"], fn _ ->
+      Enum.any?(log(ctx), &(&1["event"] == "send"))
+    end)
+
+    # How "the user steers it" (in the Pi steps) steers Cursor.
+    Map.put(ctx, :steer, fn ctx ->
+      Acp.follow_up(ctx, "Cursor", @steer, %{"dispatchMode" => nil, "deliveryIntent" => "steer"})
+    end)
+  end
+
+  step "the interrupted prompt stays in the thread and Cursor gets the steer", context do
+    thread = context.threads["Cursor"]
+    assert ["interrupted", "completed"] = thread |> Acp.await_runs(2) |> Enum.map(& &1["status"])
+
+    # The thread keeps both as the user wrote them.
+    said = for %{"role" => "user"} = message <- messages(thread), do: message["text"]
+    assert Enum.sort(said) == Enum.sort([@working_on, @steer])
+
+    # Cursor forgets a turn it did not finish, so it is told of its request with the steer.
+    assert [first, second] = for(%{"event" => "send"} = sent <- log(context), do: sent["message"])
+    assert first =~ @working_on
+    assert [_, after_request] = String.split(second, @working_on)
+    assert after_request =~ @steer
+    assert length(String.split(second, @steer)) == 2
+    context
+  end
+
   # --- an abandoned send -----------------------------------------------------------------
 
   # The turn's runtime stops without ending it (as when its supervisor shuts it down):
@@ -1861,6 +1896,7 @@ defmodule HalC2.Steps.Providers.Cursor do
   end
 
   step "Cursor is running a long shell command", context do
+    Mc.ensure(HalC2.Orchestration.CommandTail)
     ctx = context |> ready_cursor() |> launch_cursor("stream a long command")
 
     Acp.await_stream(ctx.threads["Cursor"], fn state ->
@@ -1874,23 +1910,75 @@ defmodule HalC2.Steps.Providers.Cursor do
   end
 
   step "the command prints output before it finishes", context do
-    shown =
-      Acp.await_stream(context.threads["Cursor"], fn state ->
-        Enum.find(
-          HalC2.StreamState.list(state, "turn-item"),
-          &(&1["type"] == "command_execution" and &1["status"] == "running" and
-              is_binary(&1["output"]) and &1["output"] =~ "compiling")
-        )
-      end)
-
-    Map.put(context, :streamed_command, shown)
+    Map.put(context, :shown, await_printed(context, "compiling…\n"))
   end
 
   step "the output appears in the thread while the command is still running", context do
-    assert context.streamed_command["output"] =~ "compiling"
-    assert context.streamed_command["status"] == "running"
-    File.write!(Path.join(Acp.dir(context), "cursor-cursor.release"), "")
+    assert context.shown == %{"output" => "compiling…\n", "running" => true}
+    release(context, "release")
     assert [%{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 1)
+    context
+  end
+
+  # The thread's item says how much a running command printed, and a client that shows
+  # the output asks for it. Here once the command has printed all of `printed`.
+  defp await_printed(context, printed) do
+    thread = context.threads["Cursor"]
+
+    %{"id" => id} =
+      Acp.await_stream(thread, fn state ->
+        Enum.find(
+          HalC2.StreamState.list(state, "turn-item"),
+          &(&1["type"] == "command_execution" and &1["outputSize"] == byte_size(printed))
+        )
+      end)
+
+    command_output(thread, id)
+  end
+
+  defp command_output(thread, id) do
+    {:ok, shown} =
+      HalC2.Orchestration.handle("orchestration.getCommandOutput", %{
+        "threadId" => thread,
+        "itemId" => id
+      })
+
+    shown
+  end
+
+  # Lets the fake Cursor go on from where it waits.
+  defp release(context, what),
+    do: File.write!(Path.join(Acp.dir(context), "cursor-cursor.#{what}"), "")
+
+  step "Cursor runs a shell command that prints progress lines before exiting", context do
+    Mc.ensure(HalC2.Orchestration.CommandTail)
+    context |> ready_cursor() |> launch_cursor("print progress lines")
+  end
+
+  step "the thread shows the command's stdout and stderr lines as they arrive", context do
+    thread = context.threads["Cursor"]
+
+    # Cursor prints each line only once the one before it was shown.
+    for {lines, next} <- [
+          {"step 1\n", "line-2"},
+          {"step 1\nwarning: slow\n", "line-3"},
+          {"step 1\nwarning: slow\nstep 2\n", "release"}
+        ] do
+      assert await_printed(context, lines) == %{"output" => lines, "running" => true}
+      release(context, next)
+    end
+
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread, 1)
+    [command] = Enum.filter(items(context), &(&1["type"] == "command_execution"))
+    assert command["status"] == "completed"
+    assert %{"output" => output, "running" => false} = command_output(thread, command["id"])
+
+    assert output |> String.split("\n", trim: true) |> Enum.sort() == [
+             "step 1",
+             "step 2",
+             "warning: slow"
+           ]
+
     context
   end
 
@@ -1996,6 +2084,64 @@ defmodule HalC2.Steps.Providers.Cursor do
     assert sub["result"] =~ "There are three modules."
     context
   end
+
+  step "a running Cursor turn spawns a Task subagent and emits live taskUpdate deltas", context do
+    context |> ready_cursor() |> launch_cursor("hand a task to a subagent step by step")
+  end
+
+  step "the user opens the child thread while the Task is still running", context do
+    %{"childThreadId" => child} =
+      Acp.await_stream(context.threads["Cursor"], fn _ -> subagent_of(context, "Cursor") end)
+
+    :ok = HalC2.Streams.subscribe(child, self(), nil)
+    Map.put(context, :child, child)
+  end
+
+  step "the child thread displays mid-flight thinking, tool calls, and assistant text live without duplicating them on completion",
+       context do
+    first = [
+      {"assistant_message", "completed", "Looking around."},
+      {"reasoning", "completed", "Modules live in lib."}
+    ]
+
+    await_child(context, first ++ [{"file_search", "running", nil}])
+    assert subagent_of(context, "Cursor")["status"] == "running"
+    release(context, "sub-read")
+
+    all =
+      first ++
+        [
+          {"file_search", "completed", nil},
+          {"assistant_message", "completed", "There are three modules."}
+        ]
+
+    await_child(context, all)
+    assert subagent_of(context, "Cursor")["status"] == "running"
+    release(context, "release")
+
+    assert [%{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 1)
+    assert subagent_of(context, "Cursor")["status"] == "completed"
+    assert child_work(context) == all
+
+    said = for %{"role" => "assistant"} = m <- messages(context.child), do: m["text"]
+    assert Enum.sort(said) == ["Looking around.", "There are three modules."]
+    context
+  end
+
+  # What the subagent did, in its thread's order, without the task it was given.
+  defp child_work(context) do
+    context.child
+    |> Acp.stream()
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.sort_by(& &1["ordinal"])
+    |> Enum.reject(&(&1["type"] == "user_message"))
+    |> Enum.map(&{&1["type"], &1["status"], &1["text"]})
+  end
+
+  defp await_child(context, work),
+    do: Acp.await_stream(context.child, fn _ -> child_work(context) == work end)
+
+  defp messages(thread), do: thread |> Acp.stream() |> HalC2.StreamState.list("message")
 
   step ~r/^the subagent's (.+) comes back with (.+)$/, %{args: [tool_name, _empty]} = context do
     variant =
