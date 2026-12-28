@@ -5,17 +5,21 @@
 import * as NodeFS from "node:fs";
 
 import {
+  CommandId,
   type ClusterInvite,
   type ClusterInviteInput,
   type ClusterStatus,
   type ClusterUpdateResult,
   EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
   type MessageId,
   MessageId as MessageIdSchema,
   type ModelSelection,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationThread,
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
   PlanId,
@@ -62,9 +66,15 @@ import {
   WS_METHODS,
 } from "@hal-c2/contracts";
 import {
+  type ConnectionAttemptError,
+  ConnectionBlockedError,
+  ConnectionTransientError,
   EnvironmentSupervisor,
+  orchestrationProtocolCompatibilityError,
   type PreparedConnection,
   PrimaryConnectionTarget,
+  retryDelay,
+  retryWithBackoff,
   type SupervisorConnectionState,
 } from "@hal-c2/client-runtime/connection";
 import {
@@ -105,6 +115,7 @@ import {
   mcRequest,
   remoteHttpClientLayer,
   request,
+  resendOnDrop,
   layerWithOptions,
   RpcSessionFactory,
   runStream,
@@ -132,8 +143,10 @@ import {
   ThreadSnapshotLoader,
 } from "@hal-c2/client-runtime/state/threads";
 import type { ThreadHistoryMeta } from "@hal-c2/client-runtime/state/threads";
+import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -192,14 +205,21 @@ export interface TuiOptions {
   readonly mintSocketUrl: () => Promise<string>;
   /** File the Effect runtime logs to (Ink owns stdout, so never log there). */
   readonly logPath: string;
-  /** Pause between a dropped connection and the next attempt (2 seconds). */
+  /** Longest pause before the first retry after a drop (1 second); later ones back off from it. */
   readonly reconnectDelay?: Duration.Input;
+  /**
+   * What the MC says of itself, read before every retry: one that came back on a protocol
+   * this client does not speak is not connected to until that changes.
+   */
+  readonly describe?: () => Promise<ExecutionEnvironmentDescriptor>;
   /** The MC's environment id from its descriptor; a protocol-3 session addresses it. */
   readonly environmentId: string;
   /** The MC's wire protocol from its descriptor. */
   readonly orchestrationProtocolVersion?: number | undefined;
   /** How often the socket pings the MC (25 seconds); tests shorten it. */
   readonly pingIntervalMs?: number | undefined;
+  /** Pings in a row the MC may leave unanswered before the socket is given up (2). */
+  readonly silentPings?: number | undefined;
   /**
    * The runtime of the MC this one is reached through: a cluster member's runtime
    * follows that runtime's connection, over its socket, instead of opening its own.
@@ -208,7 +228,9 @@ export interface TuiOptions {
 }
 
 const TUI_LABEL = "HAL-C2";
-const RECONNECT_DELAY = Duration.seconds(2);
+const RECONNECT_DELAY = Duration.seconds(1);
+/** A connection that held this long was a good one: the waits start over after it. */
+const STEADY_AFTER_MS = 30_000;
 
 /** Trim a free-text field, returning a branded value or null when empty. */
 const toNullableTrimmed = (value: string | null) => {
@@ -313,10 +335,31 @@ const CONNECTING_STATE: SupervisorConnectionState = {
   retryAt: null,
 };
 
-const CONNECTED_STATE: SupervisorConnectionState = {
-  ...CONNECTING_STATE,
-  phase: "connected",
-  stage: null,
+/** Whether the MC turned this client's session down, which asking again does not change. */
+const refusesSession = (error: unknown): boolean => {
+  const { _tag, status } = (error ?? {}) as { _tag?: unknown; status?: unknown };
+  return (
+    _tag === "EnvironmentAuthInvalidError" ||
+    _tag === "EnvironmentHttpUnauthorizedError" ||
+    (_tag === "RemoteEnvironmentAuthUndeclaredStatusError" && (status === 401 || status === 403))
+  );
+};
+
+const isAttemptError = Schema.is(Schema.Union([ConnectionBlockedError, ConnectionTransientError]));
+
+/** Why an attempt failed, as the connection state holds it. */
+const attemptError = (error: unknown): ConnectionAttemptError => {
+  if (isAttemptError(error)) return error;
+  if (refusesSession(error)) {
+    return new ConnectionBlockedError({
+      reason: "authentication",
+      detail: `${TUI_LABEL} no longer accepts this client. Pair it again.`,
+    });
+  }
+  return new ConnectionTransientError({
+    reason: "endpoint-unavailable",
+    detail: error instanceof Error && error.message ? error.message : String(error),
+  });
 };
 
 /**
@@ -325,6 +368,10 @@ const CONNECTED_STATE: SupervisorConnectionState = {
  * attempt via the host-provided `mintSocketUrl`, and drives the
  * `client-runtime` RPC client and reducers. Given the `home` MC's supervisor, it
  * opens no connection of its own: each of home's sessions reaches this environment.
+ *
+ * Failed attempts back off (`retryDelay`). One the MC turned down is "blocked": a protocol
+ * this client does not speak is only looked at again, and a refused session waits for the
+ * user (`retryNow`, or pairing again).
  */
 export const makeTuiSupervisor = (
   options: Omit<TuiOptions, "logPath" | "via">,
@@ -348,7 +395,37 @@ export const makeTuiSupervisor = (
       Option.none(),
     );
 
+    let attempt = 1;
+    let generation = 0;
+    let connectedAt: number | null = null;
+    /** Set while a failed connection waits for its next attempt; completing it ends the wait. */
+    let waiting: Deferred.Deferred<void> | null = null;
+
+    const connected = (session: RpcSession) =>
+      Effect.gen(function* () {
+        connectedAt = yield* Clock.currentTimeMillis;
+        generation += 1;
+        yield* SubscriptionRef.set(sessionRef, Option.some(session));
+        yield* SubscriptionRef.set(stateRef, {
+          ...CONNECTING_STATE,
+          phase: "connected",
+          stage: null,
+          attempt,
+          generation,
+        });
+        // `closed` fails when the socket drops; that unwinds the attempt's scope.
+        return yield* session.closed;
+      });
+
     const runConnection = Effect.gen(function* () {
+      let protocol = options.orchestrationProtocolVersion;
+      const { describe } = options;
+      if (describe !== undefined && (generation > 0 || attempt > 1)) {
+        const descriptor = yield* Effect.tryPromise({ try: describe, catch: (cause) => cause });
+        const blocked = orchestrationProtocolCompatibilityError(descriptor);
+        if (blocked !== null) return yield* blocked;
+        protocol = descriptor.orchestrationProtocolVersion;
+      }
       const socketUrl = yield* Effect.tryPromise({
         try: () => options.mintSocketUrl(),
         catch: (cause) => cause,
@@ -360,17 +437,12 @@ export const makeTuiSupervisor = (
         socketUrl,
         httpAuthorization: { _tag: "Bearer", token: options.bearerToken },
         target,
-        ...(options.orchestrationProtocolVersion === undefined
-          ? {}
-          : { orchestrationProtocolVersion: options.orchestrationProtocolVersion }),
+        ...(protocol === undefined ? {} : { orchestrationProtocolVersion: protocol }),
       };
       yield* SubscriptionRef.set(preparedRef, Option.some(prepared));
       const session = yield* factory.connect(prepared);
       yield* session.ready;
-      yield* SubscriptionRef.set(sessionRef, Option.some(session));
-      yield* SubscriptionRef.set(stateRef, CONNECTED_STATE);
-      // `closed` fails when the socket drops; that unwinds the scope below.
-      return yield* session.closed;
+      return yield* connected(session);
     });
 
     // A cluster member: a session for this environment over each of the home MC's.
@@ -399,19 +471,56 @@ export const makeTuiSupervisor = (
           .forEnvironment(environmentId)
           .pipe(Effect.raceFirst(homeSession.closed));
         yield* session.ready;
-        yield* SubscriptionRef.set(sessionRef, Option.some(session));
-        yield* SubscriptionRef.set(stateRef, CONNECTED_STATE);
-        return yield* session.closed;
+        return yield* connected(session);
       });
 
+    // What a member cannot wait out: home reconnecting, or a machine of the cluster coming back.
+    const homeNews =
+      home === undefined
+        ? Effect.never
+        : Stream.merge(
+            SubscriptionRef.changes(home.session).pipe(Stream.drop(1)),
+            mcMembers.pipe(Stream.provideService(EnvironmentSupervisor, home)),
+          ).pipe(Stream.runHead, Effect.asVoid);
+
     const loop = Effect.gen(function* () {
+      let logged = "";
       for (;;) {
-        yield* Effect.scoped(home === undefined ? runConnection : followConnection(home)).pipe(
-          Effect.ignore,
-        );
+        const error = yield* Effect.scoped(
+          home === undefined ? runConnection : followConnection(home),
+        ).pipe(Effect.catchDefect(Effect.fail), Effect.flip, Effect.map(attemptError));
+        const now = yield* Clock.currentTimeMillis;
+        const dropped = connectedAt !== null;
+        if (connectedAt !== null && now - connectedAt >= STEADY_AFTER_MS) attempt = 1;
+        connectedAt = null;
+        if (dropped || error.detail !== logged) yield* Effect.logWarning(error.detail);
+        logged = error.detail;
+
+        const refused = error._tag === "ConnectionBlockedError" && error.reason !== "unsupported";
+        const delay = yield* retryDelay(options.reconnectDelay ?? RECONNECT_DELAY, attempt - 1);
+        attempt += 1;
+        waiting = yield* Deferred.make<void>();
         yield* SubscriptionRef.set(sessionRef, Option.none());
-        yield* SubscriptionRef.set(stateRef, CONNECTING_STATE);
-        yield* Effect.sleep(options.reconnectDelay ?? RECONNECT_DELAY);
+        yield* SubscriptionRef.set(stateRef, {
+          ...CONNECTING_STATE,
+          phase: error._tag === "ConnectionBlockedError" ? "blocked" : "backoff",
+          stage: null,
+          attempt,
+          generation,
+          lastFailure: error,
+          retryAt: refused ? null : now + Duration.toMillis(delay),
+        });
+        yield* (refused ? Effect.never : Effect.sleep(delay)).pipe(
+          Effect.raceFirst(Deferred.await(waiting)),
+          Effect.raceFirst(homeNews),
+        );
+        waiting = null;
+        yield* SubscriptionRef.set(stateRef, {
+          ...CONNECTING_STATE,
+          attempt,
+          generation,
+          lastFailure: error,
+        });
       }
     });
 
@@ -424,9 +533,17 @@ export const makeTuiSupervisor = (
       prepared: preparedRef,
       connect: Effect.void,
       disconnect: Effect.void,
-      retryNow: Effect.void,
+      retryNow: Effect.suspend(() =>
+        waiting === null
+          ? (home?.retryNow ?? Effect.void)
+          : Effect.asVoid(Deferred.succeed(waiting, undefined)),
+      ),
     });
   });
+
+/** Why the MC does not take this client, while that stands; null when it is only out of reach. */
+const refusalOf = (state: SupervisorConnectionState): string | null =>
+  state.lastFailure?._tag === "ConnectionBlockedError" ? state.lastFailure.detail : null;
 
 /**
  * Maps supervisor states to the phase the UI shows: "connecting" until the first
@@ -543,13 +660,14 @@ const inMemoryCacheStoreLayer = Layer.sync(EnvironmentCacheStore, () => {
 export function buildTuiRuntime(options: TuiOptions): TuiRuntime {
   const services = Layer.mergeAll(
     NodeServices.layer,
-    Layer.succeed(References.MinimumLogLevel, "Error"),
+    Layer.succeed(References.MinimumLogLevel, "Warn"),
     fileLoggerLayer(options.logPath),
   );
 
-  const rpcLayer = layerWithOptions(
-    options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs },
-  ).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
+  const rpcLayer = layerWithOptions({
+    ...(options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs }),
+    ...(options.silentPings === undefined ? {} : { silentPings: options.silentPings }),
+  }).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
 
   const { via } = options;
   const supervisor =
@@ -605,8 +723,15 @@ const isMissingFile = (error: unknown): boolean =>
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
-  /** Live connection phase (emits the current one first). Returns an unsubscribe fn. */
-  readonly subscribeConnection: (onPhase: (phase: TuiConnectionPhase) => void) => () => void;
+  /**
+   * Live connection phase (emits the current one first), with why the MC refuses this
+   * client while it does (another protocol, a revoked session). Returns an unsubscribe fn.
+   */
+  readonly subscribeConnection: (
+    onPhase: (phase: TuiConnectionPhase, refusal: string | null) => void,
+  ) => () => void;
+  /** Tries a lost connection again at once instead of at its next retry. */
+  readonly retryNow: () => void;
   /** Told when a machine of this machine's cluster joins, leaves, goes offline or comes back. */
   readonly subscribeCluster: (onChange: () => void) => () => void;
   /**
@@ -859,6 +984,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     itemId: string,
   ) => Promise<{ readonly output: string; readonly running: boolean }>;
+  /** Find text in one thread: the whole thread is searched on the MC, not only what is loaded. */
+  readonly searchThread: (
+    input: OrchestrationV2SearchThreadInput,
+  ) => Promise<OrchestrationV2SearchThreadResult>;
   /** The selectable models reported by the server's configured providers. */
   readonly listModels: () => Promise<ModelOption[]>;
   /**
@@ -876,6 +1005,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
   /** Git refs available as base branches for a project's new worktree. */
   readonly listRefs: (cwd: string) => Promise<VcsListRefsResult>;
+  /**
+   * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
+   * may have been made while the client was away. A read that fails is retried without a word.
+   */
+  readonly followRefs: (cwd: string, onListed: (listed: VcsListRefsResult) => void) => () => void;
   /** Switch the selected checkout to a ref before creating a thread in it. */
   readonly switchRef: (cwd: string, refName: string) => Promise<VcsSwitchRefResult>;
   readonly terminalWrite: (threadId: ThreadId, terminalId: string, data: string) => Promise<void>;
@@ -951,6 +1085,13 @@ interface WarmSubscriptionRef<S> {
   order: number;
 }
 
+interface WarmThread extends WarmSubscriptionRef<EnvironmentThreadState> {
+  /** How many views show the thread. */
+  readers: number;
+  /** Its subscription failed and is being retried. */
+  broken: boolean;
+}
+
 /** Number of recently-viewed threads whose live state we keep warm (LRU). */
 const THREAD_WARM_LIMIT = 8;
 
@@ -967,6 +1108,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runFork(Fiber.interrupt(fiber));
     };
   };
+
+  const readRefs = (cwd: string) =>
+    request(WS_METHODS.vcsListRefs, { cwd, limit: PositiveInt.make(100) });
 
   // ── Warm state registry (the web's caching engine) ──────────────────────────
   //
@@ -1030,7 +1174,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     };
   };
 
-  const warmThreads = new Map<string, WarmSubscriptionRef<EnvironmentThreadState>>();
+  const warmThreads = new Map<string, WarmThread>();
   // Last-seen detail per thread, kept in sync by the UI subscription, so a
   // re-select can paint instantly (no blank) before the fresh value streams in.
   const latestThreads = new Map<string, OrchestrationThread>();
@@ -1046,7 +1190,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     latestThreads.delete(key);
   };
 
-  const acquireThread = (threadId: ThreadId): WarmSubscriptionRef<EnvironmentThreadState> => {
+  const acquireThread = (threadId: ThreadId): WarmThread => {
     const key = threadId as string;
     const existing = warmThreads.get(key);
     if (existing) {
@@ -1055,14 +1199,25 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     }
     // Build the warm thread state and keep it live in its own scope. An internal
     // watcher keeps `latestThreads` fresh (so peekThread is instant) and evicts the
-    // entry if the thread is deleted — otherwise makeEnvironmentThreadState retries
-    // its now-failing subscription every 250ms forever and hammers the server.
+    // entry if the thread is deleted, or breaks with nobody reading it: its
+    // subscription would be retried for as long as it is kept.
     let resolveRef: (
       ref: SubscriptionRef.SubscriptionRef<EnvironmentThreadState>,
     ) => void = () => {};
     const ref = new Promise<SubscriptionRef.SubscriptionRef<EnvironmentThreadState>>((resolve) => {
       resolveRef = resolve;
     });
+    const entry: WarmThread = {
+      ref,
+      close: () => {
+        runtime.runFork(Fiber.interrupt(fiber));
+      },
+      order: ++warmOrder,
+      readers: 0,
+      broken: false,
+    };
+    warmThreads.set(key, entry);
+    // Runs at once up to its first wait, so what it reads is made above.
     const fiber = runtime.runFork(
       Effect.scoped(
         Effect.gen(function* () {
@@ -1074,21 +1229,16 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 if (Option.isSome(state.data)) {
                   latestThreads.set(key, presentTuiThread(state.data.value));
                 }
-                if (state.status === "deleted") evictThread(key);
+                entry.broken = Option.isSome(state.error);
+                if (state.status === "deleted" || (entry.broken && entry.readers === 0)) {
+                  evictThread(key);
+                }
               }),
             ),
           );
         }),
       ),
     );
-    const entry: WarmSubscriptionRef<EnvironmentThreadState> = {
-      ref,
-      close: () => {
-        runtime.runFork(Fiber.interrupt(fiber));
-      },
-      order: ++warmOrder,
-    };
-    warmThreads.set(key, entry);
     // Evict the least-recently-used warm thread beyond the cap (never the new one).
     if (warmThreads.size > THREAD_WARM_LIMIT) {
       let oldestKey: string | null = null;
@@ -1170,7 +1320,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
             const supervisor = yield* EnvironmentSupervisor;
             return SubscriptionRef.changes(supervisor.state);
           }),
-        ).pipe(Stream.tap((state) => Effect.sync(() => onPhase(toPhase(state))))),
+        ).pipe(Stream.tap((state) => Effect.sync(() => onPhase(toPhase(state), refusalOf(state))))),
+      );
+    },
+    retryNow: () => {
+      runtime.runFork(
+        Effect.gen(function* () {
+          const supervisor = yield* EnvironmentSupervisor;
+          yield* supervisor.retryNow;
+        }),
       );
     },
     subscribeCluster: (onChange) =>
@@ -1186,11 +1344,22 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     subscribeThread: (threadId, onThread) => {
       const entry = acquireThread(threadId);
-      return subscribeToWarmRef(entry, (state) => {
+      entry.readers += 1;
+      const unsubscribe = subscribeToWarmRef(entry, (state) => {
         if (Option.isSome(state.data)) {
           onThread(presentTuiThread(state.data.value), historyToPage(state.history));
         }
       });
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        unsubscribe();
+        entry.readers -= 1;
+        if (entry.broken && entry.readers === 0 && warmThreads.get(threadId) === entry) {
+          evictThread(threadId);
+        }
+      };
     },
 
     loadOlderThreadTurns: (threadId) => {
@@ -1245,17 +1414,22 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
+          // Both ids are the send's, not the attempt's: the MC takes a repeat as the same message.
           const messageId = MessageIdSchema.make(yield* randomUuid);
-          const result = yield* startThreadTurn(
-            buildThreadReplyTurn({
-              thread,
-              messageId,
-              text,
-              attachments,
-              ...(modelSelection ? { modelSelection } : {}),
-              ...(selectionBase === undefined ? {} : { selectionBase }),
-              ...(context ? { context } : {}),
-              ...(dispatchMode ? { dispatchMode } : {}),
+          const commandId = CommandId.make(yield* randomUuid);
+          const result = yield* resendOnDrop(
+            startThreadTurn({
+              commandId,
+              ...buildThreadReplyTurn({
+                thread,
+                messageId,
+                text,
+                attachments,
+                ...(modelSelection ? { modelSelection } : {}),
+                ...(selectionBase === undefined ? {} : { selectionBase }),
+                ...(context ? { context } : {}),
+                ...(dispatchMode ? { dispatchMode } : {}),
+              }),
             }),
           );
           // The revision the message moved the thread's selection to, when it moved it.
@@ -1579,6 +1753,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }).pipe(Effect.map((result) => result.diff)),
       ),
 
+    searchThread: (input) =>
+      runtime.runPromise(request(ORCHESTRATION_V2_WS_METHODS.searchThread, input)),
+
     getFullThreadDiff: (threadId, toTurnCount) =>
       runtime.runPromise(
         request(ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff, {
@@ -1628,12 +1805,24 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       return "path" in answer ? { path: answer.path } : { problem: answer.message };
     },
 
-    listRefs: (cwd) =>
-      runtime.runPromise(
-        request(WS_METHODS.vcsListRefs, {
-          cwd,
-          limit: PositiveInt.make(100),
-        }),
+    listRefs: (cwd) => runtime.runPromise(readRefs(cwd)),
+
+    followRefs: (cwd, onListed) =>
+      drainStreamUntilUnsubscribe(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const { session } = yield* EnvironmentSupervisor;
+            const readOn = yield* SubscriptionRef.get(session);
+            return SubscriptionRef.changes(session).pipe(
+              Stream.filter((now) => now !== readOn),
+              Stream.switchMap((now) =>
+                Option.isNone(now)
+                  ? Stream.empty
+                  : Stream.fromEffect(retryWithBackoff("250 millis", () => readRefs(cwd))),
+              ),
+            );
+          }),
+        ).pipe(Stream.tap((listed) => Effect.sync(() => onListed(listed)))),
       ),
 
     switchRef: (cwd, refName) =>

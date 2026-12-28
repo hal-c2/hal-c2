@@ -22,7 +22,11 @@ import { type Store } from "../store.ts";
 import type { TimestampFormat } from "../timestampFormat.ts";
 import { isUnseen, THEME, visibleWokeAt } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
-import { buildThreadContextMenuItems, type ThreadContextMenuAction } from "../threadMenu.logic.ts";
+import {
+  buildThreadContextMenuItems,
+  FIND_IN_THREAD_LABEL,
+  type ThreadContextMenuAction,
+} from "../threadMenu.logic.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
@@ -110,6 +114,9 @@ export interface ThreadActionsContext {
   readonly move: (thread: TuiThreadShell) => void;
   /** Goes on from the usage limit that stopped the thread (composerState.ts: `resumeLimited`). */
   readonly resume?: (thread: TuiThreadShell) => void;
+  /** The open thread's conversation is on screen, so text can be found in it. */
+  readonly canFind: () => boolean;
+  readonly find: () => void;
 }
 
 /** A second menu where the first was (snooze times): its items and what choosing does. */
@@ -251,7 +258,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   const canMarkUnread = (thread: TuiThreadShell) =>
     tracksVisits() && thread.latestTurn?.completedAt != null && !isUnseen(thread);
 
-  const openMenu = (thread: TuiThreadShell, x: number, y: number) => {
+  /** `find`: the menu on the open thread's title, which also finds text in the thread. */
+  const openMenu = (thread: TuiThreadShell, x: number, y: number, find = false) => {
     const row = ctx
       .rows()
       .find(
@@ -268,6 +276,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       canMarkUnread: canMarkUnread(thread),
       canMove: ctx.canMove(),
       canResume: ctx.resume !== undefined && limitedRun(thread) !== null,
+      canFind: find && ctx.canFind(),
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
@@ -359,6 +368,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     switch (action) {
       case "resume":
         return ctx.resume?.(thread);
+      case "find":
+        return ctx.find();
       case "settle":
         return settle(thread);
       case "unsettle":
@@ -469,6 +480,14 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     const selection = store.getState().selection;
     const thread = selection?.kind === "thread" ? shellThread(selection.id) : null;
     const list: PaletteCommand[] = [];
+    if (ctx.canFind()) {
+      list.push({
+        id: "find",
+        title: FIND_IN_THREAD_LABEL,
+        keywords: "search text match",
+        action: "thread.find.open",
+      });
+    }
     if (thread) {
       const payload = { key: threadKey(thread.id) };
       list.push({ id: "rename", title: "Rename thread", action: "thread.rename", payload });
@@ -611,6 +630,13 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         const x = Number(field(payload, "x") ?? 0);
         const y = Number(field(payload, "y") ?? 0);
         openMenu(thread, x, y);
+        return true;
+      }
+      case "thread.title.menu": {
+        const { selection } = store.getState();
+        const thread = selection?.kind === "thread" ? shellThread(selection.id) : null;
+        if (!thread) return true;
+        openMenu(thread, Number(field(payload, "x") ?? 0), Number(field(payload, "y") ?? 0), true);
         return true;
       }
       case "contextMenu.move": {

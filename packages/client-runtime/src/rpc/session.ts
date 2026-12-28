@@ -139,6 +139,8 @@ export interface RpcSessionOptions {
   readonly usageLimitsCommand?: boolean;
   /** How often a protocol-3 socket pings its MC (`PING_INTERVAL_MS`); tests shorten it. */
   readonly pingIntervalMs?: number;
+  /** Pings in a row that MC may leave unanswered (`SILENT_PINGS`). */
+  readonly silentPings?: number;
 }
 
 export class RpcSessionFactory extends Context.Service<
@@ -241,7 +243,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
   const shellRows = new ShellRows();
   const connect = Effect.fnUntraced(function* (connection: PreparedConnection) {
     if (connection.orchestrationProtocolVersion === SHAPE_PROTOCOL_VERSION) {
-      return yield* connectV3Session(connection, threadResumes, shellRows, options.pingIntervalMs);
+      return yield* connectV3Session(connection, threadResumes, shellRows, {
+        ...(options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs }),
+        ...(options.silentPings === undefined ? {} : { silentPings: options.silentPings }),
+      });
     }
 
     yield* Effect.annotateCurrentSpan({

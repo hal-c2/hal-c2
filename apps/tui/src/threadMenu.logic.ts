@@ -6,6 +6,7 @@ import type { Row } from "./sidebar.logic.ts";
 
 export type ThreadContextMenuAction =
   | "resume"
+  | "find"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -22,6 +23,7 @@ export type ThreadContextMenuAction =
   | "archive"
   | "delete";
 
+export const FIND_IN_THREAD_LABEL = "Find in thread";
 export const MOVE_THREAD_LABEL = "Move to another machine…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
 
@@ -41,6 +43,8 @@ export function buildThreadContextMenuItems(input: {
   readonly canResume?: boolean;
   /** The cluster has another machine the thread could move to. */
   readonly canMove?: boolean;
+  /** The menu is the open thread's title's, so it can find text in the thread. */
+  readonly canFind?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
   const { row } = input;
   const settled = row.section === "settled";
@@ -52,7 +56,7 @@ export function buildThreadContextMenuItems(input: {
             ? { id: "unsnooze" as const, label: "Wake thread" }
             : { id: "snooze" as const, label: "Snooze", disabled: !input.canSnooze },
         ];
-  return [
+  const items: ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> = [
     ...(input.canResume ? [{ id: "resume" as const, label: "Resume thread" }] : []),
     ...(input.settlementSupported
       ? [
@@ -93,5 +97,12 @@ export function buildThreadContextMenuItems(input: {
       separatorBefore: !input.canMove,
     },
     { id: "delete", label: "Delete", destructive: true },
+  ];
+  if (!input.canFind) return items;
+  const [first, ...rest] = items;
+  return [
+    { id: "find", label: FIND_IN_THREAD_LABEL },
+    { ...first!, separatorBefore: true },
+    ...rest,
   ];
 }

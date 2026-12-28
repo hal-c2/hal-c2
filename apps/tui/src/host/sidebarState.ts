@@ -19,7 +19,7 @@ import {
   inScope,
 } from "../sidebar.logic.ts";
 import { clip, clipMiddle, padClip } from "../format.ts";
-import { isSubagentThread, projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { isOwnThread, projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import {
   ansi,
   relativeTime,
@@ -445,9 +445,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
   const scopeTitles =
     scope.length === 0 ? ["All projects"] : scopeNames(shell?.projects ?? [], scope);
   const scopeRoom = Math.max(1, innerWidth - 12);
-  const ownThreads = (shell?.threads ?? []).filter(
-    (thread) => thread.archivedAt == null && !isSubagentThread(thread),
-  );
+  const ownThreads = (shell?.threads ?? []).filter(isOwnThread);
   const threadCount = new Map<string, number>();
   for (const thread of ownThreads) {
     threadCount.set(thread.projectId, (threadCount.get(thread.projectId) ?? 0) + 1);

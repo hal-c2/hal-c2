@@ -103,6 +103,12 @@ export interface EnvThread {
   lastVisitedAt?: string | null;
   /** The plugin that started it, such as a code review. */
   plugin?: { id: string; kind: string; listed: boolean } | null;
+  /** Where it came from: a subagent's thread, or a fork. */
+  lineage?: {
+    rootThreadId: string;
+    parentThreadId: string | null;
+    relationshipToParent: "subagent" | "fork" | null;
+  };
 }
 
 /** The id the fake environment's server config reports for itself. */

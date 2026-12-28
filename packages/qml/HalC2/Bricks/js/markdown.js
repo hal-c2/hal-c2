@@ -84,7 +84,9 @@ function decodeEntity(entity) {
 // ---------------------------------------------------------------------------
 // Inline markdown to HTML
 
-var PUNCTUATION = /[!-\/:-@\[-`{-~\u2000-\u206f\u2e00-\u2e7f\u3000-\u303f]/;
+// Of the Chinese and Japanese marks, not the ones that are letters or numbers
+// (`人々`, `〇`).
+var PUNCTUATION = /[!-\/:-@\[-`{-~\u2000-\u206f\u2e00-\u2e7f\u3001-\u3004\u3008-\u3020\u3030\u3036\u3037\u303d-\u303f]/;
 
 function isSpace(ch) {
     return ch === undefined || /\s/.test(ch);
@@ -94,27 +96,35 @@ function isPunct(ch) {
     return ch !== undefined && PUNCTUATION.test(ch);
 }
 
+// Where a bare web address starts, and the characters that end one wherever
+// they stand: spaces, `<>"` and the backtick, and Chinese, Japanese and
+// full-width punctuation. An address that has one of these writes it
+// percent-encoded, or as a Markdown link.
+var ADDRESS_START = "(?:https?:\\/\\/|www\\.)";
+var ADDRESS_ENDS = "\\s<>\"`\\u3001-\\u3003\\u3008-\\u3011\\u3014-\\u301f\\u3030\\u303d\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff3d\\uff3f\\uff40\\uff5b-\\uff65";
+var ENDS_ADDRESS = new RegExp("[" + ADDRESS_ENDS + "]");
+
 // Bare web addresses in text become links, as GFM's autolink literals do.
 function linkify(text, inLink) {
     if (inLink)
         return escapeHtml(text);
     var out = "";
     var last = 0;
-    var re = /\b(?:https?:\/\/|www\.)[^\s<>"`]+/g;
+    var re = new RegExp("\\b" + ADDRESS_START + "[^" + ADDRESS_ENDS + "]+", "g");
     var match;
     while ((match = re.exec(text)) !== null) {
         var url = match[0];
         // Trailing punctuation ends the sentence, not the link; a closing
-        // paren stays when the link opened one.
-        for (;;) {
-            var tail = url[url.length - 1];
-            if (/[.,:;!?"'*_~]/.test(tail))
-                url = url.slice(0, -1);
-            else if (tail === ")" && url.split("(").length < url.split(")").length)
-                url = url.slice(0, -1);
-            else
+        // paren stays when the link opened one. "_" and "~" end no sentence.
+        var unopened = url.split(")").length - url.split("(").length;
+        var end = url.length;
+        for (; end > 0; --end) {
+            if (url[end - 1] === ")" && unopened > 0)
+                --unopened;
+            else if (!/[.,:;!?"'*\u060c\u061b\u061f\u06d4]/.test(url[end - 1]))
                 break;
         }
+        url = url.slice(0, end);
         var href = url.indexOf("www.") === 0 ? "http://" + url : url;
         out += escapeHtml(text.slice(last, match.index)) + "<a href=\"" + escapeHtml(href) + "\">" + escapeHtml(url) + "</a>";
         last = match.index + url.length;
@@ -127,11 +137,15 @@ function nodesHtml(nodes, inLink) {
     var out = "";
     for (var i = 0; i < nodes.length; ++i) {
         var node = nodes[i];
-        if (node.t === "text")
-            out += linkify(node.v, inLink);
-        else if (node.t === "delim")
-            out += escapeHtml(new Array(node.n + 1).join(node.ch));
-        else if (node.t === "open")
+        if (node.t === "text" || node.t === "delim") {
+            // Marks that emphasise nothing are text, and part of an address
+            // they are in.
+            var text = "";
+            for (; i < nodes.length && (nodes[i].t === "text" || nodes[i].t === "delim"); ++i)
+                text += nodes[i].t === "text" ? nodes[i].v : new Array(nodes[i].n + 1).join(nodes[i].ch);
+            --i;
+            out += linkify(text, inLink);
+        } else if (node.t === "open")
             out += node.image ? "![" : "[";
         else
             out += node.v;
@@ -235,6 +249,23 @@ function renderInline(src, ctx, inLink) {
     var nodes = [];
     var text = "";
     var i = 0;
+    // Whether src[at] is in a bare address, as linkify() will find it in the
+    // text gathered so far. Asked of ever later places, so src is read once.
+    var addressMarks = new RegExp(ADDRESS_START + "|[" + ADDRESS_ENDS + "]", "g");
+    var addressMark = addressMarks.exec(src);
+    var addressAt = -1;
+    // Where that text starts in src: an address before it has ended.
+    var textAt = 0;
+    function inAddress(at) {
+        for (; addressMark !== null && addressMark.index < at; addressMark = addressMarks.exec(src)) {
+            var mark = addressMark.index;
+            if (ENDS_ADDRESS.test(addressMark[0]))
+                addressAt = -1;
+            else if (mark === textAt || !/\w/.test(src[mark - 1] || ""))
+                addressAt = mark;
+        }
+        return addressAt >= textAt;
+    }
     function flush() {
         if (text.length > 0) {
             nodes.push({ t: "text", v: text });
@@ -263,6 +294,8 @@ function renderInline(src, ctx, inLink) {
     }
     while (i < src.length) {
         var ch = src[i];
+        if (text.length === 0)
+            textAt = i;
         if (ch === "\\") {
             var next = src[i + 1];
             if (next === "\n") {
@@ -375,7 +408,7 @@ function renderInline(src, ctx, inLink) {
                         nodes[k].active = false;
                 }
             }
-            nodes.splice(o, nodes.length - o, { t: "html", v: html });
+            nodes.splice(o, nodes.length - o, { t: "html", v: html, image: opener.image });
             i = end;
             continue;
         }
@@ -406,6 +439,12 @@ function renderInline(src, ctx, inLink) {
             var n = 1;
             while (src[i + n] === ch)
                 ++n;
+            // Inside a bare address (`https://host/__init__.py`) it is a name's.
+            if (ch === "_" && /\w/.test(src[i + n] || "") && inAddress(i)) {
+                text += src.slice(i, i + n);
+                i += n;
+                continue;
+            }
             var before = i > 0 ? src[i - 1] : undefined;
             var after = src[i + n];
             var leftFlanking = !isSpace(after) && (!isPunct(after) || isSpace(before) || isPunct(before));
@@ -425,6 +464,8 @@ function renderInline(src, ctx, inLink) {
             var entity = /^&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});/.exec(src.slice(i));
             var decoded = entity ? decodeEntity(entity[1]) : null;
             if (decoded !== null) {
+                if (ENDS_ADDRESS.test(decoded))
+                    textAt = i;
                 text += decoded;
                 i += entity[0].length;
                 continue;
@@ -437,7 +478,7 @@ function renderInline(src, ctx, inLink) {
             var hard = /  +$/.test(text);
             text = text.replace(/[ \t]+$/, "");
             flush();
-            nodes.push({ t: "html", v: hard || ctx.lineBreaks ? "<br/>" : "\n" });
+            nodes.push({ t: "html", v: hard || ctx.lineBreaks ? "<br/>" : "\n", line: true });
             ++i;
             while (src[i] === " " || src[i] === "\t")
                 ++i;
@@ -447,6 +488,17 @@ function renderInline(src, ctx, inLink) {
         ++i;
     }
     flush();
+    // An image alone on its line keeps the line; one in a sentence stays in it.
+    for (var m = 0; m < nodes.length; ++m) {
+        var above = nodes[m - 1];
+        var below = nodes[m + 1];
+        if (!nodes[m].image || nodes[m].t !== "html" || (above && !above.line) || (below && !below.line))
+            continue;
+        if (above)
+            above.v = "<br/>";
+        if (below)
+            below.v = "<br/>";
+    }
     processEmphasis(nodes, 0, !!inLink);
     return nodesHtml(nodes, !!inLink);
 }

@@ -489,6 +489,7 @@ export function makeClusterClient(
       clientForThread(threadId).getFullThreadDiff(threadId, toTurnCount),
     getCommandOutput: (threadId, ...rest) =>
       clientForThread(threadId).getCommandOutput(threadId, ...rest),
+    searchThread: (input) => clientForThread(input.threadId).searchThread(input),
     listPreviews: (threadId) => clientForThread(threadId).listPreviews(threadId),
     openPreview: (threadId, url) => clientForThread(threadId).openPreview(threadId, url),
     refreshPreview: (threadId, tabId) => clientForThread(threadId).refreshPreview(threadId, tabId),
@@ -593,6 +594,7 @@ export function makeClusterClient(
         : home.discoverSourceControl(),
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
     listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),
+    followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
     readFile: (cwd, relativePath) => clientForPath(cwd).readFile(cwd, relativePath),

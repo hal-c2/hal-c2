@@ -27,8 +27,9 @@ import "js/findText.js" as FindText
 // summary and opens into the calls; a long message of the user's shows its
 // first lines until it is asked for in full. A model that holds only a
 // thread's newest turns (hasEarlier) is asked for the ones before them
-// (loadEarlier()) when the user reaches the top, or while what is loaded does
-// not fill the view; their rows go in above without moving what is on screen.
+// (loadEarlier()) when the user reaches the top or asks for the start, or while
+// what is loaded does not fill the view; their rows go in above without moving
+// what is on screen.
 Item {
     id: root
 
@@ -204,6 +205,7 @@ Item {
     onFindTextChanged: if (root.findText !== root.seekingText)
         root.seeking = ""
     onFindQueryChanged: {
+        root.searched();
         root.queryNew = true;
         if (root.findQuery.length === 0) {
             root.readingAt = null;
@@ -225,6 +227,7 @@ Item {
             root.readingAt = null;
         root.queryNew = false;
         view.dropFound();
+        root.seekingStart = false;
         root.seeking = entry;
         root.seekingText = root.find.query;
         root.foundOnce = true;
@@ -239,6 +242,7 @@ Item {
         view.dropFound();
     }
     onFindingChanged: {
+        root.searched();
         // Closed: it follows again only where it already shows the latest
         // output.
         if (!root.finding && root.foundOnce && view.nearEnd())
@@ -246,18 +250,43 @@ Item {
         root.foundOnce = false;
     }
     onLoadingEarlierChanged: Qt.callLater(root.seek)
-    // A thread that was still loading, or whose connection came back.
-    readonly property bool live: root.model !== null && root.model.status === "live"
-    onLiveChanged: Qt.callLater(root.seek)
+    // "live" once a thread that was still loading is here, or its connection
+    // came back; "unreachable" when the MC refuses it or the connection drops.
+    readonly property string modelStatus: root.model?.status ?? ""
+    readonly property bool live: root.modelStatus === "live"
+    onModelStatusChanged: Qt.callLater(root.seek)
+
+    // Whether the user asked for the start of a thread whose first turns are
+    // not loaded: the view stays where it is while they load, a page at a
+    // time, and goes there once they are here. A thread that is still loading
+    // is asked for them once it is live. The MC refusing them, or the user
+    // moving the view, gives it up.
+    property bool seekingStart: false
+
+    // Find opened or looks for something else, whether or not it is found:
+    // the view does not leave for the start while the user searches.
+    function searched() {
+        if (root.find)
+            root.seekingStart = false;
+    }
 
     // The user has moved the view themselves.
     function letGo() {
         root.seeking = "";
+        root.seekingStart = false;
         view.dropFound();
         root.readingAt = null;
     }
 
     function seek() {
+        if (root.seekingStart && !root.loadingEarlier && root.modelStatus !== "loading") {
+            if (root.model?.hasEarlier !== true)
+                view.toStart();
+            else if (root.live)
+                root.loadEarlier();
+            else
+                root.seekingStart = false;
+        }
         if (root.seeking.length === 0 || !root.model)
             return;
         const rowId = root.model.reveal(root.seeking);
@@ -307,23 +336,23 @@ Item {
             root.loadEarlier();
     }
 
-    // The very start of what is loaded (`top`), or the end.
+    // The thread's first message (`top`), once it is loaded, or the end.
     function toEdge(top) {
         if (!top) {
             root.scrollToEnd();
             return;
         }
         root.letGo();
-        view.settlingIndex = -1;
-        view.positioning = true;
-        // The start is where the list guessed until its first rows are made;
-        // once they are, it is where they are.
-        view.contentY = view.originY - view.topMargin;
-        view.forceLayout();
-        view.contentY = view.originY - view.topMargin;
-        view.positioning = false;
-        view.following = view.nearEnd() && !root.matchSelected;
-        root.loadEarlier();
+        // Nothing to show yet, or a kept copy without the first turns: what is
+        // loading may bring them, and only a live thread can be asked.
+        const waiting = root.modelStatus === "loading" && (view.count === 0 || root.model.hasEarlier === true);
+        if (waiting || (root.live && root.model.hasEarlier === true)) {
+            root.seekingStart = true;
+            if (root.live)
+                root.loadEarlier();
+        } else {
+            view.toStart();
+        }
     }
 
     // Whether the turns before the ones loaded are on their way.
@@ -827,6 +856,21 @@ Item {
             const top = item.mapToItem(view, 0, 0).y;
             return top >= 0 && top + item.height <= height - (jumpBand.visible ? jumpBand.height : 0);
         }
+        // The first row loaded.
+        function toStart() {
+            root.seekingStart = false;
+            // Rows just loaded above no longer hold what was on screen.
+            heldIndex = -1;
+            settlingIndex = -1;
+            positioning = true;
+            // The start is where the list guessed until its first rows are made;
+            // once they are, it is where they are.
+            contentY = originY - topMargin;
+            forceLayout();
+            contentY = originY - topMargin;
+            positioning = false;
+            following = nearEnd() && !root.matchSelected;
+        }
         function nearEnd() {
             return contentY + height >= originY + contentHeight - 4;
         }
@@ -969,7 +1013,7 @@ Item {
         // The model holds what is read from here on and a margin above it,
         // and lets go of the rest; scrolling back up fetches it again.
         function keepRead() {
-            if (moving || dragging || scrollBar.pressed || root.loadingEarlier || !root.model || typeof root.model.keepFrom !== "function")
+            if (moving || dragging || scrollBar.pressed || root.loadingEarlier || root.seekingStart || !root.model || typeof root.model.keepFrom !== "function")
                 return;
             const index = indexAt(width / 2, contentY + topMargin + 1);
             if (index >= 0)

@@ -12,7 +12,8 @@ use ljos::prelude::{ObjectId, Value as Qml};
 use serde_json::{Value, json};
 
 use super::stream::{
-    FakeStreams, change, change_quietly, describe, iso, look, now, read, seed_turns, sent_since,
+    FakeStreams, add_item, change, change_quietly, describe, iso, look, now, read, seed_turns,
+    sent_since,
 };
 use super::{palette, stage, thread_menu, thread_search};
 use crate::brick::{self, Brick};
@@ -934,6 +935,63 @@ pub fn register(steps: &mut Steps) {
                     .iter()
                     .any(|(title, said)| title == "Rollout" && said.contains(&c[0])),
                 "the search finds {listed:?}"
+            );
+            Ok(())
+        },
+    );
+
+    // A sent message's text, as it is drawn and as find in thread finds it.
+    steps.step(
+        "both paths keep their literal tildes in the message and in thread search",
+        |world, _, _| {
+            const PATHS: &str = "compare ~/one with ~/two";
+            let sent = |w: &World| {
+                w.mc.commands
+                    .iter()
+                    .rfind(|command| command["type"] == json!("message.dispatch"))
+                    .map(|command| text(&command["text"]))
+            };
+            world.wait_for("the message to be sent", move |w| sent(w).is_some())?;
+            let sent = sent(world);
+            expect!(
+                sent.as_deref() == Some(PATHS),
+                "the MC was sent {sent:?} as the message"
+            );
+            // The MC puts what it was sent in the thread.
+            add_item(
+                world,
+                "user_message",
+                json!({"text": sent.unwrap_or_default()}),
+            )?;
+            world.sync()?;
+            let brick = window(world)?;
+            world.wait_for_with(
+                |w| drawn(w, brick, PATHS).is_ok(),
+                |w| {
+                    format!(
+                        "the message to read {PATHS}: {}",
+                        drawn(w, brick, PATHS).err().map_or(String::new(), |f| f.0)
+                    )
+                },
+            )?;
+            find(world, "~/one with ~/two")?;
+            wait_count(world, brick, "1/1")?;
+            world.wait_for_with(
+                |w| selected_over(w, brick, "~/one with ~/two").is_ok(),
+                |w| {
+                    let why = selected_over(w, brick, "~/one with ~/two").err();
+                    format!(
+                        "the paths to be marked: {}",
+                        why.map_or(String::new(), |f| f.0)
+                    )
+                },
+            )?;
+            let asked = world.mc.part::<FakeFinds>().asked.last().cloned();
+            expect!(
+                asked
+                    .as_ref()
+                    .is_some_and(|(_, ask)| ask["query"] == json!("~/one with ~/two")),
+                "the MC was asked to find {asked:?}"
             );
             Ok(())
         },
