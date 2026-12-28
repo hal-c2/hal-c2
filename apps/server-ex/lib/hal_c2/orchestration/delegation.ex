@@ -1492,10 +1492,9 @@ defmodule HalC2.Orchestration.Delegation do
   # on (upstream #36529). A usage limit's own reset resumes the queue by itself and
   # is read before this, as `waiting_for_usage_limit`.
   defp held_only?(child) do
-    queued = for run <- StreamState.list(child, "run"), run["status"] == "queued", do: run
-
-    queued != [] and Enum.all?(queued, &(&1["queueHeld"] == true)) and settled?(child) and
-      not ContinuationRetry.waiting?(child)
+    # `settled?/1` discounts the held runs, so a queue it calls settled is a held one.
+    Enum.any?(StreamState.list(child, "run"), &(&1["status"] == "queued")) and
+      settled?(child) and not ContinuationRetry.waiting?(child)
   end
 
   # The child's owed background work, as its sidebar row shows it, read from its stream.
