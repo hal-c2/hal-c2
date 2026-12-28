@@ -2683,6 +2683,9 @@ fn register_context(steps: &mut Steps) {
     );
 
     steps.surface_step("the user cancels", |world, _, _| {
+        if world.part::<super::Scenario>().file == super::gestures::FILE {
+            return super::gestures::cancel(world);
+        }
         world.touch("terminalContextCancel")?;
         world.sync()
     });

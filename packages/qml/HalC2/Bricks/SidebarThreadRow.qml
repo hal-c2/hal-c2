@@ -32,8 +32,13 @@ Item {
     property bool focused: false
     // A row that may be under a finger: a finger's drag is left to the list,
     // which scrolls, and its long press asks for the menu a right click
-    // opens. A mouse or trackpad still arranges the row by dragging it.
+    // opens. A finger pulling it sideways uncovers its actions (RowSwipe). A
+    // mouse or trackpad still arranges the row by dragging it.
     property bool touch: false
+    // Whether the row is pulled open, which its list decides, and whether
+    // that list is still.
+    property bool swipeOpen: false
+    property bool listAtRest: true
     // The list's delegate the row is in, for its status icon (StatusIcon).
     property Item listRow: null
     property double ageNow: Date.now()
@@ -56,6 +61,9 @@ Item {
     signal unpinRequested
     signal discardDraftRequested
     signal wokeDismissed
+    signal archiveRequested
+    signal swipeOpened
+    signal swipeClosed
 
     readonly property color textColor: Theme.palette.color("ink", "#e4e4e7")
     readonly property color secondaryColor: Theme.palette.color("inkSecondary", "#b8bdc7")
@@ -93,6 +101,14 @@ Item {
     // the row is marked and can discard it, offline too, as the draft is local.
     readonly property bool unsentDraft: !draft && item.unsentDraft === true
     readonly property bool hasActions: unsentDraft || !offline && (parked || pinned || canSettle || canSnooze)
+    readonly property bool canSwipe: touch && !draft && !offline && movingTo.length === 0
+    // What a full swipe does: the way out of the row's section, or Archive
+    // where the environment cannot settle.
+    readonly property var swipeAction: section === "settled" ? { label: qsTr("Un-settle"), icon: "undo-2", run: unsettleRequested }
+        : section === "snoozed" ? { label: qsTr("Wake"), icon: "alarm-clock-off", run: unsnoozeRequested }
+        : item.canSettle === true ? { label: qsTr("Settle"), icon: "check", run: settleRequested }
+        : { label: qsTr("Archive"), icon: "archive", run: archiveRequested }
+    readonly property real swiped: swipeLoader.item?.offset ?? 0
     // The key that opens the row, shown in the status slot while the jump
     // modifier is held.
     readonly property string jumpLabel: item.jumpLabel ?? ""
@@ -179,6 +195,7 @@ Item {
     // row's height, which large text outgrows.
     // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
     implicitHeight: slim && !markBelow ? Math.max(Theme.control.md, Theme.type.body.lineHeight + Theme.space.xs) : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
+    clip: swiped > 0
     Accessible.role: Accessible.ListItem
     Accessible.name: item.title
     Accessible.description: [statusWord, unsentDraft ? qsTr("Unsent draft") : "", projectName, branchName].filter(part => part.length > 0).join(", ")
@@ -279,7 +296,9 @@ Item {
     TapHandler {
         acceptedButtons: Qt.LeftButton
         onTapped: {
-            if (!row.draft && (point.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
+            if (row.swipeOpen) {
+                row.swipeClosed();
+            } else if (!row.draft && (point.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
                 row.selectionToggled();
             } else if (!row.draft && (point.modifiers & Qt.ShiftModifier)) {
                 row.rangeSelected();
@@ -353,6 +372,9 @@ Item {
 
     RowLayout {
         anchors.fill: parent
+        transform: Translate {
+            x: -row.swiped
+        }
         anchors.leftMargin: Theme.space.sm
         anchors.rightMargin: Theme.space.xs
         spacing: Theme.space.sm
@@ -625,6 +647,23 @@ Item {
                 color: row.emphasized ? row.selectedForeground : row.tertiaryColor
                 font.pixelSize: Theme.type.meta.size
             }
+        }
+    }
+
+    Loader {
+        id: swipeLoader
+
+        anchors.fill: parent
+        active: row.canSwipe
+        sourceComponent: RowSwipe {
+            open: row.swipeOpen
+            atRest: row.listAtRest
+            primary: row.swipeAction
+            snoozes: row.item.canSnooze === true
+            onOpened: row.swipeOpened()
+            onClosed: row.swipeClosed()
+            onPrimaryChosen: row.swipeAction.run()
+            onSnoozeChosen: (windowX, windowY) => row.snoozeRequested(windowX, windowY)
         }
     }
 

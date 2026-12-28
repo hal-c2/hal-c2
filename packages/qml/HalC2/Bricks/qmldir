@@ -70,6 +70,7 @@ ShellToolTip 1.0 ShellToolTip.qml
 ShellEmptyState 1.0 ShellEmptyState.qml
 Sidebar 1.0 Sidebar.qml
 SidebarThreadRow 1.0 SidebarThreadRow.qml
+RowSwipe 1.0 RowSwipe.qml
 SidebarProjectHeader 1.0 SidebarProjectHeader.qml
 HalC2Wordmark 1.0 HalC2Wordmark.qml
 StagePill 1.0 StagePill.qml
