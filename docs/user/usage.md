@@ -61,6 +61,12 @@ marked **Not saved**. Reconnect them and choose **Retry failed saves** to finish
 without writing again to environments that already saved. Changes are not queued after you close
 the dialog.
 
+In the terminal, open **Model prices** from the command palette, or from the last row of
+**Usage**. Besides your own prices it lists the models your usage has no price for. Rates you
+enter wait until you choose **Save**, and leaving the page drops them.
+
+Machines in one cluster share their prices, so a price saved to one also reaches the others.
+
 ## Count a model as another
 
 To count a preview model's usage under the model it became, map it in the environment's

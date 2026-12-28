@@ -418,11 +418,22 @@ export function usageLimitsSection(
         label: "Check limits now",
         run: () =>
           void host.track(
-            Promise.all([...followed.keys()].map(check)).then(
-              () => host.status("Limits checked.", "success"),
-              (cause: unknown) =>
-                host.status(`Could not check limits: ${errorText(cause)}`, "error"),
-            ),
+            Promise.all(
+              [...followed].map(([key, { label }]) =>
+                check(key).then(
+                  () => [],
+                  (cause: unknown) => [{ label, text: errorText(cause) }],
+                ),
+              ),
+            ).then((answers) => {
+              const failed = answers.flat();
+              if (failed.length === 0) return host.status("Limits checked.", "success");
+              const why =
+                answers.length === 1
+                  ? failed[0]!.text
+                  : failed.map(({ label, text }) => `${label}: ${text}`).join("; ");
+              host.status(`Could not check limits: ${why}`, "error");
+            }),
           ),
       });
       return { title: "limits", items };

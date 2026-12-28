@@ -12,6 +12,8 @@ defmodule HalC2.AcpChildTextPropTest do
   - it is stored whole once the runtime flushes, saves, hands over or stops, or its subagent
     starts a tool call or ends, and after a restart once the output is read again;
   - a subagent's end, whatever its status, is stored after all it said before it;
+  - an edit it makes shows the diff of every file its call last said it changes, also when the
+    report that ends it names none, and after a restart: never the text the tool said;
   - text that a message was replaced with stays.
   """
 
@@ -58,10 +60,12 @@ defmodule HalC2.AcpChildTextPropTest do
 
   # said: subagent -> its messages, oldest first, as `{key, text}`; stretch: subagent -> the
   # tool calls it made, which part the messages without an id; replaced: the messages whose
-  # text was replaced, which stream no more; ended: subagent -> its status; up: whether the
+  # text was replaced, which stream no more; edits: {subagent, call} -> the files its diff
+  # shows, and its status once reported; ended: subagent -> its status; up: whether the
   # runtime still runs.
   def initial_state,
     do: %{
+      edits: %{},
       said: Map.new(@subagents, &{&1, []}),
       stretch: Map.new(@subagents, &{&1, 0}),
       replaced: MapSet.new(),
@@ -77,6 +81,8 @@ defmodule HalC2.AcpChildTextPropTest do
     frequency([
       {12, {:call, __MODULE__, :chunk, [n, oneof([nil, "m1", "m2"]), text()]}},
       {2, {:call, __MODULE__, :tool, [n, oneof(["c1", "c2"])]}},
+      {2, {:call, __MODULE__, :edit, [n, oneof(["e1", "e2"]), files()]}},
+      {2, {:call, __MODULE__, :edited, [n, oneof(["e1", "e2"]), oneof(~w(completed failed)a)]}},
       {2, {:call, __MODULE__, :flush, []}},
       {2, {:call, __MODULE__, :save, [boolean()]}},
       {1, {:call, __MODULE__, :crash, []}},
@@ -86,6 +92,9 @@ defmodule HalC2.AcpChildTextPropTest do
       {1, {:call, __MODULE__, :stop, [boolean()]}}
     ])
   end
+
+  # A call without a file named has only words.
+  defp files, do: oneof([[], ["a.txt"], ["a.txt", "b\n+++ b/c.txt"], ["b.txt", "a.txt"]])
 
   defp text, do: oneof(["word ", "a", "é", "\n\n", "end."])
 
@@ -99,6 +108,13 @@ defmodule HalC2.AcpChildTextPropTest do
 
   def precondition(state, {:call, _, :ends, [n, _]}),
     do: state.up and not is_map_key(state.ended, n)
+
+  # How an edit told of after its subagent's end is shown is not promised here.
+  def precondition(state, {:call, _, :edit, [n, _, _]}),
+    do: state.up and not is_map_key(state.ended, n)
+
+  def precondition(state, {:call, _, :edited, [n, call, _]}),
+    do: state.up and is_map_key(state.edits, {n, call}) and not is_map_key(state.ended, n)
 
   def precondition(state, _call), do: state.up
 
@@ -115,6 +131,18 @@ defmodule HalC2.AcpChildTextPropTest do
 
   def next_state(state, _result, {:call, _, :tool, [n, _]}),
     do: update_in(state.stretch[n], &(&1 + 1))
+
+  # A call told again without its files still shows those it named before.
+  def next_state(state, _result, {:call, _, :edit, [n, call, files]}) do
+    shown = if files == [], do: elem(state.edits[{n, call}] || {[], nil}, 0), else: files
+    state = update_in(state.stretch[n], &(&1 + 1))
+    put_in(state.edits[{n, call}], {shown, nil})
+  end
+
+  def next_state(state, _result, {:call, _, :edited, [n, call, status]}) do
+    {files, _} = state.edits[{n, call}]
+    put_in(state.edits[{n, call}], {files, to_string(status)})
+  end
 
   def next_state(state, _result, {:call, _, :replace, [n, id, text]}) do
     state = update_in(state.said[n], &List.keyreplace(&1, id, 0, {id, text}))
@@ -142,8 +170,8 @@ defmodule HalC2.AcpChildTextPropTest do
 
     whole =
       case {name, args} do
-        {:chunk, _} -> []
-        {name, [n | _]} when name in [:tool, :replace, :ends] -> [n]
+        {name, _} when name in [:chunk, :edited] -> []
+        {name, [n | _]} when name in [:tool, :edit, :replace, :ends] -> [n]
         _ -> @subagents
       end
 
@@ -152,7 +180,15 @@ defmodule HalC2.AcpChildTextPropTest do
     end) and
       Map.take(seen.statuses, Map.keys(state.ended)) == state.ended and
       Enum.all?(Map.drop(seen.statuses, Map.keys(state.ended)), &match?({_, "running"}, &1)) and
+      edits?(Map.new(seen.edits), state.edits) and
       ordered?(name, seen.changes) and gathered?(before, call, seen)
+  end
+
+  defp edits?(seen, edits) do
+    map_size(seen) == map_size(edits) and
+      Enum.all?(edits, fn {call, {files, status}} ->
+        match?({^files, _}, seen[call]) and status in [nil, elem(seen[call], 1)]
+      end)
   end
 
   defp shown?(texts, said, true), do: texts == said
@@ -204,6 +240,34 @@ defmodule HalC2.AcpChildTextPropTest do
       "kind" => "execute",
       "status" => "completed",
       "rawInput" => %{"command" => "ls"}
+    })
+  end
+
+  def edit(n, call, files) do
+    update(n, %{
+      "sessionUpdate" => "tool_call",
+      "toolCallId" => call,
+      "title" => "Edit",
+      "kind" => "edit",
+      "status" => "in_progress",
+      "locations" => [%{"path" => "a.txt"}],
+      "content" =>
+        for(
+          file <- files,
+          do: %{"type" => "diff", "path" => file, "oldText" => "one\n", "newText" => "two\n"}
+        )
+    })
+  end
+
+  # How the edit ended, in the tool's own words, with none of the files it changed.
+  def edited(n, call, status) do
+    update(n, %{
+      "sessionUpdate" => "tool_call_update",
+      "toolCallId" => call,
+      "status" => to_string(status),
+      "content" => [
+        %{"type" => "content", "content" => %{"type" => "text", "text" => "Applied."}}
+      ]
     })
   end
 
@@ -431,8 +495,27 @@ defmodule HalC2.AcpChildTextPropTest do
         Map.new(subs, fn {n, {id, _}} ->
           {n, StreamState.fetch(parent, "subagent", id)["status"]}
         end),
+      edits: for({n, {_, child}} <- subs, edit <- edits(n, child), do: edit),
       changes: changes(subs)
     }
+  end
+
+  # Each edit's files, read from its diff as a client does, and its status.
+  defp edits(n, child) do
+    for %{"type" => "file_change"} = item <-
+          StreamState.list(HalC2.Streams.state(child), "turn-item") do
+      call = Enum.find(["e1", "e2"], &String.contains?(item["id"], &1))
+      {{n, call}, {files(item["diffStr"] || ""), item["status"]}}
+    end
+  end
+
+  defp files(diff) do
+    for "+++ " <> name <- String.split(diff, "\n"),
+        do:
+          name
+          |> String.trim("\"")
+          |> String.replace_prefix("b/", "")
+          |> String.replace("\\n", "\n")
   end
 
   defp texts(child) do

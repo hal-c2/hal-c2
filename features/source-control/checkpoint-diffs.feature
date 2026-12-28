@@ -134,13 +134,13 @@ Feature: What each turn changed
     When the user opens the diff of turn 2
     Then turn 2's changes are shown
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Picking a turn's diff from the thread
     When the user opens the diff of the latest turn
     Then the changes of turn 3 are shown
     And the user can switch to any earlier turn or to all changes
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The diff opens on all changes when the latest turn changed nothing
     Given turn 4 only answered a question after turns that changed files
     When the user opens the diff of the latest turn
@@ -148,7 +148,7 @@ Feature: What each turn changed
     When the user picks the latest turn
     Then the user is told there are no changes
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A turn's diff that cannot be loaded can be asked for again
     Given the MC cannot read the checkpoints of "Tax work"
     When the user opens the diff of the latest turn
@@ -221,7 +221,7 @@ Feature: What each turn changed
 
   # Upstream #35075: the Changes file tree split paths on both "/" and "\", turning a POSIX
   # filename containing a literal backslash into bogus nested folders.
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: A POSIX file name containing a backslash stays one file in the Changes tree
     Given a checkpoint diff on POSIX touches a file whose name contains a literal backslash
     When the user views the Changes tree

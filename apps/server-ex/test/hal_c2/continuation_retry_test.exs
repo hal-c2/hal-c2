@@ -66,6 +66,13 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
     assert [_] = runs_after(2)
   end
 
+  test "is sent again in the mode the turn it continues was sent in" do
+    fail(2)
+    commit("t1", [{"run", "r2", %{"interactionMode" => "plan"}}])
+    ContinuationRetry.sweep(due_in("t1", 1))
+    assert [%{"interactionMode" => "plan"}] = runs_after(2)
+  end
+
   test "waits three minutes the second time, and is not sent a third" do
     fail(2)
     fail(3)

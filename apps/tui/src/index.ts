@@ -14,7 +14,9 @@ import { createEnvironments } from "./environments.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
+import { setTerminalReorders, terminalReorders } from "./host/textDirection.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
+import { filePromptStash } from "./host/promptStash.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
 import { fileUsageView, USAGE_VIEW_FILE } from "./host/usageViewSetting.ts";
 import { COLOUR_THEME_FILE, fileColourTheme } from "./host/colourThemeSetting.ts";
@@ -23,14 +25,18 @@ import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSett
 import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
-import { movePromptCursorToEnd, pasteAtPromptCursor } from "./host/promptCursor.ts";
+import {
+  editAtPromptCursor,
+  movePromptCursorToEnd,
+  pasteAtPromptCursor,
+} from "./host/promptCursor.ts";
 import {
   PLUGINS_DIR,
   readUserConfig,
   resetKeymapFile,
   saveKeymapRebind,
 } from "./host/userConfig.ts";
-import { resolveShellConfigDir } from "./shellConfigDir.ts";
+import { resolvePromptStashDir, resolveShellConfigDir } from "./shellConfigDir.ts";
 import {
   connectRemoteMc,
   credentialsPath,
@@ -146,6 +152,11 @@ async function main(): Promise<void> {
     homeDir: NodeOS.homedir(),
     platform: hostPlatform,
   });
+  const stashDir = resolvePromptStashDir({
+    env: process.env,
+    homeDir: NodeOS.homedir(),
+    platform: hostPlatform,
+  });
   const configWarnings: string[] = [];
   const userConfig = readUserConfig({
     configDir,
@@ -172,6 +183,7 @@ async function main(): Promise<void> {
   // background colour) shows through instead of OpenTUI's opaque default. Mouse
   // motion stays disabled so terminal drag-selection works, while clicks and wheel
   // reporting remain enabled explicitly in the shared renderer configuration.
+  setTerminalReorders(terminalReorders(process.env));
   const inlineImages = detectInlineImageTransport();
   const renderer = await createCliRenderer(tuiRendererConfig());
 
@@ -252,6 +264,7 @@ async function main(): Promise<void> {
       promptCursorToEnd: (text) => {
         if (shellRoot) movePromptCursorToEnd(shellRoot, text);
       },
+      editAtPromptCursor: (edit) => shellRoot !== null && editAtPromptCursor(shellRoot, edit),
       pasteAtPromptCursor: (text) => (shellRoot ? pasteAtPromptCursor(shellRoot, text) : null),
       features: {
         saveKeymap: (action, chord) => saveKeymapRebind(configDir, action, chord),
@@ -275,6 +288,7 @@ async function main(): Promise<void> {
       appVersion: resolveAppVersion(process.env, bundledAppVersion),
       dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
       dismissedFallbacks: fileMutedThreads(NodePath.join(configDir, "dismissed-fallbacks.json")),
+      promptStash: filePromptStash(stashDir),
       // Plugins turned off, and where downloaded ones came from, are this device's too.
       pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
       pluginDir: NodePath.join(configDir, PLUGINS_DIR),

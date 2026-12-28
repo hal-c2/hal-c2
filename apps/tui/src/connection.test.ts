@@ -369,9 +369,9 @@ describe("a file uploaded to the MC", () => {
 });
 
 describe("sendReply", () => {
-  // The turn runs with the thread's own access and mode: a message that waited for its
-  // files cannot bring back what the thread had when it was written.
-  it("Given a thread as it was once, when a reply is sent, then it names no access or mode", async () => {
+  // The turn runs with the thread's own access, so a message that waited for its files cannot
+  // bring back what the thread had when it was written; its mode is the one it was sent in.
+  it("Given a thread as it was once, when a reply is sent, then it names its mode and no access", async () => {
     const commands: Record<string, unknown>[] = [];
     const client = clientOver(
       {
@@ -389,10 +389,9 @@ describe("sendReply", () => {
       [],
     );
     expect(commands).toMatchObject([
-      { type: "message.dispatch", threadId: "t1", text: "review this" },
+      { type: "message.dispatch", threadId: "t1", text: "review this", interactionMode: "plan" },
     ]);
     expect(Object.keys(commands[0]!)).not.toContain("runtimeMode");
-    expect(Object.keys(commands[0]!)).not.toContain("interactionMode");
   });
 });
 

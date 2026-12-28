@@ -166,7 +166,8 @@ defmodule HalC2.Mcp.Tools.Queue do
   # Queue commands name a run that is still queued; the rest are left alone.
   defp queue_command(caller, args, command) do
     with {:ok, row} <- writable(caller, args["threadId"]),
-         %{} <- entry(stream(row["id"]), args["queuedRunId"], 0) || not_queued(),
+         %{} = entry <- entry(stream(row["id"]), args["queuedRunId"], 0) || not_queued(),
+         :ok <- runs_within(caller.row, Map.merge(row, Map.take(entry, ["interactionMode"]))),
          {:ok, %{"sequence" => sequence}} <-
            command
            |> Map.merge(%{"commandId" => command_id(), "threadId" => row["id"]})
@@ -174,6 +175,16 @@ defmodule HalC2.Mcp.Tools.Queue do
            |> orchestration(),
          do: {:ok, %{"sequence" => sequence}}
   end
+
+  # A caller that plans leaves a message that will build, one of its own thread's too.
+  defp runs_within(%{"interactionMode" => "plan"}, %{"interactionMode" => mode})
+       when mode != "plan",
+       do:
+         {:error, "interaction_mode_escalation_denied",
+          "The queued message runs in #{mode} mode, above this caller's plan mode. " <>
+            "Leave it to the user."}
+
+  defp runs_within(_me, _message), do: :ok
 
   # Queued runs in the order they will start.
   defp queued(state) do
@@ -193,6 +204,7 @@ defmodule HalC2.Mcp.Tools.Queue do
         "text" => String.slice(text, 0, limit),
         "truncated" => String.length(text) > limit
       }
+      |> Map.merge(Map.take(run, ["interactionMode"]))
     else
       _ -> nil
     end

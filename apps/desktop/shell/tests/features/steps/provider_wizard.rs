@@ -3,12 +3,14 @@
 //! and version scenarios of features/settings/providers-panel.feature that
 //! are about what the page shows. The MC's side is `provider_settings`'.
 
+use ljos::prelude::ObjectId;
 use serde_json::{Value, json};
 
 use super::provider_models::{click_on, instances, on_card, open_card, page, type_in};
 use super::provider_settings::{
-    act, amend, config_providers, entry, fake, offer, open_panel, open_wizard, panel, provider,
-    recorded, saved_instance_peek, start_adding, wait_for_entry, wizard, wizard_closed,
+    act, amend, answer_search, config_providers, descendants, entry, fake, offer, open_panel,
+    open_wizard, panel, provider, recorded, registry_agents, saved_instance_peek, start_adding,
+    wait_for_entry, wizard, wizard_closed,
 };
 use super::settings::{FakeConfig, fake_config, release_writes, save_elsewhere};
 use crate::brick::Brick;
@@ -148,7 +150,84 @@ fn press_update(world: &mut World) -> Outcome {
     world.click_at(x, y)
 }
 
+/// The wizard's first step with the ACP Registry's agents unfolded, once the
+/// registry has answered (or refused) the search the wizard opens with.
+fn registry_step(world: &mut World) -> Outcome<Brick> {
+    if wizard_closed(world) {
+        open_wizard(world)?;
+    }
+    world.wait_for_with(
+        |w| wizard(w)["registry"]["searching"] == json!(false),
+        |w| format!("the registry's answer; the wizard is {}", show(&wizard(w))),
+    )?;
+    let brick = page(world)?;
+    if brick.find_visible(world, "registryQuery")?.is_none() {
+        brick.click(world, "registryMore")?;
+        world.pump()?;
+    }
+    Ok(brick)
+}
+
+/// What the row of the registry's agent `id` shows as `name`.
+fn on_agent(world: &World, brick: &Brick, id: &str, name: &str) -> Outcome<Option<ObjectId>> {
+    match brick.find_visible(world, &format!("registryAgent_{id}"))? {
+        Some(row) => brick.visible_in(world, row, name),
+        None => Ok(None),
+    }
+}
+
+/// Whether the scenario is typing in the registry search.
+#[derive(Default)]
+struct Typing(bool);
+
+/// "The user presses Enter" (keybinding.rs) while typing in the registry
+/// search: one more letter, then Enter before the pause that searches for it.
+pub fn searches_at_once(world: &mut World) -> Outcome<bool> {
+    if !world.part::<Typing>().0 {
+        return Ok(false);
+    }
+    world.type_text("i")?;
+    page(world)?.press(world, "return")?;
+    Ok(true)
+}
+
+/// The user searches the registry for `query`, with Enter.
+fn search_for(world: &mut World, query: &str) -> Outcome {
+    let before = recorded(world).searches.len();
+    registry_step(world)?;
+    type_over(world, "registryQuery", query)?;
+    page(world)?.press(world, "return")?;
+    world.wait_for_with(
+        |w| recorded(w).searches.len() > before,
+        |w| {
+            format!(
+                "a search for {query}; the searches are {:?}",
+                recorded(w).searches
+            )
+        },
+    )?;
+    expect!(
+        recorded(world).searches.last().map(String::as_str) == Some(query),
+        "the searches are {:?}",
+        recorded(world).searches
+    );
+    world.pump()
+}
+
+/// The user presses the button that adds the registry's agent `id`.
+fn add_agent(world: &mut World, id: &str) -> Outcome {
+    let brick = registry_step(world)?;
+    let Some(button) = on_agent(world, &brick, id, "registryAdd")? else {
+        fail!("the registry step does not offer {id}");
+    };
+    expect!(brick.flag(world, button, "enabled"), "{id} cannot be added");
+    let (x, y) = brick.at(world, button, 0.5, 0.5)?;
+    world.click_at(x, y)?;
+    world.pump()
+}
+
 pub fn register(steps: &mut Steps) {
+    registry_steps(steps);
     steps.step(
         "the user enters an instance id of ([0-9]+) letters and continues",
         |world, c, _| {
@@ -806,4 +885,303 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+}
+
+/// The wizard's ACP Registry step, as the page shows it.
+fn registry_steps(steps: &mut Steps) {
+    steps.step("the user opens the ACP Registry step", |world, _, _| {
+        registry_step(world).map(drop)
+    });
+    steps.step(
+        "the compatible agents are listed without a search",
+        |world, _, _| {
+            let brick = page(world)?;
+            for agent in registry_agents() {
+                let id = text(&agent["id"]);
+                expect!(
+                    on_agent(world, &brick, &id, "registryAdd")?.is_some(),
+                    "{id} is not listed"
+                );
+            }
+            expect!(
+                recorded(world).searches == [""],
+                "the searches are {:?}",
+                recorded(world).searches
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user is told how many were found", |world, _, _| {
+        let said = said(world, "registryStatus")?;
+        expect!(
+            said == "3 compatible agents found",
+            "the registry step says \"{said}\""
+        );
+        Ok(())
+    });
+
+    steps.step(
+        &format!("the user types {Q} and keeps typing"),
+        |world, c, _| {
+            registry_step(world)?.click(world, "registryQuery")?;
+            world.part::<Typing>().0 = true;
+            for letter in c[0].chars() {
+                world.type_text(&letter.to_string())?;
+                world.advance(100)?;
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the registry is not searched on every letter",
+        |world, _, _| {
+            expect!(
+                recorded(world).searches == [""],
+                "the searches are {:?}",
+                recorded(world).searches
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user stops typing for a moment", |world, _, _| {
+        world.advance(400)?;
+        world.sync()
+    });
+    steps.step(
+        &format!("the registry is searched for {Q}"),
+        |world, c, _| {
+            expect!(
+                recorded(world).searches == ["", c[0].as_str()],
+                "the searches are {:?}",
+                recorded(world).searches
+            );
+            Ok(())
+        },
+    );
+    steps.step("the registry is searched at once", |world, _, _| {
+        // No time passes before the search, and the pause after it adds none.
+        for wait in [0, 400] {
+            if wait > 0 {
+                world.advance(wait)?;
+            }
+            world.sync()?;
+            expect!(
+                recorded(world).searches == ["", "gem", "gemi"],
+                "after {wait} ms the searches are {:?}",
+                recorded(world).searches
+            );
+        }
+        Ok(())
+    });
+
+    steps.step(
+        &format!("the user searched the ACP Registry for {Q}"),
+        |world, c, _| {
+            search_for(world, &c[0])?;
+            registry_step(world).map(drop)
+        },
+    );
+    steps.step(
+        &format!("the user searches for {Q} again"),
+        |world, c, _| {
+            let fake = fake(world);
+            fake.hold_searches = true;
+            fake.agents = registry_agents();
+            fake.agents[0]["description"] = json!("Google's agent, newer");
+            let before = fake.searches.len();
+            page(world)?.press(world, "return")?;
+            world.wait_for_with(
+                |w| {
+                    let searches = &recorded(w).searches;
+                    searches.len() == before + 1 && searches.last() == Some(&c[0])
+                },
+                |w| {
+                    format!(
+                        "another search for {}; the searches are {:?}",
+                        c[0],
+                        recorded(w).searches
+                    )
+                },
+            )?;
+            world.pump()
+        },
+    );
+    steps.step("the results are read again", |world, _, _| {
+        expect!(
+            recorded(world).held_searches.len() == 1
+                && wizard(world)["registry"]["searching"] == json!(true),
+            "the wizard is {}",
+            show(&wizard(world))
+        );
+        Ok(())
+    });
+    steps.step(
+        "the earlier results stay visible while they refresh",
+        |world, _, _| {
+            let brick = page(world)?;
+            for id in ["gemini-cli", "gemini-lite"] {
+                expect!(
+                    on_agent(world, &brick, id, "registryAdd")?.is_some(),
+                    "{id} is gone while the results refresh"
+                );
+            }
+            expect!(
+                brick.shows(world, "Google's Gemini agent")?,
+                "the earlier results are not what shows"
+            );
+            let rpc = fake(world).held_searches.remove(0);
+            answer_search(&mut world.mc, &rpc);
+            world.wait_for("the refreshed results", |w| {
+                wizard(w)["registry"]["searching"] == json!(false)
+            })?;
+            world.pump()?;
+            expect!(
+                brick.shows(world, "Google's agent, newer")?,
+                "the refreshed results do not show"
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "the ACP Registry cannot be reached from the environment",
+        |world, _, _| {
+            fake(world).search_refusal = "The registry's address did not resolve.".into();
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user is shown the reason the search failed",
+        |world, _, _| {
+            let said = said(world, "registryError")?;
+            expect!(
+                said == recorded(world).search_refusal,
+                "the registry step says \"{said}\""
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        &format!("the registry agent {Q} is distributed (as a binary|as a package)"),
+        |world, c, _| {
+            let mut agent = registry_agents().remove(0);
+            agent["id"] = json!(c[0]);
+            agent["name"] = json!(c[0]);
+            agent["distribution"] = json!(if c[1] == "as a binary" {
+                "binary"
+            } else {
+                "npx"
+            });
+            let fake = fake(world);
+            fake.agents = vec![agent];
+            fake.hold_prepares = true;
+            Ok(())
+        },
+    );
+    steps.step(&format!("the user adds {Q}"), |world, c, _| {
+        add_agent(world, &c[0])
+    });
+    steps.step(
+        "the agent shows \"(Downloading|Preparing)\"",
+        |world, c, _| {
+            world.wait_for("the agent to be prepared", |w| {
+                recorded(w).held_prepares.len() == 1
+            })?;
+            let brick = page(world)?;
+            let id = text(&recorded(world).held_prepares[0].payload["agentId"]);
+            let said = on_agent(world, &brick, &id, "registryAdd")?
+                .map(|button| brick.text_of(world, button, "text"))
+                .unwrap_or_default();
+            expect!(said == format!("{}…", c[0]), "{id} shows \"{said}\"");
+            Ok(())
+        },
+    );
+    steps.step(
+        "searching is unavailable until it is ready",
+        |world, _, _| {
+            let brick = page(world)?;
+            let field = brick.item(world, "registryQuery")?;
+            expect!(
+                !brick.flag(world, field, "enabled"),
+                "the user can search while the agent is prepared"
+            );
+            let rpc = fake(world).held_prepares.remove(0);
+            let agent_id = rpc.payload["agentId"].clone();
+            world
+                .mc
+                .reply(&rpc, json!({"agentId": agent_id, "version": "1.2.3"}));
+            at_step(world, 1)?;
+            page(world)?.click(world, "back")?;
+            at_step(world, 0)?;
+            search_for(world, "cli")
+        },
+    );
+
+    steps.step(&format!("preparing {Q} fails with {Q}"), |world, c, _| {
+        fake(world).prepare_refusal = (c[0].clone(), c[1].clone());
+        Ok(())
+    });
+    steps.step(&format!("the user is shown {Q}"), |world, c, _| {
+        world.wait_for_with(
+            |w| wizard(w)["registry"]["error"] == json!(c[0]),
+            |w| format!("the reason; the wizard is {}", show(&wizard(w))),
+        )?;
+        world.pump()?;
+        let said = said(world, "registryError")?;
+        expect!(said == c[0], "the registry step says \"{said}\"");
+        Ok(())
+    });
+    steps.step(
+        "the user can search for and add another agent",
+        |world, _, _| {
+            search_for(world, "goose")?;
+            add_agent(world, "goose")?;
+            at_step(world, 1)?;
+            expect!(
+                wizard(world)["registry"]["selected"]["id"] == json!("goose"),
+                "the wizard is {}",
+                show(&wizard(world))
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "a registry agent has an icon outside the official registry address",
+        |world, _, _| {
+            let mut agents = registry_agents();
+            agents[0]["icon"] = json!("https://icons.example/gemini-cli.svg");
+            fake(world).agents = agents;
+            Ok(())
+        },
+    );
+    steps.step("the registry results are shown", |world, _, _| {
+        registry_step(world).map(drop)
+    });
+    steps.step("that icon is not fetched", |world, _, _| {
+        let brick = page(world)?;
+        let sources = |world: &World, id: &str| -> Outcome<String> {
+            let row = brick.item(world, &format!("registryAgent_{id}"))?;
+            Ok(descendants(world, row)
+                .into_iter()
+                .map(|item| brick.text_of(world, item, "source"))
+                .filter(|source| source != "undefined")
+                .collect())
+        };
+        let (outside, official) = (sources(world, "gemini-cli")?, sources(world, "goose")?);
+        expect!(
+            outside.is_empty() && official.contains("cdn.agentclientprotocol.com/goose.svg"),
+            "the agents' pictures come from \"{outside}\" and \"{official}\""
+        );
+        Ok(())
+    });
+    steps.step("the agent shows its default icon", |world, _, _| {
+        let brick = page(world)?;
+        expect!(
+            on_agent(world, &brick, "gemini-cli", "providerGlyph")?.is_some(),
+            "the agent shows no icon"
+        );
+        Ok(())
+    });
 }

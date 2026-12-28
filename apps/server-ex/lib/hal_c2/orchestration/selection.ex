@@ -18,7 +18,12 @@ defmodule HalC2.Orchestration.Selection do
   A queued message's run says what it will run on. One the user picked a choice for
   (`selectionPicked`) keeps it until the thread's choice changes some other way, and
   then gives way to it; one without a pick follows the thread. The MC's own messages
-  name nothing and are left alone. `proof/models/model_selection.maude` models the
+  name nothing and are left alone.
+
+  The interaction mode a message was sent in (`interactionMode` on its command and its
+  run) is not a choice of the thread's: the run works in it whatever the thread's mode
+  becomes, so neither `stale/2` nor the queue following the thread touches it.
+  `proof/models/model_selection.maude` models the
   protocol; `features/composer/model-and-mode.feature` names what it promises.
   """
 
@@ -157,9 +162,7 @@ defmodule HalC2.Orchestration.Selection do
     selection = thread["modelSelection"]
     instance = (selection || %{})["instanceId"] || thread["providerInstanceId"] || "codex"
 
-    run
-    |> Map.drop(["runtimeMode", "interactionMode"])
-    |> Map.merge(%{
+    Map.merge(run, %{
       "modelSelection" => selection,
       "providerInstanceId" => instance,
       "providerThreadId" => Entities.provider_thread_id(instance, thread["id"]),
@@ -191,7 +194,11 @@ defmodule HalC2.Orchestration.Selection do
   @doc "The choices a command carries, by field: what a client's user picked."
   @spec picked(map) :: [{String.t(), term}]
   def picked(command) do
-    for field <- @picks, value = command[field], value != nil, do: {field, value}
+    # A message's mode is its own run's, and changes nothing of the thread's.
+    picks =
+      if command["type"] == "message.dispatch", do: @picks -- ["interactionMode"], else: @picks
+
+    for field <- picks, value = command[field], value != nil, do: {field, value}
   end
 
   defp same?({"modelSelection", picked}, thread),

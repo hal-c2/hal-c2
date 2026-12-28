@@ -11,6 +11,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
+  type ProviderInteractionMode,
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
@@ -458,40 +459,6 @@ function approvalOutcome(
   return { status: "completed" };
 }
 
-/**
- * A file change's diff: the provider's patch, or, for an agent that only named the
- * text it replaced and the text it wrote (ACP), a hunk made of the two.
- */
-function fileChangeDiff(
-  item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
-): string | null {
-  if (item.diffStr !== undefined && item.diffStr.trim().length > 0) return item.diffStr;
-  if (item.oldStr === undefined && item.newStr === undefined) return null;
-  const lines = (text: string | undefined) =>
-    text === undefined || text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
-  const removed = lines(item.oldStr);
-  const added = lines(item.newStr);
-  if (removed.length + added.length === 0) return null;
-  return [
-    `--- a/${item.fileName}`,
-    `+++ b/${item.fileName}`,
-    `@@ -1,${removed.length} +1,${added.length} @@`,
-    ...removed.map((text) => `-${text}`),
-    ...added.map((text) => `+${text}`),
-  ].join("\n");
-}
-
-/** "+3 -1": the lines a diff adds and removes. */
-function diffStatLabel(diff: string): string {
-  let added = 0;
-  let removed = 0;
-  for (const text of diff.split("\n")) {
-    if (/^\+(?!\+\+ )/.test(text)) added += 1;
-    else if (/^-(?!-- )/.test(text)) removed += 1;
-  }
-  return `+${added} -${removed}`;
-}
-
 /** "attempt 2 of 5", as far as the provider says. */
 function retryLabel(
   retry: NonNullable<Extract<OrchestrationV2TurnItem, { type: "error" }>["retry"]>,
@@ -632,18 +599,20 @@ function itemPayload(
           item: { command: item.input, result: { output: item.output } },
         },
       };
-    case "file_change": {
-      const diff = fileChangeDiff(item);
+    case "file_change":
       return {
         title: itemSummary(item),
-        // The row says how much changed; the lines themselves open in the diff viewer.
-        detail: diff === null ? undefined : diffStatLabel(diff),
+        // What went wrong, else how much changed; the lines themselves open in the diff viewer.
+        // A diff the MC did not count (one kept before it counted Codex's) says nothing here.
+        detail:
+          item.failure ??
+          (item.hasDiff && item.additions !== undefined && item.deletions !== undefined
+            ? `+${item.additions} -${item.deletions}`
+            : undefined),
         itemType: item.type,
         status,
         data: { item: { path: item.fileName } },
-        ...(diff === null ? {} : { diff }),
       };
-    }
     case "file_search":
       return {
         title: itemSummary(item),
@@ -998,7 +967,18 @@ export interface TuiQueuedMessage {
   readonly compacting?: boolean;
   /** The provider can neither take it into the running turn nor be stopped for it. */
   readonly mustWait?: boolean;
+  /** The mode it was sent in and runs in, when the thread is in another. */
+  readonly mode?: ProviderInteractionMode;
 }
+
+/** The mode a queued run names, when its thread is in another. */
+const otherMode = (
+  run: Pick<OrchestrationV2ThreadProjection["runs"][number], "interactionMode">,
+  thread: Pick<OrchestrationV2ThreadProjection["thread"], "interactionMode">,
+): Pick<TuiQueuedMessage, "mode"> =>
+  run.interactionMode === undefined || run.interactionMode === thread.interactionMode
+    ? {}
+    : { mode: run.interactionMode };
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
 export type TuiMessageIntent = "queued_turn" | "steer" | "promoted_queued_to_steer";
@@ -1494,6 +1474,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               held: queuedRuns.get(message.runId)!.queueHeld === true,
               ...(compacting ? { compacting } : {}),
               ...(mustWait ? { mustWait } : {}),
+              ...otherMode(queuedRuns.get(message.runId)!, thread),
             } satisfies TuiQueuedMessage,
           }
         : {}),

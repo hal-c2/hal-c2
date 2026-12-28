@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{AgentFiles, Budget}
+  alias HalC2.Claude.{AgentFiles, Budget, FilePatch}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -1193,7 +1193,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: {:noreply, Durable.save_due(state, &flush(&1, :timer))}
 
   def handle_info({:claude, _session, {:message, message}}, state) do
-    message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
+    stopped = state.turn != nil and state.interrupted
+    message = message |> FilePatch.mark() |> result_meta(stopped) |> arrived()
     message = owing(message, state)
     state = state |> budget(message) |> steer_heard(message) |> activity(message)
     {:noreply, receive_message(message, state)}
@@ -4152,8 +4153,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     {blocks, placed} = placed(state.placed, id, with_presentation(content, message))
 
     write = fn state ->
+      model = get_in(message, ["message", "model"])
+
       Enum.reduce(blocks, flush(%{state | placed: placed}), fn {block, index}, state ->
-        assistant_block(block, id, index, state)
+        state = said_before_tool(state, block, id, model)
+        block |> assistant_block(id, index, state) |> thought(block, id, index)
       end)
     end
 
@@ -5267,7 +5271,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Shows an answer Claude gave only in its result. The items of the turns the run was
-  # held after (`owing/2`) are answers to something else.
+  # held after (`owing/2`) are answers to something else, and what Claude wrote before a
+  # tool call (`say_thought/2`) is one only when the result repeats it.
   defp result_answer(state, result) do
     text = non_empty(result["result"], "")
     before = Map.get(state.turn, :held_items, [])
@@ -5275,7 +5280,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     answered? =
       state.items
       |> Map.drop(before)
-      |> Enum.any?(fn {_, item} -> item.kind == :assistant end)
+      |> Enum.any?(fn
+        {_, %{kind: :assistant, promoted: said}} -> String.trim(said) == text
+        {_, item} -> item.kind == :assistant
+      end)
 
     if text == "" or answered? or text in Map.get(state.turn, :notices, []) do
       state
@@ -5783,6 +5791,36 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp cut_reply(state, _reason), do: state
 
+  # Claude 5.1 and later send what they write for the user just before a tool call as a
+  # thinking block, so the thought right before a call in the same message is shown as
+  # Claude's answer (upstream #18364).
+  defp said_before_tool(
+         %{turn: %{thought: {id, key}}} = state,
+         %{"type" => "tool_use"},
+         id,
+         model
+       ),
+       do: if(writes_as_thinking?(model), do: say_thought(state, key), else: state)
+
+  defp said_before_tool(state, _block, _id, _model), do: state
+
+  # The thought Claude's last complete block was, if it said anything (`said_before_tool/4`).
+  defp thought(state, %{"type" => "thinking", "thinking" => text}, id, index) do
+    if String.trim(text) == "",
+      do: update_in(state.turn, &Map.delete(&1, :thought)),
+      else: put_in(state.turn[:thought], {id, block_key(id, index)})
+  end
+
+  defp thought(state, _block, _id, _index), do: update_in(state.turn, &Map.delete(&1, :thought))
+
+  defp writes_as_thinking?(model) do
+    case Regex.run(~r/claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/, model || "") do
+      [_, major] -> String.to_integer(major) > 5
+      [_, major, minor] -> {String.to_integer(major), String.to_integer(minor)} >= {5, 1}
+      nil -> false
+    end
+  end
+
   # A complete assistant message: finishes streamed blocks with their final text,
   # and creates items for blocks that did not stream (tool calls, unstreamed text).
   defp assistant_block(%{"type" => "text", "text" => text}, id, index, state) do
@@ -6197,8 +6235,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       {kind, tools} ->
         status = result_status(result)
-        field = result_field(kind)
-        fields = if field, do: %{field => result_text(result["content"])}, else: %{}
+        fields = result_fields(kind, status, result)
 
         fields =
           if kind == :tool,
@@ -6393,11 +6430,14 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp viewed_image_path(_name, _input), do: nil
 
-  # Where a tool's result goes on its item.
-  defp result_field(:command), do: "output"
-  defp result_field(:file), do: "diffStr"
-  defp result_field(:tool), do: "output"
-  defp result_field(_kind), do: nil
+  # What a tool's result puts on its item.
+  defp result_fields(kind, _status, result) when kind in [:command, :tool],
+    do: %{"output" => result_text(result["content"])}
+
+  defp result_fields(:file, status, result),
+    do: FilePatch.ended(status, result_text(result["content"]), result)
+
+  defp result_fields(_kind, _status, _result), do: %{}
 
   # Claude marks a tool call it did not run, one an explicit steer cut short say, in the
   # message's `tool_result_meta`; each result carries its mark, and a call Claude did not
@@ -6527,11 +6567,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           state,
           tool_id,
           status,
-          fn entity ->
-            if field = result_field(kind),
-              do: entity |> Map.put(field, output) |> Map.merge(images),
-              else: entity
-          end,
+          &(&1 |> Map.merge(result_fields(kind, status, result)) |> Map.merge(images)),
           if(kind == :web, do: %{"output" => output}, else: %{})
         )
     end

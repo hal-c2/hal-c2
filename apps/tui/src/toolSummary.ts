@@ -288,6 +288,13 @@ export function commandDisplayText(command: string): string {
 /** A path inside the workspace, relative to its root; any other path as it is. */
 export function workspaceRelative(path: string, root: string | null | undefined): string {
   if (!root) return path;
-  const base = root.endsWith("/") ? root : `${root}/`;
-  return path.startsWith(base) ? path.slice(base.length) : path;
+  // Windows takes both slashes, and a letter in either case, as the same.
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root);
+  const slashed = (text: string) => (windows ? text.replaceAll("\\", "/") : text);
+  const base = slashed(root).replace(/\/?$/, "/");
+  const inside = slashed(path);
+  const start = inside.slice(0, base.length);
+  return start === base || (windows && start.toLowerCase() === base.toLowerCase())
+    ? inside.slice(base.length)
+    : path;
 }

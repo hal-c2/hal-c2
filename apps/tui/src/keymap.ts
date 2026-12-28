@@ -176,6 +176,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Toggle plan / build mode",
         chords: ["ctrl+b", "shift+tab"],
       },
+      {
+        keys: "Tab · Shift+Tab",
+        description: "In a list: nest the item under the one above / move it back out",
+        chords: ["tab", "shift+tab"],
+      },
       { keys: "^O", description: "Runtime access picker", chords: ["ctrl+o"] },
       { keys: "Ctrl+Shift+M", description: "Model picker", chords: ["ctrl+shift+m"] },
       { keys: "Ctrl+Shift+E", description: "Effort picker", chords: ["ctrl+shift+e"] },
@@ -195,6 +200,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         keys: "^S / ^X",
         description: "Always allow a request this session / cancel it",
         chords: ["ctrl+s", "ctrl+x"],
+      },
+      {
+        keys: "^S",
+        description: "Stash the prompt for later / list the stash when it is empty",
+        chords: ["ctrl+s"],
+        mode: "global",
       },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
       {
@@ -281,7 +292,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "s · i · o",
         description:
-          "File: rendered / source, edit, open in the environment's editor · i: Settings imports agent sessions, Spaces a Markdown file",
+          "File: rendered / source, edit, open in the environment's editor · o: opens the file a tool call's diff names · i: Settings imports agent sessions, Spaces a Markdown file",
         chords: ["s", "i", "o"],
       },
       {
@@ -502,6 +513,8 @@ export const KEYMAP_LAYERS = {
     "ctrl+p": "composer.focus",
     f1: "help.open",
     "ctrl+x": "leader.open",
+    // As ^X: ^S answers an approval that can be allowed for the session (COMPOSE), else it stashes.
+    "ctrl+s": "composer.stash",
     // Plugin pages are tabs beside the threads (the web's mod+alt+[ and ], which
     // a terminal reads as escape sequences).
     "ctrl+pagedown": "tabs.next",
@@ -509,6 +522,12 @@ export const KEYMAP_LAYERS = {
   },
   compose: COMPOSE,
   newThread: COMPOSE,
+  // Over the prompt's own layers. The host declines both outside a list, and the keys go on to
+  // what the prompt does with them.
+  promptList: {
+    tab: "composer.list.indent",
+    "shift+tab": "composer.list.outdent",
+  },
   userInput: {
     up: "userInput.previous",
     down: "userInput.next",
@@ -586,6 +605,7 @@ export const KEYMAP_LAYERS = {
     pageup: "diff.scrollUp",
     pagedown: "diff.scrollDown",
     s: "diff.toggleView",
+    o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
     "escape, ctrl+p": "diff.close",

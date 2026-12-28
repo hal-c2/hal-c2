@@ -94,9 +94,9 @@ Feature: Browsing workspace files and projects in the terminal
     Then the browser reads "<message>" in the error colour
 
     Examples:
-      | failure                        | action                      | message              |
-      | the workspace cannot be listed | the user browses files      | failed to list files |
-      | "secret.bin" cannot be read    | the user opens "secret.bin" | failed to read file  |
+      | failure                        | action                      | message                              |
+      | the workspace cannot be listed | the user browses files      | failed to list files                 |
+      | "secret.bin" cannot be read    | the user opens "secret.bin" | failed to read file: not a text file |
 
   @tui
   Scenario: The user attaches an image by picking it from the workspace

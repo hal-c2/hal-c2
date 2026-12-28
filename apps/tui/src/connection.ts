@@ -750,6 +750,8 @@ export type TuiConnectionPhase = "connecting" | "connected" | "reconnecting";
 export interface TuiFileText {
   readonly contents: string;
   readonly truncated: boolean;
+  /** Where it is: its path in the workspace, or the whole one when it is outside (`~/` written out). */
+  readonly path?: string;
 }
 
 /**
@@ -1102,6 +1104,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     itemId: string,
   ) => Promise<{ readonly output: string; readonly running: boolean }>;
+  /** The unified diff of what one tool call changed, for a file change that says `hasDiff`. */
+  readonly getFileChangeDiff: (threadId: ThreadId, itemId: string) => Promise<string>;
   /** Find text in one thread: the whole thread is searched on the MC, not only what is loaded. */
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
@@ -1976,6 +1980,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
 
+    getFileChangeDiff: (threadId, itemId) =>
+      runtime.runPromise(
+        request(ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff, {
+          threadId,
+          itemId: itemId as never,
+        }).pipe(Effect.map((result) => result.diff)),
+      ),
+
     listModels: () =>
       runtime.runPromise(
         request(WS_METHODS.serverGetConfig, {}).pipe(
@@ -2095,7 +2107,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime
         .runPromise(
           request(WS_METHODS.projectsReadFile, { cwd, relativePath }).pipe(
-            Effect.map((r): TuiFileText => ({ contents: r.contents, truncated: r.truncated })),
+            Effect.map((r): TuiFileText => ({
+              contents: r.contents,
+              truncated: r.truncated,
+              path: r.relativePath,
+            })),
           ),
         )
         .catch((error: unknown) => {

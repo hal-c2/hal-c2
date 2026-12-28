@@ -14,7 +14,8 @@ defmodule HalC2.AntigravityTurnPropTest do
   later, a served file completes exactly one read of it (the oldest still open, else the
   oldest reported failed), and every other read is as Antigravity last reported it. An
   edit shows the diff it was announced or asked about with, and keeps it once the file
-  holds the edit; one that was in the file already shows none; one only asked about ends
+  holds the edit; one that was in the file already shows what it says it replaced, and only
+  once it ended; one only asked about ends
   when it is declined, or accepted with no way to tell Antigravity so. The turn fails
   for its silence exactly when it said nothing for the whole limit while no read or edit
   ran and no approval waited, and its process is then gone.
@@ -193,8 +194,11 @@ defmodule HalC2.AntigravityTurnPropTest do
     end
   end
 
-  defp put_edit(state, n, status),
-    do: %{state | edits: List.keyreplace(state.edits, n, 0, {n, status, diff?(state, n)})}
+  # Ended by its own report, an edit that was not placed in its file shows what it reported.
+  defp put_edit(state, n, status) do
+    diff? = diff?(state, n) or status in ~w(completed failed)
+    %{state | edits: List.keyreplace(state.edits, n, 0, {n, status, diff?})}
+  end
 
   defp diff?(state, n), do: state.edits |> List.keyfind(n, 0) |> elem(2)
 

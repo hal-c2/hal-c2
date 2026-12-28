@@ -43,7 +43,13 @@ const account = (instanceId: string, driver: string, resetCredits: unknown) => (
 const claude = (options: ReadonlyArray<unknown>, id = "Claude") =>
   account(id, "claudeAgent", { availableCount: options.length, options });
 
-function limitsPage(first: ReadonlyArray<unknown>) {
+function limitsPage(
+  first: ReadonlyArray<unknown>,
+  others: {
+    machines?: ReadonlyArray<unknown>;
+    check?: (environment?: string) => Promise<unknown>;
+  } = {},
+) {
   let state: TuiSettingsSectionState = NO_SETTINGS_SECTION;
   let mode = "section";
   let emit: (snapshot: never) => void = () => {};
@@ -52,17 +58,17 @@ function limitsPage(first: ReadonlyArray<unknown>) {
   const report = (providers: ReadonlyArray<unknown>) => emit({ providers, sources: [] } as never);
   const sections = createSettingsSections({
     client: {
-      mcCall: (method: string, input: unknown) =>
+      mcCall: (method: string, input: unknown, environment?: string) =>
         method === "provider.consumeResetCredit"
           ? new Promise((answer) => sent.push({ input, answer }))
-          : Promise.resolve({}),
+          : (others.check?.(environment) ?? Promise.resolve({})),
       subscribeUsageLimits: (follow: typeof emit) => {
         emit = follow;
         return () => {};
       },
       getServerConfig: () => Promise.resolve({}),
     } as never,
-    machines: { read: () => Promise.resolve([]), follow: () => {} } as never,
+    machines: { read: () => Promise.resolve(others.machines ?? []), follow: () => {} } as never,
     store: { setStatus: (text: string) => said.push(text) } as never,
     mode: () => mode as never,
     setMode: (next: string) => {
@@ -90,6 +96,7 @@ function limitsPage(first: ReadonlyArray<unknown>) {
     leave: () => sections.dispatch("section.close", null),
     sent,
     said,
+    settled: () => sections.settled(),
     rows: () => state.rows.filter((row) => row.id.startsWith("credit-")).map((row) => row.text),
     text: () => state.lines.join("\n"),
     asked: () => state.confirm?.lines.join(" ") ?? null,
@@ -179,5 +186,28 @@ describe("reset credits that come in kinds", () => {
       page.yes();
       expect(page.sent.map((call) => call.input)).toEqual([{ instanceId: "Codex" }]);
     }
+  });
+});
+
+describe("checking limits now", () => {
+  const machine = (id: string, local: boolean) => ({ id, label: id, local, online: true });
+
+  it("names the machine that could not be asked, and asks the others", async () => {
+    const asked: Array<string | undefined> = [];
+    const page = limitsPage([claude([])], {
+      machines: [machine("desk", true), machine("laptop", false), machine("server", false)],
+      check: (environment) => {
+        asked.push(environment);
+        return environment === "laptop"
+          ? Promise.reject(new Error("timed out"))
+          : Promise.resolve({});
+      },
+    });
+    await page.settled();
+    asked.length = 0;
+    page.choose("Check limits now");
+    await page.settled();
+    expect(asked).toEqual([undefined, "laptop", "server"]);
+    expect(page.said.at(-1)).toBe("Could not check limits: laptop: timed out");
   });
 });

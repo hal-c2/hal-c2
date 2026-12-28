@@ -442,7 +442,7 @@ Feature: Provider instances
 
   # The Node server persists each instance's last status under its instance id and sorts
   # built-in providers first (providerStatusCache.ts hydrateCachedProvider, orderProviderSnapshots).
-  @backlog @priority-low
+  @priority-low
   Scenario: Providers are listed in a stable order
     Given Codex, Claude, Cursor, Grok, OpenCode, Antigravity and a custom "acme" instance are configured
     When a client lists the providers
@@ -467,7 +467,7 @@ Feature: Provider instances
     When the MC restarts and a client lists the providers
     Then "codex_work" is not listed with that status
 
-  @backlog @priority-low
+  @priority-low
   Scenario: A last known model list keeps what is still configured
     Given Codex's last known models included a custom model the user has since removed
     And a built-in model it has not reported again
@@ -475,7 +475,7 @@ Feature: Provider instances
     Then the removed custom model is not listed
     And the built-in model is still listed
 
-  @backlog @priority-low
+  @priority-low
   Scenario: A damaged last known status is ignored
     Given the last known status of Codex cannot be read
     When the MC restarts and a client lists the providers
@@ -548,7 +548,7 @@ Feature: Provider instances
       | Claude   | claude_work | /opt/claude-work/bin/claude |
 
   # Upstream #16772: disabled providers stop checking for CLI updates
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A disabled provider is not checked for updates
     Given the Codex instance "codex_work" is disabled
     When the MC refreshes the providers' status
@@ -600,7 +600,7 @@ Feature: Provider instances
     But switching while "t1" is idle is allowed
   # Upstream #34678: boot hydration skipped persisting completed boot checks when no prior status
   # cache existed, losing the first valid cache.
-  @backlog @priority-low
+  @priority-low
   Scenario: Providers keep their saved status until the first check finishes and save completed boot checks
     Given a provider has no cached status yet on a fresh boot
     When its first boot status check completes

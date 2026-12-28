@@ -1841,6 +1841,58 @@ defmodule HalC2.McpTest do
     assert current(target) |> StreamState.get("thread") |> get_in([target, "title"]) == "Caller"
   end
 
+  # The user went on in Build while the turn still plans (hal-c2#4315).
+  test "an agent in a turn that plans stays held to it once the thread builds" do
+    target = launch("hello")
+    await_statuses(target, ["completed"])
+    await_row(target)
+    {caller, tool} = caller("wait for it", %{"interactionMode" => "plan"})
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.interaction-mode.set",
+        "threadId" => caller,
+        "interactionMode" => "default"
+      })
+
+    for {name, args} <- [
+          {"hal_c2_thread_send", %{"threadId" => target, "message" => "build it"}},
+          {"hal_c2_thread_update",
+           %{"threadId" => target, "action" => "rename", "title" => "Nope"}}
+        ] do
+      assert {:error, text} = tool.(name, args)
+      assert text =~ "interaction_mode_escalation_denied"
+    end
+
+    # What it sends itself plans too. What the user sent to build is not its to change.
+    {:ok, _} = tool.("hal_c2_thread_send", %{"message" => "my later", "mode" => "queue"})
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => caller,
+        "messageId" => "built",
+        "text" => "wait and build",
+        "attachments" => [],
+        "interactionMode" => "default",
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    [_, mine, users] = runs(await_statuses(caller, ["running", "queued", "queued"]))
+
+    assert {:ok,
+            %{"items" => [%{"interactionMode" => "plan"}, %{"interactionMode" => "default"}]}} =
+             tool.("hal_c2_queue_list", %{})
+
+    assert {:ok, %{"interactionMode" => "plan"}} =
+             tool.("hal_c2_queue_read", %{"queuedRunId" => mine["id"]})
+
+    edit = &tool.("hal_c2_queue_edit", %{"queuedRunId" => &1["id"], "text" => "wait more"})
+    assert {:ok, _} = edit.(mine)
+    assert {:error, text} = edit.(users)
+    assert text =~ "interaction_mode_escalation_denied"
+  end
+
   # Organize reaches threads of any project, so `no_escalation` is the only
   # guard left: a narrower caller must not archive another project's
   # broader thread.

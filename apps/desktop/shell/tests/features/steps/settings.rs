@@ -87,9 +87,32 @@ fn owns_document(fake: &FakeConfig, environment: &str) -> bool {
     fake.documents.contains_key(environment) || fake.elsewhere.contains_key(environment)
 }
 
-/// The document as HalC2.ProviderSecrets.seal keeps it: each sensitive
-/// provider variable's value moved to the secret store, a redacted one kept
-/// when a secret is stored under its name, and the secrets of variables gone.
+/// What stands in the document for a secret setting's value.
+pub const SEALED: &str = "••••••";
+
+/// The settings an instance's provider declares as secrets.
+fn secret_settings(fake: &FakeConfig, instance_id: &str) -> Vec<String> {
+    fake.config
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|provider| provider["instanceId"] == json!(instance_id))
+        .flat_map(|provider| {
+            provider["instanceSettings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter(|field| field["type"] == json!("secret"))
+        .map(|field| text(&field["key"]))
+        .collect()
+}
+
+/// The document as HalC2.ProviderSecrets keeps it: each sensitive provider
+/// variable's value and each secret setting's moved to the secret store, a
+/// redacted one kept when a secret is stored under its name, and the secrets
+/// of variables and settings gone.
 fn sealed(fake: &mut FakeConfig, mut settings: Map<String, Value>) -> Map<String, Value> {
     if let Some(Value::Object(instances)) = settings.get_mut("providerInstances") {
         for (id, instance) in instances.iter_mut() {
@@ -97,6 +120,21 @@ fn sealed(fake: &mut FakeConfig, mut settings: Map<String, Value>) -> Map<String
                 continue;
             };
             let mut kept = HashSet::new();
+            let secret = secret_settings(fake, id);
+            if let Some(Value::Object(config)) = instance.get_mut("config") {
+                for name in secret {
+                    let held = text(config.get(&name).unwrap_or(&Value::Null));
+                    if held.is_empty() {
+                        continue;
+                    }
+                    let key = format!("{id}/config/{name}");
+                    if held != SEALED {
+                        fake.secrets.insert(key.clone(), held);
+                        config.insert(name, json!(SEALED));
+                    }
+                    kept.insert(key);
+                }
+            }
             if let Some(Value::Array(environment)) = instance.get_mut("environment") {
                 for variable in environment.iter_mut() {
                     let Some(variable) = variable.as_object_mut() else {

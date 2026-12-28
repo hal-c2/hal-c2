@@ -29,6 +29,7 @@ import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
+import { interactionModeLabel } from "../controls.ts";
 import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
@@ -88,8 +89,8 @@ import {
   chunk,
   sliceChunks,
   markdownBlockLines,
+  type MarkdownLine,
   type CodeColouring,
-  markdownLines,
   findQuote,
   highlightSpan,
   withLinkLabels,
@@ -98,6 +99,7 @@ import {
   styled,
   type StyledText,
 } from "./styledText.ts";
+import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
@@ -133,8 +135,6 @@ export interface TimelineView {
   readonly collapsedDirs: ReadonlyMap<number, ReadonlySet<string>>;
   /** End of the mounted window; null follows the latest row. */
   readonly windowEnd: number | null;
-  /** Tables whose cells are cut to one line, as `<message id>:table:<n>`. */
-  readonly collapsedTables: ReadonlySet<string>;
   /** Mermaid diagrams shown as their source, as `<message id>:diagram:<n>`. */
   readonly diagramSources: ReadonlySet<string>;
   /** Code blocks with line wrap off, their long lines cut at the edge, as `<message id>:code:<n>`. */
@@ -146,7 +146,6 @@ export interface TimelineView {
 }
 
 export const EMPTY_TIMELINE_VIEW: TimelineView = {
-  collapsedTables: new Set(),
   diagramSources: new Set(),
   unwrappedCode: new Set(),
   codeOffsets: new Map(),
@@ -234,8 +233,12 @@ export interface TimelineLine {
     readonly action: string;
     readonly payload: unknown;
   }> | null;
-  /** The unwrapped code block this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
+  /** The unwrapped code block or wide table this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
   readonly pan?: string;
+  /** The text reads right to left: its rows are set against the right edge (`textDirection.ts`). */
+  readonly rtl?: boolean;
+  /** A line of a table or a drawing: one row, its bars in place. */
+  readonly whole?: boolean;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
 }
@@ -315,6 +318,11 @@ export interface TimelineState {
   readonly kind: "none" | "thread";
   readonly emptyHint: string;
   readonly width: number;
+  /**
+   * Where the column and the panels under it stand: centred once the column is as wide as it gets.
+   * A narrower one leaves only the scrollbar's cell, and must not move when that shows.
+   */
+  readonly align: "flex-start" | "center";
   readonly header: TimelineLine | null;
   readonly context: StyledText | null;
   readonly items: ReadonlyArray<TimelineItem>;
@@ -334,7 +342,7 @@ export interface TimelineState {
   readonly plan: {
     readonly id: string;
     readonly title: StyledText;
-    readonly lines: ReadonlyArray<StyledText>;
+    readonly lines: ReadonlyArray<MarkdownLine>;
     readonly hint: string;
   } | null;
   /** The MC holds the queue: what it says, and the keys that resume it (`composer.queue.resume`). */
@@ -440,15 +448,19 @@ const line = (
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
 /** A line of a message's text; one holding a thread link opens that thread when clicked. */
-const textLine = (text: StyledText): TimelineLine => {
+const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
   const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
-  return url ? line(text, "link.open", { url }) : line(text);
+  const drawn = url ? line(text, "link.open", { url }) : line(text);
+  return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
 };
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
 const SEND_NOW = "⏩ Send now";
 /** Send now during a compaction stops it first, and says so. */
 const SKIP_COMPACTION = "⏩ Skip compaction and send";
+/** Its status: whether the queue is held, and its mode when the thread is in another. */
+const queuedLabel = ({ held, mode }: TuiQueuedMessage) =>
+  `⏸ queued${held ? " · held" : ""}${mode ? ` · ${interactionModeLabel(mode)} mode` : ""}`;
 const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
 const queuedControlsWidth = (queued: TuiQueuedMessage) =>
   Bun.stringWidth(`  ${queued.mustWait ? "" : `${sendNowLabel(queued)} · `}✎ Edit · ✕ Remove`);
@@ -522,14 +534,18 @@ const ruled = (title: string, width: number): string => {
   return `${"─".repeat(left)} ${title} ${"─".repeat(rule - left)}`;
 };
 
-/** Timeline column width inside a pane of `paneWidth` (border + padding = 4). */
+/** Timeline column width inside a pane of `paneWidth` (border + padding + scrollbar = 5). */
 export const timelineColumnWidth = (paneWidth: number): number =>
-  Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
+  Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 5));
 
 /** The label under a code block whose lines are cut: it names the keys that pan them. */
 function wrapOff(keyName: KeyNameOf): string {
+  const pan = pansWith(keyName);
+  return pan === null ? "⇥ Wrap: off" : `⇥ Wrap: off · ${pan}`;
+}
+function pansWith(keyName: KeyNameOf): string | null {
   const pan = keyPair(keyName("timeline.code.panLeft"), keyName("timeline.code.panRight"));
-  return pan === null ? "⇥ Wrap: off" : `⇥ Wrap: off · ${pan} pans`;
+  return pan === null ? null : `${pan} pans`;
 }
 
 /** A notice's detail leads with keys (orchestrationV2Adapter.ts): name the ones bound now. */
@@ -562,11 +578,13 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const { detail, palette, view } = input;
   const contentWidth = Math.max(1, input.paneWidth - 4);
   const width = timelineColumnWidth(input.paneWidth);
+  const align = width < CHAT_CONTENT_MAX_WIDTH ? "flex-start" : "center";
   if (!detail) {
     return {
       kind: "none",
       emptyHint: input.emptyHint,
       width,
+      align,
       header: null,
       context: null,
       items: [],
@@ -836,6 +854,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     kind: "thread",
     emptyHint: input.emptyHint,
     width,
+    align,
     header: headerLine(detail, input, contentWidth, palette),
     context: contextWindow
       ? styled(
@@ -880,7 +899,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
       ? {
           id: plan.id,
           title: styled(chunk("◆ ", { fg: palette.accent }), chunk(plan.title, { bold: true })),
-          lines: markdownLines(linkifyTimelineUrls(plan.body), palette, Math.max(1, width - 4)),
+          lines: markdownBlockLines(
+            linkifyTimelineUrls(plan.body),
+            palette,
+            Math.max(1, width - 4),
+          ),
           hint: [
             "proposed plan",
             ...keyed(keyName("plan.implement"), "implement"),
@@ -1163,7 +1186,7 @@ function headerLine(
   const plan = detail.interactionMode === "plan";
   return line(
     styled(
-      chunk(clip(detail.title, Math.max(1, contentWidth - reserved)), {
+      chunk(drawnLabel(detail.title, Math.max(1, contentWidth - reserved)), {
         fg: palette.text,
         bold: true,
       }),
@@ -1511,9 +1534,9 @@ function pushFoldable(
   ] as never;
 
   if (message.role === "user") {
-    // MessagesTimeline's bubble: its longest line plus chrome, at most 80% of
+    // MessagesTimeline's bubble: its longest line plus chrome, at most some 80% of
     // the column, and wide enough for an attachment's label, link and preview.
-    const maxBubble = Math.max(8, Math.floor(width * 0.8));
+    const maxBubble = Math.max(8, Math.round(width * 0.8));
     const longest = rawBody
       .split("\n")
       .reduce((max, text) => Math.max(max, Bun.stringWidth(text)), 1);
@@ -1541,7 +1564,7 @@ function pushFoldable(
     const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
+    const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
     const marker = (message as { steerPending?: boolean }).steerPending
       ? `Waiting for ${ctx.agentName} to take this steer`
@@ -1568,22 +1591,29 @@ function pushFoldable(
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
-    const drawBody = () => markdownLines(body, palette, innerWidth).map(textLine);
+    // What stands around right-to-left words stands on their side.
+    const written = [body, ...quotes].filter((text) => text !== "").join("\n");
+    const rtl = readsRtl(proseChunks(written));
+    const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
+    const drawBody = () => markdownBlockLines(body, palette, innerWidth).map(textLine);
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
     // Images sent without words stand on their own, with no bubble behind them.
     const onlyImages =
       body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
-    const quoteLines = quotes.map((quote, index) =>
-      line(
+    const quoteLines = quotes.map((quote, index) => ({
+      rtl: readsRtl(proseChunks(quote)),
+      ...line(
         styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
         "citation.open",
         { messageId: message.id, index },
       ),
-    );
+    }));
     const imageLines = onlyImages
       ? wordlessImageLines(images, maxBubble, ctx)
-      : images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx));
+      : beside(
+          images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx)),
+        );
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
@@ -1803,8 +1833,8 @@ function markedLines(
 
 /**
  * A reply's Markdown as lines. A click on a code block copies its source; a
- * table is followed by a row that copies it as Markdown or CSV and cuts its
- * cells to one line or wraps them again. A code block with a line wider than the timeline
+ * table is followed by a row that copies it as Markdown or CSV; one with words too long to
+ * fit slides sideways. A code block with a line wider than the timeline
  * wraps it, or with wrap off cuts it at the edge (the copy keeps the whole line). A Mermaid diagram is drawn in
  * characters when the MC can, its title switching to its source and back; a
  * click on it copies its source. What was just copied shows it. A finished one-line
@@ -1823,7 +1853,7 @@ function replyLines(
     body,
     palette,
     width,
-    (index) => ctx.view.collapsedTables.has(tableKey(index)),
+    true,
     ctx.diagrams
       ? {
           get: ctx.diagrams,
@@ -1882,6 +1912,7 @@ function replyLines(
       lines.push({
         ...line(text, "timeline.copy", { key, text: block.code.source, label }, toggle),
         ...(slid ? { pan: key } : {}),
+        ...(block.diagram && { whole: true }),
       });
       // Under a code block with a line past the edge: whether that line wraps or is cut.
       if (widest > 0 && blocks[position + 1]?.code?.index !== block.code.index) {
@@ -1903,11 +1934,18 @@ function replyLines(
       }
       return;
     }
-    lines.push(textLine(block.text));
     const table = block.table;
-    if (!table || blocks[position + 1]?.table?.index === table.index) return;
+    if (!table) return void lines.push(textLine(block));
     const key = tableKey(table.index);
-    const collapsed = ctx.view.collapsedTables.has(key);
+    // Every line of a table is as wide as the table.
+    const farthest = textCells(block.text) > width ? textCells(block.text) - window : 0;
+    const at = Math.min(farthest, ctx.view.codeOffsets.get(key) ?? 0);
+    lines.push(
+      farthest === 0
+        ? textLine(block)
+        : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key, whole: true },
+    );
+    if (blocks[position + 1]?.table?.index === table.index) return;
     const part = (label: string, action: string, payload: unknown) => ({
       text: styled(chunk(label, { fg: palette.dim })),
       action,
@@ -1929,8 +1967,16 @@ function replyLines(
         copyPart("Markdown", tableToMarkdown(table.table)),
         part(" · ", "", null),
         copyPart("CSV", tableToCsv(table.table)),
-        part(" · ", "", null),
-        part(collapsed ? "⇲ Expand cells" : "⇱ Collapse cells", "timeline.table.toggle", { key }),
+        ...(farthest > 0
+          ? [
+              part(" · ", "", null),
+              part(`⇥ ${pansWith(ctx.keyName) ?? "Pan"}`, "timeline.code.pan", {
+                key,
+                by: 1,
+                farthest,
+              }),
+            ]
+          : []),
       ],
     });
   });
@@ -2308,7 +2354,7 @@ function approvalLines(
 }
 
 // A subagent's row opens the thread it works in.
-// A file change's row opens its diff.
+// A file change's row opens its diff, a failed one's too when the MC keeps what it meant to change.
 // A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
@@ -2321,9 +2367,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
     ];
   const wrapped = errorDetailRows(entry, ctx);
+  const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)
     return [
-      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null }), diffItem, {
+        id: entry.id,
+      }),
       ...wrapped.map((row) =>
         line(
           styled(
@@ -2348,7 +2397,7 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   const read = threadRead(entry, ctx);
   if (read) return read;
   const changes = fileChanges(entry);
-  if (entry.diff && changes.length > 1) {
+  if (diffItem && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
     return changes.map((change) =>
       line(
@@ -2358,12 +2407,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
             ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
             : null,
         }),
-        "diff.item",
+        diffItem,
         { id: entry.id },
       ),
     );
   }
-  if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
+  if (diffItem) return [line(text, diffItem, { id: entry.id })];
   const item = entry.item;
   const counts = searchCounts(item);
   if (counts.length > 0) {
@@ -2379,6 +2428,13 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   return item ? openedCallLines(item, text, ctx) : [line(text)];
 }
+
+/**
+ * Whether a file change's row opens the diff viewer: on the diff the MC keeps for the call, or,
+ * once it is done without one (an empty new file), on the word that there is none.
+ */
+const opensDiff = ({ item }: WorkLogEntry): boolean =>
+  item?.type === "file_change" && (item.hasDiff === true || item.status === "completed");
 
 /**
  * A call that read another thread, named by that thread's title now: its row opens the thread,
@@ -2476,14 +2532,18 @@ const ERROR_DETAIL_ROWS = 40;
 const isTitledNotice = (entry: WorkLogEntry) =>
   entry.item?.type === "system_notice" && typeof entry.item.title === "string";
 
+/** A file change that failed, with the provider's reason: as an error, it is there to be read whole. */
+const isFailedChange = (entry: WorkLogEntry) =>
+  entry.item?.type === "file_change" && typeof entry.item.failure === "string";
+
 /**
- * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * The rows of an error's, a failed change's or a titled notice's detail when the row's own line would clip it;
  * null when it fits.
  */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
-  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry) && !isFailedChange(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=
