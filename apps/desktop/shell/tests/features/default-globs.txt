@@ -14,18 +14,8 @@ timeline/tool-calls.feature
 timeline/runs-and-queue.feature
 timeline/plans-and-subagents.feature
 timeline/markdown.feature
-timeline/scrolling-and-links.feature:A bare web address*
-timeline/scrolling-and-links.feature:A link in a reply opens only*
-timeline/scrolling-and-links.feature:A link's menu in a reply*
-timeline/scrolling-and-links.feature:A long thread opens*
-timeline/scrolling-and-links.feature:Earlier turns load*
-timeline/scrolling-and-links.feature:A thread that does not fill*
-timeline/scrolling-and-links.feature:The view follows new output*
-timeline/scrolling-and-links.feature:The end of the thread holds still*
-timeline/scrolling-and-links.feature:Scrolling away stops the view*
-timeline/scrolling-and-links.feature:The user returns to the end*
+timeline/scrolling-and-links.feature
 connections/local-cache.feature
-timeline/scrolling-and-links.feature:The user cites part of a reply*
 navigation/environment-themes.feature
 navigation/windows.feature:The window title follows*
 navigation/windows.feature:A second window works on its own
