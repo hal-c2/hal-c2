@@ -77,6 +77,14 @@ defmodule HalC2.Orchestration.NewThreadTest do
              NewThread.complete(%{"projectId" => "p1", "runtimeMode" => "approval-required"})
   end
 
+  test "with no default set, a new thread runs on the provider's default model, not its first" do
+    models = [%{"slug" => "fake-1"}, %{"slug" => "fake-2", "isDefault" => true}]
+    providers_read(unknown_providers(), [%{@ready | "models" => models}])
+
+    assert %{"newThreadModelSelection" => %{"instanceId" => "fake", "model" => "fake-2"}} =
+             put_project("p1")
+  end
+
   test "a project's kept new-thread model is dropped once its provider is turned off" do
     providers_read(unknown_providers(), [@ready])
     put_project("p1")

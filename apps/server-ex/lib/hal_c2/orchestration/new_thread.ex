@@ -4,8 +4,8 @@ defmodule HalC2.Orchestration.NewThread do
 
   The model is the project's override in settings, else the project's own
   `defaultModelSelection`, else the settings default, each only while its provider is
-  on for the project; else the first model of the first provider that can start a
-  turn. While that model's provider is out of usage, the settings' fallback model
+  on for the project; else the default model of the first provider that can start a
+  turn (its first where it names none). While that model's provider is out of usage, the settings' fallback model
   (`fallbackModelSelection`) takes its place if it can run. The runtime mode is the
   project's override, else the settings default, else full access. `complete/1` records
   them on a thread being created, so no thread runs on a model it does not name;
@@ -91,7 +91,7 @@ defmodule HalC2.Orchestration.NewThread do
   A thread's creation `input` with what it runs on filled in where it names nothing,
   each field alone. What it does name is kept as it is. Both come from the settings as
   they are now, so a create right after a settings change gets the new default
-  (`defaults/2`). A model that settings do not name is the first one that can run,
+  (`defaults/2`). A model that settings do not name is the first provider's that can run,
   which the project's row in the shell already has (`HalC2.Shell`) while its provider
   is on: the provider list probes provider CLIs and is read only when the row has none,
   or to see whether the fallback can run. Whether the default is out of usage is asked
@@ -155,8 +155,10 @@ defmodule HalC2.Orchestration.NewThread do
 
   defp first_ready(project_id, providers) do
     Enum.find_value(ready(project_id, providers), fn provider ->
-      if slug = get_in(provider, ["models", Access.at(0), "slug"]),
-        do: %{"instanceId" => provider["instanceId"], "model" => slug}
+      models = provider["models"] || []
+
+      if model = Enum.find(models, List.first(models), &(&1["isDefault"] == true)),
+        do: %{"instanceId" => provider["instanceId"], "model" => model["slug"]}
     end)
   end
 
