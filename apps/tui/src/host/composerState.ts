@@ -172,6 +172,7 @@ import {
 } from "./draft.ts";
 import { openMentionMenu } from "./mentionMenu.ts";
 import { openPullRequestMenu } from "./pullRequestMenu.ts";
+import type { CopiedImage } from "./copiedImages.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -221,6 +222,8 @@ export interface ComposerOptions {
   readonly onTextCompleted?: (text: string) => void;
   /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
   readonly pasteAtCursor?: (text: string) => string | null;
+  /** The images a paste of this text stands for, copied here from a message; null for none. */
+  readonly copiedImages?: (text: string) => ReadonlyArray<CopiedImage> | null;
   /** Edits the prompt around its cursor; false when the edit has nothing to do there. */
   readonly editAtCursor?: (edit: EditPrompt) => boolean;
   /** A new-thread draft opened or closed: the sidebar row and the page follow it. */
@@ -5107,6 +5110,29 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  /** Copied images go back in the prompt they are pasted in, in their order. */
+  const pasteCopied = (images: ReadonlyArray<CopiedImage>) => {
+    const key = target();
+    for (const { id, name, mimeType, read } of images) {
+      if (!canAttach(key)) return;
+      const load = startImageLoad(key);
+      store.setStatus(`Adding ${name}…`, "busy");
+      void track(
+        read()
+          // Under its id, so that two images of one name both go in, and one pasted twice once.
+          .then((bytes) => prepareComposerImageBytes(`${id}/${name}`, mimeType, bytes, decode))
+          .then(
+            (image) => {
+              load.add(image);
+              store.setStatus(`Attached ${name}.`, "success");
+            },
+            (error) => store.setStatus(`Could not attach ${name}: ${errorText(error)}`, "error"),
+          )
+          .finally(load.end),
+      );
+    }
+  };
+
   /**
    * A paste that names an image: the rest of its text goes in the prompt at once, ahead of what
    * is typed while the image is read, and so does the whole of it when it cannot be attached.
@@ -5733,7 +5759,11 @@ export function createComposer(options: ComposerOptions): Composer {
           return true;
         }
         const text = field(payload, "text");
-        return typeof text === "string" && pastePath(text);
+        if (typeof text !== "string") return false;
+        const copied = options.copiedImages?.(text);
+        if (!copied) return pastePath(text);
+        pasteCopied(copied);
+        return true;
       }
       case "composer.attach": {
         const path = field(payload, "path");

@@ -60,6 +60,7 @@ import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
+import { createCopiedImages } from "./copiedImages.ts";
 import type { LocalFile } from "./uploads.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -418,7 +419,13 @@ const SHOWN_WITH_THE_THREADS = new Set([
   "rightPanel.open",
 ]);
 
-export function createHost(options: HostOptions): Host {
+export function createHost(given: HostOptions): Host {
+  const copiedImages = createCopiedImages(
+    given.client,
+    (text) => given.copyToClipboard?.(text) === true,
+  );
+  // Every copy goes this way, so that one of text lets go of the images copied before it.
+  const options: HostOptions = { ...given, copyToClipboard: copiedImages.copyText };
   const { log } = options;
   const client = forgettingDeletedThreads(
     leavingOutRemovedProjects(options.client),
@@ -1589,6 +1596,7 @@ export function createHost(options: HostOptions): Host {
     readLocalImage: options.readLocalImage ?? readLocalImageFile,
     openLocalFile: options.openLocalFile ?? openLocalFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
+    copiedImages: copiedImages.pasted,
     ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
     ...(options.editAtPromptCursor ? { editAtCursor: options.editAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
@@ -2407,6 +2415,7 @@ export function createHost(options: HostOptions): Host {
       keyName,
       keymapOverrides: keymapOverrides,
       copy: (text) => options.copyToClipboard?.(text) === true,
+      copyImages: copiedImages.copyImages,
       workspace: () => {
         const workspace = selectedWorkspace();
         if (!workspace) return null;

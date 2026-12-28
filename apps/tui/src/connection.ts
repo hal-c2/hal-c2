@@ -1198,11 +1198,12 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => () => void;
   /**
    * Resolve a message attachment to an absolute URL, or null on failure. It is served as `file`
-   * when given, else as plain bytes without a name.
+   * when given, else as plain bytes without a name. It is the open thread's, or `ofThread`'s.
    */
   readonly getAttachmentUrl: (
     attachmentId: string,
     file?: { readonly fileName: string; readonly mimeType: string },
+    ofThread?: string,
   ) => Promise<string | null>;
   /** Download and decode a bounded native-image preview for a resolved attachment URL. */
   readonly getAttachmentImage: (

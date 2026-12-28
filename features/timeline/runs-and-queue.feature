@@ -336,7 +336,7 @@ Feature: Runs, interruptions and the queue
       | "report.pdf" that is still uploading   | "Sending…" on the card where its type and size go, without buttons |
 
   # Upstream #27377: images or videos sent without words could not be copied.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Copying a message of only images attaches them again when pasted
     Given the user sent "cart.png" with no text
     When the user copies the message and pastes it into the composer

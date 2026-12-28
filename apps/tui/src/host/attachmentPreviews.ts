@@ -1,3 +1,4 @@
+// @effect-diagnostics globalFetch:off
 import type { ImagePreview } from "@hal-c2/opentui-image";
 
 import { attachmentMimeType } from "@hal-c2/shared/attachmentKind";
@@ -61,6 +62,20 @@ export const askForUrl = (
   file
     ? client.getAttachmentUrl(id, { fileName: file.name, mimeType: attachmentMimeType(file) })
     : client.getAttachmentUrl(id);
+
+/** The first `max` bytes at `url`; the rest is not fetched. */
+export async function fetchStart(url: string, max: number) {
+  const response = await globalThis.fetch(url, { signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error(`the server answered ${response.status}`);
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of response.body ?? []) {
+    chunks.push(chunk);
+    length += chunk.byteLength;
+    if (length > max) break;
+  }
+  return { bytes: Buffer.concat(chunks).subarray(0, max), truncated: length > max };
+}
 
 interface Entry {
   link: AttachmentLink;

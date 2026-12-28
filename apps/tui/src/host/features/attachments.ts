@@ -1,10 +1,9 @@
-// @effect-diagnostics globalFetch:off
 import * as NodePath from "node:path";
 
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@hal-c2/contracts";
 
 import { pathLine, printableSource } from "../../controlCharacters.ts";
-import { askForUrl } from "../attachmentPreviews.ts";
+import { askForUrl, fetchStart } from "../attachmentPreviews.ts";
 import { type SentAttachment, sentName } from "../sentAttachments.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 import { writeNewFile } from "./plans.ts";
@@ -15,20 +14,6 @@ const PREVIEW_BYTES = 1024 * 1024;
 export interface AttachmentsOptions {
   /** Where a download goes on this machine. */
   readonly downloadsDir: string;
-}
-
-/** The first `max` bytes at `url`; the rest is not fetched. */
-async function fetchStart(url: string, max: number) {
-  const response = await globalThis.fetch(url, { signal: AbortSignal.timeout(60_000) });
-  if (!response.ok) throw new Error(`the server answered ${response.status}`);
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for await (const chunk of response.body ?? []) {
-    chunks.push(chunk);
-    length += chunk.byteLength;
-    if (length > max) break;
-  }
-  return { bytes: Buffer.concat(chunks).subarray(0, max), truncated: length > max };
 }
 
 /** The bytes as text, or null when they are none; a character cut off at the end is let go. */
