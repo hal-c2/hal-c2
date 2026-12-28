@@ -1167,6 +1167,7 @@ defmodule HalC2.ReviewSandboxTest do
 
         assert ReviewSandbox.ended(thread_id) == "storage"
         assert ReviewSandbox.ended_text("storage") =~ "filled the storage"
+        refute ReviewSandbox.ended_text("storage") =~ "measure"
         refute ReviewSandbox.gateway_active?(token)
         refute File.exists?(home)
         refute File.exists?(scratch)
@@ -1216,8 +1217,8 @@ defmodule HalC2.ReviewSandboxTest do
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 5_000
-      assert ReviewSandbox.ended(thread_id) == "storage"
-      assert ReviewSandbox.ended_text("storage") =~ "could not measure"
+      assert ReviewSandbox.ended(thread_id) == "unmeasured"
+      assert ReviewSandbox.ended_text("unmeasured") =~ "could not measure"
     end
 
     @tag capture_log: true
@@ -1240,7 +1241,7 @@ defmodule HalC2.ReviewSandboxTest do
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 15_000
-      assert ReviewSandbox.ended(thread_id) == "storage"
+      assert ReviewSandbox.ended(thread_id) == "unmeasured"
     end
 
     @tag capture_log: true
@@ -1261,7 +1262,7 @@ defmodule HalC2.ReviewSandboxTest do
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 15_000
-      assert ReviewSandbox.ended(thread_id) == "storage"
+      assert ReviewSandbox.ended(thread_id) == "unmeasured"
     end
 
     test "a folder that is not there is measured as empty", %{checkout: checkout, tmp: tmp} do
