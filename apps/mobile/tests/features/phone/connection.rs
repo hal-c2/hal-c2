@@ -252,7 +252,7 @@ fn lose_connection(world: &mut World) -> Outcome {
 }
 
 /// The paired phone loses the MC, gives up trying for now, and says so.
-fn drop_connection(world: &mut World) -> Outcome {
+pub(super) fn drop_connection(world: &mut World) -> Outcome {
     world
         .client()
         .set_retry_delays(vec![Duration::from_millis(20), LATER]);

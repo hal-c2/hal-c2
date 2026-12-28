@@ -2239,6 +2239,10 @@ fn register_menu(steps: &mut Steps) {
     );
 
     steps.step(&format!("the user is in {Q}"), |world, c, _| {
+        // The lifecycle scenarios name a thread, the terminal's a terminal.
+        if world.part::<super::Scenario>().file == "mobile/offline-and-lifecycle.feature" {
+            return super::offline::be_in(world, &c[0]);
+        }
         open_on(world, &c[0])
     });
 

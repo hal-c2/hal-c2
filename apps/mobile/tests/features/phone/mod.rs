@@ -41,6 +41,7 @@ mod thread_menu_list;
 mod thread_menu_touch;
 mod thread_pin;
 mod thread_snooze;
+mod thread_status;
 mod thread_titles;
 mod timeline;
 mod usage;
@@ -98,6 +99,7 @@ pub fn register(steps: &mut Steps) {
     thread_menu_list::register(steps);
     thread_pin::register(steps);
     thread_snooze::register(steps);
+    thread_status::register(steps);
     thread_titles::register(steps);
 }
 

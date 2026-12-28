@@ -100,6 +100,8 @@ pub struct ThreadNotice {
     /// The wake each opened thread had and whether the user dismissed it,
     /// by thread key, for as long as the thread has that wake.
     woke: HashMap<String, (String, bool)>,
+    /// The open thread, while it is snoozed.
+    asleep: Option<String>,
     /// Publishes again at the open thread's wake time.
     wake_timer: Option<crate::schedule::Schedule>,
 }
@@ -234,8 +236,9 @@ impl ThreadNotice {
     }
 
     /// Whether the open thread `key` still says it woke: the wake it was
-    /// opened with, which opening it acknowledged, until dismissed.
-    fn woke(&mut self, engine: &Engine, key: &str) -> bool {
+    /// opened with, which opening it acknowledged, or the one it had while
+    /// open (`watched`), until dismissed.
+    fn woke(&mut self, engine: &Engine, key: &str, watched: bool) -> bool {
         let now = sidebar::now_ms(engine);
         let (wake, unseen) = store::with(engine, |s| {
             let Some(thread) = s.thread(key) else {
@@ -259,7 +262,9 @@ impl ThreadNotice {
         };
         match self.woke.get(key) {
             Some((kept, dismissed)) if *kept == wake => !dismissed,
-            _ if unseen => {
+            // Being open visits a thread, so a wake seen happen may already
+            // count as seen.
+            _ if unseen || watched => {
                 self.woke.insert(key.to_owned(), (wake, false));
                 true
             }
@@ -297,7 +302,9 @@ impl ThreadNotice {
         let key = open_key(engine);
         let snoozed = snoozed_until(engine, &key);
         self.wait_for_wake(engine, snoozed);
-        let woke = self.woke(engine, &key);
+        let watched = self.asleep.take().is_some_and(|asleep| asleep == key);
+        let woke = self.woke(engine, &key, watched);
+        self.asleep = snoozed.is_some().then(|| key.clone());
         let stop = run_stop(engine, &key);
         let forceable = stop.as_ref().is_some_and(|stop| stop.unresponsive)
             && !self.force_stopping.contains(&key);
@@ -544,6 +551,7 @@ impl Controller for ThreadNotice {
             force_stopping: HashSet::new(),
             observed: HashSet::new(),
             woke: HashMap::new(),
+            asleep: None,
             wake_timer: None,
         }
     }
