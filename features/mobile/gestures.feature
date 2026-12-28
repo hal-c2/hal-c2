@@ -294,9 +294,9 @@ Feature: Touch gestures on a phone
   Scenario Outline: Back closes a thread's menu before it leaves the screen under it
     Given the user is looking at <screen>
     When the user long presses a thread there
-    And the user presses Back
+    And the user presses the phone's Back
     Then the thread's menu is gone and the screen under it is as it was
-    When the user presses Back again
+    When the user presses the phone's Back again
     Then <next>
 
     Examples:

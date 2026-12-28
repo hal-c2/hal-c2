@@ -599,7 +599,7 @@ pub fn register(steps: &mut Steps) {
         world.hold(item, sheet_up, "the thread's menu")?;
         world.let_popups_settle()
     });
-    steps.step("the user presses Back(?: again)?", |world, _, _| {
+    steps.step("the user presses the phone's Back(?: again)?", |world, _, _| {
         let taken = world.back()?;
         world.part::<UnderMenu>().taken = taken;
         world.let_popups_settle()
