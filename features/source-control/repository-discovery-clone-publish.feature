@@ -923,7 +923,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/my.git.git           | acme/my.git       |
 
   # Upstream #28277: the publish-repository path no longer submits on an IME composition Enter.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Confirming a composition cannot publish a repository
     Given the user is composing a repository path with an input method
     When the user presses Enter to accept a candidate
