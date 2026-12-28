@@ -18,6 +18,8 @@ import {
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationThread,
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
   PlanId,
@@ -914,6 +916,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     itemId: string,
   ) => Promise<{ readonly output: string; readonly running: boolean }>;
+  /** Find text in one thread: the whole thread is searched on the MC, not only what is loaded. */
+  readonly searchThread: (
+    input: OrchestrationV2SearchThreadInput,
+  ) => Promise<OrchestrationV2SearchThreadResult>;
   /** The selectable models reported by the server's configured providers. */
   readonly listModels: () => Promise<ModelOption[]>;
   /**
@@ -1684,6 +1690,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           toTurnCount: NonNegativeInt.make(toTurnCount),
         }).pipe(Effect.map((result) => result.diff)),
       ),
+
+    searchThread: (input) =>
+      runtime.runPromise(request(ORCHESTRATION_V2_WS_METHODS.searchThread, input)),
 
     getFullThreadDiff: (threadId, toTurnCount) =>
       runtime.runPromise(

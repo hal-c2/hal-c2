@@ -45,9 +45,10 @@ import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.t
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { chunk, styled } from "./styledText.ts";
-import type { AssistantCitation } from "@hal-c2/contracts";
-import { locateCitation, renderedReply, type CitedPlace } from "../citation.ts";
-import { deriveTimelineEntries } from "../timeline.ts";
+import type { AssistantCitation, OrchestrationV2ThreadFindMatch } from "@hal-c2/contracts";
+import { locateCitation, renderedReply } from "../citation.ts";
+import { deriveTimelineEntries, type FoldableRow, type TimelineRow } from "../timeline.ts";
+import type { WorkLogEntry } from "../worklog.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { threadLinkLabels } from "./linkedThread.ts";
 import {
@@ -62,6 +63,7 @@ import {
   EMPTY_TIMELINE_VIEW,
   TIMELINE_WINDOW_SIZE,
   type CellPixels,
+  type TimelineMark,
   type TimelineState,
   type TimelineView,
   planLimitRecovery,
@@ -146,9 +148,17 @@ export interface ThreadViewOptions {
   readonly codeColours?: CodeColours | undefined;
 }
 
+/** The match find in thread has selected, and the text it was found for. */
+export type FoundMatch = OrchestrationV2ThreadFindMatch & { readonly query: string };
+
 export interface ThreadView {
   /** Republish what changed between two store states. */
   readonly sync: (next: StoreState, prev: StoreState | null) => void;
+  /**
+   * Goes to a match of find in thread and marks it; `stay` marks it without moving the view.
+   * Null takes the mark away.
+   */
+  readonly showFound: (match: FoundMatch | null, stay: boolean) => void;
   /** The conversation pane's width changed (layout). */
   readonly setPaneWidth: (width: number) => void;
   /** The connection was up and is lost: answers on their way may not have arrived. */
@@ -335,14 +345,23 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let projectHint: string | null = null;
   let view: TimelineView = EMPTY_TIMELINE_VIEW;
   let timeline: TimelineState | null = null;
-  // A citation being followed, while earlier turns are asked for until its reply is held.
+  // A citation or a find match on its way, while earlier turns are asked for until it is held.
   let following: {
-    readonly citation: AssistantCitation;
+    readonly threadId: string;
+    /** Shows it; false while the turns held do not have it. */
+    readonly show: () => boolean;
+    /** How many pages to ask for at most. */
+    readonly limit: number;
+    /** What the status line says when a page fails, and when no page has it. */
+    readonly failed: string;
+    readonly missing: string;
     pages: number;
     /** The page state when the last page was asked for: until it moves, that one is out. */
     asked: StoreState["threadPage"];
   } | null = null;
-  let cited: { readonly messageId: string; readonly place: CitedPlace | null } | null = null;
+  let marked: TimelineMark | null = null;
+  /** The match find in thread has selected: what `marked` shows, or `following` goes to. */
+  let found: FoundMatch | null = null;
   // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
   let pendingStart: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
@@ -580,7 +599,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (parseThreadLink(url)) linkedUrls.add(url);
         return label;
       },
-      cited,
+      marked,
       threadEffort,
       ...(options.cannotResume ? { cannotResume: options.cannotResume } : {}),
       parent: parentThread(),
@@ -731,7 +750,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     page = 0,
     reveal: { readonly key: string; readonly line: number } | null = null,
   ) => {
-    // Any scroll the user makes cancels a Ctrl+Home or a citation still waiting on pages.
+    // Any scroll the user makes cancels a Ctrl+Home, citation or match still waiting on pages.
     pendingStart = null;
     following = null;
     scrollSeq += 1;
@@ -862,7 +881,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Back to the newest rows and the bottom, from wherever the window and scroll are. */
   const showEnd = () => {
-    cited = null;
+    marked = null;
     if (view.windowEnd !== null) setView({ windowEnd: null });
     requestScroll("bottom");
   };
@@ -914,73 +933,162 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
   };
 
-  const followCitation = (citation: AssistantCitation) => {
-    following = { citation, pages: 0, asked: null };
+  const follow = (what: Omit<NonNullable<typeof following>, "pages" | "asked">) => {
+    following = { ...what, pages: 0, asked: null };
     pendingStart = null;
     pendingOlder = null;
-    settleCitation();
+    settleFollowing();
   };
 
-  /** Asks for earlier pages until the cited reply is held, then shows it. */
-  const settleCitation = () => {
+  /** Asks for earlier pages until what is followed is held, then shows it. */
+  const settleFollowing = () => {
     if (!following) return;
-    const { citation } = following;
     const selected = store.getState().selection;
-    if (selected?.kind !== "thread" || selected.id !== citation.threadId) {
+    if (selected?.kind !== "thread" || selected.id !== following.threadId) {
       following = null;
       return;
     }
-    // The cited thread is still opening.
-    if (detail?.id !== citation.threadId) return;
-    const reply = detail.messages.find(
-      (message) => message.id === citation.messageId && message.role === "assistant",
-    );
-    if (reply)
-      return showCited(reply.id as string, locateCitation(renderedReply(reply.text), citation));
+    // The thread is still opening.
+    if (detail?.id !== following.threadId) return;
+    if (following.show()) {
+      following = null;
+      return;
+    }
     if (page?.loadingOlder || (following.pages > 0 && page === following.asked)) return;
     if (following.pages > 0 && page?.error) {
-      store.setStatus("Could not load the cited response", "error");
-    } else if (page?.hasMore && following.pages < CITATION_PAGES) {
+      store.setStatus(following.failed, "error");
+    } else if (page?.hasMore && following.pages < following.limit) {
       following.pages += 1;
       following.asked = page;
       client.loadOlderThreadTurns(detail.id as never);
       return;
     } else {
-      store.setStatus("Could not open the cited response", "warning");
+      store.setStatus(following.missing, "warning");
     }
     following = null;
   };
 
-  /** Mounts the rows around the cited reply, opens the fold over it, and scrolls to the quote. */
-  const showCited = (messageId: string, place: CitedPlace | null) => {
-    following = null;
-    if (!detail) return;
+  const followCitation = (citation: AssistantCitation) => {
+    found = null;
+    follow({
+      threadId: citation.threadId,
+      limit: CITATION_PAGES,
+      failed: "Could not load the cited response",
+      missing: "Could not open the cited response",
+      show: () => {
+        const reply = detail!.messages.find(
+          (message) => message.id === citation.messageId && message.role === "assistant",
+        );
+        if (!reply) return false;
+        const place = locateCitation(renderedReply(reply.text), citation);
+        const shown = showRow(isMessage(reply.id), { messageId: reply.id, place });
+        if (shown && !place) store.setStatus("The quoted text has changed", "warning");
+        return shown;
+      },
+    });
+  };
+
+  const isMessage = (id: string) => (row: FoldableRow) =>
+    row.kind === "message" && row.message.id === id;
+
+  /**
+   * Goes to the match find in thread has selected and marks it, however far back its turn is;
+   * `stay` only marks it, for a thread counted again while it is read. Null marks none.
+   */
+  const showFound = (match: FoundMatch | null, stay: boolean) => {
+    const moved =
+      match?.entryId !== found?.entryId ||
+      match?.occurrence !== found?.occurrence ||
+      match?.query !== found?.query;
+    if (stay && !moved) return;
+    const onItsWay = found !== null && following !== null;
+    found = match;
+    if (!match) {
+      if (onItsWay) following = null;
+      marked = null;
+      publishTimeline();
+    } else if (!stay) {
+      follow({
+        threadId: detail?.id ?? "",
+        limit: Infinity,
+        failed: "Could not load the turn this match is in",
+        missing: "This match is not shown in the thread",
+        show: () => found !== null && showMatch(found),
+      });
+    } else if (!onItsWay) {
+      marked = markOf(match);
+      publishTimeline();
+    }
+  };
+
+  const markOf = ({ entryId, query, occurrence }: FoundMatch): TimelineMark => ({
+    messageId: entryId,
+    place: { query, occurrence },
+  });
+
+  const showMatch = (match: FoundMatch): boolean => {
+    if (showRow(isMessage(match.entryId), markOf(match))) return true;
+    // A question has its row among the turn's work; a plan is drawn at the end, and only the one
+    // that waits for the user. The turn of one that has no row says where it was.
+    const asked = (entry: WorkLogEntry) => entry.item?.id === match.entryId;
+    if (showRow((row) => row.kind === "work" && row.groupedEntries.some(asked), null)) return true;
+    const turnId = match.runId as string | null;
+    if (turnId === null) return false;
+    const plan = detail?.proposedPlans.find((held) => held.id === timeline?.plan?.id);
+    if (plan?.turnId === turnId) {
+      showEnd();
+      return true;
+    }
+    return showRow(
+      (row) =>
+        row.kind === "message"
+          ? row.message.turnId === turnId
+          : row.groupedEntries.some((entry) => entry.turnId === turnId),
+      null,
+    );
+  };
+
+  /**
+   * Mounts the rows around the last one `holds` accepts, opens what folds it away, draws `mark`
+   * and scrolls to it. False when no turn held has such a row.
+   */
+  const showRow = (holds: (row: FoldableRow) => boolean, mark: TimelineMark | null): boolean => {
+    if (!detail || !timeline) return false;
     const rows = deriveTimelineEntries(
       detail.messages,
       detail.activities,
       detail.latestTurn ?? null,
     );
-    const index = rows.findIndex((row) =>
-      (row.kind === "turn-fold" ? row.hiddenRows : [row]).some(
-        (held) => held.kind === "message" && held.message.id === messageId,
-      ),
-    );
+    const inside = (row: TimelineRow) =>
+      row.kind === "turn-fold" ? row.hiddenRows : row.kind === "notice" ? [] : [row];
+    const index = rows.findLastIndex((row) => inside(row).some(holds));
     const row = rows[index];
-    if (!row) return store.setStatus("Could not open the cited response", "warning");
-    const expandedFolds = new Set(view.expandedFolds);
-    if (row.kind === "turn-fold") {
-      const startsOpen =
-        interruptedTurns.has(row.turnId) ||
-        (detail.latestTurn?.state === "error" && detail.latestTurn.turnId === row.turnId);
-      if (startsOpen) expandedFolds.delete(row.id);
-      else expandedFolds.add(row.id);
-    }
+    const held = row && inside(row).findLast(holds);
+    if (!row || !held) return false;
+    const startsOpen =
+      row.kind === "turn-fold" &&
+      (interruptedTurns.has(row.turnId) ||
+        (detail.latestTurn?.state === "error" && detail.latestTurn.turnId === row.turnId));
+    // What starts open is in the set once it was closed.
+    const opened = (set: ReadonlySet<string>, id: string) => {
+      const next = new Set(set);
+      if (startsOpen) next.delete(id);
+      else next.add(id);
+      return next;
+    };
+    const mounted = index >= timeline.windowStart && index < timeline.windowEnd;
     const end = Math.min(rows.length, index + TIMELINE_WINDOW_SIZE / 2);
-    cited = { messageId, place };
-    setView({ expandedFolds, windowEnd: end === rows.length ? null : end });
-    const item = timeline?.items.find((entry) => entry.cited !== undefined);
-    if (item) requestScroll(null, 0, 0, { key: item.key, line: item.cited! });
-    if (!place) store.setStatus("The quoted text has changed", "warning");
+    marked = mark;
+    setView({
+      ...(row.kind === "turn-fold" ? { expandedFolds: opened(view.expandedFolds, row.id) } : {}),
+      ...(held.kind === "work"
+        ? { expandedGroups: opened(view.expandedGroups, held.id) }
+        : { expandedMessages: new Set(view.expandedMessages).add(held.message.id) }),
+      windowEnd: mounted ? view.windowEnd : end === rows.length ? null : end,
+    });
+    const line = timeline.items.find((entry) => entry.key === held.id)?.marked ?? 0;
+    requestScroll(null, 0, 0, { key: held.id, line });
+    return true;
   };
 
   const showNewer = () => {
@@ -2014,7 +2122,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     page = next.threadPage;
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
-      cited = null;
+      marked = null;
+      found = null;
       pendingOlder = null;
       approvalIndex = 0;
       if (diff.open) closeDiff();
@@ -2058,7 +2167,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishTimeline();
     settleOlderPage();
     settleStart();
-    settleCitation();
+    settleFollowing();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     reconcileMode();
@@ -2459,6 +2568,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   return {
     sync,
+    showFound,
     keysChanged: () => {
       publishInteraction();
       publishTimeline();

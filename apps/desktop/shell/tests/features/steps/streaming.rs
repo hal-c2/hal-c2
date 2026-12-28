@@ -425,7 +425,7 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(&format!("the reply reads {Q}"), |world, c, _| {
         let reply = drawn_reply(world)?;
-        let shown = str_of(world, reply, "text");
+        let shown = super::markdown::words_drawn(world, reply)?;
         expect!(shown == c[0], "the reply reads \"{shown}\"");
         let brick = timeline_brick(world)?;
         let wanted = format!("the reply to draw \"{}\"", c[0]);

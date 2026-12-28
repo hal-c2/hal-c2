@@ -1320,6 +1320,19 @@ impl World {
         Ok(taken)
     }
 
+    /// Two fingers on a trackpad move the content by `dx` and `dy` pixels
+    /// over (x, y) (negative `dx`: showing what is further right). Whether
+    /// an item used it.
+    pub fn wheel_sideways(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> Outcome<bool> {
+        let Some(shell) = &mut self.shell else {
+            return Err(Failure("the app is not running".into()));
+        };
+        let event = ljos::item::WheelEvent::pixels(x, y, dx, dy, shell.window.now());
+        let taken = shell.window.wheel(&event);
+        self.pump()?;
+        Ok(taken)
+    }
+
     /// The user turns the mouse wheel `notches` over (x, y) with
     /// `modifiers` held (a pinch reads as the wheel with Control held).
     pub fn wheel_with(

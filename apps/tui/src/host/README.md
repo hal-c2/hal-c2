@@ -54,6 +54,10 @@ from `threadView.ts` (below).
 - `overlay` (null when closed): `rename` or `confirmDelete` for a thread.
 - `palette`: `open`, `query`, the filtered `commands`, highlighted `index`, and
   `submenu`, the command whose options are listed (`""` at the root).
+- `threadFind` (null when closed; `threadFind.ts`): the find bar's `count`
+  ("3/12"), its `error`, and `seq`, which empties the field when it changes.
+  The MC finds the text in the whole thread; `threadView.ts` loads and marks
+  the match it names (`findText.ts`).
 - `composer`: the prompt of the open thread or the new-thread draft (text,
   attachments, model, effort, modes, `rows`); `select` is its one open picker.
   Files upload as soon as they are attached. `outbox.ts` is the pure machine that
@@ -80,6 +84,7 @@ Actions, by area (payloads use `key` / `projectKey` from `sidebarState.ts`):
 | Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all; `{projectKeys}` for several), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project)            |
 | Thread rows | `thread.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.wokeDismiss`, `thread.markUnread`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop` |
 | Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`                                                                                                                                                                                                                                         |
+| Find        | `thread.find.open`, `thread.find.type {text}`, `thread.find.next/previous`, `thread.find.close`, `thread.title.menu` (the open thread's menu, with Find in thread first)                                                                                                                                                                                                                              |
 | Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.attach {path?}` (asks for the path without one), `composer.attachment.remove/retry {id?}`, `composer.outgoing.takeBack {id?}`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                |
 | New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                                                            |
 | Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                                                                  |
