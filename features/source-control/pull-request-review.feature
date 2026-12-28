@@ -3762,7 +3762,7 @@ Feature: Reviewing a pull request
     And a merge request too large to list in full is shown as partial
 
   # Legacy: apps/server/src/pullRequest/GitLabPullRequestCli.ts (getCommitDiffRefs: GitLabDiffCommitParentUnavailableError)
-  @backlog @mc
+  @mc
   Scenario: A file a first commit changed but did not add cannot be expanded
     Given a GitLab commit with no parent that changes "src/cart.ts" and does not add it
     When the user expands the unchanged lines of "src/cart.ts" in that commit

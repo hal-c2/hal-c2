@@ -20,12 +20,13 @@ defmodule HalC2.PullRequests.ShellCommands do
   @spec parse(String.t()) :: [[String.t()]]
   def parse(script) do
     {commands, _rest} = read(script, nil, @empty)
-    commands
+    Enum.reverse(commands)
   end
 
   # Reads up to the `)` that closes a substitution when `close` is one, or to the end.
-  defp read("", _close, s), do: {s |> end_command() |> commands(), ""}
-  defp read(")" <> rest, ")", s), do: {s |> end_command() |> commands(), rest}
+  # Gives the commands read by then, the latest first.
+  defp read("", _close, s), do: {end_command(s).commands, ""}
+  defp read(")" <> rest, ")", s), do: {end_command(s).commands, rest}
   defp read("\\\n" <> rest, close, s), do: read(rest, close, s)
   defp read(<<"\\", c, rest::binary>>, close, s), do: read(rest, close, put(s, <<c>>))
 
@@ -68,8 +69,8 @@ defmodule HalC2.PullRequests.ShellCommands do
   end
 
   defp read("(" <> rest, close, s) do
-    {inside, rest} = read(rest, ")", @empty)
-    read(rest, close, s |> end_command() |> nest(inside))
+    {s, rest} = s |> end_command() |> inside(rest)
+    read(rest, close, s)
   end
 
   defp read(<<c, rest::binary>>, close, s) when c in ~c";&|)",
@@ -100,8 +101,15 @@ defmodule HalC2.PullRequests.ShellCommands do
 
   # What a substitution prints is not known: its place in the word stays as `$()`.
   defp substitution(rest, s) do
-    {inside, rest} = read(rest, ")", @empty)
-    {s |> nest(inside) |> put("$()"), rest}
+    {s, rest} = inside(s, rest)
+    {put(s, "$()"), rest}
+  end
+
+  # Reads up to the closing `)`. The commands there are added to those before it: a copy
+  # of them at each level would take time by the square of the depth.
+  defp inside(s, rest) do
+    {commands, rest} = read(rest, ")", %{@empty | commands: s.commands})
+    {%{s | commands: commands}, rest}
   end
 
   defp backticks(<<"\\", c, rest::binary>>, s, script) when c in ~c"\\$`",
@@ -124,9 +132,13 @@ defmodule HalC2.PullRequests.ShellCommands do
   defp body({name, tabs?}, text) do
     tabs = if tabs?, do: "\\t*", else: ""
 
-    case Regex.split(~r/^#{tabs}#{Regex.escape(name)}(?:\n|\z)/m, text, parts: 2) do
-      [body, rest] -> {["<<", body], rest}
-      [body] -> {["<<", body], ""}
+    # Not `Regex.split/3`, which looks for every match in the rest of the script.
+    case Regex.run(~r/^#{tabs}#{Regex.escape(name)}(?:\n|\z)/m, text, return: :index) do
+      [{at, size}] ->
+        {["<<", binary_part(text, 0, at)], binary_slice(text, (at + size)..-1//1)}
+
+      nil ->
+        {["<<", text], ""}
     end
   end
 
@@ -139,7 +151,6 @@ defmodule HalC2.PullRequests.ShellCommands do
 
   defp put(s, text), do: %{s | word: (s.word || "") <> text}
   defp nest(s, commands), do: %{s | commands: Enum.reverse(commands, s.commands)}
-  defp commands(s), do: Enum.reverse(s.commands)
 
   defp end_word(%{word: nil} = s), do: s
   defp end_word(%{redirect: true} = s), do: %{s | word: nil, redirect: false}

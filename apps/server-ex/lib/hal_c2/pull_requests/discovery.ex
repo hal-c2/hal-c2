@@ -12,7 +12,8 @@ defmodule HalC2.PullRequests.Discovery do
   found theirs get a few sweeps to, and a settled thread discovery could not decide for
   (its branch or its pull request's summary could not be read) is swept until it can,
   across restarts too (`HalC2.Store` meta). A subagent's thread is only looked at when it
-  changes, or until it could be decided. Only GitHub checkouts are asked, through `gh`.
+  changes, or until it could be decided. GitHub checkouts are asked through `gh`, and those
+  of a Forgejo server there is an `fj` or `tea` login for as that login; no others.
 
   A pull request merged or closed before a thread was made is not the thread's, though it
   is its branch's (a long-lived `develop` had many): the thread shows it only when it
@@ -27,6 +28,11 @@ defmodule HalC2.PullRequests.Discovery do
   first, or one whose pull request left the open set. Answers are believed for a while
   and failures back off; a rate limit pauses every call to its host
   (`HalC2.GitHub`). `sweep/0` runs a sweep now and returns when it is done.
+
+  Not every Forgejo can look one branch up (its list's `head` filter is new), so the
+  repository's list, in every state, is the answer for each of them. Past the pages of it
+  that are read, a branch it does not name may still have a pull request, so a thread
+  there keeps what it shows, unless the list says that is another branch's.
 
   A thread in its own worktree whose branch shows no open pull request may have pushed
   its commit under another name (`git push origin HEAD:fix/x`). The open pull requests
@@ -51,11 +57,14 @@ defmodule HalC2.PullRequests.Discovery do
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.PullRequests.{Branches, Checkout, GitMarks, Opened}
+  alias HalC2.SourceControl.{ChangeRequests, Forgejo}
 
   @interval 60_000
   @backfill_attempts 5
   @watched ~w(branch worktreePath title archivedAt settledOverride latestRunCompletedAt)
   @retry_prefix "pr-discovery-retry:"
+  # The kinds of host a Forgejo login is looked for: one its name does not tell can be one.
+  @forgejo ~w(forgejo unknown)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -244,7 +253,9 @@ defmodule HalC2.PullRequests.Discovery do
     {placed, state} =
       Enum.flat_map_reduce(groups, state, fn {[first | _] = group, fresh?}, state ->
         with {%{"workspaceRoot" => root} = project, remote} <- projects[first["projectId"]],
-             true <- first["branch"] == nil or (remote != nil and remote.kind == "github") do
+             true <-
+               first["branch"] == nil or
+                 (remote != nil and remote.kind in ["github" | @forgejo]) do
           worktree = first["worktreePath"]
           cwd = if worktree && checkout?(worktree), do: worktree, else: root
 
@@ -256,7 +267,7 @@ defmodule HalC2.PullRequests.Discovery do
       end)
 
     open = open_pulls(placed)
-    placed = Enum.map(placed, &source(&1, open, state))
+    placed = for p <- placed, p <- apart(p, open), do: source(p, open, state)
     asked = branches(for %{source: :ask} = p <- placed, do: p)
 
     {placed, state} =
@@ -267,7 +278,7 @@ defmodule HalC2.PullRequests.Discovery do
         {Map.merge(p, %{heads: heads, found: found(p)}), state}
       end)
 
-    summaries = previous_summaries(placed)
+    summaries = previous_summaries(placed, open)
     # Remembered first, so a plan that cannot confirm its answer can forget it again.
     state = Enum.reduce(placed, state, &remember/2)
     state = Enum.reduce(placed, state, &plan(&1, &2, summaries))
@@ -289,12 +300,17 @@ defmodule HalC2.PullRequests.Discovery do
 
   defp branch(p), do: hd(p.group)["branch"]
 
+  # A Forgejo remote's name has no port, and who reads it is the checkout's own; two that
+  # come to the same server and login share its list (`Branches`).
+  defp repository(%{remote: %{kind: kind, url: url}} = p) when kind in @forgejo,
+    do: {p.project["workspaceRoot"], url}
+
   defp repository(%{remote: remote}),
     do: {String.downcase(remote.host), String.downcase(remote.repository)}
 
   # The open pull requests of each repository a branch or a worktree's commit is looked
-  # for in, read once for all of them, fresh when any thread there wants it fresh:
-  # `%{{host, repository} => {answer, read?}}`.
+  # for in (a Forgejo one's of every state, as Forgejo gives them), read once for all of
+  # them, fresh when any thread there wants it fresh: `%{repository(p) => {answer, read?}}`.
   defp open_pulls(placed) do
     placed
     |> Enum.filter(
@@ -302,16 +318,63 @@ defmodule HalC2.PullRequests.Discovery do
     )
     |> Enum.group_by(&repository/1)
     |> Task.async_stream(
-      fn {{host, repository} = key, [p | _] = ps} ->
-        fresh = Enum.any?(ps, & &1.fresh?)
-        root = p.project["workspaceRoot"]
-        {key, Branches.open_pull_requests(root, host, repository, fresh: fresh)}
-      end,
+      fn {key, [p | _] = ps} -> {key, repository_pulls(p, fresh: Enum.any?(ps, & &1.fresh?))} end,
       max_concurrency: 8,
       timeout: :infinity
     )
     |> Map.new(fn {:ok, pair} -> pair end)
   end
+
+  defp repository_pulls(%{remote: %{kind: kind} = remote} = p, opts) when kind in @forgejo do
+    root = p.project["workspaceRoot"]
+
+    if HalC2.PullRequests.host_plugin_on?("forgejo") do
+      with {{:ok, reader}, _read?} <- Branches.repository_reader(root, remote, opts),
+           do: Branches.repository_pull_requests(root, reader, opts)
+    else
+      {{:error, {:missing, "The Forgejo plugin is off."}}, false}
+    end
+  end
+
+  defp repository_pulls(p, opts) do
+    {host, repository} = repository(p)
+    Branches.open_pull_requests(p.project["workspaceRoot"], host, repository, opts)
+  end
+
+  # A list cut short may let one thread of a group go and say nothing of the next: those are
+  # decided on apart.
+  defp apart(%{remote: %{kind: kind}} = p, open) when kind in @forgejo do
+    with {{:ok, %{pulls: pulls, complete: false}}, _read?} <- open[repository(p)],
+         {[_ | _] = moved, [_ | _] = rest} <- Enum.split_with(p.group, &moved_off?(&1, pulls)),
+         do: [%{p | group: moved}, %{p | group: rest}],
+         else: (_ -> [p])
+  end
+
+  defp apart(p, _open), do: [p]
+
+  # What a Forgejo repository's list says of the group's branch: its pull request, nil,
+  # the read's error, or `:unasked` where the list cannot say, nobody is signed in to the
+  # server, or its plugin is off.
+  defp in_list({:ok, %{pulls: pulls, complete: complete?}}, p) do
+    case ChangeRequests.forgejo_branch_pull(pulls, branch(p)) do
+      nil ->
+        if complete? or Enum.all?(p.group, &moved_off?(&1, pulls)), do: {:ok, nil}, else: :unasked
+
+      pr ->
+        {:ok, pr}
+    end
+  end
+
+  defp in_list({:error, {reason, _}}, _p) when reason in [:unauthenticated, :missing],
+    do: :unasked
+
+  defp in_list(error, _p), do: error
+
+  # Whether a thread shows no pull request, or one the list says is of another branch.
+  defp moved_off?(%{"branchPullRequest" => %{"url" => url}} = row, pulls),
+    do: Enum.any?(pulls, &(&1["html_url"] == url and Forgejo.head_branch(&1) != row["branch"]))
+
+  defp moved_off?(_row, _pulls), do: true
 
   # Where a group's branch answer comes from: the repository's open pull requests
   # (`:open`), a look-up of the branch alone (`:ask`), or nowhere (`:skip`, its threads
@@ -319,6 +382,12 @@ defmodule HalC2.PullRequests.Discovery do
   # whose repository could not be read keeps the failure, so a branch pull request it
   # still shows is not cleared, and it is swept again, before its commit could be
   # matched (`heads/2`).
+  defp source(%{remote: %{kind: kind}, group: [%{"branch" => <<_::binary>>} | _]} = p, open, _)
+       when kind in @forgejo do
+    {answer, read?} = open[repository(p)]
+    Map.merge(p, %{source: :open, answer: in_list(answer, p), fetched?: read?})
+  end
+
   defp source(p, open, state) do
     case branch(p) && open[repository(p)] do
       nil ->
@@ -428,7 +497,7 @@ defmodule HalC2.PullRequests.Discovery do
   # thread's own worktree (`head/2`), which is looked at only for one its threads do not
   # all link already.
   defp heads(p, open, state) do
-    with %{} <- p.remote,
+    with %{kind: "github"} <- p.remote,
          {{:ok, %{pulls: pulls}}, _} <- open[repository(p)],
          [_ | _] = unlinked <- Enum.reject(pulls, &linked?(p, &1)),
          {{:head, sha}, state} <- head(p, state) do
@@ -459,7 +528,7 @@ defmodule HalC2.PullRequests.Discovery do
   # not give is not kept.
   defp head(%{group: [%{"worktreePath" => worktree} | _], detected: {:ok, found}} = p, state)
        when is_binary(worktree) do
-    if not open?(found) and own_worktree?(p) and match?(%{kind: "github"}, p.remote) do
+    if not open?(found) and own_worktree?(p) do
       key = {:head, worktree}
       mark = GitMarks.head(worktree)
 
@@ -529,7 +598,14 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   # The address is what is kept: whose server it is follows the GitHub sign-ins.
-  defp known({:ok, url}), do: HalC2.PullRequests.parse_remote(url)
+  # Whose Forgejo server it is, the address itself says (`HalC2.SourceControl.Forgejo`).
+  defp known({:ok, url}) do
+    case HalC2.PullRequests.parse_remote(url) do
+      %{kind: kind} = remote when kind in @forgejo -> Map.put(remote, :url, String.trim(url))
+      remote -> remote
+    end
+  end
+
   defp known(_failed), do: nil
 
   # Whether `worktree` is still a checkout: a worktree folder left without its `.git`
@@ -556,11 +632,15 @@ defmodule HalC2.PullRequests.Discovery do
 
   defp link_heads(_p), do: :ok
 
-  # Whether `url` is a pull request of the project's own repository.
+  # Whether `url` is a pull request of the project's own repository. What a Forgejo
+  # repository lists is its own, at whatever address the server gives itself.
   defp own?(p, url) do
     case Links.parse_change_request_url(url) do
       nil ->
         false
+
+      _ when p.remote.kind in @forgejo ->
+        true
 
       parsed ->
         Map.get(parsed, :authority, parsed.host) == p.remote.host and
@@ -569,7 +649,8 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   # `{:ok, pull request or nil}` when the branch's answer belongs to the project's own
-  # repository, `:mismatch` when it does not, `:error` when there is none. A fork's
+  # repository, `:mismatch` when it does not or says nothing of the branch, `:error` when
+  # there is none. A fork's
   # branch of the same name is not the branch. A default branch counts only while its
   # pull request is open: merged ones there are reverse merges.
   defp detected(%{group: [%{"branch" => nil} | _]}, {:error, _}), do: :error
@@ -594,17 +675,32 @@ defmodule HalC2.PullRequests.Discovery do
              |> Map.take(~w(number url state mergedAt closedAt))
              |> Map.merge(%{
                "projectId" => p.project["id"],
-               "repository" => p.remote.repository
+               "repository" => named(p.remote, pr["url"])
              })}
         end
 
       {:ok, nil} ->
         {:ok, nil}
 
+      :unasked ->
+        :mismatch
+
       _ ->
         :error
     end
   end
+
+  # The repository as the remote names it, or as `url` does where they differ: an SSH
+  # remote leaves out the path its Forgejo is served from.
+  defp named(%{kind: kind} = remote, url) when kind in @forgejo do
+    %{repository: repository} = Links.parse_change_request_url(url)
+
+    if HalC2.RepositoryKey.path(remote.repository) == repository,
+      do: remote.repository,
+      else: repository
+  end
+
+  defp named(remote, _url), do: remote.repository
 
   defp default_branch?(cwd, branch) do
     case HalC2.Git.ok(cwd, ~w(symbolic-ref --short refs/remotes/origin/HEAD)) do
@@ -641,8 +737,8 @@ defmodule HalC2.PullRequests.Discovery do
 
   # What a thread in a group would move off, and so needs the host's word on: a
   # branch pull request its branch no longer finds, and an older-payload link an open branch
-  # pull request would replace. One batch per host.
-  defp previous_summaries(placed) do
+  # pull request would replace. One batch per host, but for what a Forgejo list already said.
+  defp previous_summaries(placed, open) do
     refs =
       for %{detected: {:ok, _}} = p <- placed,
           p.source != :skip,
@@ -652,7 +748,23 @@ defmodule HalC2.PullRequests.Discovery do
           uniq: true,
           do: summary_ref(previous)
 
-    if refs == [], do: %{}, else: HalC2.PullRequests.summaries(refs, checks: false)
+    listed = if refs == [], do: %{}, else: placed |> listed(open) |> Map.take(refs)
+
+    case refs -- Map.keys(listed) do
+      [] -> listed
+      refs -> refs |> HalC2.PullRequests.summaries(checks: false) |> Map.merge(listed)
+    end
+  end
+
+  defp listed(placed, open) do
+    for %{remote: %{kind: kind}} = p when kind in @forgejo <- placed,
+        {{:ok, %{pulls: pulls}}, _read?} <- [open[repository(p)]],
+        # Forgejo gives null for one it failed to read.
+        %{} = pull <- pulls,
+        %{"url" => url} = pr <- [ChangeRequests.forgejo_pull(pull)],
+        Links.parse_change_request_url(url) != nil,
+        into: %{},
+        do: {summary_ref(pr), %{"state" => pr["state"], "headBranch" => pr["headRef"]}}
   end
 
   defp kept_candidate(row, nil) do
@@ -741,10 +853,8 @@ defmodule HalC2.PullRequests.Discovery do
   defp confirmed?(%{group: [%{"branch" => branch} | _], detected: {:ok, found}} = p) do
     fresh =
       if p.source == :open do
-        {host, repository} = repository(p)
-        root = p.project["workspaceRoot"]
-
-        case Branches.open_pull_requests(root, host, repository, fresh: p.since) do
+        case repository_pulls(p, fresh: p.since) do
+          {answer, _} when p.remote.kind in @forgejo -> in_list(answer, p)
           {{:ok, %{pulls: pulls}}, _} -> {:ok, Branches.open_pull(pulls, branch)}
           {error, _} -> error
         end
@@ -870,10 +980,11 @@ defmodule HalC2.PullRequests.Discovery do
   `HalC2.PullRequests.Branches` with `opts`: the repository's open one, else the
   branch's own look-up. With `fresh:` it is the branch's own look-up alone, which gives
   its newest pull request, open or not, in one call rather than the repository's whole
-  open list:
+  open list (Forgejo has only the list, and an open one there comes first):
   `{:ok, %{"projectId", "repository", "number", "url", "state", "mergedAt",
   "closedAt"} | nil}`, `:mismatch` when it belongs to another repository, or `:error`.
-  Only GitHub checkouts are asked; any other answers `{:ok, nil}`.
+  Only GitHub checkouts and those of a Forgejo server are asked; any other answers
+  `{:ok, nil}`, and a Forgejo with no login or its plugin off `:mismatch`.
   """
   def branch_pull_request(project, remote, cwd, branch, opts \\ []) do
     case remote do
@@ -892,6 +1003,11 @@ defmodule HalC2.PullRequests.Discovery do
           )
 
         detected(p, answer)
+
+      %{kind: kind} when kind in @forgejo ->
+        p = %{group: [%{"branch" => branch}], project: project, remote: remote, cwd: cwd}
+        {answer, _read?} = repository_pulls(p, Keyword.take(opts, [:fresh]))
+        detected(p, in_list(answer, p))
 
       _ ->
         {:ok, nil}
