@@ -174,6 +174,10 @@ one, starting from what you are reading; matches in earlier messages that are no
 count too. `Escape` closes the bar and leaves you where you are. The environment that owns
 the thread does the search, so an older one must be updated first.
 
+In the terminal client, press `Ctrl+X` and then `/`, or choose **Find in thread** from the
+command palette or by clicking the thread's title. `Enter` and `Down` go to the next match, `Up`
+to the previous one, starting from the first in the thread.
+
 Use **Settings › Keybindings** to find or customize shortcuts for searching files
 and copying a thread reference. A copied reference uses the thread's pull request
 link when available, otherwise its thread ID. See [keybindings](./keybindings.md)

@@ -297,6 +297,19 @@ describe("inlineMarkdown", () => {
     ]);
   });
 
+  it("keeps the underscores of a file's name, in a path or as a mention's label", () => {
+    const literal = ["pkg/__init__.py", "__init__.py", "@src/__test__.tsx", "a/__tests__/b.ts"];
+    for (const text of [...literal, "mcp__a__b"])
+      expect(spans(text)).toEqual([[text, 0, undefined]]);
+    expect(spans("[__tests__](src/__tests__)").map(([text]) => text)).toEqual(["__tests__"]);
+    expect(spans("So __bold__. And __this__")).toEqual([
+      ["So ", 0, undefined],
+      ["bold", TextAttributes.BOLD, undefined],
+      [". And ", 0, undefined],
+      ["this", TextAttributes.BOLD, undefined],
+    ]);
+  });
+
   it("shows character references as their characters, but not in code", () => {
     expect(spans("Tom &amp; Jerry &copy; 2026 &#8212; ok")).toEqual([
       ["Tom & Jerry © 2026 — ok", 0, undefined],

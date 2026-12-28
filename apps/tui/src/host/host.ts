@@ -23,6 +23,7 @@ import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../
 import {
   chordHint,
   effectiveChord,
+  keyed,
   KEYMAP_PARITY,
   type KeyBindingGroup,
   type KeymapLayer,
@@ -111,6 +112,7 @@ import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
 import type { TuiGitState } from "./gitState.ts";
 import { createMcClock } from "./mcClock.ts";
+import { createThreadFind, type ThreadFind } from "./threadFind.ts";
 import { createThreadView, type HeldAnswers } from "./threadView.ts";
 import type { CellPixels } from "./timelineState.ts";
 import type { InlineImageProtocol, InlineImageTransport } from "../terminalGraphics.ts";
@@ -389,6 +391,7 @@ export function createHost(options: HostOptions): Host {
   let rightPanel: string | null = null;
   let rightPanelFocused = false;
   let settingsOpen = false;
+  let find: ThreadFind | undefined;
   // The file browser takes the conversation pane's place (FilesView).
   let filesOpen = false;
   // So do the Spaces and their pages (SpaceView).
@@ -460,7 +463,8 @@ export function createHost(options: HostOptions): Host {
       const current = store.getState();
       if (current.statusKind !== "error" || current.status !== errorText) return;
       // The resting message: the shell's summary, or the store's own before it has one.
-      if (current.shell) store.setStatus(shellSummary(current.shell), "info");
+      if (current.shell)
+        store.setStatus(shellSummary(current.shell, current.projectScopeIds), "info");
       else store.setStatus("Connecting…", "busy");
     },
     pick: (request) => composer!.pick(request),
@@ -817,6 +821,10 @@ export function createHost(options: HostOptions): Host {
       );
     }
     threadView.sync(next, prev);
+    if (find?.threadId() != null) {
+      if (next.selection?.kind !== "thread" || next.selection.id !== find.threadId()) closeFind();
+      else if (prev?.detail !== next.detail) find.threadChanged();
+    }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
@@ -852,7 +860,9 @@ export function createHost(options: HostOptions): Host {
                 ? "pluginPage"
                 : composer?.draft()
                   ? "newThread"
-                  : threadView.composeMode()))
+                  : find?.threadId() != null
+                    ? "find"
+                    : threadView.composeMode()))
         : requested;
     if (next === mode) return;
     mode = next;
@@ -867,6 +877,26 @@ export function createHost(options: HostOptions): Host {
     return draft?.projectId
       ? { draftId: draft.draftId, projectId: draft.projectId, listed: draft.hasContent }
       : null;
+  };
+
+  /** The thread whose conversation is on screen, the one find works on. */
+  const findableThread = (): string | null => {
+    const { selection, detail } = store.getState();
+    const covered =
+      filesOpen ||
+      spaceOpen ||
+      settingsOpen ||
+      sections?.isOpen() ||
+      threadView.paneReplaced() ||
+      pluginParts.selected() !== "" ||
+      composer?.draft();
+    return !covered && selection?.kind === "thread" && detail?.id === selection.id
+      ? selection.id
+      : null;
+  };
+  const closeFind = () => {
+    find?.close();
+    if (mode === "find") setMode(restingMode());
   };
 
   /** The mode a focused detail panel of `kind` takes. */
@@ -1000,6 +1030,25 @@ export function createHost(options: HostOptions): Host {
       const timer = setTimeout(run, ms);
       return () => clearTimeout(timer);
     });
+  state.set("threadFind", null);
+  find = createThreadFind({
+    search: (input) => client.searchThread(input),
+    after,
+    show: (match, stay) => threadView.showFound(match, stay),
+    publish: (next) =>
+      state.set(
+        "threadFind",
+        next && {
+          ...next,
+          hint: [
+            "Find in thread",
+            ...keyed(keyName("thread.find.next", "find"), "next"),
+            ...keyed(keyName("thread.find.previous", "find"), "previous"),
+            ...keyed(keyName("thread.find.close", "find"), "close"),
+          ].join(" · "),
+        },
+      ),
+  });
   visits = createVisits({
     client,
     open: () => {
@@ -1651,7 +1700,31 @@ export function createHost(options: HostOptions): Host {
         composer!.dispatch("select.close");
         // A focused panel gives the keys up with it, so ^X a focuses it again.
         if (rightPanelFocused) setRightPanel(rightPanel, false);
+        closeFind();
         setMode("compose");
+        return true;
+      case "thread.find.open": {
+        const threadId = findableThread();
+        if (threadId === null) {
+          store.setStatus("Show a thread's conversation to find text in it.", "error");
+          return true;
+        }
+        if (rightPanelFocused) handle("rightPanel.blur");
+        find!.open(threadId);
+        setMode("find");
+        return true;
+      }
+      case "thread.find.type":
+        find!.typed(String(payloadField(payload, "text") ?? ""));
+        return true;
+      case "thread.find.next":
+        find!.step(1);
+        return true;
+      case "thread.find.previous":
+        find!.step(-1);
+        return true;
+      case "thread.find.close":
+        closeFind();
         return true;
       case "thread.open": {
         const key = payloadField(payload, "key");
@@ -1660,6 +1733,8 @@ export function createHost(options: HostOptions): Host {
         sections!.close();
         setMode("compose");
         store.select({ kind: "thread", id: idFromKey(key) });
+        // A search is over once it found the thread; the list scrolls to it.
+        if (store.getState().filter !== "") store.setFilter("");
         return true;
       }
       case "thread.next":
@@ -1723,9 +1798,16 @@ export function createHost(options: HostOptions): Host {
         store.setFilter(typeof query === "string" ? query : "");
         return true;
       }
-      case "sidebar.filter.commit":
+      case "sidebar.filter.commit": {
+        const { filter, selection } = store.getState();
+        const result =
+          filter !== "" &&
+          rowsNow().find((row) => row.kind === "thread" && row.id === selection?.id);
+        // Enter opens the result the selection is on; a filter that found nothing stays.
+        if (result) return dispatch("thread.open", { key: threadKey(result.id) });
         setMode(restingMode());
         return true;
+      }
       case "sidebar.filter.cancel":
         store.setFilter("");
         setMode(restingMode());
@@ -2083,6 +2165,8 @@ export function createHost(options: HostOptions): Host {
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
+    canFind: () => findableThread() !== null,
+    find: () => void dispatch("thread.find.open"),
   });
 
   const ask = createAsk({ state, mode: () => mode, setMode: (next) => setMode(next) });
@@ -2354,6 +2438,7 @@ export function createHost(options: HostOptions): Host {
       disposeRebind();
       clientActivity.dispose();
       visits?.dispose();
+      find?.close();
       unsubscribeConnection();
       cancelDropNotice?.();
       unsubscribeCluster();
