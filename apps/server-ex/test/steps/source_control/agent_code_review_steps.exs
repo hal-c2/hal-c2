@@ -2418,10 +2418,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The planner's agent (its `context.run`) waits at the gate for its turn's end. A
+  # review's next run would end there too, so the plugin is told of the end instead.
   step "the agent's turn ends without a report", context do
-    event = %{"type" => "turn.finished", "threadId" => context.thread, "status" => "completed"}
-    apply(HalC2Plugins.CodeReview, :handle_event, [event, %{}])
-    context
+    if context[:run] do
+      end_turns(context, "I looked at it.")
+    else
+      event = %{"type" => "turn.finished", "threadId" => context.thread, "status" => "completed"}
+      apply(HalC2Plugins.CodeReview, :handle_event, [event, %{}])
+      context
+    end
   end
 
   step "the agent of a review asks the user a question", context do

@@ -687,12 +687,15 @@ defmodule HalC2.Steps.Providers.SessionImport do
   step "the native session is deleted", context do
     assert {:ok, %{"deleted" => true}} = context.reply
 
-    assert World.await_provider_log(
-             context,
-             "acp",
-             &(get_in(&1, ["in", "method"]) == "session/delete")
-           )
-           |> get_in(["in", "params", "sessionId"]) == "old-1"
+    # The check of the agent deletes the session it opened for itself too.
+    World.await_provider_log(
+      context,
+      "acp",
+      &match?(
+        %{"in" => %{"method" => "session/delete", "params" => %{"sessionId" => "old-1"}}},
+        &1
+      )
+    )
 
     context
   end
