@@ -20,6 +20,8 @@ interface Machine {
   connected: boolean;
   /** Its MC keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
+  /** Its MC can start a fresh session in a thread (`capabilities.threadFreshSessions`). */
+  freshSessions: boolean;
 }
 
 /**
@@ -237,6 +239,7 @@ export function makeClusterClient(
           online: connected,
           ...(off ? { off } : {}),
           ...(members.get(id)?.projectOrganization ? { projectOrganization: true } : {}),
+          ...(members.get(id)?.freshSessions ? { freshSessions: true } : {}),
         })),
       ],
     };
@@ -273,8 +276,10 @@ export function makeClusterClient(
     void machine.client.getServerConfig().then(
       ({ environment }) => {
         const keeps = environment?.capabilities?.projectOrganization === true;
-        if (keeps === machine.projectOrganization) return;
+        const fresh = environment?.capabilities?.threadFreshSessions === true;
+        if (keeps === machine.projectOrganization && fresh === machine.freshSessions) return;
         machine.projectOrganization = keeps;
+        machine.freshSessions = fresh;
         changed();
       },
       () => {
@@ -310,6 +315,7 @@ export function makeClusterClient(
         stop: () => {},
         connected: true,
         projectOrganization: false,
+        freshSessions: false,
       };
       members.set(member.id, machine);
       askWhatItKeeps(machine);

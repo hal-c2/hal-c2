@@ -274,6 +274,8 @@ export function buildThreadReplyTurn(input: {
    * "steer" joins it whatever the MC's follow-up setting says.
    */
   readonly dispatchMode?: "queue" | "steer";
+  /** Start a new provider conversation with this message (the MC reports `threadFreshSessions`). */
+  readonly freshSession?: boolean;
 }) {
   return {
     threadId: input.thread.id,
@@ -287,6 +289,7 @@ export function buildThreadReplyTurn(input: {
     runtimeMode: input.thread.runtimeMode,
     interactionMode: input.thread.interactionMode,
     ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
+    ...(input.freshSession ? { freshSession: true } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -863,6 +866,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
     /** Wait behind the running turn, or join it, instead of the MC's own choice. */
     dispatchMode?: "queue" | "steer",
+    /** Start a new provider conversation with this message, with nothing handed over. */
+    freshSession?: boolean,
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
@@ -1503,6 +1508,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       context,
       selectionBase,
       dispatchMode,
+      freshSession,
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
@@ -1521,6 +1527,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 ...(selectionBase === undefined ? {} : { selectionBase }),
                 ...(context ? { context } : {}),
                 ...(dispatchMode ? { dispatchMode } : {}),
+                ...(freshSession ? { freshSession } : {}),
               }),
             }),
           );

@@ -1,10 +1,11 @@
 // features/timeline/runs-and-queue.feature on the terminal client: how a message
 // reached the agent, what a sent attachment shows, and the context window reading.
 import { expect } from "bun:test";
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
-import { project, shell, thread } from "../fakeClient.ts";
+import { project, PROVIDERS, shell, thread } from "../fakeClient.ts";
 import { clickText, statusText } from "../threadUi.ts";
 import {
   hostState,
@@ -482,7 +483,27 @@ step(
   "a connected environment with the thread {string} on Claude",
   async (ctx: ThreadWorld, title: string) => {
     ctx.threadTitle = title;
-    await updateThread(ctx, () => ({ title }));
+    const [codex, claude] = PROVIDERS;
+    // Its MC can start fresh sessions, and Claude brings a "/clear" of its own.
+    const slashCommands = [
+      { name: "clear", description: "Clear the conversation" },
+      { name: "review", description: "Review the working tree" },
+    ];
+    await openThread(
+      ctx,
+      { ...thread(), title, modelSelection: { instanceId: "claude", model: "opus" } } as never,
+      {
+        getServerConfig: async () =>
+          ({
+            settings: DEFAULT_SERVER_SETTINGS,
+            providers: [codex, { ...claude, slashCommands }],
+            environment: {
+              environmentId: "env-here",
+              capabilities: { threadFreshSessions: true },
+            },
+          }) as never,
+      },
+    );
   },
 );
 

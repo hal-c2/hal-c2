@@ -262,6 +262,28 @@ Item {
             }
         }
 
+        // "/clear" was sent: the next message starts over, unless this is dismissed.
+        Item {
+            objectName: "composerFresh"
+            visible: dock.model.freshNotice !== null
+            flexDirection: "row"
+            height: 1
+            flexShrink: 0
+            Text {
+                flexShrink: 0
+                wrapMode: "none"
+                text: dock.model.freshNotice || ""
+                color: Theme.colors.accent
+            }
+            Text {
+                objectName: "composerFreshDismiss"
+                flexShrink: 0
+                text: " ×"
+                color: Theme.colors.dim
+                onMouseDown: Shell.dispatch("composer.fresh.dismiss")
+            }
+        }
+
         // Files referenced with "@": a click on a chip drops it and its mention.
         Item {
             objectName: "composerReferences"

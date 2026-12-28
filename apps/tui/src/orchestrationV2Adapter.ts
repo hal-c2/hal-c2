@@ -55,6 +55,8 @@ export interface TuiMachine {
   readonly off?: boolean;
   /** Its MC keeps project pins and archives; absent for this machine, and until it has said. */
   readonly projectOrganization?: boolean;
+  /** Its MC can start a fresh session in a thread; absent for this machine, and until it has said. */
+  readonly freshSessions?: boolean;
 }
 
 export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "snoozedAt"> &
@@ -1202,6 +1204,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       .filter((run) => run.status === "queued")
       .map((run) => [run.id as string, run] as const),
   );
+  // Messages that began a fresh session: the run says so, and a queued one's message does.
+  const freshFrom = new Set(
+    projection.runs.flatMap((run) => (run.freshSession ? [run.userMessageId as string] : [])),
+  );
   const intents = new Map<string, TuiMessageIntent>();
   for (const turnItem of projection.turnItems) {
     if (turnItem.type !== "user_message") continue;
@@ -1407,6 +1413,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         ? { sentByHalC2: true }
         : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
+      ...(freshFrom.has(message.id) ||
+      (message.freshSession && message.runId !== null && queuedRuns.has(message.runId))
+        ? { startsSession: true }
+        : {}),
       // The provider has not taken this steer yet.
       ...(message.steer === "pending" ? { steerPending: true } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),

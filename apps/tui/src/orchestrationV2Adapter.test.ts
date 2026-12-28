@@ -731,6 +731,55 @@ describe("orchestration V2 TUI presentation", () => {
     expect(queuedOf("fix the bug")?.queued?.compacting).toBeUndefined();
   });
 
+  it("starts a session at the message whose run started fresh, or that waits to", () => {
+    const base = projection();
+    const run = (id: string, fields: object) => ({
+      id: RunId.make(id),
+      threadId,
+      userMessageId: `m-${id}`,
+      ordinal: 2,
+      requestedAt: now,
+      startedAt: null,
+      completedAt: null,
+      status: "completed",
+      ...fields,
+    });
+    const message = (id: string, runId: string, fields: object = {}) => ({
+      id,
+      threadId,
+      runId: RunId.make(runId),
+      role: "user",
+      createdBy: "user",
+      text: "Go on",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      ...fields,
+    });
+    const { messages } = presentTuiThread({
+      ...base,
+      runs: [
+        run("fresh", { freshSession: true }),
+        // Asked for one, and the MC started none: nothing came before it.
+        run("first", {}),
+        run("waiting", { status: "queued", queuePosition: 1 }),
+      ],
+      messages: [
+        message("m-fresh", "fresh", { freshSession: true }),
+        message("m-steer", "fresh"),
+        message("m-first", "first", { freshSession: true }),
+        message("m-waiting", "waiting", { freshSession: true }),
+      ],
+    } as never);
+
+    expect(
+      messages
+        .filter((entry) => (entry as { startsSession?: true }).startsSession)
+        .map((m) => m.id),
+    ).toEqual(["m-fresh", "m-waiting"] as never);
+  });
+
   it("says the queue is held only while a held run waits in it", () => {
     const base = projection();
     const queued = (queueHeld: boolean) => ({

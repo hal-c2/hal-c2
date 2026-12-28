@@ -166,6 +166,11 @@ its project's fallback model, as the project row's `newThreadFallback` tells it.
 `composer.fallback.dismiss` hides the notice until that default's usage window
 resets (`HostOptions.dismissedFallbacks` keeps the dismissals).
 
+`composer.freshNotice` (null when there is none) says that the next message
+starts a fresh session, after "/clear" on a thread whose MC reports
+`threadFreshSessions`. `composer.fresh.dismiss`, or Esc on an empty prompt,
+goes on in the current session instead.
+
 The `connections` section (`sections/connections.ts`) lists who may reach this
 machine: its pairing links and paired clients,
 followed through `client.subscribeAuthAccess` and revoked with

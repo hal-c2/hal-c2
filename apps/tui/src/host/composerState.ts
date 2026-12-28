@@ -160,6 +160,12 @@ const COMPACT_SURFACE_WIDTH = 64;
 /** ChatComposer's attachment chip width (plus one cell between chips). */
 const ATTACHMENT_CHIP_WIDTH = 14;
 
+/** HAL-C2's own "/clear": answered here, and the thread's next message starts over. */
+const FRESH_COMMAND = {
+  name: "clear",
+  description: "Start a fresh session with the next message",
+};
+
 export interface ComposerOptions {
   readonly client: TuiClient;
   readonly store: Store;
@@ -198,6 +204,8 @@ export interface ComposerOptions {
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The connection to the environment is lost: nothing can be sent. */
   readonly offline?: () => boolean;
+  /** The thread's MC can start a fresh session in it: "/clear" is offered there. */
+  readonly startsFresh?: (threadId: string) => boolean;
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
@@ -411,6 +419,8 @@ export interface TuiComposerState {
   } | null;
   /** What "/usage-limits" answered, until the next message is sent: one entry per row. */
   readonly limitLines: ReadonlyArray<string>;
+  /** The next message starts a fresh session ("/clear"), until it is sent or dismissed. */
+  readonly freshNotice: string | null;
   /** Rows besides the editor: borders, footer, question, attachments, context row. */
   readonly chromeRows: number;
   /** Editor height in rows: grows with the text from 3 to 8, or as set by Ctrl+Up / Ctrl+Down. */
@@ -728,6 +738,8 @@ export interface Composer {
     readonly referenceCount: number;
     /** The default the shown fallback notice is about, by name. */
     readonly fallbackFor: string | null;
+    /** The next message starts a fresh session. */
+    readonly startsFresh: boolean;
   };
 }
 
@@ -1024,6 +1036,43 @@ export function createComposer(options: ComposerOptions): Composer {
     stopLimits = null;
     limitsShown = null;
   };
+  /** Threads whose next message starts a fresh session. */
+  const fresh = new Set<string>();
+  /** Whether the prompt is a thread's whose MC can start one. */
+  const canStartFresh = (): boolean => {
+    const selection = store.getState().selection;
+    return (
+      !newDraft &&
+      !openPage() &&
+      selection?.kind === "thread" &&
+      options.startsFresh?.(selection.id) === true
+    );
+  };
+  const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
+  /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
+  const armFresh = (key: string) => {
+    fresh.add(key);
+    setDraft(key, (current) => ({ ...current, text: "" }));
+    store.setStatus("The next message starts a fresh session.", "info");
+    publish();
+  };
+  /** Whether there was one to dismiss: the next message goes on in the session as it is. */
+  const dismissFresh = (): boolean => {
+    const key = target();
+    if (key === null || !startsFresh(key)) return false;
+    fresh.delete(key);
+    store.setStatus("The next message continues the current session.", "info");
+    publish();
+    return true;
+  };
+  /**
+   * A provider's own commands, with "/usage-limits" where the MC knows its limits. Never its
+   * "/clear": that would end a session HAL-C2 still takes to be running.
+   */
+  const providerCommands = (provider: ServerProvider | undefined) =>
+    (
+      withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
+    ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
   /** The provider behind the model the next turn runs on. */
   const activeProvider = () =>
     providers.find((candidate) => candidate.instanceId === activeModel()?.instanceId);
@@ -1632,6 +1681,7 @@ export function createComposer(options: ComposerOptions): Composer {
     };
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
+    const freshNotice = startsFresh(key) ? "The next message starts a fresh session" : null;
     chromeParts = {
       question: question ? question.visibleOptions + 4 : 0,
       attachments: attachments.length === 0 ? 0 : options.inlineImages ? 4 : 1,
@@ -1641,7 +1691,8 @@ export function createComposer(options: ComposerOptions): Composer {
         noticeLines.length +
         (childRequest ? 1 : 0) +
         (fallback ? fallback.lines.length + 1 : 0) +
-        limitLines.length,
+        limitLines.length +
+        (freshNotice ? 1 : 0),
       references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
@@ -1754,6 +1805,7 @@ export function createComposer(options: ComposerOptions): Composer {
       childRequest: childRequest ?? null,
       fallback,
       limitLines,
+      freshNotice,
       chromeRows,
     };
   };
@@ -3626,6 +3678,10 @@ export function createComposer(options: ComposerOptions): Composer {
       saveQueuedEdit(detail.id, key, draft);
       return;
     }
+    if (typed.toLowerCase() === `/${FRESH_COMMAND.name}` && canStartFresh()) {
+      armFresh(key);
+      return;
+    }
     if (resumeUnderWay(detail.id)) return;
     // The machine it is leaving would refuse the message: the draft waits for the thread.
     const moving = rowOf(detail.id)?.moving;
@@ -3682,8 +3738,11 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Sending reply…", "busy");
     publish();
     // A message sent while approvals wait redirects the agent: they are declined first, and it
-    // steers the turn that waited on them. "Queue message" leaves them to be answered.
-    const declined = dispatchMode === "queue" ? null : (options.declineApprovals?.() ?? null);
+    // steers the turn that waited on them. "Queue message" leaves them to be answered, and so
+    // does a fresh session: it starts once the turn has ended.
+    const startOver = startsFresh(key);
+    const declined =
+      dispatchMode === "queue" || startOver ? null : (options.declineApprovals?.() ?? null);
     void track(
       sendOnPick(detail, pick, "send", declined, (selection, base) =>
         client.sendReply(
@@ -3694,6 +3753,7 @@ export function createComposer(options: ComposerOptions): Composer {
           context,
           base,
           declined ? "steer" : dispatchMode,
+          ...(startOver ? [true] : []),
         ),
       ).then(
         () => {
@@ -3701,6 +3761,7 @@ export function createComposer(options: ComposerOptions): Composer {
           // another thread) still shows: "Reply sent." does not hide it.
           const { status: said, statusKind: kind } = store.getState();
           replyPending = false;
+          if (startOver) fresh.delete(key);
           rememberModel(threadModel(detail));
           // Clear only what was sent; text typed while sending stays.
           setDraft(key, (current) => withoutSent(current, submitted));
@@ -4141,6 +4202,7 @@ export function createComposer(options: ComposerOptions): Composer {
       else page.leave();
       return;
     }
+    if (dismissFresh()) return;
     const detail = selectedDetail();
     if (detail && isWorking(detail)) interrupt();
   };
@@ -4425,7 +4487,7 @@ export function createComposer(options: ComposerOptions): Composer {
       foldersAsked.set(folder, { reading: true, kept: false, stands: Infinity });
       const own =
         trigger === "/" && !midLine
-          ? (withUsageLimitsCommands([entry], usageSources)[0]?.slashCommands ?? []).length > 0
+          ? providerCommands(entry).length > 0
           : (entry.skills ?? []).some((skill) => skill.enabled);
       const waits = !own && !hasFolder(entry, cwd);
       const key = target();
@@ -4485,8 +4547,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     if (trigger === "/") {
       // A provider whose limits the MC knows also answers "/usage-limits" (here, not in a turn).
-      const commands =
-        withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? [];
+      const commands = [...providerCommands(provider), ...(canStartFresh() ? [FRESH_COMMAND] : [])];
       if (commands.length === 0) return;
       pick({
         title: "commands",
@@ -4499,6 +4560,10 @@ export function createComposer(options: ComposerOptions): Composer {
         onChoose: (name) => {
           // Answered here and takes no arguments: picking it is running it.
           const key = target();
+          if (name === FRESH_COMMAND.name && key !== null && canStartFresh()) {
+            armFresh(key);
+            return;
+          }
           if (name === USAGE_LIMITS_COMMAND.name && provider && key !== null && !newDraft) {
             showLimits(key, provider);
             return;
@@ -4813,6 +4878,9 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.fallback.dismiss":
         dismissFallback();
+        return true;
+      case "composer.fresh.dismiss":
+        dismissFresh();
         return true;
       case "composer.notice.allowHost":
         allowHost();
@@ -5139,6 +5207,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const asked = detail && !newDraft && !page ? childRequestOf(detail.id) : undefined;
       return {
         fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
+        startsFresh: startsFresh(target()),
         newDraft: newDraft !== null,
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,
