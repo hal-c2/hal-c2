@@ -3,7 +3,8 @@ defmodule HalC2.MergeBackRefusalPropTest do
   The law `HalC2.Orchestration.Fork.refusal/3` promises: a parent takes a fork's
   merge-back only while it is there, has no run on its way (queued, being prepared,
   starting, running, or finished by its provider and not yet settled) and holds no
-  merge from another fork that a run has not used yet (upstream #23554, #26901). A
+  merge from another fork that a run has not used yet (upstream #23554, #26901), nor one
+  whose run surely never got it to its agent (hal-c2#4201). A
   newer merge from the same fork is taken: it supersedes its own. A plain `forall`:
   the decision is pure over the parent's state.
 
@@ -28,10 +29,17 @@ defmodule HalC2.MergeBackRefusalPropTest do
              {oneof([:there, :deleted, :unknown]), list(run()), list(transfer())} do
       expected =
         cond do
-          parent != :there -> "Thread t1 was not found."
-          Enum.any?(runs, &match?({:going, _}, &1)) -> idle()
-          Enum.any?(transfers, &(&1 == {:merge_back, "f2", :pending})) -> other()
-          true -> nil
+          parent != :there ->
+            "Thread t1 was not found."
+
+          Enum.any?(runs, &match?({:going, _}, &1)) ->
+            idle()
+
+          Enum.any?(transfers, &match?({:merge_back, "f2", s} when s in [:pending, :lost], &1)) ->
+            other()
+
+          true ->
+            nil
         end
 
       actual = Fork.refusal(state(parent, runs, transfers), "t1", "f1")
@@ -54,10 +62,11 @@ defmodule HalC2.MergeBackRefusalPropTest do
   defp run, do: oneof([{:going, oneof(@going)}, {:settled, oneof(@settled)}])
 
   # Whose transfer it is (this fork f1, another fork f2, or the fork the parent came
-  # from) and whether a run has used it.
+  # from) and whether a run has used it, or took it and never got it to its agent.
   defp transfer do
     oneof([
-      {:merge_back, oneof(["f1", "f2"]), oneof([:pending, :consumed, :superseded, :failed])},
+      {:merge_back, oneof(["f1", "f2"]),
+       oneof([:pending, :consumed, :lost, :superseded, :failed])},
       {:fork, "t0", oneof([:pending, :consumed])}
     ])
   end
@@ -74,6 +83,12 @@ defmodule HalC2.MergeBackRefusalPropTest do
       for {{_, status}, i} <- Enum.with_index(runs, 1),
           do: {"run", "run-#{i}", %{"id" => "run-#{i}", "status" => status}}
 
+    took =
+      for {id, unsent} <- [{"run-used", false}, {"run-lost", true}],
+          do:
+            {"run", id,
+             %{"id" => id, "ordinal" => 0, "status" => "interrupted", "unsent" => unsent}}
+
     transfer_entities =
       for {{type, source, status}, i} <- Enum.with_index(transfers, 1),
           do:
@@ -83,10 +98,11 @@ defmodule HalC2.MergeBackRefusalPropTest do
                "type" => to_string(type),
                "sourceThreadId" => source,
                "targetThreadId" => "t1",
-               "status" => to_string(status)
+               "status" => to_string(if status == :lost, do: :consumed, else: status),
+               "targetRunId" => %{consumed: "run-used", lost: "run-lost"}[status]
              }}
 
-    (thread ++ run_entities ++ transfer_entities)
+    (thread ++ took ++ run_entities ++ transfer_entities)
     |> Enum.with_index(1)
     |> Enum.reduce(StreamState.new(), fn {{kind, id, entity}, seq}, state ->
       StreamState.apply_event(state, %{seq: seq, kind: kind, entity: id, patch: %{"s" => entity}})

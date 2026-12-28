@@ -40,6 +40,12 @@ sload model-checker
 --- it, or goes on in a conversation that began before it. It is refused, or held when
 --- queued, while background work runs in the conversation it would end, as is a later
 --- run that would end one from before it. `bound(false)` switches that boundary off.
+---
+--- With `forked(Back, Told)` a fork is merged back once, while no run is in progress. The
+--- next run that sends words takes its work along (`brings`). Back: a run that ended
+--- before its prompt left puts it back for the next one (hal-c2#4201). Told: what a run
+--- was handed of it is part of that run, wherever a later handoff covers the run. Its size
+--- is not counted: the MC cuts it to the room the rest leaves.
 
 mod PROVIDER-HANDOFF is
   protecting NAT .
@@ -119,12 +125,19 @@ mod PROVIDER-HANDOFF is
   op since : Nat -> Item [ctor] .
   op bound : Bool -> Item [ctor] .
 
+  --- A fork to be merged back; its merged work with the run that took it (0 while it
+  --- waits) and the switches; a prompt that brings it; a conversation that was given it.
+  op forked : Bool Bool -> Item [ctor] .
+  op merge : Nat Bool Bool -> Item [ctor] .
+  op brings : Nat -> Item [ctor] .
+  op given : Prov Nat -> Item [ctor] .
+
   op empty : -> Conf [ctor] .
   op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
   op {_} : Conf -> Sys [ctor] .
 
   vars N N' Q M E G K I L U Z S W F B : Nat .
-  vars MK RM FR KY QU BS SI NEW BG : Bool .
+  vars MK RM FR KY QU BS SI NEW BG BK TD : Bool .
   vars P P' : Prov .
   vars KN CV R : Runs .
   var C : Conf .
@@ -263,6 +276,36 @@ mod PROVIDER-HANDOFF is
   op leave : Prov Nat Conf -> Conf .
   ceq leave(P, N, bg(P', true) share C) = bg(P', false) share orphan(N) C if P =/= P' .
   eq leave(P, N, C) = C [owise] .
+
+  rl [merge] : { next(N) idle forked(BK, TD) C } => { next(N) idle merge(0, BK, TD) C } .
+
+  --- Planning run N takes the merged work that waits, and hands on what run M was given of
+  --- it where the handoff covers M: every run since the one through which the conversation
+  --- held the thread (G, 0 for a new one). Either way the run carries something, so it
+  --- leaves its mark.
+  op bringing : Nat Conf -> Bool .
+  eq bringing(N, brings(N) C) = true .
+  eq bringing(N, C) = false [owise] .
+  ceq { prompt(N, P, K, NEW, CV, Z) mc(P, I, N, E, Q, G) merge(M, BK, TD)
+        cfg(MK, RM, FR, KY, QU, BS, SI) C }
+    = { prompt(N, P, K, NEW, CV, Z) mc(P, I, N, if MK then N else E fi, Q, G) brings(N)
+        merge(if M == 0 then N else M fi, BK, TD) cfg(MK, RM, FR, KY, QU, BS, SI) C }
+    if not bringing(N, C) /\ (M == 0 or (TD and M =/= N and M > G and M >= reach(C))) .
+
+  --- The conversation that took the prompt has it; a prompt that never arrived gave
+  --- it to none.
+  op took : Nat Conf -> Bool .
+  eq took(N, conv(P, K, N ; KN, U) C) = true .
+  eq took(N, C) = false [owise] .
+  eq { brings(N) conv(P, K, N ; KN, U) C } = { conv(P, K, N ; KN, U) given(P, K) C } .
+  ceq { brings(N) C } = { C } if not inflight(N, C) /\ not took(N, C) .
+
+  --- Run N ended before its prompt left. Not put back, the work is spent on it, and no
+  --- history tells it: that leaves out what never reached the run's agent.
+  op untake : Nat Conf -> Conf .
+  eq untake(N, merge(N, true, TD) C) = merge(0, true, TD) C .
+  eq untake(N, merge(N, false, TD) C) = merge(N, false, false) C .
+  eq untake(N, C) = C [owise] .
 
   --- The run resumes the provider's conversation with what it has not seen. With nothing
   --- to hand over the provider makes room itself (it compacts), so only a handoff needs it.
@@ -449,10 +492,11 @@ mod PROVIDER-HANDOFF is
   --- that the run never started: the conversation is as the run found it, so its mark goes,
   --- the provider's place goes back to the run through which the mark said the
   --- conversation held the thread, and what the run would have sent takes no room. It
-  --- happens at most as often as the faults allow, which bounds the search.
+  --- happens at most as often as the faults allow, which bounds the search. Merged work it
+  --- took waits for the next run.
   rl [unsent] : { next(N) active(N, P, S) prompt(N, P, K, NEW, CV, Z) pturn(N, P, Z)
                  mc(P, I, Q, M, E, G) faults(s F) C }
-    => { next(s N) idle faults(F) C
+    => { next(s N) idle faults(F) untake(N, C)
          mc(P, I, if M == N then G else Q fi, clear(M, N), E, G) } .
 
   --- A run fails or is stopped with its runtime alive, or its runtime crashes. A prompt
@@ -492,8 +536,25 @@ mod PROVIDER-HANDOFF is
     if N' < edge(C) /\ N >= edge(C) /\ not own(N, P, C) .
   eq leaked({ C }) = false [owise] .
 
+  --- An agent answers a run in a conversation that was never given the merged work an
+  --- earlier run, or this one, took; or a conversation was given it twice.
+  op unmerged : Sys -> Bool .
+  ceq unmerged({ working(N, P, K) merge(M, BK, TD) C }) = true
+    if M =/= 0 /\ M <= N /\ M >= edge(C) /\ not own(N, P, C) /\ not has(P, K, C) .
+  eq unmerged({ C }) = false [owise] .
+  op has : Prov Nat Conf -> Bool .
+  eq has(P, K, given(P, K) C) = true .
+  eq has(P, K, C) = false [owise] .
+  op twice : Sys -> Bool .
+  eq twice({ given(P, K) given(P, K) C }) = true .
+  eq twice({ C }) = false [owise] .
+
   op unsafe : Sys -> Bool .
   eq unsafe(T:Sys) = lost(T:Sys) or overflow(T:Sys) or orphaned(T:Sys) or leaked(T:Sys) .
+
+  --- Of a thread a fork is merged back into. Apart from unsafe, whose searches have none.
+  op mislaid : Sys -> Bool .
+  eq mislaid(T:Sys) = unsafe(T:Sys) or unmerged(T:Sys) or twice(T:Sys) .
 
   op waiting : Conf -> Bool .
   eq waiting(todo(N, S) C) = true .

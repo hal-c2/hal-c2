@@ -52,6 +52,10 @@ defmodule HalC2.ProviderHandoffProofTest do
   #     it, a sent run is refused and a queued one holds the queue until that work ends.
   #   - Without the boundary a fresh session leaves, a later run on the other provider
   #     brings back what came before it: its transcript, or its own older conversation.
+  #   - Work merged back from a fork that is spent on a run whose prompt never left is lost
+  #     to every agent (#4201), so it waits for the next run. Where the history of the run
+  #     that brought it does not tell it, the other provider's conversation, or a new one,
+  #     answers without it.
   @provider "the provider's side; the MC sees it only through prompts, confirmations and reports"
   @handoff "what a prompt carries; the model counts it by size, not by text"
   @history "what of the thread fits a size; pure, its laws in handoff_history.maude and prop/hal_c2/handoff_history_prop_test.exs"
@@ -72,6 +76,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.plan/6" =>
         ~w(resume restart resend busy refuse fresh? mark overfull unsent old),
       "HalC2.Orchestration.Handoff.fresh_session/6" => ~w(restart left-busy hold cut new?),
+      "HalC2.Orchestration.Handoff.merges_waiting/2" => ~w(untake brings),
       "HalC2.Orchestration.Handoff.before_fresh?/3" => "old",
       "HalC2.Orchestration.Handoff.room/3" => ~w(occ reserve unsent never-start),
       "HalC2.Orchestration.Handoff.background?/3" => ~w(busy left),
@@ -94,7 +99,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.bare_resume?/1" =>
         "a Resume of the user's own stop, which no run here is; prop/hal_c2/resume_prop_test.exs holds when it is taken and what the provider gets",
       "HalC2.Orchestration.Handoff.fresh_refusal/1" =>
-        "refuses a fresh session while a fork or a merge back waits for the thread's next message, which no run here has",
+        "refuses a fresh session while a fork or a merge back waits for the thread's next message; no fork here is merged back with one, and prop/hal_c2/handoff_delta_prop_test.exs checks it",
       "HalC2.Orchestration.Handoff.legacy_summary/1" => @handoff,
       "HalC2.Orchestration.Handoff.history/2" => @history,
       "HalC2.Orchestration.Handoff.select/2" => @history,
@@ -181,6 +186,8 @@ defmodule HalC2.ProviderHandoffProofTest do
         "a wake with no conversation to wake; the model sends nothing, where Orchestration hands a command the thread",
       "wake-in" =>
         @provider <> ": it takes a wake into its conversation, which adds nothing to it",
+      "merge" =>
+        "the user merges a fork back (HalC2.Orchestration.Fork.merge_back/3), which waits for no run to be in progress",
       "settle" => @provider <> ": background work it started ends",
       "unhold" => "the user resumes a queue held for background work once that work has ended",
       "drop" => "a prompt lost on the way to the provider",
@@ -197,6 +204,10 @@ defmodule HalC2.ProviderHandoffProofTest do
         "Switching back to the first provider resumes its own conversation",
         "The delta strategy hands over only what the target provider has not seen",
         "Sending to another instance waits for background work on the one the thread left"
+      ],
+      "mc/orchestration/forks-and-merge-back.feature" => [
+        "Merged work whose message never reached its agent goes along with the next one",
+        "An agent that takes a thread over is handed the work merged into it earlier"
       ],
       "threads/fresh-sessions.feature" => [
         "A message sent fresh starts a new provider conversation in the thread",
@@ -288,6 +299,24 @@ defmodule HalC2.ProviderHandoffProofTest do
   test "without its boundary, a later run brings back what came before it", %{proof: proof} do
     init = "bound(false) todo(1, 1) todo(2, 1) new(2) todo(3, 1)"
     assert_reachable(proof, "start(#{@design}, 8, 0, 0, #{init})", "leaked", [])
+  end
+
+  @three "todo(1, 1) todo(2, 1) todo(3, 1)"
+
+  test "work merged back from a fork is in every conversation that answers after it, once",
+       %{proof: proof} do
+    init = "start(#{@design}, 8, 2, 0, #{@three} forked(true, true))"
+    refute_reachable(proof, init, "mislaid", [])
+  end
+
+  test "merged work spent on a run whose prompt never left is lost", %{proof: proof} do
+    init = "start(#{@design}, 8, 1, 0, #{@three} forked(false, true))"
+    assert_reachable(proof, init, "unmerged", [])
+  end
+
+  test "merged work no history tells never reaches the next provider", %{proof: proof} do
+    init = "start(#{@design}, 8, 0, 0, #{@three} forked(true, false))"
+    assert_reachable(proof, init, "unmerged", [])
   end
 
   # Run 2 would end the conversation run 1's background work runs in; run 3 would too,
