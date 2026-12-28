@@ -510,6 +510,21 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     context
   end
 
+  step "the change totals say there are too many untracked files to count", context do
+    source = source(context, "working-tree")
+    refute Map.has_key?(source, "files")
+    assert source["tooManyUntracked"] == true
+    # Only the working tree has untracked files.
+    refute Map.has_key?(source(context, "branch-range"), "tooManyUntracked")
+
+    # Listed whole, they are counted and the totals are back.
+    World.put_app_env(:review_untracked_listing_max, 1024 * 1024)
+    counted = source(review(context), "working-tree")
+    refute Map.has_key?(counted, "tooManyUntracked")
+    assert Enum.count(counted["files"], &(&1["path"] =~ "node_modules/")) == 20
+    context
+  end
+
   step "{string} is a sparse checkout that leaves out the folder {string}",
        %{args: [_project, folder]} = context do
     World.commit!(
