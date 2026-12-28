@@ -57,6 +57,9 @@ defmodule HalC2.Devices.ToolVersions do
     end
   end
 
+  @doc "Whether `version` is the name of a version, and so of a folder a tool can be in."
+  def version?(version), do: is_binary(version) and version =~ @version
+
   @doc "Whether `version` is completely installed in `root`."
   def complete?(root, entry, version), do: complete(root, entry, version) == {:ok, true}
 
