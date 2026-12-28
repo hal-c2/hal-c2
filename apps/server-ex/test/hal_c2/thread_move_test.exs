@@ -139,6 +139,20 @@ defmodule HalC2.ThreadMoveTest do
     await_wake_started(context, id)
   end
 
+  test "what waits keeps the mode it was sent in where the thread arrives", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    refute HalC2.Streams.get(id, "thread", id)["interactionMode"] == "plan"
+    queue_wake(id, "first", %{"interactionMode" => "plan"})
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    :ok = Machines.on(context, "desktop", HalC2.Streams, :subscribe, [id, self(), nil])
+    await_wake_started(context, id)
+    on = &Machines.on(context, "desktop", HalC2.Streams, :get, [id, &1, &2])
+    %{"interactionMode" => "plan", "rootNodeId" => node} = on.("run", "wake")
+    assert is_binary(node)
+    refute on.("thread", id)["interactionMode"] == "plan"
+  end
+
   # hal-c2#3758: the child's end is told in the caller's stream on the machine it was
   # started on, so a caller that left before it never heard of it.
   test "a thread does not move while a task it delegated goes on", %{context: context} do
@@ -651,7 +665,7 @@ defmodule HalC2.ThreadMoveTest do
   end
 
   # The result of the ended task `task` waits in the queue of `id`.
-  defp queue_wake(id, task) do
+  defp queue_wake(id, task, fields \\ %{}) do
     message = "message:delegate-result:" <> task
 
     {:ok, _} =
@@ -669,15 +683,16 @@ defmodule HalC2.ThreadMoveTest do
          }},
         {"run", "wake",
          %{
-           "s" => %{
-             "id" => "wake",
-             "threadId" => id,
-             "ordinal" => 1,
-             "status" => "queued",
-             "queuePosition" => 1,
-             "userMessageId" => message,
-             "requestedAt" => Entities.now()
-           }
+           "s" =>
+             Map.merge(fields, %{
+               "id" => "wake",
+               "threadId" => id,
+               "ordinal" => 1,
+               "status" => "queued",
+               "queuePosition" => 1,
+               "userMessageId" => message,
+               "requestedAt" => Entities.now()
+             })
          }}
       ])
   end

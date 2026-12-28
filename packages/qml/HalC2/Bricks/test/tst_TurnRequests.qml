@@ -70,6 +70,26 @@ Item {
             compare(sent("composer.question.answer")[0].answers, { q: " hunter " });
         }
 
+        function test_aQueuedMessageSaysTheModeItRunsIn() {
+            const entry = (id, mode) => ({ runId: id, messageId: "m-" + id, text: id, attachments: [], interactionMode: mode });
+            Shell.state = Object.assign({}, Shell.state, {
+                composer: { target: "t1" },
+                turn: {
+                    kind: "thread", threadKey: "t1", approvals: [], questions: [],
+                    queue: [entry("a", "plan"), entry("b", "default"), entry("c", ""),
+                        Object.assign(entry("", "plan"), { messageId: "m-d", pending: true })]
+                }
+            });
+            tryVerify(() => find(requests, "queueMode-a") !== null);
+            compare(find(requests, "queueMode-a").text, "Plan");
+            compare(find(requests, "queueMode-b").text, "Build");
+            compare(find(requests, "queueMode-m-d").text, "Plan");
+            for (const id of ["a", "b", "m-d"])
+                compare(find(requests, "queueMode-" + id).visible, true);
+            // One in the thread's own mode, or that names none, says nothing.
+            compare(find(requests, "queueMode-c").visible, false);
+        }
+
         function test_anotherAnswerShowsAndIsHeldForTheDraft() {
             const field = ask({});
             type(field, "blue ");

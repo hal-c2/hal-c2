@@ -83,10 +83,12 @@ composer/question-answers.feature: The answer button moves on while a question s
 composer/question-answers.feature: The answer button on the last question goes back to one left unanswered
 composer/question-answers.feature: The question panel can be folded away to read the conversation
 composer/question-answers.feature: Undo restores an answer without leaving a second copy
+composer/queue-and-steer.feature: A message is sent in the mode the composer shows
 composer/queue-and-steer.feature: A queued message can be removed on the phone
 composer/queue-and-steer.feature: A queued message cannot be edited while a question is open
 composer/queue-and-steer.feature: A queued message offers to send it now, edit it or remove it
 composer/queue-and-steer.feature: A queued message on a stopped thread is offered to send now
+composer/queue-and-steer.feature: A queued message says the mode it runs in while the thread is in another
 composer/queue-and-steer.feature: A queued message that quotes the agent shows the quoted words
 composer/queue-and-steer.feature: A save that finishes after a newer edit began leaves the newer edit alone
 composer/queue-and-steer.feature: A second save of a queued message waits for the first

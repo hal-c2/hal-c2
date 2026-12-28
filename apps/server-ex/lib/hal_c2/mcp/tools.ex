@@ -15,6 +15,7 @@ defmodule HalC2.Mcp.Tools do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Projection.Timeline
+  alias HalC2.Orchestration.Entities
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -371,7 +372,8 @@ defmodule HalC2.Mcp.Tools do
 
   def call(name, args, caller) do
     if area = area(name) do
-      with {:ok, me} <- caller_row(caller), do: area.run(name, args, Map.put(caller, :row, me))
+      with {:ok, me} <- caller_row(caller),
+           do: area.run(name, args, Map.put(caller, :row, in_turn(me)))
     else
       {:error, "capability_denied", "#{name} is not available on this MC."}
     end
@@ -379,6 +381,29 @@ defmodule HalC2.Mcp.Tools do
 
   defp area(name),
     do: if(name in @implemented, do: __MODULE__, else: Enum.find(@areas, &(name in &1.tools())))
+
+  @doc """
+  `row`, a thread's sidebar row or entity, with the interaction mode its running turn
+  works in: what its agent may do meanwhile, whatever the user has switched the thread to.
+  """
+  def in_turn(%{"id" => id} = row) when is_binary(id), do: Entities.in_run(row, turn(id))
+  def in_turn(row), do: row
+
+  defp turn(id) do
+    id
+    |> stream()
+    |> StreamState.list("run")
+    |> Enum.filter(&(&1["status"] in ~w(preparing starting running waiting)))
+    |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end)
+  end
+
+  @doc """
+  The mode of a message the calling thread `me` sends to thread `id`: plan for its own
+  while it plans, so a turn that only plans starts none that builds; nil, the thread's
+  own mode, for any other.
+  """
+  def own_mode(id, %{"id" => id, "interactionMode" => "plan"}), do: "plan"
+  def own_mode(_id, _me), do: nil
 
   @doc """
   The row an agent outside any thread acts as: no thread of its own, its credential's
@@ -1171,8 +1196,19 @@ defmodule HalC2.Mcp.Tools do
        else: {:error, "capability_denied", message}
   end
 
-  @doc "Refuses a target whose runtime or interaction mode is broader than the caller's."
+  @doc """
+  Refuses a target whose runtime or interaction mode, or that of the turn it runs, is
+  broader than the caller's. A thread is never broader than itself.
+  """
+  def no_escalation(%{"id" => id}, %{"id" => id}) when is_binary(id), do: :ok
+
   def no_escalation(me, target) do
+    target =
+      if me["interactionMode"] == "plan" and target["interactionMode"] == "plan" and
+           target["schedule"] == nil,
+         do: in_turn(target),
+         else: target
+
     cond do
       rank(target["runtimeMode"]) > rank(me["runtimeMode"]) ->
         {:error, "runtime_mode_escalation_denied", above_caller(me, target)}
@@ -1640,7 +1676,7 @@ defmodule HalC2.Mcp.Tools do
         # The stream's modes: the sidebar row trails a change.
         # So is its running turn: a send just after a turn starts steers it.
         with :ok <- no_escalation(sender, thread(id) || row),
-             do: dispatch_message(Map.put(row, "activeRunId", active_run(id)), sender["id"], args)
+             do: dispatch_message(Map.put(row, "activeRunId", active_run(id)), sender, args)
 
       nil ->
         {:error, "thread_not_found", "The thread was not found."}
@@ -1657,14 +1693,14 @@ defmodule HalC2.Mcp.Tools do
     |> Map.get("id")
   end
 
-  defp dispatch_message(row, sender, args) do
+  defp dispatch_message(row, %{"id" => sender_id} = sender, args) do
     # A retry with the same request key names the same message and command, so
     # the command receipt answers it without delivering the message twice.
     key = args["clientRequestId"]
 
     message_id =
       if key,
-        do: "message:mcp:#{sender}:#{key}",
+        do: "message:mcp:#{sender_id}:#{key}",
         else: "message:mcp:" <> HalC2.Environment.uuid4()
 
     active = row["activeRunId"]
@@ -1699,13 +1735,14 @@ defmodule HalC2.Mcp.Tools do
       true ->
         command = %{
           "type" => "message.dispatch",
-          "commandId" => "command:mcp:#{sender}:" <> (args["clientRequestId"] || message_id),
+          "commandId" => "command:mcp:#{sender_id}:" <> (args["clientRequestId"] || message_id),
           "threadId" => row["id"],
           "messageId" => message_id,
-          "senderThreadId" => sender,
+          "senderThreadId" => sender_id,
           "text" => args["message"],
           "attachments" => [],
           "dispatchMode" => mode,
+          "interactionMode" => own_mode(row["id"], sender),
           "createdBy" => "agent",
           "creationSource" => "mcp"
         }

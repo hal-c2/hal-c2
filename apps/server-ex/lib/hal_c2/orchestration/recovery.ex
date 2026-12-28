@@ -1058,6 +1058,8 @@ defmodule HalC2.Orchestration.Recovery do
       "createdBy" => "agent",
       "creationSource" => "server"
     }
+    # What was cut off goes on in the mode it was sent in.
+    |> Map.merge(Map.take(run, ["interactionMode"]))
   end
 
   # A label in a continuation: one line, at most @label_length characters, cut on a

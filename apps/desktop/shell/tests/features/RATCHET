@@ -398,12 +398,14 @@ composer/question-answers.feature: Undo restores an answer without leaving a sec
 composer/queue-and-steer.feature: A held queue is resumed from the composer
 composer/queue-and-steer.feature: A held queue says its messages are safe
 composer/queue-and-steer.feature: A held queue that only waits on the provider can be resumed
+composer/queue-and-steer.feature: A message is sent in the mode the composer shows
 composer/queue-and-steer.feature: A queued message being edited is marked in the queue
 composer/queue-and-steer.feature: A queued message can steer the running turn
 composer/queue-and-steer.feature: A queued message cannot be edited while a question is open
 composer/queue-and-steer.feature: A queued message is listed before the MC confirms it
 composer/queue-and-steer.feature: A queued message offers to send it now, edit it or remove it
 composer/queue-and-steer.feature: A queued message on a stopped thread is offered to send now
+composer/queue-and-steer.feature: A queued message says the mode it runs in while the thread is in another
 composer/queue-and-steer.feature: A queued message that quotes the agent shows the quoted words
 composer/queue-and-steer.feature: A queued message's attachments are listed and open full size
 composer/queue-and-steer.feature: A removal the MC refuses is reported

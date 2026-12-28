@@ -29,6 +29,7 @@ import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
+import { interactionModeLabel } from "../controls.ts";
 import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
@@ -457,6 +458,9 @@ const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
 const SEND_NOW = "⏩ Send now";
 /** Send now during a compaction stops it first, and says so. */
 const SKIP_COMPACTION = "⏩ Skip compaction and send";
+/** Its status: whether the queue is held, and its mode when the thread is in another. */
+const queuedLabel = ({ held, mode }: TuiQueuedMessage) =>
+  `⏸ queued${held ? " · held" : ""}${mode ? ` · ${interactionModeLabel(mode)} mode` : ""}`;
 const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
 const queuedControlsWidth = (queued: TuiQueuedMessage) =>
   Bun.stringWidth(`  ${queued.mustWait ? "" : `${sendNowLabel(queued)} · `}✎ Edit · ✕ Remove`);
@@ -1560,7 +1564,7 @@ function pushFoldable(
     const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
+    const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
     const marker = (message as { steerPending?: boolean }).steerPending
       ? `Waiting for ${ctx.agentName} to take this steer`

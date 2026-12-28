@@ -1205,6 +1205,7 @@ Item {
                                 readonly property bool pending: modelData.pending === true
                                 readonly property bool editing: !pending && requests.composerModel?.editingQueuedRunId === modelData.runId
                                 readonly property bool actionable: !pending && !editing
+                                readonly property string mode: modelData.interactionMode ?? ""
 
                                 Layout.fillWidth: true
                                 implicitWidth: queuedCol.implicitWidth
@@ -1254,6 +1255,18 @@ Item {
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 1
                                                 Accessible.description: queued.editing ? qsTr("Editing queued message") : queued.pending ? qsTr("Saving queued message") : ""
+                                            }
+
+                                            // The mode it was sent in, and runs in, where the thread is
+                                            // now in the other one (#4315).
+                                            Text {
+                                                objectName: "queueMode-" + (queued.pending ? queued.modelData.messageId : queued.modelData.runId)
+                                                visible: queued.mode.length > 0
+                                                text: queued.mode === "plan" ? qsTr("Plan") : qsTr("Build")
+                                                color: requests.muted
+                                                font.family: requests.uiFont
+                                                font.pixelSize: Theme.type.meta.size
+                                                Accessible.name: queued.mode === "plan" ? qsTr("Runs in Plan mode") : qsTr("Runs in Build mode")
                                             }
 
                                             // Steers the running turn; on a stopped thread its own turn
