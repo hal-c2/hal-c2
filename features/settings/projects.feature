@@ -203,7 +203,7 @@ Feature: Projects settings panel
     Then the user is told to keep the project picked while browsing other pages to find more of its settings
 
   # Upstream #14490: Add project hides disconnected environments
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Add project offers only connected environments
     Given one environment is connected and another is switched off in Connections
     When the user starts Add project
@@ -211,14 +211,14 @@ Feature: Projects settings panel
     And with a single connected environment the chooser is skipped
 
   # Upstream #14490: Add project with no connected environment points at Connections
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Add project with no connected environment points at Connections
     Given every environment is switched off
     When the user starts Add project
     Then the user is directed to Connections
 
   # Upstream #14527: start a new project from just a name
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A new project is started from just a name
     Given a connected environment
     When the user chooses New project and types "Pinball Stats"
@@ -242,7 +242,7 @@ Feature: Projects settings panel
     And a warning says why the first commit failed
 
   # Upstream #14527: start a new project from just a name
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: The new project name step names the machine
     Given more than one environment is connected
     When the user opens the New project name step
@@ -250,14 +250,14 @@ Feature: Projects settings panel
     And switching machine keeps the typed name
 
   # Upstream #14527: start a new project from just a name
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A new project can also be published as a private repository
     Given GitHub is signed in
     When the user creates a new project with "Create private repository on GitHub" on
     Then the repository is published after the project is created
 
   # Upstream #18901: Cmd+Enter creates the project while an option is highlighted
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: mod+Enter creates the new project while an option is highlighted
     Given the user typed a name in the New project step
     And "Create private repository on GitHub" is highlighted
@@ -267,7 +267,7 @@ Feature: Projects settings panel
     But pressing Enter alone toggles the highlighted option
 
   # Upstream #17860: a new project can be published to any ready host
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: A new project can be published to any ready host
     Given GitHub and GitLab are both signed in
     When the user creates a new project with publishing on
@@ -275,7 +275,7 @@ Feature: Projects settings panel
     And the repository is published to the chosen host, and the messages name it
 
   # Upstream #17860: only hosts that can say where the repository goes are offered
-  @backlog @shared @mobile @priority-low
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-low
   Scenario Outline: A host is offered for a new project only when it can say where the repository goes
     Given <host> is signed in <how>
     When the user creates a new project with publishing on

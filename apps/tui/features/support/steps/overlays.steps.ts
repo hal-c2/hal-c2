@@ -17,7 +17,8 @@ import {
 } from "../design.ts";
 import { chooseCommand, contextMenu, palette } from "../threadUi.ts";
 import { findObject, geometry, pressKey, resize, settle, snapshot, type World } from "../world.ts";
-import { chooseSource } from "./projects.steps.ts";
+import { highlight } from "./new-projects.steps.ts";
+import { chooseSource, flow } from "./projects.steps.ts";
 
 type Colour = keyof typeof THEME;
 const colour = (name: string) => {
@@ -278,7 +279,9 @@ step("the pointer moves over {string}", async (ctx: World, label: string) => {
   await settle(ctx);
 });
 
+// In a menu, under the pointer; while adding a project, an option the keys walk to.
 step("{string} is highlighted", async (ctx: World, label: string) => {
+  if (flow(ctx).open) return highlight(ctx, `[ ] ${label}`);
   expect(menuItems(ctx).find((item) => item.active)?.label).toBe(label);
   const { cells } = await menuRow(ctx, label);
   expect(cells[0]!.text).toBe("▸");

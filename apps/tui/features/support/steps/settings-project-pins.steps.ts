@@ -187,7 +187,7 @@ step(
   "the user adds the folder of {string} as a project from the command palette, the phone or the desktop",
   async (ctx: World, title: string) => {
     expect(await pickers(ctx)).toEqual(inEveryPicker(["shop", "shop"]));
-    await addLocalFolder(ctx, projectNamed(ctx, title).workspaceRoot);
+    await addLocalFolder(ctx, projectNamed(ctx, title).workspaceRoot, HERE);
   },
 );
 
