@@ -337,13 +337,21 @@ Feature: Picking, switching and creating branches
 
   # Upstream #29908: in a project that is a subfolder of its repository, picking the checkout's own
   # branch moved the thread to the repository root as a worktree.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Picking a branch in a subfolder project keeps the thread in the project folder
     Given the project "app" is the folder "packages/app" inside the repository "shop"
     And a thread of "app" works in the project folder, which is on "main"
     When the user picks "main" from the thread's branches
     Then the thread still works in "packages/app" and not in a worktree
     And its agent and terminal keep running there
+
+  # The way back: git names the project's checkout by the repository's top folder there too.
+  @shared @priority-high
+  Scenario: A thread in a worktree goes back to its subfolder project
+    Given the project "app" is the folder "packages/app" inside the repository "shop"
+    And a thread of "app" works in a worktree on "feature/tax", and the project folder is on "main"
+    When the user picks "main" from the thread's branches
+    Then the thread works in "packages/app" again and not in a worktree
 
   @desktop @mobile @backlog-mobile
   Scenario: The thread's branch follows the checkout

@@ -312,3 +312,5 @@ threads/sidebar-list.feature:Threads on an offline environment are still listed
 threads/sidebar-list.feature:A thread row's time keeps clear of a long title at large text
 threads/sidebar-list.feature:A thread's status has a spoken name
 source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project
+source-control/refs-and-branches.feature:A thread in a worktree goes back to its subfolder project
+source-control/refs-and-branches.feature:Picking a branch in a subfolder project keeps the thread in the project folder

@@ -3510,8 +3510,10 @@ source-control/push-pull-and-default-branch.feature: Pushing a branch that track
 source-control/push-pull-and-default-branch.feature: With nothing to commit the confirmation does not offer a new branch
 source-control/refs-and-branches.feature: A long list says how much is hidden
 source-control/refs-and-branches.feature: A switch that fails keeps the branch and says why
+source-control/refs-and-branches.feature: A thread in a worktree goes back to its subfolder project
 source-control/refs-and-branches.feature: Copying the branch name
 source-control/refs-and-branches.feature: Creating a branch from the search text
+source-control/refs-and-branches.feature: Picking a branch in a subfolder project keeps the thread in the project folder
 source-control/refs-and-branches.feature: Scrolling to the end loads more branches
 source-control/refs-and-branches.feature: Searching narrows the branch list
 source-control/refs-and-branches.feature: Switching to a local branch
