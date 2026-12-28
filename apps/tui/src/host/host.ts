@@ -1488,6 +1488,7 @@ export function createHost(options: HostOptions): Host {
       return chord === null ? null : chordHint(chord);
     },
     question: () => threadView.question(),
+    childQuestion: () => threadView.childQuestion(),
     declineApprovals: () => threadView.declineApprovals(),
     answers: {
       files: threadView.answerFiles,

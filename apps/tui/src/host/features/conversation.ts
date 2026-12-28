@@ -6,16 +6,18 @@ import { clip, oneLine, plainLines } from "../../format.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
+import { isSafeLink, linkDestination } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /**
  * `[the cart](src/cart.ts#L42)`, whose line may be missing, or `src/cart.ts:42`,
- * `./lib/a.test.tsx:7:3`: a path with an extension, then a line.
+ * `./lib/a.test.tsx:7:3`: a path with an extension, then a line. In `[it](<my notes.md#L7>)`
+ * the path may hold anything.
  */
 const FILE_REFERENCE =
-  /\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#(?:L(\d+))?[^)]*)?\)|(?<![\w/.-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+):(\d+)/g;
+  /\]\(<(?![A-Za-z][A-Za-z0-9+.-]+:|[\\/]{2})([^<>\n#]+)(?:#(?:L(\d+))?[^<>\n]*)?>\)|\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#(?:L(\d+))?[^)]*)?\)|(?<![\w/.-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+):(\d+)/g;
 
 export interface FileReference {
   readonly path: string;
@@ -23,13 +25,27 @@ export interface FileReference {
   readonly line: number | null;
 }
 
+/** The path a link's destination names, or null for one that is not safe to ask for. */
+function linkedPath(destination: string): string | null {
+  const read = linkDestination(destination);
+  let path = read;
+  try {
+    path = decodeURIComponent(read);
+  } catch {
+    // A `%` that encodes nothing is the file's own.
+  }
+  return isSafeLink(path) ? path : null;
+}
+
 /** The file locations a message names, in order, each once. */
 export function fileReferences(text: string): FileReference[] {
   const seen = new Set<string>();
   const references: FileReference[] = [];
   for (const match of text.matchAll(FILE_REFERENCE)) {
-    const path = (match[1] ?? match[3])!.replace(/^\.\//, "");
-    const line = match[2] ?? match[4];
+    const named = match[1] === undefined ? (match[3] ?? match[5])! : linkedPath(match[1]);
+    if (named === null) continue;
+    const path = named.replace(/^\.\//, "");
+    const line = match[2] ?? match[4] ?? match[6];
     const key = `${path}:${line ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);

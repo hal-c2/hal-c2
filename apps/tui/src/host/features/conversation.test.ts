@@ -29,8 +29,20 @@ describe("fileReferences", () => {
     ]);
   });
 
+  it("reads the path a bracketed destination encodes", () => {
+    expect(
+      fileReferences("[a](<my notes/100%25 %231%3F a&amp;copy;.md#L7>), [b](<50% off.txt>)"),
+    ).toEqual([
+      { path: "my notes/100% #1? a&copy;.md", line: 7 },
+      { path: "50% off.txt", line: null },
+    ]);
+  });
+
   it("leaves out URLs and bare paths without a line", () => {
     expect(fileReferences("Read [it](https://example.com/a.md) and README.md")).toEqual([]);
+    expect(
+      fileReferences("[a](<https://example.com/a.md#L1>) [b](<//host/a.md>) [c](<%2F/host/a.md>)"),
+    ).toEqual([]);
   });
 });
 

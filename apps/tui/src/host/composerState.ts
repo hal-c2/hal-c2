@@ -62,6 +62,7 @@ import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
+  drawnMessageText,
   type TuiQueuedMessage,
   type TuiThreadExtras,
   type TuiThreadShell,
@@ -219,6 +220,8 @@ export interface ComposerOptions {
   readonly keyName?: KeyNameOf;
   /** Pins a project from its row in a picker. */
   readonly pinning?: ProjectPinning;
+  /** What a subagent of the open thread asks, and whether the composer shows it. */
+  readonly childQuestion?: () => { readonly text: string; readonly open: boolean } | null;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => {
     readonly visibleOptions: number;
@@ -426,11 +429,15 @@ export interface TuiComposerState {
   readonly notice: string | null;
   /** The notice wrapped to the composer, one entry per row. */
   readonly noticeLines: ReadonlyArray<string>;
-  /** A subagent waits on the user: what for, and what opens its thread (`thread.open` of `key`). */
+  /**
+   * A subagent waits on the user: what for, and the button that answers its question here, or
+   * opens its thread. Null while its question is open in the composer.
+   */
   readonly childRequest: {
     readonly text: string;
     readonly open: string;
-    readonly key: string;
+    readonly action: "userInput.reopen" | "thread.open";
+    readonly payload: { readonly key: string };
   } | null;
   /**
    * The new thread starts on the fallback model because the default is out of usage: the
@@ -1250,8 +1257,10 @@ export function createComposer(options: ComposerOptions): Composer {
   const sendingDraft = () => newDraft?.sending === true;
   /** A first message that was not sent, waiting for the draft it goes back into. */
   let unsent: Draft | null = options.kept?.unsent ?? null;
-  /** The threads being made, a draft closed meanwhile included. */
-  /** Of those, the ones without files: under no ids of their own, they cannot be asked for again. */
+  /**
+   * The threads being made without files, a draft closed meanwhile included: under no ids of
+   * their own, they cannot be asked for again.
+   */
   let creating = 0;
   let switchPending = false;
   let draftCount = 0;
@@ -1819,14 +1828,21 @@ export function createComposer(options: ComposerOptions): Composer {
     const fallback = fallbackRows(model, noticeRoom);
     // A subagent of the open thread asks the user something, which only its own thread answers.
     const asked = detail ? childRequestOf(detail.id) : undefined;
-    const childRequest = asked && {
-      text: clip(
-        asked.kind === "approval" ? "A subagent needs approval" : "A subagent needs an answer",
-        noticeRoom,
-      ),
-      open: asked.kind === "approval" ? "Review" : "Answer",
-      key: threadKey(asked.threadId),
-    };
+    const childQuestion = asked ? (options.childQuestion?.() ?? null) : null;
+    const askedOpen = asked?.kind === "approval" ? "Review" : "Answer";
+    const childRequest = asked &&
+      !childQuestion?.open && {
+        text: clip(
+          childQuestion?.text.replace(/\s+/g, " ") ??
+            (asked.kind === "approval"
+              ? "A subagent needs approval"
+              : "A subagent needs an answer"),
+          Math.max(8, noticeRoom - askedOpen.length - 3),
+        ),
+        open: askedOpen,
+        action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
+        payload: { key: threadKey(asked.threadId) },
+      };
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     chromeParts = {
@@ -1948,7 +1964,7 @@ export function createComposer(options: ComposerOptions): Composer {
       context,
       notice,
       noticeLines,
-      childRequest: childRequest ?? null,
+      childRequest: childRequest || null,
       fallback,
       limitLines,
       chromeRows,
@@ -4362,7 +4378,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     const queuedMessages = detail.messages.flatMap((m) => {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
-      return queued ? [{ text: m.text, runId: queued.runId, message: m, queued }] : [];
+      return queued ? [{ runId: queued.runId, message: m, queued }] : [];
     });
     if (kind === "now" && queuedMessages.some((m) => m.queued.mustWait)) {
       store.setStatus("This agent can't take a message until its turn ends.", "info");
@@ -4374,7 +4390,11 @@ export function createComposer(options: ComposerOptions): Composer {
       pick({
         title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
         options: queuedMessages.map((m, at) => ({
-          label: `${at + 1}. ${m.text.split("\n", 1)[0]!.trim().slice(0, 80) || "(no text)"}`,
+          label: `${at + 1}. ${
+            drawnMessageText(m.message).split("\n", 1)[0]!.trim().slice(0, 80) ||
+            (m.message.attachments ?? []).map(({ name }) => name).join(", ") ||
+            "(no text)"
+          }`,
           value: m.runId,
         })),
         onChoose: (runId) => queuedAction({ runId }, kind),
@@ -5768,7 +5788,7 @@ export function createComposer(options: ComposerOptions): Composer {
           };
         }),
     sending: () => replyPending || creating > 0 || uploads.outgoing().length > 0,
-    mustAnswer: () => creating > 0 || (replyPending && direct === null),
+    mustAnswer: () => creating > 0 || savingEdits.size > 0 || (replyPending && direct === null),
     draft: () =>
       newDraft
         ? {

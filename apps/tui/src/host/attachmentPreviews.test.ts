@@ -40,4 +40,25 @@ describe("createAttachmentPreviews", () => {
     await previews.settled();
     expect(previews.get("a", "file").link).toEqual({ state: "ready", url: "https://mc/a?v=2" });
   });
+
+  it("draws an image on its way, and not one that failed or a terminal without images", async () => {
+    const previewsOf = (inlineImages: boolean) =>
+      createAttachmentPreviews({
+        client: {
+          getAttachmentUrl: async () => "https://mc/a",
+          getAttachmentImage: async () => {
+            throw new Error("gone");
+          },
+        } as never,
+        inlineImages,
+        nowMs: () => 0,
+        onChange: () => {},
+      });
+
+    const previews = previewsOf(true);
+    expect(previews.get("a", "image").draws).toBe(true);
+    await previews.settled();
+    expect(previews.get("a", "image").draws).toBe(false);
+    expect(previewsOf(false).get("a", "image").draws).toBe(false);
+  });
 });
