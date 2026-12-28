@@ -35,11 +35,16 @@ Rectangle {
     // A link to one instance (route.target "provider:<environment>/<instance>",
     // the environment empty for the one shown) opens its settings, once its
     // environment has listed what it has; one that is gone is said to be, and
-    // nothing else opens in its place.
+    // nothing else opens in its place. Another environment's is waited for only
+    // while this client knows that environment and the user picks no other.
     readonly property var route: Shell.state.settingsRoute ?? null
     readonly property int targetSeq: route?.targetSeq ?? 0
     property string wanted: ""
+    property string wantedOn: ""
+    // The environment shown until the page has changed to the wanted one.
+    property string wantedFrom: ""
     property bool wantedGone: false
+    readonly property string shownEnvironment: model?.environmentId ?? ""
 
     function openTarget() {
         const target = route?.target ?? "";
@@ -47,20 +52,39 @@ Rectangle {
             return;
         const place = target.slice("provider:".length);
         const slash = place.lastIndexOf("/");
-        const environment = place.slice(0, Math.max(0, slash));
         wantedGone = false;
         wanted = place.slice(slash + 1);
-        if (environment.length > 0 && environment !== model?.environmentId)
-            Shell.dispatch("providerSettings.environment", { id: environment });
+        wantedOn = place.slice(0, Math.max(0, slash));
+        wantedFrom = shownEnvironment;
+        // One this client does not know is not asked for: the page would jump
+        // to it whenever it came.
+        if (wantedOn.length > 0 && wantedOn !== shownEnvironment && (environments.length === 0 || knows(wantedOn)))
+            Shell.dispatch("providerSettings.environment", { id: wantedOn });
         showWanted();
     }
 
+    function knows(environment) {
+        return environments.some(row => row.id === environment);
+    }
+
     function showWanted() {
-        if (wanted.length === 0 || model?.status !== "ready")
+        if (wanted.length === 0 || !model)
             return;
-        const target = route?.target ?? "";
-        const environment = target.slice("provider:".length, Math.max("provider:".length, target.lastIndexOf("/")));
-        const index = environment.length > 0 && environment !== model.environmentId ? -1 : cards.indexOf(wanted);
+        if (wantedOn.length > 0 && wantedOn !== shownEnvironment) {
+            if (wantedFrom.length === 0)
+                wantedFrom = shownEnvironment;
+            const known = knows(wantedOn);
+            // Still on its way, or no environment is read yet.
+            if (known ? shownEnvironment === wantedFrom : model.status === "loading")
+                return;
+            wantedGone = !known;
+            wanted = "";
+            return;
+        }
+        wantedFrom = wantedOn;
+        if (model.status !== "ready")
+            return;
+        const index = cards.indexOf(wanted);
         wantedGone = index < 0;
         if (index >= 0) {
             setConfiguring(wanted, true);
@@ -69,6 +93,8 @@ Rectangle {
         wanted = "";
     }
 
+    // What was said is about the environment it was said on.
+    onShownEnvironmentChanged: wantedGone = false
     onTargetSeqChanged: Qt.callLater(openTarget)
     onModelChanged: if (wanted.length > 0) Qt.callLater(showWanted)
     Component.onCompleted: Qt.callLater(openTarget)

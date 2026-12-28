@@ -503,6 +503,9 @@ settings/providers-panel.feature:A failed provider update says why where the use
 settings/providers-panel.feature:A failed send to the sign-in terminal drops what was still queued
 settings/providers-panel.feature:A failed session or provider operation is reported with its reason
 settings/providers-panel.feature:A limited-support warning on the latest release offers no update
+settings/providers-panel.feature:A link to a provider on another environment opens it there
+settings/providers-panel.feature:A link to a provider on another environment opens it while this machine's are shown
+settings/providers-panel.feature:A link to a provider on an environment this device does not know says it is gone
 settings/providers-panel.feature:A link to a provider opens that instance
 settings/providers-panel.feature:A link to a provider that was removed does not open another account
 settings/providers-panel.feature:A long label still gets a usable instance id
@@ -643,6 +646,7 @@ settings/providers-panel.feature:Emptying a setting field removes it so the defa
 settings/providers-panel.feature:Every built-in model can be disabled or enabled at once
 settings/providers-panel.feature:Favourites come first and hidden models sink to the end
 settings/providers-panel.feature:Moving a model only moves it within its group
+settings/providers-panel.feature:Picking another environment ends a link that is still waiting
 settings/providers-panel.feature:Resetting a provider that is off by default says it will turn off
 settings/providers-panel.feature:Resetting or deleting an instance keeps the user's model preferences
 settings/providers-panel.feature:Successive custom model saves retain earlier edits

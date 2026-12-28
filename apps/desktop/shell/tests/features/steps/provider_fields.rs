@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 
 use super::provider_models::{click_on, on_card, open_card, page, reveal};
 use super::provider_settings::{
-    entry, open_panel, panel, picker_instance, provider, saved_instance, saved_instance_peek,
-    seed_instance, seed_work, show_environment,
+    entry, join_environment, open_panel, panel, picker_instance, provider, saved_instance,
+    saved_instance_peek, seed_instance, seed_work, show_environment,
 };
-use super::settings::{fake_config, publish_providers, save_elsewhere};
+use super::settings::{fake_config, publish_providers, save_elsewhere, send_config};
 use crate::brick::Shown;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
@@ -36,6 +36,10 @@ struct Fields {
     writes: usize,
     /// The instance a followed link names, until the settings open.
     link: String,
+    /// The environment it names: this machine when empty.
+    link_on: String,
+    /// Whether the settings are open already when the link is followed.
+    already_open: bool,
     /// Whether the scenario chose an environment that may go away.
     chose: bool,
 }
@@ -252,10 +256,15 @@ pub fn follow_link(world: &mut World) -> Outcome {
     if instance_id.is_empty() {
         return Ok(());
     }
-    world.part::<Shown>().0 = None;
-    world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
-    world.sync()?;
-    let environment = world.mc.environment_id.clone();
+    if !world.part::<Fields>().already_open {
+        world.part::<Shown>().0 = None;
+        world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
+        world.sync()?;
+    }
+    let mut environment = std::mem::take(&mut world.part::<Fields>().link_on);
+    if environment.is_empty() {
+        environment = world.mc.environment_id.clone();
+    }
     world.dispatch(
         "settings.openResult",
         json!({
@@ -308,11 +317,24 @@ fn editors_open(world: &mut World, ids: &[&str]) -> Outcome<Vec<String>> {
     let brick = page(world)?;
     let mut open = Vec::new();
     for id in ids {
-        if on_card(world, &brick, id, "editor")?.is_some() {
+        // An environment lists its own instances only.
+        if brick.find(world, &format!("provider_{id}"))?.is_some()
+            && on_card(world, &brick, id, "editor")?.is_some()
+        {
             open.push((*id).to_owned());
         }
     }
     Ok(open)
+}
+
+/// The Codex an environment lists, as `the providers of "..." are shown` reads it.
+fn codex_on(environment: &str) -> Value {
+    provider(
+        "codex",
+        "codex",
+        &format!("Codex on {environment}"),
+        Value::Null,
+    )
 }
 
 fn seed_several(world: &mut World) -> Outcome {
@@ -673,6 +695,94 @@ pub fn register(steps: &mut Steps) {
             seed_several(world)?;
             seed_work(world, "Claude Work", Value::Null)?;
             world.part::<Fields>().link = c[0].clone();
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user follows a link to the instance {Q} on {Q}"),
+        |world, c, _| {
+            // The page has this machine's providers when the link comes.
+            seed_several(world)?;
+            open_panel(world)?;
+            world.wait_for_with(
+                |w| panel(w)["status"] == json!("ready"),
+                |w| format!("this machine's providers; the panel is {}", show(&panel(w))),
+            )?;
+            let before = writes(world);
+            let fields = world.part::<Fields>();
+            fields.link = c[0].clone();
+            fields.link_on = c[1].clone();
+            fields.writes = before;
+            Ok(())
+        },
+    );
+    steps.step(
+        "the Providers settings already show this machine's providers",
+        |world, _, _| {
+            seed_several(world)?;
+            open_panel(world)?;
+            world.wait_for_with(
+                |w| {
+                    panel(w)["status"] == json!("ready")
+                        && panel(w)["environmentId"] == json!(w.mc.environment_id)
+                },
+                |w| format!("this machine's providers; the panel is {}", show(&panel(w))),
+            )?;
+            page(world)?;
+            world.part::<Fields>().already_open = true;
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the environment {Q} is connected but has yet to list its providers"),
+        |world, c, _| {
+            world.mc.join_named(&c[0]);
+            world.sync()
+        },
+    );
+    steps.step(&format!("the environment {Q} connects"), |world, c, _| {
+        join_environment(world, &c[0], vec![codex_on(&c[0])]);
+        world.sync()
+    });
+    steps.step(&format!("{Q} lists its providers"), |world, c, _| {
+        let config = json!({"providers": [codex_on(&c[0])], "settings": {}});
+        if let Value::Object(config) = &config {
+            fake_config(&mut world.mc)
+                .elsewhere
+                .insert(c[0].clone(), config.clone());
+        }
+        send_config(&world.mc, &c[0], json!({"t": "config", "config": config}));
+        world.sync()
+    });
+    steps.step("this machine's providers stay shown", |world, _, _| {
+        world.wait_for_with(
+            |w| {
+                panel(w)["environments"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 2)
+            },
+            |w| {
+                format!(
+                    "the other environment to be offered; the panel is {}",
+                    show(&panel(w))
+                )
+            },
+        )?;
+        world.sync()?;
+        let shown = text(&panel(world)["environmentId"]);
+        expect!(shown == world.mc.environment_id, "{shown} is shown");
+        Ok(())
+    });
+    steps.step(
+        "no provider instance is open or said to be gone",
+        |world, _, _| {
+            let open = editors_open(world, &["codex", "claudeAgent"])?;
+            expect!(open.is_empty(), "{} opened", open.join(", "));
+            let brick = page(world)?;
+            expect!(
+                brick.find_visible(world, "providerGone")?.is_none(),
+                "the page says it is gone"
+            );
             Ok(())
         },
     );

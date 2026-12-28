@@ -1000,6 +1000,45 @@ fn a_switch_put_at_its_default_is_stored_no_longer() {
     assert_eq!(card(&hub, "grok")["fields"][0]["value"], "true");
 }
 
+/// A provider's manifest may say what form its secret takes; what was typed
+/// is masked, so the reason must not show it either.
+#[test]
+fn a_refused_secret_is_not_shown_in_its_error() {
+    let mut opencode = provider("opencode", "opencode");
+    opencode["instanceSettings"] = json!([
+        {"key": "apiKey", "label": "API key", "type": "secret", "pattern": "^sk-[a-z]+$"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![opencode], true);
+    let refused = |field: &Json| {
+        assert_eq!(field["control"], "password", "{field}");
+        assert_eq!(
+            field["error"], "API key is not in the form this provider takes.",
+            "the reason must not hold what was typed"
+        );
+    };
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "opencode", "key": "apiKey", "value": "ghp-mistyped"}),
+    );
+    refused(&card(&hub, "opencode")["fields"][0]);
+    assert_eq!(writes(&hub), 0);
+
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch(
+        "providerSettings.wizardDriver",
+        json!({"driver": "opencode"}),
+    );
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Work"}));
+    hub.dispatch("providerSettings.wizardStep", json!({"step": 2}));
+    hub.dispatch(
+        "providerSettings.wizardField",
+        json!({"key": "apiKey", "value": "ghp-mistyped"}),
+    );
+    refused(&page(&hub)["wizard"]["fields"][0]);
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+    assert_eq!(writes(&hub), 0);
+}
+
 #[test]
 fn a_stored_secret_setting_shows_as_stored_and_can_be_cleared() {
     let mut opencode = provider("opencode", "opencode");
@@ -1307,6 +1346,143 @@ fn a_saved_variable_stays_until_the_settings_with_it_come() {
     settle(&hub);
     answer(&hub, "env-1", WRITE, Ok(json!({"version": 5})));
     assert_eq!(variable_names(&hub), Vec::<String>::new());
+}
+
+/// Codex's variables as another client left them, or as a save did.
+fn hear_variables(hub: &Hub, environment: Json, version: i64) {
+    let settings = json!({"providerInstances": {"codex": {
+        "driver": "codex", "environment": environment,
+    }}});
+    send_config(
+        hub,
+        json!({"settings": settings, "providers": [provider("codex", "codex")]}),
+        version,
+    );
+}
+
+fn stored_secret() -> Json {
+    json!({"name": "API_KEY", "value": "", "sensitive": true, "valueRedacted": true})
+}
+
+/// The variables the last write sent.
+fn sent_variables(hub: &Hub) -> Json {
+    written(hub)["providerInstances"]["codex"]["environment"].clone()
+}
+
+/// A save refused as stale reads the settings and writes again: when a newer
+/// one was made meanwhile, it must not put the older rows back.
+#[test]
+fn a_save_tried_again_leaves_a_newer_one_alone() {
+    let (hub, _dir) = opened(json!({}), vec![provider("codex", "codex")], true);
+    hub.dispatch(
+        "providerSettings.addVariable",
+        json!({"instanceId": "codex"}),
+    );
+    row(&hub, 0, json!({"name": "MINE", "value": "old"}));
+    let first = hub.mc.pending_on("env-1", WRITE).unwrap();
+    // Another client saves, so the first write is stale and the next is not.
+    let theirs = json!([{"name": "THEIRS", "value": "1", "sensitive": false}]);
+    hear_variables(&hub, theirs, 2);
+    row(&hub, 0, json!({"value": "new"}));
+    let newer = sent_variables(&hub);
+    assert_eq!(newer[0]["value"], "new");
+    hub.mc.reply(&hub.engine, first, Err(stale()));
+    answer(&hub, "env-1", WRITE, Ok(json!({"version": 3})));
+    hear_variables(&hub, newer.clone(), 3);
+    settle(&hub);
+    assert_eq!(
+        sent_variables(&hub),
+        newer,
+        "the older rows are not written"
+    );
+    assert_eq!(hub.mc.pending_on("env-1", WRITE), None);
+}
+
+/// A stored secret looks the same under a new value, so no settings come to
+/// say it is saved: the page lets go of what was typed all the same.
+#[test]
+fn a_stored_secrets_new_value_leaves_the_page_once_saved() {
+    let (hub, _dir) = codex_with_a_secret();
+    row(&hub, 0, json!({"value": "sk-new"}));
+    assert_eq!(sent_variables(&hub)[0]["value"], "sk-new");
+    answer(&hub, "env-1", WRITE, Ok(json!({"version": 2})));
+    hear_variables(&hub, json!([stored_secret()]), 2);
+    let shown = card(&hub, "codex")["variables"][0].clone();
+    assert_eq!(
+        (&shown["value"], &shown["redacted"]),
+        (&json!(""), &json!(true))
+    );
+}
+
+/// A variable another client removes and adds again is not one removed here.
+#[test]
+fn a_variable_another_client_adds_again_stays() {
+    let theirs = json!([{"name": "THEIRS", "value": "1", "sensitive": false}]);
+    let settings = json!({"providerInstances": {"codex": {
+        "driver": "codex", "environment": theirs,
+    }}});
+    let (hub, _dir) = opened(settings, vec![provider("codex", "codex")], true);
+    let add = || {
+        hub.dispatch(
+            "providerSettings.addVariable",
+            json!({"instanceId": "codex"}),
+        )
+    };
+    add();
+    hear_variables(&hub, json!([]), 2);
+    add();
+    hear_variables(&hub, theirs.clone(), 3);
+    assert_eq!(variable_names(&hub), ["", "", "THEIRS"]);
+    row(&hub, 0, json!({"name": "MINE", "value": "2"}));
+    assert_eq!(sent_variables(&hub)[1], theirs[0]);
+}
+
+/// A renamed secret that waits for its value is not saved, so a variable
+/// another client gives that name is not replaced by it.
+#[test]
+fn a_secret_waiting_for_a_value_does_not_hide_another_clients_variable() {
+    let (hub, _dir) = codex_with_a_secret();
+    row(&hub, 0, json!({"name": "NEW_KEY"}));
+    let theirs = json!({"name": "NEW_KEY", "value": "1", "sensitive": false});
+    hear_variables(&hub, json!([stored_secret(), theirs]), 2);
+    assert_eq!(variable_names(&hub), ["NEW_KEY", "NEW_KEY"]);
+    hub.dispatch(
+        "providerSettings.addVariable",
+        json!({"instanceId": "codex"}),
+    );
+    row(&hub, 2, json!({"name": "MINE", "value": "2"}));
+    let sent = sent_variables(&hub);
+    assert_eq!((&sent[0], &sent[1]), (&stored_secret(), &theirs));
+}
+
+/// Given its own name back, a stored secret is the environment's again: one
+/// another client removed meanwhile is not saved as an empty variable.
+#[test]
+fn a_stored_secret_another_client_removed_is_not_saved_empty() {
+    let (hub, _dir) = codex_with_a_secret();
+    row(&hub, 0, json!({"name": "NEW_KEY"}));
+    row(&hub, 0, json!({"name": "API_KEY"}));
+    hear_variables(&hub, json!([]), 2);
+    assert_eq!(variable_names(&hub), Vec::<String>::new());
+    hub.dispatch(
+        "providerSettings.addVariable",
+        json!({"instanceId": "codex"}),
+    );
+    row(&hub, 0, json!({"name": "MINE", "value": "2"}));
+    assert_eq!(
+        sent_variables(&hub),
+        json!([{"name": "MINE", "value": "2", "sensitive": true}])
+    );
+}
+
+/// Asking for a value again is for a row that points at a secret provider;
+/// a stored secret keeps its own.
+#[test]
+fn a_stored_secret_is_not_emptied_by_asking_for_a_value() {
+    let (hub, _dir) = codex_with_a_secret();
+    row(&hub, 0, json!({"secret": null}));
+    assert_eq!(writes(&hub), 0);
+    assert_eq!(card(&hub, "codex")["variables"][0]["redacted"], true);
 }
 
 /// A desktop paired with nothing has nothing to wait for; one whose

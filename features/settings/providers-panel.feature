@@ -869,6 +869,46 @@ Feature: Providers settings panel
       Then "claudeAgent_work" is shown for editing
 
     @desktop
+    Scenario: A link to a provider on another environment opens it there
+      Given the user is connected to the environments "workstation" and "laptop"
+      And the user follows a link to the instance "codex" on "workstation"
+      When the Providers settings open
+      Then the providers of "workstation" are shown
+      And "codex" is shown for editing
+
+    @desktop
+    Scenario: A link to a provider on another environment opens it while this machine's are shown
+      Given the user is connected to the environments "workstation" and "laptop"
+      And the Providers settings already show this machine's providers
+      And the user follows a link to the instance "codex" on "workstation"
+      When the Providers settings open
+      Then the providers of "workstation" are shown
+      And "codex" is shown for editing
+
+    @desktop
+    Scenario: A link to a provider on an environment this device does not know says it is gone
+      Given the user follows a link to the instance "codex" on "workstation"
+      When the Providers settings open
+      Then the user is told the provider instance is no longer available on this device
+      When the environment "workstation" connects
+      Then this machine's providers stay shown
+      And no other instance is selected or changed
+
+    @desktop
+    Scenario: Picking another environment ends a link that is still waiting
+      Given the environment "workstation" is connected but has yet to list its providers
+      And the environment "laptop" connects
+      And the user follows a link to the instance "codex" on "workstation"
+      And the Providers settings open
+      When the user picks "laptop" in provider settings
+      Then the providers of "laptop" are shown
+      And no provider instance is open or said to be gone
+      When "workstation" lists its providers
+      And the user picks "workstation" in provider settings
+      Then the providers of "workstation" are shown
+      And no provider instance is open or said to be gone
+
+    @desktop
     Scenario: With no providers configured the panel says so
       Given the environment has no provider instances
       When the user opens the Providers settings

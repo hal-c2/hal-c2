@@ -2529,6 +2529,9 @@ settings/providers-panel.feature: A failed provider update says why where the us
 settings/providers-panel.feature: A failed send to the sign-in terminal drops what was still queued
 settings/providers-panel.feature: A failed session or provider operation is reported with its reason
 settings/providers-panel.feature: A limited-support warning on the latest release offers no update
+settings/providers-panel.feature: A link to a provider on another environment opens it there
+settings/providers-panel.feature: A link to a provider on another environment opens it while this machine's are shown
+settings/providers-panel.feature: A link to a provider on an environment this device does not know says it is gone
 settings/providers-panel.feature: A link to a provider opens that instance
 settings/providers-panel.feature: A link to a provider that was removed does not open another account
 settings/providers-panel.feature: A login terminal that has gone says so
@@ -2642,6 +2645,7 @@ settings/providers-panel.feature: Only what the agent supports is offered for na
 settings/providers-panel.feature: Only what the agent supports is offered for native sessions [can list but not resume or load, sessions are listed but cannot be imported]
 settings/providers-panel.feature: Only what the agent supports is offered for native sessions [cannot list sessions, no session list is offered]
 settings/providers-panel.feature: Pasting the final sign-in address when its page does not load
+settings/providers-panel.feature: Picking another environment ends a link that is still waiting
 settings/providers-panel.feature: Pointing an agent's model provider at an API and disabling it
 settings/providers-panel.feature: Pressing sign in twice starts one sign-in
 settings/providers-panel.feature: Registry icons are only fetched from the official registry
