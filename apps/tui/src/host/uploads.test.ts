@@ -17,7 +17,7 @@ import {
   holdUploads,
   type UploadWorld,
 } from "../../features/support/steps/uploads.steps.ts";
-import { shell, thread } from "../../features/support/fakeClient.ts";
+import { shell, thread, withSelection } from "../../features/support/fakeClient.ts";
 import {
   activity,
   approvalRequest,
@@ -211,6 +211,180 @@ describe("a message that waits for its file", () => {
     expect(callsTo(ctx, "approve")).toEqual([]);
     expect([composer(ctx).text, names(ctx)]).toEqual(["review this", ["design.pdf"]]);
     expect(composer(ctx).notice).toContain("Wait for attachments to finish uploading");
+  });
+});
+
+describe("what a message that waits was sent with", () => {
+  const mode = async (ctx: UploadWorld, next: "plan" | "default") => {
+    ctx.host!.dispatch("composer.interactionMode.set", { mode: next });
+    await settle(ctx);
+  };
+  const pick = async (ctx: UploadWorld, model: string) => {
+    ctx.host!.dispatch("composer.model.select", { instanceId: "codex", model });
+    await settle(ctx);
+  };
+  /**
+   * What the MC was asked, in its order. A message names no mode: its turn runs in the
+   * one the thread was last given.
+   */
+  const asked = (ctx: UploadWorld) =>
+    ctx.fake!.calls.flatMap(({ method, args }): unknown[] => {
+      if (method === "sendReply") {
+        const [to, text, , selection] = args as [{ interactionMode: string }, string, 0, any];
+        return [[text, to.interactionMode, selection?.model ?? null]];
+      }
+      if (method === "setInteractionMode") return [`mode ${args[1]}`];
+      if (method === "setRuntimeMode") return [`access ${args[1]}`];
+      if (method === "setThreadModel") return [`model ${(args[1] as { model: string }).model}`];
+      return [];
+    });
+  const kept = (ctx: UploadWorld, threadId = "t1") => {
+    const now = ctx.fake!.currentThread(threadId)!;
+    return [now.interactionMode, now.modelSelection.model];
+  };
+  const planned = () => ({ ...thread(), interactionMode: "plan" as const });
+
+  it("goes in Plan when the user switched to Build while its file uploaded", async () => {
+    const ctx = await start(planned());
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await mode(ctx, "default");
+    expect(composer(ctx).interactionModeLabel).toBe("Build");
+    expect(asked(ctx)).toEqual([]);
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
+    expect(composer(ctx).interactionModeLabel).toBe("Build");
+    expect(kept(ctx)[0]).toBe("default");
+  });
+
+  it("goes in Plan also when it is asked again after a lost connection", async () => {
+    const ctx = await start(planned());
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    ctx.fake!.override("sendReply", async () => {
+      ctx.fake!.emitConnection("reconnecting");
+      throw disconnected();
+    });
+    await endUpload(ctx, done("pending-a"));
+    await mode(ctx, "default");
+    expect(asked(ctx)).toEqual([["review this", "plan", null]]);
+    ctx.fake!.override("sendReply", async () => undefined);
+    await reconnect(ctx, 0);
+    expect(asked(ctx)).toEqual([
+      ["review this", "plan", null],
+      ["review this", "plan", null],
+      "mode default",
+    ]);
+    expect(composer(ctx).interactionModeLabel).toBe("Build");
+  });
+
+  it("goes in its own mode, as does each one behind it", async () => {
+    const ctx = await start(planned());
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "plan it");
+    await mode(ctx, "default");
+    await send(ctx, "build it");
+    await mode(ctx, "plan");
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual([
+      ["plan it", "plan", null],
+      "mode default",
+      ["build it", "default", null],
+      "mode plan",
+    ]);
+    expect([composer(ctx).interactionModeLabel, kept(ctx)[0]]).toEqual(["Plan", "plan"]);
+  });
+
+  it("goes in Plan while another thread is open, whose own mode is left alone", async () => {
+    const ctx = await start(planned());
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await mode(ctx, "default");
+    await open(ctx, "t2");
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual([["review this", "plan", null], "mode default"]);
+    expect(callsTo(ctx, "setInteractionMode").map(({ args }) => args[0])).toEqual(["t1"]);
+    await open(ctx, "t1");
+    expect(composer(ctx).interactionModeLabel).toBe("Build");
+  });
+
+  it("leaves the switch standing when it is taken back", async () => {
+    const ctx = await start(planned());
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await mode(ctx, "default");
+    await chooseCommand(ctx, "Take back the message being sent");
+    await settle(ctx);
+    expect(asked(ctx)).toEqual(["mode default"]);
+    expect([composer(ctx).interactionModeLabel, kept(ctx)[0]]).toEqual(["Build", "default"]);
+  });
+
+  it("comes back when the thread was switched to Build elsewhere", async () => {
+    const ctx = await start(planned());
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await updateThread(ctx, (now) => withSelection(now, { interactionMode: "default" }));
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual([]);
+    expect(composer(ctx).text).toBe("review this");
+    expect(composer(ctx).notice).toBe(
+      "Not sent: This thread is in Build mode now. Check it and send again.",
+    );
+    expect(composer(ctx).interactionModeLabel).toBe("Build");
+  });
+
+  it("goes on the model shown at Enter, and one picked since stands for the next", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await pick(ctx, "gpt-5-codex");
+    expect(asked(ctx)).toEqual([]);
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual([["review this", "default", null], "model gpt-5-codex"]);
+    expect(composer(ctx).selectedModel).toBe("gpt-5-codex");
+    expect(kept(ctx)[1]).toBe("gpt-5-codex");
+  });
+
+  it("carries the user's pick, not a later one, against the revision it was made on", async () => {
+    // An MC that kept the pick to itself: its save was lost, so only the message has it.
+    const ctx = await start();
+    ctx.fake!.override("setThreadModel", () => Promise.reject(new Error("no")));
+    await pick(ctx, "gpt-5-codex");
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await pick(ctx, "gpt-5");
+    await endUpload(ctx, done("pending-a"));
+    const [reply] = callsTo(ctx, "sendReply");
+    expect(reply!.args[3]).toMatchObject({ model: "gpt-5-codex" });
+    expect(reply!.args[5]).toBe(0);
+    expect(composer(ctx).selectedModel).toBe("gpt-5");
+  });
+
+  it("comes back when the thread moved to another model elsewhere", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await updateThread(ctx, (now) =>
+      withSelection(now, { modelSelection: { ...now.modelSelection, model: "gpt-5-codex" } }),
+    );
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual([]);
+    expect(composer(ctx).text).toBe("review this");
+    expect(composer(ctx).notice).toContain("This thread moved to");
+  });
+
+  it("never gives the thread back the access it had", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    ctx.host!.dispatch("composer.runtimeMode.set", { mode: "approval-required" });
+    await settle(ctx);
+    // Lowered at once, not after the message as a mode or a model is.
+    expect(asked(ctx)).toEqual(["access approval-required"]);
+    await open(ctx, "t2");
+    await endUpload(ctx, done("pending-a"));
+    expect(asked(ctx)).toEqual(["access approval-required", ["review this", "default", null]]);
+    expect(ctx.fake!.currentThread("t1")!.runtimeMode).toBe("approval-required");
   });
 });
 

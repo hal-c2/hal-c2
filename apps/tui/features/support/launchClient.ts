@@ -32,6 +32,7 @@ export function launchClient(
 export function clientOver(
   methods: Readonly<Record<string, (payload: never) => unknown>>,
   origin?: string,
+  capabilities: Readonly<Record<string, boolean>> = {},
 ): TuiClient {
   const client = Object.fromEntries(
     Object.entries(methods).map(([method, answer]) => [
@@ -41,7 +42,7 @@ export function clientOver(
   );
   const session = {
     client,
-    initialConfig: Effect.succeed({ environment: { capabilities: {} } }),
+    initialConfig: Effect.succeed({ environment: { capabilities } }),
   };
   const supervisor = Layer.effect(
     EnvironmentSupervisor,

@@ -38,7 +38,10 @@ In the terminal client, run **Attach a file** from the command palette and give 
 path on the machine the terminal runs on; the file is uploaded, so the environment can be
 another machine. A message that still waits for its files can be taken back into the prompt
 with **Take back**, and it comes back by itself, with everything it held, when an upload
-fails.
+fails. It is sent in the mode and on the model you had chosen when you pressed Enter; what
+you switch to while it waits applies from the next message. If the thread's mode or model was
+changed from another client meanwhile, the message comes back for you to check. A change of
+access applies at once, also to a message that waits.
 
 See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
 

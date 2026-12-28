@@ -269,6 +269,34 @@ describe("a file uploaded to the MC", () => {
   });
 });
 
+describe("sendReply", () => {
+  // The turn runs with the thread's own access and mode: a message that waited for its
+  // files cannot bring back what the thread had when it was written.
+  it("Given a thread as it was once, when a reply is sent, then it names no access or mode", async () => {
+    const commands: Record<string, unknown>[] = [];
+    const client = clientOver(
+      {
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: Record<string, unknown>) => {
+          commands.push(command);
+          return {};
+        },
+      },
+      undefined,
+      { serverResolvedCommandContext: true },
+    );
+    await client.sendReply(
+      { id: tid("t1"), runtimeMode: "full-access", interactionMode: "plan" },
+      "review this",
+      [],
+    );
+    expect(commands).toMatchObject([
+      { type: "message.dispatch", threadId: "t1", text: "review this" },
+    ]);
+    expect(Object.keys(commands[0]!)).not.toContain("runtimeMode");
+    expect(Object.keys(commands[0]!)).not.toContain("interactionMode");
+  });
+});
+
 describe("connectionWasLost", () => {
   const unavailable = Object.assign(new Error("laptop is not connected."), {
     name: "EnvironmentRpcUnavailableError",
