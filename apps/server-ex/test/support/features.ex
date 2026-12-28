@@ -203,6 +203,23 @@ defmodule HalC2.Test.Features do
     "The MC's start removes a killed launch's run folder and spares a running one"
   ]
 
+  # One file with scenarios that need no sandbox and some that review in the built-in one.
+  @reviews "features/source-control/agent-code-review.feature"
+  @built_in "the plugin's sandbox backend is the built-in sandbox"
+
+  defp skip_without_sandbox(%{file: @reviews} = feature) do
+    case HalC2.AgentSandbox.Bubblewrap.check() do
+      {:error, reason} ->
+        IO.puts(:stderr, "skipping the built-in sandbox's scenarios of #{@reviews}: #{reason}")
+        skip = &Enum.map(&1, fn scenario -> skip_built_in(scenario) end)
+        rules = Enum.map(feature.rules, &update_in(&1.scenarios, skip))
+        %{feature | scenarios: skip.(feature.scenarios), rules: rules}
+
+      _ ->
+        feature
+    end
+  end
+
   defp skip_without_sandbox(feature) do
     case sandbox_check(feature.file) do
       {:error, reason} ->
@@ -222,6 +239,12 @@ defmodule HalC2.Test.Features do
     else
       skip(feature)
     end
+  end
+
+  defp skip_built_in(scenario) do
+    if Enum.any?(scenario.steps, &String.ends_with?(&1.text, @built_in)),
+      do: skip(scenario),
+      else: scenario
   end
 
   defp skip(tagged), do: %{tagged | tags: ["skip" | tagged.tags]}
