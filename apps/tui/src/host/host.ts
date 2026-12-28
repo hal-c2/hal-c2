@@ -1525,6 +1525,7 @@ export function createHost(options: HostOptions): Host {
     },
     onInterrupt: (turnId) => threadView.turnInterrupted(turnId),
     offline: () => offline(),
+    after,
     nowMs: () => Date.parse(now()),
     environmentId: () => environmentId,
     timestampFormat: () => timestampFormat,

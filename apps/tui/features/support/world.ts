@@ -64,6 +64,8 @@ export interface World extends StepContext {
   connectOnBoot?: boolean;
   /** Extra host options (editor runner, env, local files) set before boot. */
   hostOptions?: Partial<HostOptions>;
+  /** Set at any time: takes what the host asks to run later, for a wait no test can sit out. */
+  later?: NonNullable<HostOptions["after"]>;
   /** Every action the host saw, oldest first. */
   dispatched?: Array<{ action: string; payload: unknown }>;
   /**
@@ -121,6 +123,11 @@ export async function boot(
     // The product default: on. Scenarios about the order the user arranges say
     // "the Working section is off" (threads-working.steps.ts).
     workingSection: memoryWorkingSection(true),
+    after: (ms, run) => {
+      if (ctx.later) return ctx.later(ms, run);
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    },
     ...ctx.hostOptions,
     features: { downloadsDir, ...ctx.hostOptions?.features },
     client: ctx.hostClient ?? fake.client,

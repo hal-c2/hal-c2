@@ -162,6 +162,7 @@ import {
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
@@ -217,6 +218,8 @@ export interface ComposerOptions {
   /** The environment the client is on, for what this device keeps per machine. */
   readonly environmentId?: () => string | null;
   readonly timestampFormat?: () => TimestampFormat;
+  /** Runs `run` after `ms`, returning its cancel; without it a send waits as long as it takes. */
+  readonly after?: (ms: number, run: () => void) => () => void;
   /** Where this device keeps the fallback notices it dismissed (default: this run only). */
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The connection to the environment is lost: nothing can be sent. */
@@ -3694,7 +3697,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const submitNewThread = () => {
     const draft = newDraft;
-    if (!draft || draft.sending) return;
+    if (!draft) return;
+    if (draft.sending) return stillSending();
     if (switchPending) {
       store.setStatus("Wait for the branch switch to finish.", "info");
       return;
@@ -4026,6 +4030,8 @@ export function createComposer(options: ComposerOptions): Composer {
         readonly ids: TuiSendIds;
         readonly startsOver: boolean;
         readonly waited: boolean;
+        /** It is given back when the MC does not answer in time; told of an answer after that. */
+        readonly late?: (taken: boolean) => void;
       };
     },
   ): Promise<void> => {
@@ -4033,6 +4039,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // thread runs then, and a thread whose account cannot run is never moved to another.
     const held = send.reply?.held ?? send.resume?.held ?? holdSend(captured);
     const waited = send.reply?.waited === true;
+    const late = send.reply?.late;
+    const inTime = <T>(answer: Promise<T>, told?: typeof late): Promise<T> =>
+      late && options.after ? answerInTime(options.after, answer, told) : answer;
     const run = async () => {
       const open = selectedDetail();
       const detail = open?.id === captured.id ? open : captured;
@@ -4058,12 +4067,12 @@ export function createComposer(options: ComposerOptions): Composer {
             send.declines && open?.id === captured.id
               ? (options.declineApprovals?.() ?? null)
               : null;
-          await declined;
-          await ownChangesSettled(detail.id);
+          if (declined) await inTime(declined);
+          await inTime(ownChangesSettled(detail.id));
           send.resume?.check();
           if (waited) await readyFor(held, detail);
           sent = held.pick;
-          if (noRevisions && sent) await client.setThreadModel(detail.id, sent.selection);
+          if (noRevisions && sent) await inTime(client.setThreadModel(detail.id, sent.selection));
           // With no pick, one that waited names the model it was sent on, which the MC refuses
           // when the thread was given another in the meantime.
           const unpicked = waited && !sent && held.revision !== undefined;
@@ -4085,7 +4094,7 @@ export function createComposer(options: ComposerOptions): Composer {
             id: detail.id,
             selectionRevision: base ?? lastHeard(detail).selectionRevision,
           });
-        const revision = await client.sendReply(...held.asked);
+        const revision = await inTime(client.sendReply(...held.asked), late);
         answered(revision);
         if (held.by === "send") rememberModel(selection ?? threadModel(detail));
       } catch (error) {
@@ -4123,6 +4132,7 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
     startsOver: boolean,
+    ids: TuiSendIds,
   ) => {
     uploads.hold();
     // Its own from here on: the message after it goes on in the session it starts.
@@ -4133,7 +4143,7 @@ export function createComposer(options: ComposerOptions): Composer {
     uploads.send(
       replyMessage({
         kind: "reply",
-        ids: sendIds(),
+        ids,
         to: detail,
         key,
         content,
@@ -4190,6 +4200,15 @@ export function createComposer(options: ComposerOptions): Composer {
       },
     };
   };
+  /**
+   * The message each draft was given back for want of an answer. The MC may have it, so the
+   * same message goes again as the same command, which the MC takes once.
+   */
+  const unanswered = new Map<
+    string,
+    { readonly ids: TuiSendIds; readonly message: DraftMessage }
+  >();
+  const stillSending = () => store.setStatus("Still sending your previous message.", "info");
   /** The message sent straight from the prompt, until the MC has answered. */
   let direct: SentReply | null = null;
 
@@ -4234,7 +4253,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const sendReply = (dispatchMode?: "queue") => {
     const ahead = uploads.outgoing();
-    if (replyPending) return;
+    if (replyPending) return stillSending();
     const detail = selectedDetail();
     const key = target();
     const draft = draftFor(key);
@@ -4318,8 +4337,11 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     sendFailures.delete(key);
     resumeRefusals.delete(key);
+    const before = unanswered.get(key);
+    unanswered.delete(key);
+    const ids = before && Bun.deepEquals(before.message, message) ? before.ids : sendIds();
     if (files.length > 0 || ahead.length > 0) {
-      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver);
+      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver, ids);
       return;
     }
     replyPending = true;
@@ -4327,28 +4349,41 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Sending reply…", "busy");
     publish();
     const held = holdSend(detail);
-    const ids = sendIds();
     const to = detail;
     const content = contentOf(draft);
     direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
+    const sent = () => {
+      if (startsOver) fresh.delete(key);
+      // Clear only what was sent; text typed while sending stays.
+      setDraft(key, (current) => withoutSent(current, draft));
+    };
+    const late = (taken: boolean) => {
+      // Sent again since, which has an answer of its own.
+      if (unanswered.get(key)?.ids !== ids) return;
+      unanswered.delete(key);
+      if (!taken) return;
+      sendFailures.delete(key);
+      sent();
+      store.setStatus("Reply sent.", "success");
+      publish();
+    };
     void track(
       transmit(detail, message, {
         declines,
         dispatchMode,
-        reply: { held, ids, startsOver, waited: false },
+        reply: { held, ids, startsOver, waited: false, late },
       }).then(
         () => {
           replyPending = false;
           direct = null;
-          if (startsOver) fresh.delete(key);
-          // Clear only what was sent; text typed while sending stays.
-          setDraft(key, (current) => withoutSent(current, draft));
+          sent();
           sayReplySent();
           publish();
         },
         (error: unknown) => {
           replyPending = false;
           direct = null;
+          if (error instanceof SendUnanswered) unanswered.set(key, { ids, message });
           // The status line has room for a few words; the composer says it in full.
           const reason = errorText(error);
           sendFailures.set(key, reason);
@@ -4362,7 +4397,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Sends to the page; a refusal keeps the words and images, and says why in the prompt. */
   const submitPage = (page: ComposerPage) => {
-    if (replyPending) return;
+    if (replyPending) return stillSending();
     const key = page.key;
     const submitted = draftFor(key);
     const typed = submitted.text.trim();
