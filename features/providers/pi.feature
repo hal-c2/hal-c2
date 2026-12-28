@@ -324,7 +324,7 @@ Feature: Pi
     Given Pi is in the middle of a turn
     When the Pi process <ends>
     Then the turn's failure is "Pi <says>"
-    And the MC's log gives the same reason on one line
+    And the MC's log gives how it ended, never what Pi printed
 
     Examples:
       | ends                                                    | says                                   |
