@@ -94,6 +94,11 @@ function isPunct(ch) {
     return ch !== undefined && PUNCTUATION.test(ch);
 }
 
+// Punctuation that ends a bare address wherever it stands: Chinese and
+// Japanese marks, and the full-width forms. An address that has one writes
+// it percent-encoded, or as a Markdown link.
+var WIDE_PUNCTUATION = /[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff3d\uff3f\uff40\uff5b-\uff65]/;
+
 // Bare web addresses in text become links, as GFM's autolink literals do.
 function linkify(text, inLink) {
     if (inLink)
@@ -103,12 +108,12 @@ function linkify(text, inLink) {
     var re = /\b(?:https?:\/\/|www\.)[^\s<>"`]+/g;
     var match;
     while ((match = re.exec(text)) !== null) {
-        var url = match[0];
+        var url = match[0].split(WIDE_PUNCTUATION)[0];
         // Trailing punctuation ends the sentence, not the link; a closing
         // paren stays when the link opened one. "_" and "~" end no sentence.
         for (;;) {
             var tail = url[url.length - 1];
-            if (/[.,:;!?"'*]/.test(tail))
+            if (/[.,:;!?"'*\u060c\u061b\u061f\u06d4]/.test(tail))
                 url = url.slice(0, -1);
             else if (tail === ")" && url.split("(").length < url.split(")").length)
                 url = url.slice(0, -1);

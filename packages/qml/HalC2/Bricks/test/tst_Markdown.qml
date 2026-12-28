@@ -88,7 +88,14 @@ Item {
                 { tag: "sentence", text: "See https://example.com/a_. Then", link: "https://example.com/a_" },
                 { tag: "italic", text: "_https://example.com/a_ now", link: "https://example.com/a" },
                 { tag: "struck", text: "~~https://example.com/a~~ now", link: "https://example.com/a" },
-                { tag: "bold", text: "**https://example.com/a** now", link: "https://example.com/a" }
+                { tag: "bold", text: "**https://example.com/a** now", link: "https://example.com/a" },
+                { tag: "full-width", text: "**http://localhost:18780**（已重启）。", link: "http://localhost:18780" },
+                { tag: "ideographic stop", text: "See https://example.com/a。然后", link: "https://example.com/a" },
+                { tag: "arabic comma", text: "**https://example.com/a**، ثم", link: "https://example.com/a" },
+                { tag: "arabic semicolon", text: "**https://example.com/a؛**", link: "https://example.com/a" },
+                { tag: "arabic question mark", text: "https://example.com/a؟", link: "https://example.com/a" },
+                { tag: "arabic full stop", text: "https://example.com/a۔", link: "https://example.com/a" },
+                { tag: "percent-encoded", text: "See https://example.com/%E3%80%82x now", link: "https://example.com/%E3%80%82x" }
             ];
         }
         function test_a_bare_address_is_linked_whole(data) {

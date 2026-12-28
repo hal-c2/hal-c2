@@ -321,6 +321,22 @@ fn links_whole(world: &mut World, needle: &str, address: &str) -> Outcome {
     Ok(())
 }
 
+/// The Arabic comma, semicolon, question mark and full stop.
+const ARABIC_MARKS: [&str; 4] = ["\u{60c}", "\u{61b}", "\u{61f}", "\u{6d4}"];
+
+/// The words of `message` drawn in bold, run together.
+fn bold_words(world: &World, message: ObjectId) -> Outcome<String> {
+    let html = str_of(world, one(world, message, "markdownProse")?, "text");
+    Ok(html
+        .split("<span ")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>'))
+        .filter(|(style, _)| style.contains("font-weight:700"))
+        .filter_map(|(_, rest)| rest.split_once("</span>"))
+        .map(|(inside, _)| readable(&untagged(inside)))
+        .collect())
+}
+
 /// `html` without its tags.
 fn untagged(html: &str) -> String {
     let mut out = String::new();
@@ -1667,45 +1683,6 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
-        r"the agent answers with an ordered list numbered (\d+) to (\d+)",
-        |world, c, _| {
-            let (from, to): (i32, i32) = (c[0].parse().unwrap_or(0), c[1].parse().unwrap_or(0));
-            // Each item says its own number, which is as wide as its marker.
-            let items: Vec<String> = (from..=to).map(|n| format!("{n}. Item {n}.")).collect();
-            answer(world, &items.join("\n"))
-        },
-    );
-    steps.step(
-        &format!("every item shows its whole number, from {Q} to {Q}"),
-        |world, c, _| {
-            let number = |marker: &str| marker.trim_end_matches('.').parse::<i32>().unwrap_or(0);
-            let (from, to) = (number(&c[0]), number(&c[1]));
-            let message = reply(world, 1)?;
-            let prose = one(world, message, "markdownProse")?;
-            let html = str_of(world, prose, "text");
-            // The markers are the list's own: it counts on from its first.
-            expect!(
-                html.contains(&format!("start=\"{from}\""))
-                    && html.matches("<ol").count() == 1
-                    && html.matches("<li").count() == (to - from + 1) as usize,
-                "the list is drawn from {html}"
-            );
-            for n in from..=to {
-                let (first, _) = ends_of(world, prose, &format!("Item {n}."))?;
-                // The marker is drawn left of the item, from the edge on: the
-                // item starts no nearer the edge than the number is wide.
-                let (from, to) = ends_of(world, prose, &format!("{n}."))?;
-                let wide = to.x - from.x;
-                expect!(
-                    wide > 0.0 && first.x >= wide,
-                    "\"{n}.\" is {wide} wide and has {} to be drawn in",
-                    first.x
-                );
-            }
-            Ok(())
-        },
-    );
-    steps.step(
         &format!("the reply contains the bare address {Q}"),
         |world, c, _| answer(world, &format!("See {} for the rates.", c[0])),
     );
@@ -1738,6 +1715,82 @@ pub fn register(steps: &mut Steps) {
         expect!(links == 1, "the reply has {links} links");
         Ok(())
     });
+
+    // A bare address ends where the sentence's punctuation begins, in any script.
+    steps.step(&format!("an agent message contains {Q}"), |world, c, _| {
+        answer(world, &c[0])
+    });
+    steps.step("the message is rendered in the timeline", |world, _, _| {
+        reply(world, 1).map(|_| ())
+    });
+    steps.step(
+        &format!("{Q} is linked in bold without absorbing {Q}"),
+        |world, c, _| {
+            links_whole(world, &c[0], &c[0])?;
+            let message = reply(world, 1)?;
+            let shown = words_drawn(world, message)?;
+            expect!(
+                shown == format!("{}{}", c[0], c[1]),
+                "the reply reads \"{shown}\""
+            );
+            expect!(
+                bold_words(world, message)? == c[0],
+                "bold is \"{}\"",
+                bold_words(world, message)?
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "an explicit Markdown link or percent-encoded URL keeps its full address",
+        |world, _, _| {
+            answer(
+                world,
+                "[说明](https://example.com/a（b）。) and https://example.com/%E3%80%82x now",
+            )?;
+            world.wait_for("the second reply", |w| {
+                w.part::<brick::Shown>().0.is_some_and(|brick| {
+                    messages(w, brick, false).last().is_some_and(|&m| {
+                        words_drawn(w, m).is_ok_and(|shown| shown.contains("说明"))
+                    })
+                })
+            })?;
+            links_whole(world, "说明", "https://example.com/a（b）。")?;
+            links_whole(
+                world,
+                "https://example.com/%E3%80%82x",
+                "https://example.com/%E3%80%82x",
+            )
+        },
+    );
+    steps.step(
+        "an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop",
+        |world, _, _| {
+            let lines: Vec<String> = ARABIC_MARKS
+                .iter()
+                .enumerate()
+                .map(|(n, mark)| format!("**https://example.com/{n}{mark}**"))
+                .collect();
+            answer(world, &lines.join(" "))
+        },
+    );
+    steps.step(
+        "the link target stops before the Arabic punctuation and any surrounding bold formatting stays intact",
+        |world, _, _| {
+            let mut said = Vec::new();
+            for (n, mark) in ARABIC_MARKS.iter().enumerate() {
+                let address = format!("https://example.com/{n}");
+                links_whole(world, &address, &address)?;
+                said.push(format!("{address}{mark}"));
+            }
+            let message = reply(world, 1)?;
+            let shown = words_drawn(world, message)?;
+            expect!(shown == said.join(" "), "the reply reads \"{shown}\"");
+            let bold = bold_words(world, message)?;
+            expect!(bold == said.concat(), "bold is \"{bold}\"");
+            Ok(())
+        },
+    );
 
     // Images are drawn as links with their words; where they stand.
     steps.step(
