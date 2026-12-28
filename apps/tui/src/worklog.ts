@@ -36,8 +36,6 @@ export interface WorkLogEntry {
   readonly statusLabel?: string;
   /** The thread a subagent works in; its row opens it. */
   readonly childThreadId?: string;
-  /** A file change's own diff; its row opens it in the diff viewer. */
-  readonly diff?: string;
   /** The call as the MC sent it (a turn item), which a settled group's summary reads. */
   readonly item?: TurnItemRecord;
   // Internal lifecycle bookkeeping kept for collapsing consecutive updates.
@@ -272,7 +270,6 @@ function toEntry(activity: OrchestrationThreadActivity): MutableEntry {
   const reply = asTrimmedString(payload?.feedback);
   const shown = reply ? [`You said: ${reply}`, detail].filter(Boolean).join(" · ") : detail;
   if (shown) entry.detail = shown;
-  if (typeof payload?.diff === "string" && payload.diff.length > 0) entry.diff = payload.diff;
   if (command) entry.command = command;
   if (changedFiles.length > 0) entry.changedFiles = changedFiles;
   if (title) entry.toolTitle = title;

@@ -656,7 +656,7 @@ Feature: Tool calls and file changes
 
   # Upstream #26304: "Open diff" on a tool call opens the patch that call recorded, not the turn's
   # checkpoint diff, so it works in a project that is not a Git repository.
-  @backlog @desktop @tui
+  @desktop @tui @backlog-desktop
   Scenario Outline: Opening a tool call's diff shows the change that call made
     Given the project <kind>
     And the agent changed "src/cart.ts" in a tool call
@@ -669,7 +669,7 @@ Feature: Tool calls and file changes
       | is a Git repository         |
       | is not a Git repository     |
   # Upstream #26529: Claude's edits recorded its raw JSON result, so "Open diff" showed JSON.
-  @mc @desktop @tui @backlog-desktop @backlog-tui @plugin-claude
+  @mc @desktop @tui @backlog-desktop @plugin-claude
   Scenario Outline: Opening a Claude edit's diff shows a diff
     Given Claude <edit> in a tool call
     When the user chooses "Open diff" on that tool call
@@ -684,7 +684,7 @@ Feature: Tool calls and file changes
 
   # Upstream #28631: only the first diff of an ACP tool call that changed several files reached
   # its patch, though every file was listed.
-  @mc @desktop @tui @backlog-desktop @backlog-tui
+  @mc @desktop @tui @backlog-desktop
   Scenario: Opening the diff of an ACP tool call that changed several files shows each change
     Given an ACP agent changed "src/a.ts" and "src/b.ts" in one tool call
     When the user chooses "Open diff" on that tool call
@@ -692,7 +692,7 @@ Feature: Tool calls and file changes
 
   # Upstream #29309: Claude and ACP agents record edits by absolute path, so a file named in their
   # tool-call diff opened nothing and had no Open or Reveal items.
-  @backlog @desktop @tui
+  @desktop @tui @backlog-desktop
   Scenario Outline: A file in a tool call's diff named by its absolute path <opens>
     Given the project "shop" is at "/home/me/shop"
     And the agent changed "<path>" in a tool call

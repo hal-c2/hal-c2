@@ -1045,6 +1045,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     itemId: string,
   ) => Promise<{ readonly output: string; readonly running: boolean }>;
+  /** The unified diff of what one tool call changed, for a file change that says `hasDiff`. */
+  readonly getFileChangeDiff: (threadId: ThreadId, itemId: string) => Promise<string>;
   /** Find text in one thread: the whole thread is searched on the MC, not only what is loaded. */
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
@@ -1894,6 +1896,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           threadId,
           itemId: itemId as never,
         }),
+      ),
+
+    getFileChangeDiff: (threadId, itemId) =>
+      runtime.runPromise(
+        request(ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff, {
+          threadId,
+          itemId: itemId as never,
+        }).pipe(Effect.map((result) => result.diff)),
       ),
 
     listModels: () =>

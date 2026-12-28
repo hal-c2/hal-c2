@@ -455,40 +455,6 @@ function approvalOutcome(
   return { status: "completed" };
 }
 
-/**
- * A file change's diff: the provider's patch, or, for an agent that only named the
- * text it replaced and the text it wrote (ACP), a hunk made of the two.
- */
-function fileChangeDiff(
-  item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
-): string | null {
-  if (item.diffStr !== undefined && item.diffStr.trim().length > 0) return item.diffStr;
-  if (item.oldStr === undefined && item.newStr === undefined) return null;
-  const lines = (text: string | undefined) =>
-    text === undefined || text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
-  const removed = lines(item.oldStr);
-  const added = lines(item.newStr);
-  if (removed.length + added.length === 0) return null;
-  return [
-    `--- a/${item.fileName}`,
-    `+++ b/${item.fileName}`,
-    `@@ -1,${removed.length} +1,${added.length} @@`,
-    ...removed.map((text) => `-${text}`),
-    ...added.map((text) => `+${text}`),
-  ].join("\n");
-}
-
-/** "+3 -1": the lines a diff adds and removes. */
-function diffStatLabel(diff: string): string {
-  let added = 0;
-  let removed = 0;
-  for (const text of diff.split("\n")) {
-    if (/^\+(?!\+\+ )/.test(text)) added += 1;
-    else if (/^-(?!-- )/.test(text)) removed += 1;
-  }
-  return `+${added} -${removed}`;
-}
-
 /** "attempt 2 of 5", as far as the provider says. */
 function retryLabel(
   retry: NonNullable<Extract<OrchestrationV2TurnItem, { type: "error" }>["retry"]>,
@@ -629,18 +595,17 @@ function itemPayload(
           item: { command: item.input, result: { output: item.output } },
         },
       };
-    case "file_change": {
-      const diff = fileChangeDiff(item);
+    case "file_change":
       return {
         title: itemSummary(item),
-        // The row says how much changed; the lines themselves open in the diff viewer.
-        detail: diff === null ? undefined : diffStatLabel(diff),
+        // What went wrong, else how much changed; the lines themselves open in the diff viewer.
+        detail:
+          item.failure ??
+          (item.hasDiff ? `+${item.additions ?? 0} -${item.deletions ?? 0}` : undefined),
         itemType: item.type,
         status,
         data: { item: { path: item.fileName } },
-        ...(diff === null ? {} : { diff }),
       };
-    }
     case "file_search":
       return {
         title: itemSummary(item),

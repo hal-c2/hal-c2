@@ -285,6 +285,7 @@ export function fakeClient({
   getTurnDiff = async () => "",
   getFullThreadDiff = async () => "",
   getCommandOutput = async () => ({ output: "", running: false }),
+  getFileChangeDiff = async () => "",
   searchThread = async () => ({
     snapshotSequence: 0 as never,
     totalMatches: 0 as never,
@@ -348,6 +349,7 @@ export function fakeClient({
   readonly getTurnDiff?: TuiClient["getTurnDiff"];
   readonly getFullThreadDiff?: TuiClient["getFullThreadDiff"];
   readonly getCommandOutput?: TuiClient["getCommandOutput"];
+  readonly getFileChangeDiff?: TuiClient["getFileChangeDiff"];
   readonly searchThread?: TuiClient["searchThread"];
   readonly listEntries?: TuiClient["listEntries"];
   readonly readFile?: TuiClient["readFile"];
@@ -616,6 +618,7 @@ export function fakeClient({
     getTurnDiff,
     getFullThreadDiff,
     getCommandOutput,
+    getFileChangeDiff,
     searchThread,
     createProject,
     createNewProject: async (name: string) => ({
