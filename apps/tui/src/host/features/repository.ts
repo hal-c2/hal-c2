@@ -137,6 +137,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           label: "＋ New branch…",
           description: `Create it from ${status()?.refName ?? "the current commit"} and switch to it.`,
           value: NEW,
+          command: true,
         },
         // A remote branch is switched to by its own name: the MC checks out a local
         // branch tracking it, or refuses, and never detaches HEAD.

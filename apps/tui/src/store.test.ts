@@ -299,6 +299,64 @@ describe("createStore", () => {
   });
 });
 
+describe("git actions of two checkouts", () => {
+  const two = (over: Partial<TuiClient>) => {
+    const f = fakeClient();
+    const store = createStore(Object.assign(f.client, over));
+    store.start();
+    f.pushShell(oneProjectTwoThreads);
+    const open = (id: string) => {
+      store.select({ kind: "thread", id });
+      f.pushThread({ id, projectId: "p1", worktreePath: `/w/${id}` } as never, null);
+    };
+    const git = () => {
+      const { gitBusy, gitLog, status } = store.getState();
+      return [gitBusy, gitLog.map((line) => line.text), status];
+    };
+    return { store, open, git };
+  };
+
+  it("Given a push that fails while another checkout is open, then only its own checkout says so", async () => {
+    let fail: (error: Error) => void = () => {};
+    const { store, open, git } = two({
+      runGitStackedAction: () => new Promise((_, reject) => (fail = reject)),
+      refreshVcsStatus: () => Promise.resolve(null as never),
+    });
+    open("t1");
+    store.runGitAction("push");
+    open("t2");
+    expect(git()).toEqual([false, [], ""]);
+    fail(new Error("refused"));
+    await Bun.sleep(0);
+    expect(git()).toEqual([false, [], ""]);
+    open("t1");
+    expect(git()).toEqual([false, ["refused"], "Git failed: Error: refused"]);
+    // Said once: the log stays until it is dismissed, the status line moves on.
+    store.setStatus("Copied.");
+    open("t2");
+    open("t1");
+    expect(git()).toEqual([false, ["refused"], "Copied."]);
+  });
+
+  it("Given actions in both checkouts, when one ends, then the other still runs", async () => {
+    const ends = new Map<string, () => void>();
+    const { store, open, git } = two({
+      runGitPull: (cwd) => new Promise<void>((end) => ends.set(cwd, end)),
+    });
+    open("t1");
+    store.pullGit();
+    open("t2");
+    store.pullGit();
+    ends.get("/w/t1")!();
+    await Bun.sleep(0);
+    expect(git()).toEqual([true, [], "Pulling…"]);
+    open("t1");
+    expect(git()).toEqual([false, [], "Pulled."]);
+    open("t2");
+    expect(git()).toEqual([true, [], "Pulling…"]);
+  });
+});
+
 describe("outcomeLines", () => {
   const result = (over: Record<string, unknown>) =>
     ({
