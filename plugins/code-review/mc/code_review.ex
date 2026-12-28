@@ -34,6 +34,8 @@ defmodule HalC2Plugins.CodeReview do
   @behaviour HalC2.Plugins.Extension
   use GenServer
 
+  require Logger
+
   alias HalC2.Plugins.Host
   alias HalC2Plugins.CodeReview.Checkout
 
@@ -108,6 +110,9 @@ defmodule HalC2Plugins.CodeReview do
   # 5xx, a timeout: `transient?/1`) runs again before its review is left failed: enough
   # to ride out a blip, few enough not to loop on a provider that stays down.
   @turn_retries 3
+  # How many times a run whose agent finished without its report runs again
+  # (`turn_ended/4`): once, as each costs a whole review.
+  @report_retries 1
   # Where this machine shares the reviews started in the last day (`starts/0`).
   @starts HalC2Plugins.CodeReview.Starts
   # How long after one sweep of the checkouts no review owns the next one starts
@@ -136,7 +141,7 @@ defmodule HalC2Plugins.CodeReview do
                 askedAt startedAt finishedAt threadId verdict report summary comments general
                 validation error stopped publishError changed elsewhere limited checkout
                 sandboxed unboxed selection root mergeBase reviewedSha reviewedTrust turnRetries
-                failedSha)
+                reportRetries failedSha)
   @choices %{
     "activation" => ~w(automatic selective),
     "display" => ~w(page threads both),
@@ -707,6 +712,9 @@ defmodule HalC2Plugins.CodeReview do
       # The runs not yet begun (`begun/3`), by pid: their review and their deadline's
       # timer (`@start_ms`).
       runs: %{},
+      # The process closing down each review's last run that gave no report, by the
+      # review's key, until its next run takes it to wait for (`close/3`).
+      closers: %{},
       # The threads of the reviews that ran when the plugin last stopped, while they
       # run: the end of such a one's turn may never be heard here (`resume/1`).
       resumed: for({_, %{"status" => "running"} = r} <- loaded.reviews, do: r["threadId"]),
@@ -793,8 +801,8 @@ defmodule HalC2Plugins.CodeReview do
     limited = limited?(failure)
     sandbox_ended = (not limited and review["sandboxed"]) && Host.sandbox_ended(@id, thread_id)
     retries = review["turnRetries"] || 0
-    close_sandbox(review)
-    settle(thread_id)
+    unreported = review["reportRetries"] || 0
+    state = close(state, review, status)
 
     # No agent can go on in a sandbox that reached a limit, so its checkout, which may be
     # what filled the disk, goes now rather than at the next run.
@@ -810,6 +818,11 @@ defmodule HalC2Plugins.CodeReview do
       # again, a few times (`@turn_retries`), then fails with this one's error.
       !sandbox_ended and status == "failed" and transient?(failure) and retries < @turn_retries ->
         state |> requeue(Map.put(review, "turnRetries", retries + 1)) |> failed_run()
+
+      # An agent that finished and never reported may on a second try, which is told what
+      # the first left out (`prompt/3`).
+      !sandbox_ended and status == "completed" and unreported < @report_retries ->
+        state |> requeue(Map.put(review, "reportRetries", unreported + 1)) |> failed_run()
 
       true ->
         error =
@@ -830,6 +843,49 @@ defmodule HalC2Plugins.CodeReview do
         )
         |> failed_run()
     end
+  end
+
+  # Logs which MCP servers the agent of a run that ended without its report had, then
+  # closes its sandbox and settles its thread. Off the server, as the agent is asked,
+  # and in that order: it can answer only until its session goes. The review's next run,
+  # which stops that session (`retire/1`), waits for this (`pump_queued/1`).
+  defp close(state, %{"key" => key, "threadId" => thread_id} = review, status) do
+    closer =
+      spawn_link(fn ->
+        # The plugin stopping meanwhile leaves no sandbox open.
+        Process.flag(:trap_exit, true)
+
+        Logger.warning(
+          "The agent of the review of #{key} ended (#{status}) without its report, " <>
+            "in thread #{thread_id}. Its MCP servers: #{mcp_servers(thread_id)}."
+        )
+
+        close_sandbox(review)
+        organize(thread_id, %{"settled" => true})
+      end)
+
+    put_in(state.closers[key], closer)
+  end
+
+  # Names and states alone, quoted: a pull request can name a server of its own.
+  defp mcp_servers(thread_id) do
+    case Host.mcp_servers(@id, thread_id) do
+      {:ok, []} ->
+        "none"
+
+      {:ok, servers} ->
+        servers
+        |> Enum.take(@max_entries)
+        |> Enum.map_join(", ", fn %{"name" => name, "state" => state} ->
+          inspect("#{name}: #{state}", printable_limit: 100)
+        end)
+
+      {:error, why} ->
+        why
+    end
+  rescue
+    # An MC from before it could be asked.
+    UndefinedFunctionError -> "not known: this MC cannot ask"
   end
 
   # Counted with the retries of a dropped connection, so a review that brings the plugin
@@ -915,11 +971,12 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # A run stopped for a reason that is not the pull request's waits in the queue
-  # again as it was asked for, its transient retries still counted (`turnRetries`):
-  # only a new push or ask starts them afresh (`queue/4`).
+  # again as it was asked for, its retries still counted (`turnRetries`,
+  # `reportRetries`): only a new push or ask starts them afresh (`queue/4`).
   defp requeue(state, review) do
     state = queue(state, review, review["trigger"] || "automatic", review["pushed"] == true)
-    put(state, Map.put(state.reviews[review["key"]], "turnRetries", review["turnRetries"]))
+    counted = Map.take(review, ~w(turnRetries reportRetries))
+    put(state, Map.merge(state.reviews[review["key"]], counted))
   end
 
   # A queued review the user asks for is theirs from then on: it is followed, the
@@ -3487,6 +3544,7 @@ defmodule HalC2Plugins.CodeReview do
         "unboxed" => nil,
         "reoffer" => nil,
         "turnRetries" => nil,
+        "reportRetries" => nil,
         "untaken" => nil,
         "failedSha" => nil,
         "behindAt" => nil
@@ -3738,10 +3796,17 @@ defmodule HalC2Plugins.CodeReview do
         })
 
       settings = state.settings
-      pid = spawn_link(fn -> run(review, settings) end)
+      {closer, closers} = Map.pop(state.closers, review["key"])
+
+      pid =
+        spawn_link(fn ->
+          if closer, do: await_down(closer)
+          run(review, settings)
+        end)
+
       timer = Process.send_after(self(), {:start_deadline, thread_id}, @start_ms)
       run = %{review: review, timer: timer, checking_out: false}
-      state = %{state | runs: Map.put(state.runs, pid, run)}
+      state = %{state | runs: Map.put(state.runs, pid, run), closers: closers}
       put(state, review)
     end)
   end
@@ -4267,6 +4332,8 @@ defmodule HalC2Plugins.CodeReview do
       },
       listed: listed?(settings),
       sandboxed: sandboxed,
+      # A question would hold the review up for good.
+      unattended: "Report what you found with the #{@tool} tool.",
       # Sandboxed or not, the agent gets its report tool and none of HAL-C2's.
       tools: :plugin
     )
@@ -5086,9 +5153,11 @@ defmodule HalC2Plugins.CodeReview do
       submodules_line(checkout["submodules"]),
       existing,
       previous,
+      (review["reportRetries"] || 0) > 0 &&
+        "An earlier run of this review ended without calling `#{@tool}`, so its findings were lost. Nobody reads your messages or answers questions: the review is not done until you have called that tool.",
       @report
     ]
-    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(& &1)
     |> Enum.map_join("\n\n", &String.trim/1)
   end
 

@@ -696,9 +696,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       {{:question, rpc_id, params}, requests} ->
         {answer, status} =
-          if response["dismissed"] || !is_map(response["answers"]),
-            do: {%{"outcome" => "cancelled"}, "cancelled"},
-            else: {xai_answers(params, response["answers"]), "resolved"}
+          cond do
+            # Grok's cancel says nothing: why goes as each question's own answer.
+            reason = response["reason"] -> {xai_refusal(params, reason), "cancelled"}
+            is_map(response["answers"]) -> {xai_answers(params, response["answers"]), "resolved"}
+            true -> {%{"outcome" => "cancelled"}, "cancelled"}
+          end
 
         Connection.respond(state.conn, rpc_id, {:ok, answer})
 
@@ -7936,6 +7939,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       }
     end
   end
+
+  defp xai_refusal(params, reason),
+    do: xai_answers(params, Map.new(params["questions"] || [], &{&1["question"], reason}))
 
   # The labels chosen for each question, by question text, in the order Grok asked;
   # free text is "Other" with the text as a note. The chosen option's preview goes

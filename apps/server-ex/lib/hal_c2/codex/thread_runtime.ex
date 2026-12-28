@@ -872,7 +872,14 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:reply, {:error, "no pending request #{request_id}"}, state}
 
       {{:question, rpc_id, question_ids}, requests} ->
-        answers = if response["dismissed"], do: %{}, else: response["answers"] || %{}
+        # Codex takes no refusal: a dismissed question is left unanswered, or has the
+        # reason it was refused as its answer.
+        answers =
+          case response do
+            %{"dismissed" => true, "reason" => reason} -> every_answer(question_ids, reason)
+            %{"dismissed" => true} -> %{}
+            _ -> response["answers"] || %{}
+          end
 
         Connection.respond(
           state.conn,
@@ -1481,6 +1488,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp codex_answers(_answers, _question_ids), do: %{}
+
+  defp every_answer(ids, answer) when is_map(ids), do: Map.new(ids, &{elem(&1, 0), answer})
+  defp every_answer(ids, answer), do: Map.new(ids, &{&1, answer})
 
   defp choices(%{"answers" => values}), do: choices(values)
   defp choices(values) when is_list(values), do: Enum.flat_map(values, &choices/1)

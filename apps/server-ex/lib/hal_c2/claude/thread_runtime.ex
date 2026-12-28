@@ -231,6 +231,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     :exit, _ -> :none
   end
 
+  @doc "The thread's live `Session`, or nil. Never starts one."
+  def session(thread_id) do
+    case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+      [{pid, _}] ->
+        Orchestration.session_call(fn -> GenServer.call(pid, :session, 5_000) end, nil)
+
+      [] ->
+        nil
+    end
+  catch
+    :exit, _ -> nil
+  end
+
   @doc """
   Marks (`awaited`) or clears the mark on background work Claude runs, named by the
   task ids Claude showed it (or its tool use ids): work it waits on holds the thread
@@ -895,6 +908,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:reply, {:ok, Enum.map(matched, &elem(&1, 0))}, state}
   end
 
+  def handle_call(:session, _from, state), do: {:reply, state.session, state}
+
   def handle_call({:respond, request_id, response}, _from, state) do
     case Map.pop(state.requests, request_id) do
       {nil, _} ->
@@ -904,7 +919,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       {{:question, control_id, input}, requests} ->
         {answer, status} =
           if response["dismissed"],
-            do: {{:deny, "The user dismissed the question."}, "cancelled"},
+            do: {{:deny, response["reason"] || "The user dismissed the question."}, "cancelled"},
             else:
               {{:allow, Map.put(input, "answers", claude_answers(response["answers"]))},
                "resolved"}
