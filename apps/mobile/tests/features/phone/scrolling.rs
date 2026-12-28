@@ -296,14 +296,14 @@ fn shows(world: &World, said: &str) -> bool {
 
 pub fn register(steps: &mut Steps) {
     // Another thread opens at its end.
-    steps.step(
+    steps.surface_step(
         "the user has scrolled away from the end of the thread",
         |world, _, _| {
             open_long(world, "Tax line")?;
             scroll_away(world)
         },
     );
-    steps.step("the user opens another thread", |world, _, _| {
+    steps.surface_step("the user opens another thread", |world, _, _| {
         let other = have_thread(world, OTHER);
         seed_long(world, &other)?;
         world.back()?;
@@ -312,10 +312,10 @@ pub fn register(steps: &mut Steps) {
         open_thread(world, OTHER)?;
         wait_live(world)
     });
-    steps.step("the other thread shows its latest output", |world, _, _| {
+    steps.surface_step("the other thread shows its latest output", |world, _, _| {
         wait_at_end(world)
     });
-    steps.step("the composer is not resting", |world, _, _| {
+    steps.surface_step("the composer is not resting", |world, _, _| {
         // The composer rests on one line while the user reads away from
         // the end (Composer.conversationScrolled, fed by the timeline's
         // scrolledAway).
@@ -344,7 +344,7 @@ pub fn register(steps: &mut Steps) {
 
     // A tall reply that arrived while the user was elsewhere (upstream
     // #24622): taller than the view, with a table in it.
-    steps.step(
+    steps.surface_step(
         &format!("{Q} got a long reply while the user was in another thread"),
         |world, c, _| {
             world.open()?;
@@ -383,7 +383,7 @@ pub fn register(steps: &mut Steps) {
         open_thread(world, title)?;
         wait_live(world)
     });
-    steps.step(&format!("the user presses {Q} in {Q}"), |world, c, _| {
+    steps.surface_step(&format!("the user presses {Q} in {Q}"), |world, c, _| {
         expect!(c[0] == "Scroll to end", "no such control as {}", c[0]);
         let id = have_thread(world, &c[1]);
         to_thread_list(world)?;
@@ -400,7 +400,7 @@ pub fn register(steps: &mut Steps) {
         )?;
         world.touch("jumpToLatest")
     });
-    steps.step(
+    steps.surface_step(
         &format!("the end of the reply is in view, with no {Q} left to press"),
         |world, _, _| {
             wait_at_end(world)?;
@@ -424,7 +424,7 @@ pub fn register(steps: &mut Steps) {
     );
 
     // A thread still loading, and switching to one.
-    steps.step(
+    steps.surface_step(
         "the user opens a thread whose agent is still working",
         |world, _, _| {
             world.open()?;
@@ -443,8 +443,8 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("the thread's messages arrive", |world, _, _| release(world));
-    steps.step(
+    steps.surface_step("the thread's messages arrive", |world, _, _| release(world));
+    steps.surface_step(
         "the view shows the latest output at the end, not the start of the thread",
         |world, _, _| {
             wait_at_end(world)?;
@@ -459,7 +459,7 @@ pub fn register(steps: &mut Steps) {
             )
         },
     );
-    steps.step(
+    steps.surface_step(
         &format!("the user switches to {Q} while its messages are still loading"),
         |world, c, _| {
             // The thread being read ("the user is reading" is tablet.rs's)
@@ -498,7 +498,7 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step(
+    steps.surface_step(
         &format!("no message of {Q} is shown under {Q}"),
         |world, c, _| {
             let shown = shown_thread(world);

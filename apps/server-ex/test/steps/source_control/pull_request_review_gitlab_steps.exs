@@ -560,6 +560,55 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
   end
 
+  # A self-hosted GitLab, whose web address carries a port its SSH remote does not: every
+  # link the MC reports has to come from what that server itself says, not from gitlab.com
+  # and not from the remote.
+  step "a merge request on the GitLab at {string}", %{args: [origin]} = context do
+    web = "#{origin}/#{@repository}/-/merge_requests/7"
+    context = World.create_project(context, @repository)
+    root = World.project(context, @repository).root
+    World.git!(root, ["remote", "add", "origin", "#{origin}/#{@repository}.git"])
+
+    context
+    # The project is this step's own, so `merge_request/2` only brings the fake `glab`.
+    |> Map.merge(%{pr_repository: @repository, pr_number: 7, gitlab_web: web, gitlab_tools: []})
+    |> merge_request(%{"web_url" => web, "author" => person("mona", "Mona", origin)})
+    |> World.cli_rules(bot_notes([{11, "mona", false}, {12, "pipeline-bot", true}]))
+    |> discussions([
+      remark(11, person("mona", "Mona", origin)),
+      remark(12, person("pipeline-bot", "Pipeline", origin))
+    ])
+  end
+
+  step "the user reads it", context do
+    read(context)
+  end
+
+  step "each author's name, a bot's included links to their profile on {string}",
+       %{args: [origin]} = context do
+    assert context.activity["author"]["url"] == "#{origin}/mona"
+
+    assert [{"mona", nil}, {"pipeline-bot", true}] =
+             for(
+               comment <- context.activity["comments"],
+               do: {comment["author"]["login"], comment["author"]["isBot"]}
+             )
+
+    assert ["#{origin}/mona", "#{origin}/pipeline-bot"] ==
+             for(comment <- context.activity["comments"], do: comment["author"]["url"])
+
+    context
+  end
+
+  step "each comment's time links to that comment on the merge request's own page", context do
+    web = context.gitlab_web
+
+    assert ["#{web}#note_11", "#{web}#note_12"] ==
+             for(comment <- context.activity["comments"], do: comment["url"])
+
+    context
+  end
+
   # --- watching it ------------------------------------------------------------------------
 
   step "the user is watching a GitLab merge request", context do
@@ -615,6 +664,148 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
   defp watched(context) do
     assert [link] = HalC2.Projection.PullRequests.of(World.thread(context, "t1"))
     link["snapshot"]
+  end
+
+  # --- reactions --------------------------------------------------------------------------
+
+  step "the user's heart on a comment of a GitLab merge request was already removed elsewhere",
+       context do
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> awards(12, [[]])
+    |> World.cli_rules(given_awards(12, []))
+  end
+
+  step "the user takes the heart back", context do
+    take_heart_back(context)
+  end
+
+  step "nothing fails", context do
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the comment shows no heart from the user", context do
+    context = read(context)
+    assert [%{"body" => "Remark 12.", "reactions" => []}] = context.activity["comments"]
+    # There was no award of the viewer's left on the host, so none was deleted.
+    assert World.cli_calls(context, "--method DELETE") == []
+    context
+  end
+
+  step "a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page",
+       context do
+    others = for id <- 1..100, do: award(id, "heart", "bo")
+    own = [award(900, "thumbsup", "tanuki"), award(901, "heart", "tanuki")]
+
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> awards(12, [others, own])
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["/notes/12/award_emoji/901", "--method", "DELETE"],
+      "stdout" => ""
+    })
+  end
+
+  step "the user removes that reaction", context do
+    take_heart_back(context)
+  end
+
+  step "the MC pages through the award list until it locates and deletes the viewer's award",
+       context do
+    assert {:ok, _} = context.reply
+
+    assert ["page=1", "page=2"] =
+             for(
+               call <- World.cli_calls(context, "/notes/12/award_emoji?per_page=100"),
+               [_, page] = Regex.run(~r/&(page=\d+)/, Enum.join(call["args"], " ")),
+               do: page
+             )
+
+    assert [%{"args" => deleted}] = World.cli_calls(context, "--method DELETE")
+    assert Enum.join(deleted, " ") =~ "/notes/12/award_emoji/901"
+    context
+  end
+
+  step "a GitLab merge request with one comment", context do
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> World.cli_rules([
+      %{
+        "cmd" => "glab",
+        "args" => ["/merge_requests/7/notes/12/award_emoji", "--method", "POST"],
+        "stdout" => %{"id" => 901, "name" => "heart"}
+      },
+      %{
+        "cmd" => "glab",
+        "args" => ["/merge_requests/7/award_emoji", "--method", "POST"],
+        "stdout" => %{"id" => 902, "name" => "heart"}
+      }
+    ])
+  end
+
+  step "the user gives that comment a heart", context do
+    give_heart(context, "12")
+  end
+
+  step "the user gives the merge request a heart", context do
+    give_heart(context, nil)
+  end
+
+  step "GitLab is asked to award {string} on that note", %{args: [name]} = context do
+    awarded(context, name, "/merge_requests/7/notes/12/award_emoji")
+  end
+
+  step "GitLab is asked to award {string} on the merge request", %{args: [name]} = context do
+    awarded(context, name, "/merge_requests/7/award_emoji")
+  end
+
+  step "the user's heart on a comment of a GitLab merge request is deleted between the read and the delete",
+       context do
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> awards(12, [[award(901, "heart", "tanuki")]])
+    # The award is listed, and gone from the host by the time the MC deletes it by id.
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["/notes/12/award_emoji/901", "--method", "DELETE"],
+      "exit" => 1,
+      "stderr" => @missing
+    })
+    |> World.cli_rules(given_awards(12, []))
+  end
+
+  step "the MC asked GitLab to delete that award", context do
+    assert [%{"args" => deleted}] = World.cli_calls(context, "--method DELETE")
+    assert Enum.join(deleted, " ") =~ "/notes/12/award_emoji/901"
+    context
+  end
+
+  step "a GitLab note has more award emojis than the MC reads and the viewer's is past them",
+       context do
+    others = for id <- 1..100, do: award(id, "heart", "bo")
+
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    # Ten full pages, the bound `pages/2` stops at, and the viewer's award on none of them.
+    |> awards(12, List.duplicate(others, 10))
+  end
+
+  step "taking it back fails with {string}", %{args: [reason]} = context do
+    assert {:error, _, _} = context.reply
+    assert told(context) =~ reason
+    context
+  end
+
+  step "no award is deleted", context do
+    assert World.cli_calls(context, "--method DELETE") == []
+    context
   end
 
   # --- the merge request ------------------------------------------------------------------
@@ -784,7 +975,123 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     "@@ -1,#{removed} +1,#{added} @@\n" <> Enum.join(lines)
   end
 
+  # An account as GitLab's REST API gives one: `web_url` is its page on that server.
+  defp person(login, name, origin),
+    do: %{"username" => login, "name" => name, "web_url" => "#{origin}/#{login}"}
+
+  # A discussion of one note, written by `author`.
+  defp remark(id, author),
+    do: %{
+      "id" => "d#{id}",
+      "individual_note" => true,
+      "notes" => [%{note(id) | "author" => author}]
+    }
+
+  # What a conversation read is told of the notes: `{id, login, bot?}` each.
+  defp bot_notes(notes) do
+    whole = %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => []}
+
+    %{
+      "cmd" => "glab",
+      "args" => ["api graphql", "awardEmoji"],
+      "stdout" => %{
+        "data" => %{
+          "currentUser" => %{"username" => "tanuki"},
+          "project" => %{
+            "mergeRequest" => %{
+              "awardEmoji" => whole,
+              "notes" => %{
+                "nodes" =>
+                  for {id, login, bot?} <- notes do
+                    %{
+                      "id" => "gid://gitlab/DiffNote/#{id}",
+                      "author" => %{"username" => login, "bot" => bot?},
+                      "awardEmoji" => whole
+                    }
+                  end,
+                "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}
+              }
+            }
+          }
+        }
+      }
+    }
+  end
+
   # --- what the user does and reads -------------------------------------------------------
+
+  # The award list of note `id` as GitLab answers each page of it, a page per element.
+  defp awards(context, id, pages) do
+    World.cli_rules(
+      context,
+      for {rows, page} <- Enum.with_index(pages, 1) do
+        %{
+          "cmd" => "glab",
+          "args" => ["/notes/#{id}/award_emoji?per_page=100&page=#{page}"],
+          "stdout" => rows
+        }
+      end
+    )
+  end
+
+  defp award(id, name, by), do: %{"id" => id, "name" => name, "user" => %{"username" => by}}
+
+  # What a conversation read is told of the awards on note `id`: `names` are the viewer's.
+  defp given_awards(id, names) do
+    whole = %{"pageInfo" => %{"hasNextPage" => false}}
+    mine = for name <- names, do: %{"name" => name, "user" => %{"username" => "tanuki"}}
+
+    %{
+      "cmd" => "glab",
+      "args" => ["api graphql", "awardEmoji"],
+      "stdout" => %{
+        "data" => %{
+          "currentUser" => %{"username" => "tanuki"},
+          "project" => %{
+            "mergeRequest" => %{
+              "awardEmoji" => Map.put(whole, "nodes", []),
+              "notes" => %{
+                "nodes" => [
+                  %{
+                    "id" => "gid://gitlab/DiffNote/#{id}",
+                    "author" => %{"username" => "mona", "bot" => false},
+                    "awardEmoji" => Map.put(whole, "nodes", mine)
+                  }
+                ],
+                "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}
+              }
+            }
+          }
+        }
+      }
+    }
+  end
+
+  defp give_heart(context, subject) do
+    call(context, "pullRequests.setReaction", %{
+      "subjectId" => subject,
+      "content" => "heart",
+      "reacted" => true
+    })
+  end
+
+  # The one POST the MC made for an award: the path it went to, and GitLab's own name for
+  # the emoji on its stdin, which is all the body carries.
+  defp awarded(context, name, path) do
+    assert {:ok, _} = context.reply
+    assert [call] = World.cli_calls(context, "--method POST")
+    assert Enum.at(call["args"], 1) == "projects/acme%2Fshop#{path}"
+    assert JSON.decode!(call["stdin"]) == %{"name" => name}
+    context
+  end
+
+  defp take_heart_back(context) do
+    call(context, "pullRequests.setReaction", %{
+      "subjectId" => "12",
+      "content" => "heart",
+      "reacted" => false
+    })
+  end
 
   defp written(context, summary),
     do: Map.merge(context, %{line_comments: Enum.map([11, 12, 14], &remark/1), summary: summary})

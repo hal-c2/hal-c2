@@ -642,6 +642,47 @@ defmodule HalC2.PullRequestsTest do
       assert List.flatten(pages) == [7, 20, 19, 18, 17, 8, 50]
     end
 
+    # #4272: a row the search answered for was remembered only after the page that held
+    # it, so the page after that offered it again, as it was before its last update.
+    test "a row the search found is not listed again once it is remembered mid-list",
+         %{dir: dir} do
+      day = fn n -> "2026-03-#{String.pad_leading("#{n}", 2, "0")}T00:00:00Z" end
+      toast = fn n, at -> pr(n, day.(at), %{"title" => "toa #{n}"}) end
+      found = for n <- 28..24//-1, do: toast.(n, n)
+
+      # Nothing the search could miss is remembered when it starts. The list the MC
+      # remembers is the one read for as many rows as the search asks for.
+      partial_rules!(dir, [pr(9, day.(2), %{"title" => "Charge tax"})], found)
+      assert {[9], _} = numbers(%{"limit" => 3})
+      clock(31_000)
+
+      pages =
+        Stream.unfold({%{}, 1}, fn
+          nil ->
+            nil
+
+          {input, page} ->
+            {listed, listing} = numbers(Map.merge(%{"query" => "toa", "limit" => 3}, input))
+
+            # Once the first page is out, the listing without words is read again, and
+            # holds a row the search has already answered for, as it was before its last
+            # update. It belongs further down the list by that copy alone.
+            if page == 1 do
+              partial_rules!(dir, [toast.(27, 10)], found)
+              clock(62_000)
+              assert {[27], _} = numbers(%{"limit" => 3})
+              clock(93_000)
+            end
+
+            next = listing["nextCursors"]
+            {listed, if(next != %{}, do: {%{"cursors" => next}, page + 1})}
+        end)
+        |> Enum.take(6)
+        |> List.flatten()
+
+      assert pages == [28, 27, 26, 25, 24]
+    end
+
     test "carries what a full page left out on to the next, though GitHub has no more",
          %{dir: dir} do
       # All of one instant but the last: a boundary the pages share.

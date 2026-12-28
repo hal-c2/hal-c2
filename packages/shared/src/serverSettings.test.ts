@@ -38,6 +38,7 @@ describe("serverSettings helpers", () => {
       worktreeOnDelete: false,
       worktreeUnchanged: false,
       branchOnMerge: false,
+      threadDirectoriesOnMerge: false,
       browserArtifactsAfterDays: null,
       logsAfterDays: 30,
       threadTempAfterDays: 7,

@@ -299,3 +299,29 @@ it("counts a pull request's changes only where the host does", async () => {
   // Azure DevOps counts nothing, and the MC sends zeros.
   expect(await row(0, 0, 0)).toMatchObject({ description: "Its files, line by line." });
 });
+
+describe("menus of a checkout's refs", () => {
+  for (const [action, listed] of [
+    ["repo.worktrees", "worktrees"],
+    ["repo.switch", "branches"],
+  ] as const) {
+    it(`says it could not list ${listed} when ${action} fails`, async () => {
+      const statuses: string[] = [];
+      const pending: Array<Promise<unknown>> = [];
+      const kit = {
+        client: {
+          listRefs: async () => {
+            throw new Error("no git here");
+          },
+        },
+        store: { getState: () => ({ vcsStatus: null }) },
+        workspace: () => ({ projectId: "p1", cwd: "/repo" }),
+        status: (text: string) => statuses.push(text),
+        track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+      } as unknown as FeatureKit;
+      createRepositoryFeature(kit).dispatch(action, null);
+      await Promise.all(pending);
+      expect(statuses).toEqual([`Could not list ${listed}: no git here`]);
+    });
+  }
+});
