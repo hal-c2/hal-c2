@@ -174,7 +174,8 @@ defmodule HalC2.Orchestration.Handoff do
 
     owed = if native_fork?(fork), do: owed(state, forked, ids, ordinal, clears)
     room = room(sent, shared, message)
-    {merged, merge_changes} = merge_backs(state, transfers, ids, at, merged_chars(room))
+    merges = merges_waiting(state, run_id)
+    {merged, merge_changes} = merge_backs(state, merges, ids, at, merged_chars(room))
 
     # How the conversation goes on: `:fork` and `:given` as a fork says, `:new` in the
     # provider thread's first conversation, `:resume` with what it missed, `:resend`
@@ -414,23 +415,57 @@ defmodule HalC2.Orchestration.Handoff do
   """
   @spec fresh_refusal(StreamState.t()) :: String.t() | nil
   def fresh_refusal(state) do
-    pending =
-      for %{"status" => "pending", "type" => type} <- StreamState.list(state, "context-transfer"),
-          do: type
-
     cond do
-      pending == [] ->
-        nil
-
-      "fork" in pending ->
+      fork_waiting?(state) ->
         "This fork has not taken over its history yet, so it cannot start a fresh session. " <>
           "Send it a message first, then start the fresh session."
 
-      true ->
+      merges_waiting(state) != [] ->
         "Work merged back into this thread waits for its next message, which a fresh session " <>
           "would start without. Send a message first, then start the fresh session."
+
+      true ->
+        nil
     end
   end
+
+  defp fork_waiting?(state) do
+    state
+    |> StreamState.list("context-transfer")
+    |> Enum.any?(&(&1["type"] == "fork" and &1["status"] == "pending"))
+  end
+
+  @doc """
+  The merge-backs that wait for the thread's next message: those no run has taken yet, and
+  those whose run surely never got them to its agent (hal-c2#4201). Such a run ended before
+  its message went out, was cancelled as it was prepared, or is back in the queue, as
+  `run_id`, the run now starting, was if it took one before. One whose run a rewind dropped
+  was dropped with it, and a fresh session left behind what came before it.
+  """
+  @spec merges_waiting(StreamState.t(), String.t() | nil) :: [map]
+  def merges_waiting(state, run_id \\ nil) do
+    runs = StreamState.get(state, "run")
+    fresh = fresh_from(state, :all)
+
+    state
+    |> StreamState.list("context-transfer")
+    |> Enum.filter(fn
+      %{"type" => "merge_back", "status" => "pending"} ->
+        true
+
+      %{"type" => "merge_back", "status" => "consumed", "targetRunId" => took} ->
+        run = runs[took]
+        run != nil and (took == run_id or never_got?(state, run)) and run["ordinal"] >= fresh
+
+      _ ->
+        false
+    end)
+  end
+
+  defp never_got?(_state, %{"status" => status} = run) when status in ["queued", "cancelled"],
+    do: run["startedAt"] == nil
+
+  defp never_got?(state, run), do: finished?(run) and unread?(state, run)
 
   defp pending(reason) do
     %{
@@ -462,7 +497,8 @@ defmodule HalC2.Orchestration.Handoff do
       end
   end
 
-  # The ordinal of the latest run before `ordinal` that started a fresh session, 0 for none.
+  # The ordinal of the latest run before `ordinal` (`:all` for any) that started a fresh
+  # session, 0 for none.
   # One a rewind dropped started nothing the thread still has.
   defp fresh_from(state, ordinal) do
     for %{"freshSession" => true} = run <- StreamState.list(state, "run"),
@@ -492,7 +528,7 @@ defmodule HalC2.Orchestration.Handoff do
   defp unsettled?(state, provider_thread, ids) do
     fresh = get_in(provider_thread || %{}, ["nativeThreadRef", "nativeId"]) == nil
 
-    state |> StreamState.list("context-transfer") |> Enum.any?(&(&1["status"] == "pending")) or
+    fork_waiting?(state) or merges_waiting(state, ids.run) != [] or
       carried(provider_thread, Orchestration.Entities.driver(ids), fresh) != nil or
       match?(%{"arrived" => %{}}, thread(state)) or
       is_binary((thread(state) || %{})["restartNote"])
@@ -1937,10 +1973,12 @@ defmodule HalC2.Orchestration.Handoff do
   end
 
   # A merge-back brings the fork's work since the fork point, read from the fork, in
-  # `max_chars`. One waits at most (`HalC2.Orchestration.Fork.refusal/3`).
-  defp merge_backs(state, transfers, ids, at, max_chars) do
-    transfers
-    |> Enum.filter(&(&1["type"] == "merge_back"))
+  # `max_chars`. One waits at most (`HalC2.Orchestration.Fork.refusal/3`), but in a thread
+  # from before a lost one was counted as waiting: then they share it.
+  defp merge_backs(state, merges, ids, at, max_chars) do
+    max_chars = div(max_chars, max(length(merges), 1))
+
+    merges
     |> Enum.reduce({[], []}, fn transfer, {texts, changes} ->
       fork_id = transfer["sourceThreadId"]
       fork = HalC2.Streams.state(fork_id)
@@ -1950,6 +1988,12 @@ defmodule HalC2.Orchestration.Handoff do
       text = HalC2.Streams.read(fork_id, &transcript(&1, to + 1, from, max_chars))
       title = get_in(StreamState.get(fork, "thread"), [fork_id, "title"]) || fork_id
       handoff_id = "context-handoff:#{transfer["id"]}"
+
+      # A fork that is gone since a run took this first is read as that run was to get it.
+      merged =
+        if text,
+          do: "From the fork \"#{title}\":\n\n#{text}",
+          else: taken(state, handoff_id, max_chars)
 
       settled =
         settle(state, transfer, ids.run, at, %{
@@ -1964,14 +2008,31 @@ defmodule HalC2.Orchestration.Handoff do
           ids,
           {from + 1, to},
           "fork_delta_summary",
-          text,
+          merged,
           at
         )
 
-      {texts ++ List.wrap(text && "From the fork \"#{title}\":\n\n#{text}"),
-       changes ++ [settled, handoff]}
+      {texts ++ List.wrap(merged), changes ++ [settled, handoff]}
     end)
     |> then(fn {texts, changes} -> {Enum.join(texts, "\n\n"), changes} end)
+  end
+
+  defp taken(state, handoff_id, max_chars) do
+    case StreamState.get(state, "context-handoff")[handoff_id] do
+      %{"summaryText" => text} when text not in [nil, ""] -> clip(text, max_chars)
+      _ -> nil
+    end
+  end
+
+  # What was merged back into each of `runs`, by its id, as its agent was given it. One
+  # whose agent never got it is no part of the run: the merge waits (`merges_waiting/2`).
+  defp merged_into(state, runs) do
+    runs = for run <- runs, not unread?(state, run), into: MapSet.new(), do: run["id"]
+
+    for %{"strategy" => "fork_delta_summary", "targetRunId" => run, "summaryText" => text} <-
+          StreamState.list(state, "context-handoff"),
+        run in runs and text not in [nil, ""],
+        do: {run, text}
   end
 
   # The whole thread before run `ordinal`, as a new conversation takes it, from the
@@ -2117,6 +2178,12 @@ defmodule HalC2.Orchestration.Handoff do
       |> Enum.sort_by(fn {_run, at, kind, _value} -> {at, @order[kind]} end)
       |> Enum.group_by(&elem(&1, 0), fn {_run, _at, kind, value} -> {kind, value} end)
 
+    # What was published says nothing of where the work was done (`keep.captured?`).
+    merged =
+      if keep.captured?,
+        do: state |> merged_into(runs) |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)),
+        else: %{}
+
     since =
       if keep.cleared?,
         do: after_ordinal,
@@ -2137,12 +2204,20 @@ defmodule HalC2.Orchestration.Handoff do
         ordinal: run["ordinal"],
         provider: run["providerInstanceId"],
         status: unread(state, run) || run["status"],
-        entries: entries,
+        entries: with_merged(entries, merged[run["id"]]),
         files: files |> Enum.flat_map(&elem(&1, 1)) |> changed(folders)
       }
     end)
     |> Enum.reject(&(&1.entries == [] and &1.files == []))
     |> history(max_chars)
+  end
+
+  # The work merged into a run came with the message that opened it.
+  defp with_merged(entries, nil), do: entries
+
+  defp with_merged(entries, texts) do
+    {opener, rest} = Enum.split(entries, 1)
+    opener ++ [{:merged, merged_work(Enum.join(texts, "\n\n"))} | rest]
   end
 
   # A row's part of the history as `{run, at, kind, value}`, if it has one. A bare
@@ -2369,21 +2444,25 @@ defmodule HalC2.Orchestration.Handoff do
     }
   end
 
+  # What a run did, or was handed as it began, rather than what was said to it.
+  @steps [:merged, :command, :assistant]
+
   @doc """
   The history a provider is handed of `runs`, in at most `max_chars` characters. Each
   run is `%{ordinal, provider, status, entries, files}`, its entries `{kind, value}` in
   the order they happened: `:user` and `:answer` (what the user said, a message and
   answers to the agent's questions), `:agent` (what another agent sent), `:notice`
-  (`%{text, line}`, what the MC said happened), `:assistant` and `:command`
-  (`%{text, input, ended}`); `files` are what its checkpoint found it changed, and what
+  (`%{text, line}`, what the MC said happened), `:merged` (what the run was handed of a
+  fork's work), `:assistant` and `:command` (`%{text, input, ended}`); `files` are what its checkpoint found it changed, and what
   only its agent reported (`"reported" => true`, a path without counts). The
   message that opened the thread counts as the user's whoever sent it.
 
   Every run is whole, under its heading, when they all fit. Otherwise each run is shown
   at one of four levels, its heading saying which: in full; its newest steps (what was
-  said, the files it changed, then its newest commands and messages, the oldest of
-  them cut to fit); condensed (what was said, how each of its commands last ended, the
-  files it changed and the agent's final answer); or only what was said. At these
+  said, the files it changed, then its newest commands and messages, after what was
+  merged into it, the oldest of them cut to fit); condensed (what was said, the start and
+  end of what was merged into it, how each of its commands last ended, the files it changed
+  and the agent's final answer); or only what was said. At these
   levels a notice, and what another agent sent once the run was under way, is one
   line, and a message said word for word in an earlier run names that run. Every run
   starts with only what was said, whole.
@@ -2519,7 +2598,7 @@ defmodule HalC2.Orchestration.Handoff do
   # What showing a run's last step, cut as short as is still worth reading, adds to
   # `from`; nothing when it took no steps.
   defp last_step(run, from) do
-    if Enum.any?(run.entries, &(elem(&1, 0) in [:command, :assistant])),
+    if Enum.any?(run.entries, &(elem(&1, 0) in @steps)),
       do: extra(run, from, {:tail, 0, @min_step}),
       else: 0
   end
@@ -2568,7 +2647,7 @@ defmodule HalC2.Orchestration.Handoff do
   # line saying one is. Every step can be shown where the run in full does not fit: in
   # full, its notices and what other agents sent are whole.
   defp tail(run, current, share) do
-    steps = Enum.filter(run.entries, &(elem(&1, 0) in [:command, :assistant]))
+    steps = Enum.filter(run.entries, &(elem(&1, 0) in @steps))
     from = with {:tail, shown, _cut} <- current, do: shown, else: (_ -> 0)
     fits? = &(extra(run, current, &1) <= share)
     all = {:tail, length(steps), nil}
@@ -2730,7 +2809,7 @@ defmodule HalC2.Orchestration.Handoff do
         end
       end
 
-    steps = Enum.filter(run.entries, &(elem(&1, 0) in [:command, :assistant]))
+    steps = Enum.filter(run.entries, &(elem(&1, 0) in @steps))
 
     blocks =
       case level do
@@ -2746,7 +2825,7 @@ defmodule HalC2.Orchestration.Handoff do
           said
 
         :outline ->
-          said ++ [outcomes(steps), final(steps), files(run.files)]
+          said ++ [merged(steps), outcomes(steps), final(steps), files(run.files)]
 
         {:tail, shown, cut} ->
           # Counted from the start: `-0` would keep every step.
@@ -2780,6 +2859,10 @@ defmodule HalC2.Orchestration.Handoff do
       end
 
     "## Run #{run.ordinal}#{about}#{shown}"
+  end
+
+  defp merged(steps) do
+    with {:merged, text} <- List.keyfind(steps, :merged, 0), do: clip(text, @final_chars)
   end
 
   # How each command a run ran last ended, the newest few.
@@ -2864,7 +2947,7 @@ defmodule HalC2.Orchestration.Handoff do
           Enum.any?(levels, &match?({:tail, _, _}, &1)) &&
             "A run marked newest steps only keeps what the user said, the files it changed and its newest steps.",
           :outline in levels &&
-            "A run marked condensed keeps what the user said, how each of its commands last ended, the files it changed and the agent's final answer.",
+            "A run marked condensed keeps what the user said, what was merged into it (its start and end), how each of its commands last ended, the files it changed and the agent's final answer.",
           :request in levels && "A run marked request only keeps what the user said.",
           clip[:agent] != nil && "What other agents sent is cut where it is marked.",
           clip[:user] != nil && "What the user said is cut where it is marked.",
@@ -2894,9 +2977,7 @@ defmodule HalC2.Orchestration.Handoff do
       history &&
         "<conversation_history>\n#{@history_note}\n\n#{history}\n</conversation_history>"
 
-    merged =
-      merged != "" &&
-        "<merged_work>\nWork done in a fork of this thread, merged back here:\n\n#{merged}\n</merged_work>"
+    merged = merged != "" && merged_work(merged)
 
     [
       moved && "<moved>\n#{moved}\n</moved>",
@@ -2907,6 +2988,10 @@ defmodule HalC2.Orchestration.Handoff do
     |> Enum.filter(&is_binary/1)
     |> Enum.join("\n\n")
   end
+
+  defp merged_work(text),
+    do:
+      "<merged_work>\nWork done in a fork of this thread, merged back here:\n\n#{text}\n</merged_work>"
 
   @doc """
   Whether the thread has anything before run `ordinal` to hand a conversation that holds
