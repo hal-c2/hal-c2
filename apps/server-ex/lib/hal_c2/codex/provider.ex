@@ -1187,6 +1187,35 @@ defmodule HalC2.Codex.Provider do
       custom_model_provider_arg?(id)
   end
 
+  @doc """
+  The endpoint HAL-C2 sends instance `id`'s turns to, without the API's `/v1`, as far as
+  its settings and a plugin's route say; nil for OpenAI's own or one they do not name.
+  """
+  @spec custom_base_url(String.t()) :: String.t() | nil
+  def custom_base_url(id) do
+    config =
+      case app_server_args(id) do
+        {:ok, args} -> HalC2.Codex.LaunchArgs.overrides(args)
+        _ -> %{}
+      end
+
+    url =
+      case config["model_provider"] do
+        provider when provider in [nil, "", "openai"] ->
+          HalC2.Settings.instance_env(id)["OPENAI_BASE_URL"] || config["openai_base_url"]
+
+        provider ->
+          with %{^provider => %{"base_url" => url}} <- config["model_providers"],
+               do: url,
+               else: (_ -> nil)
+      end
+
+    with url when is_binary(url) <- url,
+         url when url != "" <- url |> String.trim() |> String.trim_trailing("/"),
+         do: String.replace_suffix(url, "/v1", ""),
+         else: (_ -> nil)
+  end
+
   defp custom_openai_base_url?(id) do
     case HalC2.Settings.instance_env(id)["OPENAI_BASE_URL"] do
       url when is_binary(url) -> String.trim(url) != ""

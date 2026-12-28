@@ -417,10 +417,13 @@ defmodule HalC2.Plugins.UsageLimitSource do
   source could not be read, beside an empty account list), which
   `HalC2.UsageLimitSources` pools next to the MC's own providers' limits; the
   MC sets each snapshot's `kind` to the plugin's id. An account is a
-  `UsageLimitSourceAccount` (`id`, `driver`, `usageLimits`, and the `email`
-  and `plan` when known); `HalC2.Plugins.Host.provider_usage_limits/3` maps a
-  provider's own reading to the `usageLimits` shape, so an account pools with
-  the same account read natively.
+  `UsageLimitSourceAccount` (`id`, `driver`, `usageLimits`, and the `email`,
+  `workspaceId` (`HalC2.Plugins.Host.workspace_id/1`) and `plan` when known). A
+  source read over HTTP also names its `origin` and `endpoint` (the origin with
+  the path it is served under), by which clients count an account without an
+  email once when several MCs report the same hub.
+  `HalC2.Plugins.Host.provider_usage_limits/3` maps a provider's own reading to
+  the `usageLimits` shape, so an account pools with the same account read natively.
 
   `usage_limit_sources/1` is called in the aggregator's process whenever
   limits are read (at boot, on refresh, and on the health-check interval
@@ -432,6 +435,13 @@ defmodule HalC2.Plugins.UsageLimitSource do
   account this plugin reported, answering the `provider.consumeResetCredit`
   result (`%{"outcome" => ...}`, with a `"warning"` when the reset applied
   but something beside it did not). The source is read again afterwards.
+
+  `limit_reset/2` (optional) says when a limit that stopped a turn lifts, for a
+  turn that ran through one of this plugin's sources and whose provider named no
+  reset. `request` has the `driver`, the `endpoint` the turn's requests went to
+  and its `model` (nil when not known). It answers an ISO time, or nil when the
+  endpoint is not one of its sources or no reset is known. It runs after the turn
+  has ended, in a process of its own.
   """
   use HalC2.Plugins.Kind
 
@@ -442,7 +452,8 @@ defmodule HalC2.Plugins.UsageLimitSource do
               credit_id :: String.t(),
               settings :: map
             ) :: {:ok, map} | {:error, String.t()}
-  @optional_callbacks consume_reset_credit: 4
+  @callback limit_reset(request :: map, settings :: map) :: {:ok, String.t() | nil}
+  @optional_callbacks consume_reset_credit: 4, limit_reset: 2
 end
 
 defmodule HalC2.Plugins.UsageSource do

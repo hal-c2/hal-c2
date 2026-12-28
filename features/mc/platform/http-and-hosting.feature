@@ -60,6 +60,14 @@ Feature: The MC's HTTP surface and what it hosts
     When it asks for a pull request's diff over HTTP
     Then the project's MC answers with the diff
 
+  # A clone, or a project that came with a moved thread, leaves two machines with one id.
+  @mc
+  Scenario: A pull request diff comes from the asked MC when another holds the same project id
+    Given two MCs in a cluster hold projects of the same ids, each with checkouts of its own
+    And a client with orchestration:read
+    When it asks one of them for each project's pull request diff over HTTP
+    Then that MC answers each with the diff of its own checkout
+
   @mc
   Scenario Outline: Pull request diffs that cannot be fetched
     Given a client with orchestration:read

@@ -24,13 +24,17 @@ defmodule HalC2.Orchestration.NativeSubagent do
   `ids`; `task` has `prompt`, `title`, `model`, and `reasoningEffort` from a provider
   that reports a subagent's effort (nil when it named none; Claude's is its `effort`
   option, under that name), and `id`, the name its
-  provider resumes the subagent by, from one that knows it at the start. Returns the
-  handle `append/2` and `finish/3` take.
+  provider resumes the subagent by, from one that knows it at the start. One still to
+  start has the `status` `"pending"` and gets its `startedAt` from `show/3`; one that
+  started a while ago has its `startedAt`. Returns the handle `append/2` and `finish/3`
+  take.
   """
   def start(ids, native, task) do
     driver = Entities.driver(ids)
     instance = Entities.instance(ids)
     at = Entities.now()
+    status = task["status"] || "running"
+    started = if status == "running", do: task["startedAt"] || at
     id = "node:subagent:#{driver}:#{native}"
     child_id = HalC2.Environment.uuid4()
     child_root = "node:subagent-root:#{driver}:#{native}"
@@ -48,9 +52,10 @@ defmodule HalC2.Orchestration.NativeSubagent do
           item_id,
           "subagent",
           Orchestration.next_ordinal(state),
-          "running",
+          status,
           at,
           %{
+            "startedAt" => started,
             "title" => task["title"],
             "nodeId" => id,
             "subagentId" => id,
@@ -81,16 +86,16 @@ defmodule HalC2.Orchestration.NativeSubagent do
            "prompt" => prompt,
            "title" => task["title"],
            "model" => task["model"],
-           "status" => "running",
+           "status" => status,
            "result" => nil,
-           "startedAt" => at,
+           "startedAt" => started,
            "completedAt" => nil,
            "updatedAt" => at
          }),
          Orchestration.create(
            "node",
            id,
-           Entities.node(ids, id, "subagent", "running", at, %{
+           Entities.node(ids, id, "subagent", status, started, %{
              "countsForRun" => false,
              "nativeItemRef" => ref
            })
@@ -371,10 +376,17 @@ defmodule HalC2.Orchestration.NativeSubagent do
     sub
   end
 
-  @doc "Shows the subagent as `status` while it runs: its entity, node and turn item."
-  def show(sub, status) do
+  @doc """
+  Shows the subagent as `status` while it runs: its entity, node and turn item. One that
+  was pending until now started at `started`, or now.
+  """
+  def show(sub, status, started \\ nil) do
     at = Entities.now()
-    put = &Map.merge(&1, %{"status" => status, "updatedAt" => at})
+
+    put = fn entity ->
+      begun = entity["startedAt"] || if(status == "running", do: started || at)
+      Map.merge(entity, %{"status" => status, "startedAt" => begun, "updatedAt" => at})
+    end
 
     HalC2.Streams.transact(sub.thread, :thread, fn state ->
       {[
@@ -387,6 +399,36 @@ defmodule HalC2.Orchestration.NativeSubagent do
 
     sub
   end
+
+  @doc """
+  Records on the subagent the workflow it runs (`OrchestrationV2SubagentWorkflow`): its
+  phases and agents, whatever threads those have.
+  """
+  def workflow(sub, workflow) do
+    put = &(&1 && Map.merge(&1, %{"workflow" => workflow, "updatedAt" => Entities.now()}))
+
+    HalC2.Streams.transact(sub.thread, :thread, fn state ->
+      {[Orchestration.upsert(state, "subagent", sub.id, put)] |> Enum.filter(&is_tuple/1), :ok}
+    end)
+  end
+
+  @doc """
+  `subagent`, which ended as `status` at `at`, with the agents of the workflow it ran, if
+  it did, ended too: for an end written from the record, by whoever has no runtime to
+  tell it how each of them did.
+  """
+  def end_agents(%{"workflow" => %{"agents" => agents} = workflow} = subagent, status, at) do
+    {:ok, at, _} = DateTime.from_iso8601(at)
+    ended = %{"state" => status, "completedAt" => DateTime.to_unix(at, :millisecond)}
+
+    agents =
+      for agent <- agents,
+          do: if(agent["state"] in ~w(queued running), do: Map.merge(agent, ended), else: agent)
+
+    Map.put(subagent, "workflow", %{workflow | "agents" => agents})
+  end
+
+  def end_agents(subagent, _status, _at), do: subagent
 
   @doc """
   Shows what the running subagent is doing now, on its entity and its turn item. A command
@@ -551,7 +593,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
   @doc """
   Records what the provider says the subagent ran on only once it has: its `"model"`, or
   the `"effort"` its launch did not name, when `offers?` says its model has one. Its
-  thread's selection takes either; one its launch did name stays.
+  thread's selection takes either; one its launch did name stays. An effort known of it
+  stays its own whatever the model is called.
   """
   def reported(sub, said, offers? \\ fn _model -> true end) do
     if model = said["model"] do
@@ -565,15 +608,30 @@ defmodule HalC2.Orchestration.NativeSubagent do
 
     HalC2.Streams.transact(sub.child, :thread, fn state ->
       thread = StreamState.fetch(state, "thread", sub.child)
-      selection = subagent_selection(thread["modelSelection"], said["model"])
-      effort = if offers?.(selection["model"]), do: said["effort"]
-      selection = if effort, do: with_effort(selection, "effort", effort), else: selection
-      put = &Map.put(&1, "modelSelection", selection)
-      change = if thread, do: Orchestration.upsert(state, "thread", sub.child, put)
+
+      change =
+        if thread, do: Orchestration.upsert(state, "thread", sub.child, &ran(&1, said, offers?))
+
       {Enum.filter([change], &is_tuple/1), :ok}
     end)
 
     :ok
+  end
+
+  defp ran(thread, said, offers?) do
+    was = thread["modelSelection"] || %{}
+    selection = subagent_selection(was, said["model"])
+    known = Enum.find_value(was["options"] || [], &(&1["id"] == "effort" && &1["value"]))
+    effort = (said["effort"] && offers?.(selection["model"]) && said["effort"]) || known
+    selection = if effort, do: with_effort(selection, "effort", effort), else: selection
+    Map.put(thread, "modelSelection", selection)
+  end
+
+  @doc "Whether the subagent's item `native` (`item/5`) ended in its thread."
+  def ended?(sub, native) do
+    id = "turn-item:#{sub.driver}:#{native}"
+    item = HalC2.Streams.read(sub.child, &StreamState.fetch(&1, "turn-item", id))
+    match?(%{"status" => status} when status in @terminal, item)
   end
 
   @doc "What the subagent said so far, or nil."
@@ -583,7 +641,9 @@ defmodule HalC2.Orchestration.NativeSubagent do
   Settles the subagent as `status` with its `result` (the answer it streamed when the
   provider reports none). With `summary: true` the result only sums up its work (a
   background task's end), so it is the answer only when the subagent said nothing. With
-  `cut_off: true` it went with the process that ran it (`Recovery.cut_off/1`).
+  `cut_off: true` it went with the process that ran it (`Recovery.cut_off/1`). It ended
+  now, or `at:` the time its provider gives. Subagents of its own still at work end with
+  it, but for the handles in `running:`, which are to be finished themselves.
   """
   def finish(sub, status, result, opts \\ []) do
     status = if status in @terminal, do: status, else: "completed"
@@ -612,11 +672,12 @@ defmodule HalC2.Orchestration.NativeSubagent do
       end
 
     at = Entities.now()
-    done = &Map.merge(&1, %{"status" => status, "completedAt" => at})
+    ended = opts[:at] || at
+    done = &Map.merge(&1, %{"status" => status, "completedAt" => ended})
 
     # The calls it left running end with it, heard as they end, before its parent's
     # turn can: a call cut short is still a use.
-    for item <- settle_child(sub, status, at),
+    for item <- settle_child(sub, status, at, nil, Enum.map(opts[:running] || [], & &1.item)),
         item["type"] not in @unheard,
         do: observe(sub, item)
 
@@ -626,7 +687,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
            Map.merge(drop_command(task), %{
              "status" => status,
              "result" => result,
-             "completedAt" => at,
+             "completedAt" => ended,
              "updatedAt" => at
            })
          end),
@@ -637,7 +698,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
            Map.merge(drop_command(item), %{
              "status" => status,
              "result" => result,
-             "completedAt" => at,
+             "completedAt" => ended,
              "updatedAt" => at
            })
          end)
@@ -729,13 +790,15 @@ defmodule HalC2.Orchestration.NativeSubagent do
   end
 
   # Work still open in the child thread (a tool call, the progress) ends with it: of
-  # `only`, the ids of the work to end, what still runs. Returns the items it ended, as
-  # they are now.
-  defp settle_child(sub, status, at, only \\ nil) do
+  # `only`, the ids of the work to end, what still runs, and none of `keep`. A subagent the
+  # child had (a workflow's agent) ends whole, its own thread too. Returns the items it
+  # ended, those of such threads after the child's own, as they are now.
+  defp settle_child(sub, status, at, only \\ nil, keep \\ []) do
     HalC2.Streams.transact(sub.child, :thread, fn state ->
       ended =
         for item <- StreamState.list(state, "turn-item"),
-            item["status"] in @open and (only == nil or item["id"] in only) do
+            item["status"] in @open and (only == nil or item["id"] in only),
+            item["id"] not in keep do
           item
           |> drop_command()
           |> Map.merge(%{"status" => status, "completedAt" => at, "updatedAt" => at})
@@ -744,11 +807,34 @@ defmodule HalC2.Orchestration.NativeSubagent do
           )
         end
 
+      end_now = &Map.merge(&1, %{"status" => status, "completedAt" => at})
+
+      subagents =
+        for %{"subagentId" => id} <- ended,
+            kind <- ["subagent", "node"],
+            StreamState.fetch(state, kind, id),
+            do:
+              Orchestration.upsert(
+                state,
+                kind,
+                id,
+                &(&1 |> drop_command() |> end_now.() |> end_agents(status, at))
+              )
+
       {ended
        |> Enum.map(fn item ->
          Orchestration.upsert(state, "turn-item", item["id"], fn _ -> item end)
        end)
+       |> Enum.concat(subagents)
        |> Enum.filter(&is_tuple/1), ended}
+    end)
+    |> then(fn ended ->
+      nested =
+        for %{"type" => "subagent", "childThreadId" => child} when is_binary(child) <- ended,
+            item <- settle_child(%{child: child}, status, at),
+            do: item
+
+      ended ++ nested
     end)
   end
 

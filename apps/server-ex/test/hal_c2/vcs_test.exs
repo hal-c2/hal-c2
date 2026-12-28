@@ -1050,6 +1050,20 @@ defmodule HalC2.VcsTest do
       assert git!(repo, ~w(branch --list left)) =~ "left"
     end
 
+    # The storage sweep's deletion keeps a merged branch's commits, which may be nowhere else.
+    test "leaves a merged branch that came back for it, when git does not take the checkout",
+         %{repo: repo, path: path, head: head, tmp_dir: dir} do
+      git!(repo, ~w(worktree prune))
+      assert :ok = Vcs.delete_merged_branch(repo, "left", String.trim(head))
+      assert git!(repo, ~w(branch --list left)) == ""
+
+      stand_in(Path.join(dir, "git-refusing"), ~s|*"worktree repair"*) exit 1;;|)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+      assert {:error, _} = Vcs.reattach_worktree(repo, "left", path)
+      assert_as_it_was(path)
+      assert git!(repo, ~w(rev-parse left)) == head
+    end
+
     test "takes over from an MC that stopped halfway", %{repo: repo, path: path} do
       git!(repo, ~w(worktree prune))
       beside = path <> ".hal-c2-checkout"
