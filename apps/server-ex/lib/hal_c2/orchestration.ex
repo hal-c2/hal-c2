@@ -3321,16 +3321,51 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  @doc """
+  `restore_worktree/1` for a rewind that restores files, which also gives a worktree folder
+  left without its checkout one again, around the files in it
+  (`HalC2.Vcs.reattach_worktree/3`): `:made`, or `:there` when there was nothing to make.
+  """
+  @spec restore_checkout(String.t()) :: :made | :there | {:error, map}
+  def restore_checkout(thread_id) do
+    case StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id] do
+      %{"worktreePath" => path, "branch" => branch} = thread
+      when is_binary(path) and is_binary(branch) ->
+        HalC2.WorkspaceLease.with_lease(path, fn ->
+          make =
+            cond do
+              not File.exists?(path) -> &HalC2.Vcs.restore_worktree/3
+              HalC2.Vcs.leftover?(path, branch) -> &HalC2.Vcs.reattach_worktree/3
+              true -> nil
+            end
+
+          if make,
+            do: with(:ok <- remake(thread_id, thread, make), do: :made),
+            else: :there
+        end)
+
+      _ ->
+        :there
+    end
+  end
+
   defp recreate(thread_id, thread, folder) do
     with %{"worktreePath" => path, "branch" => branch}
          when is_binary(path) and is_binary(branch) <- thread,
          true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
-         false <- File.exists?(path),
-         root when is_binary(root) <- project_root(thread["projectId"]) do
+         false <- File.exists?(path) do
+      remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp remake(thread_id, %{"worktreePath" => path, "branch" => branch} = thread, make) do
+    with root when is_binary(root) <- project_root(thread["projectId"]) do
       require Logger
       Logger.warning("recreating the missing worktree of #{thread_id} at #{path}")
 
-      case HalC2.Vcs.restore_worktree(root, branch, path) do
+      case make.(root, branch, path) do
         {:ok, _} ->
           :ok
 
