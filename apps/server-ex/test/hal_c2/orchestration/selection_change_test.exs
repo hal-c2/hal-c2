@@ -86,6 +86,13 @@ defmodule HalC2.Orchestration.SelectionChangeTest do
       assert SelectionChange.since([rolled_back | runs], on("opus", "low")) == nil
     end
 
+    test "for what a steer moved the last message's run to" do
+      steered = run(1, on("opus", "high"), %{"steeredSelection" => on("opus", "low")})
+      assert SelectionChange.since([steered], on("opus", "low")) == nil
+      assert SelectionChange.ran_on(steered) == on("opus", "low")
+      assert SelectionChange.ran_on(run(1, on("opus", "high"))) == on("opus", "high")
+    end
+
     # The conversation is handed over, which has a mark of its own.
     test "for another provider's" do
       codex = %{"instanceId" => "codex", "model" => "gpt-5.5"}

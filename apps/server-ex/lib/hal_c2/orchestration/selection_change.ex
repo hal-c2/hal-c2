@@ -10,8 +10,8 @@ defmodule HalC2.Orchestration.SelectionChange do
   @efforts ~w(effort reasoningEffort)
 
   @doc """
-  What `selection` changes from the last of `runs` a provider began, or nil. The providers
-  are read only when something did change.
+  What `selection` changes from what the last of `runs` a provider began ran on, or nil.
+  The providers are read only when something did change.
   """
   @spec since([map], map | nil) :: String.t() | nil
   def since(runs, selection) do
@@ -19,11 +19,18 @@ defmodule HalC2.Orchestration.SelectionChange do
       runs
       |> Enum.filter(&(&1["startedAt"] != nil and &1["status"] != "rolled_back"))
       |> Enum.max_by(&(&1["ordinal"] || 0), fn -> %{} end)
-      |> Map.get("modelSelection")
+      |> ran_on()
 
     if compared?(was, selection) and picks(was) != picks(selection),
       do: mark(was, selection, HalC2.Environment.providers())
   end
+
+  @doc """
+  What `run` went on with: the selection of the last steer its provider took one from, else
+  the one it started with.
+  """
+  @spec ran_on(map) :: map | nil
+  def ran_on(run), do: run["steeredSelection"] || run["modelSelection"]
 
   @doc """
   The mark for going from selection `was` to `now`, its models and efforts named as

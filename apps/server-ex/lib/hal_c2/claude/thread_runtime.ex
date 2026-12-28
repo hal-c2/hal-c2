@@ -880,7 +880,18 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_call({:steer, run_id, message}, _from, %{turn: %{ids: %{run: run_id}}} = state)
       when state.session != nil do
     # A steer sent on another model or effort is answered with it (Upstream #34564).
-    state = take_selection(state, Map.get(message, :selection))
+    selection = Map.get(message, :selection)
+
+    state =
+      case take_selection(state, selection) do
+        {:taken, state} ->
+          commit(state, &Orchestration.selection_steered(&1, run_id, message[:id], selection))
+          state
+
+        {:left, state} ->
+          state
+      end
+
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
     message = Map.put(message, :launch, state.turn.launch)
@@ -1563,7 +1574,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # `apply_selection/2`.
   def handle_info({:selection, selection}, %{turn: turn, session: session} = state)
       when turn != nil and session != nil,
-      do: {:noreply, take_selection(state, selection)}
+      do: {:noreply, state |> take_selection(selection) |> elem(1)}
 
   def handle_info({:selection, _selection}, state), do: {:noreply, state}
 
@@ -2795,7 +2806,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The running turn's session takes the selection's model, effort and fast mode live
   # (`retune/2`), and the turn goes on with them. A selection on another provider, one
   # whose launch cannot be read, one on a model the CLI is too old for, or one that
-  # needs a new session is left to the next turn, which starts with it or says why not.
+  # needs a new session is left to the next turn (`{:left, state}`), which starts with it or
+  # says why not.
   defp take_selection(%{turn: turn} = state, %{"model" => model} = selection)
        when is_binary(model) do
     instance = Entities.instance(turn.ids)
@@ -2821,17 +2833,17 @@ defmodule HalC2.Claude.ThreadRuntime do
       with nil <- picked[:launch_error],
            nil <- too_old(%{turn | model: model}, instance),
            {:ok, state} <- retune(state, wanted) do
-        %{state | turn: %{state.turn | launch: wanted}}
+        {:taken, %{state | turn: %{state.turn | launch: wanted}}}
       else
-        {:failed, state} -> state
-        _ -> state
+        {:failed, state} -> {:left, state}
+        _ -> {:left, state}
       end
     else
-      state
+      {:left, state}
     end
   end
 
-  defp take_selection(state, _selection), do: state
+  defp take_selection(state, _selection), do: {:left, state}
 
   defp restart_session(state, turn), do: state |> end_session() |> ensure_session(turn)
 

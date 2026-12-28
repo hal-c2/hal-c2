@@ -7573,9 +7573,18 @@ defmodule HalC2.OrchestrationTest do
       {:ok, _} = HalC2.Settings.put(%{"continueThreadsAfterServerUpdate" => true}, version)
 
       thread_id = launch("wait for it")
-      _ = await_run(thread_id, "running")
+      [run] = runs(await_run(thread_id, "running"))
       :ok = HalC2.Shell.subscribe(self())
       await_shell_row(thread_id, &(&1["activeRunId"] != nil))
+
+      # A steer changed the effort it began on.
+      steered =
+        Map.put(run["modelSelection"], "options", [%{"id" => "reasoningEffort", "value" => "low"}])
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", run["id"], %{"s" => %{"steeredSelection" => steered}}}
+        ])
 
       # The MC stops: its provider processes go with it.
       for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
@@ -7594,6 +7603,8 @@ defmodule HalC2.OrchestrationTest do
                StreamState.get(state, "message")[
                  "message:restart-continuation:" <> hd(runs(state))["id"]
                ]
+
+      assert [_, %{"modelSelection" => ^steered}] = runs(state)
 
       # It asks once.
       :ok = HalC2.Orchestration.Recovery.continue()

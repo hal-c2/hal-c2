@@ -40,7 +40,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   require Logger
 
-  alias HalC2.Orchestration.{Entities, NativeSubagent}
+  alias HalC2.Orchestration.{Entities, NativeSubagent, SelectionChange}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
@@ -1062,7 +1062,8 @@ defmodule HalC2.Orchestration.Recovery do
       "messageId" => "message:restart-continuation:#{run["id"]}",
       "text" => text,
       "attachments" => [],
-      "modelSelection" => run["modelSelection"],
+      # What a steer changed the turn to, rather than what it began on.
+      "modelSelection" => SelectionChange.ran_on(run),
       "dispatchMode" => %{"type" => "start_immediately"},
       "createdBy" => "agent",
       "creationSource" => "server",

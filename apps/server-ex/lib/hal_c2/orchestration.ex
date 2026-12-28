@@ -6393,22 +6393,61 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
-  The changes that close the questions asked in the background that the message of run
-  `run_id` answers, when the user wrote it, for the transaction that marks the run
-  running: the agent gets a message when its provider takes the run, not while it waits
-  in the queue, where the user can still take it back, nor when the run is refused
-  before the provider has it. A steer closes them once its provider takes it
-  (`steer_taken/2`).
+  What the provider taking run `run_id` means for its message, for the transaction that
+  marks the run running: the agent gets a message then, not while it waits in the queue,
+  where the user can still take it back, nor when the run is refused before the provider
+  has it.
+
+  It closes the questions asked in the background that the message answers, when the user
+  wrote it (a steer closes them once its provider takes it, `steer_taken/2`), and the
+  message is marked with the model or effort that took effect with it
+  (`HalC2.Orchestration.SelectionChange`).
   """
   @spec run_taken(StreamState.t(), String.t()) :: [tuple]
   def run_taken(state, run_id) do
     case StreamState.fetch(state, "run", run_id) do
-      %{"userMessageId" => id} when is_binary(id) ->
-        written_over(state, StreamState.fetch(state, "message", id))
+      %{"userMessageId" => id} = run when is_binary(id) ->
+        # The run is no change from itself: a later turn of it marks what its first did.
+        others = state |> StreamState.list("run") |> Enum.reject(&(&1["id"] == run_id))
+
+        written_over(state, StreamState.fetch(state, "message", id)) ++
+          mark_change(state, id, SelectionChange.since(others, run["modelSelection"]))
 
       _ ->
         []
     end
+  end
+
+  @doc """
+  The changes for running run `run_id` going on with the `selection` of steer `message_id`,
+  which its runtime took: the steer is marked with what changed, and the run says what it
+  runs on now, which the next message is compared with.
+  """
+  @spec selection_steered(StreamState.t(), String.t(), String.t() | nil, map) :: [tuple]
+  def selection_steered(state, run_id, message_id, selection) do
+    run = StreamState.fetch(state, "run", run_id) || %{}
+    selection = Map.put_new(selection, "instanceId", run["modelSelection"]["instanceId"])
+    change = SelectionChange.since(StreamState.list(state, "run"), selection)
+
+    steered =
+      upsert(state, "run", run_id, fn run ->
+        if run && not Selection.same_selection?(selection, SelectionChange.ran_on(run)),
+          do: Map.put(run, "steeredSelection", selection)
+      end)
+
+    List.wrap(steered) ++ mark_change(state, message_id, change)
+  end
+
+  defp mark_change(_state, _message_id, nil), do: []
+
+  defp mark_change(state, message_id, change) do
+    state
+    |> upsert(
+      "turn-item",
+      "turn-item:user:#{message_id}",
+      &(&1 && Map.put(&1, "selectionChange", change))
+    )
+    |> List.wrap()
   end
 
   # The changes that close the questions `message`, which the provider took (a run it
@@ -9722,9 +9761,6 @@ defmodule HalC2.Orchestration do
         true -> %{"sentTokens" => handoff.sent_tokens}
       end
 
-    # A run that reaches no provider changes nothing the thread runs on.
-    selection_change = unless untouched?, do: SelectionChange.since(runs, selection)
-
     # Whatever run this is, it ends the wait to continue again (`ContinuationRetry`): a
     # rollback of it must not bring the wait back.
     retry_change = upsert(state, "thread", thread_id, &Map.delete(&1, "continuationRetry"))
@@ -9796,12 +9832,6 @@ defmodule HalC2.Orchestration do
               at,
               command,
               if(queued && queued["status"] == "queued", do: "queued_turn", else: "turn_start")
-            )
-            |> then(
-              &if(selection_change,
-                do: Map.put(&1, "selectionChange", selection_change),
-                else: &1
-              )
             )
           )
         ]
