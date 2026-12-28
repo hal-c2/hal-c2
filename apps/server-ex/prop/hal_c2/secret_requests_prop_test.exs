@@ -148,7 +148,10 @@ defmodule HalC2.SecretRequestsPropTest do
   def initial_state, do: %{turn: nil, turns: 0, cards: %{}, files: %{}, made: 0}
 
   def command(state) do
+    open = for {label, :open} <- state.cards, do: label
+
     frequency(
+      # Each way a reference is refused is one an open card meets in a run of any length.
       [
         {6, {:call, __MODULE__, :ask, [label()]}},
         {6, {:call, __MODULE__, :answer, [label(), value()]}},
@@ -169,6 +172,12 @@ defmodule HalC2.SecretRequestsPropTest do
             {1, {:call, __MODULE__, :cut_off, [state.turn]}}
           ],
           else: [{8, {:call, __MODULE__, :new_turn, [state.turns + 1]}}]
+        ) ++
+        if(open == [],
+          do: [],
+          else: [
+            {10, {:call, __MODULE__, :answer_reference, [oneof(open), vault_value(), readable()]}}
+          ]
         )
     )
   end
