@@ -357,11 +357,11 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
   step "the same project becomes active and the command reports its restoration", context do
     %{id: id, root: root} = World.project(context)
     assert context.command == {:ok, ["Unarchived #{id}\tshop\t#{root}"]}
-    row = World.await_row(id, &(not Map.has_key?(&1, "archivedAt")))
+    assert [%{"id" => ^id} = project] = HalC2.Projects.stored()
+    refute Map.has_key?(project, "archivedAt")
     kept = ~w(id title workspaceRoot scripts defaultModelSelection trusted)
-    assert Map.take(row, kept) == Map.take(context.archived, kept)
-    assert [_script] = row["scripts"]
-    assert [%{"id" => ^id}] = HalC2.Projects.stored()
+    assert Map.take(project, kept) == Map.take(context.archived, kept)
+    assert [_script] = project["scripts"]
     assert World.await_row(World.thread_id(context, "kept"), & &1)["projectId"] == id
     context
   end
