@@ -18,6 +18,7 @@ import {
   noticeHint,
 } from "../orchestrationV2Adapter.ts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
+import { type Burst, burstAt } from "../messageBursts.ts";
 import { sentByOther } from "../sentByOthers.ts";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
@@ -705,7 +706,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
       ),
     );
   }
-  for (const row of rows.slice(window.start, window.end)) pushRow(items, row, ctx);
+  for (let at = window.start; at < window.end; at += 1) {
+    pushRow(items, rows[at]!, ctx, burstAt(rows, at));
+  }
   if (!showingLatest) {
     items.push(
       item(
@@ -1321,6 +1324,18 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
   return null;
 }
 
+/** How a message reached the agent, or what its steer still waits for. */
+function sentMarker(message: object, agentName: string): string | null {
+  const { steerPending, steerWaiting, intent } = message as {
+    readonly steerPending?: boolean;
+    readonly steerWaiting?: boolean;
+    readonly intent?: TuiMessageIntent;
+  };
+  if (steerPending) return `Waiting for ${agentName} to take this steer`;
+  if (steerWaiting) return `Waiting for ${agentName} to read this steer`;
+  return intentMarker(intent);
+}
+
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
   // An attachment with no size to tell shows just its name: a tool call's image, whose id is
@@ -1460,13 +1475,13 @@ const drawnWidth = ({ text, tiles }: TimelineLine): number =>
     ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
     : Bun.stringWidth(plainText(text));
 
-function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
+function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext, burst: Burst): void {
   if (row.kind === "notice") {
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
     return;
   }
   if (row.kind !== "turn-fold") {
-    pushFoldable(items, row, ctx);
+    pushFoldable(items, row, ctx, null, burst);
     return;
   }
   const expanded = ctx.view.expandedFolds.has(row.id) !== ctx.openTurns.has(row.turnId);
@@ -1514,6 +1529,7 @@ function pushFoldable(
   row: FoldableRow,
   ctx: RowContext,
   settled: { readonly startsOpen: boolean } | null = null,
+  burst: Burst | null = null,
 ): void {
   const { palette, width } = ctx;
   if (row.kind === "work") {
@@ -1597,11 +1613,14 @@ function pushFoldable(
     const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
     const steer = message as { steerPending?: boolean; steerWaiting?: boolean };
-    const marker = steer.steerPending
-      ? `Waiting for ${ctx.agentName} to take this steer`
-      : steer.steerWaiting
-        ? `Waiting for ${ctx.agentName} to read this steer`
-        : intentMarker((message as { intent?: TuiMessageIntent }).intent);
+    const marked = sentMarker(message, ctx.agentName);
+    // Of steers sent back to back, only the first says so; one still waiting says that.
+    const repeats =
+      burst?.after != null &&
+      !steer.steerPending &&
+      !steer.steerWaiting &&
+      sentMarker(burst.after, ctx.agentName) === marked;
+    const marker = repeats ? null : marked;
     const outgoing = (message as { outgoing?: OutgoingRow }).outgoing;
     const canCollapse = other === null && shouldCollapseUserMessage(rawBody);
     const expanded = ctx.view.expandedMessages.has(message.id);
@@ -1731,7 +1750,7 @@ function pushFoldable(
         {
           align: "right",
           boxed: !onlyImages,
-          marginTop: 1,
+          marginTop: burst?.after ? 0 : 1,
           // Under the border and what stands above the text.
           ...(markedRow === null
             ? {}
@@ -1751,7 +1770,7 @@ function pushFoldable(
     items.push(
       item(`stamp:${message.id}`, "stamp", Bun.stringWidth(plainText(stamp.text)), [stamp], {
         align: "right",
-        marginBottom: 1,
+        marginBottom: burst?.continues ? 0 : 1,
       }),
     );
     return;

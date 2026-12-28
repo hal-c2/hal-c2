@@ -345,7 +345,7 @@ Feature: Runs, interruptions and the queue
   # Upstream #27305: two steers in a row each repeated their label with a full message gap
   # between them, so the follow-up did not read as part of the same thought.
   # Upstream #27373: same change as #27305.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Messages the user sends back to back sit together under one steer label
     Given the user steered the running turn twice in a row
     Then the two messages sit close together as one burst
@@ -353,7 +353,7 @@ Feature: Runs, interruptions and the queue
     And each message keeps its own time and actions
 
   # Upstream #27305
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: A message from someone else breaks the user's burst
     Given the user sent a message, then <other>, then another message
     Then the user's two messages are spaced apart as separate messages
@@ -530,7 +530,7 @@ Feature: Runs, interruptions and the queue
     Given the provider stopped the turn at its usage limit, resetting at the top of an hour
     Then the timeline shows one warning line naming when to retry
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A usage limit can resume the thread when it resets
     Given the thread stopped because the provider's usage limit was reached
     And the limit resets at 3 pm
