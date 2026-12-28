@@ -180,6 +180,7 @@ defmodule HalC2.Subprocess do
   # takes it off (`unlist/2`) or ends.
   def list(thread_id, os_pid, scope \\ nil) do
     Registry.register(@threads, thread_id, %{pid: os_pid, scope: scope})
+    HalC2.RunUse.started()
   rescue
     # An MC upgraded in place, where the registry has not started yet.
     ArgumentError -> :ok
@@ -205,7 +206,9 @@ defmodule HalC2.Subprocess do
       if is_integer(pid), do: Orphans.kill_program(pid)
     end
 
-    Durable.kill_thread(thread_id)
+    result = Durable.kill_thread(thread_id)
+    HalC2.RunUse.ended()
+    result
   end
 
   @doc "The programs this MC owns for `thread_id`, as `%{pid, scope}`."
@@ -372,6 +375,7 @@ defmodule HalC2.Subprocess do
       end
 
       HalC2.Subprocess.Orphans.watch_durable(proc.pid, dir)
+      HalC2.RunUse.started()
 
       {:ok,
        %__MODULE__{proc: proc, reader: reader, durable: %{dir: dir}, scope: Durable.scope(dir)}}
@@ -697,6 +701,7 @@ defmodule HalC2.Subprocess do
         {ref, {:ok, status}}
       ) do
     end_left(sub)
+    HalC2.RunUse.ended()
     {:ok, status}
   end
 
@@ -820,11 +825,16 @@ defmodule HalC2.Subprocess do
 
   @doc "Closes stdin and waits for the program to exit, escalating to signals after `timeout`."
   @spec stop(t, timeout) :: {:ok, non_neg_integer} | term
-  def stop(sub, timeout \\ 2_000)
+  def stop(sub, timeout \\ 2_000) do
+    result = end_program(sub, timeout)
+    # An MC that stops leaves the program running, and its mark to the next boot.
+    if result != :detached, do: HalC2.RunUse.ended()
+    result
+  end
 
   # A program the MC keeps running across its own stop only loses its helper; any
   # other stop ends it, and it cannot hear a closed stdin (the shim holds it open).
-  def stop(%__MODULE__{durable: %{dir: dir}} = sub, timeout) do
+  defp end_program(%__MODULE__{durable: %{dir: dir}} = sub, timeout) do
     # In this order: the watcher kills a program whose helper ends in a running MC, which
     # must not beat the polite signal; a program the MC keeps must not be stopped at all.
     if HalC2.Orchestration.Recovery.stopping?() do
@@ -837,10 +847,10 @@ defmodule HalC2.Subprocess do
     end
   end
 
-  def stop(%__MODULE__{proc: %Sandboxed{} = proc, reader: reader}, timeout),
+  defp end_program(%__MODULE__{proc: %Sandboxed{} = proc, reader: reader}, timeout),
     do: Sandboxed.stop(proc, reader, timeout)
 
-  def stop(%__MODULE__{proc: proc, scope: scope} = sub, timeout) when is_binary(scope) do
+  defp end_program(%__MODULE__{proc: proc, scope: scope} = sub, timeout) when is_binary(scope) do
     # The same polite window on closed stdin, then the whole scope ends: what the agent
     # left behind (which may hold its pipes open), and the agent if it is still there.
     status =
@@ -858,7 +868,7 @@ defmodule HalC2.Subprocess do
     if status == :none, do: stop_group(sub, 2_000), else: status
   end
 
-  def stop(%__MODULE__{} = sub, timeout) do
+  defp end_program(%__MODULE__{} = sub, timeout) do
     stop_group(sub, timeout)
   after
     end_moved(sub)

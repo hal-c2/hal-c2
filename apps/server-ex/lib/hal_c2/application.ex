@@ -169,6 +169,8 @@ defmodule HalC2.Application do
       # After it, and so stopped first: it hands the devices of the pools over to it.
       HalC2.Devices.Simlock,
       HalC2.Diagnostics,
+      # Marks the threads whose agent keeps using a lot of the machine.
+      HalC2.RunUse,
       HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
