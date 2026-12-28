@@ -27,6 +27,7 @@ import {
   type ProjectId,
   ProjectId as ProjectIdSchema,
   type ProjectCloneSnapshot,
+  type ProjectCreateNewResult,
   type ProjectEntry,
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
@@ -722,6 +723,17 @@ const isMissingFile = (error: unknown): boolean =>
   "message" in error &&
   /: (enoent|enotdir)$/.test(String(error.message));
 
+/** What adding a project asks of the machine it is added on. */
+export type ProjectAdder = Pick<
+  TuiClient,
+  | "browseFilesystem"
+  | "discoverSourceControl"
+  | "lookupRepository"
+  | "cloneRepository"
+  | "createProject"
+  | "createNewProject"
+>;
+
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
   /**
@@ -852,6 +864,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
+  /** Start a project from just its name, in a new folder the MC makes. */
+  readonly createNewProject: (name: string) => Promise<ProjectCreateNewResult>;
+  /**
+   * Where a project is added on the machine `environmentId` of a cluster, naming what it adds
+   * as the merged list does. Absent on a client of one MC, which adds them itself.
+   */
+  readonly onMachine?: (environmentId: string) => ProjectAdder;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
   readonly implementPlan: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode">,
@@ -1024,8 +1043,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * it is (`files.localPath`).
    */
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
-  /** Git refs available as base branches for a project's new worktree. */
-  readonly listRefs: (cwd: string) => Promise<VcsListRefsResult>;
+  /** The first branches of the folder, or of those `query` finds; `nextCursor` says there are more. */
+  readonly listRefs: (cwd: string, query?: string) => Promise<VcsListRefsResult>;
   /**
    * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
    * may have been made while the client was away. A read that fails is retried without a word.
@@ -1130,8 +1149,12 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     };
   };
 
-  const readRefs = (cwd: string) =>
-    request(WS_METHODS.vcsListRefs, { cwd, limit: PositiveInt.make(100) });
+  const readRefs = (cwd: string, query?: string) =>
+    request(WS_METHODS.vcsListRefs, {
+      cwd,
+      ...(query ? { query: TrimmedNonEmptyString.make(query) } : {}),
+      limit: PositiveInt.make(100),
+    });
 
   // ── Warm state registry (the web's caching engine) ──────────────────────────
   //
@@ -1550,6 +1573,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
 
+    createNewProject: (name) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsCreateNew, { name: TrimmedNonEmptyString.make(name) }),
+      ),
+
     implementPlan: (thread, planId) =>
       runtime.runPromise(
         Effect.gen(function* () {
@@ -1867,7 +1895,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       return "path" in answer ? { path: answer.path } : { problem: answer.message };
     },
 
-    listRefs: (cwd) => runtime.runPromise(readRefs(cwd)),
+    listRefs: (cwd, query) => runtime.runPromise(readRefs(cwd, query)),
 
     followRefs: (cwd, onListed) =>
       drainStreamUntilUnsubscribe(

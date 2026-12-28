@@ -548,6 +548,11 @@ for line in sys.stdin:
         boot = os.environ.get("FAKE_CLAUDE_BOOT_HOLD")
         while sub == "initialize" and boot and not os.path.exists(boot):
             time.sleep(0.02)
+        # FAKE_CLAUDE_MCP_STATUS: what it says of its MCP servers, as JSON.
+        if sub == "mcp_status" and os.environ.get("FAKE_CLAUDE_MCP_STATUS"):
+            status = json.loads(os.environ["FAKE_CLAUDE_MCP_STATUS"])
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": status}})
+            continue
         # The MCP servers the host hands over stdin. Claude expands ${VAR} in their
         # headers from its environment, which CLAUDE_CODE_SUBPROCESS_ENV_SCRUB empties.
         # FAKE_CLAUDE_MCP_LOG gets each set's servers, expanded, as one JSON line;

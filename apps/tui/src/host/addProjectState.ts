@@ -1,8 +1,13 @@
-// Adding a project (palette → Add project), host side: pick a source, then a
-// local folder to register, or a repository and the folder to clone it into.
+// Adding a project (palette → Add project), host side: pick the machine when there are
+// several, then a source, then a local folder to register, a repository and the folder to
+// clone it into, or just the name of a new project.
 // The add-project flow and its rows; the
 // AddProject brick paints `addProject` and dispatches `project.add.*`.
-import type { FilesystemBrowseResult, SourceControlDiscoveryResult } from "@hal-c2/contracts";
+import type {
+  FilesystemBrowseResult,
+  ProjectCreateNewResult,
+  SourceControlDiscoveryResult,
+} from "@hal-c2/contracts";
 import {
   addProjectRemoteSourceLabel,
   buildAddProjectRemoteSourceReadiness,
@@ -11,6 +16,7 @@ import {
   getCloneDestinationPath,
   getCloneDirectoryName,
   getDefaultCloneUrl,
+  newProjectHosts,
   normalizePastedCloneUrl,
   refusedFolderOwner,
   resolveAddProjectPath,
@@ -25,15 +31,16 @@ import {
   appendBrowsePathSegment,
   findProjectByPath,
   hasTrailingPathSeparator,
+  inferProjectTitleFromPath,
 } from "@hal-c2/client-runtime/state/projects";
 
-import type { TuiClient } from "../connection.ts";
+import type { ProjectAdder, TuiClient } from "../connection.ts";
 import { clip, wrapCells } from "../format.ts";
 import type { Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
-type Step = "source" | "local" | "repository" | "destination";
+type Step = "machine" | "source" | "local" | "repository" | "destination" | "name";
 
 export interface TuiAddProjectRow {
   /** Position in the whole list, for `project.add.select`. */
@@ -84,13 +91,23 @@ export interface TuiAddProjectState {
   readonly pending: boolean;
 }
 
+/** A connected machine a project can be added on; `id` is null for an MC on its own. */
+export interface AddProjectMachine {
+  readonly id: string | null;
+  readonly label: string;
+}
+
+type NewProjectHost = ReturnType<typeof newProjectHosts>[number];
+
 type Row =
-  | { readonly kind: "source"; readonly source: "local" | AddProjectRemoteSource }
+  | { readonly kind: "machine"; readonly machine: AddProjectMachine }
+  | { readonly kind: "source"; readonly source: "local" | "new" | AddProjectRemoteSource }
+  | { readonly kind: "host"; readonly host: NewProjectHost }
   | { readonly kind: "up"; readonly path: string }
   | { readonly kind: "directory"; readonly name: string };
 
 type Flow =
-  | { readonly step: "source" | "local" }
+  | { readonly step: "machine" | "source" | "local" | "name" }
   | { readonly step: "repository"; readonly source: AddProjectRemoteSource }
   | {
       readonly step: "destination";
@@ -101,18 +118,18 @@ type Flow =
     };
 
 export interface AddProjectControllerOptions {
-  readonly client: Pick<
-    TuiClient,
-    | "hostPlatform"
-    | "browseFilesystem"
-    | "discoverSourceControl"
-    | "lookupRepository"
-    | "cloneRepository"
-    | "createProject"
-  >;
+  readonly client: ProjectAdder &
+    Pick<TuiClient, "hostPlatform" | "onMachine" | "publishRepository">;
   readonly store: Store;
-  /** Relative paths resolve against the active project's folder. */
-  readonly currentProjectCwd: () => string | null;
+  /** The connected machines, this client's own first. */
+  readonly machines: () => ReadonlyArray<AddProjectMachine>;
+  /** Shows where machines are connected; asked for when none is. */
+  readonly openConnections: () => void;
+  /** Relative paths resolve against the active project's folder, on its own machine. */
+  readonly currentProject: () => {
+    readonly workspaceRoot: string;
+    readonly machineId?: string;
+  } | null;
   /** Folder new paths start in (the add-project base directory setting). */
   readonly baseDirectory: () => string | null;
   /** The environment's file system takes "Shop" and "shop" for one folder. */
@@ -130,6 +147,10 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 export function createAddProjectController(options: AddProjectControllerOptions) {
   const { client, store } = options;
   let flow: Flow | null = null;
+  /** The machine the project is added on: a copy of the listed one, so one chosen again is new. */
+  let target: AddProjectMachine = { id: null, label: "" };
+  /** The host a new project is also published to, privately. */
+  let publishTo: NewProjectHost | null = null;
   let query = "";
   let index = 0;
   let listFocused = true;
@@ -150,6 +171,17 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   };
 
   const projects = () => store.getState().shell?.projects ?? [];
+  const adder = (): ProjectAdder =>
+    (target.id === null ? undefined : client.onMachine?.(target.id)) ?? client;
+  /** Whether a project is on the machine `target`: one that names none is on this client's own. */
+  const onTarget = (project: { readonly machineId?: string }) =>
+    project.machineId === undefined
+      ? target.id === null || target.id === options.machines()[0]?.id
+      : project.machineId === target.id;
+  const currentProjectCwd = () => {
+    const current = options.currentProject();
+    return current && onTarget(current) ? current.workspaceRoot : null;
+  };
   const isBrowseStep = () => flow?.step === "local" || flow?.step === "destination";
   const browsePath = () => getFilesystemBrowsePath(query, client.hostPlatform, isBrowseStep());
   const filtered = () =>
@@ -185,12 +217,45 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     return shared > filterQuery.length ? `${directoryPath}${first.slice(0, shared)}` : query;
   };
 
-  const sourceRows = (): ReadonlyArray<
-    Row & { title: string; description: string; disabled: boolean }
-  > => {
-    const readiness = buildAddProjectRemoteSourceReadiness(discovery);
+  type ListedRow = Row & { title: string; description: string; disabled: boolean };
+  const matching = <Listed extends ListedRow>(list: ReadonlyArray<Listed>) => {
     const needle = query.trim().toLowerCase();
+    return list.filter(
+      (row) =>
+        row.title.toLowerCase().includes(needle) || row.description.toLowerCase().includes(needle),
+    );
+  };
+  const machineRows = () =>
+    options.machines().map((machine) => ({
+      kind: "machine" as const,
+      machine,
+      title: machine.label,
+      description: "",
+      disabled: false,
+    }));
+  /** The new project's choices: the machine it is made on, and the host it is published to. */
+  const nameRows = (): ReadonlyArray<ListedRow> => {
+    const machines = machineRows();
+    const mark = (on: boolean) => (on ? "[x]" : "[ ]");
     return [
+      ...(machines.length > 1
+        ? machines.map((row) => ({
+            ...row,
+            title: `${mark(row.machine.id === target.id)} On ${row.title}`,
+          }))
+        : []),
+      ...newProjectHosts(discovery).map((host) => ({
+        kind: "host" as const,
+        host,
+        title: `${mark(host.kind === publishTo?.kind)} Create private repository on ${host.label}`,
+        description: "",
+        disabled: false,
+      })),
+    ];
+  };
+  const sourceRows = (): ReadonlyArray<ListedRow> => {
+    const readiness = buildAddProjectRemoteSourceReadiness(discovery);
+    return matching([
       {
         kind: "source" as const,
         source: "local" as const,
@@ -205,6 +270,13 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         description: "Clone from a remote URL",
         disabled: false,
       },
+      {
+        kind: "source" as const,
+        source: "new" as const,
+        title: "New project",
+        description: "Start from just a name",
+        disabled: false,
+      },
       ...sortAddProjectProviderSources(readiness).map((source) => ({
         kind: "source" as const,
         source,
@@ -214,12 +286,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
           : (readiness[source].hint ?? "Provider setup required"),
         disabled: !readiness[source].ready,
       })),
-    ].filter(
-      (row) =>
-        needle.length === 0 ||
-        row.title.toLowerCase().includes(needle) ||
-        row.description.toLowerCase().includes(needle),
-    );
+    ]);
   };
   const browseRows = () => {
     const path = browsePath();
@@ -244,7 +311,14 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       })),
     ];
   };
-  const rows = () => (flow?.step === "source" ? sourceRows() : isBrowseStep() ? browseRows() : []);
+  const rows = (): ReadonlyArray<ListedRow> => {
+    if (flow?.step === "machine") return matching(machineRows());
+    if (flow?.step === "source") return sourceRows();
+    if (flow?.step === "name") return nameRows();
+    return isBrowseStep() ? browseRows() : [];
+  };
+  /** A list to choose from, which has the keys first; the other steps start in the field. */
+  const isListStep = (step = flow?.step) => step === "machine" || step === "source";
 
   /** The typed folder: the listed folder it names, or the text itself. */
   const resolvedPath = () =>
@@ -257,6 +331,10 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   /** The highlighted row, or -1 (the typed text) when there is none. */
   const safeIndex = (count: number) =>
     count === 0 ? -1 : Math.min(Math.max(-1, index), count - 1);
+
+  /** Where a new project goes. Its folder's exact name is the MC's to pick. */
+  const newProjectPlace = () =>
+    `Made in a new folder of ${target.label === "" ? "this environment" : target.label}, named after the project.`;
 
   /** A folder that does not exist yet: Enter creates it (ChatView's projectWillCreatePath). */
   const willCreatePath = () =>
@@ -276,28 +354,31 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     const viewport = options.viewport();
     const labelRoom = Math.max(8, viewport.width - 8);
     const selected = safeIndex(list.length);
-    const title =
-      step === "source"
-        ? "New project · Source"
-        : step === "local"
-          ? "New project · Local folder"
-          : step === "repository"
-            ? `New project · ${label}`
-            : "New project · Clone destination";
-    const placeholder =
-      step === "source"
-        ? "Search project sources…"
-        : step === "local"
-          ? "Enter or browse a project directory"
-          : step === "repository"
-            ? source === "url"
-              ? "Enter Git clone URL"
-              : `Enter ${label} owner/repository`
-            : "Enter or browse the clone destination";
+    const title = `New project · ${
+      {
+        machine: "Machine",
+        source: "Source",
+        local: "Local folder",
+        repository: label,
+        destination: "Clone destination",
+        name: "Name",
+      }[step]
+    }`;
+    const placeholder = {
+      machine: "Search machines…",
+      source: "Search project sources…",
+      local: "Enter or browse a project directory",
+      repository: source === "url" ? "Enter Git clone URL" : `Enter ${label} owner/repository`,
+      destination: "Enter or browse the clone destination",
+      name: "Enter a project name",
+    }[step];
     const createsPath = willCreatePath();
-    const actionLabel =
-      step === "source"
-        ? "Select"
+    const actionLabel = isListStep(step)
+      ? "Select"
+      : step === "name"
+        ? listFocused
+          ? "Create ⌃↵"
+          : "Create"
         : step === "repository"
           ? source === "url"
             ? "Continue"
@@ -310,7 +391,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
               ? "Create & Add"
               : "Add";
     const status: TuiAddProjectState["status"] =
-      step === "source"
+      isListStep(step) || step === "name"
         ? list.length > 0
           ? "ready"
           : "empty"
@@ -320,13 +401,17 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     const emptyMessage =
       step === "source"
         ? "No matching project source."
-        : step === "repository"
-          ? source === "url"
-            ? "Enter a Git clone URL and press Enter to continue."
-            : "Enter a repository path and press Enter to look it up."
-          : createsPath
-            ? "Press Enter to create this folder and continue."
-            : "No matching folders.";
+        : step === "machine"
+          ? "No matching machine."
+          : step === "name"
+            ? ""
+            : step === "repository"
+              ? source === "url"
+                ? "Enter a Git clone URL and press Enter to continue."
+                : "Enter a repository path and press Enter to look it up."
+              : createsPath
+                ? "Press Enter to create this folder and continue."
+                : "No matching folders.";
     const message =
       status === "loading"
         ? "loading…"
@@ -346,15 +431,23 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     const hint = listFocused
       ? browsing
         ? "↑/↓ navigate · Enter/Tab open · ↑ at the top edit · Esc back"
-        : "↑/↓ navigate · Enter select · Tab edit · Esc back"
-      : browsing
-        ? "Enter action · Tab complete · ↓ browse · Esc back"
-        : "Enter action · Tab browse · Esc back";
-    // Two rows per entry, under the field, the header, a refusal and (cloning) the repository.
-    const refusalRows = refusal ? wrapCells(refusal.text, viewport.width).length : 0;
+        : step === "name"
+          ? "↑/↓ navigate · Enter choose · Tab edit · Esc back"
+          : "↑/↓ navigate · Enter select · Tab edit · Esc back"
+      : step === "name"
+        ? list.length > 0
+          ? "Enter create · Tab options · Esc back"
+          : "Enter create · Esc back"
+        : browsing
+          ? "Enter action · Tab complete · ↓ browse · Esc back"
+          : "Enter action · Tab browse · Esc back";
+    // Two rows per entry, under the field, the header, a note and (cloning) the repository.
+    const note =
+      refusal ?? (step === "name" ? { text: newProjectPlace(), kind: "dim" as const } : null);
+    const noteRows = note ? wrapCells(note.text, viewport.width).length : 0;
     const windowSize = Math.max(
       1,
-      Math.floor((viewport.maxRows - (context ? 3 : 0) - 3 - refusalRows) / 2),
+      Math.floor((viewport.maxRows - (context ? 3 : 0) - 3 - noteRows) / 2),
     );
     const start = Math.min(
       Math.max(0, selected - Math.floor(windowSize / 2)),
@@ -409,8 +502,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
             }),
       status,
       message,
-      messageLine: refusal
-        ? styled(chunk(refusal.text, { fg: palette[refusal.kind] }))
+      messageLine: note
+        ? styled(chunk(note.text, { fg: palette[note.kind] }))
         : message === ""
           ? null
           : styled(chunk(message, { fg: status === "error" ? palette.error : palette.dim })),
@@ -435,19 +528,25 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     }
     browse = { directoryPath, status: "loading", result: null };
     track(
-      client.browseFilesystem(directoryPath, options.currentProjectCwd() ?? undefined).then(
-        (result) => {
-          if (token !== generation) return;
-          browse = { directoryPath, status: result.entries.length > 0 ? "ready" : "empty", result };
-          publish();
-        },
-        (error: unknown) => {
-          if (token !== generation) return;
-          browse = { directoryPath, status: "error", result: null };
-          store.setStatus(`browse failed: ${errorText(error)}`, "error");
-          publish();
-        },
-      ),
+      adder()
+        .browseFilesystem(directoryPath, currentProjectCwd() ?? undefined)
+        .then(
+          (result) => {
+            if (token !== generation) return;
+            browse = {
+              directoryPath,
+              status: result.entries.length > 0 ? "ready" : "empty",
+              result,
+            };
+            publish();
+          },
+          (error: unknown) => {
+            if (token !== generation) return;
+            browse = { directoryPath, status: "error", result: null };
+            store.setStatus(`browse failed: ${errorText(error)}`, "error");
+            publish();
+          },
+        ),
     );
   };
 
@@ -467,33 +566,51 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   /** Whether the list has the keys, from its first row (the field keeps the typed text chosen). */
   const focusList = (list: boolean) => {
     listFocused = list;
-    index = (list && rows().length > 0) || flow?.step === "source" ? 0 : -1;
+    index = (list && rows().length > 0) || isListStep() ? 0 : -1;
     publish();
   };
-  /** A new step: the source list takes the keys, the others start in the field. */
   const go = (next: Flow, nextQuery: string) => {
     flow = next;
-    listFocused = next.step === "source";
-    setQuery(nextQuery, next.step === "source" ? 0 : -1);
+    listFocused = isListStep(next.step);
+    setQuery(nextQuery, listFocused ? 0 : -1);
+  };
+
+  /** Adds the project on `machine`: what it is signed in to is read anew. */
+  const aim = (machine: AddProjectMachine) => {
+    target = { ...machine };
+    discovery = null;
+    publishTo = null;
+    const asked = target;
+    track(
+      adder()
+        .discoverSourceControl()
+        .then(
+          (result) => {
+            if (!flow || target !== asked) return;
+            discovery = result;
+            publish();
+          },
+          // Local folders and Git URLs work without provider discovery.
+          () => {},
+        ),
+    );
   };
 
   const open = () => {
     if (flow) return;
-    discovery = null;
-    go({ step: "source" }, "");
+    const machines = options.machines();
+    const [only] = machines;
+    if (only === undefined) {
+      options.openConnections();
+      store.setStatus("No machine is connected. Connect one to add a project.", "warning");
+      return;
+    }
+    if (machines.length > 1) go({ step: "machine" }, "");
+    else {
+      go({ step: "source" }, "");
+      aim(only);
+    }
     options.setOpen(true);
-    const token = generation;
-    track(
-      client.discoverSourceControl().then(
-        (result) => {
-          if (!flow || token !== generation) return;
-          discovery = result;
-          publish();
-        },
-        // Local folders and Git URLs work without provider discovery.
-        () => {},
-      ),
-    );
   };
 
   const close = () => {
@@ -528,10 +645,69 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     );
   };
 
+  /** Opens the project the MC just added, once it is listed. */
+  const added = (projectId: string) => {
+    if (activate(projectId)) return;
+    pendingProjectId = projectId;
+    close();
+    store.setStatus("Project added. Waiting for it to appear…", "busy");
+  };
+
+  /** Puts a new project on the host the user chose; the messages say which. */
+  const publishNew = (created: ProjectCreateNewResult, host: NewProjectHost) => {
+    const { projectId, workspaceRoot: cwd } = created;
+    const repository = `${host.account}/${inferProjectTitleFromPath(cwd)}` as never;
+    store.setStatus(`Publishing to ${host.label}…`, "busy");
+    track(
+      client
+        .publishRepository(
+          { cwd, provider: host.kind, repository, visibility: "private", protocol: "auto" },
+          projectId,
+        )
+        .then(
+          (result) =>
+            store.setStatus(`Published to ${host.label}: ${result.repository.url}`, "success"),
+          (error: unknown) =>
+            store.setStatus(
+              `Project created, but publishing to ${host.label} failed: ${errorText(error)}`,
+              "error",
+            ),
+        ),
+    );
+  };
+
+  const createNew = () => {
+    const name = query.trim();
+    if (name === "") {
+      store.setStatus("Enter a project name.", "warning");
+      return;
+    }
+    const host = publishTo;
+    store.setStatus("Creating project…", "busy");
+    busy(
+      adder()
+        .createNewProject(name)
+        .then(
+          (created) => {
+            added(created.projectId);
+            if (created.commitError !== undefined) {
+              // A repository with no commit has nothing to publish.
+              store.setStatus(
+                `Project created${host ? `, not published to ${host.label}` : ""}: its first commit failed: ${created.commitError}`,
+                "warning",
+              );
+            } else if (host) publishNew(created, host);
+          },
+          (error: unknown) =>
+            refuse(`create project failed: ${errorText(error)}`, errorText(error), "error"),
+        ),
+    );
+  };
+
   const register = (rawPath: string) => {
     const resolution = resolveAddProjectPath({
       rawPath,
-      currentProjectCwd: options.currentProjectCwd(),
+      currentProjectCwd: currentProjectCwd(),
       platform: client.hostPlatform,
     });
     if (!resolution.ok) {
@@ -543,24 +719,20 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       if (opened) store.setStatus("Project already added. What should we build?", "info");
       return opened;
     };
-    const existing = findProjectByPath(projects(), resolution.path);
+    const existing = findProjectByPath(projects().filter(onTarget), resolution.path);
     // Adding an archived project's folder again unarchives it, which its MC does.
     if (existing && !existing.archivedAt && openExisting(existing.id)) return;
     store.setStatus("Adding project…", "busy");
     busy(
-      client.createProject(resolution.path).then(
-        (projectId) => {
-          if (activate(projectId)) return;
-          pendingProjectId = projectId;
-          close();
-          store.setStatus("Project added. Waiting for it to appear…", "busy");
-        },
-        (error: unknown) => {
+      adder()
+        .createProject(resolution.path)
+        .then(added, (error: unknown) => {
+          // Named by the machine that refused, as it knows the project.
           const owner = refusedFolderOwner(error);
-          if (owner !== null && openExisting(owner)) return;
+          if (owner !== null && (openExisting(owner) || openExisting(`${target.id}:${owner}`)))
+            return;
           refuse(`add project failed: ${errorText(error)}`, errorText(error), "error");
-        },
-      ),
+        }),
     );
   };
 
@@ -587,34 +759,36 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     }
     store.setStatus("Looking up repository…", "busy");
     busy(
-      client.lookupRepository(current.source, repositoryInput).then(
-        (repository) => {
-          if (flow !== current) return;
-          go(
-            {
-              step: "destination",
-              source: current.source,
-              repositoryInput,
-              repository: {
-                title: repository.nameWithOwner,
-                description: getDefaultCloneUrl(repository),
+      adder()
+        .lookupRepository(current.source, repositoryInput)
+        .then(
+          (repository) => {
+            if (flow !== current) return;
+            go(
+              {
+                step: "destination",
+                source: current.source,
+                repositoryInput,
+                repository: {
+                  title: repository.nameWithOwner,
+                  description: getDefaultCloneUrl(repository),
+                },
+                remoteUrl: getDefaultCloneUrl(repository),
               },
-              remoteUrl: getDefaultCloneUrl(repository),
-            },
-            destinationFor(repository.nameWithOwner),
-          );
-          store.setStatus("Choose where to clone the repository.", "info");
-        },
-        (error: unknown) =>
-          store.setStatus(`repository lookup failed: ${errorText(error)}`, "error"),
-      ),
+              destinationFor(repository.nameWithOwner),
+            );
+            store.setStatus("Choose where to clone the repository.", "info");
+          },
+          (error: unknown) =>
+            store.setStatus(`repository lookup failed: ${errorText(error)}`, "error"),
+        ),
     );
   };
 
   const submitDestination = (current: Extract<Flow, { step: "destination" }>) => {
     const resolution = resolveAddProjectPath({
       rawPath: resolvedPath(),
-      currentProjectCwd: options.currentProjectCwd(),
+      currentProjectCwd: currentProjectCwd(),
       platform: client.hostPlatform,
     });
     if (!resolution.ok) {
@@ -623,10 +797,12 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     }
     store.setStatus("Cloning repository…", "busy");
     busy(
-      client.cloneRepository(current.remoteUrl, resolution.path).then(
-        (result) => register(result.cwd),
-        (error: unknown) => store.setStatus(`clone failed: ${errorText(error)}`, "error"),
-      ),
+      adder()
+        .cloneRepository(current.remoteUrl, resolution.path)
+        .then(
+          (result) => register(result.cwd),
+          (error: unknown) => store.setStatus(`clone failed: ${errorText(error)}`, "error"),
+        ),
     );
   };
 
@@ -636,6 +812,21 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     if (!current || pending) return;
     const list = rows();
     const row = list[safeIndex(list.length)];
+    if (current.step === "machine") {
+      if (row?.kind !== "machine") return;
+      go({ step: "source" }, "");
+      aim(row.machine);
+      return;
+    }
+    if (current.step === "name") {
+      if (forceAction || row === undefined) createNew();
+      else {
+        if (row.kind === "machine" && row.machine.id !== target.id) aim(row.machine);
+        if (row.kind === "host") publishTo = row.host.kind === publishTo?.kind ? null : row.host;
+        publish();
+      }
+      return;
+    }
     if (current.step === "source") {
       if (row?.kind !== "source") return;
       if (row.disabled) {
@@ -644,6 +835,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       }
       if (row.source === "local") {
         go({ step: "local" }, getAddProjectInitialQuery(options.baseDirectory()));
+      } else if (row.source === "new") {
+        go({ step: "name" }, "");
       } else {
         go({ step: "repository", source: row.source }, "");
       }
@@ -653,7 +846,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       submitRepository(current);
       return;
     }
-    if (!forceAction && row && row.kind !== "source") {
+    if (!forceAction && (row?.kind === "up" || row?.kind === "directory")) {
       // Into the folder, with the list keeping the keys.
       listFocused = true;
       const name = cloneName();
@@ -679,8 +872,11 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const back = () => {
     const current = flow;
     if (!current || pending) return;
-    if (current.step === "source") close();
-    else if (current.step === "destination") {
+    if (current.step === "machine") close();
+    else if (current.step === "source") {
+      if (options.machines().length > 1) go({ step: "machine" }, "");
+      else close();
+    } else if (current.step === "destination") {
       go({ step: "repository", source: current.source }, current.repositoryInput);
     } else go({ step: "source" }, "");
   };
@@ -701,7 +897,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         case "project.add.input": {
           const text = field("text");
           if (flow && typeof text === "string" && text !== query) {
-            setQuery(text, flow.step === "source" ? 0 : -1);
+            setQuery(text, isListStep() ? 0 : -1);
           }
           return true;
         }
@@ -710,7 +906,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
           const delta = field("delta");
           if (!flow || typeof delta !== "number") return true;
           const count = rows().length;
-          if (isBrowseStep()) {
+          // Below a field that is typed in, ↓ goes to the list and ↑ from its top back.
+          if (!isListStep()) {
             if (!listFocused) {
               if (delta > 0 && count > 0) focusList(true);
               return true;
@@ -733,7 +930,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
           return true;
         }
         case "project.add.toggleFocus":
-          if (!flow || flow.step === "repository") return true;
+          if (!flow || (!isListStep() && !isBrowseStep() && rows().length === 0)) return true;
           if (!isBrowseStep()) focusList(!listFocused);
           else if (!listFocused) setQuery(completedPath(), -1);
           else if (rows().length > 0) activateRow();

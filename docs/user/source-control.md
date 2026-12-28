@@ -98,6 +98,10 @@ clone runs in the background: you can write your first prompt, and sending waits
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer.
 
+In the terminal, **Add project** can also start one from just a name: choose **New project**, and
+the machine if several are connected. HAL-C2 makes the folder with a first commit, and can publish
+it as a private repository on a host you are signed in to.
+
 If a host refuses this machine's SSH key, HAL-C2 tries once more over HTTPS, unless you asked for
 SSH.
 

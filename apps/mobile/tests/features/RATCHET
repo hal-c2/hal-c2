@@ -770,6 +770,7 @@ providers/claude.feature: A Claude approval in Full access says why Claude asked
 providers/claude.feature: A Claude approval in Supervised mode carries no Full access explanation
 providers/claude.feature: A Claude approval that may not be remembered offers no "always allow"
 providers/claude.feature: A Claude command approval shows the command, not Claude's description of it
+providers/claude.feature: A Claude subagent can resume while its parent is idle
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
 providers/claude.feature: A nested proxy error cannot set the pool's cooldown
 providers/claude.feature: A proxy cooldown uses the outer reset
@@ -777,8 +778,13 @@ providers/claude.feature: A reply to a Claude subagent's approval goes to the su
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
+providers/claude.feature: An explicit Claude compaction window overrides the environment
+providers/claude.feature: Claude can show a full draft before asking a question
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
+providers/claude.feature: Claude resumes a stopped thread from its last valid entry
+providers/claude.feature: Claude skill calls show the skill name
 providers/claude.feature: Claude's context meter follows its environment window
+providers/claude.feature: Releasing a Claude session ends its background subagents
 providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
@@ -1427,6 +1433,7 @@ timeline/markdown.feature: Inline code stays whole and reads as written
 timeline/markdown.feature: Line wrap in a code block can be turned off and on
 timeline/markdown.feature: Markup in a message is shown as it was written
 timeline/markdown.feature: Punctuation after a bare web address stays outside the link [http://localhost:3000, ,]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com, 。]
 timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, ...]
 timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, .]
 timeline/markdown.feature: Single tildes survive in sent paths

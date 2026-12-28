@@ -64,7 +64,7 @@ Rectangle {
 
     Text {
         flexShrink: 0
-        text: `↑/↓ select · Enter run · Esc ${palette.model.submenu ? "back" : "close"}`
+        text: palette.model.hint
         color: Theme.colors.dim
     }
 }

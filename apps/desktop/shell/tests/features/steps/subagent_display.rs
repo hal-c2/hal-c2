@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use super::composer_brick::{composer_brick, composer_part, composer_part_now};
 use super::settings::publish_providers;
 use super::stream::{
-    FakeStreams, PROJECT, THREAD, add_command, add_item, describe, iso, now, read, role, set,
-    settle_run, start_run, timeline_object,
+    FakeStreams, PROJECT, THREAD, add_command, add_item, describe, iso, look_at_thread, now, read,
+    role, set, settle_run, start_run, timeline_object,
 };
 use crate::brick::{self, Brick};
 use crate::harness::{Outcome, Q, Steps, show, text};
@@ -31,6 +31,7 @@ const CREATED: &str = "thread-tax-tests";
 #[derive(Default)]
 struct Said {
     note: String,
+    subagent: String,
     run_message: String,
     opened_from: String,
 }
@@ -427,11 +428,139 @@ fn opens(world: &mut World, wanted: String) -> Outcome {
     )
 }
 
+/// A subagent Claude ran itself, which the MC records without a thread of
+/// its own (providers/claude.feature's background subagents).
+fn background_subagent(world: &mut World, fields: Value) -> Outcome<String> {
+    let mut all = json!({"origin": "provider_native", "driver": "claudeAgent",
+                         "providerInstanceId": "claudeAgent", "childThreadId": null});
+    for (key, value) in fields.as_object().into_iter().flatten() {
+        all[key] = value.clone();
+    }
+    add_subagent(world, "Tax tests", all)
+}
+
+/// The row of the lone subagent, with what it shows.
+fn the_subagent(world: &World) -> Outcome<(String, String, String)> {
+    let rows = rows_of(world, "subagent");
+    expect!(
+        rows.len() == 1,
+        "{} subagent rows; {}",
+        rows.len(),
+        describe(world)
+    );
+    let row = rows[0];
+    Ok((
+        text(&role(world, row, "rowId")),
+        text(&role(world, row, "statusLabel")),
+        text(&role(world, row, "text")),
+    ))
+}
+
+/// Claude's own background subagents: one resumed under its original task,
+/// and what a released session leaves behind (providers/claude.feature).
+fn register_background(steps: &mut Steps) {
+    steps.step(
+        "a background subagent reported completion while waiting",
+        |world, _, _| {
+            look_at_thread(world, PROJECT)?;
+            background_subagent(
+                world,
+                json!({"status": "completed", "result": "done", "completedAt": iso(now())}),
+            )?;
+            world.sync()?;
+            let (id, _, _) = the_subagent(world)?;
+            world.part::<Said>().subagent = id;
+            Ok(())
+        },
+    );
+    steps.step(
+        "Claude resumes it under its original task while the parent is idle",
+        |world, _, _| {
+            settle_run(world, "completed", 30)?;
+            change_subagent(
+                world,
+                "task-tax-tests",
+                json!({"status": "running", "result": null, "completedAt": null,
+                       "progress": "Re-running the suite"}),
+            )?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the same subagent shows as running in the thread and lineage with live progress",
+        |world, _, _| {
+            let was = world.part::<Said>().subagent.clone();
+            let (id, label, shown) = the_subagent(world)?;
+            expect!(
+                id == was,
+                "the thread shows {id} instead of the same subagent {was}"
+            );
+            expect!(
+                label == "Working" && shown == "Re-running the suite",
+                "the row shows \"{label}\" and \"{shown}\"; {}",
+                describe(world)
+            );
+            drawn(world, "subagentRow")?;
+            Ok(())
+        },
+    );
+    steps.step(
+        "it settles as that same subagent when it completes again",
+        |world, _, _| {
+            change_subagent(
+                world,
+                "task-tax-tests",
+                json!({"status": "completed", "result": "all green", "completedAt": iso(now())}),
+            )?;
+            world.sync()?;
+            let was = world.part::<Said>().subagent.clone();
+            let (id, label, shown) = the_subagent(world)?;
+            expect!(
+                id == was && label == "Completed" && shown == "all green",
+                "the row is {id} showing \"{label}\" and \"{shown}\"; {}",
+                describe(world)
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "the MC releases a Claude session with background subagents still running",
+        |world, _, _| {
+            look_at_thread(world, PROJECT)?;
+            background_subagent(world, json!({"status": "running"}))?;
+            world.sync()?;
+            // Releasing the session ends what it was running: the MC marks
+            // each background subagent interrupted.
+            change_subagent(
+                world,
+                "task-tax-tests",
+                json!({"status": "interrupted", "completedAt": iso(now())}),
+            )?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the thread shows those subagents as interrupted",
+        |world, _, _| {
+            let (_, label, _) = the_subagent(world)?;
+            expect!(
+                label == "Stopped",
+                "the row shows \"{label}\"; {}",
+                describe(world)
+            );
+            drawn(world, "subagentRow")?;
+            Ok(())
+        },
+    );
+}
+
 pub fn register(steps: &mut Steps) {
     register_sources(steps);
     register_markers(steps);
     register_subagents(steps);
     register_groups(steps);
+    register_background(steps);
 }
 
 /// The result waiting to wake the parent, where a message came from and
