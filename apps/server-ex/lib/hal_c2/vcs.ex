@@ -2496,6 +2496,11 @@ defmodule HalC2.Vcs do
       nil ->
         base
 
+      # Said in full here: git's own words are "invalid reference" (upstream #17794).
+      "ref_not_found" = reason ->
+        sentence = "The ref could not be found. It may have been deleted or renamed."
+        Map.merge(base, %{"detail" => sentence, "message" => sentence, "reason" => reason})
+
       reason ->
         %{base | "message" => base["message"] <> " (#{reason})"} |> Map.put("reason", reason)
     end
@@ -2511,9 +2516,19 @@ defmodule HalC2.Vcs do
     {~r/could not resolve host|connection (refused|timed out)/i, "remote_unreachable"}
   ]
 
-  defp failure_reason(said),
-    do:
+  @ref_not_found ~r/^fatal: (?:invalid reference: |not a valid object name|needed a single revision|bad revision |'.+' is not a commit and a branch '.+' cannot be created from it)/i
+  # The ref is there, and names something that cannot be checked out.
+  @not_a_commit ~r/^error: .*(?:not a commit|expected commit type)/i
+
+  defp failure_reason(said) do
+    known =
       Enum.find_value(@failure_reasons, fn {pattern, tag} ->
         Enum.any?(said, &(&1 =~ pattern)) && tag
       end)
+
+    missing? =
+      Enum.any?(said, &(&1 =~ @ref_not_found)) and not Enum.any?(said, &(&1 =~ @not_a_commit))
+
+    known || if missing?, do: "ref_not_found"
+  end
 end

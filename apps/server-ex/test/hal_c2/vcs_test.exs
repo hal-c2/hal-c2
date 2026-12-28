@@ -78,6 +78,23 @@ defmodule HalC2.VcsTest do
     assert message =~ "(not_a_repository)"
   end
 
+  test "switching to a ref that is gone says so, one that is no commit does not", %{repo: repo} do
+    assert {:error, %{"reason" => "ref_not_found", "message" => said, "detail" => said}} =
+             Vcs.switch_ref(%{"cwd" => repo, "refName" => "feature/old"})
+
+    assert said == "The ref could not be found. It may have been deleted or renamed."
+
+    # A tag of a file's contents is there, and is nothing to check out.
+    blob = repo |> git!(~w(hash-object -w a.txt)) |> String.trim()
+    git!(repo, ["tag", "file", blob])
+
+    assert {:error, %{"message" => said} = error} =
+             Vcs.switch_ref(%{"cwd" => repo, "refName" => "file"})
+
+    refute Map.has_key?(error, "reason")
+    refute said =~ "could not be found"
+  end
+
   # `tmp` sits inside the checkout: without `GIT_CEILING_DIRECTORIES` (test_helper.exs) git
   # would find the checkout from a scratch folder, and a git action there would commit
   # and push the developer's work.

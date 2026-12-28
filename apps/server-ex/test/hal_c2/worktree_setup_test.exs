@@ -1074,6 +1074,37 @@ defmodule HalC2.WorktreeSetupTest do
     end
   end
 
+  # cmd.exe cannot say when a script ends (upstream #23576).
+  test "a background setup script cmd.exe cannot run leaves the agent to start",
+       %{repo: repo, tmp_dir: dir} do
+    script = %{
+      "id" => "setup",
+      "name" => "Setup",
+      "command" => "echo hi",
+      "icon" => "configure",
+      "runOnWorktreeCreate" => true,
+      "async" => true
+    }
+
+    project(repo, [script])
+    cmd = Path.join(dir, "cmd.exe")
+    File.ln_s!("/bin/sh", cmd)
+    shell = System.get_env("SHELL")
+    System.put_env("SHELL", cmd)
+
+    on_exit(fn ->
+      if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
+    end)
+
+    thread_id = launch("list the files")
+    assert %{"error" => nil, "stages" => stages} = await_phase(thread_id, "done")
+
+    assert %{"status" => "failed", "detail" => "cmd.exe is not supported" <> _} =
+             Enum.find(stages, &(&1["id"] == "setup-script"))
+
+    assert HalC2.Terminal.running(thread_id) == []
+  end
+
   defp blocking_setup(repo, command) do
     project(repo, [
       %{
@@ -1317,6 +1348,25 @@ defmodule HalC2.WorktreeSetupTest do
       assert {_, {:ok, _}} = fetch_first("origin/feature/old", %{"startFromOrigin" => false})
       assert {_, {:ok, _}} = fetch_first("feature/old", %{"fallbackBase" => true})
       assert asked.() == []
+    end
+
+    # Its local branch stands in for it; the copy the checkout kept of it is not what the
+    # remote has.
+    test "fetches the rest of a remote that no longer has the branch",
+         %{repo: repo, git: git, remote: remote} do
+      {_, 0} = git.(~w(branch --track feature/old origin/feature/old), repo)
+      {main, 0} = git.(~w(rev-parse main), repo)
+      identity = ~w(-c user.email=t@t -c user.name=t)
+      {_, 0} = git.(~w(switch -q feature/old), repo)
+      {_, 0} = git.(identity ++ ~w(commit -q --allow-empty -m local), repo)
+      {local, 0} = git.(~w(rev-parse HEAD), repo)
+      {_, 0} = git.(~w(switch -q main), repo)
+      {_, 0} = git.(~w(branch feature/new main), remote)
+
+      assert {id, {:ok, _}} = fetch_first("feature/old")
+      assert %{"worktreePath" => path} = await_phase(id, "done")
+      assert {^local, 0} = git.(~w(rev-parse HEAD), path)
+      assert {^main, 0} = git.(~w(rev-parse origin/feature/new), repo)
     end
 
     test "answers a repeat with its thread though the branch is gone since",
@@ -1751,5 +1801,18 @@ defmodule HalC2.WorktreeSetupTest do
   test "fish runs the script in a new fish, its quotes kept" do
     line = HalC2.WorktreeSetup.wrap_script(~S(echo 'a\b'; exit 6), "/usr/bin/fish", "END_")
     assert line =~ ~S(/usr/bin/fish -c 'echo \'a\\b\'; exit 6'; printf)
+  end
+
+  test "Nushell runs the script in a new Nushell, its quotes and lines kept" do
+    script = ~S(print "a\b") <> "\nexit 6"
+
+    for shell <- ["/usr/bin/nu", "/opt/nu/nu.exe"] do
+      line = HalC2.WorktreeSetup.wrap_script(script, shell, "END_")
+      assert line =~ ~S(--login --commands "print \"a\\b\"\u{A}exit 6" })
+      assert line =~ ~S(print "\nEND_start"; $env.LAST_EXIT_CODE = 0; try { )
+      assert String.ends_with?(line, ~S[print $"\nEND_($hal_c2_status)"])
+      # A line break would end the line Nushell is given.
+      refute line =~ "\n"
+    end
   end
 end

@@ -841,11 +841,15 @@ defmodule HalC2.WorktreeSetup do
 
   defp await_naming(nil), do: :ok
 
+  # Past the text writer's own deadline and a minute for git the agent starts anyway, and
+  # the name changes under it.
   defp await_naming(naming) do
     ref = Process.monitor(naming)
 
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      HalC2.TextGeneration.timeout() + 60_000 -> Process.demonitor(ref, [:flush])
     end
   end
 
@@ -1362,6 +1366,8 @@ defmodule HalC2.WorktreeSetup do
   # setup, as starting from the old ref would quietly start from the wrong commit. A
   # git whose exit never reached the MC (`HalC2.Git.run/3`'s error) is tried once more
   # too, and fails the setup the second time: what it did to the ref is unknown.
+  # `:gone` when the remote no longer has the branch: the rest of it is fetched instead,
+  # and the tracking ref left of the branch is not what the remote has.
   defp fetch(root, remote, branch, tries \\ 2) do
     case HalC2.Git.ok(root, ["fetch", "--", remote, branch]) do
       {:ok, _} ->
@@ -1376,6 +1382,9 @@ defmodule HalC2.WorktreeSetup do
 
       {:error, {_, err}} when is_binary(err) ->
         cond do
+          err =~ "couldn't find remote ref" ->
+            with :ok <- HalC2.Vcs.Fetches.fetch(root, remote, :infinity), do: :gone
+
           not (err =~ "cannot lock ref") ->
             :error
 
@@ -1488,19 +1497,38 @@ defmodule HalC2.WorktreeSetup do
   output, and `sentinel` with its exit status as it ends. The script is one quoted word,
   so a syntax error in it is its exit status and not the wrapper's, and it may end in a
   comment or hold a here-document. It runs in a child, so it may `exit`: a subshell that
-  keeps the functions the user's shell startup defined, or for fish, which has none, a
-  new fish.
+  keeps the functions the user's shell startup defined, or for fish and Nushell, which
+  have none, a new one of them.
   """
   def wrap_script(command, shell, sentinel) do
     body = command |> String.trim_trailing() |> String.replace(~r/\r\n?/, "\n")
     start = "printf '\\n#{sentinel}start\\n'"
 
-    case Path.basename(shell || "") do
+    case HalC2.Terminal.shell_name(shell || "") do
       "fish" ->
         # In fish's single quotes a backslash escapes a quote or a backslash.
         quoted = body |> String.replace("\\", "\\\\") |> String.replace("'", "\\'")
 
         "#{start}; #{shell} -c '#{quoted}'; printf '\\n#{sentinel}%s\\n' $status"
+
+      # No `$?` and no `printf` (upstream #29461): a command that fails is an error to
+      # catch, and its status is in the environment, below zero for a signal.
+      "nu" ->
+        run = "^$nu.current-exe --login --commands #{nu_string(body)}"
+        shown = "if $e != null and $e.exit_code? == null { print -e $e.msg }"
+        failed = "if $env.LAST_EXIT_CODE == 0 { $env.LAST_EXIT_CODE = 1 }"
+        code = "$env.LAST_EXIT_CODE"
+
+        Enum.join(
+          [
+            ~s(print "\\n#{sentinel}start"),
+            "#{code} = 0",
+            "try { #{run} } catch {|e| #{shown}; #{failed} }",
+            "let hal_c2_status = if #{code} < 0 { 128 - #{code} } else { #{code} }",
+            ~s[print $"\\n#{sentinel}($hal_c2_status)"]
+          ],
+          "; "
+        )
 
       # An interactive zsh takes `#` for a command unless told, before it reads the line.
       "zsh" ->
@@ -1516,12 +1544,24 @@ defmodule HalC2.WorktreeSetup do
     "( #{start}; eval '#{quoted}' ); printf '\\n#{sentinel}%s\\n' \"$?\""
   end
 
+  # `text` in Nushell's double quotes, which take backslash escapes and no variables.
+  defp nu_string(text) do
+    escaped =
+      Regex.replace(~r/["\\\x00-\x1f]/, text, fn
+        char when char in [~S("), "\\"] -> "\\" <> char
+        <<code>> -> "\\u{#{Integer.to_string(code, 16)}}"
+      end)
+
+    ~s("#{escaped}")
+  end
+
   # What follows the script in its terminal: the shell again, for whoever opens it.
   defp then_shell(shell) do
     program = "'" <> String.replace(shell || "/bin/sh", "'", "'\\''") <> "'"
 
-    case Path.basename(shell || "") do
+    case HalC2.Terminal.shell_name(shell || "") do
       "zsh" -> "exec #{program} -o nopromptsp"
+      "nu" -> "exec #{nu_string(shell)}"
       _ -> "exec #{program}"
     end
   end
@@ -1553,11 +1593,24 @@ defmodule HalC2.WorktreeSetup do
   # line the wrapper prints after it, under a token nothing the script prints can know.
   # The script is the shell's argument, as anything typed into a starting shell can be
   # read by whatever its startup runs. A retry's script gets a shell of its own too.
+  # Nil when cmd.exe is all there is: it cannot say when a script ends (upstream #23576).
   defp start_script(thread_id, root, path, script, set) do
-    sentinel = "__hal_c2_setup_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}_"
     # Written for the shell that starts, which is not `SHELL` when that is not there or
     # names its options too ("/usr/bin/fish --login").
     shell = with [program | _] <- HalC2.Terminal.shell(), do: program
+
+    if shell && HalC2.Terminal.shell_name(shell) == "cmd" do
+      terminal(:close, [%{"threadId" => thread_id, "terminalId" => "setup"}])
+      detail = "cmd.exe is not supported for setup scripts. Install PowerShell and try again."
+      set.(&set_stage(&1, "setup-script", "failed", %{"detail" => detail}))
+      if script["async"] == false, do: fail(detail)
+    else
+      start_script(thread_id, root, path, script, set, shell)
+    end
+  end
+
+  defp start_script(thread_id, root, path, script, set, shell) do
+    sentinel = "__hal_c2_setup_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}_"
     command = wrap_script(script["command"], shell, sentinel) <> "\n" <> then_shell(shell)
     terminal = %{"threadId" => thread_id, "terminalId" => "setup"}
 
