@@ -103,6 +103,7 @@ const KEY: Record<string, string> = {
   "composer.queue.resume": "leader.run.q",
   "composer.forceStop": "leader.run.x",
   "composer.run.resume": "leader.run.r",
+  "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",

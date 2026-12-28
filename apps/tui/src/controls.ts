@@ -5,6 +5,8 @@ import type {
   RuntimeMode,
 } from "@hal-c2/contracts";
 
+import { printable } from "./controlCharacters.ts";
+
 // Friendly labels for the composer controls (runtime modes and the plan/build
 // toggle). Kept in one place so the controls row, the pickers, and the footer all
 // read the same names.
@@ -55,7 +57,12 @@ export function interactionModeLabel(mode: ProviderInteractionMode): string {
 
 // Reasoning is stored under a couple of option ids depending on the provider;
 // read any of them.
-const REASONING_OPTION_IDS = new Set(["reasoningEffort", "effort", "reasoning"]);
+const REASONING_OPTION_IDS = new Set([
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "reasoning_effort",
+]);
 
 type ModelSelectionLike = ModelSelection | null | undefined;
 
@@ -67,6 +74,13 @@ export function getReasoningEffort(selection: ModelSelectionLike): string | null
     (option) => REASONING_OPTION_IDS.has(option.id) && typeof option.value === "string",
   );
   return match ? (match.value as string) : null;
+}
+
+/** The effort as a card or a row names it ("High"); null for a model that has none. */
+export function effortName(selection: ModelSelectionLike): string | null {
+  const effort = printable(getReasoningEffort(selection) ?? "");
+  if (effort === "xhigh") return "Extra High";
+  return effort === "" ? null : effort[0]!.toUpperCase() + effort.slice(1);
 }
 
 export interface ComposerControls {
