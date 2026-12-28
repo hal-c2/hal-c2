@@ -171,6 +171,27 @@ defmodule HalC2.StreamsColdTest do
     assert Enum.sort(held) == Enum.sort(expected)
   end
 
+  test "a client that holds runs in part pages cold ones back a piece at a time", %{path: path} do
+    for i <- 1..4, do: run("th", i, 5)
+    assert StreamState.get(Streams.state("th"), "turn-item")["r1-i1"] == nil
+
+    client = %{kinds: nil, window: {:items, 2}, tag: :w, partial: true}
+    :ok = Streams.subscribe("th", self(), nil, client)
+    first = snapshot(:w)
+    assert for({"turn-item", id, _} <- first, do: id) == ~w(r4-i4 r4-i5)
+
+    # Five items two at a time, for each of four runs, less the first open.
+    {paged, pages} = page_parts("th", :w, [], 0)
+    assert pages == 11
+
+    # A row a later page brings again, to say where the new ones go, is the same row.
+    held = Enum.uniq(first ++ paged)
+    expected = for {k, _, _} = row <- wire(whole(path, "th")), k in ~w(turn-item message), do: row
+
+    assert Enum.sort(for {k, _, _} = row <- held, k in ~w(turn-item message), do: row) ==
+             Enum.sort(expected)
+  end
+
   test "a change to a cold entity reaches clients and outlives a restart", %{path: path} do
     for i <- 1..8, do: run("th", i, 3)
     :ok = Streams.subscribe("th", self(), nil, %{kinds: nil})
@@ -825,6 +846,21 @@ defmodule HalC2.StreamsColdTest do
     :ok = Server.more(id, self(), 2, tag)
     {rows, floor} = page(tag, [])
     if floor == nil, do: acc ++ rows, else: page_all(id, tag, acc ++ rows)
+  end
+
+  # The pages of a client that holds runs in part, until it has the thread's start.
+  defp page_parts(id, tag, acc, pages) do
+    :ok = Server.more(id, self(), 2, tag)
+
+    receive do
+      {:hal_c2_stream, {^id, ^tag}, {:page, _, rows, nil, :done, nil}} ->
+        {acc ++ rows, pages + 1}
+
+      {:hal_c2_stream, {^id, ^tag}, {:page, _, rows, _, :done, _}} ->
+        page_parts(id, tag, acc ++ rows, pages + 1)
+    after
+      1_000 -> flunk("no page")
+    end
   end
 
   defp page(tag, acc) do
