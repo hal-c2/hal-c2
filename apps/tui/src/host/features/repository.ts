@@ -23,6 +23,7 @@ import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
 import type { DraftCheckout, PickRequest } from "../composerState.ts";
 import { projectKey } from "../sidebarState.ts";
+import { linkedPullRequests } from "./linkedPullRequests.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
 const NEW = "__new__";
@@ -38,6 +39,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const cwd = () => kit.workspace()?.cwd ?? null;
   const status = () => store.getState().vcsStatus;
   const isRepo = () => status()?.isRepo === true;
+  const linked = linkedPullRequests(kit);
 
   const report = <T>(promise: Promise<T>, done: (value: T) => string, failed: string) =>
     kit.track(
@@ -450,7 +452,10 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     } = {},
     notice?: string,
   ) => {
-    kit.status("Asking the host…", "busy");
+    const name = `${sigil(entry.url)}${entry.number}`;
+    const startedOn = kit.workspace()?.threadId;
+    const done = linked.begin(entry, action);
+    kit.status(`Asking the host about ${name}…`, "busy");
     void kit.track(
       client
         .runPullRequestAction({
@@ -462,13 +467,20 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           ...extra,
         })
         .then(
-          () =>
+          () => {
+            done();
             kit.status(
-              `${actionDone[action] ?? action} ${sigil(entry.url)}${entry.number}.${notice ? ` ${notice}` : ""}`,
+              `${actionDone[action] ?? action} ${name}.${notice ? ` ${notice}` : ""}`,
               "success",
-            ),
-          // The host's own words: it says why, and what already holds.
-          (error: unknown) => kit.status(reasonText(error), "error"),
+            );
+          },
+          // The host's own words: it says why, and what already holds. On another thread by
+          // now, they need the pull request they are about.
+          (error: unknown) => {
+            done();
+            const moved = kit.workspace()?.threadId !== startedOn;
+            kit.status(`${moved ? `${name}: ` : ""}${reasonText(error)}`, "error");
+          },
         ),
     );
   };
@@ -995,6 +1007,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   };
 
   return {
+    sync: linked.sync,
     commands: () => {
       if (cwd() === null) return [];
       const repo = isRepo();

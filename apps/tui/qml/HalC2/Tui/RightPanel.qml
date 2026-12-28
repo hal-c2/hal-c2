@@ -8,6 +8,7 @@ Rectangle {
     id: panel
     objectName: "sourceControlPanel"
     readonly property var git: Shell.state.git
+    readonly property var linked: Shell.state.pullRequests
     readonly property bool focused: Shell.state.layout.rightPanel.focused
 
     border.width: 1
@@ -48,7 +49,9 @@ Rectangle {
         }
         Text {
             objectName: "gitPullRequest"
+            // One the thread is linked to has its row below.
             visible: panel.git.prLabel.length > 0
+                && !panel.linked.rows.some(row => row.url === panel.git.prUrl)
             Link {
                 href: panel.git.prUrl ?? ""
                 Span {
@@ -61,6 +64,39 @@ Rectangle {
             }
         }
         Text { text: panel.git.changesLine; color: Theme.colors.dim }
+    }
+
+    Item {
+        objectName: "linkedPullRequests"
+        visible: panel.linked.rows.length > 0
+        flexDirection: "column"
+        flexShrink: 0
+        Repeater {
+            model: panel.linked.rows
+            delegate: Text {
+                objectName: "linkedPullRequest"
+                wrapMode: "none"
+                Link {
+                    href: modelData.url
+                    Span {
+                        text: modelData.name
+                        color: modelData.tone === "open"
+                            ? Theme.colors.success
+                            : modelData.tone === "merged" ? Theme.ansi("magenta") : Theme.colors.dim
+                    }
+                }
+                Span {
+                    text: " " + modelData.state
+                    color: modelData.tone === "pending" ? Theme.colors.warning : Theme.colors.dim
+                }
+                Span { text: " " + modelData.title; color: Theme.colors.text }
+            }
+        }
+        Text {
+            visible: panel.linked.more.length > 0
+            text: panel.linked.more
+            color: Theme.colors.dim
+        }
     }
 
     GitActions { marginTop: 1; focused: panel.focused }

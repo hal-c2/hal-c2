@@ -1,5 +1,5 @@
 // Scenarios that start something in one thread, look at another, and come back.
-import type { OrchestrationThread } from "@hal-c2/contracts";
+import type { OrchestrationThread, ThreadPullRequestLink } from "@hal-c2/contracts";
 
 import { shell, thread } from "./fakeClient.ts";
 import { ready, scm, setDetail, settle, vcsStatus } from "./gitWorld.ts";
@@ -11,6 +11,7 @@ export interface ThreadIn {
   readonly title: string;
   readonly branch: string;
   readonly worktreePath: string;
+  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
 }
 
 /** Boots with these threads of one project listed, the first one open. */
