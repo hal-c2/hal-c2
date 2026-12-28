@@ -870,7 +870,7 @@ step(
     // The same workflow at work again, seen by a client that may only read.
     await setMembers(ctx, () => ({ state: "running", completedAt: undefined }));
     await setSubagent(ctx, "claude-task-1", { status: "running", completedAt: null });
-    Object.assign(ctx.fake!.client, { getSessionScopes: async () => ["orchestration:read"] });
+    ctx.fake!.override("getSessionScopes", async () => ["orchestration:read"]);
     // Close the panel and open it as that client does.
     if (hostState(ctx, "mode") !== "agents") await openPanel(ctx);
     await pressKey(ctx, "Ctrl+X");
@@ -1131,7 +1131,7 @@ step("the user stops it from the line", async (ctx: TurnWorld) => {
 
 step("a user who may only read the thread stops it from the line", async (ctx: TurnWorld) => {
   // This client never opened the agents panel, which reads what it may do.
-  Object.assign(ctx.fake!.client, { getSessionScopes: async () => ["orchestration:read"] });
+  ctx.fake!.override("getSessionScopes", async () => ["orchestration:read"]);
   await clickText(ctx, "■ Stop");
   await settle();
 });

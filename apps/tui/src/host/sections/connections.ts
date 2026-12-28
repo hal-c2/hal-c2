@@ -1,6 +1,7 @@
 import type { AuthAccessStreamEvent, AuthClientSession, AuthPairingLink } from "@hal-c2/contracts";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { sessionPermissions } from "./sessionPermissions.ts";
 import { errorText, plural } from "./shared.ts";
 
 /** A client's own label, else what the MC knows it runs on ("mobile on Android"). */
@@ -43,11 +44,16 @@ export function applyAccessEvent(
 }
 
 /**
- * Connection settings: who may reach this machine, its unused pairing links and
- * its paired clients, followed live, and revocable by a session with `access:write`.
+ * Connection settings: what this session may do, and who may reach this machine, its
+ * unused pairing links and its paired clients, followed live, and revocable by a session
+ * with `access:write`.
  */
-export function connectionsSection(host: SectionHost): SettingsSection {
+export function connectionsSection(
+  host: SectionHost,
+  options: { readonly after: (ms: number, run: () => void) => () => void },
+): SettingsSection {
   const { client } = host;
+  const permissions = sessionPermissions(host, options.after);
   let access: {
     links: ReadonlyArray<AuthPairingLink>;
     clients: ReadonlyArray<AuthClientSession>;
@@ -160,7 +166,7 @@ export function connectionsSection(host: SectionHost): SettingsSection {
       {
         id: "section.connections",
         title: "Connections",
-        keywords: "pairing links remote settings",
+        keywords: "pairing links remote permissions settings",
         action: "section.open",
         payload: { id: "connections" },
       },
@@ -173,6 +179,7 @@ export function connectionsSection(host: SectionHost): SettingsSection {
       },
     ],
     open: (payload) => {
+      permissions.open();
       unsubscribe ??= client.subscribeAuthAccess(
         (event) => {
           access = applyAccessEvent(access ?? { links: [], clients: [] }, event);
@@ -189,6 +196,7 @@ export function connectionsSection(host: SectionHost): SettingsSection {
       }
     },
     close: () => {
+      permissions.close();
       unsubscribe?.();
       unsubscribe = null;
       access = null;
@@ -196,7 +204,7 @@ export function connectionsSection(host: SectionHost): SettingsSection {
     },
     page: () => ({
       title: "connections",
-      items: accessItems(),
+      items: [...permissions.items(), { kind: "blank" }, ...accessItems()],
     }),
   };
 }

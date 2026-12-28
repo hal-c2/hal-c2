@@ -87,7 +87,10 @@ defmodule HalC2.Upgrade.Preflight do
         Port.close(port)
 
         if os_pid,
-          do: System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+          do:
+            HalC2.Executable.cmd("kill", ["-KILL", Integer.to_string(os_pid)],
+              stderr_to_stdout: true
+            )
 
         {:error, "it did not answer within #{timeout} ms"}
     end

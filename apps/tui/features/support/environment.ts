@@ -111,6 +111,7 @@ export interface EnvThread {
     rootThreadId: string;
     parentThreadId: string | null;
     relationshipToParent: "subagent" | "fork" | null;
+    sideChat?: boolean;
   };
 }
 
@@ -469,11 +470,12 @@ function installClient(ctx: World): void {
       return thread.id as never;
     },
   });
-  fake.override("interrupt", (id) =>
-    update(id, (thread) => {
+  fake.override("interrupt", async (id) => {
+    await update(id, (thread) => {
       thread.session = { status: "ready" };
-    }),
-  );
+    });
+    return true;
+  });
   // A thread its plugin keeps is refused before anything else is asked.
   const refuseKept = (id: string) => {
     const plugin = environment.kept[id];

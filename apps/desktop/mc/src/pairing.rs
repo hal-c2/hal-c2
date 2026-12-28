@@ -176,7 +176,7 @@ pub struct Client {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Paired,
-    /// Nothing answered at any of the link's origins.
+    /// Nothing answered at any of the link's origins, or an MC that is still starting did.
     Unreachable,
     /// The machine answered over HTTPS with a certificate this device does
     /// not trust. The token is unspent, and was sent nowhere.
@@ -264,6 +264,10 @@ fn exchange_within(timeout: Duration, link: &Link, client: &Client) -> Pairing {
             }
             Err(error) => return result(failure(origin, &reach, &error), origin, Map::new()),
         };
+        // An MC that is still starting: the link is good, and worth another try.
+        if status == 503 {
+            return result(Outcome::Unreachable, origin, Map::new());
+        }
         let descriptor: Map<String, Value> = serde_json::from_slice(&body).unwrap_or_default();
         let named = descriptor
             .get("environmentId")

@@ -38,7 +38,7 @@ defmodule HalC2.Codex.Provider do
 
     with true <- checked? || off_entry(id),
          [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable) do
+         path when is_binary(path) <- HalC2.Executable.find(executable) do
       path = HalC2.ProviderCli.target(id, path)
       version = version(path)
 
@@ -347,7 +347,7 @@ defmodule HalC2.Codex.Provider do
   @doc false
   def installed?(id \\ "codex") do
     case command(id) do
-      [executable | _] -> System.find_executable(executable) != nil
+      [executable | _] -> HalC2.Executable.find(executable) != nil
       _ -> false
     end
   end
@@ -1007,7 +1007,7 @@ defmodule HalC2.Codex.Provider do
 
   defp forget_version(instance) do
     with [executable | _] <- command(instance),
-         path when is_binary(path) <- System.find_executable(executable) do
+         path when is_binary(path) <- HalC2.Executable.find(executable) do
       versions = :persistent_term.get({__MODULE__, :version}, %{})
 
       HalC2.PersistentTerm.put(
@@ -1484,7 +1484,7 @@ defmodule HalC2.Codex.Provider do
   # The version of the CLI instance `id` runs, nil when it does not say.
   defp installed_version(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          version when version != "unknown" <- version(HalC2.ProviderCli.target(id, path)) do
       version
     else
@@ -1496,7 +1496,7 @@ defmodule HalC2.Codex.Provider do
   # it never starts the CLI.
   defp read_version(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          versions = :persistent_term.get({__MODULE__, :version}, %{}),
          version when is_binary(version) <- versions[HalC2.ProviderCli.target(id, path)] do
       version

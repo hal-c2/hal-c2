@@ -108,6 +108,10 @@ export const visibleControls = (command: string): string =>
         .replace(/[\u0080-\u009f]/g, "\ufffd")
     : command;
 
+/** A file's name or path on one line: a newline or a tab in it is drawn as its symbol too. */
+export const pathLine = (path: string): string =>
+  visibleControls(path).replace(/[\t\n]/g, (control) => (control === "\n" ? "\u240a" : "\u2409"));
+
 /** Kept as they are: their lines are counted, and the diff they make is cleaned as it is drawn. */
 const SOURCE_FIELDS: ReadonlySet<string> = new Set(["diffStr", "oldStr", "newStr"]);
 

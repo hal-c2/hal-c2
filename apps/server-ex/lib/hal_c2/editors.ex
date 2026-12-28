@@ -260,7 +260,7 @@ defmodule HalC2.Editors do
 
   # Every `zed` on the PATH is looked at: the first may be the daemon.
   defp on_path(os, "zed"), do: Enum.find_value(path_dirs(), &installed(os, &1, "zed", false))
-  defp on_path(_os, command), do: System.find_executable(command)
+  defp on_path(_os, command), do: HalC2.Executable.find(command)
 
   defp path_dirs do
     separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
@@ -316,7 +316,7 @@ defmodule HalC2.Editors do
   defp regular_in(dir, name, check_mode?) do
     path = Path.join(dir, name)
 
-    case File.stat(path) do
+    case HalC2.Executable.stat(path) do
       {:ok, %{type: :regular} = stat} -> if !check_mode? or executable?(stat), do: path
       _ -> nil
     end
@@ -354,7 +354,7 @@ defmodule HalC2.Editors do
     case :persistent_term.get({__MODULE__, :identity}, :unset) do
       :unset ->
         found =
-          with id when id != nil <- System.find_executable("id"),
+          with id when id != nil <- HalC2.Executable.find("id"),
                {uid, 0} <- System.cmd(id, ["-u"]),
                {gids, 0} <- System.cmd(id, ["-G"]) do
             {String.to_integer(String.trim(uid)),
@@ -594,8 +594,8 @@ defmodule HalC2.Editors do
 
       _ ->
         with true <- display?(),
-             xdg_mime when xdg_mime != nil <- System.find_executable("xdg-mime"),
-             gio when gio != nil <- System.find_executable("gio"),
+             xdg_mime when xdg_mime != nil <- HalC2.Executable.find("xdg-mime"),
+             gio when gio != nil <- HalC2.Executable.find("gio"),
              entry when entry != nil <- desktop_entry(text_plain_handler(xdg_mime)) do
           {gio, ["launch", entry]}
         else
@@ -673,7 +673,7 @@ defmodule HalC2.Editors do
     explorer = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts"
 
     # The `UserChoice` ProgId is taken as it stands (see `windows_text_editor/0`).
-    with reg when reg != nil <- System.find_executable("reg"),
+    with reg when reg != nil <- HalC2.Executable.find("reg"),
          editor when editor != nil <- windows_editor(reg, explorer) do
       editor
     else
@@ -731,7 +731,7 @@ defmodule HalC2.Editors do
 
         with [program | args] <- command_words(line),
              false <- extensionless_windows_path?(program),
-             command when command != nil <- System.find_executable(program) do
+             command when command != nil <- HalC2.Executable.find(program) do
           {command,
            for arg <- args do
              if String.match?(arg, file_placeholder()), do: {:file, arg}, else: arg
@@ -875,11 +875,11 @@ defmodule HalC2.Editors do
     do: session != nil and Enum.any?(["DISPLAY", "WAYLAND_DISPLAY"], &Map.has_key?(session, &1))
 
   # An MC started before the user logged in to the desktop has no display of its own, but
-  # the login hands its display to systemd's user manager. The display variables it keeps,
-  # or nil when there is nothing to ask: the MC has a display, the host is not a Linux
-  # desktop, or systemd cannot say in time.
+  # the login hands its display to systemd's user manager, with the session bus a file
+  # manager is reached over. Those it keeps, or nil when there is nothing to ask: the MC
+  # has a display, the host is not a Linux desktop, or systemd cannot say in time.
   defp session_display do
-    if own_display?(), do: nil, else: session_variables(@display)
+    if own_display?(), do: nil, else: session_variables(@display ++ @session_bus)
   end
 
   # Those of `names` the systemd user manager keeps, or nil when there is nothing to ask:
@@ -890,7 +890,7 @@ defmodule HalC2.Editors do
          false <- wsl?(),
          name when is_binary(name) <-
            Application.get_env(:hal_c2, :editor_systemctl, "systemctl"),
-         systemctl when systemctl != nil <- System.find_executable(name) do
+         systemctl when systemctl != nil <- HalC2.Executable.find(name) do
       lookup(
         fn ->
           Exile.stream!([systemctl, "--user", "show-environment"], stderr: :disable)
@@ -980,7 +980,7 @@ defmodule HalC2.Editors do
 
     with true <- reveal or not File.dir?(path),
          name when is_binary(name) <- Application.get_env(:hal_c2, :editor_gdbus, "gdbus"),
-         gdbus when gdbus != nil <- System.find_executable(name) do
+         gdbus when gdbus != nil <- HalC2.Executable.find(name) do
       # Everything GVariant's text form gives a meaning to is percent-encoded.
       uri = "file://" <> URI.encode(path, &(URI.char_unreserved?(&1) or &1 == ?/))
 
@@ -1038,13 +1038,13 @@ defmodule HalC2.Editors do
     path = expand(target)
 
     with true <- wsl?(),
-         explorer when explorer != nil <- System.find_executable("explorer.exe"),
+         explorer when explorer != nil <- HalC2.Executable.find("explorer.exe"),
          win when win != nil <- wsl_windows_path(path) do
       cond do
         not (reveal or not plain_folder?(path)) ->
           {"explorer.exe", [win]}
 
-        System.find_executable("powershell.exe") != nil and not String.match?(win, ~r/['"\r\n]/) ->
+        HalC2.Executable.find("powershell.exe") != nil and not String.match?(win, ~r/['"\r\n]/) ->
           {"powershell.exe",
            [
              "-NoProfile",
@@ -1074,7 +1074,7 @@ defmodule HalC2.Editors do
         String.upcase(drive) <> ":\\"
 
       nil ->
-        with wslpath when wslpath != nil <- System.find_executable("wslpath"),
+        with wslpath when wslpath != nil <- HalC2.Executable.find("wslpath"),
              {out, 0} <- System.cmd(wslpath, ["-w", path]),
              win = String.trim_trailing(out, "\n"),
              true <- windows_path?(win) do
@@ -1090,12 +1090,12 @@ defmodule HalC2.Editors do
   # revealing a file selected in its folder is Explorer's. Nil for Explorer.
   defp windows_folder_handler(target, false) do
     with {:win32, _} <- os_type(),
-         reg when reg != nil <- System.find_executable("reg"),
+         reg when reg != nil <- HalC2.Executable.find("reg"),
          verb when verb != nil <- lookup(fn -> directory_verb(reg) end, nil),
          path = expand(target),
          true <- plain_folder?(path),
          [program | args] <- verb,
-         command when command != nil <- System.find_executable(program) do
+         command when command != nil <- HalC2.Executable.find(program) do
       {command, with_file(for(arg <- args, do: {:file, arg}), String.replace(path, "/", "\\"))}
     else
       _ -> nil
@@ -1119,7 +1119,7 @@ defmodule HalC2.Editors do
 
   # The file manager the MC offers: under WSL Windows Explorer when its bridge is there.
   defp file_manager do
-    if wsl?() and System.find_executable("explorer.exe"),
+    if wsl?() and HalC2.Executable.find("explorer.exe"),
       do: "explorer.exe",
       else: system_file_manager()
   end
@@ -1134,7 +1134,7 @@ defmodule HalC2.Editors do
         "explorer"
 
       _ ->
-        if display?() && System.find_executable("xdg-open") && folder_handler?(), do: "xdg-open"
+        if display?() && HalC2.Executable.find("xdg-open") && folder_handler?(), do: "xdg-open"
     end
   end
 
@@ -1143,7 +1143,7 @@ defmodule HalC2.Editors do
   # a query that fails and one that stalls past its deadline count as none, which costs
   # only the file manager.
   defp folder_handler? do
-    case System.find_executable("xdg-mime") do
+    case HalC2.Executable.find("xdg-mime") do
       nil ->
         false
 
@@ -1220,7 +1220,7 @@ defmodule HalC2.Editors do
   # CreateProcess command line from `args`, so a spaced target path or an embedded
   # quote round-trips only as far as OTP's Windows quoting is correct.
   defp launch_detached(command, args) do
-    with path when path != nil <- System.find_executable(command) do
+    with path when path != nil <- HalC2.Executable.find(command) do
       env =
         for {name, value} <- HalC2.Subprocess.Env.overlay(),
             do: {to_charlist(name), to_charlist(value)}
@@ -1252,10 +1252,10 @@ defmodule HalC2.Editors do
   # macOS does not, but ships perl. With neither, the program only loses the MC's pipes.
   defp new_session do
     cond do
-      setsid = System.find_executable("setsid") ->
+      setsid = HalC2.Executable.find("setsid") ->
         [setsid]
 
-      perl = System.find_executable("perl") ->
+      perl = HalC2.Executable.find("perl") ->
         [perl, "-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV or die"]
 
       true ->

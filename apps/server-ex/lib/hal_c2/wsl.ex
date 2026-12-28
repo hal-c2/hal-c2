@@ -151,7 +151,7 @@ defmodule HalC2.Wsl do
   # sobelow_skip ["CI.System"]
   # The commands are fixed names looked up on the PATH, with fixed arguments.
   defp run(command, args) do
-    with path when is_binary(path) <- System.find_executable(command) do
+    with path when is_binary(path) <- HalC2.Executable.find(command) do
       task = Task.async(fn -> System.cmd(path, args, stderr_to_stdout: true) end)
 
       case Task.yield(task, @command_ms) || Task.shutdown(task, :brutal_kill) do

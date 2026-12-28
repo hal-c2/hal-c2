@@ -8,9 +8,19 @@ import { step } from "../../steps.ts";
 import { textAt } from "../design.ts";
 import { chooseCommand } from "../threadUi.ts";
 import { clickText, message, recorded, updateThread } from "../threadWorld.ts";
-import { linesOf, setItem, type ShownLine } from "../turnWorld.ts";
+import {
+  addItem,
+  itemsOf,
+  linesOf,
+  setItem,
+  setThread,
+  settleRun,
+  startRun,
+  type ShownLine,
+} from "../turnWorld.ts";
 import { pasteText, pressKey, settle as settleUi, snapshot } from "../world.ts";
 import { composer } from "./composer.steps.ts";
+import { openFold } from "./timeline-tool-calls.steps.ts";
 import {
   answer,
   codeLines,
@@ -97,6 +107,40 @@ step("pasting into the composer numbers the items 2 and 3", async (ctx: Markdown
     (await send(ctx)).map((line) => line.text.chunks.map((part) => part.text).join("")),
   ).toEqual(["2. Round each total", "3. Store the rate", "", "The tests cover all three."]);
 });
+
+// --- a Windows path outside the project ------------------------------------------------
+
+const WINDOWS_ROOT = String.raw`C:\work\shop`;
+const OUTSIDE = String.raw`D:\logs\checkout.log`;
+
+step("the agent cites a Windows file outside the workspace", async (ctx: MarkdownWorld) => {
+  await startRun(ctx, 30);
+  await setThread(ctx, { worktreePath: WINDOWS_ROOT });
+  for (const path of [String.raw`${WINDOWS_ROOT}\src\cart.ts`, OUTSIDE])
+    await addItem(ctx, "file_change", { fileName: path });
+  await addItem(ctx, "assistant_message", { id: "reply", text: `It failed at \`${OUTSIDE}:12\`` });
+  await settleRun(ctx, "completed", 30);
+});
+
+step("the user copies its path from the timeline", async (ctx: MarkdownWorld) => {
+  await dragOver(ctx, `${OUTSIDE}:12`, `${OUTSIDE}:12`);
+});
+
+step(
+  "the displayed and copied paths retain the drive letter without a project prefix",
+  async (ctx: MarkdownWorld) => {
+    expect(ctx.clipboard).toEqual([`${OUTSIDE}:12`]);
+    expect(linesOf(reply(ctx))[0]).toBe(`It failed at ${OUTSIDE}:12`);
+    // The calls too: the project's own file is named from its root, the other one in full.
+    await openFold(ctx);
+    await clickText(ctx, "Changed 2 files");
+    const calls = itemsOf(ctx, "work").flatMap(linesOf).join("\n");
+    expect(calls).toContain("src/cart.ts");
+    expect(calls).not.toContain(WINDOWS_ROOT);
+    expect(calls).toContain(OUTSIDE);
+    expect(calls).not.toContain(`/${OUTSIDE}`);
+  },
+);
 
 // --- copying a reply's Markdown --------------------------------------------------------
 

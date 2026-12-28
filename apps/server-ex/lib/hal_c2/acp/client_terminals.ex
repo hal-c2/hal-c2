@@ -479,18 +479,18 @@ defmodule HalC2.Acp.ClientTerminals do
   # The program is found the way the agent's own shell would find it: on the PATH it was
   # given, or from the folder the command runs in.
   defp argv(%{command: command, args: []}, true, path) do
-    case :os.find_executable(~c"sh", String.to_charlist(path)) do
-      false -> :error
-      sh -> [to_string(sh), "-c", command]
+    case HalC2.Executable.find("sh", path) do
+      nil -> :error
+      sh -> [sh, "-c", command]
     end
   end
 
   defp argv(%{command: command, args: args, cwd: cwd}, _shell, path) do
     name = if String.contains?(command, "/"), do: Path.expand(command, cwd), else: command
 
-    case :os.find_executable(String.to_charlist(name), String.to_charlist(path)) do
-      false -> :error
-      found -> [to_string(found) | args]
+    case HalC2.Executable.find(name, path) do
+      nil -> :error
+      found -> [found | args]
     end
   end
 

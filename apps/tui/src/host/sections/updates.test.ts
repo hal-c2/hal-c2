@@ -2,10 +2,15 @@ import { describe, expect, it } from "bun:test";
 
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
+import {
+  ClusterDisconnectedError,
+  ClusterRpcError,
+} from "../../../../../packages/client-runtime/src/v3/clusterSocket.ts";
 import { fakeClient } from "../../../features/support/fakeClient.ts";
+import type { TuiClient } from "../../connection.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
-import { serverUpdateScopeReason, type TuiUpdateNotice } from "./updates.ts";
+import { LOST_UPDATE_MS, serverUpdateScopeReason, type TuiUpdateNotice } from "./updates.ts";
 
 describe("serverUpdateScopeReason", () => {
   it("requires both access:write and terminal:operate", () => {
@@ -34,6 +39,9 @@ function bootUpdates(options: {
   localCapabilities?: Record<string, unknown>;
   holdSession?: boolean;
 }) {
+  /** What the page waits for: run by the test, never by a clock. */
+  const waits: Array<{ ms: number; run: () => void }> = [];
+  const local = { version: "1.3.0" };
   const providers = [
     {
       instanceId: "codex",
@@ -55,7 +63,7 @@ function bootUpdates(options: {
         environment: {
           environmentId: "local",
           label: "server",
-          serverVersion: "1.3.0",
+          serverVersion: local.version,
           capabilities: options.localCapabilities ?? { serverSelfUpdate: "boot-service" },
         },
       }) as never,
@@ -84,9 +92,21 @@ function bootUpdates(options: {
       copied.push(text);
       return true;
     },
+    after: (ms, run) => {
+      const wait = { ms, run };
+      waits.push(wait);
+      return () => void (waits.includes(wait) && waits.splice(waits.indexOf(wait), 1));
+    },
   });
   fake.connect();
-  return { fake, host, copied };
+  /** Lets the wait for the version of a machine that never answered its update run out. */
+  const runOut = () => {
+    const at = waits.findIndex(({ ms }) => ms === LOST_UPDATE_MS);
+    if (at < 0) return false;
+    waits.splice(at, 1)[0]!.run();
+    return true;
+  };
+  return { fake, host, copied, local, runOut };
 }
 
 async function openUpdates(host: ReturnType<typeof createHost>) {
@@ -372,6 +392,31 @@ describe("how another machine's server updates", () => {
     expect(words(booted.host)).toContain("laptop was updated and reconnected on 1.4.0.");
   });
 
+  it("keeps offering it to a page opened again after that", async () => {
+    const booted = await updated();
+    const { fake, host, runOut } = booted;
+    await told(booted, { connected: false });
+    await told(booted, { connected: true });
+    host.dispatch("section.close");
+    await openUpdates(host);
+    expect(words(host)).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+    expect(runOut()).toBe(false);
+    host.dispatch("section.activate", { id: "server-env-laptop" });
+    await host.settled();
+    expect(fake.settings.callsTo("server.updateServer").length).toBe(2);
+  });
+
+  it("still waits for a machine that was away when the page closed", async () => {
+    const booted = await updated();
+    const { host } = booted;
+    await told(booted, { connected: false });
+    host.dispatch("section.close");
+    await openUpdates(host);
+    expect(words(host)).toContain("laptop offline");
+    await told(booted, { connected: true, version: "1.4.0" });
+    expect(words(host)).toContain("laptop was updated and reconnected on 1.4.0.");
+  });
+
   it("does not take this machine's version from before its restart for the new one", async () => {
     const { fake, host } = bootUpdates({ sessionScopes: null });
     await openUpdates(host);
@@ -387,5 +432,182 @@ describe("how another machine's server updates", () => {
     await host.settled();
     expect(words(host)).toContain("server 1.3.0 → 1.4.0 · Update server");
     expect(words(host)).not.toContain("reconnected on");
+  });
+
+  describe("that got no answer", () => {
+    /** The laptop's update went out, and the MC lost the laptop before it answered. */
+    const lost = async (
+      cause: Error = new ClusterRpcError("MC unavailable: noconnection", null),
+    ) => {
+      const booted = boot();
+      booted.fake.settings.capabilitiesOf = () => ({ serverSelfUpdate: "boot-service" });
+      booted.fake.settings.on("server.updateServer", () => {
+        throw new Error("rpc failed", { cause });
+      });
+      await openUpdates(booted.host);
+      booted.host.dispatch("section.activate", { id: "server-env-laptop" });
+      await booted.host.settled();
+      return booted;
+    };
+    const retry = async (host: ReturnType<typeof createHost>) => {
+      host.dispatch("section.activate", { id: "server-env-laptop" });
+      await host.settled();
+    };
+    const WAITING = "laptop 1.3.0 · Waiting for it to come back on 1.4.0…";
+    const FAILED = "laptop update failed: it is still on 1.3.0.";
+    const DONE = "laptop was updated and reconnected on 1.4.0.";
+
+    it("waits for it, however long it is away, and says when it is back on the new version", async () => {
+      const booted = await lost();
+      const { fake, host, runOut } = booted;
+      expect(words(host)).toContain(WAITING);
+      expect(words(host)).not.toContain("failed");
+      expect(status(host)).toBe(
+        "laptop has not said how its update went. Waiting for it to come back on 1.4.0.",
+      );
+      expect(words(host)).not.toContain("Update all machines");
+      await retry(host);
+      expect(fake.settings.callsTo("server.updateServer").length).toBe(1);
+
+      await told(booted, { connected: false });
+      expect(words(host)).toContain("laptop offline · Waiting for it to come back on 1.4.0…");
+      expect(runOut()).toBe(false);
+      await told(booted, { connected: true, version: "1.4.0" });
+      expect(words(host)).toContain(DONE);
+      expect(status(host)).toBe(DONE);
+      expect(runOut()).toBe(false);
+    });
+
+    it("fails it once the machine is back and stays on its old version", async () => {
+      const booted = await lost();
+      const { fake, host, runOut } = booted;
+      await told(booted, { connected: false });
+      await told(booted, { connected: true });
+      expect(words(host)).toContain(WAITING);
+      await retry(host);
+      expect(fake.settings.callsTo("server.updateServer").length).toBe(1);
+
+      expect(runOut()).toBe(true);
+      await host.settled();
+      expect(words(host)).toContain(FAILED);
+      expect(status(host)).toBe(FAILED);
+      expect(words(host)).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+
+      // It was done after all, only slower than the wait.
+      await told(booted, { version: "1.4.0" });
+      expect(words(host)).not.toContain(FAILED);
+      expect(words(host)).toContain(DONE);
+    });
+
+    it("starts the wait again each time the machine goes away and is back", async () => {
+      const booted = await lost();
+      for (let times = 0; times < 2; times += 1) {
+        await told(booted, { connected: false });
+        expect(booted.runOut()).toBe(false);
+        await told(booted, { connected: true });
+      }
+      expect(words(booted.host)).toContain(WAITING);
+      expect(booted.runOut()).toBe(true);
+      expect(booted.runOut()).toBe(false);
+    });
+
+    it("offers no retry to a page opened again meanwhile, which hears how it ended", async () => {
+      const booted = await lost();
+      const { host, runOut } = booted;
+      host.dispatch("section.close");
+      await host.settled();
+      expect(runOut()).toBe(false);
+      await openUpdates(host);
+      expect(words(host)).toContain(WAITING);
+      host.dispatch("section.close");
+      await told(booted, { version: "1.4.0" });
+      await openUpdates(host);
+      expect(words(host)).toContain(DONE);
+    });
+
+    it("does the same for the MC the terminal is connected to", async () => {
+      const { fake, host, local, runOut } = bootUpdates({ sessionScopes: null });
+      await openUpdates(host);
+      const answer = fake.settings.hold("server.updateServer");
+      host.dispatch("section.activate", { id: "server-local" });
+      await answer.arrived;
+      fake.emitConnection("reconnecting");
+      answer.release(new ClusterDisconnectedError("disconnected", true));
+      await host.settled();
+      expect(words(host)).toContain("server 1.3.0 · Waiting for it to come back on 1.4.0…");
+      expect(runOut()).toBe(false);
+
+      fake.emitConnection("connected");
+      await host.settled();
+      expect(words(host)).toContain("server 1.3.0 · Waiting for it to come back on 1.4.0…");
+      fake.emitConnection("reconnecting");
+      expect(runOut()).toBe(false);
+      local.version = "1.4.0";
+      fake.emitConnection("connected");
+      await host.settled();
+      expect(words(host)).toContain("server was updated and reconnected on 1.4.0.");
+      expect(runOut()).toBe(false);
+    });
+
+    it("starts no wait when a reconnection's read answers after the page closed", async () => {
+      const { fake, host, runOut } = bootUpdates({ sessionScopes: null });
+      await openUpdates(host);
+      const answer = fake.settings.hold("server.updateServer");
+      host.dispatch("section.activate", { id: "server-local" });
+      await answer.arrived;
+      fake.emitConnection("reconnecting");
+      answer.release(new ClusterDisconnectedError("disconnected", true));
+      await host.settled();
+
+      const read = Promise.withResolvers<void>();
+      const now: TuiClient["clusterStatus"] = fake.override("clusterStatus", () =>
+        read.promise.then(now),
+      );
+      fake.emitConnection("connected");
+      host.dispatch("section.close");
+      read.resolve();
+      await host.settled();
+      expect(runOut()).toBe(false);
+    });
+
+    it("ends the update of a machine that told its new version before the call was lost", async () => {
+      const booted = boot();
+      const { fake, host, runOut } = booted;
+      fake.settings.capabilitiesOf = () => ({ serverSelfUpdate: "boot-service" });
+      await openUpdates(host);
+      const answer = fake.settings.hold("server.updateServer");
+      host.dispatch("section.activate", { id: "server-env-laptop" });
+      await answer.arrived;
+      fake.cluster.members = [{ ...fake.cluster.members[0]!, version: "1.4.0" }];
+      fake.emitCluster();
+      while (!words(host).includes("laptop 1.4.0")) await Promise.resolve();
+      answer.release(new ClusterRpcError("MC unavailable: noconnection", null));
+      await host.settled();
+      expect(words(host)).toContain(DONE);
+      expect(status(host)).toBe(DONE);
+      expect(runOut()).toBe(false);
+    });
+
+    it("waits just the same when the MC gave up waiting for the machine's answer", async () => {
+      const booted = await lost(new ClusterRpcError("server.updateServer timed out", null));
+      expect(words(booted.host)).toContain(WAITING);
+      expect(words(booted.host)).not.toContain("failed");
+      // Still downloading, and never away: its new version ends the wait.
+      await told(booted, { version: "1.4.0" });
+      expect(words(booted.host)).toContain(DONE);
+      expect(booted.runOut()).toBe(false);
+    });
+
+    it("fails at once what never went out, or the machine refused", async () => {
+      for (const cause of [
+        new ClusterDisconnectedError("not connected"),
+        new ClusterRpcError("A server update is already in progress.", null),
+      ]) {
+        const { host, runOut } = await lost(cause);
+        expect(words(host)).toContain("laptop update failed:");
+        expect(words(host)).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+        expect(runOut()).toBe(false);
+      }
+    });
   });
 });

@@ -20,7 +20,8 @@ defmodule HalC2.TextGeneration do
   Claude runs `claude -p` with a JSON schema and no tools; Codex runs `codex exec`
   in a read-only sandbox; Grok, OpenCode, Cursor, and Antigravity answer one ACP
   prompt in an empty directory, with every tool and permission request refused
-  (Antigravity fails outright on one); Pi answers one prompt in an ephemeral
+  (Antigravity fails outright on one, and OpenCode, which asks about few of its tools,
+  has them all denied); Pi answers one prompt in an ephemeral
   `pi --mode rpc --no-session` without extensions or tools.
 
   A writer that runs in a project's folder runs in the project's agent sandbox, and
@@ -448,7 +449,7 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  defp executable?(command), do: System.find_executable(command) != nil
+  defp executable?(command), do: HalC2.Executable.find(command) != nil
 
   defp usable_selection(cwd, kind) do
     selection = model_selection(cwd, kind)
@@ -1096,7 +1097,8 @@ defmodule HalC2.TextGeneration do
                   acp_prompt(conn, dir, selection["model"], prompt, false, attachments, caller)
                 end,
                 mode,
-                last_words: true
+                last_words: true,
+                launch: &launch(driver(id), &1, &2)
               )
           end
         catch
@@ -1177,6 +1179,10 @@ defmodule HalC2.TextGeneration do
           else: {:error, "#{label} request timed out."}
     end
   end
+
+  # OpenCode asks about few of its tools, so it is started with none.
+  defp launch("opencode", command, env), do: {command, HalC2.Acp.OpenCode.without_tools(env)}
+  defp launch(_driver, command, env), do: {command, env}
 
   # Only Cursor's first, sandboxed attempt is retried, and only when the bridge
   # (`packages/cursor-acp`) marked the failure as Cursor's own sandbox refusing to start.

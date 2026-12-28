@@ -60,7 +60,7 @@ Feature: Browsing workspace files and projects in the terminal
   Scenario: An open file's header names it and how to scroll
     Given the terminal is 150 columns wide
     And the user is reading "src/app.ts" in the file browser
-    Then the browser's first row reads "file · src/app.ts  ·  PgUp/PgDn scroll · Esc back"
+    Then the browser's first row reads "shop · src/app.ts  ·  PgUp/PgDn scroll · Esc back"
 
   @tui
   Scenario: Esc steps back out of a file and then out of the browser

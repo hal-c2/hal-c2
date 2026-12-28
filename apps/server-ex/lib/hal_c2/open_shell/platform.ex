@@ -474,7 +474,7 @@ defmodule HalC2.OpenShell.Platform do
   # Fixed tool names looked up on PATH, with fixed arguments.
   # sobelow_skip ["CI.System"]
   defp cmd(exe, args) do
-    case System.find_executable(exe) do
+    case HalC2.Executable.find(exe) do
       nil -> :error
       path -> System.cmd(path, args, stderr_to_stdout: true)
     end

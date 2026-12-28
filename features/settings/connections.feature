@@ -309,7 +309,7 @@ Feature: Connections settings
       And while it was failing the user was told the check will be tried again
 
     # Upstream #27008
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario Outline: The permissions panel says why it shows no permissions
       Given the environment <state>
       Then the permissions panel says "<message>"
