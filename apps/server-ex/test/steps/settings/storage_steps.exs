@@ -2279,6 +2279,15 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # As a host does after a merge, seen here by a fetch that prunes.
+  step "the remote deletes the merged branch", context do
+    %{branch: branch, root: root} = context.worktree
+    remote = Path.join(context.fake_remotes, "acme/#{World.project(context).id}.git")
+    World.git!(remote, ["update-ref", "-d", "refs/heads/#{branch}"])
+    World.git!(root, ["update-ref", "-d", "refs/remotes/origin/#{branch}"])
+    context
+  end
+
   step "it has the commits the branch had", context do
     %{branch: branch, path: path, root: root, head: head} = context.worktree
     assert World.git!(path, ~w(rev-parse HEAD)) == head

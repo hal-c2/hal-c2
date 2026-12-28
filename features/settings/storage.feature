@@ -415,7 +415,8 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the worktree is removed
       And its branch is deleted on this machine but not on the remote
-      When the user sends the thread a new message
+      When the remote deletes the merged branch
+      And the user sends the thread a new message
       Then its worktree is checked out again from the branch
       And it has the commits the branch had
 
