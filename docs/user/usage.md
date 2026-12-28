@@ -2,7 +2,7 @@
 
 ## Understand your usage
 
-**Usage** combines Codex, Claude Code, and Grok Build session history from your connected
+**Usage** combines Codex, Claude Code, Grok Build, and OpenCode session history from your connected
 environments. It shows token use, cache savings, model breakdowns, and estimated API-equivalent
 cost. These estimates are not your subscription bill.
 
@@ -17,6 +17,10 @@ variable. Use absolute paths or `~/` paths in the account's environment settings
 environment paths depend on each project's working directory and cannot be reliably discovered
 by Usage. Accounts sharing a history directory count once. History in Claude's, Codex's or Grok's
 default home still counts after you move the account to another home.
+
+OpenCode's history counts while its plugin is on, compactions included. It is read from OpenCode's
+data folder, or the one an account's environment names in `OPENCODE_DATA_DIR` or `XDG_DATA_HOME`.
+History from OpenCode versions that kept no database is not read.
 
 On desktop, use the environment dropdown to filter costs, tokens, and limits. All
 environments are selected by default. The dropdown shows which environments are still scanning;
@@ -53,6 +57,29 @@ Each destination reports whether the change saved. Offline or unavailable enviro
 marked **Not saved**. Reconnect them and choose **Retry failed saves** to finish the same change
 without writing again to environments that already saved. Changes are not queued after you close
 the dialog.
+
+## Count a model as another
+
+To count a preview model's usage under the model it became, map it in the environment's
+`settings.json` (`~/.config/hal-c2/elixir/settings.json`):
+
+```json
+{ "usageModelAliases": { "example-preview": "claude-opus-5-5" } }
+```
+
+Its tokens then show under that model, at that model's price. Remove the entry to list it on its
+own again. A mapping that leads back to itself is ignored.
+
+## Count only some models
+
+Set `usageModelFilter` in an environment's `settings.json` to limit what its totals count:
+
+```json
+{ "usageModelFilter": { "include": [{ "provider": "claude", "model": "claude-opus-5-5" }] } }
+```
+
+Use `exclude` to leave models out instead. `provider` is optional. Enter the model ID the history
+names, before any mapping. A session that used several models counts only for the models kept.
 
 ## Track subscription limits
 

@@ -36,6 +36,7 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
+import { UsageModelFilter } from "./usage.ts";
 
 // ── Client Settings (local-only) ───────────────────────────────
 
@@ -1269,6 +1270,18 @@ export const ServerSettings = Schema.Struct({
   usagePriceOverrides: Schema.Record(TrimmedNonEmptyString, UsageModelPriceOverride).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /**
+   * Model IDs whose usage counts as another model's, at that model's price, such as a
+   * preview's. Mappings chain; one that leads into a loop counts for nothing.
+   */
+  usageModelAliases: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /**
+   * Which models this environment's usage totals count. No client edits it: it is set in
+   * the settings file. One this build cannot read counts every model.
+   */
+  usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
   /** Where credential settings may read their secrets from (`SecretReference`). */
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1526,6 +1539,10 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Each entry replaces one model's rates; `null` restores automatic pricing. */
   usagePriceOverrides: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(UsageModelPriceOverride)),
+  ),
+  /** Each entry maps one model; `null` clears its mapping. */
+  usageModelAliases: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;

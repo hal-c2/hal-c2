@@ -31,7 +31,7 @@ defmodule HalC2.Settings.Shared do
                sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge
                sidebarAutoSettleKeepPullRequests snoozeOptions snoozeLimitedThreads
                autoResumeLimitedThreads sourceControlWritingStyle pullRequestMergeMethod
-               usagePriceOverrides idleCompaction)
+               usagePriceOverrides usageModelAliases idleCompaction)
   @units ["keybindings" | @document]
 
   alias HalC2.Settings.SnoozeOptions
