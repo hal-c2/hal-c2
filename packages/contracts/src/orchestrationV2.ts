@@ -977,6 +977,12 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
    * the turn is also marked `givenHistory`, which has it leave the provider's thread.
    */
   noInput: Schema.optional(Schema.Boolean),
+  /**
+   * What the provider's conversation holds of the thread's messages as of the turn (Claude):
+   * the pages of its PDF documents, and the bytes of its files, as base64, and text. The next
+   * message's PDFs go as documents while there is room beside it.
+   */
+  conversationLoad: Schema.optional(Schema.Struct({ pages: Schema.Int, bytes: Schema.Int })),
   ordinal: PositiveInt,
   status: Schema.Literals([
     "pending",
