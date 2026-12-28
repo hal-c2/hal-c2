@@ -72,6 +72,7 @@ import {
 import { parseMergeRequestChangesLink } from "../mergeRequestLinks.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { firstSentence } from "../thoughtPreview.ts";
+import { type ThoughtBox, thoughtBox, thoughtOf } from "./thoughtBox.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import {
   callFailed,
@@ -144,6 +145,8 @@ export interface TimelineView {
   readonly expandedMessages: ReadonlySet<string>;
   /** Commands opened into their output, by turn item id. */
   readonly openCommands: ReadonlySet<string>;
+  /** Reasoning opened into its words, by turn item id. */
+  readonly openThoughts: ReadonlySet<string>;
   /** Collapsed changed-files folders, keyed by checkpoint turn count. */
   readonly collapsedDirs: ReadonlyMap<number, ReadonlySet<string>>;
   /** End of the mounted window; null follows the latest row. */
@@ -167,6 +170,7 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
   expandedFolds: new Set(),
   expandedMessages: new Set(),
   openCommands: new Set(),
+  openThoughts: new Set(),
   collapsedDirs: new Map(),
   windowEnd: null,
 };
@@ -240,6 +244,8 @@ export interface TimelineLine {
   readonly image: TimelineImage | null;
   /** The images of a message without words, side by side in place of the text. */
   readonly tiles?: ReadonlyArray<TimelineTile>;
+  /** An opened thought, drawn in place of the text in a box that scrolls by itself. */
+  readonly box?: ThoughtBox;
   /** Further parts after the text, each with its own action (a table's copy and cell controls). */
   readonly parts: ReadonlyArray<{
     readonly text: StyledText;
@@ -2261,20 +2267,20 @@ function workGroupLines(
         )
       : entries;
   const hidden = entries.length - visible.length - (thought ? 1 : 0);
-  // Thinking has nothing of its own to open, so its live row opens the run's calls, and
-  // stays above them to close them.
+  // The live row of a thought opens the run's calls with the thought under them, and stays
+  // above them to close them.
   const live = entries.at(-1);
   if (hasOverflow && !thought && live && isThinkingEntry(live) && (expanded || hidden > 0)) {
     const calls = (expanded ? entries : visible).slice(0, -1);
     const below = calls.flatMap((entry) => callLines(entry, toolRow(entry, ctx), ctx));
-    const [head] = callLines(live, toolRow(live, ctx), ctx);
+    const head = line(toolRow(live, ctx));
     const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
     const label = expanded ? "⌃ Show fewer tool calls" : previousCalls(hidden);
-    const row = line(head!.text, toggle.action, toggle.payload, {
+    const row = line(head.text, toggle.action, toggle.payload, {
       text: styled(chunk(label, { fg: palette.dim })),
       ...toggle,
     });
-    return expanded ? [row, ...below] : [...below, row];
+    return expanded ? [row, ...below, ...thoughtLines(live, ctx)] : [...below, row];
   }
   const shown = visible.map((entry) => callLines(entry, toolRow(entry, ctx), ctx));
   if (hasOverflow && !expanded) {
@@ -2621,6 +2627,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
     );
   }
   if (diffItem) return [line(text, diffItem, { id: entry.id })];
+  if (thoughtOf(entry) !== null) {
+    const head = line(text, "reasoning.toggle", { id: entry.id });
+    if (!ctx.view.openThoughts.has(entry.id)) return [head];
+    const below = thoughtLines(entry, ctx);
+    return [{ ...head, opened: { id: entry.id, rows: below[0]!.box!.rows } }, ...below];
+  }
   const item = entry.item;
   const counts = searchCounts(item);
   if (counts.length > 0) {
@@ -2635,6 +2647,16 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
     ];
   }
   return item ? openedCallLines(item, text, ctx) : [line(text)];
+}
+
+/** The box of what an entry thought; nothing when the provider gave no words. */
+function thoughtLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
+  const thought = thoughtOf(entry);
+  if (thought === null) return [];
+  const { palette, codeColours } = ctx;
+  const width = Math.max(8, ctx.width - 6);
+  const box = thoughtBox(entry.id, thought, isThinkingEntry(entry), width, palette, codeColours);
+  return [{ ...line(styled(chunk(""))), box }];
 }
 
 /**

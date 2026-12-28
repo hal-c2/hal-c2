@@ -49,6 +49,7 @@ import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { createAutomationTitles } from "./automationTitles.ts";
 import { findAll } from "./findText.ts";
 import { openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
+import { heldRow } from "./heldRow.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import { imageGroup, type ImageGroup } from "./toolImages.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -1110,6 +1111,19 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     setView({ openCommands: open });
     openedCommand = id;
     syncCommand(id);
+  };
+
+  /** What a click opens or closes stays where it is on screen (`heldRow.ts`). */
+  const holdRow = (action: string, payload: unknown) => {
+    const hold = heldRow(timeline?.items ?? [], action, payload);
+    if (!hold) return;
+    scrollSeq += 1;
+    state.set("timelineScroll", { seq: scrollSeq, to: null, by: 0, page: 0, reveal: null, hold });
+  };
+
+  const toggleThought = (id: string) => {
+    setView({ openThoughts: toggled(view.openThoughts, id) });
+    if (view.openThoughts.has(id)) revealOpened(id);
   };
 
   /** Scrolls until what the call opened into is in view, unless its own row has left the view. */
@@ -2728,6 +2742,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const dispatch = (action: string, payload: unknown): boolean => {
+    holdRow(action, payload);
     switch (action) {
       // Chords the prompt shares (^A, ^R, ↑/↓, ^U, ^Y, Space) decline when
       // there is nothing to act on, so the key reaches the focused field.
@@ -2880,6 +2895,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         return true;
       case "command.toggle":
         toggleCommand(String(field(payload, "id")));
+        return true;
+      case "reasoning.toggle":
+        toggleThought(String(field(payload, "id")));
         return true;
       case "timeline.fold.toggle":
         toggleFold(String(field(payload, "id")));

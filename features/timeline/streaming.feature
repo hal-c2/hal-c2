@@ -111,7 +111,7 @@ Feature: Streaming the agent's reply
     Given the agent reasoned in Markdown
     Then the reasoning is labelled "Checking the cart total a chart"
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opened reasoning keeps its newest text in view while it streams
     Given the user opened the agent's reasoning while it is still being written
     When more reasoning arrives
@@ -173,7 +173,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #29166: opening the folded work at the bottom of the timeline kept the timeline at the
   # bottom and pushed the heading out of view.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening folded work keeps its heading where it was
     Given the user is at the bottom of the timeline
     When the user opens "Worked for 2m"

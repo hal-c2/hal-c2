@@ -27,7 +27,7 @@ import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { synced, type SyncWorld } from "../streamSyncWorld.ts";
 import { addCommand, startRun } from "../turnWorld.ts";
 
-interface ScrollWorld extends ThreadWorld {
+export interface ScrollWorld extends ThreadWorld {
   /** The offset the view was at when a step noted it. */
   offset?: number;
   /** The reply the agent is writing, as it stands. */
@@ -38,16 +38,16 @@ interface ScrollWorld extends ThreadWorld {
 
 const LONG = 40;
 
-const timelineView = (ctx: ScrollWorld) => findObject(ctx, "timeline");
-const offset = (ctx: ScrollWorld) => Number(timelineView(ctx).get("contentY"));
+export const timelineView = (ctx: ScrollWorld) => findObject(ctx, "timeline");
+export const offset = (ctx: ScrollWorld) => Number(timelineView(ctx).get("contentY"));
 /** Rows between the bottom of the view and the bottom of the content. */
 const fromEnd = (ctx: ScrollWorld) => {
   const view = timelineView(ctx);
   return Number(view.get("contentHeight")) - Number(view.get("layoutHeight")) - offset(ctx);
 };
-const atEnd = (ctx: ScrollWorld) => fromEnd(ctx) <= 1;
+export const atEnd = (ctx: ScrollWorld) => fromEnd(ctx) <= 1;
 
-const replies = (count: number, prefix = "Reply", from = 0) =>
+export const replies = (count: number, prefix = "Reply", from = 0) =>
   Array.from({ length: count }, (_, i) =>
     message(
       `${prefix}-${i}`,
@@ -57,12 +57,12 @@ const replies = (count: number, prefix = "Reply", from = 0) =>
     ),
   );
 
-async function render(ctx: ScrollWorld) {
+export async function render(ctx: ScrollWorld) {
   await snapshot(ctx);
   await snapshot(ctx);
 }
 
-async function scrollUp(ctx: ScrollWorld, pages = 2) {
+export async function scrollUp(ctx: ScrollWorld, pages = 2) {
   for (let i = 0; i < pages; i += 1) {
     await pressKey(ctx, "PgUp");
     await snapshot(ctx);
