@@ -79,6 +79,7 @@ import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.t
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
+import { threadWait } from "./spaceAgentLine.ts";
 import { createSpaceController } from "./spaceState.ts";
 import {
   buildTuiLayoutState,
@@ -1291,6 +1292,7 @@ export function createHost(options: HostOptions): Host {
       (store.getState().shell?.threads ?? []).map((thread) => ({
         id: thread.id,
         title: thread.title,
+        wait: threadWait(thread),
       })),
     moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
@@ -2519,9 +2521,14 @@ export function createHost(options: HostOptions): Host {
     });
     return dispose;
   });
+  let shellSeen = store.getState().shell;
   const unsubscribe = store.subscribe(() => {
     mcClock.follow(store.getState());
     publish();
+    if (store.getState().shell !== shellSeen) {
+      shellSeen = store.getState().shell;
+      space.threadsChanged();
+    }
     composer!.sync();
     features.sync();
     palette.sync();

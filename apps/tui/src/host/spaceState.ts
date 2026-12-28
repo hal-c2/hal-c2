@@ -72,6 +72,7 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { scheduleLabel } from "./sections/scheduledTasks.ts";
 import { loopbackHost } from "../thisMachine.ts";
 import { wrapWords } from "./settingsSections.ts";
+import { agentLine, agentWait, type SpaceThread } from "./spaceAgentLine.ts";
 import { chartData, chartLines } from "./spaceChart.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
@@ -176,7 +177,7 @@ export interface TuiSpaceState {
    */
   readonly title: string;
   readonly hint: string;
-  readonly status: "loading" | "ready" | "error";
+  readonly status: "loading" | "ready" | "error" | "waiting";
   /** Who else is on the open page, "" when nobody is. */
   readonly viewers: string;
   /** The body line when there are no rows (loading, empty, the stream's refusal). */
@@ -221,7 +222,7 @@ export interface SpaceControllerOptions {
   /** Read an image file on this machine to add it; rejects saying why when over `maxBytes`. */
   readonly readLocalBytes?: (path: string, maxBytes: number) => Promise<Uint8Array>;
   /** The threads a page can be made from, and whose names show on agents' edits. */
-  readonly threads: () => ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly threads: () => ReadonlyArray<SpaceThread>;
   /** Whether there are threads `threads` lacks, which `openThread` can still open. */
   readonly moreThreads?: () => boolean;
   /** The selected thread, offered first when making a page from a thread. */
@@ -272,6 +273,8 @@ export interface SpaceController {
   readonly prompt: () => ComposerPage | null;
   /** Republish after a resize or a theme change. */
   readonly sync: () => void;
+  /** The shell's threads changed: the open page's agent may wait for the user now, or no more. */
+  readonly threadsChanged: () => void;
   /** The connection is down: who is on the page is unknown until the MC's next frame. */
   readonly connectionLost: () => void;
   readonly commands: () => ReadonlyArray<SpaceCommand>;
@@ -307,16 +310,12 @@ const HINTS: Record<TuiSpaceView, string> = {
   deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
-  image: "  esc back",
+  image: "  esc or a click back",
   history: "  ⏎ read · r restore · esc back",
   search: "  ⏎ open page · / search again · esc back",
   links: "  ⏎ open page · b refresh · esc back",
   version: "  ⏎ open a section, see an image · w copy a block · r restore · esc back",
 };
-
-/** The most of an agent's request and error the page repeats; its thread has them whole. */
-const AGENT_REQUEST_MOST = 60;
-const AGENT_ERROR_MOST = 200;
 
 /** How many versions a look at the history starts with, and the most a refresh asks for again. */
 const HISTORY_STRETCH = 30;
@@ -519,6 +518,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let unsubscribeViewers: (() => void) | null = null;
   // The rows the last publish had room for, which a move or a page up or down steps within.
   let rowsOnShow = 1;
+  /** The body line as last published. */
+  let messageShown = "";
   let deckId: string | null = null;
   // The slide on show, by id so a move elsewhere keeps it; its index for when it goes.
   let shownSlideId: string | null = null;
@@ -1626,28 +1627,6 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return `page · ${page?.title ?? ""}${from}${bin}${published}`;
   };
 
-  // An error as a sentence's middle: a provider's own text may end its sentence already.
-  const agentError = (error: string | null | undefined): string =>
-    clip((error ?? "").replace(/[.\s]+$/, ""), AGENT_ERROR_MOST);
-
-  /** What the open page says about its agent, and the keys that go with it. */
-  const agentText = (agent: SpacePageAgent): string => {
-    const title = options.threads().find((thread) => thread.id === agent.threadId)?.title;
-    const open = `o opens ${title ? `“${title}”` : "its thread"}`;
-    switch (agent.status) {
-      case "running":
-        return `An agent is working on “${clip(agent.request, AGENT_REQUEST_MOST)}” · s stops · ${open}`;
-      case "stopping":
-        return `Stopping the agent… · s stops · ${open}`;
-      case "completed":
-        return `The agent finished ${agent.edited ? "and changed" : "without changing"} this page. · ${open} · z clears`;
-      case "failed":
-        return `The agent failed: ${agentError(agent.error)}. The page stays as it last wrote it. · h history · ${open} · z clears`;
-      case "stopped":
-        return `${agent.error ? `The agent stopped: ${agentError(agent.error)}.` : "The agent was stopped."} · h history · ${open} · z clears`;
-    }
-  };
-
   const feedState = (): { status: TuiSpaceState["status"]; message: string } => {
     const error = view === "spaces" ? spacesError : spaceError;
     if (error !== null) return { status: "error", message: error };
@@ -1762,8 +1741,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (status === "ready" && view === "page") {
       const agent = agentOfPage(pageId);
       if (agent) {
-        message = agentText(agent);
+        const threads = options.threads();
+        message = agentLine(agent, threads);
         if (agent.status === "failed") status = "error";
+        else if (agentWait(agent, threads)) status = "waiting";
       }
     }
     // Window the rows around the selection, under a message that may wrap and who else is here.
@@ -1786,6 +1767,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     top = Math.max(0, Math.min(top, Math.max(0, rows.length - room)));
     rowsOnShow = room;
+    messageShown = message;
     options.publish({
       open: true,
       view,
@@ -3589,6 +3571,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   });
 
   const openAgentThread = withAgent((agent) => {
+    const wait = agentWait(agent, options.threads());
+    if (wait) {
+      options.openThread(wait.threadId);
+      return;
+    }
     const listed = options.threads().some((thread) => thread.id === agent.threadId);
     if (listed || options.moreThreads?.()) {
       options.openThread(agent.threadId);
@@ -4512,6 +4499,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.newDeckOrStopAgent": onPages(() => (view === "page" ? stopAgent() : newDeck())),
     "space.dismissAgent": onPages(dismissAgent),
     "space.openAgentThread": onPages(openAgentThread),
+    // A click on what the page says: its agent's line goes where `o` does.
+    "space.pressMessage": onPages(() => {
+      if (view === "page" && agentOfPage(pageId)) openAgentThread();
+    }),
     "space.move": onPages(moveEntry),
     "space.link": onPages(link),
     "space.export": onPages(exportMarkdown),
@@ -4582,6 +4573,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     prompt: () => pagePrompt,
     sync: () => {
       if (open) publish();
+    },
+    threadsChanged: () => {
+      const agent = open && view === "page" ? agentOfPage(pageId) : undefined;
+      if (agent && agentLine(agent, options.threads()) !== messageShown) publish();
     },
     connectionLost: () => {
       if (viewers === "") return;
