@@ -7,6 +7,7 @@ import {
   type FilesControllerOptions,
   type TuiFilesState,
 } from "./filesState.ts";
+import { plainText } from "./styledText.ts";
 
 const START = "line\n".repeat(4);
 
@@ -61,6 +62,19 @@ describe("copying the open file", () => {
     files.dispatch("files.viewer.copy", undefined);
     expect(copied).toEqual([START]);
     expect(said.at(-1)).toEqual({ text: "File contents copied.", kind: "success" });
+  });
+});
+
+describe("a rendered Markdown file", () => {
+  it("wraps its paragraphs, a right-to-left one from the right", async () => {
+    const contents = `${"word ".repeat(30)}\n\n${"שלום ".repeat(3)}\n`;
+    const { files, state } = viewerOf({ contents, truncated: false });
+    files.dispatch("files.view", { path: "notes.md" });
+    await files.settled();
+    const rows = state()!.viewer!.rendered!.map(plainText);
+    expect(rows.join(" ").match(/word/g)).toHaveLength(30);
+    expect(rows.every((row) => row.length <= 76)).toBe(true);
+    expect(rows.at(-1)).toBe("םולש םולש םולש".padStart(76));
   });
 });
 

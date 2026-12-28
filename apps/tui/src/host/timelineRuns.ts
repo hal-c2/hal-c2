@@ -5,13 +5,14 @@
 import type { TextBufferRenderable, TextChunk } from "@opentui/core";
 import { unwrapStore, type Item, type QmlEngine, type QmlTypeFactory } from "opentui-qml";
 
-import { chunk, plainText, type StyledText } from "./styledText.ts";
+import { chipFile, chunk, plainText, type StyledText } from "./styledText.ts";
+import { reorderedRows } from "./textDirection.ts";
 import type { TimelineLine } from "./timelineState.ts";
 
 /** How many lines one `Text` holds: a reply being written sets only its last run again. */
 export const RUN_LINES = 100;
 
-/** A line as the timeline draws it; a plan's lines are only text. */
+/** A line as the timeline draws it; a plan's lines are its Markdown alone. */
 type DrawnLine = Pick<TimelineLine, "text"> & Partial<TimelineLine>;
 type Part = NonNullable<TimelineLine["right"]>;
 
@@ -71,9 +72,13 @@ export function timelineRuns(
 function lineChunks(line: DrawnLine, run: TimelineRun): ReadonlyArray<TextChunk> {
   if (line.parts) return line.parts.flatMap((part) => part.text.chunks);
   const right = rightOf(line);
-  if (right === null || run.right !== null) return line.text.chunks;
+  const beside = run.right === null ? 0 : cellsOf(plainText(run.right.text));
+  const rows = reorderedRows(line.text, run.width - beside, line.rtl ?? false);
+  const text =
+    rows?.flatMap((row, index) => (index > 0 ? [chunk("\n"), ...row] : row)) ?? line.text.chunks;
+  if (right === null || run.right !== null) return text;
   const gap = gapBefore(line, right, run.width) ?? 0;
-  return [...line.text.chunks, chunk(" ".repeat(gap)), ...right.text.chunks];
+  return [...text, chunk(" ".repeat(gap)), ...right.text.chunks];
 }
 
 /** All of a run's lines as the one text it draws. */
@@ -83,6 +88,18 @@ export const runText = (run: TimelineRun): StyledText => ({
     ...lineChunks(line, run),
   ]),
 });
+
+/** The file whose chip is at `column` of `chunks`' text line `row`. */
+function fileAt(chunks: ReadonlyArray<TextChunk>, row: number, column: number) {
+  let [at, end] = [0, 0];
+  for (const part of chunks)
+    for (const [index, text] of part.text.split("\n").entries()) {
+      if (index > 0) [at, end] = [at + 1, 0];
+      end += cellsOf(text);
+      if (at === row && column < end) return chipFile(part);
+    }
+  return null;
+}
 
 /** What a click on a run does, and the code block the wheel over it pans. */
 export interface RunPlace {
@@ -97,7 +114,9 @@ export interface RunPlace {
  */
 export function placeInRun(run: TimelineRun, row: number, column: number): RunPlace | null {
   let last = -1;
+  let first = 0;
   const line = run.lines.find((entry) => {
+    first = last + 1;
     last += lineChunks(entry, run)
       .map((part) => part.text)
       .join("")
@@ -111,9 +130,28 @@ export function placeInRun(run: TimelineRun, row: number, column: number): RunPl
     const part = line.parts.find((entry) => column < (end += cellsOf(plainText(entry.text))));
     return { action: part?.action ?? null, payload: part?.payload ?? null, pan };
   }
+  const file = fileAt(lineChunks(line, run), row - first, column);
+  if (file) return { action: "files.view", payload: file, pan };
   const right = run.right === null ? rightOf(line) : null;
   const hit = right && column >= run.width - cellsOf(plainText(right.text)) ? right : line;
   return { action: hit.action ?? null, payload: hit.payload ?? null, pan };
+}
+
+// The marks a sentence puts around a word, which OpenTUI takes for a part of it.
+const AROUND_WORD = /^[("'“‘«[{]*|[)"'”’»\]},.;:!?…]*$/gu;
+
+/** A double-click selects the word alone, without the full stop or the brackets beside it. */
+function selectBareWords(text: TextBufferRenderable) {
+  const select = text.onSelectionChanged.bind(text);
+  text.onSelectionChanged = (selection) => {
+    const selected = select(selection);
+    const span = selected && selection?.behavior === "word" ? text.getSelection() : null;
+    if (span === null) return selected;
+    const [before = "", after = ""] = text.getSelectedText().match(AROUND_WORD) ?? [];
+    if (before.length + after.length > 0 && span.end - span.start > before.length + after.length)
+      text["textBufferView"].setSelection(span.start + before.length, span.end - after.length);
+    return selected;
+  };
 }
 
 /**
@@ -130,6 +168,7 @@ export function timelineText(Text: new (engine: QmlEngine, typeName: string) => 
 
     constructor(engine: QmlEngine, typeName: string) {
       super(engine, typeName);
+      selectBareWords(this.renderable as TextBufferRenderable);
       this.defineProperty("run", {
         type: "var",
         value: null,

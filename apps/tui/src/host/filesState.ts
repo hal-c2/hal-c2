@@ -16,7 +16,8 @@ import type { StatusKind } from "../store.ts";
 import { FILES_ELSEWHERE, type LocalPath } from "../thisMachine.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
-import { chunk, markdownLines, plainText, styled, type StyledText } from "./styledText.ts";
+import { chunk, markdownBlockLines, plainText, styled, type StyledText } from "./styledText.ts";
+import { reorderedRows, visualRows } from "./textDirection.ts";
 
 /** Rows the panel's border and header take. */
 export const FILES_CHROME_ROWS = 3;
@@ -262,12 +263,18 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     if (kind === null) return null;
     const width = viewerWidth();
     if (!viewer.rendered || viewer.renderedWidth !== width) {
-      viewer.rendered = markdownLines(
+      viewer.rendered = markdownBlockLines(
         renderedFileMarkdown(viewer.path, kind, viewer.lines.join("\n")),
         palette,
         width,
+        undefined,
         diagrams ? { get: diagrams.get } : undefined,
         codeColours.lines,
+      ).flatMap(({ text, code, rtl }) =>
+        (code
+          ? (reorderedRows(text, Infinity, false) ?? [text.chunks])
+          : visualRows(text, width, rtl ?? false)
+        ).map((chunks) => ({ chunks })),
       );
       viewer.renderedWidth = width;
     }

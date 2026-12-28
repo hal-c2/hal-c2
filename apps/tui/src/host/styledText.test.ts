@@ -6,7 +6,9 @@ import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import type { MermaidRenderResult } from "@hal-c2/contracts";
 
 import {
+  chipFile,
   chunk,
+  fileLink,
   inlineMarkdown,
   markdownBlockLines,
   markdownLines,
@@ -137,6 +139,37 @@ describe("markdownLines", () => {
 
   it("never links inside inline code", () => {
     expect(links("Run `curl https://example.com/api` now")).toEqual([]);
+  });
+});
+
+describe("blocks inside other blocks", () => {
+  const drawn = (markdown: string, width = 40) => markdownBlockLines(markdown, THEME, width);
+  const texts = (markdown: string, width?: number) =>
+    drawn(markdown, width).map((line) => plainText(line.text));
+
+  it("takes the quote's bar and the list's indent out of the code", () => {
+    const quoted = drawn("> See:\n> ```ts\n> a  \n>\n> b\n> ```\n> done");
+    expect(quoted.map((line) => [plainText(line.text), line.code?.source])).toEqual([
+      ["│ See:", undefined],
+      ["│ a  ", "a  \n\nb"],
+      ["│ ", "a  \n\nb"],
+      ["│ b", "a  \n\nb"],
+      ["│ done", undefined],
+    ]);
+    const nested = drawn("- one\n  - two\n    ```sh\n    ls\n      -a\n    ```\n- three");
+    expect(nested.flatMap((line) => line.code?.source ?? [])).toEqual(["ls\n  -a", "ls\n  -a"]);
+    expect(plainText(nested.at(-1)!.text)).toBe("- three");
+  });
+
+  it("ends a quoted code block with its quote", () => {
+    expect(texts("> ```\n> a\nafter")).toEqual(["│ a", "", "after"]);
+  });
+
+  it("breaks a table cell between the characters of a script without spaces", () => {
+    const rows = texts("| 名前 | b |\n|---|---|\n| 線性代數考試線性代數考試 | word |", 24);
+    expect(rows.every((row) => Bun.stringWidth(row) <= 24)).toBe(true);
+    expect(rows.join("").match(/[線性代數考試]/gu)).toHaveLength(12);
+    expect(rows.some((row) => row.includes("word"))).toBe(true);
   });
 });
 
@@ -352,7 +385,8 @@ describe("inlineMarkdown", () => {
   });
 
   it("links the web, mail and paths, but no other scheme and no network path", () => {
-    const linked = (url: string) => inlineMarkdown(`[x](${url})`, THEME).some((part) => part.link);
+    const linked = (url: string) =>
+      inlineMarkdown(`[x](${url})`, THEME).some((part) => part.link || chipFile(part));
     for (const url of ["https://a.dev", "mailto:dev@a.dev", "src/cart.ts", "/etc/hosts"])
       expect(linked(url)).toBe(true);
     for (const url of [
@@ -376,11 +410,39 @@ describe("inlineMarkdown", () => {
       expect(linked(url)).toBe(false);
   });
 
+  it("makes a chip of a link to a file, and of nothing else", () => {
+    const file = (destination: string) => {
+      const named = fileLink(destination);
+      return named && `${named.path}:${named.line}`;
+    };
+    expect(file("./notes/plan.md")).toBe("notes/plan.md:null");
+    expect(file("src/cart.ts#L42-L50")).toBe("src/cart.ts:42");
+    expect(file("cart.ts:12:3")).toBe("cart.ts:12");
+    expect(file("notes/README.md#install")).toBe("notes/README.md:null");
+    expect(file("app/(shop)/a%23b.ts")).toBe("app/(shop)/a#b.ts:null");
+    expect(file("node_modules/@scope/pkg/index.ts")).toBe("node_modules/@scope/pkg/index.ts:null");
+    for (const other of [
+      "https://a.dev/x.md",
+      "https://a.dev:80",
+      "mailto:me@a.dev",
+      "me@example.com",
+      "www.example.com",
+      "hal-c2://thread/local/t1.a",
+      "javascript:a.ts",
+      "//host/a.md",
+      "%2F/host/a.md",
+      "#install",
+      "docs/",
+      "docs",
+    ])
+      expect(file(other)).toBeNull();
+    const chips = inlineMarkdown("[[id].tsx](a/[id].tsx) ![x](a.png) [y](b.dev/)", THEME);
+    expect(chips.flatMap((part) => (chipFile(part) ? [part.text] : []))).toEqual(["[id].tsx"]);
+  });
+
   it("keeps a Windows destination's backslashes and decodes its character references once", () => {
     const linkOf = (text: string) =>
-      inlineMarkdown(text, THEME)
-        .filter((part) => part.link)
-        .map((part) => part.link!.url);
+      inlineMarkdown(text, THEME).flatMap((part) => part.link?.url ?? chipFile(part)?.path ?? []);
     expect(linkOf(String.raw`![shot](C:\Users\me\.t3\shot.png)`)).toEqual([
       String.raw`C:\Users\me\.t3\shot.png`,
     ]);

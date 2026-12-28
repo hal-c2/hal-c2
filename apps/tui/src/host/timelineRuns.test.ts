@@ -14,7 +14,8 @@ import {
 } from "../../features/support/threadWorld.ts";
 import { findObject, resize, snapshot } from "../../features/support/world.ts";
 import { drawnTypes } from "./drawnTypes.ts";
-import { chunk, plainText, styled } from "./styledText.ts";
+import { THEME } from "../theme.ts";
+import { chunk, inlineMarkdown, plainText, styled } from "./styledText.ts";
 import { placeInRun, RUN_LINES, runText, timelineRuns } from "./timelineRuns.ts";
 import type { TimelineLine } from "./timelineState.ts";
 
@@ -103,6 +104,17 @@ describe("placeInRun", () => {
       "last",
       null,
     ]);
+  });
+
+  it("finds the file of a chip, and the line's own click beside it", () => {
+    const reply = styled(...inlineMarkdown("See [cart](src/cart.ts#L7) now", THEME));
+    const [run] = timelineRuns([line("", { text: reply, action: "open" })], 40);
+    expect(placeInRun(run!, 0, 1)?.action).toBe("open");
+    expect(placeInRun(run!, 0, 5)).toMatchObject({
+      action: "files.view",
+      payload: { path: "src/cart.ts", line: 7 },
+    });
+    expect(placeInRun(run!, 0, plainText(reply).length - 1)?.action).toBe("open");
   });
 
   it("finds the right part at the edge, and the block to pan all along the row", () => {
