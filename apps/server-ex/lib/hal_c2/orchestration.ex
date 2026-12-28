@@ -1370,7 +1370,8 @@ defmodule HalC2.Orchestration do
   end
 
   # Closing questions without answering them. Every provider is told a live question
-  # was dismissed (each runtime's `respond/3` takes `%{"dismissed" => true}`).
+  # was dismissed (each runtime's `respond/3` takes `%{"dismissed" => true}`), and why
+  # when the MC did it with a `"reason"` for the agent (`TurnWriter.open_question/3`).
   def dispatch(%{"type" => "thread.user-input.dismiss", "threadId" => thread_id} = command) do
     case HalC2.Streams.get(thread_id, "runtime-request", command["requestId"]) do
       %{"status" => "pending"} = request ->
@@ -1387,7 +1388,11 @@ defmodule HalC2.Orchestration do
             {:ok, %{"sequence" => sequence(thread_id)}}
 
           true ->
-            respond(thread_id, command["requestId"], %{"dismissed" => true})
+            respond(
+              thread_id,
+              command["requestId"],
+              Map.merge(%{"dismissed" => true}, Map.take(command, ["reason"]))
+            )
         end
 
       # One the thread has no record of is the runtimes' to refuse.

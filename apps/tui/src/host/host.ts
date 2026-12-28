@@ -19,6 +19,7 @@ import {
 import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
+import { limitedRun } from "../limitedThread.ts";
 import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../sidebar.logic.ts";
 import {
   chordHint,
@@ -108,7 +109,12 @@ import {
 import { createLoadBalancingController } from "./loadBalancingState.ts";
 import { createStatusLog } from "./statusLog.ts";
 import { createMoveController } from "./moveState.ts";
-import { organizeProjects } from "./projectCheckouts.ts";
+import {
+  checkoutsOf,
+  organizeActions,
+  organizeProjects,
+  type ProjectPinning,
+} from "./projectCheckouts.ts";
 import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
 import type { TuiGitState } from "./gitState.ts";
@@ -355,6 +361,8 @@ const DECLINABLE_ACTIONS = new Set([
   "timeline.code.panRight",
   "timeline.code.pan",
   "select.toggle",
+  "select.pin",
+  "palette.pin",
   "palette.submenu.leave",
 ]);
 
@@ -1112,6 +1120,15 @@ export function createHost(options: HostOptions): Host {
       ? projectOrganizationSupported
       : others.find(({ id }) => id === project.machineId)?.projectOrganization === true;
   };
+  const pinning: ProjectPinning = (projectId) => {
+    const all = store.getState().shell?.projects ?? [];
+    const project = all.find(({ id }) => id === projectId);
+    const pin =
+      project &&
+      organizeActions(checkoutsOf(all, project), keepsOrganization).find(({ id }) => id === "pin");
+    if (!pin) return null;
+    return { label: pin.label, run: () => void dispatch("project.pin", { projectId }) };
+  };
   /** This MC's own projects: the Spaces here open only their files. */
   const homeProjects = () => {
     const shell = store.getState().shell;
@@ -1250,7 +1267,16 @@ export function createHost(options: HostOptions): Host {
   const addProject = createAddProjectController({
     client,
     store,
-    currentProjectCwd: () => {
+    // The other machines are reached through the MC this client is paired with.
+    machines: () => {
+      if (offline()) return [];
+      const listed = store.getState().shell?.machines ?? [];
+      return listed.length === 0
+        ? [{ id: null, label: "" }]
+        : listed.filter((machine) => machine.online);
+    },
+    openConnections: () => dispatch("settings.environments"),
+    currentProject: () => {
       const current = store.getState();
       const selection = current.selection;
       const projectId =
@@ -1259,9 +1285,7 @@ export function createHost(options: HostOptions): Host {
           : selection?.kind === "thread"
             ? current.shell?.threads.find((thread) => thread.id === selection.id)?.projectId
             : soleProjectScope(current);
-      return (
-        current.shell?.projects.find((project) => project.id === projectId)?.workspaceRoot ?? null
-      );
+      return current.shell?.projects.find((project) => project.id === projectId) ?? null;
     },
     // Pending the settings key: new paths start in the home folder.
     baseDirectory: () => null,
@@ -1431,6 +1455,7 @@ export function createHost(options: HostOptions): Host {
   let composer: ReturnType<typeof createComposer> | null = null;
   composer = createComposer({
     keyName,
+    pinning,
     client,
     store,
     state,
@@ -1480,6 +1505,7 @@ export function createHost(options: HostOptions): Host {
   });
   const palette = createPalette({
     keyName,
+    pinning,
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
@@ -1487,16 +1513,16 @@ export function createHost(options: HostOptions): Host {
     context: () => {
       const context = composer!.context();
       const detail = store.getState().detail;
+      const organized = organizeProjects(store.getState().shell?.projects ?? []);
       return {
         ...context,
         reconnecting: offline(),
-        projects: organizeProjects(store.getState().shell?.projects ?? []).pickable.map(
-          (project) => ({
-            title: projectLabel(project),
-            action: "thread.new",
-            payload: { projectKey: projectKey(project.id) },
-          }),
-        ),
+        projects: organized.pickable.map((project) => ({
+          title: projectLabel(project),
+          ...(organized.pinned.has(project.id) ? { hint: "Pinned" } : {}),
+          action: "thread.new",
+          payload: { projectKey: projectKey(project.id) },
+        })),
         hasProposedPlan:
           context.threadId !== null &&
           detail?.id === context.threadId &&
@@ -1525,6 +1551,11 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).resumableRunId !== undefined,
+        limited:
+          context.threadId !== null &&
+          limitedRun(
+            store.getState().shell?.threads.find((thread) => thread.id === context.threadId),
+          ) !== null,
       };
     },
     // After the composer's own entries: thread lifecycle and scope, then the
@@ -2204,6 +2235,7 @@ export function createHost(options: HostOptions): Host {
     now,
     canMove: move.available,
     move: move.start,
+    resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
   });

@@ -5,7 +5,9 @@ import { clip } from "../format.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
-import { DEFAULT_KEY_NAMES, type KeyNameOf } from "../keymap.ts";
+import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "../keymap.ts";
+import type { ProjectPinning } from "./projectCheckouts.ts";
+import { idFromKey } from "./sidebarState.ts";
 
 // The command palette (^K): a query over the commands the current context
 // offers. Each command is a host action, so running one is the same as
@@ -32,6 +34,7 @@ export interface PaletteCommand {
 /** One choice of a command with `options`. */
 export interface PaletteOption {
   readonly title: string;
+  readonly hint?: string;
   readonly action: string;
   readonly payload?: unknown;
 }
@@ -42,6 +45,8 @@ export interface TuiPaletteState {
   readonly query: string;
   /** The title of the submenu shown; empty at the root. */
   readonly submenu: string;
+  /** The keys, for the last row. */
+  readonly hint: string;
   readonly commands: ReadonlyArray<{
     readonly id: string;
     readonly title: string;
@@ -89,6 +94,8 @@ export interface PaletteContext {
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** A usage limit stopped the selected thread, and it can go on now. */
+  readonly limited?: boolean;
   /** The connection was lost and is being retried. */
   readonly reconnecting: boolean;
   /** The host a sandbox refusal notice offers to allow, if one does. */
@@ -308,12 +315,12 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.forceStop",
     });
   }
-  if (context.threadId !== null && context.resumable) {
+  if (context.threadId !== null && (context.resumable || context.limited)) {
     list.push({
       id: "resume-run",
-      title: "Resume",
+      title: context.limited ? "Resume thread" : "Resume",
       keyOf: "composer.run.resume",
-      keywords: "stopped turn continue run",
+      keywords: "stopped turn continue run usage limit",
       action: "composer.run.resume",
     });
   }
@@ -403,6 +410,7 @@ const stemOf = (title: string) => title.replace(/\s*(?:\.\.\.|…)$/u, "");
 const asCommand = (parent: PaletteCommand, option: PaletteOption, title: string) => ({
   id: `${parent.id}:${JSON.stringify(option.payload ?? option.action)}`,
   title,
+  ...(option.hint ? { hint: option.hint } : {}),
   action: option.action,
   payload: option.payload,
 });
@@ -456,6 +464,8 @@ export interface PaletteOptions {
   readonly run: (action: string, payload?: unknown) => void;
   /** The keys as they are bound now: what a command's `keyOf` shows. */
   readonly keyName?: KeyNameOf;
+  /** Pins the project a command is about (its payload's `projectKey`). */
+  readonly pinning?: ProjectPinning;
   /** The palette's inner width and the rows its list may take. */
   readonly viewport?: () => { readonly width: number; readonly maxRows: number };
 }
@@ -472,6 +482,7 @@ const CLOSED: TuiPaletteState = {
   open: false,
   query: "",
   submenu: "",
+  hint: "",
   commands: [],
   index: 0,
   rows: [],
@@ -546,7 +557,18 @@ export function createPalette(options: PaletteOptions): Palette {
     return found.toSpliced(weaker < 0 ? found.length : weaker, 0, ...suggested);
   };
 
-  const publish = () => {
+  /** How to pin the project the highlighted command is about, if it is about one. */
+  const highlightedPin = () => {
+    const about = listed[index]?.payload as
+      | { projectKey?: unknown; projectKeys?: ReadonlyArray<string> }
+      | undefined;
+    const key = about?.projectKeys?.[0] ?? about?.projectKey;
+    const projectId = typeof key === "string" ? idFromKey(key) : null;
+    return projectId === null ? null : (options.pinning?.(projectId) ?? null);
+  };
+
+  /** `under` is the command to keep highlighted, wherever it is listed now. */
+  const publish = (under?: string) => {
     if (!open) {
       options.state.set("palette", CLOSED);
       return;
@@ -555,12 +577,19 @@ export function createPalette(options: PaletteOptions): Palette {
     listed = filtered().map((command) =>
       command.keyOf ? { ...command, hint: keyName(command.keyOf) ?? "" } : command,
     );
-    index = listed.length === 0 ? 0 : Math.min(index, listed.length - 1);
+    const kept = listed.findIndex((command) => command.id === under);
+    index = kept >= 0 ? kept : listed.length === 0 ? 0 : Math.min(index, listed.length - 1);
     const viewport = options.viewport?.() ?? { width: 80, maxRows: 10 };
+    const pin = highlightedPin();
     options.state.set("palette", {
       open: true,
       query,
       submenu: submenu?.title ?? "",
+      hint: [
+        "↑/↓ select · Enter run",
+        ...(pin ? keyed(keyName("palette.pin", "command"), pin.label.toLowerCase()) : []),
+        `Esc ${submenu ? "back" : "close"}`,
+      ].join(" · "),
       commands: listed.map((command) => ({
         id: command.id,
         title: command.title,
@@ -608,7 +637,7 @@ export function createPalette(options: PaletteOptions): Palette {
 
   return {
     sync: () => {
-      if (open) publish();
+      if (open) publish(listed[index]?.id);
     },
     isOpen: () => open,
     dispatch: (action, payload) => {
@@ -654,6 +683,12 @@ export function createPalette(options: PaletteOptions): Palette {
           index = (index + delta + listed.length) % listed.length;
           publish();
           return true;
+        }
+        // Pin or unpin the highlighted project; the palette stays on it.
+        case "palette.pin": {
+          const pin = open ? highlightedPin() : null;
+          pin?.run();
+          return pin !== null;
         }
         case "palette.run": {
           if (!open) return true;

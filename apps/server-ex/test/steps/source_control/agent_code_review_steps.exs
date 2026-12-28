@@ -10,7 +10,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   has a head commit at `refs/pull/<n>/head` of the fake remote, pushed from a clone
   of its own so the project's checkout is never touched. Reviews run on the fake
   Codex with a prompt that ends in "answer from gate", which keeps the turn open
-  until the scenario writes the gate file (`end_turns/1`). The plugin's `reviews`
+  until the scenario writes the gate file (`end_turns/2`). The plugin's `reviews`
   topic is watched from the start; `await_review/3` waits on it.
   """
   use Cucumber.StepDefinition
@@ -2419,7 +2419,26 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "the agent's turn ends without a report", context do
-    end_turns(context)
+    event = %{"type" => "turn.finished", "threadId" => context.thread, "status" => "completed"}
+    apply(HalC2Plugins.CodeReview, :handle_event, [event, %{}])
+    context
+  end
+
+  step "the agent of a review asks the user a question", context do
+    save(context, %{"prompt" => "ask, then hold"})
+  end
+
+  # What the fake agent says its question was answered with.
+  step "the agent of the review of \#{int} is told {string}",
+       %{args: [number, words]} = context do
+    context = started(context, number)
+    told = ~s(answered {"color": {"answers": ["#{words}"]}})
+
+    World.await_stream(context.thread, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "turn-item"), &(&1["text"] == told))
+    end)
+
+    context
   end
 
   step "the agent's turn fails with {string}", %{args: [error]} = context do
@@ -2707,7 +2726,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "the review of \#{int} failed", %{args: [number]} = context do
-    context = context |> running(number) |> end_turns()
+    context = context |> running(number) |> end_turns("!fail")
     await_review!(context, number, &(&1["status"] == "failed"))
   end
 
@@ -3116,7 +3135,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {:ok, %{"taskId" => nested, "childThreadId" => nested_thread}} =
       HalC2.Orchestration.Delegation.delegate(%{"id" => child}, "codex", %{"task" => "wait"})
 
-    context = end_turns(context)
+    context = end_turns(context, "!fail")
 
     World.await_stream(context.thread, fn state ->
       not Enum.any?(
@@ -5144,10 +5163,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   # Lets the fake Codex finish every turn held at the gate.
-  defp end_turns(context) do
+  # Ends every turn that waits on the gate, now and later: with an answer, or as failed
+  # when it is "!fail".
+  defp end_turns(context, answer) do
     gate = Path.join(context.mc.home, "gate")
     File.mkdir_p!(gate)
-    File.write!(Path.join(gate, "answer"), "I looked at it.")
+    File.write!(Path.join(gate, "answer"), answer)
     context
   end
 

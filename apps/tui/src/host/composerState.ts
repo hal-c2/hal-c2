@@ -60,8 +60,19 @@ import {
 import type { TuiClient } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
-import { type TuiQueuedMessage, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
-import { machinesOf, organizeProjects, projectScopes, scopeNames } from "./projectCheckouts.ts";
+import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
+import {
+  type TuiQueuedMessage,
+  type TuiThreadExtras,
+  type TuiThreadShell,
+} from "../orchestrationV2Adapter.ts";
+import {
+  machinesOf,
+  organizeProjects,
+  projectScopes,
+  scopeNames,
+  type ProjectPinning,
+} from "./projectCheckouts.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -199,6 +210,8 @@ export interface ComposerOptions {
   readonly selectKey?: (action: string) => string | null;
   /** The keys as they are bound now, for the text that names one. */
   readonly keyName?: KeyNameOf;
+  /** Pins a project from its row in a picker. */
+  readonly pinning?: ProjectPinning;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => {
     readonly visibleOptions: number;
@@ -595,6 +608,8 @@ export interface PickRequest {
    * asker adds the rest with the menu's `PickUpdate`.
    */
   readonly onSearch?: (query: string) => void;
+  /** Each option's value is a project, which can be pinned from its row. */
+  readonly projects?: boolean;
   /** Listed last while the search field is empty, and never found by a search. */
   readonly trailing?: PickRequest["options"][number];
 }
@@ -815,9 +830,10 @@ type RunsOn = Pick<
   "id" | "modelSelection" | "interactionMode" | "selectionRevision"
 >;
 
-/** A message not taken by the MC yet, with what the composer showed when it was submitted. */
+/** A message or a resume not taken by the MC yet, with what was shown when the user asked. */
 interface HeldSend {
   readonly threadId: ThreadKey;
+  readonly by: "send" | "resume";
   /** The user's own pick, if any: only that rides on the message. */
   pick: ThreadPick | undefined;
   /** What the thread ran on then. */
@@ -850,8 +866,10 @@ export function createComposer(options: ComposerOptions): Composer {
   const modelOverrides = new Map<string, ThreadPick>();
   /** This client's own mode changes on each thread that may still move its revision on. */
   const ownChanges = new Map<string, OwnSelectionChange[]>();
-  const pickHere = (detail: OrchestrationThread, selection: ModelSelection): ThreadPick =>
-    pickOn(detail, selection, ownChanges.get(detail.id) ?? []);
+  const pickHere = (
+    detail: Pick<OrchestrationThread, "id" | "selectionRevision">,
+    selection: ModelSelection,
+  ): ThreadPick => pickOn(detail, selection, ownChanges.get(detail.id) ?? []);
   const ownModePending = (threadId: string) =>
     (ownChanges.get(threadId) ?? []).some((change) => change.outcome === "pending");
   /**
@@ -874,6 +892,8 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   /**
    * The sends that wait: for their thread's own changes, their files or those before them.
+   * A resume is one of them, and alone in its thread: it is not pressed past a message
+   * (`resumeLimited`), nor is a message sent past it (`resumeUnderWay`).
    * A held pick follows the own changes as the thread's override does, so it goes against
    * the revision their replies moved the thread to; a pick made meanwhile is saved once
    * the send goes (`savePick`), for the next turn.
@@ -1151,8 +1171,18 @@ export function createComposer(options: ComposerOptions): Composer {
   let replyKey: string | null = null;
   /** Why the last send to a thread was refused, by draft key, until it is sent again. */
   const sendFailures = new Map<string, string>();
-  /** Why the MC refused the last Resume of a thread, by draft key, until the thread moves on. */
-  const resumeRefusals = new Map<string, string>();
+  /** Why the last Resume of a thread failed, by draft key, until the thread moves on from the run. */
+  const resumeRefusals = new Map<string, { readonly runId: string; readonly reason: string }>();
+  const resumeRefusal = (key: string, detail: OrchestrationThread | null) => {
+    const refused = resumeRefusals.get(key);
+    if (!refused || !detail) return undefined;
+    const stopped = (detail as TuiThreadExtras).resumableRunId ?? limitedRun(rowOf(detail.id));
+    return stopped === refused.runId ? refused.reason : undefined;
+  };
+  /** The limited run each thread was last resumed from: resumed once, unless that failed. */
+  const resumedLimits = new Map<string, string>();
+  /** The last mode change on each thread that failed, so a resume waiting on one knows. */
+  const failedModes = new Map<string, { readonly reason: string }>();
   const sendingDraft = () => newDraft?.sending === true;
   /** A first message that was not sent, waiting for the draft it goes back into. */
   let unsent: Draft | null = options.kept?.unsent ?? null;
@@ -1214,6 +1244,8 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Derived context ──────────────────────────────────────────────────────
 
   const projects = () => store.getState().shell?.projects ?? [];
+  const rowOf = (threadId: string) =>
+    store.getState().shell?.threads.find((thread) => thread.id === threadId);
   const selectedDetail = (): OrchestrationThread | null => {
     const current = store.getState();
     const selection = current.selection;
@@ -1269,7 +1301,7 @@ export function createComposer(options: ComposerOptions): Composer {
     setDraft(key, (draft) => ({ ...draft, text }));
     return true;
   };
-  const threadInteraction = (detail: OrchestrationThread) =>
+  const threadInteraction = (detail: RunsOn) =>
     interactionOverrides.get(detail.id) ?? detail.interactionMode;
   /**
    * What a turn runs on when the chosen account cannot run one (upstream #23957):
@@ -1304,7 +1336,7 @@ export function createComposer(options: ComposerOptions): Composer {
     return selection;
   };
   /** What a started thread's composer shows: the user's pick, else what it runs, never another account. */
-  const threadModel = (detail: OrchestrationThread): ModelSelection | null =>
+  const threadModel = (detail: RunsOn): ModelSelection | null =>
     modelOverrides.get(detail.id)?.selection ?? ownModel(detail.modelSelection);
   /** A thread's selection on its own account, a model saved under an alias ("5.4") named as listed. */
   const ownModel = (selection: ModelSelection | null | undefined): ModelSelection | null => {
@@ -1701,9 +1733,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ? "editing queued message · Esc to cancel"
           : failedUpload
             ? `${failedUpload} ↻ uploads it again.`
-            : ((key !== null && (detail as TuiThreadExtras | null)?.resumableRunId !== undefined
-                ? resumeRefusals.get(key)
-                : undefined) ?? providerNotice(model));
+            : ((key === null ? undefined : resumeRefusal(key, detail)) ?? providerNotice(model));
     // Wrapped to the box by word, so the way to fix it is never cut off.
     const noticeRoom = Math.max(8, surfaceWidth - 6);
     const noticeLines: string[] = [];
@@ -2036,11 +2066,19 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
 
+  /** How to pin the project the highlighted row is, if it is one. */
+  const highlightedPin = (shown: Picker | null) => {
+    const value = shown?.options[shown.index]?.value;
+    if (value === undefined) return null;
+    if (shown?.kind === "project-scope") return options.pinning?.(scopeOf(value)[0] ?? "") ?? null;
+    return shown?.request?.projects ? (options.pinning?.(value) ?? null) : null;
+  };
   /**
    * The keys on SelectOverlay's title row, after "<title> ▸ ": the model picker's
    * favourite and hide chords too. The least needed go first when the row is narrow.
    */
   const pickerHint = (shown: Picker) => {
+    const pin = highlightedPin(shown);
     const room = (options.popover?.() ?? { width: 80 }).width - [...`${shown.title} ▸ `].length;
     const key = (action: string, what: string, rank: number) => {
       const chord = options.selectKey?.(action);
@@ -2057,6 +2095,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
           : []),
         ...(shown.kind === "project-scope" ? key("select.toggle", "add/remove", 3) : []),
+        ...(pin ? key("select.pin", pin.label.toLowerCase(), 4) : []),
         { text: `Esc ${shown.request?.verbs?.escape ?? "cancel"}`, rank: 1 },
       ],
       room,
@@ -2650,28 +2689,45 @@ export function createComposer(options: ComposerOptions): Composer {
    */
   const openProjectPicker = () => {
     if (!newDraft || switchPending || toggles("choice")) return;
-    const { pickable: list, pinned } = organizeProjects(projects());
-    pick({
+    const list = projectOptions();
+    relistProjects = pick({
       title: "project",
       searchable: true,
+      projects: true,
       noMatchText: "No matching projects.",
-      options: list.map((project) => ({
-        label: project.title,
-        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
-        value: project.id,
-      })),
+      options: list,
       ...(options.addProject
         ? { trailing: { label: "Add project", description: "", value: ADD_PROJECT } }
         : {}),
       index: Math.max(
         0,
-        list.findIndex((project) => project.id === newDraft?.projectId),
+        list.findIndex((project) => project.value === newDraft?.projectId),
       ),
       onChoose: (value) => {
         if (value === ADD_PROJECT) options.addProject?.();
         else setDraftProject(value);
       },
     });
+  };
+
+  /** Lists the projects anew in the picker `openProjectPicker` opened, while it is open. */
+  let relistProjects: PickUpdate = () => {};
+  const projectOptions = () => {
+    const { pickable, pinned } = organizeProjects(projects());
+    return pickable.map((project) => ({
+      label: project.title,
+      description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
+      value: project.id,
+    }));
+  };
+  /** The projects changed under an open picker of them: the highlight stays on its row. */
+  const projectsChanged = () => {
+    if (picker?.request?.projects) relistProjects({ options: projectOptions() });
+    if (picker?.kind !== "project-scope") return;
+    const under = picker.options[picker.index]?.value;
+    const listed = projectScopeOptions();
+    const kept = listed.findIndex((option) => option.value === under);
+    picker = { ...picker, options: listed, index: Math.max(0, kept) };
   };
 
   const setDraftProject = (projectId: string) => {
@@ -3039,11 +3095,13 @@ export function createComposer(options: ComposerOptions): Composer {
     const detail = selectedDetail();
     // A pick back to the thread's mode still goes while another is on its way.
     if (!detail || (detail.runtimeMode === mode && !ownModePending(detail.id))) return;
+    if (resumeUnderWay(detail.id)) return;
     const change = ownModeSent(detail);
     void track(
       client.setRuntimeMode(detail.id, mode).then(
         (revision) => ownModeAnswered(detail.id, change, revision),
         (error) => {
+          failedModes.set(detail.id, { reason: errorText(error) });
           ownModeAnswered(detail.id, change, null);
           store.setStatus(`access change failed: ${String(error)}`, "error");
         },
@@ -3068,6 +3126,7 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus(next === "plan" ? "Plan mode." : "Build mode.", "success");
       return;
     }
+    if (resumeUnderWay(threadId)) return;
     interactionOverrides.set(threadId, next);
     store.setStatus(next === "plan" ? "Plan mode." : "Build mode.", "success");
     publish();
@@ -3080,6 +3139,7 @@ export function createComposer(options: ComposerOptions): Composer {
     return client.setInteractionMode(thread.id, mode).then(
       (revision) => ownModeAnswered(thread.id, change, revision),
       (error) => {
+        failedModes.set(thread.id, { reason: errorText(error) });
         ownModeAnswered(thread.id, change, null);
         throw error;
       },
@@ -3617,6 +3677,20 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── Replies ──────────────────────────────────────────────────────────────
 
+  /** Why the account cannot run a turn now, and what to do about it; null while it can. */
+  const cannotRun = (selection: ModelSelection | null, to: "send" | "resume"): string | null => {
+    const account = providers.find((candidate) => candidate.instanceId === selection?.instanceId);
+    if (!account || providerReady(account)) return null;
+    const picker = keyName("composer.modelPicker.toggle");
+    return `${providerName(account)} cannot run a turn now. Pick a model${picker ? ` (${picker})` : ""} to ${to}.`;
+  };
+  /** Says so while a resume of the thread is on its way: it goes on as it was when pressed. */
+  const resumeUnderWay = (threadId: ThreadKey): boolean => {
+    if (!heldFor(threadId).some((send) => send.by === "resume")) return false;
+    store.setStatus("Resuming this thread. Try again once it works.", "info");
+    return true;
+  };
+
   /** The machine a thread is on, by its id in the cluster; this environment outside one. */
   const threadMachine = (threadId: string): string | null => {
     const { shell } = store.getState();
@@ -3645,25 +3719,29 @@ export function createComposer(options: ComposerOptions): Composer {
     return `${names} was uploaded to another machine. Remove it, or attach it again, then send.`;
   };
 
-  /** The send on its way: the next waits for it, since each settles this thread's own changes. */
-  let transmitting: Promise<unknown> = Promise.resolve();
-  const movedTo = (model: ModelSelection | null) =>
+  /** Each thread's send on its way: its next waits for it, since each settles its own changes. */
+  const transmitting = new Map<ThreadKey, Promise<void>>();
+  const movedTo = (model: ModelSelection | null, by: HeldSend["by"]) =>
     new SelectionMoved(
       model
-        ? `This thread moved to ${modelButtonLabel(model)} on ${providerLabel(model)} elsewhere. Check it and send again.`
-        : "This thread's model changed elsewhere. Check it and send again.",
+        ? `This thread moved to ${modelButtonLabel(model)} on ${providerLabel(model)} elsewhere. Check it and ${by} again.`
+        : `This thread's model changed elsewhere. Check it and ${by} again.`,
     );
   /** The thread as this client last heard of it: its row says so while it is not open. */
-  const lastHeard = (detail: OrchestrationThread): RunsOn => {
+  const lastHeard = (detail: RunsOn): RunsOn => {
     const open = selectedDetail();
-    if (open?.id === detail.id) return open;
-    return store.getState().shell?.threads.find((thread) => thread.id === detail.id) ?? detail;
+    return open?.id === detail.id ? open : (rowOf(detail.id) ?? detail);
   };
-  /** A message as submitted now: with the pick, the model and the mode the composer shows. */
-  const holdSend = (detail: OrchestrationThread): HeldSend => {
+  /** A send as asked for now: with the pick, the model and the mode the thread shows. */
+  const holdSend = (
+    detail: RunsOn,
+    by: HeldSend["by"] = "send",
+    pick = modelOverrides.get(detail.id),
+  ): HeldSend => {
     const held = {
       threadId: detail.id,
-      pick: modelOverrides.get(detail.id),
+      by,
+      pick,
       model: detail.modelSelection,
       mode: threadInteraction(detail),
     };
@@ -3675,7 +3753,7 @@ export function createComposer(options: ComposerOptions): Composer {
    * user's later switches here were kept back for it (`savedModes`, `savePick`), and the MC
    * refuses a pick the thread moved past; anything else changed elsewhere is refused here.
    */
-  const readyFor = async (held: HeldSend, detail: OrchestrationThread) => {
+  const readyFor = async (held: HeldSend, detail: RunsOn) => {
     const now = lastHeard(detail);
     const revision = now.selectionRevision;
     const current =
@@ -3687,14 +3765,14 @@ export function createComposer(options: ComposerOptions): Composer {
         throw new SelectionMoved(
           `This thread is in ${interactionModeLabel(mode)} mode now. Check it and send again.`,
         );
-      if (!held.pick && !modelSelectionsEqual(model, held.model)) throw movedTo(model);
+      if (!held.pick && !modelSelectionsEqual(model, held.model)) throw movedTo(model, held.by);
     }
     if (savedModes.get(detail.id) === held.mode) return;
     await giveMode(now, held.mode);
     savedModes.set(detail.id, held.mode);
   };
   /** The message is gone, or back in its draft: what the user switched to since is saved. */
-  const releaseSend = (held: HeldSend, detail: OrchestrationThread) => {
+  const releaseSend = (held: HeldSend, detail: RunsOn) => {
     const { threadId } = held;
     heldSends.delete(held);
     savePick(threadId);
@@ -3706,14 +3784,18 @@ export function createComposer(options: ComposerOptions): Composer {
     if (wanted !== undefined && wanted !== saved) saveMode(now, wanted);
     else settleMode(now);
   };
-  /** Sends a message to its thread; rejects with why it was not taken. */
+  /** Sends a message, or a resume's prompt, to its thread; rejects with why it was not taken. */
   const transmit = (
-    captured: OrchestrationThread,
+    captured: RunsOn &
+      Pick<OrchestrationThread, "runtimeMode"> &
+      Partial<Pick<OrchestrationThread, "messages">>,
     { text, attachments, context }: DraftMessage,
     send: {
       /** It redirects the agent: the approvals the open thread waits on are declined first. */
       readonly declines: boolean;
       readonly dispatchMode?: "queue" | "steer" | undefined;
+      /** A resume, with what it holds and a last look before it goes, which throws to stop it. */
+      readonly resume?: { readonly held: HeldSend; readonly check: () => void };
       /** One that waited (`sendLater`), which its sender releases. */
       readonly waited?: {
         readonly held: HeldSend;
@@ -3724,7 +3806,7 @@ export function createComposer(options: ComposerOptions): Composer {
   ): Promise<void> => {
     // Only the user's pick rides on the message: with none the turn runs on what the
     // thread runs then, and a thread whose account cannot run is never moved to another.
-    const held = send.waited?.held ?? holdSend(captured);
+    const held = send.waited?.held ?? send.resume?.held ?? holdSend(captured);
     const run = async () => {
       const open = selectedDetail();
       const detail = open?.id === captured.id ? open : captured;
@@ -3749,9 +3831,10 @@ export function createComposer(options: ComposerOptions): Composer {
           send.declines && open?.id === captured.id ? (options.declineApprovals?.() ?? null) : null;
         await declined;
         await ownChangesSettled(detail.id);
+        send.resume?.check();
         // Asked again after a lost connection, one the thread shows is only answered.
         const { messageId } = send.waited ?? {};
-        if (messageId && !detail.messages.some(({ id }) => id === messageId))
+        if (messageId && !detail.messages?.some(({ id }) => id === messageId))
           await readyFor(held, detail);
         sent = held.pick;
         if (noRevisions && sent) await client.setThreadModel(detail.id, sent.selection);
@@ -3759,9 +3842,7 @@ export function createComposer(options: ComposerOptions): Composer {
         if (!noRevisions)
           sendChange = ownModeSent({
             id: detail.id,
-            selectionRevision:
-              base ??
-              (selectedDetail()?.id === detail.id ? selectedDetail() : detail)?.selectionRevision,
+            selectionRevision: base ?? lastHeard(detail).selectionRevision,
           });
         const revision = await client.sendReply(
           { ...detail, interactionMode: held.mode },
@@ -3776,7 +3857,7 @@ export function createComposer(options: ComposerOptions): Composer {
             : []),
         );
         answered(revision);
-        rememberModel(sent?.selection ?? threadModel(detail));
+        if (held.by === "send") rememberModel(sent?.selection ?? threadModel(detail));
       } catch (error) {
         const stale = selectionStaleRefusal(error);
         const stands = stale !== null && standOnRefusal(detail.id, stale);
@@ -3786,12 +3867,12 @@ export function createComposer(options: ComposerOptions): Composer {
         // goes unless the thread runs what the user holds by now.
         if (!stands && modelOverrides.get(detail.id)?.selection === sent?.selection)
           modelOverrides.delete(detail.id);
-        const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
-        throw movedTo(now);
+        throw movedTo(stale.modelSelection ?? lastHeard(detail).modelSelection, held.by);
       }
     };
-    const work = transmitting.then(run, run);
-    transmitting = work;
+    const before = transmitting.get(captured.id);
+    const work = before ? before.then(run, run) : run();
+    transmitting.set(captured.id, work);
     return work;
   };
   /** Whatever went wrong while a send waited (a mode change, a pick refused) still shows. */
@@ -3868,10 +3949,9 @@ export function createComposer(options: ComposerOptions): Composer {
       saveQueuedEdit(detail.id, key, draft);
       return;
     }
+    if (resumeUnderWay(detail.id)) return;
     // The machine it is leaving would refuse the message: the draft waits for the thread.
-    const moving = store
-      .getState()
-      .shell?.threads.find((thread) => thread.id === detail.id)?.moving;
+    const moving = rowOf(detail.id)?.moving;
     if (moving) {
       store.setStatus(
         `${detail.title} is moving to ${moving.label}. Send the message once it has arrived.`,
@@ -3909,13 +3989,8 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     closeLimits();
-    const runsOn = threadModel(detail);
-    const account = runsOn
-      ? providers.find((candidate) => candidate.instanceId === runsOn.instanceId)
-      : undefined;
-    if (account && !providerReady(account)) {
-      const picker = keyName("composer.modelPicker.toggle");
-      const reason = `${providerName(account)} cannot run a turn now. Pick a model${picker ? ` (${picker})` : ""} to send.`;
+    const reason = cannotRun(threadModel(detail), "send");
+    if (reason) {
       sendFailures.set(key, reason);
       store.setStatus(`Not sent: ${reason}`, "error");
       publish();
@@ -4255,12 +4330,83 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
-  // Resume a stopped run: the MC sends its unsent request again or says why it cannot.
+  /**
+   * Goes on now from the limit that ended run `runId`: the agent is told to continue, in the
+   * thread it was pressed in, on the model and in the modes shown there then. The prompt is
+   * the user's next message and stays as it is; what the limit left queued runs after it.
+   */
+  const resumeLimited = (row: TuiThreadShell, runId: string) => {
+    // Pressed already, or a message waits or is on its way, which goes on from the limit too.
+    if (resumedLimits.get(row.id) === runId || heldFor(row.id).length > 0) {
+      if (uploads.outgoing().some(({ lane }) => lane === row.id))
+        store.setStatus("The message waiting for this thread goes on from the limit.", "info");
+      return;
+    }
+    const key = threadTarget(row.id);
+    const failed = (reason: string) => {
+      resumedLimits.delete(row.id);
+      // The open thread's composer says it in full; the status line only names another thread.
+      if (target() === key) {
+        resumeRefusals.set(key, { runId, reason: `Not resumed: ${reason}` });
+        store.setStatus("Not resumed.", "error");
+      } else store.setStatus(`${row.title} was not resumed: ${reason}`, "error");
+      publish();
+    };
+    resumeRefusals.delete(key);
+    const open = selectedDetail();
+    const shown = open?.id === row.id ? open : row;
+    // The model shown goes with it, so one chosen elsewhere meanwhile is not run unseen.
+    const pick =
+      modelOverrides.get(row.id) ??
+      (shown.selectionRevision === undefined ? undefined : pickHere(shown, shown.modelSelection));
+    const reason = row.moving
+      ? `it is moving to ${row.moving.label}. Resume it once it has arrived.`
+      : options.offline?.()
+        ? `${OFFLINE_REASON}.`
+        : cannotRun(pick?.selection ?? shown.modelSelection, "resume");
+    if (reason) return failed(reason);
+    resumedLimits.set(row.id, runId);
+    const failedBefore = failedModes.get(row.id);
+    store.setStatus(`Resuming ${row.title}…`, "busy");
+    void track(
+      transmit(
+        shown,
+        { text: CONTINUE_PROMPT, attachments: [], context: undefined },
+        {
+          declines: false,
+          resume: {
+            held: holdSend(shown, "resume", pick),
+            check: () => {
+              const unsaved = failedModes.get(row.id);
+              if (unsaved && unsaved !== failedBefore)
+                throw new Error(`the mode chosen for it was not saved (${unsaved.reason}).`);
+            },
+          },
+        },
+      ).then(
+        () => {
+          store.setStatus(`Resumed ${row.title}.`, "success");
+          publish();
+        },
+        (error: unknown) => failed(errorText(error)),
+      ),
+    );
+  };
+
+  // Resume a stopped run: the MC sends its unsent request again or says why it cannot. One a
+  // usage limit ended goes on instead (`resumeLimited`), on the open thread or the one named.
   // The draft is the user's next message and stays as it is.
-  const resumeRun = () => {
+  const resumeRun = (payload?: unknown) => {
     const detail = selectedDetail() as (OrchestrationThread & TuiThreadExtras) | null;
+    const named = field(payload, "threadId") ?? detail?.id;
+    const row = typeof named === "string" ? rowOf(named) : undefined;
+    const limited = limitedRun(row);
+    // A line pressed for a run the thread has moved past resumes nothing.
+    const pressed = field(payload, "runId");
+    const isPressed = (run: string) => pressed === undefined || pressed === run;
+    if (row && limited !== null && isPressed(limited)) return resumeLimited(row, limited);
     const runId = detail?.resumableRunId;
-    if (!detail || runId === undefined) {
+    if (!detail || runId === undefined || named !== detail.id || !isPressed(runId)) {
       store.setStatus("Nothing to resume.", "info");
       return;
     }
@@ -4274,7 +4420,7 @@ export function createComposer(options: ComposerOptions): Composer {
         },
         (error: unknown) => {
           // The status line clips; the composer says it in full.
-          if (key) resumeRefusals.set(key, errorText(error));
+          if (key) resumeRefusals.set(key, { runId, reason: errorText(error) });
           store.setStatus(errorText(error), "error");
           publish();
         },
@@ -4963,6 +5109,7 @@ export function createComposer(options: ComposerOptions): Composer {
     settlePick(detail);
     endVanishedEdit(detail);
     settleFallbacks();
+    projectsChanged();
     publish();
   };
 
@@ -5055,7 +5202,7 @@ export function createComposer(options: ComposerOptions): Composer {
         forceStop();
         return true;
       case "composer.run.resume":
-        resumeRun();
+        resumeRun(payload);
         return true;
       case "composer.fallback.useDefault":
         useFallbackDefault();
@@ -5257,6 +5404,11 @@ export function createComposer(options: ComposerOptions): Composer {
       // Declined in any other picker, so a search field still takes the space.
       case "select.toggle":
         return toggleProjectScope();
+      case "select.pin": {
+        const pin = highlightedPin(picker);
+        pin?.run();
+        return pin !== null;
+      }
       // Declined off a model row, so the chord reaches the focused field.
       case "select.favorite":
         return changeModelPreference("favorite");

@@ -389,3 +389,75 @@ describe("the project a task on another machine names", () => {
     host.destroy();
   });
 });
+
+describe("the base branch picker", () => {
+  /** The picker of a new task for "api", on an MC that lists `names`, `limit` at a time. */
+  async function branchPicker(names: string[], limit: number) {
+    const reads: string[] = [];
+    const fake = fakeClient({
+      listRefs: async (_cwd, query) => {
+        reads.push(query ?? "all");
+        const found = names.filter((name) => name.includes(query ?? ""));
+        return {
+          refs: found
+            .slice(0, limit)
+            .map((name) => ({ name, current: false, isDefault: false, worktreePath: null })),
+          isRepo: true,
+          hasPrimaryRemote: true,
+          nextCursor: found.length > limit ? limit : null,
+          totalCount: found.length,
+        } as never;
+      },
+    });
+    fake.settings.on("scheduledTasks.list", () => ({ tasks: [] }));
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    const section = () => host.state.get("settingsSection") as TuiSettingsSectionState;
+    const choose = async (label: string) => {
+      const row = section().rows.find((one) => one.text.includes(label));
+      if (!row) throw new Error(`no "${label}" in:\n${section().lines.join("\n")}`);
+      host.dispatch("section.activate", { id: row.id });
+      await host.settled();
+    };
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    await choose("New task");
+    if (!section().rows.some((row) => row.text.includes("Base branch"))) await choose("Workspace");
+    await choose("Base branch");
+    const type = async (text: string) => {
+      await choose("Filter");
+      host.dispatch("section.input.submit", { text });
+      await host.settled();
+    };
+    const offered = () =>
+      section()
+        .rows.map((row) => row.text.trim())
+        .filter((text) => !text.startsWith("Filter"));
+    return { host, reads, type, offered };
+  }
+
+  it("reads the branches once, however often the filter changes", async () => {
+    const { host, reads, type, offered } = await branchPicker(["main", "release/2", "rework"], 10);
+    await type("re");
+    expect(offered()).toEqual(["release/2", "rework"]);
+    await type("rel");
+    expect(offered()).toEqual(["release/2"]);
+    await type("");
+    expect(offered()).toEqual(["main", "release/2", "rework"]);
+    expect(reads).toEqual(["all"]);
+    host.destroy();
+  });
+
+  it("has the MC search a list it cut short", async () => {
+    const { host, reads, type, offered } = await branchPicker(["main", "next", "release/2"], 2);
+    expect(offered()).toEqual(["main", "next"]);
+    await type("rel");
+    expect(offered()).toEqual(["release/2"]);
+    expect(reads).toEqual(["all", "rel"]);
+    host.destroy();
+  });
+});

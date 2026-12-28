@@ -584,9 +584,9 @@ step(
   "without a reset time from the sharing limit, the user is offered a manual retry",
   async (ctx: CodexTurnWorld) => {
     const notice = noticeText(ctx);
-    expect(notice).not.toContain("retry at");
+    expect(notice).not.toContain("reset");
     expect(notice).toContain("Manage usage");
-    expect(await snapshot(ctx)).not.toContain("retry at");
+    expect(await snapshot(ctx)).not.toContain("reset");
   },
 );
 
@@ -596,8 +596,8 @@ step(
     // The account's own limits update; the thread's row still has no reset of its own.
     const { code, message } = ctx.planLimit!;
     await stopThread(ctx, message, { lastErrorClass: "usage_limit", lastErrorCode: code });
-    expect(await snapshot(ctx)).not.toContain("retry at");
-    expect(noticeText(ctx)).not.toContain("retry at");
+    expect(await snapshot(ctx)).not.toContain("reset");
+    expect(noticeText(ctx)).not.toContain("reset");
   },
 );
 
@@ -624,8 +624,8 @@ step(
     const line = linesOf(banner!)[0]!;
     // The reset is shown in the terminal's own zone, as the day and minute it names.
     // 3:37 PM in Dhaka is 09:37Z; Codex drops the seconds, so the MC resets at the minute after.
-    expect(line).toMatch(/^⚠ Usage limit reached · retry at .*:38/);
-    expect(await snapshot(ctx)).toMatch(/Usage limit reached · retry at .*:38/);
+    expect(line).toMatch(/^⚠ Usage limit reached · resets .*:38/);
+    expect(await snapshot(ctx)).toMatch(/Usage limit reached · resets .*:38/);
   },
 );
 

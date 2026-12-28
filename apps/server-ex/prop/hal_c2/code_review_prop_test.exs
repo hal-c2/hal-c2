@@ -29,7 +29,8 @@ defmodule HalC2.CodeReviewPropTest do
   that only queues it; a queued review the user asks to start now starts next; one
   whose provider connection dropped, by its class or its words, or whose sandbox was
   lost, or its claim ran out (#4029), before its agent started (#3924), runs again three
-  times, restarts included, and then fails, until a new push or ask counts afresh),
+  times, restarts included, and then fails, until a new push or ask counts afresh; one
+  whose agent finished without its report (#4224) runs again once, likewise),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, hand
   this machine a running review to be sandboxed (refused, as it runs outside one, and
@@ -590,6 +591,26 @@ defmodule HalC2.CodeReviewPropTest do
       {:push, ["acme/api#1"]},
       {:refresh, []},
       {:dropped, [{"acme/api#1", 5}, :class]}
+    ])
+  end
+
+  # #4224: a review whose agent finished without its report runs again once, also when a
+  # restart or a dropped connection comes between; a push or an ask gives it another
+  # second run, and one that reported is not run again.
+  test "a review whose agent never reports runs again once, restarts included" do
+    replay([
+      {:save, [{"reviewsPerAuthorPerDay", 0}]},
+      {:save, [{"reviewsPerRepositoryPerDay", 0}]},
+      {:start, ["acme/api#1"]},
+      {:turn_finished, [{"acme/api#1", 1}, "completed"]},
+      {:crash, []},
+      {:dropped, [{"acme/api#1", 2}, :class]},
+      {:turn_finished, [{"acme/api#1", 3}, "completed"]},
+      {:resume, []},
+      {:retry, ["acme/api#1"]},
+      {:turn_finished, [{"acme/api#1", 4}, "completed"]},
+      {:report, [{"acme/api#1", 5}, :findings]},
+      {:turn_finished, [{"acme/api#1", 5}, "completed"]}
     ])
   end
 
@@ -2005,11 +2026,11 @@ defmodule HalC2.CodeReviewPropTest do
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
 
   # A run its provider stopped waits in the queue as it was asked for, its dropped
-  # turns still counted.
+  # turns, and whether one gave no report, still counted.
   defp requeue(m, key) do
     r = m.reviews[key]
     m = queue(m, key, r.asked, r.pushed)
-    put_review(m, key, %{m.reviews[key] | drops: r.drops})
+    put_review(m, key, %{m.reviews[key] | drops: r.drops, unreported: r.unreported})
   end
 
   # The turn of run `k` of `key` ends: `how` is its status, `:limited` for one the
@@ -2053,6 +2074,12 @@ defmodule HalC2.CodeReviewPropTest do
   # drop fails it. Each counts as a failed run all the same.
   defp over(m, key, r, how) when how in [:class, :words, :lost],
     do: m |> cut(key, r, r.reviewed) |> fail()
+
+  # An agent that finished without its report has one more run to give it.
+  defp over(m, key, %{unreported: false}, "completed") do
+    m = requeue(m, key)
+    m |> put_review(key, %{m.reviews[key] | unreported: true}) |> fail()
+  end
 
   defp over(m, key, r, _status),
     do: m |> put_review(key, failed(r, r.reviewed)) |> fail()
@@ -2159,7 +2186,9 @@ defmodule HalC2.CodeReviewPropTest do
       carried: false,
       # How many of its runs' turns the provider's connection dropped since it was
       # last queued by a push or an ask (`dropped/2`).
-      drops: 0
+      drops: 0,
+      # Whether a run of it since then finished without its report.
+      unreported: false
     }
   end
 
@@ -2301,7 +2330,8 @@ defmodule HalC2.CodeReviewPropTest do
         unrun: false,
         pushed: pushed,
         prev: prev,
-        drops: 0
+        drops: 0,
+        unreported: false
     }
 
     %{put_review(m, key, review) | seq: m.seq + 1}
@@ -3799,6 +3829,10 @@ defmodule HalC2.CodeReviewPropTest do
 
     {view, listed} =
       if pid do
+        # Settled, no run is closing down, so none is kept for a next run to wait for.
+        %{closers: closers} = :sys.get_state(pid)
+        if closers != %{}, do: problem("code-review keeps ended closers: #{inspect(closers)}")
+
         snapshot = GenServer.call(@server, :snapshot)
         if text = snapshot["problem"], do: problem("code-review reports: #{said(text)}")
 

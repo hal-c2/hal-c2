@@ -7,6 +7,8 @@
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
 #   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
+#   https://github.com/hal-c2/hal-c2/issues/4224 (a review's agent's question is refused, and one that ends without its report runs again once)
+#   apps/server-ex/lib/hal_c2/orchestration/turn_writer.ex (a question in a thread nobody watches is refused as it opens)
 #   https://github.com/hal-c2/hal-c2/issues/3618 (a review running when the plugin or the MC restarts runs on, or again)
 #   https://github.com/hal-c2/hal-c2/issues/3924 (a review whose checkout's upload is dropped, or whose sandbox is lost, before its agent starts)
 #   https://github.com/hal-c2/hal-c2/issues/4029 (a review whose start the plugin's own server held up runs again)
@@ -1595,10 +1597,28 @@ Feature: Agent code review
       And the user publishes the review of #12
       Then the review posted to #12 mentions nobody and has no image or HTML
 
+    # Nobody watches a review, so a question would hold it up for good (#4224).
+    @mc
+    Scenario: A question a review's agent asks is refused at once
+      Given the agent of a review asks the user a question
+      When the user starts a review of #12
+      Then the agent of the review of #12 is told "Nobody is here to answer. Report what you found with the code_review_report tool."
+      And the review of #12 is still running in the same thread
+      And its agent can still report what it found
+
+    @mc
+    Scenario: A review whose agent ends without its report runs again, told what was missing
+      Given a review of #12 is running
+      When the agent's turn ends without a report
+      Then the new review's prompt includes "An earlier run of this review ended without calling `code_review_report`"
+      And the review of #12 is running again
+
     @mc
     Scenario: A review whose agent never reports is finished as failed
       Given a review of #12 is running
       When the agent's turn ends without a report
+      And the review of #12 is running again
+      And the agent's turn ends without a report
       Then the review of #12 is failed saying the agent gave no findings
 
     @mc

@@ -303,6 +303,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         actions: ["select.favorite", "select.hide"],
       },
       {
+        keys: "^⇧P",
+        description: "Project pickers and command palette: pin or unpin the highlighted project",
+        chords: ["ctrl+shift+p"],
+        actions: ["select.pin", "palette.pin"],
+      },
+      {
         keys: "Space",
         description: "Project filter: add or remove the highlighted project",
         chords: ["space"],
@@ -537,6 +543,8 @@ export const KEYMAP_LAYERS = {
     escape: "palette.back",
     backspace: "palette.submenu.leave",
     "ctrl+k": "palette.open",
+    // Declined on a row that names no project.
+    "ctrl+shift+p": "palette.pin",
   },
   select: {
     up: "select.previous",
@@ -548,6 +556,7 @@ export const KEYMAP_LAYERS = {
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",
+    "ctrl+shift+p": "select.pin",
     // Declined where nothing is picked by it, so a searchable picker's field still takes it.
     space: "select.toggle",
   },

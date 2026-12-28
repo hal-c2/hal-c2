@@ -618,6 +618,10 @@ export function fakeClient({
     getCommandOutput,
     searchThread,
     createProject,
+    createNewProject: async (name: string) => ({
+      projectId: "p-new" as never,
+      workspaceRoot: `/projects/${name}`,
+    }),
     createThread,
     listEntries,
     readFile,

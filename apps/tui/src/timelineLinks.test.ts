@@ -9,6 +9,13 @@ describe("timeline URL links", () => {
     ).toBe("Open <https://example.com/docs?q=one>, then <http://localhost:5173>.");
   });
 
+  it("Given Chinese or Japanese punctuation after an address, then the address ends there", () => {
+    expect(linkifyTimelineUrls("https://example.com。_next_、https://example.com/人々（〇）")).toBe(
+      "<https://example.com>。_next_、<https://example.com/人々>（〇）",
+    );
+    expect(linkifyTimelineUrls("https://example.com/〇")).toBe("<https://example.com/〇>");
+  });
+
   it("Given existing Markdown links and autolinks, then their syntax is preserved", () => {
     const markdown =
       "[docs](https://example.com/docs) · [https://label.example](https://target.example) · [https://reference.example][docs] · <https://already.example>";
