@@ -117,6 +117,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
+    /** What its agent keeps using a lot of; absent while nothing is, and from an older MC. */
+    readonly heavyUse?: OrchestrationV2ThreadShell["heavyUse"];
     /** The label of the machine it lives on, when the shell spans several. */
     readonly machine?: string;
   };
@@ -302,6 +304,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.goalStatus ? { goalStatus: thread.goalStatus } : {}),
+    ...(thread.heavyUse ? { heavyUse: thread.heavyUse } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
