@@ -103,7 +103,7 @@ Feature: Recommended git action and the git menu
 
   # Upstream #22119: a branch in a repository whose only remote is "github" was offered
   # "Publish repository" and no Push or Create PR.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A repository whose only remote is not called origin can push and open pull requests
     Given the checkout's only remote is "github"
     And the checkout is on a branch with commits that were never pushed
@@ -294,7 +294,7 @@ Feature: Recommended git action and the git menu
     When "env-c" is reachable again
     Then the git actions are available again
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Git actions run on the thread the user switched to
     Given the thread "Deploy" works in the worktree on "feature/tax"
     And the thread "Docs" works in the worktree on "feature/docs"

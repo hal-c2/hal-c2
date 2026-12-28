@@ -624,6 +624,8 @@ interface SelectOption {
   readonly detail?: string;
   /** The label is a hyperlink (OSC 8) to this address: the terminal opens it on Ctrl-click. */
   readonly href?: string;
+  /** Does something else than pick from the list: a search finds it by its label only, last. */
+  readonly command?: boolean;
 }
 
 interface Picker {
@@ -2464,13 +2466,17 @@ export function createComposer(options: ComposerOptions): Composer {
   const narrow = (spec: PickRequest, query: string): SelectOption[] => {
     if (spec.listsOwn) return spec.options.map(selectOption);
     const needle = query.trim().toLowerCase();
-    return spec.options
-      .filter(
-        (option) =>
-          needle === "" ||
-          option.label.toLowerCase().includes(needle) ||
-          (option.description ?? "").toLowerCase().includes(needle),
-      )
+    const found = (option: PickRequest["options"][number]) =>
+      needle === "" ||
+      option.label.toLowerCase().includes(needle) ||
+      (!option.command && (option.description ?? "").toLowerCase().includes(needle));
+    const matches = spec.options.filter(found);
+    // A search is for what the list holds: its commands come after that.
+    return (
+      needle === ""
+        ? matches
+        : [...matches.filter((each) => !each.command), ...matches.filter((each) => each.command)]
+    )
       .concat(needle === "" && spec.trailing ? [spec.trailing] : [])
       .map(selectOption);
   };
@@ -3016,7 +3022,7 @@ export function createComposer(options: ComposerOptions): Composer {
     options.onDraftChange?.();
   };
 
-  const branchOptions = (refs: ReadonlyArray<VcsRef>): SelectOption[] =>
+  const branchOptions = (refs: ReadonlyArray<VcsRef>) =>
     refs.map((ref) => {
       const badges = [
         ref.current ? "current" : null,
@@ -3040,15 +3046,19 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!newDraft || newDraft.plainFolder) return;
     if (toggles("branch")) return;
     const refs = newDraft.refs;
+    const options = branchOptions(refs);
+    const title = newDraft.workspaceMode === "new-worktree" ? "base branch" : "branch";
+    const index = Math.max(
+      0,
+      refs.findIndex((ref) => ref.name === newDraft!.branch),
+    );
     openPicker({
       kind: "branch",
-      title: newDraft.workspaceMode === "new-worktree" ? "base branch" : "branch",
+      title,
       status: refs.length > 0 ? "ready" : "empty",
-      options: branchOptions(refs),
-      index: Math.max(
-        0,
-        refs.findIndex((ref) => ref.name === newDraft!.branch),
-      ),
+      options,
+      index,
+      request: { title, options, index, searchable: true, onChoose: selectBranch },
     });
   };
 
@@ -3596,10 +3606,12 @@ export function createComposer(options: ComposerOptions): Composer {
       };
       updatePicker("branch", (current) => {
         const chosen = current.options[current.index]?.value;
-        const options = branchOptions(result.refs);
+        const request = { ...current.request!, options: branchOptions(result.refs) };
+        const options = narrow(request, current.query ?? "");
         const index = options.findIndex((option) => option.value === chosen);
         return {
           ...current,
+          request,
           status: options.length > 0 ? "ready" : "empty",
           options,
           index: Math.max(0, index),
@@ -5488,11 +5500,6 @@ export function createComposer(options: ComposerOptions): Composer {
     const option = current.options[index];
     if (option === undefined || option.disabled) return;
     const { value } = option;
-    if (current.kind === "branch") {
-      closePicker();
-      selectBranch(value);
-      return;
-    }
     // The model picker's "Show more" row stays open on itself.
     if (current.kind === "model") {
       const { legacy, hiddenModels } = JSON.parse(value) as {
@@ -5529,6 +5536,7 @@ export function createComposer(options: ComposerOptions): Composer {
       case "project-scope":
         setProjectScope(scopeOf(value));
         return;
+      case "branch":
       case "choice":
         current.request?.onChoose(value);
         return;

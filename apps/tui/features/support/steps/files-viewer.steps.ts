@@ -107,7 +107,9 @@ step("the file's text is shown", (ctx: World) => expectShown(ctx, false));
 step("the user switches to the source", async (ctx: World) => {
   await pressKey(ctx, "s");
 });
-step("the user switches back", async (ctx: World) => {
+/** `switchBack`: what else than a file's source another feature's steps switched from. */
+step("the user switches back", async (ctx: World & { switchBack?: () => Promise<void> }) => {
+  if (ctx.switchBack) return ctx.switchBack();
   await pressKey(ctx, "s");
 });
 

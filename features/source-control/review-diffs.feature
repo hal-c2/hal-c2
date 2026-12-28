@@ -138,7 +138,7 @@ Feature: Reviewing working tree and branch changes
     Then "src/cart.ts" shows no changed lines
 
   # Upstream #25303: the client trimmed the patch, dropping a blank last line and spaces at the end of a final added line.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A diff keeps whitespace at the end of its last hunk
     Given "notes.txt" holds "alpha", "beta", "gamma" and an empty fourth line
     When the user changes "alpha" to "ALPHA" and reviews the working tree
@@ -777,7 +777,7 @@ Feature: Reviewing working tree and branch changes
     Then they are shown
   # Upstream #22347: going to Settings or another thread and back reset the diff panel to
   # Changes, although the choice is kept per thread.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A thread's diff comparison is kept when the user comes back to it
     Given the user chose Uncommitted in the diff panel of "Build search"
     When the user opens Settings and another thread, then goes back to "Build search"
@@ -820,7 +820,7 @@ Feature: Reviewing working tree and branch changes
     Then the files already show as added and deleted respectively
 
   # Upstream #35304: repeated diff blocks no longer crash the viewer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Repeated diff sections for one file can be folded independently
     Given a diff contains two sections for the same file
     When the user folds the second section
