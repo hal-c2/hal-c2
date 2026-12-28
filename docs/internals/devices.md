@@ -55,7 +55,10 @@ What keeps a second thread off a device is the `agent-device` session that drive
 in the daemon's memory and not in the MC's list of open devices. Closing a device, or ending its
 thread, therefore ends that session before the device leaves the thread, and a device that could
 not be released stays listed so it can be closed again. A daemon left by an MC that crashed is
-stopped rather than reused: it holds devices for sessions no thread lists any more.
+stopped rather than reused, when the tools next start or the MC shuts down: it holds devices for
+sessions no thread lists any more. Only the daemon this home's own record names is stopped, and
+only while its process is provably the one recorded; any other is left running with a warning in
+the log, because it may be another home's or the developer's own.
 
 The tools are offered only where the user allowed agent access (the Devices plugin's
 `agentAccessEnabled` setting, or a project's `enableAgentDeviceAccess` override of it, and never

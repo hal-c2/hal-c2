@@ -362,6 +362,21 @@ export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
 );
 export type OrchestrationV2LimitRecoveryUpdate = typeof OrchestrationV2LimitRecoveryUpdate.Type;
 
+/** How much of a resource a thread's agent uses, of what the machine has or all agents may. */
+const OrchestrationV2ResourceUse = Schema.Struct({ used: Schema.Number, total: Schema.Number });
+
+/**
+ * What a thread's agent, with everything it started, keeps using a lot of (the MC's
+ * `HalC2.RunUse`), as measured when it crossed the line: cores, bytes, and processes of
+ * those all agents together may have. Resources that are not heavy are left out.
+ */
+export const OrchestrationV2HeavyUse = Schema.Struct({
+  cpu: Schema.optional(OrchestrationV2ResourceUse),
+  memory: Schema.optional(OrchestrationV2ResourceUse),
+  processes: Schema.optional(OrchestrationV2ResourceUse),
+});
+export type OrchestrationV2HeavyUse = typeof OrchestrationV2HeavyUse.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -439,6 +454,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** Absent while its agent uses no resource a lot, and from older MCs. */
+  heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -2009,6 +2026,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
   /** When the user's Stop ended the thread's pull request watches, until its next run. */
   watchesStoppedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** As `OrchestrationV2AppThread.heavyUse`. */
+  heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;

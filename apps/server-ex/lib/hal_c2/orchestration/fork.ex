@@ -59,6 +59,7 @@ defmodule HalC2.Orchestration.Fork do
         })
         # The source's own run is what waits to continue again (`ContinuationRetry`).
         |> Map.delete("continuationRetry")
+        |> HalC2.RunUse.dropped()
         |> unwatched()
 
       {point, provider_thread} = point(source, run)
