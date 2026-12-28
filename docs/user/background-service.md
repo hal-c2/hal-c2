@@ -108,7 +108,8 @@ logged in at its screen. The background service can, when it runs as that person
 ## Drive threads from a script
 
 With the MC running, scripts and terminals on the same machine can start and follow
-threads. Run these in a folder of one of your projects:
+threads. Run these in a folder of one of your projects, or name the folder with `start`'s
+`--project "~/My Project"`:
 
 | Task                                  | Command                                  |
 | ------------------------------------- | ---------------------------------------- |
