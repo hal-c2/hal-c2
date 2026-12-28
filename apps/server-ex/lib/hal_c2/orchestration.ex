@@ -7986,10 +7986,14 @@ defmodule HalC2.Orchestration do
 
     with %{"status" => "cancelled", "userMessageId" => id} = run <-
            StreamState.fetch(state, "run", run_id),
-         nil <- run["startedAt"],
-         %{"providerWake" => true} <- StreamState.fetch(state, "message", id) do
-      HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
-      HalC2.Muse.ThreadRuntime.queued_run_cancelled(thread_id, id)
+         nil <- run["startedAt"] do
+      # An ACP runtime knows its own wakes by their id.
+      HalC2.Acp.ThreadRuntime.queued_run_cancelled(thread_id, id)
+
+      with %{"providerWake" => true} <- StreamState.fetch(state, "message", id) do
+        HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
+        HalC2.Muse.ThreadRuntime.queued_run_cancelled(thread_id, id)
+      end
     end
   end
 

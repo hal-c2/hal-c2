@@ -101,6 +101,10 @@ defmodule HalC2.Acp.OpenCode.Replies do
     {:kept, %{replies | waiting: [%{reply | ending: ending} | waiting]}}
   end
 
+  # The end of one that was dropped (`drop/2`): what it said meanwhile is not of the next.
+  def ended(%{waiting: [], early: [_ | _]} = replies, {_outcome, said}),
+    do: {:kept, %{replies | early: [], said: %{}, whole: said && said.id}}
+
   def ended(replies, _ending), do: {:kept, replies}
 
   @doc "Whether a reply runs, or is not known to have ended."
@@ -135,6 +139,20 @@ defmodule HalC2.Acp.OpenCode.Replies do
       _ ->
         {:none, forget(replies)}
     end
+  end
+
+  @doc """
+  The run that was to show the reply `id` will not start: the reply waits no longer. Answers
+  the requests it made meanwhile, which no one will see. What it still says is not shown,
+  unless a turn runs by then.
+  """
+  @spec drop(t, String.t()) :: {[request :: term], t}
+  def drop(replies, id) do
+    {dropped, waiting} = Enum.split_with(replies.waiting, &(&1.id == id))
+    asked = for %{kept: kept} <- dropped, {:permission, request, _params} <- kept, do: request
+    replies = %{replies | waiting: waiting}
+    # What the reply that is shown said is not over.
+    {Enum.reverse(asked), if(replies.showing, do: replies, else: forget(replies))}
   end
 
   defp forget(%{waiting: []} = replies), do: %{replies | said: %{}}

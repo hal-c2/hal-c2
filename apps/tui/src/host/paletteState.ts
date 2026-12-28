@@ -82,6 +82,8 @@ export interface PaletteContext {
   readonly running: boolean;
   /** There is a turn to stop: what the footer's Stop button goes by. */
   readonly stoppable: boolean;
+  /** The subagent's thread that waits on the user, when one of the selected thread's does. */
+  readonly childRequestKey?: string | null | undefined;
   /** A queued message is open for editing in the prompt. */
   readonly editingQueued: boolean;
   /** A message waits in the selected thread's queue. */
@@ -221,6 +223,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       title: "Implement plan",
       keyOf: "plan.implement",
       action: "plan.implement",
+    });
+  }
+  if (context.childRequestKey) {
+    list.push({
+      id: "child-request",
+      title: "Open the subagent's request",
+      keywords: "approval question answer needs review",
+      action: "thread.open",
+      payload: { key: context.childRequestKey },
     });
   }
   // The one way to it from the keyboard that leaves a queued edit and the draft alone.
