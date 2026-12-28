@@ -112,6 +112,7 @@ import {
   type ThreadPick,
   type ModelOptionState,
 } from "../models.ts";
+import { withoutFileLinks } from "../fileMentions.ts";
 import { matchModels, modelMentions } from "../modelMentions.ts";
 import {
   newThreadValidationMessage,
@@ -1431,12 +1432,12 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!recalling && (direction === "next" || current.length > 0)) return false;
     const sent = detail.messages
       .filter((message) => message.role === "user" && message.text.trim().length > 0)
-      .map((message) => message.text);
+      .map((message) => withoutFileLinks(message.text));
     const index = (recalling ? recall!.index : sent.length) + (direction === "previous" ? -1 : 1);
     if (index < 0) return recalling;
-    const text = sent[index] ?? "";
+    const { text, references } = sent[index] ?? { text: "", references: [] };
     recall = index < sent.length ? { key, index, text } : null;
-    setDraft(key, (draft) => ({ ...draft, text }));
+    setDraft(key, (draft) => ({ ...draft, text, references }));
     return true;
   };
   const threadInteraction = (detail: RunsOn) =>
@@ -4506,7 +4507,10 @@ export function createComposer(options: ComposerOptions): Composer {
         title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
         options: queuedMessages.map((m, at) => ({
           label: `${at + 1}. ${
-            drawnMessageText(m.message).split("\n", 1)[0]!.trim().slice(0, 80) ||
+            withoutFileLinks(drawnMessageText(m.message))
+              .text.split("\n", 1)[0]!
+              .trim()
+              .slice(0, 80) ||
             (m.message.attachments ?? []).map(({ name }) => name).join(", ") ||
             "(no text)"
           }`,
@@ -5933,7 +5937,7 @@ export function createComposer(options: ComposerOptions): Composer {
       restore: async (threadId, prompt, images) => {
         const key = threadTarget(threadId);
         const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
-        give({ text: prompt, images: [] });
+        give({ ...withoutFileLinks(prompt), images: [] });
         const loads = images.map(() => startImageLoad(key));
         for (const [at, file] of images.entries()) {
           try {

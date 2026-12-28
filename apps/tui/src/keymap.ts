@@ -554,7 +554,7 @@ export const KEYMAP_LAYERS = {
   select: {
     up: "select.previous",
     down: "select.next",
-    return: "select.confirm",
+    "return, tab": "select.confirm",
     escape: "select.close",
     pageup: "select.detail.pageUp",
     pagedown: "select.detail.pageDown",

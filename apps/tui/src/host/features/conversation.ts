@@ -3,6 +3,7 @@ import type { AssistantCitation, ThreadId } from "@hal-c2/contracts";
 import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
 import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
+import { withoutFileLinks } from "../../fileMentions.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
@@ -97,7 +98,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       title: "copy message",
       searchable: true,
       options: recent.map((message) => ({
-        label: clip(message.text.trim().split("\n")[0]!, 120),
+        label: clip(withoutFileLinks(message.text).text.trim().split("\n")[0]!, 120),
         description: message.role === "user" ? "you" : "agent",
         value: message.id as string,
       })),

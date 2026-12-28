@@ -12,6 +12,7 @@ import { effectiveSnoozed } from "@hal-c2/client-runtime/state/thread-settled";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
+import { withoutFileLinks } from "../fileMentions.ts";
 import { TOOL_ICONS } from "../icons.ts";
 import {
   approvalTitle,
@@ -1876,7 +1877,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           text: styled(
             chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
             chunk(
-              `${windowStart + offset + 1} · ${clip(message.text.replace(/\s+/g, " ").trim(), 60)}`,
+              `${windowStart + offset + 1} · ${clip(withoutFileLinks(message.text).text.replace(/\s+/g, " ").trim(), 60)}`,
               {
                 fg: active ? palette.text : palette.dim,
               },
