@@ -205,6 +205,7 @@ Item {
     onFindTextChanged: if (root.findText !== root.seekingText)
         root.seeking = ""
     onFindQueryChanged: {
+        root.searched();
         root.queryNew = true;
         if (root.findQuery.length === 0) {
             root.readingAt = null;
@@ -241,6 +242,7 @@ Item {
         view.dropFound();
     }
     onFindingChanged: {
+        root.searched();
         // Closed: it follows again only where it already shows the latest
         // output.
         if (!root.finding && root.foundOnce && view.nearEnd())
@@ -260,6 +262,13 @@ Item {
     // is asked for them once it is live. The MC refusing them, or the user
     // moving the view, gives it up.
     property bool seekingStart: false
+
+    // Find opened or looks for something else, whether or not it is found:
+    // the view does not leave for the start while the user searches.
+    function searched() {
+        if (root.find)
+            root.seekingStart = false;
+    }
 
     // The user has moved the view themselves.
     function letGo() {

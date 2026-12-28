@@ -377,6 +377,8 @@ Item {
             return [
                 { tag: "End", stop: () => keyClick(Qt.Key_End) },
                 { tag: "the wheel", stop: () => mouseWheel(timeline, 300, 100, 0, 60) },
+                { tag: "find opening", stop: () => { timeline.find = { query: "", entryId: "", occurrence: 0, reveal: 0 }; } },
+                { tag: "find opening on words not here", stop: () => { timeline.find = { query: "zzz", entryId: "", occurrence: 0, reveal: 0 }; } },
                 { tag: "the MC refusing", stop: () => { rows.status = "unreachable"; rows.loadingEarlier = false; } }
             ];
         }
@@ -393,6 +395,31 @@ Item {
             wait(100);
             compare(rows.asked, 1);
             verify(!atStart(view));
+        }
+
+        function test_home_with_find_open_gives_up_for_other_words() {
+            const found = query => ({ query: query, entryId: "", occurrence: 0, reveal: 0 });
+            timeline.find = found("");
+            const view = openLong();
+            rows.hasEarlier = true;
+            keyClick(Qt.Key_Home);
+            compare(rows.asked, 1);
+            timeline.find = found("zzz");
+            page(["a1", "a2", "a3"]);
+            wait(100);
+            compare(rows.asked, 1);
+            verify(!atStart(view));
+        }
+
+        function test_home_goes_on_when_find_closes() {
+            timeline.find = { query: "zzz", entryId: "", occurrence: 0, reveal: 0 };
+            const view = openLong();
+            rows.hasEarlier = true;
+            keyClick(Qt.Key_Home);
+            timeline.find = null;
+            rows.hasEarlier = false;
+            page(["a1", "first"]);
+            tryVerify(() => atStart(view));
         }
 
         // A kept copy of the thread's newest turns shows while it loads.
