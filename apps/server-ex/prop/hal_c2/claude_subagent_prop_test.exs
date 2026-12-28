@@ -41,6 +41,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   finished already, completed. A stop Claude does not confirm is refused and changes
   nothing. Either way the turn and the other subagents go on.
 
+  The MC may update in place at any point (`upgrade/0`): nothing of this changes, and a
+  stop that is out then still is.
+
   The turn runs on the fake CLI in `test/support/fake_claude.py`, which leaves a turn
   saying "wait" open; the test then sends the runtime Claude's messages itself.
   """
@@ -103,32 +106,47 @@ defmodule HalC2.ClaudeSubagentPropTest do
   # Upstream #23831, checked by the model on every run: a subagent that completed and
   # that Claude resumes is the same one, running until it completes again.
   test "a completed subagent Claude resumes is the same subagent" do
+    replay([
+      {:start_agent, ["a1"]},
+      {:agent_says, ["a1", 1, false]},
+      {:finish_agent, ["a1", nil]},
+      {:resume_done, ["a1"]},
+      {:agent_says, ["a1", 2, false]},
+      {:check, []},
+      {:notify_done, ["a1"]},
+      {:check, []},
+      {:resume_done, ["a1"]},
+      {:notify_done, ["a1"]},
+      {:check, []}
+    ])
+  end
+
+  # Few of the runs above get to it, so the model checks it on every run too.
+  test "a stop that is out as the MC updates in place still is" do
+    replay([
+      {:start_agent, ["a1"]},
+      {:start_agent, ["a2"]},
+      {:steer, [1, ["a1", "a2"]]},
+      {:agent_opens, ["a1", 2]},
+      {:stop_over_upgrade, ["a1", :stopped]},
+      {:check, []},
+      {:stop_over_upgrade, ["a2", :completed]},
+      {:check, []}
+    ])
+  end
+
+  # Runs `calls` against the model.
+  defp replay(calls) do
     start()
 
-    try do
-      calls = [
-        {:start_agent, ["a1"]},
-        {:agent_says, ["a1", 1, false]},
-        {:finish_agent, ["a1", nil]},
-        {:resume_done, ["a1"]},
-        {:agent_says, ["a1", 2, false]},
-        {:check, []},
-        {:notify_done, ["a1"]},
-        {:check, []},
-        {:resume_done, ["a1"]},
-        {:notify_done, ["a1"]},
-        {:check, []}
-      ]
+    commands =
+      for {{name, args}, n} <- Enum.with_index(calls, 1),
+          do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
 
-      commands =
-        for {{name, args}, n} <- Enum.with_index(calls, 1),
-            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
-
-      {history, state, result} = run_commands(__MODULE__, commands)
-      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
-    after
-      HalC2.Prop.stop_services()
-    end
+    {history, state, result} = run_commands(__MODULE__, commands)
+    assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+  after
+    HalC2.Prop.stop_services()
   end
 
   defp start do
@@ -269,7 +287,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
       {1, {:call, __MODULE__, :parent_calls, [n]}},
       {1, {:call, __MODULE__, :send_nobody, [n]}},
       {3, {:call, __MODULE__, :owner, [oneof(["call-unknown" | Map.keys(calls)])]}},
-      {2, {:call, __MODULE__, :check, []}}
+      {2, {:call, __MODULE__, :check, []}},
+      {1, {:call, __MODULE__, :upgrade, []}}
     ]
     |> Kernel.++(
       if open, do: [{2, {:call, __MODULE__, :parent_closes, [open, boolean()]}}], else: []
@@ -337,7 +356,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
           {2, {:call, __MODULE__, :notify_done, [oneof(background)]}},
           {2,
            {:call, __MODULE__, :stop_agent,
-            [oneof(background), oneof([:stopped, :completed, nil])]}}
+            [oneof(background), oneof([:stopped, :completed, nil])]}},
+          {2,
+           {:call, __MODULE__, :stop_over_upgrade,
+            [oneof(background), oneof([:stopped, :completed])]}}
         ]
     )
     |> Kernel.++(
@@ -384,8 +406,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def precondition(%{agents: agents}, {:call, _, :notify_done, [a]}),
     do: match?(%{done: false, background: true}, agents[a])
 
-  def precondition(%{agents: agents, open: open}, {:call, _, :stop_agent, [a, _]}),
-    do: open == nil and match?(%{done: false, background: true}, agents[a])
+  def precondition(%{agents: agents, open: open}, {:call, _, name, [a, _]})
+      when name in [:stop_agent, :stop_over_upgrade],
+      do: open == nil and match?(%{done: false, background: true}, agents[a])
 
   def precondition(%{agents: agents}, {:call, _, :resume_done, [a]}),
     do: match?(%{status: "completed"}, agents[a])
@@ -489,6 +512,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> cut(a, "interrupted")
   end
 
+  defp step(state, {_, _, _, args}, :stop_over_upgrade),
+    do: step(state, {:call, __MODULE__, :stop_agent, args}, :stop_agent)
+
   defp step(state, _call, :send_nobody), do: %{state | sends: state.sends + 1}
 
   defp step(state, {_, _, _, [a, n, _]}, :agent_says) do
@@ -589,6 +615,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def postcondition(_state, {:call, _, :stop_agent, [a, ends]}, seen),
     do: seen == {if(ends, do: :ok, else: :error), ["task-#{a}"]}
+
+  def postcondition(_state, {:call, _, :stop_over_upgrade, [a, _]}, out),
+    do: out == {["task-#{a}"], []}
 
   def postcondition(_state, {:call, _, :replay_start, [_a]}, {before, now}),
     do: now == before
@@ -791,6 +820,37 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
     Application.delete_env(:hal_c2, :claude_stop_outcome_ms)
     {elem(answer, 0), stops |> File.read!() |> String.split()}
+  end
+
+  # The MC updates in place between the user's stop of the agent and Claude's word of how
+  # it ended. The stops out after the update, and after its caller had its answer.
+  def stop_over_upgrade(a, ends) do
+    sync()
+    [%{"id" => id}] = subagents(a)
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    {:ok, _session, task} = GenServer.call(pid, {:stop_subagent, id})
+    :ok = upgrade()
+    out = Map.keys(sync().stopping)
+
+    says([
+      %{
+        "type" => "system",
+        "subtype" => "task_notification",
+        "task_id" => task,
+        "status" => to_string(ends),
+        "summary" => "R-#{a}"
+      }
+    ])
+
+    send(pid, {:stop_answered, task})
+    {out, Map.keys(sync().stopping)}
+  end
+
+  def upgrade do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    :ok = :sys.suspend(pid)
+    :ok = :sys.change_code(pid, HalC2.Claude.ThreadRuntime, nil, nil)
+    :sys.resume(pid)
   end
 
   defp subagents(a) do

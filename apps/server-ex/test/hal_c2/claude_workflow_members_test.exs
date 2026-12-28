@@ -350,6 +350,38 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
     assert for(index <- [0, 1], do: recorded(context, index)["state"]) == ~w(cancelled failed)
   end
 
+  test "an agent failed by a stop that is out as the MC updates in place was cancelled",
+       %{context: context, folder: folder} do
+    stopping(context, folder)
+    pid = runtime(context)
+    :ok = :sys.suspend(pid)
+    :ok = :sys.change_code(pid, HalC2.Claude.ThreadRuntime, nil, nil)
+    :ok = :sys.resume(pid)
+
+    progress(context, [agent(0, "researcher", %{"state" => "error"})])
+    assert recorded(context, 0)["state"] == "cancelled"
+  end
+
+  # Who asked for the stop went with the old MC, so nobody would take it back.
+  @tag :durable
+  test "an agent that fails once the MC a stop was asked of restarted has failed",
+       %{context: context, folder: folder} do
+    stopping(context, folder)
+    restart(context)
+    assert :sys.get_state(runtime(context)).stopping == %{}
+
+    progress(context, [agent(0, "researcher", %{"state" => "error"})])
+    assert recorded(context, 0)["state"] == "failed"
+  end
+
+  # The user's stop of a workflow with an agent at work is out.
+  defp stopping(context, folder) do
+    launch(context, folder)
+    progress(context, [agent(0, "researcher")])
+    stop = {:stop_subagent, workflow(context)["id"]}
+    assert {:ok, _, "task-" <> @flow} = GenServer.call(runtime(context), stop)
+  end
+
   # --- Claude's messages --------------------------------------------------------------------
 
   defp launch(context, folder, flow \\ @flow) do

@@ -368,6 +368,31 @@ defmodule HalC2.ClaudeSubagentTest do
     assert {work, stopping} == {%{}, %{}}
   end
 
+  # Its caller waits on, and Claude's answer is still to come.
+  test "a stop that is out as the MC updates in place ends the subagent as Claude says",
+       %{context: context} do
+    survey(context)
+    claude_says(context, %{"type" => "result", "subtype" => "success"})
+    idle = %{"type" => "system", "subtype" => "session_state_changed", "state" => "idle"}
+    claude_says(context, idle)
+    World.await_runs(context, @thread, ["completed"])
+
+    pid = runtime(context)
+    [%{"id" => id}] = StreamState.list(World.stream(context, @thread), "subagent")
+    {:ok, _, "task-agent-1"} = GenServer.call(pid, {:stop_subagent, id})
+    :ok = :sys.suspend(pid)
+    :ok = :sys.change_code(pid, HalC2.Claude.ThreadRuntime, nil, nil)
+    :ok = :sys.resume(pid)
+
+    ends = %{"status" => "completed", "summary" => "All surveyed"}
+    claude_says(context, task("task_notification", ends))
+    assert %{turn: nil, work: work, notices: []} = :sys.get_state(pid)
+    assert work == %{}
+
+    assert [%{"status" => "completed", "result" => "All surveyed"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+  end
+
   test "a stop Claude does not confirm, or nobody can ask of it, leaves the subagent running",
        %{context: context, tmp_dir: dir} do
     World.put_app_env(:claude_stop_outcome_ms, 20)

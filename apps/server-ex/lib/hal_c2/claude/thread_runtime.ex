@@ -485,6 +485,9 @@ defmodule HalC2.Claude.ThreadRuntime do
        finished_tasks: MapSet.new(),
        # The ids of the tasks a user's stop is out for (`stop_subagent/2`), each `true`.
        stopping: %{},
+       # The workflows Claude runs, by tool call, and those that ended with a member whose
+       # thread does not show its end yet (`put_workflows/2`), each a `WorkflowMembers`.
+       workflows: %{},
        # The uuids of the task starts handled: Claude sending one again starts nothing.
        started_frames: MapSet.new(),
        # The notices of awaited commands that ended between turns, newest first, held
@@ -562,7 +565,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       state =
         restored |> Map.delete(:outputs) |> Durable.restored(:session, session, snapshot)
 
-      {:reply, :ok, state |> refollow_members() |> resend_stop()}
+      {:reply, :ok, state |> forget_stops() |> refollow_members() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1221,12 +1224,12 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info(:look_at_members, state) do
     looked = &WorkflowMembers.look(&1, member_writer())
-    workflows = Map.new(workflows(state), fn {tool, flow} -> {tool, looked.(flow)} end)
+    workflows = Map.new(state.workflows, fn {tool, flow} -> {tool, looked.(flow)} end)
     {:noreply, state |> Map.delete(:looking) |> put_workflows(workflows)}
   end
 
   def handle_info({:settle_member, tool, index, attempt}, state) do
-    case workflows(state) do
+    case state.workflows do
       %{^tool => flow} = workflows ->
         flow = WorkflowMembers.settle(flow, index, attempt, member_writer())
         {:noreply, put_workflows(state, %{workflows | tool => flow})}
@@ -1714,6 +1717,9 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp stop_session(_state), do: :ok
 
+  # Runs on a live runtime as its MC updates in place, whose timers, session and callers
+  # all go on, and on the checkpoint `adopt` restores, whose went with the old MC: what
+  # only the second needs is `adopt`'s to do.
   @impl true
   def code_change(_old, state, _extra),
     do:
@@ -1723,11 +1729,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:tasks, %{})
        |> Map.put_new(:finished_tasks, MapSet.new())
        |> Map.put_new(:started_frames, MapSet.new())
-       # Nobody waits any longer for a stop asked of the MC that went.
-       |> Map.put(:stopping, %{})
-       |> Map.update(:workflows, %{}, fn flows ->
-         Map.new(flows, fn {tool, flow} -> {tool, WorkflowMembers.stopping(flow, false)} end)
-       end)
+       |> Map.put_new(:stopping, %{})
+       |> Map.put_new(:workflows, %{})
        |> Map.put_new(:notices, [])
        |> Map.put_new(:activity, nil)
        |> Map.put_new(:wake_origins, [])
@@ -4881,7 +4884,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case state.work[tool] do
       %{sub: %{} = sub} ->
-        workflows = workflows(state)
+        workflows = state.workflows
         flow = workflows[tool] || new_workflow(state, tool, sub)
         {flow, ended} = WorkflowMembers.heard(flow, task, member_writer())
         settle_soon(tool, ended)
@@ -4908,19 +4911,15 @@ defmodule HalC2.Claude.ThreadRuntime do
          %{sub: %{} = sub} <- state.work[tool] do
       ids = work_ids(state)
       projects = Path.join(Provider.config_dir(Entities.instance(ids), state[:cwd]), "projects")
-      flow = workflows(state)[tool] || new_workflow(state, tool, sub)
+      flow = state.workflows[tool] || new_workflow(state, tool, sub)
       flow = WorkflowMembers.launched(flow, launched, projects)
-      put_workflows(state, Map.put(workflows(state), tool, flow))
+      put_workflows(state, Map.put(state.workflows, tool, flow))
     else
       _ -> state
     end
   end
 
   defp workflow_launched(state, _content, _message), do: state
-
-  # The workflows Claude runs, by tool call, and those that ended with a member whose
-  # thread does not show its end yet.
-  defp workflows(state), do: Map.get(state, :workflows, %{})
 
   # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_POLL_MS`.
   @members_poll_ms 1_000
@@ -4929,7 +4928,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp put_workflows(state, workflows) do
     open? = &(WorkflowMembers.open(&1) != [])
     kept = Map.filter(workflows, fn {tool, f} -> is_map_key(state.work, tool) or open?.(f) end)
-    state = Map.put(state, :workflows, kept)
+    state = %{state | workflows: kept}
 
     if state[:looking] != true and Enum.any?(Map.values(kept), open?) do
       wait = Application.get_env(:hal_c2, :claude_members_poll_ms, @members_poll_ms)
@@ -4951,10 +4950,10 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp mark_workflow(state, tool, stopping?) do
-    case workflows(state) do
+    case state.workflows do
       %{^tool => flow} = workflows ->
         flow = WorkflowMembers.stopping(flow, stopping?)
-        Map.put(state, :workflows, %{workflows | tool => flow})
+        %{state | workflows: %{workflows | tool => flow}}
 
       _ ->
         state
@@ -4969,24 +4968,28 @@ defmodule HalC2.Claude.ThreadRuntime do
         do: Process.send_after(self(), {:settle_member, tool, index, attempt}, wait)
   end
 
+  # Nobody waits any longer for a stop asked of the MC that went.
+  defp forget_stops(state),
+    do: Enum.reduce(Map.keys(state.stopping), state, &mark_stop(&2, &1, false))
+
   # The timers went with the old MC.
   defp refollow_members(state) do
-    for {tool, flow} <- workflows(state),
+    for {tool, flow} <- state.workflows,
         {index, %{ended: ended, attempt: attempt}} when ended != nil <- WorkflowMembers.open(flow),
         do: settle_soon(tool, [{index, attempt}])
 
-    state |> Map.delete(:looking) |> put_workflows(workflows(state))
+    state |> Map.delete(:looking) |> put_workflows(state.workflows)
   end
 
   # The workflow `tool` ended: its members end with it, a look later (at once when its
   # process is gone, `finish_members/2`). Gives the handles of those still to end.
   defp end_members(state, tool, status, usage) do
-    case workflows(state) do
+    case state.workflows do
       %{^tool => flow} = workflows ->
         {flow, ending} = WorkflowMembers.ended(flow, status, usage)
         settle_soon(tool, ending)
         running = for {_, member} <- WorkflowMembers.open(flow), do: member.sub
-        {running, Map.put(state, :workflows, %{workflows | tool => flow})}
+        {running, %{state | workflows: %{workflows | tool => flow}}}
 
       _ ->
         {[], state}
@@ -7079,10 +7082,10 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The members of workflows whose process is gone: nothing more will come of them.
   defp finish_members(state, status) do
-    for {_, flow} <- workflows(state),
+    for {_, flow} <- state.workflows,
         do: WorkflowMembers.finish_all(flow, status, member_writer())
 
-    Map.delete(state, :workflows)
+    %{state | workflows: %{}}
   end
 
   # Ends the work `which` picks with `status`. Held notices go first, so a command Claude
@@ -7130,7 +7133,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         tasks: Map.new(state.tasks, fn {task, t} -> {task, if(t != tool, do: t)} end)
     }
 
-    if is_map_key(state, :workflows), do: put_workflows(state, state.workflows), else: state
+    put_workflows(state, state.workflows)
   end
 
   # Claude Code opens a subagent's result with a note to the model that called it, on
