@@ -8,9 +8,10 @@ import type { SpaceAuthor, SpacePresenceViewer } from "@hal-c2/contracts";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
 import type { FakeSettingsMc } from "./fakeSettingsMc.ts";
+import { editedBlock, editedTable, readTable, stamp } from "./fakeSpaceBlocks.ts";
 
 type Entity = Record<string, any>;
-type Patch = { s?: Entity; d?: true };
+type Patch = { s?: Entity; u?: string[]; d?: true };
 type Change = readonly [kind: string, id: string, patch: Patch];
 
 /** A refusal as the MC's socket sends it: the message, and the tagged detail. */
@@ -410,11 +411,15 @@ export function fakeSpaceMc(options: {
     const apply = ([kind, id, patch]: Change) => {
       const entities =
         spaceId !== null ? table(spaceId, kind) : kind === "projectSpace" ? projectSpaces : spaces;
+      // A field set to undefined goes, as the MC's `u` names it.
+      const unset = Object.keys(patch.s ?? {}).filter((field) => patch.s![field] === undefined);
+      const next = { ...entities.get(id), ...patch.s };
+      for (const field of unset) delete next[field];
       if (patch.d) entities.delete(id);
-      else entities.set(id, { ...entities.get(id), ...patch.s });
+      else entities.set(id, next);
       const seq = (seqs.get(stream) ?? 0) + 1;
       seqs.set(stream, seq);
-      return [seq, kind, id, patch, at] as const;
+      return [seq, kind, id, unset.length > 0 ? { ...patch, u: unset } : patch, at] as const;
     };
     const events = changes.map(apply);
     // A site follows its page in the same transaction, as HalC2.Space.Sites does.
@@ -739,6 +744,10 @@ export function fakeSpaceMc(options: {
       ...(level !== undefined ? { level } : {}),
       // The fields only some kinds keep, as the MC's `with_extras` keeps them.
       ...extras(spec),
+      ...(spec.kind === "table"
+        ? { table: readTable(spec.text) ?? refuse("invalid", "A table's text is a table.") }
+        : {}),
+      revision: 1,
       order,
       createdBy: by,
       updatedBy: by,
@@ -1370,48 +1379,36 @@ export function fakeSpaceMc(options: {
       if (found.kind === "generated") {
         refuse("invalid", "What a page's update wrote cannot be edited by hand.");
       }
-      // As HalC2.Space.Blocks.edit/4: every change is checked, then all land or none.
-      if (input.text !== undefined && typeof input.text !== "string") {
-        refuse("invalid", "A block's text is a string.");
+      // Every change is checked, then all land or none; a conflict lands and is refused.
+      const { fields, refusal } = editedBlock(found, input, by, now(), refuse);
+      if (Object.keys(fields).length > 0) {
+        commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
       }
-      if (input.checked !== undefined) {
-        if (typeof input.checked !== "boolean") refuse("invalid", "checked is true or false.");
-        if (found.kind !== "checklist") {
-          refuse("invalid", "Only a checklist item can be ticked.");
-        }
-      }
-      if (input.level !== undefined) {
-        if (found.kind !== "heading") refuse("invalid", "Only a heading has a level.");
-        if (!(Number.isInteger(input.level) && input.level >= 1 && input.level <= 6)) {
-          refuse("invalid", "A heading's level is 1 to 6.");
-        }
-      }
-      commit(`space:${input.spaceId}`, [
-        [
-          "block",
-          found.id,
-          {
-            s: {
-              ...(input.text !== undefined ? { text: input.text } : {}),
-              ...(input.checked !== undefined ? { checked: input.checked } : {}),
-              ...(input.level !== undefined ? { level: input.level } : {}),
-              updatedBy: by,
-              updatedAt: now(),
-            },
-          },
-        ],
-      ]);
+      if (refusal) refuse("conflict", refusal);
+      return { block: table(input.spaceId, "block").get(found.id) };
+    },
+    "space.block.editTable": (input, by) => {
+      const found = liveBlock(input.spaceId, input.blockId);
+      const fields = { ...editedTable(found, input.edit, refuse), ...stamp(found, by, now()) };
+      commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
+      return { block: table(input.spaceId, "block").get(found.id) };
+    },
+    "space.block.resolveConflict": (input, by) => {
+      const found = liveBlock(input.spaceId, input.blockId);
+      if (!found.conflict) refuse("invalid", "This block has no conflict to settle.");
+      const fields = {
+        text: input.text ?? found.text,
+        conflict: undefined,
+        ...stamp(found, by, now()),
+      };
+      commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
       return { block: table(input.spaceId, "block").get(found.id) };
     },
     "space.block.setChecked": (input, by) => {
       const found = liveBlock(input.spaceId, input.blockId);
       if (found.kind !== "checklist") refuse("invalid", "Only a checklist item can be ticked.");
       commit(`space:${input.spaceId}`, [
-        [
-          "block",
-          found.id,
-          { s: { checked: input.checked === true, updatedBy: by, updatedAt: now() } },
-        ],
+        ["block", found.id, { s: { checked: input.checked === true, ...stamp(found, by, now()) } }],
       ]);
       return { block: table(input.spaceId, "block").get(found.id) };
     },
@@ -1419,7 +1416,7 @@ export function fakeSpaceMc(options: {
       const found = liveBlock(input.spaceId, input.blockId);
       const order = orderAt(input.spaceId, found.pageId, input.afterBlockId, found.id);
       commit(`space:${input.spaceId}`, [
-        ["block", found.id, { s: { order, updatedBy: by, updatedAt: now() } }],
+        ["block", found.id, { s: { order, ...stamp(found, by, now()) } }],
       ]);
       return { block: table(input.spaceId, "block").get(found.id) };
     },

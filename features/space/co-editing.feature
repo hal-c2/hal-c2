@@ -81,7 +81,7 @@ Feature: People and agents write the same block at the same time
       When the user changes the block "The quick brown fox jumps" to "Rewritten outright"
       Then the blocks of "Roadmap" read "Rewritten outright"
 
-  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Rule: What a reader of the page sees
 
     Background:

@@ -661,12 +661,34 @@ defmodule HalC2.Orchestration.NativeSubagent do
     :ok
   end
 
+  @doc """
+  Records `model`, the first the provider names for the subagent, unless its record has one:
+  the runtime that asks may not know what the launch named, as over an update of the MC.
+  """
+  def name_model(sub, model) do
+    record = HalC2.Streams.read(sub.thread, &StreamState.fetch(&1, "subagent", sub.id))
+    if record["model"] == nil, do: reported(sub, %{"model" => model}), else: :ok
+  end
+
   defp ran(thread, said, offers?) do
     was = thread["modelSelection"] || %{}
     selection = subagent_selection(was, said["model"])
-    known = Enum.find_value(was["options"] || [], &(&1["id"] == "effort" && &1["value"]))
-    effort = (said["effort"] && offers?.(selection["model"]) && said["effort"]) || known
-    selection = if effort, do: with_effort(selection, "effort", effort), else: selection
+
+    known =
+      for %{"id" => id, "value" => effort} <- was["options"] || [],
+          id in ["reasoningEffort", "effort"],
+          do: {id, effort}
+
+    heard =
+      if said["effort"] && offers?.(selection["model"]),
+        do: [{"effort", said["effort"]}],
+        else: []
+
+    selection =
+      Enum.reduce(known ++ heard, selection, fn {id, effort}, selection ->
+        with_effort(selection, id, effort)
+      end)
+
     Map.put(thread, "modelSelection", selection)
   end
 

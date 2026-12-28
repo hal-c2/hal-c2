@@ -481,6 +481,13 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
       NativeSubagent.reported(sub, %{"model" => "claude-haiku-4-5"})
       assert recorded_model(sub) == "claude-sonnet-4-6"
     end
+
+    test "is its model alone, the effort Codex named with its start kept", %{ids: ids} do
+      task = %{"prompt" => "Go", "reasoningEffort" => "low"}
+      sub = NativeSubagent.start(%{ids | driver: "codex"}, "spawn-1", task)
+      NativeSubagent.reported(sub, %{"model" => "gpt-5.5"})
+      assert {"gpt-5.5", %{"reasoningEffort" => "low"}} = ran_on(sub)
+    end
   end
 
   defp ran_on(sub) do
