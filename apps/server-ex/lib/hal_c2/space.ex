@@ -522,8 +522,9 @@ defmodule HalC2.Space do
   def resolve_block_conflict(space_id, id, resolution, author \\ @user),
     do: transact(space_id, &Blocks.resolve_conflict(&1, id, resolution, author))
 
-  def edit_table(space_id, id, edit, author \\ @user),
-    do: transact(space_id, &Blocks.edit_table(&1, id, edit, author))
+  @doc "Edits a table's cells, rows or columns, as `Blocks.edit_table/5`."
+  def edit_table(space_id, id, edit, base \\ nil, author \\ @user),
+    do: transact(space_id, &Blocks.edit_table(&1, id, edit, base, author))
 
   def move_block(space_id, id, after_id, author \\ @user),
     do: transact(space_id, &Blocks.move(&1, id, after_id, author))

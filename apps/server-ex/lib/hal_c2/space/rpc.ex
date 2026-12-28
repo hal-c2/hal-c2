@@ -150,8 +150,8 @@ defmodule HalC2.Space.Rpc do
   defp call("block.resolveConflict", %{"spaceId" => s, "blockId" => b} = i),
     do: block(Space.resolve_block_conflict(s, b, Map.take(i, ~w(text summary origin))))
 
-  defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit}),
-    do: block(Space.edit_table(s, b, edit))
+  defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit} = i),
+    do: block(Space.edit_table(s, b, edit, i["baseRevision"]))
 
   defp call("block.setChecked", %{"spaceId" => s, "blockId" => b, "checked" => checked}),
     do: block(Space.set_checked(s, b, checked))
