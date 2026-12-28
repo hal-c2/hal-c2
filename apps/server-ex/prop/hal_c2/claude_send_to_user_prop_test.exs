@@ -32,8 +32,8 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   end
 
   property "Claude's sent messages show whole, in place, as its own text",
-    numtests: HalC2.Prop.numtests(30),
-    max_size: 20 do
+    numtests: HalC2.Prop.numtests(40),
+    max_size: 25 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.explain(
@@ -98,8 +98,9 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   # --- model ----------------------------------------------------------------------
 
   # shown: what the thread shows of Claude's turns, in order: `{:text, text}` for its
-  # own text (written or sent), `{:thinking, text}` and `:command` for a command. open: a turn is running.
-  # n, m: the next message of the user's, and of Claude's. model: the model the running turn's messages name.
+  # own text (written or sent), `{:thinking, text}` and `:command` for a command.
+  # open: a turn is running. n, m: the next message of the user's, and of Claude's.
+  # model: the model the running turn's messages name.
   # thought: the message whose last block is Claude's thinking, which its next block may
   # follow in the same message (as each block of one reply arrives in an event of its own).
   def initial_state, do: %{shown: [], open: false, n: 1, m: 1, model: nil, thought: nil}
@@ -136,17 +137,19 @@ defmodule HalC2.ClaudeSendToUserPropTest do
   end
 
   def command(%{m: m, model: model, thought: thought}) do
-    # Most blocks after a thought are of the same message.
+    # Most blocks after a thought are of the same message, and calls: that is the case to
+    # look at, and a case is short.
     new = "said-#{m}"
-    message = if thought, do: frequency([{3, thought}, {1, new}]), else: new
+    message = if thought, do: frequency([{4, thought}, {1, new}]), else: new
+    {think, call} = if thought, do: {1, 6}, else: {6, 3}
 
     frequency([
-      {3, {:call, __MODULE__, :write, [exactly("Looking at it."), model, message]}},
-      {4, {:call, __MODULE__, :think, [oneof([markdown(), blank()]), model, message]}},
-      {5,
+      {2, {:call, __MODULE__, :write, [exactly("Looking at it."), model, message]}},
+      {think, {:call, __MODULE__, :think, [oneof([markdown(), blank()]), model, message]}},
+      {call,
        {:call, __MODULE__, :send_message,
         [oneof([markdown(), blank()]), oneof(@names), boolean(), model, message]}},
-      {3, {:call, __MODULE__, :run_command, [model, message]}},
+      {call, {:call, __MODULE__, :run_command, [model, message]}},
       {1, {:call, __MODULE__, :end_turn, []}}
     ])
   end
