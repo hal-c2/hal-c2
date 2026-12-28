@@ -408,7 +408,8 @@ defmodule HalC2.Acp.Antigravity.Installation do
   end
 
   defp kernel_page_size do
-    task = Task.async(fn -> HalC2.Executable.cmd("getconf", ["PAGESIZE"], stderr_to_stdout: true) end)
+    task =
+      Task.async(fn -> HalC2.Executable.cmd("getconf", ["PAGESIZE"], stderr_to_stdout: true) end)
 
     with {:ok, {out, 0}} <- Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill),
          {bytes, _} <- Integer.parse(out),
