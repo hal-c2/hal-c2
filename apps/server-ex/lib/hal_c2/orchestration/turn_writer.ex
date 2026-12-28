@@ -861,8 +861,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   # What dismisses a request as it opens, or nil for one the user is asked: questions
   # with no answer to give, and any question of a run nobody watches, whose `"reason"`
-  # tells the agent what to do instead. A run the user started by writing in such a
-  # thread asks them like any other. Approvals follow the thread's access mode.
+  # tells the agent what to do instead. A run the user wrote into, starting or steering
+  # it, asks them like any other. Approvals follow the thread's access mode.
   defp refusal(state, {tag, questions}) when tag in [:questions, :async_questions] do
     cond do
       not Enum.any?(List.wrap(questions), &answerable_question?/1) -> %{}
@@ -873,13 +873,14 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp refusal(_state, _what), do: nil
 
+  defp by_user?(message), do: message["role"] == "user" and message["createdBy"] == "user"
+
   defp unattended(%{thread_id: thread_id, turn: %{ids: ids}}) do
     HalC2.Streams.read(thread_id, fn stream ->
       with %{"plugin" => %{"unattended" => instead}} when is_binary(instead) <-
              StreamState.get(stream, "thread")[thread_id],
-           run = StreamState.get(stream, "run")[ids.run],
-           message = StreamState.get(stream, "message")[run["userMessageId"]],
-           false <- message["createdBy"] == "user" do
+           messages = StreamState.list(stream, "message"),
+           false <- Enum.any?(messages, &(&1["runId"] == ids.run and by_user?(&1))) do
         instead
       else
         _ -> nil

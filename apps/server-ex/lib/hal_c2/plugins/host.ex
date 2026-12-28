@@ -1112,7 +1112,7 @@ defmodule HalC2.Plugins.Host do
   (`agentTools`), never the rest of HAL-C2's (`HalC2.Mcp.for_agent/2`).
   `unattended: instead` says nobody watches the thread: a question its agent asks the
   user is refused at once with "Nobody is here to answer." and `instead`, what the agent
-  is to do instead, unless the user wrote the message it works on. Approvals are asked
+  is to do instead, unless the user wrote into the run it works on. Approvals are asked
   as `runtimeMode` has them. A plugin
   whose manifest has `threadsStay` (`HalC2.Plugins.threads_stay?/1`,
   which asks the version that runs first) has its threads marked `"stays"`: its sandbox,

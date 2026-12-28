@@ -5561,13 +5561,28 @@ defmodule HalC2.CodeReviewTest do
         assert %{failures: 1} = plugin_state()
       end
 
-      test "fails saying so if it finished without its findings", %{order: order} do
-        %{"threadId" => thread_id} = start_review()
-        turn_ended(order, thread_id, "completed", nil)
+      # #4224: the agent said it would file its report, and never did.
+      test "runs again once if it finished without its findings, then fails", %{order: order} do
+        %{"threadId" => old} = start_review()
+        refute prompt_of(old) =~ "ended without calling"
+        turn_ended(order, old, "completed", nil)
 
-        assert %{"status" => "failed", "threadId" => ^thread_id, "error" => error} = review()
+        assert %{"status" => "running", "threadId" => new} = review()
+        assert new != old
+        assert [%{"status" => "running"}] = active_runs(new)
+        assert prompt_of(new) =~ "ended without calling `code_review_report`"
+        assert %{"settledOverride" => "settled"} = thread(old)
+        assert %{failures: 1, reviews: reviews} = plugin_state()
+        assert reviews[@key]["reportRetries"] == 1
+
+        turn_ended(order, new, "completed", nil)
+        assert %{"status" => "failed", "threadId" => ^new, "error" => error} = review()
         assert error =~ "The agent finished without reporting its findings."
-        assert %{failures: 1} = plugin_state()
+
+        # Asked for again, it has its second try again.
+        %{"threadId" => asked} = start_review()
+        refute prompt_of(asked) =~ "ended without calling"
+        assert plugin_state().reviews[@key]["reportRetries"] == nil
       end
 
       test "runs again once if its provider's connection dropped", %{order: order} do
@@ -5596,6 +5611,44 @@ defmodule HalC2.CodeReviewTest do
         assert %{failures: 0} = plugin_state()
       end
     end
+  end
+
+  # #4224: nobody watches a review, so a question of its agent's held it up for good.
+  test "a question a review's agent asks is refused at once, with what to do instead" do
+    save_settings(%{"prompt" => "ask, then hold"})
+    %{"threadId" => thread_id} = start_review()
+    instead = "Report what you found with the code_review_report tool."
+    assert %{"plugin" => %{"unattended" => ^instead}} = thread(thread_id)
+
+    # Told, the agent goes on with its turn.
+    told = ~s(answered {"color": {"answers": ["Nobody is here to answer. #{instead}"]}})
+
+    await_stream(thread_id, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "turn-item"), &(&1["text"] == told)) and
+        match?(
+          [%{"status" => "cancelled", "kind" => "user_input"}],
+          HalC2.StreamState.list(state, "runtime-request")
+        )
+    end)
+
+    assert %{"status" => "running", "threadId" => ^thread_id} = review()
+    assert {:ok, _} = report_from(thread_id)
+  end
+
+  # #4224: whether the report tool was within the agent's reach was nowhere to be read.
+  test "a review that ends without its report logs its agent's MCP servers" do
+    %{"threadId" => thread_id} = start_review()
+    event = %{"type" => "turn.finished", "threadId" => thread_id, "status" => "completed"}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = apply(@server, :handle_event, [event, %{}])
+        settle()
+      end)
+
+    assert log =~
+             "The agent of the review of acme/api#1 ended (completed) without its report, " <>
+               "in thread #{thread_id}. Its MCP servers: \"weather: ready\"."
   end
 
   # #3756: a limit that lifted while the plugin was away holds nothing back any more.
