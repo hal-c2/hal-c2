@@ -73,12 +73,40 @@ defmodule HalC2.WakeTest do
     Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :refuse_first, [self()]})
     Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :no_pause, []})
 
-    Wake.deliver(thread_id, %{"text" => "Background command completed"}, instance: "codex")
+    test = self()
+
+    Wake.deliver(thread_id, %{"text" => "Background command completed"},
+      instance: "codex",
+      on_sent: fn -> send(test, :sent) end,
+      on_dropped: fn -> send(test, :dropped) end
+    )
+
     :ok = Wake.drain()
 
     assert_received {:tried, %{"modelSelection" => ^codex}}
     assert_received {:tried, %{"modelSelection" => ^codex}}
     refute_received {:tried, _}
+    assert_received :sent
+    refute_received :sent
+    refute_received :dropped
+  end
+
+  test "a refused wake is dropped once it is no longer wanted", %{thread_id: thread_id} do
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :refuse_first, [self()]})
+    Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :no_pause, []})
+    test = self()
+
+    Wake.deliver(thread_id, %{"text" => "The drive is full"},
+      wanted: fn -> Process.get(:tried) == nil end,
+      on_sent: fn -> send(test, :sent) end,
+      on_dropped: fn -> send(test, :dropped) end
+    )
+
+    :ok = Wake.drain()
+    assert_received {:tried, _}
+    refute_received {:tried, _}
+    assert_received :dropped
+    refute_received :sent
   end
 
   @doc false
@@ -146,11 +174,13 @@ defmodule HalC2.WakeTest do
 
     Wake.deliver(id, %{"text" => "Background command completed"},
       follow_up: true,
+      on_sent: fn -> send(test, :sent) end,
       on_dropped: fn -> send(test, :dropped) end
     )
 
     :ok = Wake.drain()
     assert_received :dropped
+    refute_received :sent
     refute_received {:tried, _}
     assert [%{"id" => "task"}] = StreamState.list(HalC2.Streams.state(caller), "subagent")
   end
