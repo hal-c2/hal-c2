@@ -48,6 +48,20 @@ struct UnderMenu {
     taken: bool,
 }
 
+/// What the window's own Back goes by, for a failure to show: whether a popup
+/// holds its keys (ShellWindow.popupHoldsKeys, the scrim a modal popup shows)
+/// and whether there is a step back under it.
+fn back_state(world: &World) -> String {
+    let Some(root) = crate::phone::root(world.engine()) else {
+        return "no window".into();
+    };
+    ["popupHoldsKeys", "popupOpen", "canStepBack", "routeKind"]
+        .iter()
+        .map(|name| format!("{name}={:?}", world.engine().read_by_name(root, name)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The scenario's thread, with the fields that put it in `state`.
 fn have_state(world: &mut World, title: &str, state: &str) -> Outcome {
     ready(world)?;
@@ -638,12 +652,17 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the app is still in front and the same thread is still the screen under it",
         |world, _, _| {
-            expect!(world.part::<UnderMenu>().taken, "Back left the app");
+            expect!(
+                world.part::<UnderMenu>().taken,
+                "Back left the app: {}",
+                back_state(world)
+            );
             world.sync()?;
             expect!(
                 world.find("threadScreen").is_some() && shown_thread(world) == THREAD,
-                "{THREAD} under the dialog: {}",
-                screen(world)
+                "{THREAD} under the dialog, not {}; the window has {}",
+                screen(world),
+                back_state(world)
             );
             Ok(())
         },
