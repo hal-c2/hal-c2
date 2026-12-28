@@ -1,8 +1,9 @@
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
-  OrchestrationV2ThreadFindMatch,
 } from "@hal-c2/contracts";
+
+import type { FoundMatch } from "./threadView.ts";
 
 // Find in the open thread. The MC finds the text (how many matches the whole thread has, and
 // where one of them is) and the timeline shows the place; this is what the bar knows between
@@ -32,10 +33,7 @@ export interface ThreadFindOptions {
   /** Run once after `ms`; returns the cancel. */
   readonly after: (ms: number, run: () => void) => () => void;
   /** Mark this match of `query` in the timeline, and go to it unless `stay`; null marks none. */
-  readonly show: (
-    match: (OrchestrationV2ThreadFindMatch & { readonly query: string }) | null,
-    stay: boolean,
-  ) => void;
+  readonly show: (match: FoundMatch | null, stay: boolean) => void;
   readonly publish: (state: ThreadFindState | null) => void;
 }
 

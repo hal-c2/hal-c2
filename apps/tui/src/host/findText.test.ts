@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { findAll, wrappedRow } from "./findText.ts";
+import { findAll, findMatch, wrappedRow } from "./findText.ts";
 
 const found = (text: string, query: string) => {
   const matches = findAll(text, query);
@@ -45,13 +45,34 @@ describe("findAll", () => {
   });
 });
 
+describe("findMatch", () => {
+  const lines = ["ab", "", "xab a", "b"];
+
+  it("says which line of the text drawn a match is on", () => {
+    expect(findMatch(lines, "ab", 0)).toEqual({ from: { line: 0, at: 0 }, to: { line: 0, at: 2 } });
+    expect(findMatch(lines, "ab", 1)).toEqual({ from: { line: 2, at: 1 }, to: { line: 2, at: 3 } });
+    // Across a line break.
+    expect(findMatch(lines, "a b", 0)).toEqual({
+      from: { line: 2, at: 4 },
+      to: { line: 3, at: 1 },
+    });
+  });
+
+  it("gives the last match when the MC counts more, and null with none", () => {
+    expect(findMatch(lines, "ab", 7)).toEqual(findMatch(lines, "ab", 1));
+    expect(findMatch(lines, "zz", 0)).toBeNull();
+  });
+});
+
 describe("wrappedRow", () => {
   it("counts the rows long lines wrap to", () => {
-    expect(wrappedRow(["one"], 0, 10)).toBe(0);
-    expect(wrappedRow(["one two three", "four"], 0, 8)).toBe(2);
+    expect(wrappedRow(["one"], { line: 0, at: 0 }, 10)).toBe(0);
+    expect(wrappedRow(["one two three", "four"], { line: 1, at: 0 }, 8)).toBe(2);
     // "one two " then "three".
-    expect(wrappedRow(["one two three"], 7, 8)).toBe(0);
-    expect(wrappedRow(["one two three"], 8, 8)).toBe(1);
-    expect(wrappedRow(["", "", "x"], 0, 8)).toBe(2);
+    expect(wrappedRow(["one two three"], { line: 0, at: 7 }, 8)).toBe(0);
+    expect(wrappedRow(["one two three"], { line: 0, at: 8 }, 8)).toBe(1);
+    // A wide character is two cells.
+    expect(wrappedRow(["日本 日本 x"], { line: 0, at: 6 }, 10)).toBe(1);
+    expect(wrappedRow(["", "", "x"], { line: 2, at: 0 }, 8)).toBe(2);
   });
 });

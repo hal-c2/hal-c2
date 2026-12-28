@@ -75,13 +75,15 @@ import {
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
-  highlightLines,
+  findQuote,
+  highlightSpan,
   withLinkLabels,
   type LinkLabels,
   plainText,
   styled,
   type StyledText,
 } from "./styledText.ts";
+import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The conversation as published under `timeline` (port of MessagesTimeline):
@@ -255,8 +257,21 @@ export interface TimelineItem {
    * clips them, soft-wrapped rows included.
    */
   readonly clip: { readonly from: number; readonly to: number; readonly rows: number } | null;
-  /** The reply a citation led to: the line of it the quote starts on. */
-  readonly cited?: number;
+  /** The message with the mark: the row of it, from its top, the marked text starts on. */
+  readonly marked?: number;
+}
+
+/** What led to a message, marked in it: a citation's quote, or a match of find in thread. */
+export interface TimelineMark {
+  readonly messageId: string;
+  /** Null when the quote is no longer in it. */
+  readonly place: CitedPlace | FoundPlace | null;
+}
+
+/** Match number `occurrence` (from 0) of `query` in the message. */
+export interface FoundPlace {
+  readonly query: string;
+  readonly occurrence: number;
 }
 
 export interface TimelineState {
@@ -326,8 +341,7 @@ export interface TimelineInput {
   readonly threadTitle?: (threadId: string) => string | null;
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
-  /** The reply a citation was followed to, and where the quote is in it, if it still is. */
-  readonly cited?: { readonly messageId: string; readonly place: CitedPlace | null } | null;
+  readonly marked?: TimelineMark | null;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
@@ -431,7 +445,7 @@ const item = (
   width: number,
   lines: ReadonlyArray<TimelineLine>,
   extra: Partial<
-    Pick<TimelineItem, "align" | "boxed" | "marginTop" | "marginBottom" | "clip">
+    Pick<TimelineItem, "align" | "boxed" | "marginTop" | "marginBottom" | "clip" | "marked">
   > = {},
 ): TimelineItem => ({
   key,
@@ -443,6 +457,7 @@ const item = (
   marginBottom: extra.marginBottom ?? 0,
   lines,
   clip: extra.clip ?? null,
+  ...(extra.marked === undefined ? {} : { marked: extra.marked }),
 });
 
 /** Timeline column width inside a pane of `paneWidth` (border + padding = 4). */
@@ -529,7 +544,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
-    cited: input.cited ?? null,
+    marked: input.marked ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
@@ -1029,7 +1044,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
-  readonly cited: NonNullable<TimelineInput["cited"]> | null;
+  readonly marked: TimelineMark | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
@@ -1318,7 +1333,9 @@ function pushFoldable(
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
-    const bodyLines = body === "" ? [] : markdownLines(body, palette, innerWidth);
+    const drawBody = () => markdownLines(body, palette, innerWidth).map(textLine);
+    const { lines: bodyLines, row: markedRow } =
+      body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
     const quoteLines = quotes.map((quote, index) =>
       line(
         styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
@@ -1351,7 +1368,7 @@ function pushFoldable(
         bubbleWidth,
         [
           ...head,
-          ...shown.map(textLine),
+          ...shown,
           ...quoteLines,
           ...(canCollapse
             ? [
@@ -1365,6 +1382,10 @@ function pushFoldable(
           align: "right",
           boxed: true,
           marginTop: 1,
+          // Under the border and what stands above the text.
+          ...(markedRow === null
+            ? {}
+            : { marked: 1 + markedRow + head.reduce((n, l) => n + (l.image?.rows ?? 1), 0) }),
           clip: collapsed
             ? {
                 from: head.length,
@@ -1388,26 +1409,26 @@ function pushFoldable(
   const imageLines = images.flatMap((attachment) => attachmentLines(attachment, width, ctx));
   const meta = ctx.withMeta.has(message.id) && !message.streaming;
   const checkpoint = ctx.checkpointByMessage.get(message.id);
+  const { lines: reply, row: markedRow } = markedLines(message.id, width, ctx, () =>
+    replyLines(message.id, body, message.streaming, ctx),
+  );
   items.push(
     item(
       row.id,
       "message",
       width,
       [
-        ...citedReplyLines(message.id, body, message.streaming, ctx),
+        ...reply,
         ...(imageLines.length > 0 ? [line(styled(chunk(""))), ...imageLines] : []),
         ...(meta ? [replyMetaLine(message, ctx)] : []),
       ],
-      { marginTop: 1, marginBottom: checkpoint ? 0 : 1 },
+      {
+        marginTop: 1,
+        marginBottom: checkpoint ? 0 : 1,
+        ...(markedRow === null ? {} : { marked: markedRow }),
+      },
     ),
   );
-  if (ctx.cited?.messageId === message.id) {
-    const last = items.at(-1)!;
-    const at = last.lines.findIndex((entry) =>
-      entry.text.chunks.some((part) => part.bg === ctx.palette.selectedBg),
-    );
-    items[items.length - 1] = { ...last, cited: Math.max(0, at) };
-  }
   if (checkpoint) {
     items.push(
       item(`files:${message.id}`, "files", width, changedFilesLines(checkpoint, ctx), {
@@ -1489,27 +1510,33 @@ function replyMetaLine(
 }
 
 /**
- * A reply's lines, with the quote a citation led here marked. The reply a citation led to
- * keeps its links' written labels: they are what was quoted.
+ * The lines `draw` gives for a message `width` cells wide, with the mark on it drawn, and the
+ * row of them that is on (null when the mark is on another message). The message with the mark
+ * keeps its links' written labels: they are what was quoted, or found.
  */
-function citedReplyLines(
+function markedLines(
   messageId: string,
-  body: string,
-  streaming: boolean,
+  width: number,
   ctx: RowContext,
-): TimelineLine[] {
-  if (ctx.cited?.messageId !== messageId) return replyLines(messageId, body, streaming, ctx);
-  const lines = withLinkLabels(null, () => replyLines(messageId, body, streaming, ctx));
-  const place = ctx.cited.place;
-  const marked =
+  draw: () => TimelineLine[],
+): { readonly lines: ReadonlyArray<TimelineLine>; readonly row: number | null } {
+  if (ctx.marked?.messageId !== messageId) return { lines: draw(), row: null };
+  const lines = withLinkLabels(null, draw);
+  const { place } = ctx.marked;
+  const plain = lines.map((entry) => plainText(entry.text));
+  const span =
     place &&
-    highlightLines(
-      lines.map((entry) => entry.text),
-      place.needle,
-      place.nth,
-      ctx.palette.selectedBg,
-    );
-  return marked ? lines.map((entry, i) => ({ ...entry, text: marked.lines[i]! })) : lines;
+    ("query" in place
+      ? findMatch(plain, place.query, place.occurrence)
+      : findQuote(plain, place.needle, place.nth));
+  if (!span) return { lines, row: 0 };
+  return {
+    lines: lines.map((entry, index) => {
+      const text = highlightSpan(entry.text, index, span, ctx.palette.selectedBg);
+      return text === entry.text ? entry : { ...entry, text };
+    }),
+    row: wrappedRow(plain, span.from, width),
+  };
 }
 
 /**
@@ -1652,14 +1679,14 @@ function replyLines(
  * The lines a collapsed message mounts: enough to fill its clipped rows
  * (counting soft-wrapped rows), the last one possibly cut by the clip.
  */
-function clipRows(lines: ReadonlyArray<StyledText>, innerWidth: number): StyledText[] {
-  const kept: StyledText[] = [];
+function clipRows(lines: ReadonlyArray<TimelineLine>, innerWidth: number): TimelineLine[] {
+  const kept: TimelineLine[] = [];
   let rows = 0;
-  for (const text of lines) {
+  for (const entry of lines) {
     if (rows >= COLLAPSED_USER_MESSAGE_ROWS) break;
-    const plain = text.chunks.map((part) => part.text).join("");
-    kept.push(text);
-    rows += Math.max(1, Math.ceil(Bun.stringWidth(plain) / Math.max(1, innerWidth)));
+    kept.push(entry);
+    const cells = Bun.stringWidth(plainText(entry.text));
+    rows += Math.max(1, Math.ceil(cells / Math.max(1, innerWidth)));
   }
   return kept;
 }

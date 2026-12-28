@@ -1,4 +1,6 @@
-import { TextBuffer, TextBufferView } from "@opentui/core";
+import { TextBuffer, TextBufferView, type LineInfo } from "@opentui/core";
+
+import type { LinePlace, LineSpan } from "./styledText.ts";
 
 // Where a text found in the open thread is in the text drawn for it. The MC says which of an
 // entry's matches is selected (`orchestration.searchThread`), never an offset: only the client
@@ -87,21 +89,61 @@ export function matchesIn(text: string, query: string): Matches {
   return last.matches;
 }
 
-/** The row `lines` drawn `width` cells wide put column `at` of the last one on, from 0. */
-export function wrappedRow(lines: ReadonlyArray<string>, at: number, width: number): number {
+/**
+ * Match number `occurrence` of `query` in `lines`: the last one when they have fewer, as the MC
+ * counts the text written and a client draws it its own way. Null when they have none.
+ */
+export function findMatch(
+  lines: ReadonlyArray<string>,
+  query: string,
+  occurrence: number,
+): LineSpan | null {
+  const matches = matchesIn(lines.join("\n"), query);
+  if (matches.count === 0) return null;
+  const { from, to } = matches.place(Math.min(occurrence, matches.count - 1));
+  const placeOf = (offset: number) => {
+    let line = 0;
+    let at = offset;
+    while (at > lines[line]!.length) at -= lines[line++]!.length + 1;
+    return { line, at };
+  };
+  return { from: placeOf(from), to: placeOf(to) };
+}
+
+let drawn: {
+  readonly text: string;
+  readonly width: number;
+  readonly rows: Pick<LineInfo, "lineSources" | "lineStartCols">;
+} | null = null;
+
+/** The row a place in `lines` is on when they are drawn `width` cells wide, from 0. */
+export function wrappedRow(
+  lines: ReadonlyArray<string>,
+  { line, at }: LinePlace,
+  width: number,
+): number {
+  const text = lines.join("\n");
+  // Kept like the matches: a step in a long message is another place in the same rows.
+  if (drawn?.text !== text || drawn.width !== width) {
+    drawn = { text, width, rows: wrap(text, width) };
+  }
+  const { lineSources, lineStartCols } = drawn.rows;
+  const column = Bun.stringWidth(lines[line]!.slice(0, at));
+  const first = lineSources.indexOf(line);
+  let row = first;
+  while (lineSources[row + 1] === line && lineStartCols[row + 1]! - lineStartCols[first]! <= column)
+    row += 1;
+  return Math.max(0, row);
+}
+
+function wrap(text: string, width: number): LineInfo {
   const buffer = TextBuffer.create("unicode");
   const view = TextBufferView.create(buffer);
   try {
-    buffer.setText(lines.join("\n"));
+    buffer.setText(text);
     view.setWrapMode("word");
     view.setWrapWidth(Math.max(1, width));
-    const { lineSources, lineStartCols } = view.lineInfo;
-    const first = lineSources.indexOf(lines.length - 1);
-    let row = first;
-    while (row + 1 < lineSources.length && lineStartCols[row + 1]! - lineStartCols[first]! <= at) {
-      row += 1;
-    }
-    return Math.max(0, row);
+    return view.lineInfo;
   } finally {
     view.destroy();
     buffer.destroy();
