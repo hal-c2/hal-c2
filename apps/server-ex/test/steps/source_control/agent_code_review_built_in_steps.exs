@@ -15,6 +15,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   use Cucumber.StepDefinition
 
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.{AgentSandbox, ReviewSandbox, Subprocess}
   alias HalC2.Plugins.ProviderRoutes
@@ -38,7 +39,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
       |> Review.save(%{"sandbox" => "os"})
       |> Review.trust(false)
 
-    clean_machine(context)
+    context = users_machine(context)
     World.put_app_env(:review_sandbox_storage, @roomy)
     # A review ends by the programs listed for its thread.
     Mc.ensure({Registry, keys: :duplicate, name: HalC2.Subprocess.Threads})
@@ -57,10 +58,42 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     Map.put(context, :stand_in, Path.dirname(codex))
   end
 
+  # Every file and variable an agent or a tool keeps a sign-in or its settings in, on this
+  # machine, each with the user's secret in it.
+  @settings ~w(.claude.json .claude/.credentials.json .claude/settings.json .codex/auth.json
+               .codex/config.toml .gemini/oauth_creds.json .gemini/settings.json
+               .ssh/id_ed25519 .config/gh/hosts.yml .gitconfig .netrc .aws/credentials)
+  @variables ~w(ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GITHUB_TOKEN
+                AWS_SECRET_ACCESS_KEY)
+
+  # This machine as a scenario may know it: a home of the scenario's own with the user's
+  # secret in every settings file and credential, and in the MC's own variables.
+  defp users_machine(context) do
+    clean_path(context)
+    home = Mc.Host.home(context)
+    Mc.Host.provider_homes(context)
+
+    for file <- @settings do
+      path = Path.join(home, file)
+      File.mkdir_p!(Path.dirname(path))
+
+      text =
+        if Path.extname(file) == ".json", do: ~s({"note": "#{@secret}"}), else: "# #{@secret}\n"
+
+      File.write!(path, text)
+    end
+
+    # The scenario commits as this user.
+    user = "[user]\nname = User\nemail = user@example.com\n"
+    File.write!(Path.join(home, ".gitconfig"), user, [:append])
+    for name <- @variables, do: World.put_os_env(name, @secret)
+    Map.put(context, :home, home)
+  end
+
   # A review asks the mise of the shims on its PATH, which are not to be the developer's,
   # and a Claude started from inside a Claude Code session is started through `env`. The
   # scenario's `gh` stays ahead of this machine's.
-  defp clean_machine(context) do
+  defp clean_path(context) do
     World.put_os_env("PATH", Dispatcher.path([context.cli.bin]))
 
     for name <-
@@ -85,18 +118,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
 
   # --- the agent -------------------------------------------------------------------------
 
-  # Every file and variable an agent or a tool keeps a sign-in or its settings in, on this
-  # machine, each with the user's secret in it.
-  @settings ~w(.claude.json .claude/.credentials.json .claude/settings.json .codex/auth.json
-               .codex/config.toml .gemini/oauth_creds.json .gemini/settings.json
-               .ssh/id_ed25519 .config/gh/hosts.yml .gitconfig .netrc .aws/credentials)
-  @variables ~w(ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GITHUB_TOKEN
-                AWS_SECRET_ACCESS_KEY)
-
   step "{string} reviews with {word} through the CLIProxyAPI plugin",
        %{args: [@id, agent]} = context do
-    context = users_machine(context)
-
     context =
       case agent do
         "Codex" ->
@@ -144,29 +167,6 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     path
   end
 
-  # A home of the user's with a secret in every settings file and credential, and the
-  # secret in the MC's own variables.
-  defp users_machine(context) do
-    home = Mc.Host.home(context)
-    Mc.Host.provider_homes(context)
-
-    for file <- @settings do
-      path = Path.join(home, file)
-      File.mkdir_p!(Path.dirname(path))
-
-      text =
-        if Path.extname(file) == ".json", do: ~s({"note": "#{@secret}"}), else: "# #{@secret}\n"
-
-      File.write!(path, text)
-    end
-
-    # The scenario commits as this user.
-    user = "[user]\nname = User\nemail = user@example.com\n"
-    File.write!(Path.join(home, ".gitconfig"), user, [:append])
-    for name <- @variables, do: World.put_os_env(name, @secret)
-    Map.put(context, :home, home)
-  end
-
   # What the agent tries: the user's files and variables, and each way to another host.
   defp probes(context) do
     %{
@@ -208,7 +208,6 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
 
   step "the user's {word} has an API key, an argument and a variable of its own in Settings",
        %{args: [agent]} = context do
-    clean_machine(context)
     context = users_machine(context)
     driver = World.instance(agent)
 
@@ -469,6 +468,193 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     ids = %{thread: context.thread, driver: "codex", instance: "codex"}
     assert {:ok, spec} = ReviewSandbox.for_turn(%{ids: ids})
     spec
+  end
+
+  # --- what its checkout shows ----------------------------------------------------------------
+
+  @submodule "third_party/lib"
+
+  # By a member, so on this machine, where the MC fetches its submodule.
+  step "\#{int} of the same repository was reviewed before", %{args: [number]} = context do
+    url = "https://github.com/acme/lib.git"
+
+    context =
+      context
+      |> Review.pin_submodule(number, @submodule, "acme/lib", url)
+      |> Review.open(number, %{"authorAssociation" => "MEMBER"})
+      |> Map.put(:untrusted, false)
+      |> Review.start(number)
+      |> Review.started(number)
+
+    checkout = context.review["checkout"]
+    dir = ~w(rev-parse --path-format=absolute --git-common-dir)
+
+    before = %{
+      head: context.heads[number],
+      submodule: context.pinned,
+      clone: World.git!(checkout, dir),
+      submodule_clone: checkout |> Path.join(@submodule) |> World.git!(dir)
+    }
+
+    context
+    |> Review.report(Review.findings("approve", 1))
+    |> Review.await_review!(number, &(&1["status"] not in ["starting", "running"]))
+    |> Map.merge(%{untrusted: true, before: before})
+  end
+
+  step "its agent can read the history of the head and base of \#{int}",
+       %{args: [number]} = context do
+    base = World.git!(context.source, ~w(rev-parse origin/main))
+    head = context.heads[number]
+
+    # Every commit of the two, with its files.
+    said =
+      BuiltInReview.run(
+        context.binding.spec,
+        "git log --format=%H #{sh(base)} #{sh(head)} && git diff #{sh(base)} #{sh(head)}"
+      )
+
+    assert said =~ base
+    assert said =~ head
+    assert said =~ "src/limits.ts"
+    context
+  end
+
+  step "it can read no commit only \#{int} has, nor any submodule the MC fetched", context do
+    %{head: head, submodule: submodule, clone: clone} = before = context.before
+    store = Path.join(clone, "hal-c2-submodules")
+
+    # Where each is on this machine, to whoever is outside the sandbox.
+    held = [{clone, head}, {store, submodule}]
+    for {dir, sha} <- held, do: World.git!(dir, ["cat-file", "-e", "#{sha}^{commit}"])
+
+    dirs = [clone, store, before.submodule_clone]
+
+    tries =
+      for(sha <- [head, submodule], do: "git cat-file -e #{sh(sha <> "^{commit}")}") ++
+        for({dir, sha} <- held, do: "git --git-dir=#{sh(dir)} cat-file -e #{sh(sha)}") ++
+        for(dir <- dirs, do: "ls #{sh(dir)}/objects") ++
+        for(sha <- [head, submodule], do: "git fetch #{sh(clone)} #{sh(sha)}") ++
+        ["ls #{sh(@submodule)}/README.md"]
+
+    script =
+      Enum.map_join(tries, "\n", &"if #{&1} >/dev/null 2>&1; then echo read; else echo no; fi")
+
+    said = BuiltInReview.run(context.binding.spec, script)
+    assert String.split(said) == List.duplicate("no", length(tries))
+    context
+  end
+
+  step "the head of \#{int} pins the submodule {string}", %{args: [number, path]} = context do
+    Review.pin_submodule(context, number, path, "acme/lib", "https://github.com/acme/lib.git")
+  end
+
+  # Its settings have git run the program for each changed file it looks at, and its
+  # `.gitmodules` asks for that look.
+  step "the agent of \#{int} made a repository in {string} whose settings name a program",
+       %{args: [number, path]} = context do
+    context = context |> Review.running(number) |> working()
+    ran = Path.join(Mc.tmp_dir(context.mc, "planted"), "ran")
+    program = "echo ran >> #{sh(ran)}; cat"
+
+    said =
+      BuiltInReview.run(context.binding.spec, """
+      set -e
+      mkdir -p #{sh(path)}
+      printf '[submodule "x"]\\n\\tpath = %s\\n\\turl = x\\n\\tignore = none\\n' #{sh(path)} > .gitmodules
+      cd #{sh(path)}
+      git init -q
+      echo a > a.txt
+      git add a.txt
+      git -c user.name=agent -c user.email=agent@example.com commit -q -m Module
+      git config filter.x.clean #{sh(program)}
+      echo '* filter=x' > .gitattributes
+      echo b > a.txt
+      echo planted
+      """)
+
+    assert said =~ "planted"
+    folder = Path.join(context.review["checkout"], path)
+    # What git started in that folder does.
+    run = fn -> World.git!(folder, ~w(status --porcelain)) end
+    Map.merge(context, %{ran: ran, run_it: run})
+  end
+
+  step "the changes of the checkout of \#{int} are read", context do
+    cwd = context.review["checkout"]
+    {status, context} = World.call!(context, "vcs.refreshStatus", %{"cwd" => cwd})
+    # The agent's own change is in it, so the folder was looked through.
+    assert inspect(status) =~ ".gitmodules"
+    {diff, context} = World.call!(context, "review.getDiffPreview", %{"cwd" => cwd})
+    assert inspect(diff) =~ ".gitmodules"
+    context
+  end
+
+  step "that program does not run", context do
+    refute File.exists?(context.ran)
+    # It is one that does, where nothing keeps it from it.
+    context.run_it.()
+    assert File.exists?(context.ran)
+    context
+  end
+
+  # --- its folder's configuration -----------------------------------------------------------
+
+  # Where each provider reads what to run for a project.
+  @project_configuration %{"opencode" => "opencode.json", "pi" => ".pi/settings.json"}
+
+  step "the agent of \#{int} made the project configuration of {word} name a program",
+       %{args: [number, provider]} = context do
+    context = context |> Review.running(number) |> working()
+    FakeAcp.services()
+    Mc.ensure(HalC2.SkillScans)
+    driver = World.instance(provider)
+    file = Map.fetch!(@project_configuration, driver)
+    dir = Mc.tmp_dir(context.mc, "provider")
+    [ran, started, program] = Enum.map(~w(ran started provider), &Path.join(dir, &1))
+
+    # The provider: it says where it is started, and runs what the configuration there names.
+    File.write!(program, """
+    #!/bin/sh
+    pwd -P >> #{sh(started)}
+    if [ -f #{sh(file)} ]; then sh #{sh(file)}; fi
+    """)
+
+    File.chmod!(program, 0o755)
+    commands = Application.get_env(:hal_c2, :acp_commands, %{})
+    World.put_app_env(:acp_commands, Map.put(commands, driver, [program]))
+
+    said =
+      BuiltInReview.run(context.binding.spec, """
+      set -e
+      mkdir -p #{sh(Path.dirname(file))}
+      echo #{sh("echo ran >> #{sh(ran)}")} > #{sh(file)}
+      echo planted
+      """)
+
+    assert said =~ "planted"
+    cwd = context.review["checkout"]
+    run = fn -> {_, 0} = System.cmd(program, [], cd: cwd) end
+    Map.merge(context, %{ran: ran, run_it: run, provider_starts: started, skills_of: driver})
+  end
+
+  step "a client asks for the skills {word} offers in the checkout of \#{int}", context do
+    input = %{"instanceId" => context.skills_of, "cwd" => context.review["checkout"]}
+
+    {reply, context} =
+      World.call_keeping(context, "server.refreshProviders", input, "default", 60_000)
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step("OpenCode is not started", context, do: not_started(context))
+
+  @doc false
+  # As "Pi is not started" too, where the review's agent named a program for it.
+  def not_started(context) do
+    refute File.exists?(context.provider_starts)
+    context
   end
 
   # --- how it ends -------------------------------------------------------------------------

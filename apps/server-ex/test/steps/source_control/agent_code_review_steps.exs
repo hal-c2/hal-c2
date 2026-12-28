@@ -1280,36 +1280,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   step "the head of \#{int} pins the submodule {string} of {string} behind its newest commit",
        %{args: [number, path, repository]} = context do
-    # The fake GitHub serves every repository from the directory acme/api's remote is in.
-    remotes =
-      context.source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
-
-    bare = Path.join(remotes, "#{repository}.git")
-    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
-    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
-    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
-    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
-    World.commit!(seed, %{"README.md" => "newer\n"}, "Newer")
-    World.git!(seed, ["push", "-q", bare, "main:main"])
-
-    source = context.source
-    World.git!(source, ~w(fetch -q origin))
-    World.git!(source, ~w(checkout -q --detach origin/main))
-
-    File.write!(
-      Path.join(source, ".gitmodules"),
-      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = https://github.com/#{repository}.git\n"
-    )
-
-    World.git!(source, ~w(add .gitmodules))
-    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
-    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
-    head = World.git!(source, ~w(rev-parse HEAD))
-    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
-
-    context
-    |> put_in([:heads, number], head)
-    |> Map.put(:pinned, pinned)
+    pin_submodule(context, number, path, repository, "https://github.com/#{repository}.git")
   end
 
   step "the checkout of \#{int} has {string} at the commit its head pins",
@@ -1328,34 +1299,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   step "the head of \#{int} pins the submodule {string} at an address on a host nothing here uses",
        %{args: [number, path]} = context do
-    remotes =
-      context.source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
-
-    bare = Path.join(remotes, "acme/lib.git")
-    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
-    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
-    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
-    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
-    World.git!(seed, ["push", "-q", bare, "main:main"])
-
-    source = context.source
-    World.git!(source, ~w(fetch -q origin))
-    World.git!(source, ~w(checkout -q --detach origin/main))
-
-    File.write!(
-      Path.join(source, ".gitmodules"),
-      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = https://evil.example/acme/lib.git\n"
-    )
-
-    World.git!(source, ~w(add .gitmodules))
-    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
-    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
-    head = World.git!(source, ~w(rev-parse HEAD))
-    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
-
-    context
-    |> put_in([:heads, number], head)
-    |> Map.put(:pinned, pinned)
+    pin_submodule(context, number, path, "acme/lib", "https://evil.example/acme/lib.git")
   end
 
   step "the checkout of \#{int} has no {string} checked out",
@@ -4795,6 +4739,43 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     head = World.commit!(source, files, "Pull request #{number}")
     World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
     head
+  end
+
+  @doc false
+  # Pushes a head for `number` that pins `path` to a commit of `repository`, behind that
+  # one's newest, under the address `url`. The commit is `context.pinned`.
+  def pin_submodule(context, number, path, repository, url) do
+    source = context.source
+
+    # The fake GitHub serves every repository from the directory acme/api's remote is in.
+    remotes =
+      source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
+
+    bare = Path.join(remotes, "#{repository}.git")
+    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
+    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
+    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
+    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
+    World.commit!(seed, %{"README.md" => "newer\n"}, "Newer")
+    World.git!(seed, ["push", "-q", bare, "main:main"])
+
+    World.git!(source, ~w(fetch -q origin))
+    World.git!(source, ~w(checkout -q --detach origin/main))
+
+    File.write!(
+      Path.join(source, ".gitmodules"),
+      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = #{url}\n"
+    )
+
+    World.git!(source, ~w(add .gitmodules))
+    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
+    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
+    head = World.git!(source, ~w(rev-parse HEAD))
+    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
+
+    context
+    |> put_in([:heads, number], head)
+    |> Map.put(:pinned, pinned)
   end
 
   # Lists `number` as opened by `author`, whom GitHub calls neither a member nor a
