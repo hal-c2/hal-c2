@@ -286,7 +286,8 @@ step("the user clicks the prompt", async (ctx: TurnWorld) => {
 step("the thread list is filtered to {string}", async (ctx: TurnWorld, query: string) => {
   await pressKey(ctx, "Ctrl+F");
   await typeText(ctx, query);
-  await pressKey(ctx, "Enter");
+  // Enter would open the result and end the search; going to the prompt leaves it.
+  await pressKey(ctx, "Ctrl+P");
   await settle();
   expect(hostState(ctx, "mode")).toBe("compose");
   expect(hostState(ctx, "sidebar").filter).toBe(query);
