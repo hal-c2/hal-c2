@@ -386,6 +386,8 @@ export interface ShownItem {
   readonly kind: string;
   readonly align: string;
   readonly boxed: boolean;
+  readonly marginTop: number;
+  readonly marginBottom: number;
   readonly lines: ReadonlyArray<ShownLine>;
   /** The rows a collapsed message is cut to; null when it shows in full. */
   readonly clip: { readonly rows: number } | null;

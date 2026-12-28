@@ -124,12 +124,12 @@ step("the user's two messages are spaced apart as separate messages", async (ctx
   const messages = itemsOf(ctx, "message");
   expect(messages).toHaveLength(3);
   const [first, other, last] = messages;
-  // Each has the space of a message of its own to what stands next to it.
-  const stamp = `stamp:${first!.key.replace(/^message:/, "")}`;
-  const stamps = itemsOf(ctx, "stamp").map(({ key }) => key);
-  expect(stamps).toHaveLength(2);
-  expect(stamps[0]).toContain(stamp.replace(/^stamp:/, ""));
-  expect(between(ctx, stamps[0]!, other!.key)).toBeGreaterThanOrEqual(1);
+  // Each keeps the space of a message of its own above and below, whatever stands there.
+  const stamps = itemsOf(ctx, "stamp");
+  expect(stamps.map(({ key }) => key)).toEqual([first!, last!].map(({ key }) => `stamp:${key}`));
+  expect([first!.marginTop, last!.marginTop]).toEqual([1, 1]);
+  expect(stamps.map(({ marginBottom }) => marginBottom)).toEqual([1, 1]);
+  expect(between(ctx, stamps[0]!.key, other!.key)).toBeGreaterThanOrEqual(1);
   expect(between(ctx, other!.key, last!.key)).toBeGreaterThanOrEqual(1);
   expect(linesOf(last!)).toEqual(["Add tax to the cart"]);
 });
