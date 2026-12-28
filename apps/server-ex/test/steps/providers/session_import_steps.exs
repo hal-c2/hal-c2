@@ -412,8 +412,74 @@ defmodule HalC2.Steps.Providers.SessionImport do
 
     FakeAcp.await_run(context, "completed")
     file = context.pi_session
-    assert [%{"sessionPath" => ^file}] = FakeAcp.received_type(context, "switch_session")
+    argv = for %{"argv" => argv} <- FakeAcp.starts(context), "--session" in argv, do: argv
+    assert [argv] = argv
+    assert ["--session", ^file] = Enum.take(argv, -2)
     assert File.read!(file) =~ "carry on"
+    context
+  end
+
+  # The MC's own home holds a session in every folder too: none of them is this instance's.
+  step "a Pi instance has a custom HOME directory in its environment settings", context do
+    context = context |> homes() |> FakeAcp.install_pi()
+    World.put_os_env("PI_CODING_AGENT_DIR", nil)
+    Map.put(context, :pi_home, dir!(context, "~/work-home"))
+  end
+
+  # Once with each of the folders Pi can be told to keep its sessions in, and by the name
+  # Windows has for the home.
+  step "the MC reads Pi's usage limits or imports Pi sessions for that instance", context do
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Acp.drop("pi-work") end)
+
+    cases = [
+      {"HOME", nil, ".pi/agent/sessions"},
+      {"HOME", {"PI_CODING_AGENT_DIR", "~/agent"}, "agent/sessions"},
+      {"HOME", {"PI_CODING_AGENT_SESSION_DIR", "~/kept"}, "kept"},
+      {"USERPROFILE", nil, ".pi/agent/sessions"}
+    ]
+
+    {imported, context} =
+      for {{home, variable, folder}, n} <- Enum.with_index(cases), reduce: {[], context} do
+        {imported, context} ->
+          own = Path.join(context.pi_home, "#{n}")
+          work = dir!(context, "~/code/own-#{n}")
+          other = dir!(context, "~/code/other-#{n}")
+          said = [pi_entry("a", nil, "user", "Hi")]
+          pi_session(Path.join(own, folder), "own-#{n}", work, said)
+          pi_session(path(context, "~/" <> folder), "other-#{n}", other, said)
+
+          environment =
+            for {name, value} <- [{home, own} | List.wrap(variable)],
+                do: %{"name" => name, "value" => value}
+
+          World.merge_settings(%{
+            "providerInstances" => %{
+              "pi-work" => %{
+                "driver" => "pi",
+                "enabled" => true,
+                "environment" => environment,
+                "config" => %{"binaryPath" => FakeAcp.fake(context, "pi").bin}
+              }
+            }
+          })
+
+          context = World.create_project(context, "own-#{n}", %{"workspaceRoot" => work})
+          {%{"candidates" => found}, context} = World.call!(context, "agentSessions.scan")
+
+          {result, context} =
+            World.call!(context, "agentSessions.import", %{
+              "projectId" => World.project(context, "own-#{n}").id
+            })
+
+          {imported ++ [{Enum.map(found, & &1["title"]), result["importedCount"]}], context}
+      end
+
+    Map.put(context, :pi_imports, imported)
+  end
+
+  step ~s(it resolves "~" paths against the instance's configured HOME rather than the MC's own HOME),
+       context do
+    assert context.pi_imports == for(n <- 0..3, do: {["own-#{n}"], 1})
     context
   end
 

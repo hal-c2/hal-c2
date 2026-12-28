@@ -59,6 +59,29 @@ defmodule HalC2.UsageLimitSources do
   def consume_reset_credit(_), do: source_error("The reset credit request is incomplete.")
 
   @doc """
+  When the usage limit that stopped a turn of `driver`'s `instance` on `model` lifts,
+  for an instance that sends its turns to a plugin's source (a hub pooling accounts):
+  asks the plugins now, in the caller. Nil for an instance on its provider's own
+  endpoint, and when no plugin knows.
+  """
+  @spec limit_reset(String.t(), String.t(), String.t() | nil) :: String.t() | nil
+  def limit_reset(driver, instance, model) do
+    if endpoint = endpoint(driver, instance),
+      do:
+        HalC2.Plugins.usage_limit_reset(%{
+          "driver" => driver,
+          "endpoint" => endpoint,
+          "model" => model
+        })
+  end
+
+  defp endpoint("claudeAgent", instance),
+    do: HalC2.Claude.Provider.env_value(instance, "ANTHROPIC_BASE_URL")
+
+  defp endpoint("codex", instance), do: HalC2.Codex.Provider.custom_base_url(instance)
+  defp endpoint(_driver, _instance), do: nil
+
+  @doc """
   Moves a plain management key left in the legacy core `usageLimitSources`
   (written by hand, or by a build before keys were sealed) into the secret
   store the cliproxyapi plugin's adoption reads, leaving the marker in the

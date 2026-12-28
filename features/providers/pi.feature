@@ -324,7 +324,7 @@ Feature: Pi
     Given Pi is in the middle of a turn
     When the Pi process <ends>
     Then the turn's failure is "Pi <says>"
-    And the MC's log gives the same reason on one line
+    And the MC's log gives how it ended, never what Pi printed
 
     Examples:
       | ends                                                    | says                                   |
@@ -475,11 +475,14 @@ Feature: Pi
       | problem                                          | message                                                  |
       | Pi exits with code 2 before answering            | Pi RPC get_state failed: pi process exited with code 2.  |
 
+    Examples: closed output
+      | problem                                          | message                                                  |
+      | Pi closes its output before answering            | Pi RPC get_state failed: pi process closed stdout.       |
+
     @backlog
-    Examples: deadlines and closed output
+    Examples: deadlines
       | problem                                          | message                                                  |
       | Pi does not answer a request within its deadline | Pi RPC get_state failed: timed out after 15000ms.        |
-      | Pi closes its output before answering            | Pi RPC get_state failed: pi process closed stdout.       |
 
   Scenario: A long Pi failure detail is cut to 200 characters
     When Pi refuses a request with an explanation of 5,000 characters
@@ -490,13 +493,11 @@ Feature: Pi
     When the Pi process exits
     Then every waiting request fails immediately instead of waiting out its deadline
 
-  @backlog
   Scenario: What Pi writes to its error output is never logged
     When Pi writes text to its error output
     Then the logs record only how much was written
     And never the text, which may hold credentials or prompt text
 
-  @backlog
   Scenario Outline: Stopping Pi also stops what its extensions started
     Given the MC runs on <platform>
     And a Pi extension started a helper process
@@ -507,6 +508,10 @@ Feature: Pi
     Examples:
       | platform | manner                                                          |
       | Linux    | Pi is asked to stop and is killed if still alive a second later |
+
+    @backlog
+    Examples: Not yet
+      | platform | manner                                                          |
       | macOS    | Pi is asked to stop and is killed if still alive a second later |
       | Windows  | the whole process tree is ended at once                         |
 
@@ -605,7 +610,10 @@ Feature: Pi
       | an OpenRouter model              | 8,000   | 8,000   |
       | a model from another provider    | 128,000 | 128,000 |
 
-  @backlog
+  # Dropped: upstream #17214 replaced it. Work a Pi extension starts after a turn settled gets a
+  # turn of its own that shows it ("Work a Pi extension starts after a turn settled runs as its
+  # own turn"), so no tool runs unseen, and stopping the session would throw that work away.
+  @dropped
   Scenario: Pi working when no turn is running is stopped
     Given a Pi thread with no turn running
     When Pi starts agent work that HAL-C2 did not ask for
@@ -1026,7 +1034,6 @@ Feature: Pi
     And no child thread is created for them
 
   # Upstream #27521: a tool Pi ran through another tool, such as a script's calls, showed as unrelated work.
-  @backlog
   Scenario: A tool Pi calls through another tool shows under its caller
     Given Pi runs a script that calls two tools
     When the tools start, update and finish
@@ -1075,6 +1082,8 @@ Feature: Pi
     When the user opens a Pi thread with history
     Then the thread fails to start saying "A Pi extension cancelled the session switch"
 
+  # Upstream #23052: only the turn still running cannot be forked; a finished one can be while the
+  # next runs ("A finished Pi turn can be forked while the next turn runs").
   @backlog
   Scenario Outline: Pi refuses a revert or fork it cannot carry out
     Given <situation>
@@ -1086,7 +1095,7 @@ Feature: Pi
       | a Pi turn is running                                  | reverts an earlier turn | Cannot roll back while a Pi turn is active             |
       | the turn to return to was never recorded in Pi's file | reverts to that turn    | Pi rollback target has no captured session-tree entry  |
       | a Pi extension cancels the rewind                     | reverts an earlier turn | A Pi extension cancelled the session fork              |
-      | a Pi turn is running                                  | forks the thread        | Cannot fork while a Pi turn is active                  |
+      | the turn to fork from is still running                | forks from that turn    | Cannot fork from a Pi turn that is still running       |
       | the Pi thread has no session file yet                 | forks the thread        | Pi fork source has no session file                     |
       | the turn to fork from is unknown                      | forks from that turn    | Pi fork target turn is missing                         |
       | the turn to fork from was never recorded in Pi's file | forks from that turn    | Pi fork boundary has no captured session-tree entry    |
@@ -1141,7 +1150,7 @@ Feature: Pi
     And the turn carries on
 
   # Upstream #23901: Pi extensions publish keyed status text, which was thrown away.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: A Pi extension's status shows above the composer
     When a Pi extension sets its status "plan" to "Planning step 2 of 4"
     Then the thread shows "Planning step 2 of 4" above the composer, on the phone in its floating control
@@ -1151,7 +1160,7 @@ Feature: Pi
     Then the status is gone
 
   # Upstream #23901: statuses outlive a failed turn the session can reuse, and go with the session.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Pi extension's status lasts as long as its session
     Given a Pi extension set a status in the thread
     When a turn fails and Pi's session can still be used
@@ -1184,7 +1193,6 @@ Feature: Pi
     When Pi reports no file for the session
     Then the thread fails to start with "get_state returned no persisted sessionFile"
 
-  @backlog
   Scenario: A Pi session that reuses another thread's file is refused
     When Pi reuses the previous thread's file for a new thread
     Then the thread fails to start with "Pi did not create a distinct session file"
@@ -1237,7 +1245,7 @@ Feature: Pi
     And nothing from the discarded conversation appears in the thread afterwards
 
   # Upstream #17220: Pi discovers the optional tools on demand
-  @backlog @mc @plugin-pi
+  @mc @plugin-pi
   Scenario Outline: Pi is offered the HAL-C2 tools the way its version can find them
     Given Pi <version> is installed
     When a Pi thread starts
@@ -1352,7 +1360,7 @@ Feature: Pi
     And the user's next Pi turn still signs in
 
   # Upstream #27397: the thinking picker was blank for a Pi model with levels but no default level.
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @backlog-tui @shared @mobile
   Scenario: Pi's thinking control is named before a level is chosen
     Given a Pi model offers low, high and max thinking without a default level
     When the user picks that model
@@ -1368,14 +1376,12 @@ Feature: Pi
     And "Standard" asks for no tier
     And switching to a model without that tier stops asking for it
   # Upstream #32585: Pi models whose provider id has a slash could not be picked.
-  @backlog
   Scenario: A Pi model whose provider id has a slash can be picked
     Given Pi offers a model from the provider "openrouter/anthropic"
     When the user picks it
     Then the thread runs on it
 
   # Upstream #33982: a steer Pi had queued but not read yet showed as steered.
-  @backlog
   Scenario: A steer Pi has not read yet shows as waiting
     Given Pi is running a long command
     When the user steers it
@@ -1397,7 +1403,6 @@ Feature: Pi
 
   # Upstream #34726: Pi usage and session import expanded "~" against the host process HOME instead
   # of the Pi instance's configured HOME or USERPROFILE.
-  @backlog
   Scenario: Pi usage and session import read the instance's configured home directory
     Given a Pi instance has a custom HOME directory in its environment settings
     When the MC reads Pi's usage limits or imports Pi sessions for that instance
@@ -1410,34 +1415,34 @@ Feature: Pi
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
 
   # Upstream #36586: resumed threads run in the worktree after a handoff.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: Pi resumes in the worktree after a handoff
     Given a thread has moved from its original checkout to a worktree
     When the user resumes the thread with Pi
     Then Pi works in that worktree
 
   # Upstream #36599: async pi-subagents workflow, chain and parallel members show as subagents.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Pi exposes members of asynchronous workflows
     When Pi starts a background workflow, chain or parallel group
     Then the thread shows each member as a subagent
 
   # Upstream #26069: text generation uses the thinking level picked in Settings.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: Pi honours the thinking level for background generation
     Given the project's Pi is at least 0.84.3 and the user saved a thinking level for text generation
     When the MC generates text with Pi
     Then Pi uses the chosen thinking level
 
   # Upstream #26069: text generation uses the thinking level picked in Settings.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: An older Pi cannot change global thinking settings during generation
     Given the configured Pi in the project is older than 0.84.3
     When the user requests text generation with a saved thinking level
     Then generation is refused with a request to update Pi
 
   # Upstream #36429: a Pi shell command records only its start and final output.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: A Pi shell command records only its start and final output
     Given a running Pi command produces many partial updates
     When the command finishes
@@ -1450,14 +1455,13 @@ Feature: Pi
     Then each command inherits its own thread identifier in the environment
 
   # Upstream #32321: recognize OmO's builtin tool search.
-  @backlog
   Scenario: OmO can find optional tools through its built-in search
     Given OmO identifies its built-in search as "<builtin:tool-search>"
     When a Pi agent searches for browser tools
     Then the available preview tools appear in the results
 
   # Upstream #28557: model list loads when the server's folder has a project MCP config.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: Pi model discovery ignores project MCP prompts
     Given the MC started in a folder with an unapproved project MCP configuration
     When the user lists Pi models
@@ -1471,7 +1475,7 @@ Feature: Pi
     Then the run settles cleanly instead of remaining in the Running state
 
   # Upstream #24110: Pi text generation runs with --no-extensions --no-tools, so models registered only by Pi extensions failed with Model not found when chosen for text generation.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: Extension-only Pi models are excluded from text-generation pickers and dispatch
     Given Pi has a model registered only by an extension or provider package
     When the user opens a text-generation model picker
@@ -1480,7 +1484,7 @@ Feature: Pi
 
   # Upstream #23506: Pi extension info notifications were rendered in the timeline with the
   # orange warning alert style instead of an informational style.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: Pi info notifications render with an informational style rather than as warnings
     Given a Pi extension emits a system notification with level "info"
     When the notification appears in the thread timeline
@@ -1488,7 +1492,6 @@ Feature: Pi
 
   # Upstream #21512: cold-resuming a Pi session spawned a default session and then called
   # switch_session, unnecessarily reloading extensions even when the target session could be attached directly.
-  @backlog
   Scenario: Pi cold-resumes a persisted session directly without reloading extensions
     Given a Pi thread has a persisted session file and needs a cold resume after restart
     When the Pi adapter spawns the session process

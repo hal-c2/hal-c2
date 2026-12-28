@@ -42,4 +42,25 @@ defmodule HalC2.PiMessageTest do
     assert HalC2.Pi.said(@history <> "\n\nWhere were we?", @history) == "Where were we?"
     assert HalC2.Pi.said("please $review this", nil) == "please $review this"
   end
+
+  # A provider's id can hold a slash (upstream's "anthropic/claude"), as a model's can.
+  test "a model's slug names the provider and id Pi lists it under" do
+    lists = fn models -> fn -> {:ok, %{"models" => models}} end end
+    model = &%{"provider" => &1, "id" => &2}
+    unasked = fn -> flunk("Pi was asked for its models") end
+
+    assert HalC2.Pi.model_ref("openai/gpt", unasked) == {"openai", "gpt"}
+
+    slug = "open/router/some/model"
+    listed = lists.([model.("open", "other"), model.("open/router", "some/model")])
+    assert HalC2.Pi.model_ref(slug, listed) == {"open/router", "some/model"}
+
+    # Not listed, or Pi cannot say: the provider is what precedes the first slash.
+    first = {"open", "router/some/model"}
+    assert HalC2.Pi.model_ref(slug, lists.([])) == first
+    assert HalC2.Pi.model_ref(slug, fn -> {:error, :closed} end) == first
+
+    for none <- ["default", "", "/model", "provider/"],
+        do: assert(HalC2.Pi.model_ref(none, unasked) == nil)
+  end
 end
