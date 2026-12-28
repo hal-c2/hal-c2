@@ -376,11 +376,11 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def next_state(state, _result, {:call, _, :switch, [agent]}),
     do: task_checked(%{state | agent: agent})
 
-  # Settling the subagent withdraws its resume until it is unsettled, which is too late
-  # for the task.
+  # Settling the subagent gives up its resume for good (upstream #28360), and with it the
+  # task, though it is unsettled again.
   def next_state(state, _result, {:call, _, :wake, [how]}) do
     state = snoozed(state, nil)
-    if how == :settle, do: task_ended(state, :failed), else: state
+    if how == :settle, do: task_ended(disarmed(state), :failed), else: state
   end
 
   def next_state(state, _result, {:call, _, :snooze_by_hand, []}), do: snoozed(state, :hand)
@@ -431,6 +431,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # standing choice asked for is over, and its resume stands.
   defp snoozed(state, wake),
     do: %{state | wake: wake, armed: state.armed && %{state.armed | snooze: false}}
+
+  defp disarmed(state), do: %{state | armed: state.armed && %{state.armed | auto: false}}
 
   defp resumed(state),
     do: task_ended(%{state | limited: false, wake: nil, sent: state.sent + 1}, :completed)

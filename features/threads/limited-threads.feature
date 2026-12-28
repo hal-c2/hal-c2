@@ -532,7 +532,7 @@ Feature: Threads stopped by a usage limit
     And "Port tests" is no longer snoozed
 
   # Upstream #36238: a limited thread with no known reset can be snoozed manually.
-  @backlog-desktop @backlog-mobile @backlog-mc @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A limited thread with no known reset can be snoozed manually
     Given a usage limit with no reset time holds a queued follow-up
     When the user snoozes the thread for an hour

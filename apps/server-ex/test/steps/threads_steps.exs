@@ -3486,6 +3486,67 @@ defmodule HalC2.Steps.Threads do
     Map.merge(context, %{limit_reset: reset, limit_time: time, current: thread, held: text})
   end
 
+  # As above, the stop lets the queue run, and the limit holds what was queued behind it.
+  step "a usage limit with no reset time holds a queued follow-up", context do
+    thread = World.current(context)
+    id = World.thread_id(context, thread)
+    {{:ok, _}, context} = World.send_message(context, thread, "wait for it")
+
+    World.await_thread(
+      context,
+      thread,
+      &Enum.any?(HalC2.StreamState.list(&1, "run"), fn run -> run["status"] == "running" end)
+    )
+
+    {{:ok, _}, context} = World.send_message(context, thread, "usage limit until unknown")
+    {{:ok, _}, context} = World.send_message(context, thread, "and then this")
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => id,
+        "holdQueue" => false
+      })
+
+    World.await_runs(context, thread, ["interrupted", "failed", "queued"])
+    assert [{"and then this", %{"queueHeld" => true}}] = World.queued(context, thread)
+    row = World.await_row(id, &(&1["lastErrorClass"] == "usage_limit"))
+    assert row["usageLimitResetAt"] == nil
+    context
+  end
+
+  step "the user snoozes the thread for an hour", context do
+    id = World.thread_id(context, World.current(context))
+
+    until =
+      DateTime.utc_now()
+      |> DateTime.add(1, :hour)
+      |> DateTime.truncate(:millisecond)
+      |> DateTime.to_iso8601()
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.snooze",
+        "threadId" => id,
+        "snoozedUntil" => until
+      })
+
+    Map.merge(context, %{reply: reply, snoozed_for: until})
+  end
+
+  step "the thread is snoozed with the follow-up still queued", context do
+    thread = World.current(context)
+    assert {:ok, _} = context.reply
+    id = World.thread_id(context, thread)
+    row = World.await_row(id, &(&1["snoozedUntil"] == context.snoozed_for))
+    assert Settlement.snoozed?(row, System.os_time(:millisecond))
+    # No reset to wait for: the sweep leaves the follow-up to the user.
+    assert LimitRecovery.sweep() == []
+    assert [{"and then this", %{"queueHeld" => true}}] = World.queued(context, thread)
+    context
+  end
+
   step "the user chooses to snooze {string} until the reset", %{args: [thread]} = context do
     row = World.row(context, thread)
 

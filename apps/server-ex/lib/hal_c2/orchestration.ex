@@ -6450,7 +6450,7 @@ defmodule HalC2.Orchestration do
   defp thread_fields("thread.delete", _, _, at), do: %{"deletedAt" => at}
 
   # Settling is "I'm done with this": it parks the thread, clears its pinned and active
-  # places and ends its snooze (thread.unsnoozed).
+  # places, ends its snooze (thread.unsnoozed) and gives up a limit stop's armed resume.
   # Settling a settled thread again keeps the time it was settled.
   defp thread_fields("thread.settle", command, thread, at) do
     kept =
@@ -6467,6 +6467,7 @@ defmodule HalC2.Orchestration do
       "settleRequest" => nil
     }
     |> Map.merge(snooze_fields(thread, nil, nil))
+    |> drop_armed_resume()
   end
 
   # Turning auto-settle off keeps the thread out of automatic settlement until the user
@@ -6768,6 +6769,13 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # An armed resume would start a run once the thread is unsettled (upstream #28360). The
+  # stop keeps its recovery, so the settings do not arm it anew.
+  defp drop_armed_resume(%{"limitRecovery" => %{} = recovery} = fields),
+    do: %{fields | "limitRecovery" => Map.put(recovery, "autoResume", false)}
+
+  defp drop_armed_resume(fields), do: fields
+
   # The fields of `thread` snoozed until `until`, or awake for nil, by anything but its
   # limit recovery. Either way the recovery's own snooze is over: left on, a later update
   # of the recovery that does not name it would snooze the thread until the reset again.
@@ -6957,8 +6965,9 @@ defmodule HalC2.Orchestration do
   end
 
   # A snoozed thread rests until its wake time, so it must be able to: no approval may be
-  # waiting on the user and no queued run may be about to start. A question waits in the
-  # snoozed thread for its answer (upstream #20058, `Settlement.snoozed?/2`).
+  # waiting on the user and no queued run may be about to start. A held run is not: nothing
+  # starts it by itself. A question waits in the snoozed thread for its answer (upstream
+  # #20058, `Settlement.snoozed?/2`).
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -6972,7 +6981,7 @@ defmodule HalC2.Orchestration do
 
       Enum.any?(
         StreamState.list(state, "run"),
-        &(&1["status"] == "queued" and not agent_run?(state, &1))
+        &(&1["status"] == "queued" and &1["queueHeld"] != true and not agent_run?(state, &1))
       ) ->
         {:error, "Thread #{id} has a queued run and cannot be snoozed."}
 

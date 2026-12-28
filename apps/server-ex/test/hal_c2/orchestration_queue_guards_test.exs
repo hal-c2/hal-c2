@@ -531,10 +531,11 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
 
     # A wake is the last word on the recovery's snooze too: left on, the next update that
     # does not name it snoozed the thread until the reset again.
-    for {how, types} <- [
-          {"waking", ["thread.unsnooze"]},
-          {"pinning", ["thread.pin"]},
-          {"settling and unsettling", ["thread.settle", "thread.unsettle"]}
+    # Settling gives up the resume too, which a wake alone does not.
+    for {how, types, resumes} <- [
+          {"waking", ["thread.unsnooze"], true},
+          {"pinning", ["thread.pin"], true},
+          {"settling and unsettling", ["thread.settle", "thread.unsettle"], false}
         ] do
       test "does not snooze the thread again after #{how} it", %{thread_id: id} do
         {:ok, _} = choose(id, %{"autoResume" => true, "snooze" => true})
@@ -543,7 +544,7 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
         for type <- unquote(types),
             do: {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => id})
 
-        assert %{"autoResume" => true, "snooze" => false} = recovery(id)
+        assert %{"autoResume" => unquote(resumes), "snooze" => false} = recovery(id)
         assert snoozed_until(id) == nil
 
         {:ok, _} = choose(id, %{"autoResume" => true})
@@ -670,6 +671,35 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     {:ok, _} = choose(thread_id, %{"autoResume" => true})
     assert %{"autoResume" => true, "snooze" => false} = recovery(thread_id)
     assert snoozed_until(thread_id) == nil
+  end
+
+  # Nothing starts a held run by itself, so it is not about to start: the thread can sleep
+  # over it, and the run stays queued.
+  test "a held queue does not stand in the way of a snooze", %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    restart(thread_id)
+
+    until = snooze_by_hand(thread_id)
+
+    assert snoozed_until(thread_id) == until
+    assert queue(thread_id) == ["m2"]
+  end
+
+  # Upstream #28360: the armed resume outlived the settle, and unsettling started it.
+  test "settling gives up a limited thread's resume and snooze", %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1", "usage limit m1", "start_immediately")
+    await_statuses(thread_id, ["failed"])
+    {:ok, _} = choose(thread_id, %{"autoResume" => true, "snooze" => true})
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+    assert %{"autoResume" => false, "snooze" => false} = recovery(thread_id)
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsettle", "threadId" => thread_id})
+    assert %{"autoResume" => false} = recovery(thread_id)
+    assert decided(thread_id) == nil
   end
 
   # Found by the orchestration property: the second stop leaves the recovery as it is, and
