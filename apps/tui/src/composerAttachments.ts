@@ -14,13 +14,10 @@ const PREVIEW_MAX_WIDTH = 240;
 const PREVIEW_MAX_HEIGHT = 160;
 
 const IMAGE_EXTENSION_BY_MIME: Readonly<Record<string, string>> = {
-  "image/avif": "avif",
-  "image/bmp": "bmp",
   "image/gif": "gif",
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/svg+xml": "svg",
-  "image/tiff": "tiff",
   "image/webp": "webp",
 };
 
@@ -35,7 +32,8 @@ export type ImageDecoder = (encoded: Uint8Array) => Promise<ImagePreview>;
 export interface ComposerImageAttachment {
   readonly relativePath: string;
   readonly upload: UploadChatImageAttachment;
-  readonly preview: ImagePreview;
+  /** Null for an SVG that cannot be drawn: its file is attached all the same. */
+  readonly preview: ImagePreview | null;
 }
 
 export function imageMimeTypeForPath(relativePath: string): string | null {
@@ -43,7 +41,20 @@ export function imageMimeTypeForPath(relativePath: string): string | null {
 }
 
 export function isSupportedImagePath(relativePath: string): boolean {
-  return imageMimeTypeForPath(relativePath) !== null;
+  return imageMimeTypeForPath(relativePath) !== null && unreadableImage(relativePath) === null;
+}
+
+/**
+ * Why an image is refused whose format no provider reads (TIFF, BMP, AVIF, ICO), told by its
+ * name or its type; null for any other file.
+ */
+export function unreadableImage(path: string, mimeType = ""): string | null {
+  if (
+    !/\.(?:avif|bmp|ico|tiff?)$/i.test(path) &&
+    !/^image\/(?:avif|bmp|tiff|x-icon|vnd\.microsoft\.icon)\b/i.test(mimeType)
+  )
+    return null;
+  return `'${NodePath.win32.basename(path)}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, SVG, or WebP images.`;
 }
 
 function hasUnescapedWhitespace(value: string): boolean {
@@ -115,7 +126,8 @@ export function resolvePastedImagePath(
     // `~other-user` expansion is shell-specific and cannot be resolved safely.
     return null;
   }
-  if (!isSupportedImagePath(candidate)) return null;
+  // One no provider reads is still an image: attaching it says why it is refused.
+  if (!isSupportedImagePath(candidate) && !unreadableImage(candidate)) return null;
 
   if (/\s/u.test(candidate) && !wasQuoted && !wasShellEscaped && !path.isAbsolute(candidate)) {
     return null;
@@ -184,7 +196,7 @@ export function extractPastedImagePath(
     platform === "win32"
       ? /(^|[\s([{])(?:[a-z]:[\\/]|\\\\)(?=\S)/giu
       : /(^|[\s([{])(?:~\/|\/|\.\.?\/)(?=\S)/gu;
-  const extensionPattern = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)(?=$|[\s,;:!?)}\]])/giu;
+  const extensionPattern = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|tiff?|webp)(?=$|[\s,;:!?)}\]])/giu;
 
   for (const startMatch of pastedText.matchAll(pathStartPattern)) {
     const prefixLength = startMatch[1]?.length ?? 0;
@@ -302,8 +314,12 @@ export async function prepareComposerImageBytes(
   const name = relativePath.split(/[\\/]/).at(-1)?.trim() ?? "";
   if (name.length === 0 || name.length > 255) throw new Error("Image filename is invalid.");
 
-  const preview = await decoder(encoded);
   const canonicalMimeType = CHAT_IMAGE_MIME_BY_EXTENSION[extension] ?? mimeType;
+  // The agent reads an SVG as a file, so one no picture can be made of is still worth sending.
+  const preview = await decoder(encoded).catch((error: unknown) => {
+    if (canonicalMimeType === "image/svg+xml") return null;
+    throw error;
+  });
   const base64 = NodeBuffer.Buffer.from(
     encoded.buffer,
     encoded.byteOffset,

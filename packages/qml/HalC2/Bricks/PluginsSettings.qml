@@ -115,8 +115,9 @@ SettingsPage {
                 spacing: Theme.space.md
 
                 Image {
-                    implicitWidth: 32
-                    implicitHeight: 32
+                    objectName: "mcPluginIcon"
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
                     visible: card.plugin.iconUrl.length > 0
                     source: card.plugin.iconUrl
                     sourceSize: Qt.size(64, 64)

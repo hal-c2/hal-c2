@@ -124,6 +124,7 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import {
   ClusterRpcError,
   ClusterSocket,
+  type ClusterSocketOptions,
   type Shape,
   type ShapeFrame,
   type TerminalShape,
@@ -560,14 +561,28 @@ export function makeV3Session(input: {
       // from that stream's offset instead of loading the thread again.
       const resumed = input.resumes?.take(key, request.afterSequence);
       const fold = resumed?.fold ?? new ThreadShapeFold(ThreadId.make(request.threadId));
-      return Stream.callback<OrchestrationV2ThreadStreamItem>((queue) =>
-        Effect.acquireRelease(
+      return Stream.callback<OrchestrationV2ThreadStreamItem, ClusterRpcError>((queue) => {
+        // The fold stopped partway through a frame: the thread loads again from nothing.
+        let unreadable = false;
+        const fail = (message: string, detail: unknown) =>
+          Queue.failCauseUnsafe(queue, Cause.fail(new ClusterRpcError(message, detail)));
+        return Effect.acquireRelease(
           Effect.sync(() => {
             const subscription = socket.subscribeWindow(
               { type: "stream", mc, stream: request.threadId },
               THREAD_WINDOW_ITEMS,
               (frame) => {
-                Queue.offerAllUnsafe(queue, foldThreadFrame(fold, frame));
+                if (unreadable) return;
+                if (frame.t === "error") {
+                  fail(String(frame.reason ?? "The thread is unavailable."), frame);
+                  return;
+                }
+                try {
+                  Queue.offerAllUnsafe(queue, foldThreadFrame(fold, frame));
+                } catch (cause) {
+                  unreadable = true;
+                  fail("The MC sent something this client cannot read.", cause);
+                }
               },
               Number.isInteger(floor) || floor === null ? floor : undefined,
               resumed?.point,
@@ -581,11 +596,11 @@ export function makeV3Session(input: {
                 earlier.delete(request.threadId);
               }
               const point = subscription.resumePoint();
-              if (point !== null) input.resumes?.put(key, fold, point);
+              if (point !== null && !unreadable) input.resumes?.put(key, fold, point);
               subscription.unsubscribe();
             }),
-        ),
-      );
+        );
+      });
     };
 
     // One of the MC's entity streams (a Space, the Spaces index) as its frames.
@@ -957,7 +972,7 @@ export function makeV3Session(input: {
       (_request: object, message, cause) =>
         Schema.decodeUnknownOption(PersistChatAttachmentsError)(
           cause instanceof ClusterRpcError ? cause.detail : undefined,
-        ).pipe(Option.getOrElse(() => new PersistChatAttachmentsError({ message }))),
+        ).pipe(Option.getOrElse(() => new PersistChatAttachmentsError({ message, cause }))),
     );
     const deleteAttachment = forward(
       WS_METHODS.attachmentsDelete,
@@ -1542,6 +1557,8 @@ export function makeV3Session(input: {
           WS_METHODS.deviceList,
           WS_METHODS.deviceConfigure,
           WS_METHODS.deviceTestHost,
+          WS_METHODS.deviceEasAccount,
+          WS_METHODS.deviceSimlockIdentity,
           WS_METHODS.deviceOpen,
           WS_METHODS.deviceClose,
           WS_METHODS.deviceShutdown,
@@ -1776,10 +1793,11 @@ export function makeV3Session(input: {
       callEnvironment: (environmentId, method, payload) =>
         Effect.tryPromise({
           try: () => socket.call(environmentId, method, payload),
+          // The cause tells a caller a lost connection from the MC's own answer.
           catch: (cause) =>
             cause instanceof ClusterRpcError
               ? cause
-              : new ClusterRpcError(String(cause), undefined),
+              : new ClusterRpcError(String(cause), undefined, { cause }),
         }),
       mcMembers,
       subscribeStream,
@@ -1806,7 +1824,7 @@ export const connectV3Session = (
   connection: PreparedConnection,
   resumes?: ThreadResumes,
   shellRows?: ShellRows,
-  pingIntervalMs?: number,
+  keepalive: Pick<ClusterSocketOptions, "pingIntervalMs" | "silentPings"> = {},
 ): Effect.Effect<RpcSession, ConnectionAttemptError, Scope.Scope> =>
   Effect.gen(function* () {
     const hello = yield* Deferred.make<string, ConnectionTransientError>();
@@ -1817,16 +1835,21 @@ export const connectV3Session = (
           new ClusterSocket({
             url: connection.socketUrl,
             reconnect: false,
-            ...(pingIntervalMs === undefined ? {} : { pingIntervalMs }),
+            ...keepalive,
             onStatus: (status) => {
               if (status.connected && status.mc !== null) {
                 Deferred.doneUnsafe(hello, Effect.succeed(status.mc));
                 return;
               }
-              const error = new ConnectionTransientError({
-                reason: "transport",
-                detail: `${connection.label} disconnected.`,
-              });
+              const error = status.silent
+                ? new ConnectionTransientError({
+                    reason: "timeout",
+                    detail: `${connection.label} stopped responding.`,
+                  })
+                : new ConnectionTransientError({
+                    reason: "transport",
+                    detail: `${connection.label} disconnected.`,
+                  });
               Deferred.doneUnsafe(hello, Effect.fail(error));
               Deferred.doneUnsafe(closed, Effect.fail(error));
             },

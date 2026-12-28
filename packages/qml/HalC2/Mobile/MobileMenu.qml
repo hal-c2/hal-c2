@@ -51,7 +51,6 @@ Popup {
 
     objectName: "mobileMenu"
     modal: true
-    // With the keyboard's focus, the system's back closes it.
     focus: true
     x: (parent.width - width) / 2
     y: parent.height - height
@@ -64,6 +63,12 @@ Popup {
     background: MobileSurface {}
     Overlay.modal: Rectangle {
         color: Qt.rgba(0, 0, 0, 0.5)
+    }
+
+    // A popup closes itself on Escape only.
+    SystemBack {
+        active: sheet.opened
+        onInvoked: sheet.close()
     }
 
     contentItem: ListView {

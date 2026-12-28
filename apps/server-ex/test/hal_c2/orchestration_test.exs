@@ -68,6 +68,34 @@ defmodule HalC2.OrchestrationTest do
     thread_id
   end
 
+  # A thread a plugin started for an agent nobody watches, as
+  # `HalC2.Plugins.Host.launch_thread/4` starts one.
+  defp launch_unattended(text, instance, mode \\ "full-access") do
+    thread_id = "thread-#{System.unique_integer([:positive])}"
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+    mark = %{"id" => "reviewer", "kind" => "review", "unattended" => "File the report."}
+
+    {:ok, %{"threadId" => ^thread_id}} =
+      Orchestration.launch_thread(
+        %{
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => thread_id,
+          "projectId" => "project-1",
+          "title" => "Review",
+          "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"},
+          "runtimeMode" => mode,
+          "interactionMode" => "default",
+          "workspaceStrategy" => %{"type" => "root"},
+          "createdBy" => "system",
+          "creationSource" => "server",
+          "initialMessage" => %{"messageId" => "msg-1", "text" => text, "attachments" => []}
+        },
+        plugin: mark
+      )
+
+    thread_id
+  end
+
   # A thread whose run is only recorded (no live runtime ever starts): for
   # paths that decide against stream state, or ask a stand-in in the registry.
   defp recorded_run(run_status, thread_fields \\ %{}) do
@@ -4048,6 +4076,37 @@ defmodule HalC2.OrchestrationTest do
            }
   end
 
+  # A Codex subagent's row shows the command it runs, which ends with the session.
+  test "releasing a dead session leaves its Codex subagent showing no command" do
+    {thread_id, run_id} = recorded_run("completed")
+    :ok = HalC2.Shell.subscribe(self())
+
+    sub = %{
+      "runId" => run_id,
+      "origin" => "provider_native",
+      "driver" => "codex",
+      "status" => "running",
+      "progress" => "mix test"
+    }
+
+    row = Map.merge(sub, %{"id" => "row", "type" => "subagent", "nodeId" => "sub"})
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"subagent", "sub", %{"s" => Map.put(sub, "id", "sub")}},
+        {"turn-item", "row", %{"s" => row}}
+      ])
+
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 1))
+    assert :ok = Orchestration.release_session(thread_id)
+
+    for {kind, id} <- [{"subagent", "sub"}, {"turn-item", "row"}] do
+      ended = StreamState.get(current(thread_id), kind)[id]
+      assert ended["status"] == "interrupted"
+      refute Map.has_key?(ended, "progress")
+    end
+  end
+
   # The release ends the work, so boot has none left to tell the agent of: the release
   # keeps the note its next turn hears.
   test "releasing a dead session tells the next turn what background work ended" do
@@ -5730,6 +5789,64 @@ defmodule HalC2.OrchestrationTest do
         assert StreamState.get(state, "node")[request["nodeId"]]["status"] == "completed"
         assert Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == unquote(told)))
       end
+    end
+
+    # hal-c2/hal-c2#4224: nobody watches a thread a plugin runs unattended, so its
+    # agent's question held the turn up for good.
+    for {instance, told} <- [
+          {"codex",
+           ~s(answered {"color": {"answers": ["Nobody is here to answer. File the report."]}})},
+          {"claudeAgent", "denied"}
+        ] do
+      test "#{instance}: a question nobody is there to answer is refused with what to do instead",
+           %{work: work} do
+        trace = Path.join(work, "claude-trace")
+        claude = Application.get_env(:hal_c2, :claude_command)
+
+        Application.put_env(:hal_c2, :claude_command, [
+          "env",
+          "FAKE_CLAUDE_TRACE=#{trace}" | claude
+        ])
+
+        thread_id = launch_unattended("ask me", unquote(instance))
+        state = await_run(thread_id, "completed")
+
+        assert [%{"status" => "cancelled", "kind" => "user_input"} = request] =
+                 StreamState.list(state, "runtime-request")
+
+        # Nobody gave these answers, so none is recorded.
+        refute Map.has_key?(request, "answers")
+        assert StreamState.get(state, "node")[request["nodeId"]]["status"] == "completed"
+        assert Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == unquote(told)))
+
+        if unquote(instance) == "claudeAgent" do
+          assert File.read!(trace) =~ "Nobody is here to answer. File the report."
+        end
+      end
+    end
+
+    test "a user who writes in a thread nobody watches is asked its questions" do
+      thread_id = launch_unattended("hello", "codex")
+      _ = await_run(thread_id, "completed")
+      {:ok, _} = send_message(thread_id, "m2", "ask me")
+      assert %{"status" => "pending", "id" => request_id} = await_request(thread_id)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "runtime-request.respond",
+          "threadId" => thread_id,
+          "requestId" => request_id,
+          "answers" => %{"color" => "Red"}
+        })
+
+      state = await_statuses(thread_id, ["completed", "completed"])
+      assert [%{"status" => "resolved"}] = StreamState.list(state, "runtime-request")
+    end
+
+    test "an approval is still asked in a thread nobody watches, as its access mode has it" do
+      thread_id = launch_unattended("approve", "codex", "approval-required")
+      assert %{"status" => "pending", "kind" => kind} = await_request(thread_id)
+      assert kind != "user_input"
     end
 
     test "a question is answerable with options or with an answer of the user's own" do

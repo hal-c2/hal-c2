@@ -28,8 +28,10 @@ defmodule HalC2.Orchestration.Wake do
   latest run when it has none. `opts[:message_id]` is the message's id, which is its
   run's (`turn.ids.message`), so the caller can tell that run apart; a new one by
   default. `opts[:origin_run_ids]` are the runs whose work it answers, oldest first
-  (`opts[:origin_run_id]` for one), the latest run when none. `opts[:on_dropped]`
-  runs, in that task, when no wake will be sent: the thread was put away, or every
+  (`opts[:origin_run_id]` for one), the latest run when none. In that task,
+  `opts[:wanted]` is asked before each try and drops the wake by answering false,
+  `opts[:on_sent]` runs once the engine has taken the wake, and `opts[:on_dropped]`
+  when no wake will be sent: the thread was put away, it is not wanted any more, or every
   try failed.
 
   `opts[:follow_up]` is for a provider that does not say what it left running, so a
@@ -48,6 +50,8 @@ defmodule HalC2.Orchestration.Wake do
         (opts[:origin_run_ids] || [opts[:origin_run_id]])
         |> Enum.filter(&is_binary/1)
         |> Enum.uniq(),
+      wanted: Keyword.get(opts, :wanted, fn -> true end),
+      on_sent: Keyword.get(opts, :on_sent, fn -> :ok end),
       on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end)
     }
 
@@ -120,10 +124,12 @@ defmodule HalC2.Orchestration.Wake do
     kind, reason -> {:exit, {kind, reason}}
   end
 
+  # Only a test runs without a `Wake`: what it starts then stops with its streams, so that
+  # none of it reaches the next test.
   defp start(run) do
     if Process.whereis(__MODULE__),
       do: Task.Supervisor.start_child(__MODULE__, run),
-      else: Task.start(run)
+      else: HalC2.Streams.Tasks.start(run)
   end
 
   @doc "How long to wait before try `attempt + 1`, for the `attempt`th failure (from 0)."
@@ -155,6 +161,7 @@ defmodule HalC2.Orchestration.Wake do
   catch
     # The wake matters more than its task, and a message that did go out is not sent twice.
     kind, reason ->
+      HalC2.Git.exit_if_stopped()
       Logger.warning("wake of #{wake.thread_id} is no task: #{inspect({kind, reason})}")
       send_wake(wake, 0)
   end
@@ -210,13 +217,16 @@ defmodule HalC2.Orchestration.Wake do
         |> with_origin_runs(origin_run_ids)
         |> with_flow_origin(stream, origin_run_ids, thread_id)
 
-      case dispatch(command) do
-        {:ok, _} = sent -> sent
+      case wake.wanted.() && dispatch(command) do
+        false -> drop(wake, "it is not wanted any more")
+        {:ok, _} = sent -> tap(sent, fn _ -> wake.on_sent.() end)
         {:error, reason} -> retry(unsteered(wake), attempt, reason)
       end
     end
   catch
-    kind, reason -> retry(wake, attempt, {kind, reason})
+    kind, reason ->
+      HalC2.Git.exit_if_stopped()
+      retry(wake, attempt, {kind, reason})
   end
 
   # A wake steered into a run that would not take it (the user is stopping it) waits

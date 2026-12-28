@@ -706,7 +706,7 @@ Feature: Claude
     And the same marker reads "Context compacted" with the token counts when it ends
 
   # Upstream #24176: on Linux with TMPDIR set, a running Bash command's output was looked for under /tmp and showed only once it finished.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A running Claude command shows its output on Linux when TMPDIR is set
     Given the MC runs on Linux with TMPDIR set to a folder other than "/tmp"
     And Claude is running a foreground Bash command that prints as it goes
@@ -1045,7 +1045,7 @@ Feature: Claude
 
   # Upstream #28643: after the task's output file was rewritten, half a character left from the
   # last read turned the new output's first character into "�".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A background task's output that is rewritten starts cleanly
     Given Claude runs a long command as a background task whose last output ended with "é"
     When the task's output file is truncated and written again from "Ready"
@@ -1746,14 +1746,14 @@ Feature: Claude
     Then the subagent stays completed with "3 files"
 
   # Upstream #20856: workflow members stream their thinking and tool calls into their threads
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude workflow member's thread shows its work in order
     Given a Claude workflow is running with an agent "researcher"
     When "researcher" thinks, calls tools and replies
     Then the thread of "researcher" shows its thinking, its tool calls with their results and its replies in the order they happened
 
   # Upstream #20856: a member's tool call still open when it settles is marked interrupted
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A workflow member's tool call left open when it finishes is marked interrupted
     Given the Claude workflow agent "researcher" has a tool call that has not returned
     When "researcher" finishes
@@ -2379,7 +2379,7 @@ Feature: Claude
     Then both blocks show as collapsed thoughts with the tool calls
     And neither shows as text addressed to the user
 
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Claude skill calls show the skill name
     When Claude calls a skill
     Then the row reads "Skill: <name>"
@@ -2960,7 +2960,7 @@ Feature: Claude
 
   # Upstream #23804: Claude refuses full access when run as root, and the turn said only "Provider
   # turn failed."
-  @backlog @priority-low
+  @priority-low
   Scenario: A Claude turn refused full access as root says why
     Given the MC runs as root on Linux
     When the user sends a message in a Claude thread in full access
@@ -3032,7 +3032,7 @@ Feature: Claude
     And a Stop hook warning or one that stops the agent continuing is still shown
   # Upstream #17042: a Claude subagent whose agent definition sets its own effort showed the
   # parent's effort, which it might never use.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude subagent shows only an effort it was started with or reported
     Given the agent of "t1" starts a Claude subagent whose agent definition sets its own effort
     And "t1" runs with effort "high"
@@ -3049,7 +3049,7 @@ Feature: Claude
 
   # Upstream #23629: with a maximum effort set in Claude Code's own settings, the composer still
   # offered and showed Max while the turn ran at the lower level.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Effort levels above Claude Code's own maximum are marked as capped
     Given Claude Code's own settings cap the effort at "xhigh"
     When the user opens the effort choices for a Claude model
@@ -3070,7 +3070,7 @@ Feature: Claude
 
   # Upstream #26649: "~" in the --settings and --append-system-prompt-file launch arguments was
   # read as a folder of the project, so the first message failed.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's settings and prompt file launch arguments expand "~"
     Given Claude's launch arguments are "--settings ~/.claude/settings.json"
     When the user sends the first message in a project
@@ -3078,7 +3078,7 @@ Feature: Claude
 
   # Upstream #23648: a thread whose Claude scheduled its own wakeup and ended the turn left
   # Working as if done.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude thread waiting on a wakeup it scheduled stays working
     Given Claude scheduled a wakeup in ten minutes and ended its turn
     Then the thread is still shown as working
@@ -3109,7 +3109,7 @@ Feature: Claude
 
   # Upstream #33246: after a command printed a lot between reads, its live output started with a
   # broken character.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Live output of a noisy Claude command starts on a whole character
     Given a Claude command prints more than 256 KiB of text with accented letters between two reads
     When the user opens the command's details while it runs
@@ -3217,7 +3217,7 @@ Feature: Claude
     Then the summary reads "All tests pass." without the leading tools-used note
   # Upstream #34848: context: fork skills never stream their assistant frames, so the MC now reads
   # the finished subagent transcript on turn result to record the model it ran on.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude forked skill records the model it ran on from its subagent transcript
     Given a Claude turn ran a forked skill whose subagent transcript records the model it used
     When the turn finishes
@@ -3289,20 +3289,20 @@ Feature: Claude
     Then the compaction marker uses the 150000 token window
 
   # Upstream #26668: Claude background commands show how long they have run.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude background commands show elapsed time
     When the user checks a command Claude is running in the background
     Then the user sees how long it has been running
 
   # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: An explicit Claude compaction window overrides the environment
     Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user sets Auto-compact after to 180000 and starts Claude
     Then Claude and the context meter both use 180000 tokens
 
   # Upstream #23831: show self-resumed Claude subagents as running.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A Claude subagent can resume while its parent is idle
     Given a background subagent reported completion while waiting
     When Claude resumes it under its original task while the parent is idle
@@ -3311,8 +3311,8 @@ Feature: Claude
 
   # Upstream #36526: resume stopped provider threads natively. Claude starts again on its
   # saved session, at the last entry before the markers the stop left
-  # (hal-c2/hal-c2#2717). Desktop and mobile offer Resume; neither has run this scenario yet.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  # (hal-c2/hal-c2#2717). Desktop and mobile offer Resume.
+  @shared @priority-high
   Scenario: Claude resumes a stopped thread from its last valid entry
     When the user resumes an interrupted Claude turn whose input was accepted
     Then Claude continues from the last valid history entry without interruption markers or another user message
@@ -3339,7 +3339,7 @@ Feature: Claude
     Then the resume fails, asking for a message to continue
 
   # Upstream #36569: background subagents stop running when their Claude session is released.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Releasing a Claude session ends its background subagents
     When the MC releases a Claude session with background subagents still running
     Then the thread shows those subagents as interrupted
@@ -3351,7 +3351,7 @@ Feature: Claude
     Then the thread shows those subagents as interrupted
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude subagents show their own reasoning effort
     Given a Claude subagent uses a different effort from its parent without an explicit effort in the Agent call
     When the user inspects the completed subagent
@@ -3371,14 +3371,14 @@ Feature: Claude
     Then the pool's cooldown ends in 5 minutes
 
   # Upstream #26732: include managed Claude skills in the skill menu.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Managed Claude skills take precedence
     Given Claude's system skills include a skill also defined by the user and project
     When the user chooses that skill in the composer
     Then the managed version is offered and used
 
   # Upstream #28024: honor custom Claude thinking choices.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Custom Claude models honour explicit thinking choices
     Given a custom Claude model is absent from the model catalogue
     When the user explicitly enables or disables thinking
@@ -3386,9 +3386,8 @@ Feature: Claude
 
   # Upstream #36384: Claude can show a full draft before asking a question.
   # The MC shows the draft as Claude's own assistant message, which the clients already
-  # render as Markdown in the timeline above the question card; their runners have no
-  # steps for it yet.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile
+  # render as Markdown in the timeline above the question card.
+  @mc @shared @priority-high
   Scenario: Claude can show a full draft before asking a question
     Given Claude has a Markdown draft the user needs to review during a turn
     When Claude sends it with send_to_user before asking a question
@@ -3402,7 +3401,7 @@ Feature: Claude
     Then the parent stays asleep and its task stays open
 
   # Upstream #37019: show monitor commands in background work details.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude monitor keeps its launch command
     Given Claude started a monitor with a description and a shell command
     When the user inspects its background work after newer monitors finish
@@ -3430,7 +3429,7 @@ Feature: Claude
     Then it can display the structured data without waiting for the missing image
 
   # Upstream #34775: rename the native session when the thread title changes.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A changed thread title reaches the native Claude session
     Given the user renamed a thread with an existing Claude session
     When the next turn starts
@@ -3451,7 +3450,7 @@ Feature: Claude
     Then the new provider starts without requiring a force stop
 
   # Upstream #36879: Claude /rename now retitles the T3 thread.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A successful Claude rename updates the thread title
     When Claude confirms "/rename Fix checkout" in the current thread
     Then the thread is titled "Fix checkout"

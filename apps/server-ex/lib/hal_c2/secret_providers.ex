@@ -12,8 +12,8 @@ defmodule HalC2.SecretProviders do
       value;
     * a credential a plugin keeps through `HalC2.Plugins.Host.secret_references/3`, by
       the plugin's own name for it, in its entry's `secretReferences`;
-    * the token of a source control host, as its `"secret"`
-      (`HalC2.SourceControl.HostTokens`).
+    * the token of a source control host or a device host, as its `"secret"`
+      (`HalC2.SourceControl.HostTokens`, `HalC2.Devices.HostTokens`).
 
   `HalC2.SecretResolver` reads the references; this module only checks and shapes the
   settings document. Only kinds this MC knows can be saved, and a kind it does not know
@@ -44,10 +44,10 @@ defmodule HalC2.SecretProviders do
   built-in instance (whose id is the driver's). One a plugin keeps is
   `{{:plugin, plugin id}, reference}`, left out while the plugin is turned off, so
   nothing asks a vault for what nobody reads. A source control host's is
-  `{{:source_control, host}, reference}`.
+  `{{:source_control, host}, reference}`, and a device host's `{{:device, id}, reference}`.
   """
   @spec references(map) :: [
-          {String.t() | {:plugin | :source_control, String.t()}, secret_reference}
+          {String.t() | {:plugin | :source_control | :device, String.t()}, secret_reference}
         ]
   def references(settings) do
     instances =
@@ -68,7 +68,8 @@ defmodule HalC2.SecretProviders do
           reference?(value),
           do: {{:plugin, id}, value}
 
-    Enum.uniq(instances ++ drivers ++ plugins ++ HostTokens.references(settings))
+    hosts = HostTokens.references(settings) ++ HalC2.Devices.HostTokens.references(settings)
+    Enum.uniq(instances ++ drivers ++ plugins ++ hosts)
   end
 
   @doc """
@@ -116,6 +117,32 @@ defmodule HalC2.SecretProviders do
   end
 
   @doc """
+  Why `reference` cannot be read as written, or nil when it can: it is not a reference,
+  its provider is gone or of a kind this MC cannot read, or the reference is not one
+  that kind takes. For a reference the user gives outside settings, which `validate/1`
+  never sees (a secret card answered with one, `HalC2.Orchestration.SecretRequests`).
+  """
+  @spec reference_issue(map, term) :: String.t() | nil
+  def reference_issue(settings, reference) do
+    providers = map(settings["secretProviders"])
+
+    cond do
+      not reference?(reference) ->
+        "A secret reference needs the provider to read it from and the reference itself."
+
+      error = reference_error(providers, reference) ->
+        error
+
+      source(settings, reference) == nil ->
+        "The secret provider \"#{label(settings, reference["provider"])}\" is of a kind " <>
+          "this MC cannot read."
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
   What `reference` is read with: its provider's kind and config, or nil when the
   provider is gone or of a kind this MC cannot read.
   """
@@ -133,7 +160,7 @@ defmodule HalC2.SecretProviders do
   The settings a client sees: a provider of a kind this MC does not know keeps its
   config here, and a variable that reads from a secret provider is sensitive whatever
   the file says, so its row offers the reference rather than a blank value. Of a source
-  control host's token it says only that one is saved, or its reference, and of a
+  control or device host's token it says only that one is saved, or its reference, and of a
   provider's secret setting the same (`HalC2.ProviderSecrets.client_view/1`).
   """
   def client_view(settings) when is_map(settings) do
@@ -149,6 +176,7 @@ defmodule HalC2.SecretProviders do
     end)
     |> sensitive_references()
     |> HostTokens.client_view()
+    |> HalC2.Devices.HostTokens.client_view()
     |> HalC2.ProviderSecrets.client_view()
   end
 
@@ -159,7 +187,7 @@ defmodule HalC2.SecretProviders do
   an unknown kind that came back without its config (`client_view/1` kept it) gets it
   back, a reference variable is made sensitive, and the fields that read from a provider
   the write removes are cleared: a variable is dropped, a config field unset, a plugin's
-  reference forgotten. A source control host keeps its reference and says it cannot be
+  reference forgotten. A source control or device host keeps its reference and says it cannot be
   read: without it the host would go on with whichever other login there is.
   """
   def store(next, current) do
@@ -330,8 +358,10 @@ defmodule HalC2.SecretProviders do
       %{} ->
         nil
 
+      # Never the reference: it may be part of a secret card's answer, which is recorded
+      # nowhere, and a refusal is traced.
       _ ->
-        "No secret provider \"#{provider}\" is set up to read #{inspect(reference)} from."
+        "No secret provider \"#{provider}\" is set up to read this reference from."
     end
   end
 

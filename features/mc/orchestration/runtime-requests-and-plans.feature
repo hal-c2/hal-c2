@@ -47,7 +47,9 @@ Feature: Approvals, questions and plans
     Then the request is resolved with decision accept
     And the approval item is completed
 
-  # Codex has no "always"; both servers send it acceptForSession instead.
+  # Codex is told to accept a command once even when the user allows it for longer: it would
+  # keep an acceptForSession past the access mode the user gave it in, and could not be told
+  # to forget. HAL-C2 remembers the allowance (providers/permission-modes.feature).
   @mc
   Scenario Outline: Every approval decision reaches the provider
     Given the provider asked for approval of a command
@@ -58,8 +60,8 @@ Feature: Approvals, questions and plans
     Examples:
       | decision         | received         |
       | accept           | accept           |
-      | acceptForSession | acceptForSession |
-      | acceptAlways     | acceptForSession |
+      | acceptForSession | accept           |
+      | acceptAlways     | accept           |
       | decline          | decline          |
       | cancel           | cancel           |
 
@@ -320,7 +322,7 @@ Feature: Approvals, questions and plans
     When the MC restarts
     Then the question is closed by the message rather than answered
 
-  @backlog @mc
+  @mc
   Scenario Outline: A request left pending when its provider session closes says why
     Given the provider asked for approval of a command
     When the provider session of "t1" <ends>
@@ -451,7 +453,7 @@ Feature: Approvals, questions and plans
 
   # Upstream #33535: detaching a thread's session left its approval request pending, so a later
   # answer went to a session that no longer existed.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Detaching a session cancels its pending approval
     Given the agent is waiting for the user to approve a command
     When the thread's provider session is detached

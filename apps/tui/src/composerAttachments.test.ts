@@ -12,6 +12,7 @@ import {
   removePromptLines,
   replacePromptLines,
   resolvePastedImagePath,
+  unreadableImage,
 } from "./composerAttachments.ts";
 
 const PNG_BASE64 =
@@ -24,6 +25,25 @@ describe("composer image attachments", () => {
     expect(imageExtensionForMimeType("image/png")).toBe("png");
     expect(imageExtensionForMimeType("image/jpeg;charset=binary")).toBe("jpg");
     expect(isSupportedImagePath("README.md")).toBe(false);
+  });
+
+  it("refuses the formats no provider reads by name or type, and still takes an SVG", () => {
+    for (const name of ["scan.tiff", "scan.TIF", "old.bmp", "photo.avif", "favicon.ico"]) {
+      expect(isSupportedImagePath(name)).toBe(false);
+      expect(unreadableImage(`docs/${name}`)).toBe(
+        `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, SVG, or WebP images.`,
+      );
+    }
+    expect(unreadableImage("clipboard image", "image/x-icon")).toContain("'clipboard image'");
+    for (const name of ["diagram.svg", "bug.png", "tiff.md"])
+      expect(unreadableImage(name)).toBeNull();
+    // Pasted, one is recognised, so the user is told why it is not attached.
+    expect(extractPastedImagePath("look at ~/scan.tiff please", "/w", "/home/me", "linux")).toEqual(
+      {
+        imagePath: "/home/me/scan.tiff",
+        remainingText: "look at please",
+      },
+    );
   });
 
   it("Given a terminal path paste, when it identifies a workspace image, then it resolves a safe relative path", () => {

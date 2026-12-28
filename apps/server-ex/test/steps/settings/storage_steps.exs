@@ -169,7 +169,7 @@ defmodule HalC2.Steps.Settings.Storage do
         File.write!(Path.join(nested, "fix.txt"), "unpushed\n")
         World.git!(nested, ~w(add fix.txt))
         World.git!(nested, ~w(commit -q -m fix))
-        Map.put(context, :expected_reason, "Has a nested repository (deps/)")
+        Map.put(context, :expected_reason, "Has a nested repository (deps/lib/)")
     end
   end
 
@@ -482,8 +482,9 @@ defmodule HalC2.Steps.Settings.Storage do
   end
 
   step "the user sends the thread a new message", context do
-    context = World.socket_message(context, "settled work", "One more thing")
-    World.await_run(context, "settled work", &(&1["status"] == "completed"))
+    title = context.worktree.thread
+    context = World.socket_message(context, title, "One more thing")
+    World.await_run(context, title, &(&1["status"] == "completed"))
     context
   end
 
@@ -491,7 +492,7 @@ defmodule HalC2.Steps.Settings.Storage do
     %{path: path, branch: branch} = context.worktree
     assert File.dir?(path)
     assert World.git!(path, ~w(rev-parse --abbrev-ref HEAD)) == branch
-    assert World.thread(context, "settled work")["worktreePath"] == path
+    assert World.thread(context, context.worktree.thread)["worktreePath"] == path
     context
   end
 
@@ -2218,7 +2219,255 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # --- merged branches ---------------------------------------------------------------
+
+  step ~r/^the user turned on deleting merged (?<what>branches|worktrees and merged branches)$/,
+       %{args: [what]} = context do
+    worktrees = if what == "branches", do: %{}, else: %{"worktreeOnMerge" => true}
+    rules = Map.put(worktrees, "branchOnMerge", true)
+    World.update_settings(context, %{"storageCleanup" => rules})
+  end
+
+  step "a thread's pull request was squash merged at its worktree's current head and its session has stopped",
+       context do
+    context = context |> World.fake_codex() |> squash_merged("merged work")
+    assert Registry.count(HalC2.Codex.Registry) == 0
+    context
+  end
+
+  step "a thread's worktree is gone and its branch was squash merged at its last commit",
+       context do
+    context = squash_merged(context, "merged work")
+    %{path: path, root: root} = context.worktree
+    World.git!(root, ["worktree", "remove", path])
+    context
+  end
+
+  step ~r/^(?<situation>the branch got a later commit|the branch is checked out in a folder of the user|another thread is on the branch|the branch is the project's default branch)$/,
+       %{args: [situation]} = context do
+    %{branch: branch, root: root} = context.worktree
+
+    case situation do
+      "the branch got a later commit" ->
+        tree = World.git!(root, ["rev-parse", "#{branch}^{tree}"])
+        later = World.git!(root, ["commit-tree", "-m", "later", "-p", branch, tree])
+        World.git!(root, ["branch", "-f", branch, later])
+        put_in(context.worktree[:head], later)
+
+      "the branch is checked out in a folder of the user" ->
+        World.git!(root, ["worktree", "add", "-q", Path.join(context.mc.home, "by-hand"), branch])
+        context
+
+      "another thread is on the branch" ->
+        World.create_thread(context, "other work", nil, %{"branch" => branch})
+
+      "the branch is the project's default branch" ->
+        World.git!(root, ~w(checkout -q --detach))
+        context = World.patch_thread(context, "merged work", %{"branch" => "main"})
+        head = World.git!(root, ~w(rev-parse main))
+        update_in(context.worktree, &Map.merge(&1, %{branch: "main", head: head}))
+    end
+  end
+
+  step "its branch is deleted on this machine but not on the remote", context do
+    %{branch: branch, root: root, head: head} = context.worktree
+    assert commit_of(root, branch) == nil
+    remote = Path.join(context.fake_remotes, "acme/#{World.project(context).id}.git")
+    assert commit_of(remote, branch) == head
+    reason = "Pull request was merged, and branch #{branch} was deleted"
+    assert %{"outcome" => "removed", "reason" => ^reason} = outcome(context)
+    context
+  end
+
+  # As a host does after a merge, seen here by a fetch that prunes.
+  step "the remote deletes the merged branch", context do
+    %{branch: branch, root: root} = context.worktree
+    remote = Path.join(context.fake_remotes, "acme/#{World.project(context).id}.git")
+    World.git!(remote, ["update-ref", "-d", "refs/heads/#{branch}"])
+    World.git!(root, ["update-ref", "-d", "refs/remotes/origin/#{branch}"])
+    context
+  end
+
+  step "it has the commits the branch had", context do
+    %{branch: branch, path: path, root: root, head: head} = context.worktree
+    assert World.git!(path, ~w(rev-parse HEAD)) == head
+    assert commit_of(root, branch) == head
+    context
+  end
+
+  step "the branch is kept as it is with the reason {string}", %{args: [reason]} = context do
+    %{branch: branch, root: root, head: head} = context.worktree
+    assert commit_of(root, branch) == head
+    assert kept_reason(context) == "Branch #{branch} is kept: #{reason}"
+    context
+  end
+
+  step "an idle thread's worktree holds ignored files whose names take over 64 KB", context do
+    context = idle_worktree(context, "idle work")
+    path = context.worktree.path
+    File.write!(Path.join(path, ".gitignore"), "*.log\n")
+    World.git!(path, ~w(add .gitignore))
+    World.git!(path, ~w(commit -q -m ignore))
+    names = for n <- 1..400, do: String.duplicate("x", 200) <> "-#{n}.log"
+    assert names |> Enum.join() |> byte_size() > 64 * 1024
+    for name <- names, do: File.write!(Path.join(path, name), "")
+    context
+  end
+
+  # --- an agent's cleanup --------------------------------------------------------------
+
+  step "{string} has an idle worktree with nothing to lose and one with uncommitted changes",
+       %{args: [project]} = context do
+    [free, changed] =
+      for title <- ["free work", "changed work"], do: idle_in(context, title, project)
+
+    File.write!(Path.join(changed.path, "README.md"), "changed\n")
+
+    context
+    |> Map.put(:agent_cleanup, %{free: free.path, changed: changed.path})
+    |> World.start_storage_cleanup()
+  end
+
+  step "another project has an idle worktree with nothing to lose", context do
+    context = World.create_project(context, "other")
+    put_in(context.agent_cleanup[:other], idle_in(context, "other work", "other").path)
+  end
+
+  defp idle_in(context, title, project) do
+    context = World.worktree_thread(context, title, project)
+    World.patch_thread(context, title, %{"createdAt" => World.iso_from_now(-World.days(9))})
+    context.worktree
+  end
+
+  step ~r/^the agent of "(?<caller>[^"]+)" (?<does>reads what the storage cleanup would do|runs the storage cleanup)$/,
+       %{args: [caller, does]} = context do
+    tool =
+      if does == "runs the storage cleanup",
+        do: "hal_c2_worktree_cleanup_run",
+        else: "hal_c2_worktree_cleanup_preview"
+
+    Map.put(context, :mcp_result, World.mcp_tool(context, caller, tool))
+  end
+
+  step "it reads that the first would be removed, why the second stays, and the rules in force",
+       context do
+    {:ok, result} = context.mcp_result
+    assert %{"worktreeAfterDays" => 8, "worktreeOnMerge" => false} = result["rules"]
+    entries = Map.new(result["entries"], &{&1["path"], &1})
+    %{free: free, changed: changed} = context.agent_cleanup
+    assert map_size(entries) == 2
+
+    assert %{"outcome" => "remove", "reason" => "Inactive for 9 days"} = entries[free]
+
+    assert %{"outcome" => "keep", "reason" => "Has uncommitted changes (1 file)"} =
+             entries[changed]
+
+    context
+  end
+
+  step "both worktrees are still there", context do
+    for {_, path} <- context.agent_cleanup, do: assert(File.dir?(path), "#{path} was removed")
+    context
+  end
+
+  step "it is told that the first was removed, its size, and why the second stays", context do
+    %{free: free, changed: changed} = context.agent_cleanup
+
+    assert {:ok, %{"removed" => 1, "total" => 2, "bytesRecovered" => bytes} = result} =
+             context.mcp_result
+
+    assert [
+             %{"outcome" => "removed", "path" => ^free, "bytes" => ^bytes},
+             %{"outcome" => "kept", "path" => ^changed} = kept
+           ] = result["entries"]
+
+    assert bytes > 0
+    assert kept["reason"] == "Has uncommitted changes (1 file)"
+    refute File.exists?(free)
+    context
+  end
+
+  step "the worktrees with uncommitted changes and of the other project are still there",
+       context do
+    %{changed: changed, other: other} = context.agent_cleanup
+    assert File.read!(Path.join(changed, "README.md")) == "changed\n"
+    assert File.dir?(other)
+    context
+  end
+
+  step "it is told which settings are off and that only the user can turn one on", context do
+    assert {:ok, %{"off" => off, "removed" => 0, "entries" => []}} = context.mcp_result
+    assert off =~ "Every cleanup rule is off"
+    assert off =~ "Delete inactive worktrees" and off =~ "Delete merged worktrees"
+    assert off =~ "Only the user can turn one on, in Settings > Storage"
+    context
+  end
+
+  step "the agent of {string} delegated a task with a worktree of its own, which has finished",
+       %{args: [caller]} = context do
+    Mc.ensure(HalC2.Workspace)
+    context = context |> World.worktree_setup() |> origin()
+
+    assert {:ok, %{"childThreadId" => child, "status" => "completed"}} =
+             World.mcp_tool(context, caller, "delegate_task", %{
+               "task" => "say done",
+               "mode" => "wait",
+               "workspace" => %{"type" => "worktree"}
+             })
+
+    # As the idle timeout does.
+    :ok = HalC2.Orchestration.release_session(child)
+    :ok = HalC2.Streams.flush_shell(child)
+    row = World.await_row(child, &(&1["worktreePath"] && &1["activeRunId"] == nil))
+    root = World.project(context).root
+    worktree = %{path: row["worktreePath"], branch: row["branch"], root: root}
+
+    context
+    |> put_in([:threads, "worker"], child)
+    |> Map.put(:worktree, Map.put(worktree, :thread, "worker"))
+    |> commit("feature.txt")
+  end
+
+  step "the worker's pull request was squash merged", context do
+    %{path: path, branch: branch} = context.worktree
+    context = World.start_storage_cleanup(context)
+    gh_rule(context, merged_pr(context, 7, branch, "main", World.git!(path, ~w(rev-parse HEAD))))
+  end
+
+  step "the worker's worktree is removed although its thread was never settled", context do
+    path = context.worktree.path
+    assert World.row(context, "worker")["settledAt"] == nil
+    assert {:ok, %{"removed" => 1, "entries" => [entry]}} = context.mcp_result
+    assert %{"outcome" => "removed", "reason" => "Pull request was merged"} = entry
+    assert entry["path"] == Path.expand(path)
+    refute File.exists?(path)
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
+
+  # A thread whose branch, pushed, was squash merged with it at its last commit, which
+  # the scenario's worktree has as `:head`.
+  defp squash_merged(context, title) do
+    context = context |> origin() |> World.worktree_thread(title) |> commit("feature.txt")
+    %{path: path, branch: branch} = context.worktree
+    World.git!(path, ["push", "-q", "origin", branch])
+    head = World.git!(path, ~w(rev-parse HEAD))
+
+    context
+    |> gh_rule(merged_pr(context, 7, branch, "main", head))
+    |> put_in([:worktree, :head], head)
+  end
+
+  # The commit `branch` is at in the repository at `cwd`, or nil without such a branch.
+  defp commit_of(cwd, branch) do
+    args = ["rev-parse", "--verify", "--quiet", "refs/heads/#{branch}"]
+
+    case System.cmd("git", args, cd: cwd) do
+      {commit, 0} -> String.trim(commit)
+      _ -> nil
+    end
+  end
 
   # The last sweep's result for the scenario's worktree, and why it kept it.
   defp outcome(context) do

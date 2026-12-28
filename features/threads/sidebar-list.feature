@@ -316,7 +316,7 @@ Feature: The thread list
     When the user scopes the thread list to all projects
     Then threads from "shop" and "docs" are listed
 
-  @desktop @backlog-desktop
+  @desktop
   Scenario: Adding a project from the thread list
     When the user adds a project from the thread list
     Then the user can choose a project to add
@@ -328,7 +328,7 @@ Feature: The thread list
     When the user shows the thread list
     Then the thread list is back
 
-  @desktop @backlog-desktop
+  @desktop
   Scenario Outline: Empty thread lists explain themselves
     Given <state>
     When the user looks at the thread list
@@ -413,7 +413,7 @@ Feature: The thread list
     Then the threads from "work" are listed as unavailable
     And actions that need "work" are unavailable
 
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: The snoozed section lists the thread that wakes first at the top
     Given "Fix login" is snoozed until tomorrow
     And "Refactor cart" is snoozed until next week
@@ -449,7 +449,7 @@ Feature: The thread list
     Then "Fix login" is highlighted in the thread list
     And moving to the next or previous thread starts from "Fix login"
 
-  @backlog-desktop @desktop @tui
+  @desktop @tui
   Scenario: Settling a thread into a collapsed settled shelf keeps the list working
     Given the user is viewing "Fix login" and "Refactor cart" is active
     And the settled section is collapsed
@@ -458,7 +458,7 @@ Feature: The thread list
     And the collapsed settled section counts one more thread
     And the user can still open and switch threads from the list
 
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: A settled thread far down a long shelf is shown when it is opened
     Given there are 40 settled threads and the settled section is expanded
     When the user opens the 30th settled thread from a link
@@ -608,7 +608,7 @@ Feature: The thread list
     Then it names "docs" and shows the project's icon
 
   # Proved by tst_Sidebar.qml (test_emptyListMessage).
-  @desktop @backlog-desktop
+  @desktop
   Scenario: An empty project is named in the empty list
     Given the user scoped the list to "docs"
     And "docs" has no threads
@@ -616,7 +616,7 @@ Feature: The thread list
     Then the list says "No threads in docs yet"
 
   # Proved by tst_Sidebar.qml (test_emptyListAddsAProject).
-  @desktop @backlog-desktop
+  @desktop
   Scenario: Adding a project from an empty list
     Given the environment has no projects
     When the user looks at the thread list
@@ -937,14 +937,14 @@ Feature: The thread list
     And the line under it names the thread's machine, pull request 42 and its provider
     And the row does not name "feature/cart"
 
-  @desktop @backlog-desktop @mobile @backlog-mobile
+  @desktop @mobile @backlog-mobile
   Scenario: A thread row shows its project's icon
     Given the projects "shop" and "ops" have icons
     When the user looks at the thread list with every project in scope
     Then each slim and card row shows the icon of its project
     And a project without an icon shows its monogram
 
-  @desktop @backlog-desktop @priority-low
+  @desktop @priority-low
   Scenario: A resting row gives its title the status slot's room
     Given a thread with a long title that was last active a minute ago
     When the user looks at its row in the thread list
@@ -952,35 +952,35 @@ Feature: The thread list
     When the user points at the row
     Then the title shortens to make room for the row's actions
 
-  @desktop @backlog-desktop
+  @desktop
   Scenario: The thread list announces only the threads it shows
     Given the thread list is scoped to the project "shop"
     When a screen reader reads the thread list
     Then it reads only the rows the list draws
 
-  @desktop @backlog-desktop
+  @desktop
   Scenario: Projects with the same name can be told apart in the scope menu
     Given the projects "e2e-project" at "/a/work/e2e-project" and "/b/tmp/e2e-project"
     When the user opens the scope menu
     Then the entries read "e2e-project" with "work" and "e2e-project" with "tmp"
     And a project with a unique name has nothing after its name
 
-  @desktop @backlog-desktop
+  @desktop
   Scenario: The scope menu marks a project whose thread needs attention
     Given a thread of "qml-ghostty" stopped on a usage limit
     When the user opens the scope menu
     Then the entry for "qml-ghostty" says "a thread hit a usage limit"
 
   # Proved by tst_Sidebar.qml (test_scopeMenuShowsEveryProjectsMark).
-  @desktop @backlog-desktop
-  Scenario: The scope menu shows each project's icon or initial
+  @desktop
+  Scenario: The scope menu shows each project's icon or monogram
     Given the project "shop" has an icon and "t3code-tracker-plugin" has none
     When the user opens the scope menu
     Then the entry for "shop" shows its icon
-    And the entry for "t3code-tracker-plugin" shows the initial "T"
+    And the entry for "t3code-tracker-plugin" shows the monogram "T3"
     And the hint "a thread failed" reads whole
 
-  @desktop @backlog-desktop
+  @desktop
   Scenario: A thread opened from search is brought into view in the sidebar
     Given more settled threads than the sidebar lists
     When the user opens a settled thread past the listed ones from search
@@ -989,14 +989,14 @@ Feature: The thread list
 
   # Upstream #13759: settled threads that settled at the same moment are ordered by id, not by
   # the order the MC sent them.
-  @desktop @mobile @backlog
+  @desktop @mobile @backlog-mobile
   Scenario: Settled threads with the same settle time are listed in id order
     Given threads "t2" and "t1" settled at the same moment
     When the settled shelf is shown
     Then "t1" is listed before "t2" whatever order the MC sent them in
 
   # Upstream #13491: a row is announced by its title first, and the open thread as current.
-  @desktop @backlog
+  @desktop
   Scenario: A screen reader hears a thread's title first and which thread is open
     Given the thread "Fix checkout" is open
     When a screen reader reads the thread list
@@ -1004,7 +1004,7 @@ Feature: The thread list
     And the open thread is announced as current
 
   # Upstream #13491: the thread rows are reached in order, before the settled shelf and its footer.
-  @desktop @backlog
+  @desktop
   Scenario: A screen reader reaches the thread rows in order before the settled shelf
     Given threads "one" and "two" are listed above a settled shelf
     When a screen reader moves through the sidebar from its first thread
@@ -1047,7 +1047,7 @@ Feature: The thread list
 
   # Upstream #24610: background shells never held a thread in Working and monitors always did,
   # but either can be a wait or a process left running, and only the agent knows which.
-  @mc @shared @backlog-desktop @backlog-mobile @priority-high
+  @mc @shared @backlog-mobile @priority-high
   Scenario Outline: Only background work the agent waits on keeps a finished thread Working
     Given the Working section is on
     And "Fix login" ended its turn leaving <work> running
@@ -1139,7 +1139,7 @@ Feature: The thread list
 
   # Upstream #20808: subagent threads a provider starts itself are not listed in the sidebar,
   # do not reorder projects and are skipped by the next and previous thread keys.
-  @backlog @shared
+  @shared @backlog-mobile
   Scenario: A provider's own subagent threads are not sidebar rows
     Given thread "Fix cart" in project "shop" has a subagent thread its provider started
     When the subagent works
@@ -1259,7 +1259,7 @@ Feature: The thread list
 
   # Upstream #26392: settling from the list moved focus to the settled shelf and scrolled the
   # list to the bottom, away from the next thread.
-  @backlog-desktop @desktop @tui
+  @desktop @tui
   Scenario: Settling a thread from the list keeps the list where it was
     Given there are 30 active threads and the user is viewing "Active 1" at the top of the list
     When the user settles "Active 1" from the thread list
@@ -1285,7 +1285,7 @@ Feature: The thread list
     But a thread in an existing repository on a detached HEAD keeps its repository indicator
   # Upstream #34596: a thread whose run ended while the app was closed stayed in the Working
   # section for two seconds on launch before moving out.
-  @backlog @desktop @mobile
+  @desktop @mobile @backlog-mobile
   Scenario: A thread whose run ended over a minute ago leaves the Working section at once
     Given the Working section is on
     And "Fix login" finished its run more than a minute ago while the client was closed
@@ -1319,14 +1319,14 @@ Feature: The thread list
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
 
   # Upstream #33873: last user message sort ignores agent-posted messages.
-  @mc @shared @backlog-desktop @backlog-mobile @priority-high
+  @mc @shared @backlog-mobile @priority-high
   Scenario: Agent messages do not move threads in last user message order
     Given threads are ordered by the user's last message
     When an agent posts a wake in an older thread under the user role
     Then the older thread keeps its place
 
   # Upstream #33873: last user message sort ignores agent-posted messages.
-  @backlog @mc @shared
+  @mc @shared @backlog-mc @backlog-mobile @backlog-tui
   Scenario: A thread with only agent notices sorts by creation time
     Given the user has never written in a thread that received agent notices
     When the user orders threads by last user message
@@ -1354,7 +1354,7 @@ Feature: The thread list
 
   # Upstream #33042: imported threads that had never run a turn sat in the Working shelf
   # labelled Waiting instead of staying settled.
-  @backlog @shared
+  @shared @backlog-mobile @backlog-tui
   Scenario: Imported threads that never ran do not sit in the Working shelf as Waiting
     Given a thread was imported from an external session and has never run a turn in HAL-C2
     When the user views the sidebar thread list

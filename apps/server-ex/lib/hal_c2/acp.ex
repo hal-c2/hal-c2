@@ -37,6 +37,7 @@ defmodule HalC2.Acp do
 
   @opencode_minimum "1.14.19"
   @pi_minimum "0.80.5"
+  @pi_thinking_minimum "0.84.3"
   @pi_modes ~w(approval-required auto-accept-edits full-access)
   # Deferring to the model in the user's own Pi settings.
   @pi_default %{
@@ -535,8 +536,9 @@ defmodule HalC2.Acp do
               true -> "ready"
             end,
           "availability" => "available",
-          # `HalC2.TextGeneration` runs these; registry agents and Pi write no commits or titles.
-          "supportsTextGeneration" => driver in ~w(grok opencode cursor),
+          # `HalC2.TextGeneration` runs these; registry agents write no commits or titles.
+          "supportsTextGeneration" =>
+            driver in ~w(grok opencode cursor) or (driver == "pi" and pi_writes?(id, nil)),
           # ACP agents run without HAL-C2's plan mode.
           "showInteractionModeToggle" => false,
           "auth" => %{"status" => "authenticated"},
@@ -1169,6 +1171,10 @@ defmodule HalC2.Acp do
 
   # The words can be the agent's own, which can hold a key the instance gave it.
   defp log_read_failure(id, error) do
+    # What a Pi that died printed follows its exit, for the user and not the log.
+    error =
+      if match?({"pi", _}, instance(id)), do: HalC2.ProviderEnding.own_words(error), else: error
+
     said = HalC2.ProviderSecrets.hide(error, id)
     Logger.warning("reading #{label(id)} (#{id}) failed: #{said}")
   end
@@ -1603,8 +1609,9 @@ defmodule HalC2.Acp do
       stage(id, :capabilities, %{})
 
       case HalC2.Pi.discover(id, dir) do
-        {:ok, %{models: models, commands: commands, skills: skills}} ->
+        {:ok, %{models: models, commands: commands, skills: skills, writes_text: writes?}} ->
           stage(id, :models, [@pi_default | models])
+          stage(id, :pi_writes, writes?)
           stage(id, :pi_last_models, {binary_path(id), [@pi_default | models]})
           stage(id, :commands, commands)
           stage(id, :skills, skills)
@@ -1886,6 +1893,18 @@ defmodule HalC2.Acp do
         stage(id, :notice, @grok_probe_warning)
         :ok
     end
+  end
+
+  @doc """
+  Whether Pi instance `id` can write text with `model`, or with any when it is nil: false
+  once its discovery found that only its extensions, which such a Pi runs without, bring
+  the model (`HalC2.Pi.discover/2`). Starts no discovery.
+  """
+  def pi_writes?(id, model) do
+    models = :persistent_term.get({__MODULE__, id, :models}, nil) || []
+
+    :persistent_term.get({__MODULE__, id, :pi_writes}, true) and
+      not Enum.any?(models, &(&1["slug"] == model and &1["supportsTextGeneration"] == false))
   end
 
   defp pi_last_models(id) do
@@ -2285,13 +2304,53 @@ defmodule HalC2.Acp do
   """
   @spec pi_floor(String.t(), String.t(), map) :: :ok | {:error, String.t()}
   def pi_floor(id, program, settings) do
+    case pi_read_version(id, program, settings) do
+      nil -> :ok
+      version -> pi_floor_error(version)
+    end
+  end
+
+  @doc """
+  `:ok`, or `{:error, message}` when the Pi of instance `id` is one whose thinking level
+  cannot be set for one session: before Pi 0.84.3 that changed the user's own setting for
+  every session (upstream #26069). A Pi whose version HAL-C2 has not read, one put in place
+  since the last check say, is asked for it now, and is `:unknown` when it does not answer:
+  nothing says then that its level may be set.
+  """
+  @spec pi_thinking_floor(String.t()) :: :ok | :unknown | {:error, String.t()}
+  def pi_thinking_floor(id) do
+    settings = HalC2.Settings.settings()
+    program = binary_path(id, settings)
+
+    case pi_read_version(id, program, settings) || pi_ask_version(id, program, settings) do
+      nil ->
+        :unknown
+
+      version ->
+        if Version.compare(version, @pi_thinking_minimum) == :lt,
+          do:
+            {:error,
+             "Pi #{version} would change your global thinking level to generate text. " <>
+               "Update to Pi #{@pi_thinking_minimum} or newer, or choose no thinking level " <>
+               "for text generation."},
+          else: :ok
+    end
+  end
+
+  # The version read of `program`, unless another has taken its place since.
+  defp pi_read_version(id, program, settings) do
     with {checked, version} <- :persistent_term.get({__MODULE__, id, :pi_checked}, nil),
          path when path != nil <- HalC2.ProviderCli.find(id, program, settings),
          ^checked <- HalC2.ProviderCli.identity(path) do
-      pi_floor_error(version)
+      version
     else
-      _ -> :ok
+      _ -> nil
     end
+  end
+
+  defp pi_ask_version(id, program, settings) do
+    with path when path != nil <- HalC2.ProviderCli.find(id, program, settings),
+         do: read_cli_version(path, instance_env(id))
   end
 
   defp pi_floor_error(version) do
@@ -2942,7 +3001,9 @@ defmodule HalC2.Acp do
         contain: opts[:contain],
         # Antigravity asks for a sign-in there, which it would wait for forever.
         stderr_prefix: HalC2.Acp.Antigravity.Session.stderr_prefix(id),
-        dialect: :v2
+        dialect: :v2,
+        # A built-in agent speaks the first generation, whatever it could.
+        generations: driver(id) == @registry
       ]
 
       conn_opts =
@@ -3270,6 +3331,7 @@ defmodule HalC2.Acp do
           :skills,
           :pi_checked,
           :pi_signed_out,
+          :pi_writes,
           :muse_signed_out,
           :models_saved,
           :read
@@ -3987,7 +4049,7 @@ defmodule HalC2.Acp do
   def model_aliases(_model), do: []
 
   # Older ACP agents, including Kimi, advertise models outside configOptions.
-  defp model_option(models) do
+  defp model_option(%{} = models) do
     %{
       "currentValue" => models["currentModelId"],
       "options" =>
@@ -3996,4 +4058,7 @@ defmodule HalC2.Acp do
         end
     }
   end
+
+  # What an agent sends there is its own: anything but an object offers no models.
+  defp model_option(_models), do: %{}
 end

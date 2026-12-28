@@ -1141,8 +1141,9 @@ defmodule HalC2.Steps.Orchestration.Runs do
     context
   end
 
-  # The first message's runtime waits to claim its run while the start gives up on it,
-  # as begin_turn/2 does when its call to the runtime times out.
+  # The first message's runtime is held as it claims its run while the start gives up on
+  # it, as begin_turn/2 does when its call to the runtime times out. The watch goes on: the
+  # second message's start is announced to it.
   step "the start of a turn in {string} gave up while a second message waits",
        %{args: [thread]} = context do
     context = World.providers(context)
@@ -1151,6 +1152,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     test = self()
     spawn(fn -> send(test, {:sent, HalC2.Orchestration.dispatch(start(id))}) end)
     runtime = await_claim(watch)
+    true = :erlang.suspend_process(runtime)
+    :ok = :sys.resume(watch)
     assert {:ok, _} = HalC2.Orchestration.dispatch(start(id))
     state = World.await_runs(context, thread, ["starting", "queued"])
     [first, _] = state |> HalC2.StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
@@ -1160,11 +1163,11 @@ defmodule HalC2.Steps.Orchestration.Runs do
     HalC2.Orchestration.TurnWriter.abandon(id, first["id"], "failed", failure)
     # The second run waits behind the first's start in the same session.
     assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:start_turn, _}}}, 5_000
-    Map.merge(context, %{thread: thread, runtime: runtime, watch: watch})
+    Map.merge(context, %{thread: thread, runtime: runtime})
   end
 
   step "the provider starts the first turn anyway", context do
-    :ok = :sys.resume(context.watch)
+    true = :erlang.resume_process(context.runtime)
     context
   end
 
@@ -2380,8 +2383,19 @@ defmodule HalC2.Steps.Orchestration.Runs do
     watch
   end
 
-  # The runtime claiming a run from the suspended TurnWatch, once the turn started.
+  # The runtime claiming a run from the suspended TurnWatch, once the turn started. The
+  # start is announced to the watch first (`TurnWatch.starting/2`), which is let through:
+  # its caller is held meanwhile, so nothing else reaches the watch before it stops again.
   defp await_claim(watch) do
+    assert_receive {:trace, ^watch, :receive,
+                    {:"$gen_call", {starter, _}, {:posted, _, {:starting, _, _, _}}}},
+                   5_000
+
+    true = :erlang.suspend_process(starter)
+    :ok = :sys.resume(watch)
+    :ok = :sys.suspend(watch)
+    true = :erlang.resume_process(starter)
+
     assert_receive {:trace, ^watch, :receive,
                     {:"$gen_call", {runtime, _}, {:posted, _, {:claim, _, _, _}}}},
                    5_000

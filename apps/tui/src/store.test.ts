@@ -42,7 +42,14 @@ function fakeClient() {
 
 const shell = (
   projects: ReadonlyArray<{ id: string; title: string }>,
-  threads: ReadonlyArray<{ id: string; projectId: string; updatedAt: string; title?: string }>,
+  threads: ReadonlyArray<{
+    id: string;
+    projectId: string;
+    updatedAt: string;
+    title?: string;
+    archivedAt?: string;
+    lineage?: object;
+  }>,
 ): OrchestrationShellSnapshot => ({ projects, threads }) as unknown as OrchestrationShellSnapshot;
 
 const oneProjectTwoThreads = shell(
@@ -62,6 +69,52 @@ describe("createStore", () => {
     const state = store.getState();
     expect(state.shell).not.toBeNull();
     expect(state.status).toBe("1 project(s) · 2 thread(s)");
+  });
+
+  it("Given archived threads and a subagent's, when pushed, then the status counts the threads the sidebar lists", () => {
+    const f = fakeClient();
+    const store = createStore(f.client);
+    store.start();
+    const own = { projectId: "p1", updatedAt: "2020-01-01T00:00:00.000Z" };
+    const lineage = { rootThreadId: "t1", parentThreadId: "t1" };
+    f.pushShell(
+      shell(
+        [{ id: "p1", title: "One" }],
+        [
+          { ...own, id: "t1" },
+          { ...own, id: "gone", archivedAt: "2020-01-02T00:00:00.000Z" },
+          { ...own, id: "sub", lineage: { ...lineage, relationshipToParent: "subagent" } },
+          { ...own, id: "fork", lineage: { ...lineage, relationshipToParent: "fork" } },
+        ],
+      ),
+    );
+    expect(store.getState().status).toBe("1 project(s) · 2 thread(s)");
+  });
+
+  it("Given a project filter, when it changes, then the status counts the projects it lists, unless something else was said", () => {
+    const f = fakeClient();
+    const store = createStore(f.client, { projectFilter: memoryProjectFilter(["p1"]) });
+    store.start();
+    const twoProjects = shell(
+      [
+        { id: "p1", title: "One" },
+        { id: "p2", title: "Two" },
+      ],
+      [
+        { id: "t1", projectId: "p1", updatedAt: "2020-01-03T00:00:00.000Z" },
+        { id: "t2", projectId: "p2", updatedAt: "2020-01-02T00:00:00.000Z" },
+        { id: "t3", projectId: "p2", updatedAt: "2020-01-01T00:00:00.000Z" },
+      ],
+    );
+    f.pushShell(twoProjects);
+    expect(store.getState().status).toBe("1 project(s) · 1 thread(s)");
+    store.setProjectScope(["p2"]);
+    expect(store.getState().status).toBe("1 project(s) · 2 thread(s)");
+    store.setProjectScope([]);
+    expect(store.getState().status).toBe("2 project(s) · 3 thread(s)");
+    store.setStatus("Archived One", "success");
+    store.setProjectScope(["p1"]);
+    expect(store.getState()).toMatchObject({ status: "Archived One", statusKind: "success" });
   });
 
   it("Given a shell snapshot, when it arrives, then the flat list selects the first thread", () => {

@@ -193,6 +193,44 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
     assert items["turn-item:codex:done-1"]["status"] == "completed"
   end
 
+  # A Claude workflow's agents are subagents of the subagent that runs it.
+  test "a subagent's own subagents end with it, but for those its runtime ends itself" do
+    {:ok, _} = HalC2.Streams.commit("p", :thread, [{"thread", "p", %{"s" => %{"id" => "p"}}}])
+    ids = %{thread: "p", run: "r1", root_node: "node:root:r1", driver: "claudeAgent"}
+    flow = NativeSubagent.start(Map.put(ids, :provider_thread, nil), "flow", %{"title" => "f"})
+    inner = %{ids | thread: flow.child, run: nil, root_node: flow.root}
+
+    [left, kept] =
+      for name <- ["left", "kept"] do
+        sub =
+          NativeSubagent.start(Map.put(inner, :provider_thread, nil), name, %{"title" => name})
+
+        NativeSubagent.item(sub, "call-#{name}", "command_execution", "running", %{
+          "input" => "ls"
+        })
+      end
+
+    NativeSubagent.finish(flow, "cancelled", nil, running: [kept])
+
+    status = fn sub ->
+      command =
+        sub.child
+        |> HalC2.Streams.state()
+        |> StreamState.list("turn-item")
+        |> Enum.find(&(&1["type"] == "command_execution"))
+
+      item = StreamState.fetch(HalC2.Streams.state(flow.child), "turn-item", sub.item)
+      entity = StreamState.fetch(HalC2.Streams.state(flow.child), "subagent", sub.id)
+      {entity["status"], item["status"], command["status"]}
+    end
+
+    assert status.(left) == {"cancelled", "cancelled", "cancelled"}
+    assert status.(kept) == {"running", "running", "running"}
+
+    NativeSubagent.finish(kept, "completed", "Done")
+    assert {"completed", "completed", _} = status.(kept)
+  end
+
   # Review of #1398: a runtime that went leaves a try at its run's end to end the work it
   # kept running, of its run and its instance's earlier runs (`TurnWriter.abandon/5`'s
   # `lost:`). Before that try, the next run's runtime resumed a subagent an earlier
@@ -297,6 +335,57 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
              StreamState.get(HalC2.Streams.state("c"), "turn-item")["turn-item:claudeAgent:cmd-1"]
   end
 
+  # A Codex subagent's progress is the command it runs now, which goes with it; Claude's
+  # sums up the work, all that is left of a subagent that ended without an answer.
+  for {driver, left} <- [{"codex", nil}, {"claudeAgent", "mix test"}] do
+    test "what a #{driver} subagent was doing, once its run ends under it" do
+      run = %{"id" => "r1", "threadId" => "p", "status" => "running", "ordinal" => 1}
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"thread", "p", %{"s" => %{"id" => "p", "title" => "p"}}},
+          {"run", "r1", %{"s" => run}}
+        ])
+
+      ids = %{
+        thread: "p",
+        run: "r1",
+        root_node: "node:root:r1",
+        provider_thread: "pt",
+        driver: unquote(driver)
+      }
+
+      sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Run the tests"})
+      NativeSubagent.progress(sub, "mix test")
+      assert progress(sub) == [{"running", "mix test"}, {"running", "mix test"}]
+
+      assert :ok = TurnWriter.abandon("p", "r1", "failed", "gone")
+      assert progress(sub) == [{"failed", unquote(left)}, {"failed", unquote(left)}]
+    end
+  end
+
+  test "a pasted secret in what a subagent does now stays out of the thread" do
+    ids = %{
+      thread: "p",
+      run: "r1",
+      root_node: "node:root:r1",
+      provider_thread: "pt",
+      driver: "codex"
+    }
+
+    sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Pair the phone"})
+    script = ~s|node -e 'request_secret({pastedSecret: "pair-7421"})'|
+
+    for opts <- [[], [thinking: true]] do
+      NativeSubagent.progress(sub, script, opts)
+      assert [{_, shown}, {_, shown}] = progress(sub)
+      assert shown =~ "request_secret"
+
+      for id <- ["p", sub.child],
+          do: refute(inspect(HalC2.Streams.state(id), limit: :infinity) =~ "pair-7421")
+    end
+  end
+
   # Review of #1398 (Copilot): the try read which run drives the subagent, then settled
   # the work in its thread in a transaction of its own. The run that resumed it, and
   # the command it started in its thread, landed between the two, and the try failed
@@ -336,6 +425,73 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
 
   # Thread "p" with runs of `statuses` by ordinal, and a provider subagent run `origin`
   # started and ended, which run `resumer` resumed: it runs a command in its thread "c".
+  describe "what a provider reports of a subagent once it has run" do
+    setup do
+      selection = %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-opus-5-5",
+        "options" => [%{"id" => "effort", "value" => "high"}, %{"id" => "fast", "value" => true}]
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"thread", "p", %{"s" => %{"id" => "p", "modelSelection" => selection}}}
+        ])
+
+      ids = %{
+        thread: "p",
+        run: "r1",
+        root_node: "node:root:r1",
+        provider_thread: "pt",
+        driver: "claudeAgent"
+      }
+
+      {:ok, ids: ids}
+    end
+
+    test "is its effort only then, its other options its parent's", %{ids: ids} do
+      sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Go", "effort" => nil})
+      assert {"claude-opus-5-5", %{"fast" => true}} = ran_on(sub)
+
+      NativeSubagent.reported(sub, %{"effort" => "low"}, &(&1 != "claude-opus-5-5"))
+      assert {_, %{"fast" => true} = options} = ran_on(sub)
+      refute is_map_key(options, "effort")
+
+      NativeSubagent.reported(sub, %{"effort" => "low"}, &(&1 == "claude-opus-5-5"))
+      assert {"claude-opus-5-5", %{"fast" => true, "effort" => "low"}} = ran_on(sub)
+    end
+
+    test "is its launch's when that named one", %{ids: ids} do
+      sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Go", "effort" => "max"})
+      assert {_, %{"effort" => "max"}} = ran_on(sub)
+      # A provider that says nothing of effort leaves the parent's.
+      sub = NativeSubagent.start(ids, "agent-2", %{"prompt" => "Go"})
+      assert {_, %{"effort" => "high"}} = ran_on(sub)
+    end
+
+    test "is its model, which one its launch named stays before", %{ids: ids} do
+      task = %{"prompt" => "Go", "effort" => nil}
+      sub = NativeSubagent.start(ids, "agent-1", task)
+      NativeSubagent.reported(sub, %{"model" => "claude-haiku-4-5"})
+      assert {"claude-haiku-4-5", options} = ran_on(sub)
+      refute is_map_key(options, "effort")
+      assert recorded_model(sub) == "claude-haiku-4-5"
+
+      sub = NativeSubagent.start(ids, "agent-2", Map.put(task, "model", "claude-sonnet-4-6"))
+      NativeSubagent.reported(sub, %{"model" => "claude-haiku-4-5"})
+      assert recorded_model(sub) == "claude-sonnet-4-6"
+    end
+  end
+
+  defp ran_on(sub) do
+    thread = StreamState.get(HalC2.Streams.state(sub.child), "thread")[sub.child]
+    selection = thread["modelSelection"]
+    {selection["model"], Map.new(selection["options"] || [], &{&1["id"], &1["value"]})}
+  end
+
+  defp recorded_model(sub),
+    do: StreamState.get(HalC2.Streams.state("p"), "subagent")[sub.id]["model"]
+
   defp resumed_subagent(statuses, origin, resumer) do
     subagent(statuses, origin)
     resume(resumer)
@@ -414,6 +570,14 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
 
     {:ok, _} =
       HalC2.Streams.commit("c", :thread, [{"turn-item", command["id"], %{"s" => command}}])
+  end
+
+  # The status and progress of a subagent and of its row.
+  defp progress(sub) do
+    for {kind, id} <- [{"subagent", sub.id}, {"turn-item", sub.item}] do
+      entity = StreamState.get(HalC2.Streams.state("p"), kind)[id]
+      {entity["status"], entity["progress"]}
+    end
   end
 
   # Whether stream `id`'s server runs: the registry forgets one a moment after it stops.

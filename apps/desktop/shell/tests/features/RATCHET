@@ -35,9 +35,9 @@ composer/context-references.feature: A removed terminal excerpt is not sent
 composer/context-references.feature: A send the MC rejects gives its terminal excerpt back
 composer/context-references.feature: A skill is found by its description as well as its name
 composer/context-references.feature: A skill offered among the slash commands is named as a skill
-composer/context-references.feature: A skill without a display name is named from its id [lint-fix, Lint Fix]
-composer/context-references.feature: A skill without a display name is named from its id [pdf_reader, Pdf Reader]
-composer/context-references.feature: A skill without a display name is named from its id [plugin:review, Plugin Review]
+composer/context-references.feature: A skill without a display name is shown by its own name [frontend-design:frontend-design, frontend-design:frontend-design]
+composer/context-references.feature: A skill without a display name is shown by its own name [lint-fix, lint-fix]
+composer/context-references.feature: A skill without a display name is shown by its own name [pdf_reader, pdf_reader]
 composer/context-references.feature: A slash after leading spaces is still the start of the message
 composer/context-references.feature: A slash typed after other text keeps its menu open while it heads for a name [Please use /]
 composer/context-references.feature: A slash typed after other text keeps its menu open while it heads for a name [Please use /mo]
@@ -73,6 +73,7 @@ composer/context-references.feature: Each skill is offered once, and only if the
 composer/context-references.feature: Enter or Tab takes the highlighted suggestion [Enter]
 composer/context-references.feature: Enter or Tab takes the highlighted suggestion [Tab]
 composer/context-references.feature: Equally good matches list built-in commands, then provider commands, then skills
+composer/context-references.feature: Markdown punctuation stays literal in a file mention
 composer/context-references.feature: Part of an assistant response can be quoted with a comment
 composer/context-references.feature: Provider commands only apply at the start of a message [/compact, the provider command "compact" is offered]
 composer/context-references.feature: Provider commands only apply at the start of a message [please /compact, no provider command is offered]
@@ -114,6 +115,7 @@ composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothi
 composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothing [Ctrl+Up]
 composer/editors-and-keys.feature: A modifier held with Up or Down recalls nothing [Shift+Up]
 composer/editors-and-keys.feature: A nested list item keeps its indentation on the next line
+composer/editors-and-keys.feature: A new line after closed formatting starts plain
 composer/editors-and-keys.feature: A new line in a list item drops the spaces after the caret
 composer/editors-and-keys.feature: A prompt cannot be stashed while its files are uploading
 composer/editors-and-keys.feature: A prompt that cannot be kept in the stash stays in the composer
@@ -171,6 +173,9 @@ composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [A, t
 composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [w, the cursor moves to "world"]
 composer/editors-and-keys.feature: Normal mode keys edit and move like Vim [x, the draft reads "ello world"]
 composer/editors-and-keys.feature: One undo undoes one action
+composer/editors-and-keys.feature: Pasted links and paths keep literal underscores
+composer/editors-and-keys.feature: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end [CRLF]
+composer/editors-and-keys.feature: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end [CR]
 composer/editors-and-keys.feature: Recalling earlier prompts skips messages the user did not type
 composer/editors-and-keys.feature: Select All in the draft's right-click menu selects the whole draft
 composer/editors-and-keys.feature: Stashed prompts are still there after a restart
@@ -1502,12 +1507,22 @@ navigation/landing.feature: Opening the app lands on a new thread in the most re
 navigation/landing.feature: The first project added lands on its draft
 navigation/landing.feature: The open thread going away lands on a new thread
 navigation/landing.feature: With no projects the window stays home
+navigation/layout.feature: A broken shell layout falls back to the default
+navigation/layout.feature: A click beside the right panel's sheet closes it
+navigation/layout.feature: A docked right panel leaves the thread its room
 navigation/layout.feature: A header too narrow for its toggles folds the thread details into its menu
 navigation/layout.feature: A hidden right panel does no work
 navigation/layout.feature: A hidden sidebar stays hidden after a restart
 navigation/layout.feature: A hidden sidebar stays hidden in a narrow window
+navigation/layout.feature: A middle click closes a right panel tab
 navigation/layout.feature: A monospace interface font widens the sidebar
+navigation/layout.feature: A narrow window shows the right panel over the thread
+navigation/layout.feature: A right panel that would leave the thread under 480 pixels opens over it
+navigation/layout.feature: A saved right panel whose tab kinds no longer exist opens without them
+navigation/layout.feature: A shell layout change applies without restarting
 navigation/layout.feature: A tab kind that the thread cannot show is not offered
+navigation/layout.feature: A tab opened in the centre is still there when the user comes back to the thread
+navigation/layout.feature: A user's own shell layout replaces the default
 navigation/layout.feature: A window too narrow for the sidebar and the thread shows the sidebar over the thread
 navigation/layout.feature: Adding a tab to the right panel [agents]
 navigation/layout.feature: Adding a tab to the right panel [diff]
@@ -1516,14 +1531,24 @@ navigation/layout.feature: Adding a tab to the right panel [previews]
 navigation/layout.feature: Adding a tab to the right panel [pull request]
 navigation/layout.feature: Adding a tab to the right panel [terminal]
 navigation/layout.feature: Choosing the project in the header starts a new thread there
+navigation/layout.feature: Clicking the sidebar's edge without dragging leaves it as it is
 navigation/layout.feature: Closing a right panel tab
+navigation/layout.feature: Closing the active tab moves to the tab beside it
+navigation/layout.feature: Closing the last tab closes the right panel
+navigation/layout.feature: Each right panel tab is named after what it shows [the thread's linked pull requests, Pull requests]
 navigation/layout.feature: Hiding the sidebar
 navigation/layout.feature: Hiding the terminal
 navigation/layout.feature: Hiding the thread details panel
+navigation/layout.feature: In a narrow window the right panel opens over the thread
+navigation/layout.feature: In a narrow window the thread details open over the thread
+navigation/layout.feature: More tabs than fit can be scrolled through
+navigation/layout.feature: Opening a pull request that already has a tab goes to that tab
 navigation/layout.feature: Opening and closing the right panel
+navigation/layout.feature: Opening the right panel closes floating thread details
 navigation/layout.feature: Opening the right panel puts the thread details away in a window under 1400 pixels
 navigation/layout.feature: Opening the right panel's tab in the thread's centre
 navigation/layout.feature: Opening the thread details puts the right panel's tab away in a window under 1400 pixels
+navigation/layout.feature: Releasing a drag on the sidebar's edge is not also a click
 navigation/layout.feature: Resetting the sidebar width
 navigation/layout.feature: Resizing the right panel
 navigation/layout.feature: Resizing the sidebar is remembered
@@ -1535,6 +1560,8 @@ navigation/layout.feature: Showing the sidebar again from the header
 navigation/layout.feature: Showing the terminal from the header
 navigation/layout.feature: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
 navigation/layout.feature: Switching between right panel tabs
+navigation/layout.feature: Tabs that do not fit scroll and keep the active one in view
+navigation/layout.feature: The active tab is brought into view
 navigation/layout.feature: The header gives up its project, labels, then pills, only when they do not fit
 navigation/layout.feature: The header names the project and thread
 navigation/layout.feature: The header offers no action to run when the project has none
@@ -1545,6 +1572,8 @@ navigation/layout.feature: The header prefers the host's default editor until th
 navigation/layout.feature: The header runs any of the project's actions
 navigation/layout.feature: The header runs the project's action the user ran last
 navigation/layout.feature: The header's "More actions" button shows only with something in its menu
+navigation/layout.feature: The narrow-window right panel dialog exposes the accessible name Workspace panel
+navigation/layout.feature: The right panel is set apart from the thread by a border
 navigation/layout.feature: The right panel's tabs and width survive a restart
 navigation/layout.feature: The sidebar cannot be narrower than its minimum or wider than the window allows
 navigation/layout.feature: The sidebar shortcut hides and shows the sidebar
@@ -1560,6 +1589,7 @@ navigation/layout.feature: The thread details header sits below the window butto
 navigation/layout.feature: The thread details panel leads to the thread it was forked from
 navigation/layout.feature: The thread title uses the room it has
 navigation/layout.feature: The thread's git actions are in the header
+navigation/layout.feature: Thread details float when there is no room beside the conversation
 navigation/layout.feature: Toggling the thread details panel
 navigation/palette-add-project.feature: A clone's destination starts in the add project base directory
 navigation/palette-add-project.feature: A folder that does not exist is created and added
@@ -1589,36 +1619,88 @@ navigation/qt-shell-backlog.feature: Opening a folder that is already a project 
 navigation/qt-shell-backlog.feature: Opening a folder while the app runs adds it to the running window
 navigation/qt-shell-backlog.feature: The previous worktree shortcut works in the native composer
 navigation/qt-shell-backlog.feature: Thread number shortcuts work in the native desktop shell
+navigation/theme-editor.feature: A VS Code color that would be unreadable is not used
+navigation/theme-editor.feature: A VS Code theme fills the colors it leaves out
+navigation/theme-editor.feature: A VS Code theme without an editor background is refused
+navigation/theme-editor.feature: A VS Code theme's appearance follows its declared type [dark, dark]
+navigation/theme-editor.feature: A VS Code theme's appearance follows its declared type [hc-black, dark]
+navigation/theme-editor.feature: A VS Code theme's appearance follows its declared type [hc-light, light]
+navigation/theme-editor.feature: A VS Code theme's appearance follows its declared type [light, light]
+navigation/theme-editor.feature: A VS Code theme's appearance follows its declared type [missing, light or dark by how bright its editor background is]
+navigation/theme-editor.feature: A VS Code theme's name is tidied [a display name, the display name]
+navigation/theme-editor.feature: A VS Code theme's name is tidied [a name longer than 48 characters, the first 48 characters]
+navigation/theme-editor.feature: A VS Code theme's name is tidied [no name at all, VS Code theme]
+navigation/theme-editor.feature: A VS Code theme's name is tidied [only a file-style name "solar-dusk", Solar Dusk]
+navigation/theme-editor.feature: A VS Code theme's translucent colors are flattened onto the surface they sit on
+navigation/theme-editor.feature: A batch import reports the files that failed and adds the rest
+navigation/theme-editor.feature: A failed file in a batch does not hide a theme that is already installed
 navigation/theme-editor.feature: A new theme starts from the active theme
+navigation/theme-editor.feature: A new theme starts from the theme shown for the appearance being edited
 navigation/theme-editor.feature: A press outside the theme editor closes it
 navigation/theme-editor.feature: A press outside the theme editor keeps what was changed
 navigation/theme-editor.feature: A removal that fails is reported
 navigation/theme-editor.feature: A saved theme with the standard theme's id does not stand in for it
+navigation/theme-editor.feature: A stored theme cannot take the id of a built-in theme
+navigation/theme-editor.feature: A theme file can carry its other appearance
+navigation/theme-editor.feature: A theme file only needs to list the colors it changes
+navigation/theme-editor.feature: Already installed themes in a batch are listed and decided together
 navigation/theme-editor.feature: An oversized theme file is refused
 navigation/theme-editor.feature: An unreadable theme file suggests pasting
+navigation/theme-editor.feature: Built-in and published themes can only be used or duplicated [HAL-C2, the standard theme]
+navigation/theme-editor.feature: Built-in and published themes can only be used or duplicated [Ocean, a theme that ships with HAL-C2]
+navigation/theme-editor.feature: Built-in and published themes can only be used or duplicated [nightfall, published by the environment]
 navigation/theme-editor.feature: Duplicating a theme
 navigation/theme-editor.feature: Duplicating the standard theme
 navigation/theme-editor.feature: Escape cancels picking a color
+navigation/theme-editor.feature: Escape closes the theme editor and leaves Settings open
 navigation/theme-editor.feature: Exporting a theme
+navigation/theme-editor.feature: Files in a batch that are too large are named
+navigation/theme-editor.feature: Filtering colors with no match says so
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has a different version than the app reads, This theme file uses an unsupported version. Expected 1.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has a variant that repeats the base appearance, Theme variants must not repeat the base appearance "dark".]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has an appearance other than light or dark, Theme files need an appearance of "light" or "dark".]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has an id with capitals or spaces, Theme ids may only contain lowercase letters, numbers, and hyphens.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has no colors, Add at least one color role to the theme file.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [has no name or one over 48 characters, Theme files need a name (48 characters or fewer).]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [is not a JSON object, Theme files must contain a JSON object.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [names a color the app does not have, "background" is not a supported theme color role.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [takes the id of the standard theme, The theme id "hal-c2" is reserved.]
+navigation/theme-editor.feature: Importing a theme file that breaks the rules explains why [uses a color that is not a literal CSS color, The color for "accent" must be a literal CSS color such as oklch(0.62 0.2 280).]
 navigation/theme-editor.feature: Importing a theme that is already installed [Cancel, nothing changes]
 navigation/theme-editor.feature: Importing a theme that is already installed [Keep both, a copy named "Nord (2)" is added]
 navigation/theme-editor.feature: Importing a theme that is already installed [Update existing, the installed "Nord" is replaced]
 navigation/theme-editor.feature: Importing theme files [one HAL-C2 theme file, the theme is added]
 navigation/theme-editor.feature: Importing theme files [one VS Code theme file, the theme is added]
 navigation/theme-editor.feature: Importing theme files [three theme files at once, the user is told "3 themes added"]
+navigation/theme-editor.feature: One broken stored theme does not hide the others
 navigation/theme-editor.feature: Opening the theme editor moves the keyboard into it
+navigation/theme-editor.feature: Pasted JSON is held to the same size limit as a file
 navigation/theme-editor.feature: Pasting theme JSON
 navigation/theme-editor.feature: Picking a color from the app
+navigation/theme-editor.feature: Removing a single theme says it can be imported again
 navigation/theme-editor.feature: Removing a theme asks first
+navigation/theme-editor.feature: Removing a theme that owns only one appearance leaves the other alone
 navigation/theme-editor.feature: Removing some variants of a theme collection
+navigation/theme-editor.feature: Removing the theme in use moves the selection off it first
 navigation/theme-editor.feature: Saving an edited theme applies it
+navigation/theme-editor.feature: Saving is unavailable while the name is blank
+navigation/theme-editor.feature: The add-theme dialog opens empty every time
 navigation/theme-editor.feature: The advanced view edits every color by family
 navigation/theme-editor.feature: The theme dialogs are drawn in the current theme
 navigation/theme-editor.feature: The theme editor is as tall as what it shows
 navigation/theme-editor.feature: The theme editor shortcut toggles it
 navigation/theme-editor.feature: The theme editor survives navigation
 navigation/theme-editor.feature: The theme import dialog takes the keyboard
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [#abcd]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [color(display-p3 0.8 0.2 0.3)]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [hsl(350 80% 50%)]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [oklch(62% 0.2 280deg / 50%)]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [rebeccapurple]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [rgb(10 20 30 / 50%)]
+navigation/theme-editor.feature: Theme files accept the usual CSS color notations [transparent]
+navigation/theme-editor.feature: Themes named without Latin letters stay apart
 navigation/theme-editor.feature: Two colors are enough to make a theme
+navigation/theme-editor.feature: Updating an installed theme keeps it in its collection
 navigation/toasts.feature: A failure without a reason still says something went wrong
 navigation/toasts.feature: A toast goes away on its own after five seconds
 navigation/toasts.feature: Dismissing a toast
@@ -2176,6 +2258,7 @@ providers/claude.feature: A Claude approval that may not be remembered offers no
 providers/claude.feature: A Claude command approval shows the command, not Claude's description of it
 providers/claude.feature: A Claude monitor shows as background work, not as a command
 providers/claude.feature: A Claude monitor stays listed while the next turn runs
+providers/claude.feature: A Claude subagent can resume while its parent is idle
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
 providers/claude.feature: A nested proxy error cannot set the pool's cooldown
 providers/claude.feature: A proxy cooldown uses the outer reset
@@ -2184,8 +2267,12 @@ providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: An explicit Claude compaction window overrides the environment
+providers/claude.feature: Claude can show a full draft before asking a question
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
+providers/claude.feature: Claude resumes a stopped thread from its last valid entry
+providers/claude.feature: Claude skill calls show the skill name
 providers/claude.feature: Claude's context meter follows its environment window
+providers/claude.feature: Releasing a Claude session ends its background subagents
 providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
@@ -2421,69 +2508,119 @@ settings/projects.feature: The panel keeps following the project when grouping c
 settings/projects.feature: The panel lists every checkout with where it lives
 settings/projects.feature: The panel points to other project settings
 settings/projects.feature: The removal confirmation names what will be cleared
+settings/providers-panel.feature: <Action> an instance asks before its saved settings go [Deleting, delete, the custom "Codex Work"]
+settings/providers-panel.feature: <Action> an instance asks before its saved settings go [Resetting, reset, the built-in "codex"]
+settings/providers-panel.feature: A cancelled save cannot dismiss a replacement model draft
 settings/providers-panel.feature: A change that cannot be saved is reported
+settings/providers-panel.feature: A custom choice without a label is shown by its value
+settings/providers-panel.feature: A custom model added while filtering is shown at once
+settings/providers-panel.feature: A custom model cannot be hidden from the picker
+settings/providers-panel.feature: A custom model draft survives a failed save
 settings/providers-panel.feature: A custom model id is checked before it is saved [, Enter a model slug.]
 settings/providers-panel.feature: A custom model id is checked before it is saved [claude-fable-5-1, That model is already built in.]
 settings/providers-panel.feature: A custom model id is checked before it is saved [my-model, That custom model is already saved.]
+settings/providers-panel.feature: A custom model id longer than 256 characters is refused
 settings/providers-panel.feature: A custom model without options uses the provider's defaults
+settings/providers-panel.feature: A custom model's name falls back to its id
+settings/providers-panel.feature: A custom option can be a switch
 settings/providers-panel.feature: A custom option must be complete before saving [a choice list with no choices, needs at least one choice]
 settings/providers-panel.feature: A custom option must be complete before saving [no id, needs an id]
 settings/providers-panel.feature: A custom option must be complete before saving [no label, needs a label]
 settings/providers-panel.feature: A custom option must be complete before saving [the same choice twice, uses a choice twice]
+settings/providers-panel.feature: A custom option offers the options the provider actually reads
+settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" and "effort", Option 2: id "effort" is used twice.]
+settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with a choice that has no value, Option 1 has a choice without a value.]
+settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with the choices "low" and "low", Option 1: choice "low" is used twice.]
 settings/providers-panel.feature: A disconnected environment cannot be configured
 settings/providers-panel.feature: A downloaded runtime is removed after asking
+settings/providers-panel.feature: A failed provider update says why where the user started it
+settings/providers-panel.feature: A limited-support warning on the latest release offers no update
 settings/providers-panel.feature: A login terminal that has gone says so
+settings/providers-panel.feature: A long label still gets a usable instance id
 settings/providers-panel.feature: A long models list can be filtered and counted
 settings/providers-panel.feature: A model lists what it can do
+settings/providers-panel.feature: A newer provider version that does not work with this release is not offered [known to be broken]
+settings/providers-panel.feature: A newer provider version that does not work with this release is not offered [unsupported]
 settings/providers-panel.feature: A provider behind its latest release offers to update now
+settings/providers-panel.feature: A provider still in early access is marked in the choices and on its instances [ACP Registry, Early Access]
+settings/providers-panel.feature: A provider still in early access is marked in the choices and on its instances [Pi, Early Access]
+settings/providers-panel.feature: A provider that is up to date shows no version warning
 settings/providers-panel.feature: A provider update shows as running until it finishes
 settings/providers-panel.feature: A provider version outside the supported range is flagged in the panel [known to be broken, Known broken version]
 settings/providers-panel.feature: A provider version outside the supported range is flagged in the panel [of limited support, Limited support]
 settings/providers-panel.feature: A provider version outside the supported range is flagged in the panel [unsupported, Unsupported version]
 settings/providers-panel.feature: A provider's own API key can be cleared for browser sign-in
+settings/providers-panel.feature: A provider's version is shown in one readable form [1.2.3, v1.2.3]
+settings/providers-panel.feature: A provider's version is shown in one readable form [agy_acp_server_20260818_01, 2026-08-18]
+settings/providers-panel.feature: A provider's version is shown in one readable form [agy_acp_server_20260818_01_RC01, 2026-08-18 RC01]
+settings/providers-panel.feature: A provider's version is shown in one readable form [nightly-build, nightly-build]
+settings/providers-panel.feature: A provider's version is shown in one readable form [v1.2.3, v1.2.3]
 settings/providers-panel.feature: A recommended version is installed instead of the latest
 settings/providers-panel.feature: A registry agent in the results shows its details
 settings/providers-panel.feature: A runtime download can be cancelled from the card
 settings/providers-panel.feature: A search with no compatible agent suggests a broader search
+settings/providers-panel.feature: A short models list has no filter
 settings/providers-panel.feature: A sign-in answered after switching environments and back does not free a newer one
 settings/providers-panel.feature: A sign-in in progress can be cancelled and tried again
 settings/providers-panel.feature: A sign-in page an agent waits on is continued from the panel
 settings/providers-panel.feature: A sign-in that fails says why
 settings/providers-panel.feature: A taken instance id gets a number
+settings/providers-panel.feature: A version warning without a message from the MC still says what to do ["1.14.19" is the recommended version, Use v1.14.19 for full support.]
+settings/providers-panel.feature: A version warning without a message from the MC still says what to do [no version or range is recommended, Update for full support.]
+settings/providers-panel.feature: A version warning without a message from the MC still says what to do [the supported range is "1.14 to 1.16", Use 1.14 to 1.16 for full support.]
+settings/providers-panel.feature: ACP Registry agents exist only as instances the user adds
 settings/providers-panel.feature: Adding a custom model with its own options
+settings/providers-panel.feature: Adding a provider leads with HAL-C2's own providers
+settings/providers-panel.feature: Adding a second account of a provider warns first [Claude]
+settings/providers-panel.feature: Adding a second account of a provider warns first [Codex]
 settings/providers-panel.feature: Adding a second instance of a provider
 settings/providers-panel.feature: An agent already added is marked instead of offered again
 settings/providers-panel.feature: An agent prepared after its wizard was closed does not fill a new one
+settings/providers-panel.feature: An empty models list says why [the provider has not reported any models, No models reported for this provider yet.]
+settings/providers-panel.feature: An empty models list says why [the user filtered the models by "zzz", No models match.]
 settings/providers-panel.feature: An environment that reconnects can be configured again
 settings/providers-panel.feature: An imported session cannot be deleted before its thread
+settings/providers-panel.feature: An instance id may not be longer than 64 characters
 settings/providers-panel.feature: An instance that cannot be saved is reported
 settings/providers-panel.feature: An update that cannot run offers the command to copy
 settings/providers-panel.feature: An update that fails is reported
+settings/providers-panel.feature: Antigravity's models cannot be extended with custom ones
+settings/providers-panel.feature: Changing one instance leaves the others as another client saved them
 settings/providers-panel.feature: Choosing a registry agent names the new instance after it
 settings/providers-panel.feature: Choosing how to sign in
 settings/providers-panel.feature: Continuing a sign-in page the agent stopped waiting on says so
+settings/providers-panel.feature: Copying options from Claude leaves out what a custom model cannot carry
 settings/providers-panel.feature: Copying options from a built-in model
 settings/providers-panel.feature: Declining to sign out keeps the account signed in
 settings/providers-panel.feature: Deleting a native session that was not imported
 settings/providers-panel.feature: Deleting an instance
 settings/providers-panel.feature: Deleting an instance whose managed files remain is reported
+settings/providers-panel.feature: Each provider keeps its own label and accent while choosing
+settings/providers-panel.feature: Emptying a setting field removes it so the default applies
+settings/providers-panel.feature: Every built-in model can be disabled or enabled at once
+settings/providers-panel.feature: Favourites come first and hidden models sink to the end
 settings/providers-panel.feature: Going back in the wizard is always allowed
 settings/providers-panel.feature: Importing a native session continues it as a thread
 settings/providers-panel.feature: Installing the managed runtime shows its download
 settings/providers-panel.feature: Installing the recommended version
+settings/providers-panel.feature: Jumping ahead past an invalid id stops at the identity step
 settings/providers-panel.feature: Leaving the Providers settings stops following providers
 settings/providers-panel.feature: Logging out of an ACP agent
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{"Authorization": 1}, Headers must be a JSON object with string values.]
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{not json, Headers must be valid JSON.]
+settings/providers-panel.feature: Moving a model only moves it within its group
 settings/providers-panel.feature: Pasting the final sign-in address when its page does not load
 settings/providers-panel.feature: Pointing an agent's model provider at an API and disabling it
 settings/providers-panel.feature: Removing an environment variable
 settings/providers-panel.feature: Renaming a stored secret asks for its value again
 settings/providers-panel.feature: Renaming an instance changes how it is shown
+settings/providers-panel.feature: Resetting a provider that is off by default says it will turn off
+settings/providers-panel.feature: Resetting or deleting an instance keeps the user's model preferences
 settings/providers-panel.feature: Sensitive environment variables are stored separately
 settings/providers-panel.feature: Signing in finishes in the browser
 settings/providers-panel.feature: Signing in through the agent's login terminal
 settings/providers-panel.feature: Signing in with credentials
+settings/providers-panel.feature: Successive custom model saves retain earlier edits
 settings/providers-panel.feature: The health check interval controls background refreshes [0, never]
 settings/providers-panel.feature: The health check interval controls background refreshes [300, every five minutes]
 settings/providers-panel.feature: The instance id must be valid before the user moves on [, Instance ID is required.]
@@ -2492,7 +2629,9 @@ settings/providers-panel.feature: The instance id must be valid before the user 
 settings/providers-panel.feature: The panel says when providers were last checked
 settings/providers-panel.feature: The registry step needs an agent or a manual setup
 settings/providers-panel.feature: The signed-in account email stays hidden until asked
+settings/providers-panel.feature: The wizard cannot be moved while an instance is being saved
 settings/providers-panel.feature: This machine is listed first among environments
+settings/providers-panel.feature: Toggling a provider or saving its settings does not wait for another provider's update
 settings/providers-panel.feature: Turning an instance off and on
 settings/providers-panel.feature: With nothing to show the panel says what is missing [no environment is connected, Connect an execution environment before configuring providers.]
 settings/resource-telemetry.feature: Processes are grouped by what they are for
@@ -4082,20 +4221,36 @@ threads/sidebar-list.feature: A project chooses how it is grouped regardless of 
 threads/sidebar-list.feature: A project in the tree folds and unfolds its threads
 threads/sidebar-list.feature: A project in the tree shows a few threads and offers the rest
 threads/sidebar-list.feature: A project rename the environment refuses is reported
+threads/sidebar-list.feature: A provider's own subagent threads are not sidebar rows
 threads/sidebar-list.feature: A remembered project filter waits until every environment has reported
+threads/sidebar-list.feature: A resting row gives its title the status slot's room
+threads/sidebar-list.feature: A screen reader hears a thread's title first and which thread is open
+threads/sidebar-list.feature: A screen reader reaches the thread rows in order before the settled shelf
+threads/sidebar-list.feature: A settled thread far down a long shelf is shown when it is opened
 threads/sidebar-list.feature: A settled thread's age counts from when it settled
+threads/sidebar-list.feature: A thread opened from search is brought into view in the sidebar
 threads/sidebar-list.feature: A thread row reads its title first, then its project and branch
+threads/sidebar-list.feature: A thread row shows its project's icon
 threads/sidebar-list.feature: A thread row's time keeps clear of a long title at large text
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [it asks for approval, moves to the inbox at once]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [its next run starts, never leaves the Working section]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [nothing else happens, moves to the inbox once the two seconds are up]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [the MC settles it, moves straight to Settled, never to the inbox]
+threads/sidebar-list.feature: A thread whose run ended over a minute ago leaves the Working section at once
+threads/sidebar-list.feature: A thread with only agent notices sorts by creation time
 threads/sidebar-list.feature: A thread with unsent text in its composer is marked on its row
 threads/sidebar-list.feature: A thread's status has a spoken name
 threads/sidebar-list.feature: Active threads are listed newest first
+threads/sidebar-list.feature: Adding a project from an empty list
+threads/sidebar-list.feature: Adding a project from the thread list
+threads/sidebar-list.feature: Agent messages do not move threads in last user message order
+threads/sidebar-list.feature: An empty project is named in the empty list
 threads/sidebar-list.feature: An open settled plugin thread stays listed
+threads/sidebar-list.feature: Empty thread lists explain themselves [no project has threads, No threads yet]
+threads/sidebar-list.feature: Empty thread lists explain themselves [the environment has no projects, No projects yet]
 threads/sidebar-list.feature: Enter on a shelf header folds the shelf
 threads/sidebar-list.feature: Hiding and showing the thread list
+threads/sidebar-list.feature: Imported threads that never ran do not sit in the Working shelf as Waiting
 threads/sidebar-list.feature: Jump hints appear while holding the modifier
 threads/sidebar-list.feature: Leaving the thread list for settings keeps the project filter
 threads/sidebar-list.feature: Moving through the list with the keyboard [Down, the next row is focused]
@@ -4104,10 +4259,16 @@ threads/sidebar-list.feature: Moving through the list with the keyboard [Enter, 
 threads/sidebar-list.feature: Moving through the list with the keyboard [Home, the first row is focused]
 threads/sidebar-list.feature: Moving through the list with the keyboard [Shift+F10, the menu for "Beta" opens]
 threads/sidebar-list.feature: Moving through the list with the keyboard [Up, the previous row is focused]
+threads/sidebar-list.feature: Only background work the agent waits on keeps a finished thread Working [a background command the agent did not mark, moves to the inbox]
+threads/sidebar-list.feature: Only background work the agent waits on keeps a finished thread Working [a background command the agent waits on, stays in the Working section]
+threads/sidebar-list.feature: Only background work the agent waits on keeps a finished thread Working [a monitor the agent did not mark, moves to the inbox]
+threads/sidebar-list.feature: Only background work the agent waits on keeps a finished thread Working [a monitor the agent waits on, stays in the Working section]
+threads/sidebar-list.feature: Only background work the agent waits on keeps a finished thread Working [a subagent, stays in the Working section]
 threads/sidebar-list.feature: Opening a draft from the list
 threads/sidebar-list.feature: Opening a thread from the list
 threads/sidebar-list.feature: Projects are dragged into place only when they are sorted by hand
 threads/sidebar-list.feature: Projects are ordered by recent use unless arranged by hand
+threads/sidebar-list.feature: Projects with the same name can be told apart in the scope menu
 threads/sidebar-list.feature: Projects with the same name on two environments stay separate
 threads/sidebar-list.feature: Removing a project that still has threads asks first
 threads/sidebar-list.feature: Renaming a project from its menu [, the user is told "Project title cannot be empty"]
@@ -4117,6 +4278,9 @@ threads/sidebar-list.feature: Scoping the list to one project
 threads/sidebar-list.feature: Search still finds a settled plugin thread
 threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
 threads/sidebar-list.feature: Settled threads are listed by when they settled
+threads/sidebar-list.feature: Settled threads with the same settle time are listed in id order
+threads/sidebar-list.feature: Settling a thread from the list keeps the list where it was
+threads/sidebar-list.feature: Settling a thread into a collapsed settled shelf keeps the list working
 threads/sidebar-list.feature: The Working section folds away busy threads
 threads/sidebar-list.feature: The Working section is on until the user turns it off
 threads/sidebar-list.feature: The list catches up after a reconnect
@@ -4127,6 +4291,10 @@ threads/sidebar-list.feature: The number of threads a project shows is limited t
 threads/sidebar-list.feature: The open thread stays in view when the rows change height
 threads/sidebar-list.feature: The open thread stays listed past the settled page
 threads/sidebar-list.feature: The project filter is remembered across restarts
+threads/sidebar-list.feature: The scope menu marks a project whose thread needs attention
+threads/sidebar-list.feature: The scope menu shows each project's icon or monogram
+threads/sidebar-list.feature: The snoozed section lists the thread that wakes first at the top
+threads/sidebar-list.feature: The thread list announces only the threads it shows
 threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
 threads/sidebar-list.feature: The user can switch the thread list to one tree of threads per project
 threads/sidebar-list.feature: The user chooses how projects and threads are sorted [projects, Created at, by when each project's threads were started]
@@ -4155,11 +4323,16 @@ threads/snooze.feature: A snoozed thread wakes early when it needs the user [the
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
+threads/snooze.feature: A thread that woke says so in the conversation until dismissed
 threads/snooze.feature: A thread with a running agent can be snoozed
+threads/snooze.feature: A wake that fails is reported
+threads/snooze.feature: An open snoozed thread says it woke when its wake time comes
+threads/snooze.feature: An open snoozed thread says so and can be woken there
 threads/snooze.feature: Dismissing the woke marker
 threads/snooze.feature: No more than eight snooze options can be added
 threads/snooze.feature: On Sunday "next week" and "tomorrow" are the same choice
 threads/snooze.feature: Opening a woken thread clears its woke marker
+threads/snooze.feature: Sending a message clears the woke notice
 threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]
@@ -4286,6 +4459,11 @@ timeline/markdown.feature: A GitHub alert shows its kind [WARNING, Warning]
 timeline/markdown.feature: A Mermaid diagram being written is drawn once it is finished
 timeline/markdown.feature: A Mermaid diagram in a reply is drawn
 timeline/markdown.feature: A Mermaid diagram that cannot be drawn shows its source and says why
+timeline/markdown.feature: A bare address with a port or a one-word host in a reply is one link [http://devbox:3000/api]
+timeline/markdown.feature: A bare address with a port or a one-word host in a reply is one link [http://localhost:5173]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://example.com/a_b_]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://example.com/foo_]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://localhost/a~]
 timeline/markdown.feature: A code block is coloured only when its fence names a language [, as plain text]
 timeline/markdown.feature: A code block is coloured only when its fence names a language [exs, coloured as Elixir]
 timeline/markdown.feature: A code block is coloured only when its fence names a language [klingon, as plain text]
@@ -4306,6 +4484,11 @@ timeline/markdown.feature: A link in a reply is a file only when its destination
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [mailto:dev@example.com, not a file link]
 timeline/markdown.feature: A link to a script is not a link
 timeline/markdown.feature: A linked image opens as a preview
+timeline/markdown.feature: A network path outside the project is never looked up [embeds an image from, \\\\attacker.test\share\cat.jpg, the image is blocked]
+timeline/markdown.feature: A network path outside the project is never looked up [embeds an image from, file://attacker.test/share/cat.jpg, the image is blocked]
+timeline/markdown.feature: A network path outside the project is never looked up [links to, //attacker.test/share/notes.md, it is not a file link and nothing is read]
+timeline/markdown.feature: A network path outside the project is never looked up [links to, /\\attacker.test\share\notes.md, it is not a file link and nothing is read]
+timeline/markdown.feature: A one-letter link scheme cannot open a local Windows file
 timeline/markdown.feature: A reply being written keeps what is already shown
 timeline/markdown.feature: A reply shows its formatting
 timeline/markdown.feature: A reply's right-click menu cannot change the reply
@@ -4315,15 +4498,31 @@ timeline/markdown.feature: A table right under a line of text is shown as a tabl
 timeline/markdown.feature: A table right under a line of text is shown as a table [inside a quote]
 timeline/markdown.feature: A table's rows grow to fit their wrapped cells
 timeline/markdown.feature: A user message keeps its line breaks
+timeline/markdown.feature: An image alone on its line is shown below its label
+timeline/markdown.feature: An image inside a sentence stays in the sentence
+timeline/markdown.feature: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
+timeline/markdown.feature: Bare URLs end before Chinese and Japanese punctuation
+timeline/markdown.feature: Character references in a reply are shown as their characters
 timeline/markdown.feature: Code follows the theme without being read again
 timeline/markdown.feature: Inline code stays whole and reads as written
 timeline/markdown.feature: Line wrap in a code block can be turned off and on
 timeline/markdown.feature: Markup in a message is shown as it was written
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [http://localhost:3000, ,]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com, 。]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, ...]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, .]
 timeline/markdown.feature: Select All in a code block's right-click menu selects its code
+timeline/markdown.feature: Single tildes survive in sent paths
+timeline/markdown.feature: Streamed replies keep updating after a line that starts with inline triple-backtick code
 timeline/markdown.feature: Table cells can be collapsed and expanded
 timeline/markdown.feature: The user copies a code block
 timeline/markdown.feature: The user copies a table [CSV]
 timeline/markdown.feature: The user copies a table [Markdown]
+timeline/markdown.feature: Windows Markdown link and image destinations keep path separators beside ampersands
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [A \*literal\* star, A *literal* star]
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [Look in C:\Users\me\.t3\data, Look in C:\Users\me\.t3\data]
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [Open C:\a\_b, Open C:\a\_b]
+timeline/markdown.feature: Windows paths stay intact in links and images
 timeline/notifications.feature: A newer alert for a thread replaces its older one
 timeline/notifications.feature: A notification's action runs it
 timeline/notifications.feature: A system notification is not shown without permission
@@ -4531,6 +4730,8 @@ timeline/runs-and-queue.feature: The thread shows how full the context window is
 timeline/runs-and-queue.feature: The user dismisses a thread's error
 timeline/runs-and-queue.feature: The user installs or signs in to the provider from the thread
 timeline/runs-and-queue.feature: Work started after a stop does not keep it pending
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user presses "Scroll to end" in "Fix checkout"]
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user switches to "Fix checkout"]
 timeline/scrolling-and-links.feature: A bare web address in a message can be opened
 timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-click [https://example.com/docs, holding Ctrl (Cmd on macOS), "https://example.com/docs" is opened]
 timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-click [https://example.com/docs, without holding Ctrl, nothing is opened]
@@ -4539,10 +4740,24 @@ timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-cli
 timeline/scrolling-and-links.feature: A link's menu in a reply opens or copies it [https://example.com/docs, Open link, Copy link, https://example.com/docs, "https://example.com/docs" opens in the system browser]
 timeline/scrolling-and-links.feature: A link's menu in a reply opens or copies it [src/cart.ts:12:3, Open file, Copy path, src/cart.ts, the Files tab shows "src/cart.ts" at line 12]
 timeline/scrolling-and-links.feature: A long thread opens as its newest turns
+timeline/scrolling-and-links.feature: A running thread opens at its latest output while its messages are still loading
+timeline/scrolling-and-links.feature: A thread following a fast reply still follows after the user <leaves> [opens Settings]
+timeline/scrolling-and-links.feature: A thread following a fast reply still follows after the user <leaves> [switches to another thread]
 timeline/scrolling-and-links.feature: A thread that does not fill the view loads earlier turns by itself
+timeline/scrolling-and-links.feature: A thread the user left at its end opens following new output
+timeline/scrolling-and-links.feature: Another scroll cancels a Home that is still loading
+timeline/scrolling-and-links.feature: Another thread opens at its end however far the last was scrolled
 timeline/scrolling-and-links.feature: Earlier turns load when the user reaches the top
+timeline/scrolling-and-links.feature: Home on a partly loaded thread brings the thread's first message into view
+timeline/scrolling-and-links.feature: Home stops asking for earlier turns the MC refuses
+timeline/scrolling-and-links.feature: Home while earlier turns are loading still goes to the thread's first message
+timeline/scrolling-and-links.feature: Page Up and Page Down from the composer scroll the conversation
+timeline/scrolling-and-links.feature: Scrolling across a wide table keeps following the reply
 timeline/scrolling-and-links.feature: Scrolling away stops the view from following
+timeline/scrolling-and-links.feature: Switching threads shows only the chosen thread's messages
 timeline/scrolling-and-links.feature: The end of the thread holds still while nothing new is written
+timeline/scrolling-and-links.feature: The keyboard pages through the conversation
+timeline/scrolling-and-links.feature: The scroll-to-end control is a button
 timeline/scrolling-and-links.feature: The user cites part of a reply in the next message
 timeline/scrolling-and-links.feature: The user returns to the end of the thread
 timeline/scrolling-and-links.feature: The view follows new output while the user is at the end

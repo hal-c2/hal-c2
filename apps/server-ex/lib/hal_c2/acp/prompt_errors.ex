@@ -62,4 +62,27 @@ defmodule HalC2.Acp.PromptErrors do
       "retryable" => nil
     }
   end
+
+  # Mistral Vibe's own code, which is no other agent's.
+  @vibe_rate_limited -31001
+
+  @doc "As `failure/2`, of Mistral Vibe, whose rate limit has a code of its own."
+  @spec vibe_failure(String.t(), term) :: map
+  def vibe_failure(message, code) do
+    failure = failure(message, code)
+    if code == @vibe_rate_limited, do: %{failure | "class" => "usage_limit"}, else: failure
+  end
+
+  @doc "Why Mistral Vibe sends a model request again, from its `_session/retrying`."
+  @spec vibe_retry(term, String.t()) :: map
+  def vibe_retry(category, detail) do
+    class =
+      case category do
+        "rate_limited" -> "usage_limit"
+        down when down in ["server_error", "timed_out", "connection"] -> "transport_error"
+        _ -> "provider_error"
+      end
+
+    %{"class" => class, "message" => detail, "code" => nil}
+  end
 end

@@ -217,6 +217,52 @@ defmodule HalC2.PiExtensionTest do
            }
   end
 
+  # Pi 0.99 keeps a "deferred" tool from the model until `tool_search` finds it.
+  test "optional tools wait to be searched for only where Pi can find them", %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :home, dir)
+    env = tools(%{"delegate_task" => {nil, %{}}, "preview_open" => {nil, %{}}})
+    pi = "builtin:tool-search"
+
+    offered = fn ctx, env ->
+      told = PiExtension.run("session_start", %{}, ctx, env)
+      ours = for "mcp__hal-c2__" <> name <- told["active"], do: name
+      {Enum.sort(ours), "tool_search" in told["active"], told["found"]}
+    end
+
+    found = {["delegate_task"], true, ["mcp__hal-c2__preview_open"]}
+    direct = {["delegate_task", "preview_open"], false, []}
+
+    for search <- [pi, "<builtin:tool-search>"],
+        do: assert(offered.(%{"search" => search}, env) == found)
+
+    # An older Pi, and one whose `tool_search` is some extension's own.
+    assert offered.(%{}, env) == direct
+    assert offered.(%{"search" => "/home/me/search.ts"}, env) == direct
+
+    # The user's flags: tools that leave ours alone, one of ours, and no searching.
+    flags = &%{"search" => pi, "argv" => &1}
+    assert offered.(flags.(["--tools", "read,bash"]), env) == found
+    assert offered.(flags.(["--tools", "read, mcp__hal-c2__preview_open"]), env) == direct
+    assert offered.(flags.(["-t", "-tool_search"]), env) == direct
+
+    # A thread kept to its plugin's tools is offered all of them.
+    assert offered.(%{"search" => pi}, Map.put(env, "HAL_C2_MCP_PLUGIN_TOOLS", "1")) == direct
+  end
+
+  test "Pi is told to search only when it has tools to find", %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :home, dir)
+    env = tools(%{"delegate_task" => {nil, %{}}, "preview_open" => {nil, %{}}})
+    event = %{"type" => "before_agent_start", "prompt" => "hi", "systemPrompt" => "You are Pi."}
+
+    prompt = fn ctx ->
+      ctx = Map.put(ctx, "started", true)
+      PiExtension.run("before_agent_start", event, ctx, env)["result"]["systemPrompt"]
+    end
+
+    assert prompt.(%{"search" => "builtin:tool-search"}) =~ "not listed with `tool_search`"
+    refute prompt.(%{}) =~ "tool_search"
+  end
+
   test "a tool's answer reaches Pi once, and one that failed is thrown", %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
     text = &%{"type" => "text", "text" => &1}
@@ -282,6 +328,34 @@ defmodule HalC2.PiExtensionTest do
       HalC2.Acp.forget("pi")
       HalC2.ProviderCli.forget()
     end)
+  end
+
+  # Setting the level of a Pi before 0.84.3 changes the user's own setting, so one that
+  # nothing says the version of is not taken for a newer one.
+  test "a thinking level is for a Pi known to keep it to the session", %{tmp_dir: dir} do
+    Env.put_app(:home, dir)
+    start_supervised!(HalC2.Settings)
+    HalC2.Settings.update(fn _ -> %{"providers" => %{"pi" => %{"enabled" => true}}} end)
+    ran = Path.join(dir, "ran")
+
+    replace = fn version ->
+      next = pi(dir, "bin/next", version, ran)
+      File.rename!(next, Path.join(dir, "bin/pi"))
+    end
+
+    installed([pi(dir, "bin/pi", "0.84.3", ran)])
+    # Not checked yet.
+    assert HalC2.Acp.pi_thinking_floor("pi") == :ok
+    assert :ok = HalC2.Acp.load(["pi"])
+    assert HalC2.Acp.pi_thinking_floor("pi") == :ok
+
+    # Another Pi was put in its place since the check.
+    replace.("0.84.2")
+    assert {:error, "Pi 0.84.2" <> _} = HalC2.Acp.pi_thinking_floor("pi")
+    replace.("0.85.0")
+    assert HalC2.Acp.pi_thinking_floor("pi") == :ok
+    replace.("")
+    assert HalC2.Acp.pi_thinking_floor("pi") == :unknown
   end
 
   # A Pi that only says its version, and notes in `ran` that it was asked by a launch.

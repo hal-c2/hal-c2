@@ -990,6 +990,117 @@ defmodule HalC2.McpTest do
              tool.("hal_c2_worktree_status", %{})
   end
 
+  describe "an agent's worktree cleanup" do
+    setup do
+      Application.put_env(:hal_c2, :storage_cleanup_first_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :storage_cleanup_first_ms) end)
+      start_supervised!(HalC2.Settings)
+      start_supervised!({Registry, keys: :unique, name: HalC2.Vcs.Registry}, id: :vcs_registry)
+      start_supervised!(HalC2.WorkspaceLease)
+      :ok
+    end
+
+    # Worktrees of deleted threads, which the rule for them removes.
+    defp left_worktrees(work, ids) do
+      for id <- ids do
+        {:ok, %{"worktree" => %{"path" => path}}} =
+          HalC2.Vcs.create_worktree(%{
+            "cwd" => work,
+            "refName" => "main",
+            "newRefName" => "hal-c2/#{id}"
+          })
+
+        thread = %{
+          "id" => id,
+          "projectId" => @project,
+          "title" => id,
+          "branch" => "hal-c2/#{id}",
+          "worktreePath" => path,
+          "createdAt" => "2026-01-01T00:00:00.000Z",
+          "deletedAt" => "2026-01-02T00:00:00.000Z"
+        }
+
+        {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => thread}}])
+        :ok = HalC2.Streams.flush_shell(id)
+        await_row(id)
+        path
+      end
+    end
+
+    defp save(settings) do
+      {_, version} = HalC2.Settings.get()
+      {:ok, _} = HalC2.Settings.put(settings, version)
+    end
+
+    test "is read in pages and then run", %{work: work} do
+      {_caller, tool} = caller("wait for it")
+      paths = work |> left_worktrees(~w(left-a left-b left-c)) |> Enum.map(&Path.expand/1)
+      # Saved before the service starts, which sweeps when the rules change.
+      save(%{"storageCleanup" => %{"worktreeOnDelete" => true}})
+      start_supervised!(HalC2.StorageCleanup)
+
+      preview = &tool.("hal_c2_worktree_cleanup_preview", &1)
+
+      assert {:ok, %{"entries" => [a, b], "total" => 3, "nextCursor" => 2} = first} =
+               preview.(%{"limit" => 2})
+
+      assert first["projectId"] == @project
+      assert %{"worktreeOnDelete" => true, "branchOnMerge" => false} = first["rules"]
+      refute Map.has_key?(first, "off")
+
+      assert {:ok, %{"entries" => [c], "total" => 3, "nextCursor" => nil}} =
+               preview.(%{"limit" => 2, "cursor" => 2})
+
+      assert Enum.map([a, b, c], & &1["path"]) == Enum.sort(paths)
+      assert Enum.all?([a, b, c], &(&1["outcome"] == "remove"))
+      assert Enum.all?(paths, &File.dir?/1)
+
+      assert {:ok, %{"entries" => entries, "total" => 3, "removed" => 3} = ran} =
+               tool.("hal_c2_worktree_cleanup_run", %{})
+
+      assert entries |> Enum.map(& &1["path"]) |> Enum.sort() == Enum.sort(paths)
+      assert ran["bytesRecovered"] == entries |> Enum.map(& &1["bytes"]) |> Enum.sum()
+      refute Enum.any?(paths, &File.exists?/1)
+    end
+
+    test "says a project's cleanup is Off, whatever the machine's rules", %{work: work} do
+      {_caller, tool} = caller("wait for it")
+      [path] = left_worktrees(work, ["left-off"])
+
+      save(%{
+        "storageCleanup" => %{"worktreeOnDelete" => true},
+        "projectSettingsOverrides" => %{@project => %{"worktreeCleanup" => %{"mode" => "off"}}}
+      })
+
+      start_supervised!(HalC2.StorageCleanup)
+
+      for name <- ~w(hal_c2_worktree_cleanup_preview hal_c2_worktree_cleanup_run) do
+        assert {:ok, %{"off" => off}} = tool.(name, %{})
+        assert off =~ "Automatic worktree cleanup is Off for this project"
+      end
+
+      assert File.dir?(path)
+    end
+
+    test "runs only for a full-access thread, and only where cleanup runs", %{work: work} do
+      {_caller, narrow} = caller("wait for it", %{"runtimeMode" => "auto-accept-edits"})
+      [path] = left_worktrees(work, ["left-narrow"])
+      save(%{"storageCleanup" => %{"worktreeOnDelete" => true}})
+
+      {_caller, wide} = caller("wait for it")
+      assert {:error, text} = wide.("hal_c2_worktree_cleanup_run", %{})
+      assert text =~ "Storage cleanup is not running on this machine"
+
+      start_supervised!(HalC2.StorageCleanup)
+      assert {:error, text} = narrow.("hal_c2_worktree_cleanup_run", %{})
+      assert text =~ "requires a live full-access/default calling thread"
+      assert File.dir?(path)
+
+      assert {:ok, %{"entries" => [%{"outcome" => "remove"}]}} =
+               narrow.("hal_c2_worktree_cleanup_preview", %{})
+    end
+  end
+
   # hal-c2#3971
   test "an agent adds the folder whose name ends in a space, not the one beside it",
        %{dir: dir} do
@@ -1182,6 +1293,40 @@ defmodule HalC2.McpTest do
     end
 
     assert [%{"number" => 3}, %{"number" => 4}] = links.()
+  end
+
+  # The page of a server on its own port is on that port, whichever way its host is named.
+  test "a number on a server on its own port links to the address with the port", %{work: work} do
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", ["-C", work | &1], env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
+    {_, 0} = git.(~w(remote add origin http://gitlab.internal:8080/team/app.git))
+
+    number = fn args ->
+      args = Map.merge(%{"repository" => "team/app", "number" => 5}, args)
+      assert {:ok, %{"url" => url} = link} = tool.("link_pull_request", args)
+      {:ok, _} = tool.("unlink_pull_request", %{"url" => url})
+      # Two Forgejo servers may share a machine, each on its port.
+      if url =~ "3000", do: assert(link["host"] == "forgejo.internal:3000")
+      url
+    end
+
+    gitlab = "http://gitlab.internal:8080/team/app/-/merge_requests/5"
+    assert number.(%{}) == gitlab
+    assert number.(%{"host" => "gitlab.internal"}) == gitlab
+    # Another server's port is not known from this one's.
+    elsewhere = %{"host" => "gitlab.example.com", "repository" => "team/app", "number" => 5}
+    assert {:ok, %{"url" => url}} = tool.("link_pull_request", elsewhere)
+    refute url =~ "8080"
+
+    {_, 0} = git.(~w(remote set-url origin http://forgejo.internal:3000/team/app.git))
+    forgejo = "http://forgejo.internal:3000/team/app/pulls/5"
+    assert number.(%{}) == forgejo
+    assert number.(%{"host" => "forgejo.internal"}) == forgejo
+    assert number.(%{"host" => "forgejo.internal:3000"}) == forgejo
+
+    # A clone over SSH says nothing of the web port.
+    {_, 0} = git.(~w(remote set-url origin ssh://git@forgejo.internal:2222/team/app.git))
+    assert number.(%{}) == "https://forgejo.internal/team/app/pulls/5"
   end
 
   test "the pull request tools act on the caller's own thread only" do

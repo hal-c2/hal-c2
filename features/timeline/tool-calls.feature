@@ -514,12 +514,30 @@ Feature: Tool calls and file changes
     Then the last 64K bytes are shown
 
   @mc
+  Scenario Outline: Output cut to its last 64K bytes shows no stray characters
+    Given the 64K bytes kept of a running command's output start inside <part>
+    When the user opens the command's details
+    Then the output shown starts after it
+
+    Examples:
+      | part                   |
+      | a colour code          |
+      | a multi-byte character |
+
+  @mc
+  Scenario: A colour code printed in two pieces shows once it is whole
+    Given a running command has printed the first half of a colour code
+    When the user opens the command's details
+    Then no part of the colour code is shown
+    And once the rest is printed the output has the colour
+
+  @mc
   Scenario: A client that falls behind is sent the whole tail again
     Given a client watching a running command falls more than 16 KB behind
     Then it is sent the whole kept output instead of the missed parts, at most every 500 ms
     And what it shows afterwards matches what a client that kept up shows
 
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Progress bars in command output show only their latest frame
     Given the agent's command draws a progress bar that redraws its line
     When the user opens the command's details
@@ -552,7 +570,7 @@ Feature: Tool calls and file changes
 
   # Upstream #29736: a control code with a fractional or unsupported parameter threw or dropped
   # earlier output.
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: A control code with parameters the output does not support leaves the text alone
     Given the agent's command prints "a", "b" and "c" on three lines, then <code>, then "X"
     When the user opens the command's details
@@ -565,7 +583,7 @@ Feature: Tool calls and file changes
       | a cursor move with a colon parameter          |
 
   # Upstream #30479: a title sequence left open before the next escape swallowed the rest of the line.
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Text after a title sequence left open still shows
     Given the agent's command sets a title without ending it, then prints "red" in red
     When the user opens the command's details
@@ -574,7 +592,7 @@ Feature: Tool calls and file changes
 
   # Upstream #30724: only four character-set sequences were read whole; any other escape with
   # intermediate bytes printed its last byte, so "before ESC#8 after" read "before8after".
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: An escape sequence with intermediate bytes is hidden whole
     Given the agent's command prints "before", then <sequence>, then "after"
     When the user opens the command's details
@@ -588,7 +606,7 @@ Feature: Tool calls and file changes
       | the multi-byte designation "ESC ( % 5"  |
 
   # Upstream #29737: unsupported erase modes were read as erasing the whole line or display.
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: An erase mode the output does not support leaves the text alone
     Given the agent's command prints "a", "b" and "c" on three lines, then <code>, then "X"
     When the user opens the command's details
@@ -1239,7 +1257,7 @@ Feature: Tool calls and file changes
     And an input that is not JSON shows as plain text
 
   # Upstream #30389: images that MCP and OpenCode tools returned, such as the preview's screenshot, were not shown.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: An image a tool returned is shown in the call's details
     Given <provider> called a tool that returned text and an image
     When the user inspects the call
@@ -1249,6 +1267,29 @@ Feature: Tool calls and file changes
       | provider                |
       | an agent, over MCP      |
       | OpenCode                |
+
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  Scenario Outline: An image a subagent's tool returned is shown in the subagent's call
+    Given a subagent of <agent> called a tool that returned text and an image
+    When the user inspects the call
+    Then the image is shown beside the tool's text
+
+    Examples:
+      | agent  |
+      | Codex  |
+      | Claude |
+
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  Scenario: An image a Codex tool returned before calls had attachments is still shown
+    Given a thread whose Codex tool call kept its image in its output
+    When the user inspects the call
+    Then the image is shown beside the tool's text
+
+  @mc
+  Scenario: A tool result too large to show whole says what was left out
+    Given a tool call that returned a structured result of more than 256 KiB
+    When the user inspects the call
+    Then the start of the result is shown as JSON, saying how much was left out
 
   # Upstream #30389: tool results that were JSON showed as plain text.
   @backlog @shared @priority-low
@@ -1302,7 +1343,11 @@ Feature: Tool calls and file changes
     Then the image is shown, also when the output is larger than the 256 KiB the expanded read allows
     And no base64 text is shown
 
-  @backlog @shared @priority-low
+  # Waits on a decision the maintainers have to make: the MC has no tool for an agent to publish
+  # or preview an HTML page, and no browser to render one. Which browser the MC drives, where
+  # published pages are stored, and the frame the clients draw around a page all come first, so
+  # none of these rows can start.
+  @backlog @blocked @shared @priority-low
   Scenario: An agent can show an HTML page inline above its reply
     Given an agent published a self-contained HTML page in the thread
     When the thread is shown
@@ -1311,7 +1356,8 @@ Feature: Tool calls and file changes
 
   # Upstream #22131: the measured height wins over the agent's, up to 20,000 pixels; the agent's
   # height came from a preview with other fonts, so pages were cropped and scrolled inside.
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: An inline HTML page does not hold the thread's scroll
     Given an inline page that wraps a few pixels taller than its frame
     When the user scrolls the thread with the pointer over it
@@ -1319,7 +1365,8 @@ Feature: Tool calls and file changes
     And the frame grows to the page's measured height, up to 20,000 pixels, whatever height the agent gave
 
   # Upstream #21652: on Android a sideways swipe over an inline page scrolled the thread once the finger drifted.
-  @backlog @mobile @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mobile @priority-low
   Scenario: A sideways swipe over a wide inline HTML page stays with the page
     Given an inline page wider than the thread
     When the user swipes sideways across it, drifting a little up or down
@@ -1327,20 +1374,23 @@ Feature: Tool calls and file changes
     And the thread does not scroll
 
   # Upstream #22131: a page sized from the viewport would grow its frame without end.
-  @backlog @mc @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @priority-low
   Scenario: An HTML page sized in viewport units is refused
     When an agent publishes or previews an HTML page whose style uses "vh", "svh", "lvh" or "dvh" units
     Then the tool refuses it and tells the agent to use fixed pixel heights
 
   # Upstream #22895: a browser blocked from starting showed the agent an internal error.
-  @backlog @mc @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @priority-low
   Scenario: An HTML preview whose browser cannot start says so
     Given the browser that renders HTML previews is blocked from starting
     When an agent previews or publishes an HTML page
     Then the tool fails saying the browser could not be started
 
   # Upstream #24521: an HTML preview kept the light color scheme on a dark theme.
-  @backlog @mc @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @priority-low
   Scenario: An agent's HTML preview renders in the appearance it was asked for
     Given an agent's HTML page styles itself by the light or dark color scheme
     When the agent previews it in the dark appearance
@@ -1348,7 +1398,8 @@ Feature: Tool calls and file changes
 
   # Upstream #29844: a console line cut at 500 characters could keep half an emoji, and strict JSON
   # parsers then rejected the whole preview result.
-  @backlog @mc @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @priority-low
   Scenario: An HTML preview's long console line is cut without splitting a character
     Given an agent's HTML page logs a line of 600 characters with an emoji at the 500th
     When the agent previews the page
@@ -1356,7 +1407,8 @@ Feature: Tool calls and file changes
     And the preview still returns its screenshot
 
   # Upstream #32833: the HTML tools took only inline HTML, so agents retyped whole pages they had on disk.
-  @backlog @mc @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @priority-low
   Scenario Outline: An agent previews or publishes an HTML page by its file path
     Given an agent in <mode> wrote its page to "/work/app/report.html"
     When it previews or publishes the page by that path
@@ -1369,7 +1421,8 @@ Feature: Tool calls and file changes
 
   # Upstream #30318: under Clash or Mihomo fake-IP DNS, a public CDN resolved into 198.18.0.0/15 and
   # the preview reported only the browser's generic connection error.
-  @backlog @mc @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @priority-low
   Scenario: An HTML preview explains a resource blocked by fake-IP DNS
     Given the MC's DNS resolves "cdn.example.com" to "198.18.0.7"
     When an agent previews an HTML page that loads a script from "cdn.example.com"
@@ -1378,7 +1431,8 @@ Feature: Tool calls and file changes
     And it suggests inlining the resource or exempting the host from fake-IP
     And no more than three such warnings are given for one preview
 
-  @backlog @mobile @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mobile @priority-low
   Scenario: Dragging over an inline HTML page taller than its frame scrolls the page, then the thread
     Given an inline page taller than the most its frame can show
     When the user drags up over the page on the phone
@@ -1386,7 +1440,8 @@ Feature: Tool calls and file changes
     And once the page is at its end the thread carries on scrolling
     And a page that is only too wide lets vertical drags scroll the thread and sideways drags pan the page
 
-  @backlog @mc @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @shared @priority-low
   Scenario: An inline HTML page shows the shape of its layout while it loads
     Given an agent published an HTML page with a heading, an image and a table
     When the thread is shown before the page has loaded
@@ -1394,14 +1449,16 @@ Feature: Tool calls and file changes
     And the MC described that outline when the page was published, in at most 48 boxes
     And a page published before outlines existed shows a generic placeholder
 
-  @backlog @mc @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @shared @priority-low
   Scenario: An inline HTML page opened full screen is not downloaded again
     Given an inline HTML page has loaded in the thread
     When the user opens it full screen
     Then it opens from the copy already loaded, as long as its address is valid for more than five more minutes
     And addresses the MC hands out for that page within the same half hour are the same address
 
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: An inline HTML page opens full screen with zoom
     Given an agent published an HTML page in the thread
     Then the page offers "Open full screen" and no longer offers opening it in the side panel
@@ -1410,7 +1467,8 @@ Feature: Tool calls and file changes
     When the user closes it
     Then focus returns to the page in the thread, still loaded
 
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: Clicking an image in an inline HTML page opens it in the image viewer
     Given an agent published an HTML page with an image
     When the user clicks the image, inline or full screen
@@ -1420,14 +1478,16 @@ Feature: Tool calls and file changes
     And closing the viewer leaves the page open
 
   # Upstream #21378: a video's full screen button was greyed out in an HTML page.
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: A video in an inline HTML page can go full screen
     Given an agent published an HTML page with a video that has controls
     When the user presses the video's full screen button
     Then the video fills the screen
     And Escape brings it back into the page
 
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario Outline: A link in an inline HTML page opens the way a chat link does
     Given an agent published an HTML page linking to <target>
     When the user <clicks> the link
@@ -1439,14 +1499,16 @@ Feature: Tool calls and file changes
       | "https://example.com/docs"              | clicks                    | it opens where the "Open links in" setting says            |
       | "https://example.com/docs"              | Cmd- or Ctrl-clicks       | it opens in the system browser                             |
 
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: App shortcuts keep working while an inline HTML page has focus
     Given the user clicked into an inline HTML page
     When the user presses the command palette's shortcut
     Then the command palette opens
     And the page's own handling of a key, or a key typed into a field in the page, stays with the page
 
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: An inline HTML page cannot press a shortcut that changes a thread
     Given an inline HTML page sends the app a key it made up itself
     When that key is the shortcut to settle, steer or undo
@@ -1609,13 +1671,15 @@ Feature: Tool calls and file changes
 
   # Upstream #33829: the name of an image opened from an HTML page the agent rendered could end
   # in half an emoji.
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: An image opened from a rendered HTML page keeps a whole name
     Given the agent rendered an HTML page with an image whose description is longer than the limit
     When the user opens the image
     Then the image's name is cut on a whole character
   # Upstream #34344: a ">" inside a quoted attribute on <head> or <body> broke html_render bootstrap injection.
-  @backlog @shared
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared
   Scenario: Inline HTML pages with ">" inside quoted head or body attributes render properly
     Given an agent publishes an HTML page whose <head> or <body> tag contains ">" inside a quoted attribute
     When HAL-C2 prepares the page for display
@@ -1629,7 +1693,8 @@ Feature: Tool calls and file changes
     Then the request reaches the MC cleanly instead of failing client-side validation
   # Upstream #34883: clicking an image inside an inline HTML page did nothing; it now opens the
   # full-screen image viewer across all eligible images on that page starting at the clicked one.
-  @backlog @desktop @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @desktop @priority-low
   Scenario: Clicking an image in an inline HTML page opens the image viewer
     Given an inline HTML page in the timeline contains multiple standalone images and an image inside a link
     When the user clicks the second standalone image
@@ -1638,7 +1703,8 @@ Feature: Tool calls and file changes
 
   # Upstream #35022: OpenCode 2 Code Mode wraps tool calls inside an execute tool item, so
   # html_render pages returned inside it were not rendered inline or cleaned up on thread delete.
-  @backlog @mc @shared @plugin-opencode
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @mc @shared @plugin-opencode
   Scenario: Inline HTML pages returned from OpenCode 2 Code Mode execute tools render in the timeline
     Given an OpenCode 2 agent calls html_render inside a Code Mode execute tool item
     When the tool completes
@@ -1688,7 +1754,7 @@ Feature: Tool calls and file changes
     Then the user can go back to the first or forward to the third
 
   # Upstream #34332: preserve Unicode during command output overwrites.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Command output overwrites respect wide and combining characters
     Given a command printed "界éa"
     When the command replaces the fourth terminal column with "Z"

@@ -221,14 +221,14 @@ fn the_skill_menu_lists_invocable_skills_by_query() {
         ..Trigger::default()
     };
     let items = skill_items(Some(&codex), &all);
-    assert_eq!(labels(&items), ["Deploy", "Lint Fix"]);
+    assert_eq!(labels(&items), ["deploy", "lint-fix"]);
     assert_eq!(items[0].description, "Ship it");
     assert_eq!(items[0].replacement, "$deploy ");
     let query = Trigger {
         query: "fix".into(),
         ..all.clone()
     };
-    assert_eq!(labels(&skill_items(Some(&codex), &query)), ["Lint Fix"]);
+    assert_eq!(labels(&skill_items(Some(&codex), &query)), ["lint-fix"]);
     assert!(skill_items(None, &all).is_empty());
 }
 
@@ -246,6 +246,40 @@ fn paths_become_file_links() {
         r"[\[x\](y)#?.md](/a%20b/%5Bx%5D%28y%29%23%3F.md) "
     );
     assert_eq!(path_link("/work/shop/"), "[shop](/work/shop/) ");
+}
+
+#[test]
+fn a_mentioned_name_is_not_read_as_markup() {
+    // `__init__.py` would otherwise reach the agent as a bold "init".
+    assert_eq!(
+        path_link("pkg/__init__.py"),
+        r"[\_\_init\_\_.py](pkg/__init__.py) "
+    );
+    assert_eq!(
+        path_link("src/*star*`tick`~x~.ts"),
+        r"[\*star\*\`tick\`\~x\~.ts](src/*star*%60tick%60~x~.ts) "
+    );
+    // A name Markdown reads as itself keeps its underscores bare, however
+    // many underscores sit between the two words.
+    assert_eq!(
+        path_link("src/my_module.py"),
+        "[my_module.py](src/my_module.py) "
+    );
+    assert_eq!(
+        path_link("out/report__final__v2.py"),
+        "[report__final__v2.py](out/report__final__v2.py) "
+    );
+    // A run with something other than a word on either side is escaped,
+    // whatever its length.
+    assert_eq!(
+        path_link("etc/_private.py"),
+        r"[\_private.py](etc/_private.py) "
+    );
+    assert_eq!(
+        path_link("etc/__private.py"),
+        r"[\_\_private.py](etc/__private.py) "
+    );
+    assert_eq!(path_link("out/v2_.py"), r"[v2\_.py](out/v2_.py) ");
 }
 
 #[test]

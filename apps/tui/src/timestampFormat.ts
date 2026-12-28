@@ -12,20 +12,22 @@ export const TIMESTAMP_FORMAT_LABELS: Record<TimestampFormat, string> = {
   "24-hour": "24-hour",
 };
 
-const formatters = new Map<TimestampFormat, Intl.DateTimeFormat>();
+// By format and time zone: a formatter keeps the zone it was made in.
+const formatters = new Map<string, Intl.DateTimeFormat>();
 
 /** `9:05 AM`, or `09:05` in the 24-hour format. */
 export function formatShortTimestamp(isoDate: string, format: TimestampFormat): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) return "";
-  let formatter = formatters.get(format);
+  const key = `${format} ${process.env.TZ ?? ""}`;
+  let formatter = formatters.get(key);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(undefined, {
       hour: "numeric",
       minute: "2-digit",
       ...(format === "locale" ? {} : { hour12: format === "12-hour" }),
     });
-    formatters.set(format, formatter);
+    formatters.set(key, formatter);
   }
   return formatter.format(date);
 }
@@ -62,7 +64,10 @@ export function formatDayAwareTimestamp(
   return `${dateFormatter.format(date)} ${time}`;
 }
 
-/** When something ahead happens: `9:05 AM` today, else with its date, `9/20 9:05 AM`. */
+/** The device's time zone by name, `Europe/Oslo`. */
+export const timeZoneName = (): string => new Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** When something ahead happens: `9:05 AM` today, `tomorrow at 9:05 AM`, else `9/20 9:05 AM`. */
 export function formatUpcomingTimestamp(
   isoDate: string,
   format: TimestampFormat,
@@ -73,6 +78,8 @@ export function formatUpcomingTimestamp(
   const time = formatShortTimestamp(isoDate, format);
   const now = new Date(nowMs);
   if (date.toDateString() === now.toDateString()) return time;
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (date.toDateString() === tomorrow.toDateString()) return `tomorrow at ${time}`;
   const dateFormatter =
     date.getFullYear() === now.getFullYear() ? numericDate : numericDateWithYear;
   return `${dateFormatter.format(date)} ${time}`;

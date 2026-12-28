@@ -5,11 +5,15 @@ import type { Row } from "./sidebar.logic.ts";
 // The thread row's context menu, used by the QML host.
 
 export type ThreadContextMenuAction =
+  | "resume"
+  | "find"
   | "settle"
   | "unsettle"
   | "auto-settle"
   | "snooze"
   | "unsnooze"
+  | "woke-dismiss"
+  | "mark-unread"
   | "rename"
   | "copy-path"
   | "copy-branch"
@@ -19,6 +23,7 @@ export type ThreadContextMenuAction =
   | "archive"
   | "delete";
 
+export const FIND_IN_THREAD_LABEL = "Find in thread";
 export const MOVE_THREAD_LABEL = "Move to another machine…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
 
@@ -30,8 +35,16 @@ export function buildThreadContextMenuItems(input: {
   readonly hasWorkspacePath: boolean;
   /** Whether the thread may be snoozed now; omitted by a host that cannot snooze. */
   readonly canSnooze?: boolean;
+  /** The thread woke from a snooze and still says so. */
+  readonly woke?: boolean;
+  /** The thread has a finished turn the user has seen (`thread.mark-unread`). */
+  readonly canMarkUnread?: boolean;
+  /** A usage limit stopped the thread, and it can go on now (`limitedRun`). */
+  readonly canResume?: boolean;
   /** The cluster has another machine the thread could move to. */
   readonly canMove?: boolean;
+  /** The menu is the open thread's title's, so it can find text in the thread. */
+  readonly canFind?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
   const { row } = input;
   const settled = row.section === "settled";
@@ -43,7 +56,8 @@ export function buildThreadContextMenuItems(input: {
             ? { id: "unsnooze" as const, label: "Wake thread" }
             : { id: "snooze" as const, label: "Snooze", disabled: !input.canSnooze },
         ];
-  return [
+  const items: ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> = [
+    ...(input.canResume ? [{ id: "resume" as const, label: "Resume thread" }] : []),
     ...(input.settlementSupported
       ? [
           settled
@@ -62,6 +76,8 @@ export function buildThreadContextMenuItems(input: {
       separatorBefore: input.settlementSupported || input.autoSettleOptOutSupported === true,
     },
     ...snooze,
+    ...(input.woke ? [{ id: "woke-dismiss" as const, label: "Dismiss woke" }] : []),
+    ...(input.canMarkUnread ? [{ id: "mark-unread" as const, label: "Mark unread" }] : []),
     {
       id: "copy-path",
       label: "Copy path",
@@ -81,5 +97,12 @@ export function buildThreadContextMenuItems(input: {
       separatorBefore: !input.canMove,
     },
     { id: "delete", label: "Delete", destructive: true },
+  ];
+  if (!input.canFind) return items;
+  const [first, ...rest] = items;
+  return [
+    { id: "find", label: FIND_IN_THREAD_LABEL },
+    { ...first!, separatorBefore: true },
+    ...rest,
   ];
 }

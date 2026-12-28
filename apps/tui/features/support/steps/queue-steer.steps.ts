@@ -3,10 +3,12 @@
 // message through its one send path and shows the run, queue and marker the MC reports. The
 // fake MC answers a send the way the MC does (a message on a run, with its intent), and the
 // steps check that the TUI sent the right command and shows exactly that answer.
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { expect } from "bun:test";
 import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
+import { PROVIDERS } from "../fakeClient.ts";
 import { hostState, plain, recorded, type ThreadWorld } from "../threadWorld.ts";
 import {
   addItem,
@@ -39,7 +41,12 @@ const rowsOf = (ctx: ThreadWorld, text: string) =>
   itemsOf(ctx, "message").filter((item) => linesOf(item).some((row) => row.includes(text)));
 
 /** The MC takes a message into the open turn as a steer (what its follow-up setting says). */
-export async function steerInto(ctx: TurnWorld, text: string, runId: string) {
+export async function steerInto(
+  ctx: TurnWorld,
+  text: string,
+  runId: string,
+  fields: Record<string, unknown> = {},
+) {
   const fixture = await turns(ctx);
   const id = `steer:${text}`;
   const at = time(NOW_MS + 1000);
@@ -56,6 +63,7 @@ export async function steerInto(ctx: TurnWorld, text: string, runId: string) {
     updatedAt: at,
     createdBy: "user",
     creationSource: "web",
+    ...fields,
   });
   await addItem(ctx, "user_message", {
     id: `item:${id}`,
@@ -351,6 +359,120 @@ step("later resumes do not resend accepted input", async (ctx: TurnWorld) => {
 });
 
 // --- A goal the user queues on purpose --------------------------------------------------------
+
+// --- A steer the provider has not taken yet --------------------------------------------------
+
+step("Claude is running a command in the foreground of the turn", async (ctx: TurnWorld) => {
+  await adopt(ctx);
+  ctx.fake!.override("getServerConfig", async () => {
+    return { settings: DEFAULT_SERVER_SETTINGS, providers: PROVIDERS } as never;
+  });
+  ctx.host!.dispatch("composer.providers.reload");
+  await settle(ctx);
+  const modelSelection = { instanceId: "claude", model: "opus" };
+  const fixture = await turns(ctx);
+  ctx.thread = { ...ctx.thread!, modelSelection } as never;
+  fixture.thread = { ...fixture.thread, modelSelection, providerInstanceId: "claude" };
+  const run = await startRun(ctx, 20, "running");
+  await addItem(ctx, "command_execution", {
+    id: "call-1",
+    status: "running",
+    input: "bun test",
+    output: "",
+  });
+  // The MC writes the steer at once and marks it until Claude says it read it.
+  ctx.fake!.override("sendReply", async (_thread: unknown, text: unknown) => {
+    await steerInto(ctx, String(text), run, { steer: "pending" });
+    return undefined;
+  });
+});
+
+step("the user steers the turn", async (ctx: World) => {
+  await typeIntoPrompt(ctx, "use the staging key");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(sentTexts(ctx)).toEqual(["use the staging key"]);
+});
+
+const CLAUDE_WAITS = "Waiting for Claude to take this steer";
+
+step("the thread shows the steer waiting for Claude to take it", async (ctx: ThreadWorld) => {
+  const rows = rowsOf(ctx, "use the staging key");
+  expect(rows).toHaveLength(1);
+  expect(linesOf(rows[0]!)).toContain(CLAUDE_WAITS);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain(CLAUDE_WAITS);
+  expect(screen).not.toContain(STEERED);
+});
+
+step("it shows the turn as steered once Claude takes it", async (ctx: TurnWorld) => {
+  const steer = (await turns(ctx)).messages.find((entry) => entry.steer === "pending")!;
+  delete steer.steer;
+  await sync(ctx);
+  await settle(ctx);
+  expect(linesOf(rowsOf(ctx, "use the staging key")[0]!)).toContain(STEERED);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain(STEERED);
+  expect(screen).not.toContain(CLAUDE_WAITS);
+});
+
+// --- A provider that takes nothing until its turn ends ---------------------------------------
+
+step(
+  "the provider can neither take a steer nor be stopped for {string}",
+  async (ctx: TurnWorld, text: string) => {
+    await adopt(ctx);
+    const run = await startRun(ctx, 20, "running");
+    const fixture = await turns(ctx);
+    fixture.runs.find((entry) => entry.id === run)!.providerThreadId = "provider-thread-1";
+    fixture.providerThreads = [{ id: "provider-thread-1", providerSessionId: "session-1" }];
+    fixture.providerSessions = [
+      {
+        id: "session-1",
+        capabilities: {
+          turns: {
+            supportsActiveSteering: false,
+            supportsSteeringByInterruptRestart: false,
+            supportsInterrupt: false,
+          },
+        },
+      },
+    ];
+    await queueRun(ctx, text, 1, 5);
+  },
+);
+
+step("the user is not offered to send {string} now", async (ctx: World, text: string) => {
+  await settle(ctx);
+  const rows = itemsOf(ctx as ThreadWorld, "message").filter((item) =>
+    linesOf(item).includes(text),
+  );
+  expect(rows).toHaveLength(1);
+  const parts = rows[0]!.lines.flatMap(
+    (row) => (row as { parts?: { text: unknown; action: string }[] }).parts ?? [],
+  );
+  // It can still be edited and removed: only sending it now is gone, on the row and the palette.
+  expect(parts.map((part) => part.action).filter((action) => action !== "")).toEqual([
+    "composer.queue.edit",
+    "composer.queue.remove",
+  ]);
+  expect(await snapshot(ctx)).not.toContain("Send now");
+  await pressKey(ctx, "Ctrl+K");
+  await settle(ctx);
+  const titles = hostState(ctx as ThreadWorld, "palette").commands.map(
+    (command: { title: string }) => command.title,
+  );
+  expect(titles).toContain("Edit a queued message");
+  expect(titles).not.toContain("Send a queued message now");
+  await pressKey(ctx, "Escape");
+  // Its key says why instead of sending.
+  ctx.host!.dispatch("composer.queue.sendNow", undefined);
+  await settle(ctx);
+  expect(recorded(ctx, "sendQueuedNow")).toEqual([]);
+  expect(hostState(ctx as ThreadWorld, "status").text).toBe(
+    "This agent can't take a message until its turn ends.",
+  );
+});
 
 // The palette's "Queue message" sends the prompt with the queue follow-up (the desktop's
 // `submit("queue")`). The MC answers by queueing it as a run of its own behind the turn.

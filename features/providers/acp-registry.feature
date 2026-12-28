@@ -506,14 +506,14 @@ Feature: ACP registry agents
     Then the task list shows no steps
 
   # Upstream #19958: ACP turns recorded no token usage; only agents proven to report it per turn do.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Token usage an ACP agent reports for its turn is recorded with the turn
     Given the GLM agent from the registry reports the tokens each prompt used
     When a turn on it completes having used 2432 input and 180 output tokens
     Then the turn's token usage is 2432 input and 180 output tokens
 
   # Upstream #19958: an agent not known to report per-turn usage is not guessed at.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An ACP agent not known to report per-turn usage records none
     Given "acme" is not known to report the tokens each prompt used
     When a turn on "acme" completes
@@ -1446,7 +1446,6 @@ Feature: ACP registry agents
     When "acme" asks the client for 20 lines of a workspace file starting at line 100
     Then it receives lines 100 to 119
 
-  @backlog
   Scenario: A file an agent writes through the client is created with its folders
     Given the thread lets "acme" edit files
     When "acme" writes a workspace file in a folder that does not exist yet
@@ -1468,7 +1467,6 @@ Feature: ACP registry agents
       | gives full access           | run a command                            | allowed                |
       | asks before acting          | edit a file                              | put to the user        |
 
-  @backlog
   Scenario: A link that points outside the workspace does not let an agent write there
     Given the thread lets "acme" edit only the workspace
     And the workspace holds a link to a folder outside it
@@ -1520,7 +1518,6 @@ Feature: ACP registry agents
     When the session ends
     Then those commands are stopped
 
-  @backlog
   Scenario: The protocol generation is taken from how the agent answers, not the version it states
     Given "acme" states a protocol version that does not match the shape of its answers
     When the MC starts a session on "acme"
@@ -1531,14 +1528,12 @@ Feature: ACP registry agents
     Then "acme" is answered with the error "Method not found: x/unknown"
 
   # DevinAcp.ts: what the registry agent "devin" adds to plain ACP.
-  @backlog
   Scenario: Devin's subagents get their own child threads
     Given a thread runs on the registry agent "devin"
     When Devin starts a subagent with a task
     Then the subagent appears as a child thread whose first message is the task
     And what the subagent says and does is shown in that child thread, not the parent
 
-  @backlog
   Scenario Outline: A Devin subagent shows how it ended
     Given Devin started a subagent
     When the subagent <ends>
@@ -1549,17 +1544,14 @@ Feature: ACP registry agents
       | finishes with a summary         | completed, with the summary as its result |
       | reports that it did not succeed | failed                                    |
 
-  @backlog
   Scenario: Devin's reply keeps its paragraphs when it streams several messages
     When Devin streams two messages in one turn
     Then the thread shows them as two separate messages
 
-  @backlog
   Scenario: A Devin tool without a title is named after the tool
     When Devin calls a tool it titles only "Tool"
     Then the thread shows the tool under the name Devin gave it internally
 
-  @backlog
   Scenario: Devin's terminal commands run through a shell
     Given the thread lets Devin run commands
     When Devin asks the client to run "npm test && npm run lint" as one command line
@@ -1567,7 +1559,6 @@ Feature: ACP registry agents
     But another registry agent's command runs as a program with its arguments
 
   # MistralVibeAcp.ts: what the registry agent "mistral-vibe" adds to plain ACP.
-  @backlog
   Scenario Outline: Mistral Vibe retrying a request shows as a retry
     Given a turn is running on the registry agent "mistral-vibe"
     When Vibe reports that it is retrying because <reason>
@@ -1582,7 +1573,6 @@ Feature: ACP registry agents
       | the connection dropped         | a connection problem  |
       | of something it cannot name    | a provider error      |
 
-  @backlog
   Scenario: A Mistral Vibe turn refused for rate limits is a usage limit
     When Vibe refuses a prompt with its rate limit error
     Then the turn fails as a usage limit with Vibe's message
@@ -1919,7 +1909,6 @@ Feature: ACP registry agents
     Then the instance fails with "Failed to create ACP Registry adapter."
 
   # AcpAdapterV2.ts: how an approval is answered when the agent's own choices do not fit it.
-  @backlog
   Scenario Outline: The user's answer to an approval is given to the agent as one of its own choices
     Given "acme" asks for an approval and offers the choices allow once, allow always and reject once
     When the user <answers>
@@ -1946,13 +1935,11 @@ Feature: ACP registry agents
       | only reject once     | the thread's mode would approve it by itself |
       | only allow once      | the thread's mode would decline it by itself |
 
-  @backlog
   Scenario: A mode that approves by itself prefers the agent's lasting choice
     Given the thread's mode approves what "acme" asks for without asking the user
     When "acme" offers both allow once and allow always
     Then "acme" is told its allow always choice
 
-  @backlog
   Scenario: A turn the agent cancels by itself ends as cancelled, not as stopped by the user
     Given the user did not stop the turn
     When "acme" ends its prompt saying it was cancelled
@@ -1993,7 +1980,6 @@ Feature: ACP registry agents
       | enabled    | Checking ACP Registry agent readiness...     |
       | turned off | ACP Registry is disabled in HAL-C2 settings. |
 
-  @backlog
   Scenario: A registry agent whose install cannot be looked up says why
     Given looking up how "acme" is installed fails with the reason "registry unreadable"
     When the MC checks "acme"
@@ -2004,7 +1990,6 @@ Feature: ACP registry agents
     Then it is refused with "ACP Registry instances do not provide application text generation."
 
   # AcpClientFs.ts
-  @backlog
   Scenario Outline: A file the client cannot read or write for an agent is answered with the path
     Given the thread lets "acme" read and edit files
     When "acme" asks the client to <operation> "/w/locked.txt" and the file system refuses
@@ -2042,7 +2027,6 @@ Feature: ACP registry agents
     Then the write is carried out without asking again
     But a write to "/w/docs/readme.md" is refused until the user approves it
 
-  @backlog
   Scenario: A file request through a link that leads nowhere is refused
     Given the thread lets "acme" edit only the workspace
     And the workspace holds a link whose target no longer exists
@@ -2493,13 +2477,11 @@ Feature: ACP registry agents
     Then the request fails with "The ACP session runtime is closed."
 
   # packages/effect-acp (client.ts, protocol.ts, errors.ts): what an agent sees on the wire.
-  @backlog
   Scenario: The first message to an agent can be read by an agent of either protocol generation
     When the MC starts "acme"
     Then the initialization offers protocol generation 2 and still carries the older generation's client capabilities
     And HAL-C2 names itself "hal-c2" when the instance gives no client name
 
-  @backlog
   Scenario Outline: Signing in, signing out and loading a session use the names of the agent's generation
     Given "acme" answered the initialization as generation <generation>
     When the MC <does>
@@ -2516,7 +2498,6 @@ Feature: ACP registry agents
 
   # Upstream #27771: session/delete was refused for every generation 1 agent, even one that
   # said it can delete sessions; whether the agent says so is what decides.
-  @backlog
   Scenario Outline: Deleting a session follows what the agent says it can do, whatever its generation
     Given "acme" answered the initialization as generation <generation> and <says>
     When the MC deletes one of its sessions
@@ -2529,7 +2510,6 @@ Feature: ACP registry agents
       | 1          | nothing about deleting sessions            | the request fails with "Method not found: session/delete" |
       | 2          | its session capabilities are empty         | the request fails with "Method not found: session/delete" |
 
-  @backlog
   Scenario Outline: A request the agent's generation does not have is refused without being sent
     Given "acme" answered the initialization as generation <generation>
     When the MC <does>
@@ -2543,21 +2523,25 @@ Feature: ACP registry agents
       | 1          | disables a model provider    | providers/disable |
       | 2          | sets the model the older way | session/set_model |
 
-  @backlog
   Scenario: On the newer generation a turn ends when the agent says it is idle
     Given "acme" answered the initialization as generation 2
     When "acme" acknowledges a prompt and later reports the session idle
     Then the turn ends at the idle report, with the stop reason and usage it carries
     And an idle report that gives no stop reason ends the turn as an ordinary end of turn
 
+  # ACP v2's tool_call_content_chunk: one more piece of what a tool call shows
+  Scenario: On the newer generation what a tool prints piece by piece is shown whole
+    Given "acme" answered the initialization as generation 2
+    When a tool of "acme" sends its output in pieces and ends without repeating it
+    Then the pieces sent so far are shown while the tool runs
+    And the finished tool shows all of them
+
   # Upstream #21614: an idle report that carries a failure keeps the agent's explanation
-  @backlog
   Scenario: An idle report that says the work failed fails the turn with the agent's reason
     Given "acme" answered the initialization as generation 2
     When "acme" reports the session idle with a failure "Context window exceeded"
     Then the turn fails with "Context window exceeded"
 
-  @backlog
   Scenario: A second prompt for a session that already has one is refused
     Given "acme" answered the initialization as generation 2
     And a prompt is running on the session "s1"
@@ -2896,14 +2880,14 @@ Feature: ACP registry agents
     Then the call still shows as complete
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A full ACP tool result replaces streamed content
     Given a tool in the root session streamed partial output
     When the agent replaces its content with the final result
     Then only the final result appears as output
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A streamed ACP diff preserves preceding text
     When an ACP tool streams text followed by a patch
     Then the output includes the text followed by the patch
@@ -2946,7 +2930,7 @@ Feature: ACP registry agents
     Then the next session uses that model for the same conversation
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An ACP v1 null name preserves the tool's identity
     When an ACP v1 agent sends a null name while updating a named tool call
     Then the call keeps its original name
@@ -3108,7 +3092,7 @@ Feature: ACP registry agents
 
   # Upstream #29422: streaming ACP subagent replies rewrote the database and pushed full messages
   # on every chunk instead of coalescing on a flush interval and flushing on completion or replace.
-  @backlog @mc @plugin-acp-registry @priority-low
+  @mc @plugin-acp-registry @priority-low
   Scenario: Streaming ACP subagent replies coalesce intermediate chunks before persisting
     Given an ACP agent streams a long subagent reply across many consecutive chunks
     Then the first chunk emits promptly while intermediate chunks are coalesced on a flush interval

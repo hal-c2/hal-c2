@@ -1903,4 +1903,305 @@ defmodule HalC2.UsageTest do
     {out, 0} = System.cmd("realpath", [path])
     String.trim(out)
   end
+
+  @provisional Map.put(@window, "provisional", true)
+
+  defp day_line(id, day, output, opts \\ []),
+    do: claude_line(id, output, [at: "2026-#{day}T10:00:00Z"] ++ opts)
+
+  defp by_model(summary),
+    do: Map.new(summary["buckets"], &{&1["model"], &1["totals"]["outputTokens"]})
+
+  # `summary` as the scan gave it, without the marks of a saved one.
+  defp unmarked(summary),
+    do: %{summary | "sources" => Enum.map(summary["sources"], &Map.delete(&1, "refreshing"))}
+
+  test "a provisional request gets the last totals at once, marked, and without a scan", ctx do
+    path = Path.join(ctx.claude, "a.jsonl")
+    File.write!(path, day_line(1, "07-31", 5) <> day_line(2, "08-01", 7))
+    start(ctx.home, ctx.settings)
+
+    # Nothing saved yet: the exact answer, unmarked.
+    exact = summary(@provisional)
+    assert output_tokens(exact) == 12
+    refute Enum.any?(exact["sources"], & &1["refreshing"])
+
+    File.write!(path, day_line(3, "08-02", 100), [:append])
+    # The saved totals need no scan, so they come while the server answers nobody, and
+    # after a restart.
+    restart_usage()
+    :sys.suspend(HalC2.Usage)
+    saved = summary(@provisional)
+    assert unmarked(saved) == exact
+
+    marks = Map.new(saved["sources"], &{&1["fingerprint"]["provider"], &1["refreshing"]})
+    # Grok's folder is not there, so there is nothing to read again.
+    assert marks == %{"claude" => true, "codex" => true, "grok" => nil}
+
+    # A shorter period is part of the one scanned.
+    day = %{@provisional | "sinceDay" => "2026-08-01", "untilDay" => "2026-08-01"}
+    assert output_tokens(summary(day)) == 7
+    assert %{"sinceDay" => "2026-08-01", "untilDay" => "2026-08-01"} = summary(day)
+
+    :sys.resume(HalC2.Usage)
+    assert output_tokens(summary()) == 112
+    assert output_tokens(summary(@provisional)) == 112
+
+    # Reading further back than any scan did takes a scan.
+    longer = %{@provisional | "sinceDay" => "2026-07-01"}
+    refute Enum.any?(summary(longer)["sources"], & &1["refreshing"])
+    assert Enum.any?(summary(longer)["sources"], & &1["refreshing"])
+  end
+
+  test "scans of overlapping periods keep the days of both", ctx do
+    path = Path.join(ctx.claude, "a.jsonl")
+    lines = for {day, n} <- [{"07-29", 1}, {"07-31", 2}, {"08-02", 4}], do: day_line(n, day, n)
+    File.write!(path, lines)
+    start(ctx.home, ctx.settings)
+
+    summary(%{@window | "sinceDay" => "2026-07-29", "untilDay" => "2026-07-31"})
+    File.write!(path, day_line(8, "07-31", 8), [:append])
+    summary(%{@window | "sinceDay" => "2026-07-31"})
+
+    both = %{@provisional | "sinceDay" => "2026-07-29"}
+    saved = summary(both)
+    assert Enum.any?(saved["sources"], & &1["refreshing"])
+
+    assert for(b <- saved["buckets"], do: {b["day"], b["totals"]["outputTokens"]}) ==
+             [{"2026-07-29", 1}, {"2026-07-31", 10}, {"2026-08-02", 4}]
+
+    # Periods with a gap between them do not join: the later one alone is kept.
+    summary(%{@window | "sinceDay" => "2026-06-01", "untilDay" => "2026-06-02"})
+    summary(@window)
+    gap = %{@provisional | "sinceDay" => "2026-06-01"}
+    refute Enum.any?(summary(gap)["sources"], & &1["refreshing"])
+  end
+
+  test "totals saved under other settings, or damaged, are not shown", ctx do
+    File.write!(Path.join(ctx.claude, "a.jsonl"), day_line(1, "08-01", 5))
+    start(ctx.home, ctx.settings)
+    saved? = fn input -> Enum.any?(summary(input)["sources"], & &1["refreshing"]) end
+    summary()
+    assert saved?.(@provisional)
+
+    refute saved?.(%{@provisional | "timeZone" => "America/New_York"})
+
+    only = %{"include" => [%{"model" => "claude-fable-5"}]}
+    refute saved?.(Map.put(@provisional, "modelFilter", only))
+    assert saved?.(Map.put(@provisional, "modelFilter", only))
+
+    settings = HalC2.Settings.settings()
+
+    for patch <- [
+          %{"usageModelAliases" => %{"claude-fable-5" => "orbit-1"}},
+          %{
+            "usagePriceOverrides" => %{
+              "claude-fable-5" => %{
+                "inputCostPerMillionTokens" => 1,
+                "outputCostPerMillionTokens" => 1
+              }
+            }
+          }
+        ] do
+      {:ok, other} = HalC2.Usage.summary(@provisional, Map.merge(settings, patch))
+      refute Enum.any?(other["sources"], & &1["refreshing"])
+    end
+
+    for text <- ["{", ~s({"version":1,"entries":[{"key":1},7]}), ~s({"version":99})] do
+      summary()
+      assert saved?.(@provisional)
+      File.write!(HalC2.Usage.Saved.path(), text)
+      refute saved?.(@provisional)
+    end
+  end
+
+  test "saved hours are placed in the hours of the window asked for", ctx do
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 1, at: "2026-08-01T09:35:00Z") <>
+        claude_line(2, 2, at: "2026-08-01T10:35:00Z") <>
+        claude_line(3, 4, at: "2026-08-01T11:35:00Z")
+    )
+
+    start(ctx.home, ctx.settings)
+
+    hourly =
+      Map.merge(@window, %{
+        "resolution" => "hour",
+        "sinceTime" => "2026-08-01T09:30:00.000Z",
+        "untilTime" => "2026-08-01T21:30:00.000Z"
+      })
+
+    summary(hourly)
+
+    # Two minutes on, the hour that began before the window is left out.
+    later =
+      Map.merge(hourly, %{
+        "provisional" => true,
+        "sinceTime" => "2026-08-01T09:32:00.000Z",
+        "untilTime" => "2026-08-01T21:32:00.000Z"
+      })
+
+    saved = summary(later)
+    assert Enum.any?(saved["sources"], & &1["refreshing"])
+
+    assert for(b <- saved["buckets"], do: {b["hourStart"], b["totals"]["outputTokens"]}) ==
+             [{"2026-08-01T09:32:00.000Z", 2}, {"2026-08-01T10:32:00.000Z", 4}]
+
+    # The day's totals are saved apart from the hours'.
+    refute Enum.any?(summary(@provisional)["sources"], & &1["refreshing"])
+  end
+
+  test "a filter counts only the models it keeps, a session's others left out", ctx do
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 1, model: "orbit-1", session: "mixed") <>
+        claude_line(2, 2, model: "drift-9", session: "mixed") <>
+        claude_line(3, 4, model: "drift-9", session: "other")
+    )
+
+    File.write!(
+      Path.join(ctx.codex, "rollout-a.jsonl"),
+      codex_lines("c", [8]) |> String.replace("gpt-5.6-sol", "orbit-1")
+    )
+
+    exclude = %{"exclude" => [%{"model" => "drift-9"}]}
+    start(ctx.home, Map.put(ctx.settings, "usageModelFilter", exclude))
+
+    summary = summary()
+    assert by_provider(summary) == %{"claude" => 1, "codex" => 8}
+    assert summary["modelFilter"] == exclude
+
+    # Only the session that ran a counted model is one.
+    claude = Enum.find(summary["sources"], &(&1["fingerprint"]["provider"] == "claude"))
+    assert claude["distinctSessions"] == 1
+
+    # The request's filter takes the place of the one in settings.
+    asked = fn filter -> summary(Map.put(@window, "modelFilter", filter)) end
+    include = %{"include" => [%{"model" => " orbit-1 ", "provider" => "claude"}]}
+    assert by_provider(asked.(include)) == %{"claude" => 1}
+    assert by_provider(asked.(%{})) == %{"claude" => 7, "codex" => 8}
+    refute Map.has_key?(asked.(%{}), "modelFilter")
+    assert by_provider(asked.(%{"include" => []})) == %{}
+
+    for bad <- ["orbit-1", %{"include" => "orbit-1"}, %{"exclude" => [%{"model" => " "}]}] do
+      assert {:error, %{"_tag" => "UsageReadError", "reason" => "invalidWindow"}} =
+               HalC2.Usage.summary(Map.put(@window, "modelFilter", bad))
+
+      # One in settings that cannot be read limits nothing.
+      settings = Map.put(HalC2.Settings.settings(), "usageModelFilter", bad)
+      {:ok, all} = HalC2.Usage.summary(@window, settings)
+      assert by_provider(all) == %{"claude" => 7, "codex" => 8}
+    end
+  end
+
+  defp by_provider(summary) do
+    Enum.reduce(summary["buckets"], %{}, fn bucket, sums ->
+      output = bucket["totals"]["outputTokens"]
+      Map.update(sums, bucket["provider"], output, &(&1 + output))
+    end)
+  end
+
+  test "a mapped model counts as the other one, at its price", ctx do
+    price = %{"input_cost_per_token" => 0, "output_cost_per_token" => 0.01}
+    test = self()
+
+    Env.put_app(:usage_rates_fetch, fn ->
+      send(test, :fetched)
+      {:ok, %{"anthropic/orbit-1" => price}}
+    end)
+
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      # A cost reported for the preview is not one at the other model's price.
+      claude_line(1, 1, model: "orbit-1") <>
+        claude_line(2, 2, model: "orbit-preview", cost: 50) <>
+        claude_line(3, 4, model: "orbit-older") <>
+        claude_line(4, 8, model: "loop-a")
+    )
+
+    aliases = %{
+      "orbit-older" => "orbit-preview",
+      "orbit-preview" => " orbit-1 ",
+      "loop-a" => "loop-b",
+      "loop-b" => "loop-a"
+    }
+
+    start(ctx.home, Map.put(ctx.settings, "usageModelAliases", aliases))
+    summary = summary()
+    assert by_model(summary) == %{"orbit-1" => 7, "loop-a" => 8}
+    orbit = Enum.find(summary["buckets"], &(&1["model"] == "orbit-1"))
+    assert_in_delta orbit["costUsd"], 0.07, 1.0e-9
+
+    settings = Map.delete(HalC2.Settings.settings(), "usageModelAliases")
+    {:ok, plain} = HalC2.Usage.summary(@window, settings)
+
+    assert by_model(plain) ==
+             %{"orbit-1" => 1, "orbit-preview" => 2, "orbit-older" => 4, "loop-a" => 8}
+
+    # A filter names models as the history does.
+    preview = %{"include" => [%{"model" => "orbit-preview"}]}
+    assert by_model(summary(Map.put(@window, "modelFilter", preview))) == %{"orbit-1" => 2}
+  end
+
+  test "a plugin's record is priced by its reseller's rate, and its sessions counted" do
+    rate = &%{"input_cost_per_token" => &1, "output_cost_per_token" => &1}
+
+    new = fn opts ->
+      HalC2.Usage.Aggregator.new(
+        [
+          time_zone: "Etc/UTC",
+          since_day: "2026-08-01",
+          until_day: "2026-08-01",
+          rates:
+            Pricing.parse(%{
+              "deepseek/deepseek-v9" => rate.(0.01),
+              "opencode_go/deepseek-v9" => rate.(1)
+            })
+        ] ++ opts
+      )
+    end
+
+    record = fn session, rate_model ->
+      %{
+        "at" => "2026-08-01T10:00:00Z",
+        "model" => "deepseek-v9",
+        "rateModel" => rate_model,
+        "session" => session,
+        "outputTokens" => 10
+      }
+    end
+
+    cost = fn records, opts ->
+      {source, acc} =
+        HalC2.Usage.aggregate_plugin({"opencode", %{"records" => records}}, new.(opts), "h")
+
+      assert [%{"model" => model, "costUsd" => cost}] = HalC2.Usage.Aggregator.finish(acc)
+      {model, Float.round(cost * 1.0, 6), source["distinctSessions"]}
+    end
+
+    go = "opencode_go/deepseek-v9"
+
+    assert cost.([record.("a", go), record.("a", go), record.("b", go)], []) ==
+             {"deepseek-v9", 30.0, 2}
+
+    assert cost.([record.(nil, nil)], []) == {"deepseek-v9", 0.1, 0}
+    # A rate the table does not list falls back to the model's own.
+    assert cost.([record.("a", "opencode_go/other")], []) == {"deepseek-v9", 0.1, 1}
+
+    # The user's own price and mapping go by the model's name.
+    custom = Pricing.overrides(%{"usagePriceOverrides" => %{"deepseek-v9" => price_of(2)}})
+    assert cost.([record.("a", go)], overrides: custom) == {"deepseek-v9", 20.0, 1}
+    aliases = %{"deepseek-v9" => "deepseek-v10"}
+    custom = Pricing.overrides(%{"usagePriceOverrides" => %{"deepseek-v10" => price_of(3)}})
+
+    assert cost.([record.("a", go)], aliases: aliases, overrides: custom) ==
+             {"deepseek-v10", 30.0, 1}
+  end
+
+  defp price_of(usd),
+    do: %{
+      "inputCostPerMillionTokens" => usd * 1.0e6,
+      "outputCostPerMillionTokens" => usd * 1.0e6
+    }
 end

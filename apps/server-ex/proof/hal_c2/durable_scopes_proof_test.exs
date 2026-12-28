@@ -110,6 +110,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans handle_info _" => "catch-all ignores unexpected messages",
 
       # Durable I/O & checkpoint mechanics
+      "HalC2.Subprocess.Durable.stderr_counter/1" =>
+        "reads how large a program's kept stderr is, for the log; stops and reaps nothing",
       "HalC2.Subprocess.Durable.attach_args/3" => @durable_io,
       "HalC2.Subprocess.Durable.attachable?/1" => @durable_io,
       "HalC2.Subprocess.Durable.checkpoint/4" => @durable_io,

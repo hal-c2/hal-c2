@@ -4,12 +4,14 @@ defmodule HalC2.Redact do
   them anywhere: the socket ticket (`wsTicket`), the DPoP proof (`dpop`), pairing tokens and
   invites, OAuth codes, states and challenges, anything named like a token, secret or
   password, a URL's user info, the token in a signed URL's path (assets, uploads,
-  upgrade bundles, published sites), and the token after `Bearer`. A conn's
+  upgrade bundles, published sites, a scheduled task's webhook, a review's model gateway), and
+  the token after `Bearer`. A conn's
   credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `dpop`
   and any header named like a credential) and its cookies are replaced too. So are the
   same headers of a request the MC makes, a token in the environment of a command it runs
   (both `{name, value}` pairs, as a crash report prints a process's state), and the tokens
-  in a `sourceControlHosts` setting (`HalC2.SourceControl.HostTokens`).
+  in a `sourceControlHosts` setting (`HalC2.SourceControl.HostTokens`) or a device host's
+  (`HalC2.Devices.HostTokens`).
 
   Each sink calls it once, where everything it writes passes: `HalC2.Traces` for trace
   records and the spans it hands to exporters, the primary logger filter (`install/0`) for
@@ -28,7 +30,7 @@ defmodule HalC2.Redact do
   @param ~r/(^|[?&#;])([A-Za-z0-9_.%\-]+)=([^?=&#;\s"'<>]*)/
   @userinfo ~r{(://)[^/\s@"'<>]+@}
   # A signed URL is its own credential, in its path.
-  @signed_path ~r{(/api/assets/|/api/upgrade/|/api/attachments/upload/|/sites/[^/\s?#"']+/)[^/\s?#"'<>]+}
+  @signed_path ~r{(/api/assets/|/api/upgrade/|/api/attachments/upload/|/sites/[^/\s?#"']+/|/hooks/scheduled-tasks/[^/\s?#"']+/|/review-proxy/)[^/\s?#"'<>]+}
   # A bearer token written out, a JWT without padding included. (`Basic` is left to the
   # header redaction: in prose it is a word.)
   @scheme ~r{\b(Bearer)(\s+)[A-Za-z0-9._~+/=-]+}i
@@ -52,7 +54,7 @@ defmodule HalC2.Redact do
 
   @doc "`text` with every credential in an address, and every bearer token, it holds replaced by `[REDACTED]`."
   def text(text) when is_binary(text) do
-    if String.contains?(text, ["=", "@", "/api/", "/sites/"]) or
+    if String.contains?(text, ["=", "@", "/api/", "/sites/", "/hooks/", "/review-proxy/"]) or
          Regex.match?(@scheme_word, text) do
       text
       |> then(&Regex.replace(@scheme, &1, "\\1\\2#{@marker}"))
@@ -104,6 +106,8 @@ defmodule HalC2.Redact do
     :maps.map(
       fn
         "sourceControlHosts", hosts -> saved_hosts(hosts)
+        # A device host's (`HalC2.Devices.HostTokens`), in settings or in a check of one.
+        key, token when key in ["accessToken", "agentToken"] -> host_token(token)
         _key, value -> term(value)
       end,
       value
@@ -138,6 +142,10 @@ defmodule HalC2.Redact do
         carries_credential?(List.to_string(name))
 
   defp carries_credential?(_name), do: false
+
+  defp host_token(%{"value" => _} = token), do: %{token | "value" => @marker}
+  defp host_token(token) when is_binary(token), do: @marker
+  defp host_token(token), do: term(token)
 
   defp saved_hosts(%{} = hosts) do
     Map.new(hosts, fn

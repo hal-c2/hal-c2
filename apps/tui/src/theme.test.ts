@@ -10,6 +10,8 @@ import {
   resolveProjectStatus,
   resolveThreadStatus,
   statusGlyphColor,
+  threadStatusChangesAt,
+  threadStatusText,
 } from "./theme.ts";
 
 /** Minimal thread-shell fixture — only the fields the status resolvers read. */
@@ -21,6 +23,41 @@ const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShe
     session: null,
     ...over,
   }) as unknown as OrchestrationThreadShell;
+
+describe("how long a status has lasted", () => {
+  const start = "2026-07-15T12:00:00.000Z";
+  const working = resolveThreadStatus(
+    tshell({ session: { status: "running" } as never, workingSince: start }),
+  );
+  const after = (seconds: number) => Date.parse(start) + seconds * 1000;
+
+  it("counts seconds, then whole minutes, then hours, then days", () => {
+    for (const [seconds, text] of [
+      [-5, "Working 0s"],
+      [26, "Working 26s"],
+      [60, "Working 1m"],
+      [119, "Working 1m"],
+      [3600, "Working 1h"],
+      [3900, "Working 1h 5m"],
+      [86_399, "Working 23h 59m"],
+      [86_400, "Working 1d"],
+      [3 * 86_400 + 4 * 3600 + 300, "Working 3d 4h"],
+    ] as const) {
+      expect(threadStatusText(working, after(seconds))).toBe(text);
+    }
+  });
+
+  it("is due when its words next change, and never for a status with no time", () => {
+    expect(threadStatusChangesAt(working, after(26.4))).toBe(after(27));
+    expect(threadStatusChangesAt(working, after(59.5))).toBe(after(60));
+    expect(threadStatusChangesAt(working, after(90))).toBe(after(120));
+    expect(threadStatusChangesAt(working, after(86_390))).toBe(after(86_400));
+    expect(threadStatusChangesAt(working, after(86_500))).toBe(after(90_000));
+    const idle = resolveThreadStatus(tshell({ workingSince: start }));
+    expect(threadStatusText(idle, after(26))).toBe(idle.label);
+    expect(threadStatusChangesAt(idle, after(26))).toBeNull();
+  });
+});
 
 describe("resolveThreadStatus", () => {
   it("Given a pending approval, then it outranks a running session", () => {
@@ -81,6 +118,62 @@ describe("resolveThreadStatus", () => {
 
   it("Given no session, then it falls back to idle", () => {
     expect(resolveThreadStatus(tshell({ session: null })).key).toBe("idle");
+  });
+
+  describe("Given a goal that stopped", () => {
+    const now = "2026-12-28T12:00:00.000Z";
+    const label = (over: Partial<OrchestrationThreadShell>) =>
+      resolveThreadStatus(
+        tshell({ session: { status: "ready" } as never, goalStatus: "paused", ...over }),
+        now,
+      ).label;
+    const ended = (lastVisitedAt: string) => ({
+      latestTurn: { completedAt: "2026-12-28T11:00:00.000Z" } as never,
+      lastVisitedAt,
+    });
+    const seen = ended("2026-12-28T11:30:00.000Z");
+    const unseen = ended("2026-12-28T10:30:00.000Z");
+    const session = (status: string) => ({ session: { status } as never });
+
+    it("then a thread at rest says why, however its last run ended", () => {
+      expect(label({})).toBe("Paused");
+      expect(label({ session: null })).toBe("Paused");
+      expect(label(seen)).toBe("Paused");
+      expect(label({ ...seen, ...session("interrupted") })).toBe("Paused");
+      expect(label({ ...seen, ...session("error") })).toBe("Paused");
+      expect(label({ goalStatus: "blocked" })).toBe("Blocked");
+      expect(label({ goalStatus: "usage_limited" })).toBe("Limited");
+      expect(label({ goalStatus: "budget_limited" })).toBe("Limited");
+    });
+
+    it("then work, a request, a failure and news still say theirs", () => {
+      expect(label({ hasPendingApprovals: true })).toBe("Needs approval");
+      expect(label({ hasPendingUserInput: true })).toBe("Needs answer");
+      expect(label({ hasActionableProposedPlan: true })).toBe("Plan ready");
+      expect(label({ waitingOnBackground: true })).toBe("Waiting");
+      expect(label({ backgroundLiveness: "working" })).toBe("Working");
+      expect(label(session("running"))).toBe("Working");
+      expect(label(session("starting"))).toBe("Starting");
+      expect(label(session("error"))).toBe("Failed");
+      expect(label(unseen)).toBe("Done");
+      expect(label({ ...unseen, ...session("interrupted") })).toBe("Stopped");
+      expect(
+        label({
+          ...seen,
+          lastVisitedAt: "2026-12-28T11:10:00.000Z",
+          snoozedAt: "2026-12-28T11:15:00.000Z",
+          snoozedUntil: "2026-12-28T11:45:00.000Z",
+        }),
+      ).toBe("Woke");
+    });
+
+    it("then its project says so only when no thread has more to say", () => {
+      const paused = tshell({ ...session("ready"), goalStatus: "paused" });
+      const at = (over: Partial<OrchestrationThreadShell>) =>
+        resolveProjectStatus([tshell(over), paused], now)?.label;
+      expect(at(session("ready"))).toBe("Paused");
+      expect(at({ ...unseen, ...session("ready") })).toBe("Done");
+    });
   });
 });
 

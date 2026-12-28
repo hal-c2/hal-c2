@@ -1759,6 +1759,38 @@ defmodule HalC2.Orchestration.DelegationTest do
                links("p")
     end
 
+    test "hands on a watch that ended for bringing only comments, one the agent ended not" do
+      :ok = delegate("completed")
+      :ok = link_child()
+      [link] = links("c")
+      stopped = Map.put(@heard, "onlyComments", true)
+      ended = Map.merge(link, %{"notify" => ["checks"], "heard" => stopped})
+
+      dropped =
+        link |> Map.delete("notifyPassing") |> Map.merge(%{"number" => 8, "notify" => []})
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          thread("c", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"},
+            "pullRequests" => [ended, dropped]
+          })
+        ])
+
+      assert Delegation.reconcile("p") == 1
+      assert links("c") == []
+
+      assert [
+               %{
+                 "number" => 7,
+                 "notify" => ["checks"],
+                 "notifyPassing" => true,
+                 "heard" => @heard
+               },
+               %{"number" => 8, "notify" => []}
+             ] = Enum.sort_by(links("p"), & &1["number"])
+    end
+
     # Found by prop/hal_c2/delegation_prop_test.exs: with every run rolled back no
     # run speaks for the child, yet its links are handed over, so the result names them.
     test "names it when the boot settles a task whose runs were all rolled back" do
@@ -6296,6 +6328,65 @@ defmodule HalC2.Orchestration.DelegationTest do
       delegate("completed")
       refute Delegation.laid_aside?("p")
       refute Delegation.laid_aside?("nowhere")
+    end
+  end
+
+  # Upstream #34877: the child's id was its parent's and the task's together, so each
+  # delegation carried the whole of the one above it and a chain of them grew past the
+  # 100 characters an agent could cite.
+  describe "the id a subagent thread is given" do
+    test "is a short, fixed-length one of its own, whatever its caller's id is" do
+      delegate("running")
+
+      assert {:error, _} =
+               Delegation.request(%{
+                 "parentThreadId" => "p",
+                 "parentRunId" => "pr",
+                 "task" => "x",
+                 "modelSelection" => %{"instanceId" => "ghost", "model" => "m"}
+               })
+
+      assert [%{"childThreadId" => child}] =
+               "p"
+               |> HalC2.Streams.ensure()
+               |> HalC2.Streams.Server.state()
+               |> StreamState.list("subagent")
+               |> Enum.reject(&(&1["id"] == "task"))
+
+      assert child =~ ~r/^thread:subagent:[0-9a-f]{16}$/
+    end
+  end
+
+  # Upstream #36529: a queue held for the user left the task reading as working, though
+  # `held_queue/1` had already told the caller that nothing would start it again.
+  describe "a task whose child is left with only a queue held for the user" do
+    # A message someone wrote the child, waiting behind its ended turn.
+    defp follow_up_queued(extra) do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", "hm",
+           %{"s" => %{"id" => "hm", "role" => "user", "text" => "and check the docs"}}},
+          run("cr2", 2, "queued", Map.merge(%{"userMessageId" => "hm"}, extra))
+        ])
+
+      :ok
+    end
+
+    test "reads as idle: only the user starts it again" do
+      delegate("completed")
+      answered("m1", "cr", "First pass done.")
+      follow_up_queued(%{"queueHeld" => true})
+
+      assert %{"status" => "running"} = task()
+      assert {:ok, %{"workState" => "idle"}} = Delegation.task_status("p", "task")
+    end
+
+    test "reads as working while the queue is the child's own to start" do
+      delegate("completed")
+      answered("m1", "cr", "First pass done.")
+      follow_up_queued(%{})
+
+      assert {:ok, %{"workState" => "working"}} = Delegation.task_status("p", "task")
     end
   end
 end

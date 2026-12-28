@@ -72,6 +72,31 @@ defmodule HalC2.HomeLock do
     end
   end
 
+  @doc """
+  Whether an MC, this node included, has the lock at `path`, for a command that only
+  asks. It reads the file and never takes the lock, so an MC starting meanwhile still
+  gets its home and commands asking at once do not see each other. It answers at once,
+  a home without a lock file is left without one, and a file that is no lock is
+  nobody's.
+  """
+  def taken?(path) do
+    case Sqlite3.open(path, mode: :readonly) do
+      {:ok, db} ->
+        try do
+          # A read is refused while another connection is in `BEGIN EXCLUSIVE`. It shares
+          # the file for that one statement, which `try_lock/1` waits out (SQLite's busy
+          # timeout). `PRAGMA schema_version` is not refused, so it cannot ask this.
+          :ok = Sqlite3.set_busy_timeout(db, 0)
+          busy?(Sqlite3.execute(db, "SELECT count(*) FROM sqlite_master"))
+        after
+          Sqlite3.close(db)
+        end
+
+      {:error, _no_file} ->
+        false
+    end
+  end
+
   @doc "Whether this node holds the lock at `path`."
   def held?(path \\ path()), do: :persistent_term.get({__MODULE__, path}, nil) != nil
 
@@ -151,10 +176,10 @@ defmodule HalC2.HomeLock do
       :ok ->
         {:ok, db}
 
-      {:error, reason} ->
+      {:error, reason} = refused ->
         Sqlite3.close(db)
 
-        if reason =~ ~r/locked|busy/i,
+        if busy?(refused),
           do: :held,
           else:
             raise(
@@ -162,4 +187,7 @@ defmodule HalC2.HomeLock do
             )
     end
   end
+
+  defp busy?({:error, reason}), do: reason =~ ~r/locked|busy/i
+  defp busy?(:ok), do: false
 end

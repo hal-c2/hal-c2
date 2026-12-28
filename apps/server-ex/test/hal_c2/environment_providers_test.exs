@@ -44,7 +44,7 @@ defmodule HalC2.EnvironmentProvidersTest do
   end
 
   test "a provider says whether it goes on with a stopped turn, by the version it runs" do
-    assert codex()["resumesStoppedTurns"] == false
+    assert codex()["resumesStoppedTurns"] == true
 
     resumes? = &HalC2.Orchestration.Entities.resumes?/2
     assert resumes?.("claudeAgent", "2.1.241")

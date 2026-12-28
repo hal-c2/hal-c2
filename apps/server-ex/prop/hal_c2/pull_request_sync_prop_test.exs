@@ -62,6 +62,10 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a request finds the finished link a thread's row leaves out, also when it took the
     place of another one left out and the row stayed as it was (hal-c2#3808), and one
     made before the thread had the link reads it once it does;
+  - a client that reads which threads are linked to each pull request only when it is told
+    to shows what `pullRequests.linkedThreads` answers after every command, a restart of
+    the Sync process included, and no sweep, read or respelling tells it to (upstream
+    #35865);
   - all of it holds however a request, a read elsewhere and a thread's stored links write
     the repository's name: links that come to write it another way are read no more.
 
@@ -113,8 +117,12 @@ defmodule HalC2.PullRequestSyncPropTest do
                   HalC2.Settings,
                   HalC2.Streams,
                   HalC2.Shell,
+                  HalC2.PullRequests.Refreshes,
                   {HalC2.PullRequests.Sync, interval: nil}
                 ])
+
+                {:ok, _} = HalC2.PullRequests.Refreshes.subscribe(self())
+                Process.delete({__MODULE__, :client})
 
                 project(home)
                 fake_bitbucket()
@@ -889,13 +897,13 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def sweep do
     settle()
-    asked(fn -> :ok = HalC2.PullRequests.Sync.sweep() end)
+    quietly(fn -> :ok = HalC2.PullRequests.Sync.sweep() end)
   end
 
   # `k` sweeps in a row, as `k` minutes pass on a live MC, each on the rows the one
   # before wrote.
   def sweeps(k) do
-    asked(fn ->
+    quietly(fn ->
       for _ <- 1..k do
         settle()
         :ok = HalC2.PullRequests.Sync.sweep()
@@ -951,7 +959,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   def request(n) do
     settle()
 
-    asked(fn ->
+    quietly(fn ->
       HalC2.PullRequests.Sync.request(spelled(n))
 
       flush_sync()
@@ -963,7 +971,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   def request_twice(n, first, second) do
     settle()
 
-    asked(fn ->
+    quietly(fn ->
       for {answer, mergeable} <- [first, second] do
         if n in @github, do: mergeable_says(n, mergeable)
         host_says(n, answer)
@@ -1047,7 +1055,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   def seen(n, seen) do
     settle()
 
-    asked(fn ->
+    quietly(fn ->
       HalC2.PullRequests.Sync.seen([Map.put(spelled(n), "state", seen)])
 
       flush_sync()
@@ -1057,7 +1065,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   def told(n, seen) do
     settle()
 
-    asked(fn ->
+    quietly(fn ->
       HalC2.PullRequests.Sync.told(Map.put(spelled(n), "state", seen))
       flush_sync()
     end)
@@ -1069,7 +1077,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
     now = System.system_time(:millisecond)
 
-    asked(fn ->
+    quietly(fn ->
       :sys.replace_state(HalC2.PullRequests.Sync, fn state ->
         %{
           state
@@ -1136,12 +1144,14 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   # The thread's links are stored with their repository written another way, as an MC from
   # before `HalC2.RepositoryKey` did: each is the link it was, the same as another
-  # thread's, so nothing is read for it.
+  # thread's, so nothing is read for it. The busy thread's row only says that the link it
+  # leaves out is stored another way, which has a client read again.
   def respell(thread) do
     ensure_thread(thread)
     settle()
+    told = if thread == @busy, do: &asked/1, else: &quietly/1
 
-    asked(fn ->
+    told.(fn ->
       links =
         for link <- links(thread) do
           if is_map(link), do: Map.put(link, "repository", respelled(link)), else: link
@@ -1226,9 +1236,11 @@ defmodule HalC2.PullRequestSyncPropTest do
   # the comments whose text GitHub was asked for, in order, and what the links show once
   # it is done (`links_shown/0`).
   defp asked(fun) do
+    client_shows()
     before = File.stat!(log()).size
     served = length(HalC2.Test.FakeHttp.requests(http_log()))
     fun.()
+    Process.put({__MODULE__, :told}, client_shows())
 
     bitbucket =
       for %{"path" => @bitbucket_path} <-
@@ -1263,6 +1275,43 @@ defmodule HalC2.PullRequestSyncPropTest do
          else: []
      end)
      |> Enum.sort(), links_shown()}
+  end
+
+  # As `asked/1`, of a `fun` that changes nothing a client is told of.
+  defp quietly(fun) do
+    result = asked(fun)
+    told = Process.get({__MODULE__, :told})
+    if told > 0, do: raise("a client was told #{told} times to read again for nothing")
+    result
+  end
+
+  # Reads the linked threads again if the client was told to, and checks that it shows what
+  # there is now either way. Returns how often it was told.
+  defp client_shows do
+    settle()
+    :sys.get_state(HalC2.PullRequests.Refreshes)
+    told = told_to_read(0)
+    now = Map.new(@numbers ++ @left_out, &{&1, linked_threads(&1)})
+    shown = if told > 0, do: now, else: Process.get({__MODULE__, :client}) || now
+    if shown != now, do: raise("a client shows #{inspect(shown)}, not #{inspect(now)}")
+    Process.put({__MODULE__, :client}, now)
+    told
+  end
+
+  defp told_to_read(told) do
+    receive do
+      {:hal_c2_pull_request_refreshes, _mc, _revision} -> told_to_read(told + 1)
+    after
+      0 -> told
+    end
+  end
+
+  # A damaged thread's links refuse the whole answer.
+  defp linked_threads(n) do
+    case HalC2.PullRequests.linked_threads(Map.put(spelled(n), "projectId", "demo")) do
+      {:ok, %{"threads" => threads}} -> Enum.sort_by(threads, & &1["id"])
+      {:error, %{"detail" => refused}} -> refused
+    end
   end
 
   defp comment_id(n, count), do: "IC_#{n}_#{count}"

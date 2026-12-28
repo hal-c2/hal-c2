@@ -203,7 +203,7 @@ Feature: Projects settings panel
     Then the user is told to keep the project picked while browsing other pages to find more of its settings
 
   # Upstream #14490: Add project hides disconnected environments
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Add project offers only connected environments
     Given one environment is connected and another is switched off in Connections
     When the user starts Add project
@@ -211,14 +211,14 @@ Feature: Projects settings panel
     And with a single connected environment the chooser is skipped
 
   # Upstream #14490: Add project with no connected environment points at Connections
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Add project with no connected environment points at Connections
     Given every environment is switched off
     When the user starts Add project
     Then the user is directed to Connections
 
   # Upstream #14527: start a new project from just a name
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A new project is started from just a name
     Given a connected environment
     When the user chooses New project and types "Pinball Stats"
@@ -242,7 +242,7 @@ Feature: Projects settings panel
     And a warning says why the first commit failed
 
   # Upstream #14527: start a new project from just a name
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: The new project name step names the machine
     Given more than one environment is connected
     When the user opens the New project name step
@@ -250,14 +250,14 @@ Feature: Projects settings panel
     And switching machine keeps the typed name
 
   # Upstream #14527: start a new project from just a name
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A new project can also be published as a private repository
     Given GitHub is signed in
     When the user creates a new project with "Create private repository on GitHub" on
     Then the repository is published after the project is created
 
   # Upstream #18901: Cmd+Enter creates the project while an option is highlighted
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: mod+Enter creates the new project while an option is highlighted
     Given the user typed a name in the New project step
     And "Create private repository on GitHub" is highlighted
@@ -267,7 +267,7 @@ Feature: Projects settings panel
     But pressing Enter alone toggles the highlighted option
 
   # Upstream #17860: a new project can be published to any ready host
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: A new project can be published to any ready host
     Given GitHub and GitLab are both signed in
     When the user creates a new project with publishing on
@@ -275,7 +275,7 @@ Feature: Projects settings panel
     And the repository is published to the chosen host, and the messages name it
 
   # Upstream #17860: only hosts that can say where the repository goes are offered
-  @backlog @shared @mobile @priority-low
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-low
   Scenario Outline: A host is offered for a new project only when it can say where the repository goes
     Given <host> is signed in <how>
     When the user creates a new project with publishing on
@@ -307,21 +307,21 @@ Feature: Projects settings panel
   @mc @shared @priority-high
   Rule: Pinned projects come first and archived projects leave the pickers
 
-    @backlog-mc @backlog-desktop @backlog-mobile
+    @backlog-desktop @backlog-mobile
     Scenario: A pinned project comes first in every project picker
       Given the projects "api", "shop" and "web"
       When the user pins "web"
       Then "web" is listed first in the sidebar's project filter, the new thread's project choice, the command palette and scheduled tasks
       And the other projects keep the user's project order
 
-    @backlog
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A pinned project keeps its folder in the sidebar without active threads
       Given "web" is pinned and has no active threads
       When the user looks at the sidebar
       Then "web" has a folder above the other projects, with its new-thread button
       And the user can pin or unpin a folder from its menu
 
-    @backlog
+    @backlog-desktop @backlog-mobile
     Scenario Outline: A project is pinned and unpinned from where it is chosen
       When the user pins "web" from <where>
       Then "web" is pinned
@@ -342,7 +342,7 @@ Feature: Projects settings panel
       And its threads, settings and files are kept
       And Settings lists "api" marked "Archived", with "Unarchive" on its page
 
-    @backlog
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: An archived project with active threads keeps a folder below the open projects
       Given "api" is archived and has an active thread
       When the user looks at the sidebar
@@ -359,7 +359,7 @@ Feature: Projects settings panel
       When the user opens Settings > Projects > Organize
       Then each project can be pinned and archived there
 
-    @backlog-mc @backlog-desktop @backlog-mobile
+    @backlog-desktop @backlog-mobile
     Scenario: A project on several machines is pinned if any machine says so and archived only if every one does
       Given "shop" has checkouts on "laptop" and "server"
       And "laptop" has "shop" pinned and archived but "server" has neither
@@ -371,7 +371,7 @@ Feature: Projects settings panel
       When an agent updates "api" through the HAL-C2 project tool with pinned and archived set
       Then "api" is pinned and archived
 
-    @backlog-mc @backlog-desktop @backlog-mobile
+    @backlog-desktop @backlog-mobile
     Scenario: An MC that cannot keep pins and archives offers neither
       Given an environment whose MC does not keep project pins and archives
       When the user looks at its projects

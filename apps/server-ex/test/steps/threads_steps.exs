@@ -57,9 +57,14 @@ defmodule HalC2.Steps.Threads do
     })
   end
 
-  step "{string} is pinned", %{args: [thread]} = context do
-    context = ensure_thread(context, thread)
-    World.patch_thread(context, thread, %{"pinnedAt" => World.iso_from_now(-1000)})
+  # In settings/projects.feature the name is a project's, and it is an outcome.
+  step "{string} is pinned", %{args: [name]} = context do
+    if context[:projects_panel] do
+      HalC2.Steps.Settings.Projects.pinned(context, name)
+    else
+      context = ensure_thread(context, name)
+      World.patch_thread(context, name, %{"pinnedAt" => World.iso_from_now(-1000)})
+    end
   end
 
   step "{string} stays active and pinned", %{args: [thread]} = context do
@@ -3340,6 +3345,34 @@ defmodule HalC2.Steps.Threads do
     continues(context, thread, at)
   end
 
+  step ~r/^it continues on its own at (?<time>\d{1,2}:\d{2})$/, %{args: [time]} = context do
+    continues(context, World.current(context), next_clock(time))
+  end
+
+  step "the continuation message is shown as sent by HAL-C2", context do
+    [_said, continuation] = user_messages(context)
+    [run, _resumed] = runs(context)
+
+    # What clients tell it by: the server wrote it for the user, for the run the limit ended.
+    assert %{
+             "text" => "Continue where you left off.",
+             "createdBy" => "user",
+             "creationSource" => "server",
+             "usageLimitContinuationOfRunId" => limited
+           } = continuation
+
+    assert limited == run["id"]
+    context
+  end
+
+  step "messages the user sent before keep their sender", context do
+    [said, _continuation] = user_messages(context)
+    assert %{"createdBy" => "user", "creationSource" => source} = said
+    assert source != "server"
+    refute said["usageLimitContinuationOfRunId"]
+    context
+  end
+
   step ~r/^"(?<thread>[^"]+)" does not continue on its own at (?<time>\d{1,2}:\d{2})$/,
        %{args: [thread, time]} = context do
     assert resumes(context, thread, next_clock(time)) == []
@@ -4351,6 +4384,21 @@ defmodule HalC2.Steps.Threads do
     # A second sweep sends nothing more.
     assert resumes(context, thread, at) == []
     context
+  end
+
+  defp user_messages(context) do
+    context
+    |> World.stream(World.current(context))
+    |> HalC2.StreamState.list("message")
+    |> Enum.filter(&(&1["role"] == "user"))
+    |> Enum.sort_by(& &1["createdAt"])
+  end
+
+  defp runs(context) do
+    context
+    |> World.stream(World.current(context))
+    |> HalC2.StreamState.list("run")
+    |> Enum.sort_by(& &1["ordinal"])
   end
 
   defp continued?(context, thread) do

@@ -9,7 +9,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc.{Host, World}
 
   @modes %{
     "Supervised" => "approval-required",
@@ -366,8 +366,8 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
     {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
 
     # The MC is down, as it is when the file is stale; the file it left names a LAN bind.
-    ExUnit.Callbacks.stop_supervised!(HalC2.RuntimeRecord)
-    ExUnit.Callbacks.stop_supervised!(HalC2.Web)
+    context = World.providers(context)
+    Mc.stop(context.mc)
 
     File.write!(
       HalC2.RuntimeRecord.path(),
@@ -411,6 +411,115 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
     assert message =~ "No MC"
     assert message =~ "is it running?"
     refute message =~ "listens on"
+    context
+  end
+
+  # --- a project in the home folder --------------------------------------------------
+
+  step "the projects {string} at {string} and {string} at {string}",
+       %{args: [first, first_path, second, second_path]} = context do
+    Host.home(context)
+
+    for {title, path} <- [{first, first_path}, {second, second_path}], reduce: context do
+      context ->
+        root = Host.path(context, path)
+        File.mkdir_p!(root)
+
+        context
+        |> World.create_project(title, %{"workspaceRoot" => root})
+        |> World.create_thread("a thread of #{title}", title)
+    end
+  end
+
+  step "the operator starts a thread from the command line in {string}",
+       %{args: [folder]} = context do
+    context
+    |> in_terminal(context.operator_cwd)
+    |> terminal(["start", "Find why the tests are slow", "--project", folder])
+  end
+
+  step "the thread starts in {string}, not {string}", %{args: [project, other]} = context do
+    assert {:ok, [id], 0} = context.terminal
+    row = World.await_row(id, & &1["projectId"])
+    assert row["projectId"] == World.project(context, project).id
+    refute row["projectId"] == World.project(context, other).id
+    :ok = HalC2.Streams.flush_shell(id)
+    put_in(context, [:threads, "launched"], id)
+  end
+
+  step "listing threads from the command line for {string} lists that project's threads",
+       %{args: [folder]} = context do
+    ids =
+      for line <- Mc.run_task(Mix.Tasks.HalC2.Thread.List, [folder]),
+          do: line |> String.split("\t") |> hd()
+
+    expected = for name <- ["launched", "a thread of My Project"], do: context.threads[name]
+    assert Enum.sort(ids) == Enum.sort(expected)
+    context
+  end
+
+  # --- JSON for scripts --------------------------------------------------------------
+
+  # The command's shell stands in for the database and runtime: it logs as the command
+  # runs, right before the command prints.
+  step "the local database or runtime would normally emit an info or warning log during startup",
+       context do
+    Map.put(context, :noise, """
+    defmodule Noisy do
+      require Logger
+
+      def info(line) do
+        Logger.info("migrating the store")
+        Logger.warning("the store is slow")
+        Logger.error("the store is damaged")
+        Mix.Shell.IO.info(line)
+      end
+    end
+
+    Mix.shell(Noisy)
+    """)
+  end
+
+  # In a VM of its own, whose standard output is what a script reads.
+  step ~s(a user or script runs a CLI thread command with "--json"), context do
+    context = World.create_thread(context, "listed", "demo")
+
+    script = """
+    Application.put_env(:hal_c2, :home, #{inspect(context.mc.home)})
+    Logger.configure(level: :info)
+    #{context.noise}
+    Mix.Task.run("hal_c2.thread.list", ["--json"])
+    """
+
+    said = Path.join(context.mc.home, "said")
+    mix = ~w(run --no-start --no-compile --no-deps-check -e) ++ [script]
+
+    # Its configuration starts from a folder of the test's own, never this machine's.
+    env =
+      [{"HAL_C2_MC_HOME", Path.join(context.mc.home, "command")}] ++
+        for name <- ~w(HAL_C2_HOME HAL_C2_SERVICE RELEASE_ROOT), do: {name, nil}
+
+    {printed, status} =
+      System.cmd("sh", ["-c", ~s(said=$1; shift; exec mix "$@" 2>"$said"), "sh", said | mix],
+        env: [
+          {"MIX_ENV", to_string(Mix.env())},
+          {"MIX_BUILD_PATH", Mix.Project.build_path()} | env
+        ]
+      )
+
+    said = File.read!(said)
+    assert status == 0, said
+    Map.merge(context, %{printed: printed, said: said})
+  end
+
+  step "warnings below error level are suppressed so stdout contains only valid parseable JSON",
+       context do
+    assert {:ok, threads} = JSON.decode(context.printed)
+    assert World.thread_id(context, "listed") in Enum.map(threads, & &1["id"])
+    # An error is still told, apart from the JSON.
+    assert context.said =~ "the store is damaged"
+    refute context.said =~ "the store is slow"
+    refute context.said =~ "migrating the store"
     context
   end
 

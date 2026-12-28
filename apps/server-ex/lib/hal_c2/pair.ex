@@ -31,7 +31,10 @@ defmodule HalC2.Pair do
   When both run, that is the one of the profile the command was run from, so a checkout
   pairs with its own; `--release` pairs with the installed MC instead. The installed
   MC's own command (`hal-c2-service pair`) is always the installed profile's: it never
-  pairs with a development MC, and fails when the installed one is not running. An
+  pairs with a development MC, and fails when the installed one is not running. One that
+  is still starting, or that the desktop app stopped to install an update, is waited for
+  (two minutes at most): someone who connects over SSH meanwhile gets that MC, and this
+  command never starts one. An
   installed MC started with `HAL_C2_HOME` or `HAL_C2_MC_HOME` is paired with by the
   same variables on this command, from a checkout too, though a checkout's own MC
   ignores `HAL_C2_HOME` (config/runtime.exs).
@@ -70,6 +73,21 @@ defmodule HalC2.Pair do
       end
     else
       _ -> fun.()
+    end
+  end
+
+  @doc """
+  Runs `fun` for output a script reads: log lines kept off standard output, and only
+  errors logged at all (upstream #30898).
+  """
+  def logging_errors_only(fun) do
+    level = Logger.level()
+    Logger.configure(level: :error)
+
+    try do
+      logging_to_stderr(fun)
+    after
+      Logger.configure(level: level)
     end
   end
 
@@ -422,20 +440,66 @@ defmodule HalC2.Pair do
     if root && HalC2.Paths.root?(root, :root, HalC2.Paths.user_home()), do: {:root, root}
   end
 
+  # How long an MC on its way has to answer (`:pair_wait_ms`), and how often it is asked.
+  @wait_ms :timer.minutes(2)
+  @ask_again_ms 250
+
   defp installed(home) do
-    case HalC2.RuntimeRecord.running(home) do
-      nil ->
+    wait = Application.get_env(:hal_c2, :pair_wait_ms, @wait_ms)
+    installed(home, nil, wait, System.monotonic_time(:millisecond) + wait)
+  end
+
+  # `waiting` is what the operator was last told the wait is for.
+  defp installed(home, waiting, wait, deadline) do
+    record = answering(home)
+    reason = if record == nil, do: on_its_way(home)
+
+    cond do
+      record ->
+        {:ok, {home, record}}
+
+      reason == nil ->
         {:error, not_running(home)}
 
-      record ->
-        # Pid liveness alone blesses a stale record whose pid was recycled:
-        # the record's origin must also answer as an MC before a token is
-        # minted into a link nothing HAL-C2 serves.
-        if HalC2.TailscaleServe.environment_id_at(record["origin"]),
-          do: {:ok, {home, record}},
-          else: {:error, not_running(home)}
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error,
+         "Waited #{div(wait, 1_000)} seconds for #{reason}, and no MC answered. Run `#{command_name()}` again once it does."}
+
+      true ->
+        if reason != waiting, do: say_waiting("Waiting for #{reason}.")
+        Process.sleep(@ask_again_ms)
+        installed(home, reason, wait, deadline)
     end
   end
+
+  # Pid liveness alone blesses a stale record whose pid was recycled: the record's origin
+  # must also answer as an MC before a token is minted into a link nothing HAL-C2 serves.
+  defp answering(home) do
+    record = HalC2.RuntimeRecord.running(home)
+    if record && HalC2.TailscaleServe.environment_id_at(record["origin"]), do: record
+  end
+
+  # What will bring an MC up on `home`, or nil when nothing will. An MC
+  # holds its home's lock from before it opens a file to its end, so one that holds it and
+  # does not answer is starting, or stopping, after which the lock is free.
+  defp on_its_way(home) do
+    data = HalC2.Paths.mc_dirs(home, System.get_env(), HalC2.Paths.user_home()).data
+
+    cond do
+      HalC2.DesktopUpdate.installing?(data) ->
+        "the HAL-C2 desktop app to install its update and start the MC again"
+
+      HalC2.HomeLock.taken?(HalC2.HomeLock.path(data)) ->
+        "the MC on #{printable(data)} to start"
+
+      true ->
+        nil
+    end
+  end
+
+  # Tests bring the MC up from here (`config :hal_c2, pair_waiting:`).
+  defp say_waiting(text),
+    do: Application.get_env(:hal_c2, :pair_waiting, &IO.puts(:stderr, &1)).(text)
 
   # "Leave --release out" only helps when no home was chosen: a chosen home is one MC's
   # own, and a checkout's other MC is not it.

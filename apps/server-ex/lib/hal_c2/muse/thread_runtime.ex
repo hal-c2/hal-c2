@@ -602,8 +602,9 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp started(state, _params), do: state
 
   @impl true
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
+    session_stopped(state, reason)
     # An MC on its way down leaves them to the next boot (`Recovery.stopping?/0`).
     if not HalC2.Orchestration.Recovery.stopping?(), do: lose_children(state, "interrupted")
     :ok
@@ -1514,6 +1515,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   # The host is gone, or about to be: nothing of its is live or waits for an answer. What
   # waited on work that ran between turns, with no run to come, hears of its end.
   defp lose_children(state, status) do
+    session_ended(state, if(status == "failed", do: :failed, else: :closed))
     idle? = state.turn == nil and state.wakes == [] and Children.live?(state.children)
 
     state =
@@ -2215,14 +2217,17 @@ defmodule HalC2.Muse.ThreadRuntime do
     %{state | requests: Map.put(state.requests, request_id, request)}
   end
 
-  # Muse cannot leave a question unanswered: a dismissed one tells it so, and the turn
-  # goes on.
-  defp question_answers(questions, %{"dismissed" => true}) when is_list(questions),
+  # Muse cannot leave a question unanswered: a dismissed one tells it so, or why, and the
+  # turn goes on.
+  defp question_answers(questions, %{"dismissed" => true} = response) when is_list(questions),
     do:
       {:ok,
        for(
          %{"id" => id} <- questions,
-         do: %{"questionId" => id, "freeText" => "The user dismissed the question."}
+         do: %{
+           "questionId" => id,
+           "freeText" => response["reason"] || "The user dismissed the question."
+         }
        )}
 
   defp question_answers(questions, response), do: answers(questions, response["answers"])

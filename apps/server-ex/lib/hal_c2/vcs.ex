@@ -5,7 +5,8 @@ defmodule HalC2.Vcs do
   `vcs.init`, `vcs.pull`, and worktrees (`vcs.createWorktree`,
   `vcs.removeWorktree`), in the shapes of `packages/contracts/src/git.ts`.
 
-  Every change to a checkout refreshes its watched status.
+  Every change to a checkout refreshes its watched status, a failed one too: git can
+  fail with files already changed (upstream #19686).
   """
 
   alias HalC2.Git
@@ -797,11 +798,12 @@ defmodule HalC2.Vcs do
   # ends. A hand refresh asks Forgejo past a failure's wait.
   defp other_host_change_request(cwd, remote, branch, head, fresh) do
     deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-    opts = [fresh: fresh, deadline: deadline]
+    opts = [fresh: fresh, deadline: deadline, head: head]
 
     task =
       Task.async(fn ->
-        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
+        # Asked for by the branch's name on the host, which need not be the local one.
+        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, head.head, opts)
       end)
 
     answer =
@@ -1178,11 +1180,12 @@ defmodule HalC2.Vcs do
   the switch: checking the remote ref out would detach HEAD.
   """
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
-    with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
-         {:ok, _} = switched <-
-           bounded(cwd, "vcs.switchRef", fn ->
-             CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
-           end) do
+    with :ok <- check_ref(cwd, ref, "vcs.switchRef") do
+      switched =
+        bounded(cwd, "vcs.switchRef", fn ->
+          CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
+        end)
+
       # Published before the reply, outside the lock a watcher's pull may wait on.
       HalC2.Vcs.Watch.switched(cwd)
       switched
@@ -1286,9 +1289,11 @@ defmodule HalC2.Vcs do
 
   @doc "`vcs.init`, with git status's time limit."
   def init(%{"cwd" => cwd}) do
-    case Git.run(cwd, ["init"], timeout: status_timeout()) do
+    initialized = Git.run(cwd, ["init"], timeout: status_timeout())
+    changed(cwd)
+
+    case initialized do
       {:ok, %{status: 0}} ->
-        changed(cwd)
         {:ok, nil}
 
       result ->
@@ -1316,12 +1321,18 @@ defmodule HalC2.Vcs do
   a checkout's time limit (`worktree_timeout/0`) and the reads around it git status's;
   one that runs past its limit is stopped, with what it started, and is an error naming it.
   `opts` are the pull's `HalC2.Git.run/3`'s: an automatic pull is `unattended: true`.
+  The checkout's watcher reads it again either way: a pull that fails part-way has
+  changed files too (upstream #19686).
   """
   def pull(%{"cwd" => cwd}, opts \\ []) do
-    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
-      {:ok, pulled} -> pulled
-      {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
-    end
+    pulled =
+      case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
+        {:ok, pulled} -> pulled
+        {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
+      end
+
+    changed(cwd)
+    pulled
   end
 
   defp do_pull(cwd, opts) do
@@ -1344,8 +1355,6 @@ defmodule HalC2.Vcs do
         before = head(cwd)
 
         with :ok <- pull_upstream(cwd, branch, before, opts) do
-          changed(cwd)
-
           upstream =
             case Git.ok(cwd, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) do
               {:ok, ref} -> String.trim(ref)
@@ -1461,6 +1470,7 @@ defmodule HalC2.Vcs do
   it made is told apart from what another process registered at the same path in the
   meantime. It is unlocked when the add ends, unless the caller passed `:lock`: then the
   worktree stays locked with that reason until the caller has it (`release_worktree/2`).
+  `checkout: false` leaves it without files.
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
@@ -1474,6 +1484,7 @@ defmodule HalC2.Vcs do
   defp add_worktree_at(cwd, ref, branch, path, input, opts) do
     lock = opts[:lock] || worktree_lock()
     add = @long_paths ++ ["worktree", "add", "--lock", "--reason", lock]
+    add = if opts[:checkout] == false, do: add ++ ["--no-checkout"], else: add
 
     args =
       if input["newRefName"],
@@ -1503,11 +1514,18 @@ defmodule HalC2.Vcs do
 
       # `git worktree add` leaves submodules empty; filling them is best effort.
       # `HalC2.WorktreeSetup` passes `"submodules" => false` and fills them as its own stage.
-      if input["submodules"] != false, do: init_submodules(cwd, path)
+      if input["submodules"] != false and opts[:checkout] != false,
+        do: init_submodules(cwd, path)
+
       changed(cwd)
       # A watch on a worktree that was at this path before starts afresh.
       changed(path)
       {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
+    else
+      error ->
+        # A checkout hook that fails leaves the worktree git made.
+        changed(path)
+        error
     end
   end
 
@@ -1691,22 +1709,191 @@ defmodule HalC2.Vcs do
   `branch` when it is still there, else on a new `branch` started from its fetched copy
   on the primary remote (`Git.primary_remote/1`; it then tracks that), the checkout's
   current branch, the remote's default branch, or the checkout's commit, the first there is.
+  A branch `delete_merged_branch/3` deleted comes back first, at the commit it was on.
   """
-  def restore_worktree(cwd, branch, path) do
+  def restore_worktree(cwd, branch, path), do: restore_worktree(cwd, branch, path, [])
+
+  defp restore_worktree(cwd, branch, path, opts) do
     Git.run(cwd, ~w(worktree prune))
 
-    if branch?(cwd, branch) do
-      create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path})
+    if branch?(cwd, branch) or bring_back(cwd, branch) do
+      create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path}, opts)
     else
       pushed = pushed_copy(cwd, branch)
       start = pushed || restore_start(cwd)
       input = %{"cwd" => cwd, "refName" => start, "newRefName" => branch, "path" => path}
 
-      with {:ok, _} = created <- create_worktree(input) do
+      with {:ok, _} = created <- create_worktree(input, opts) do
         if pushed, do: Git.run(cwd, ["branch", "--set-upstream-to=#{pushed}", branch])
         created
       end
     end
+  end
+
+  @doc """
+  Whether the folder `path`, a thread's worktree on `branch`, is still there without its
+  checkout: it has no `.git`, and is in no checkout, or in one that has another branch and
+  none of the folder's files (the project's own, or a home folder under git). Git would
+  take that one for the thread's. A folder that is part of a checkout is no leftover.
+  """
+  def leftover?(path, branch) do
+    File.dir?(path) and not File.exists?(Path.join(path, ".git")) and
+      (HalC2.Checkpoint.no_checkout?(path) or in_another_checkout?(path, branch))
+  end
+
+  defp in_another_checkout?(path, branch) do
+    with {:ok, current} <- Git.ok(path, ~w(branch --show-current)),
+         {:ok, tracked} <- Git.ok(path, ~w(ls-files -- .)),
+         do: String.trim(current) != branch and tracked == "",
+         else: (_ -> false)
+  end
+
+  @doc """
+  `restore_worktree/3` for a folder that is still there without its checkout
+  (`leftover?/2`): the files in it stay as they are, and show as changes to the branch.
+  Git only adds a worktree in a folder that is empty, so it is added without files beside
+  this one, and its `.git` moved in here. Whatever fails leaves the folder as it was.
+  """
+  def reattach_worktree(cwd, branch, path) do
+    beside = path <> ".hal-c2-checkout"
+    [made, link] = for dir <- [beside, path], do: Path.join(dir, ".git")
+    lock = worktree_lock()
+
+    # What an MC stopped here left. It holds the branch, and no file of anyone's.
+    if File.exists?(made), do: clear_worktree(cwd, beside, nil)
+    # A branch brought back is not one made here: its commits may be nowhere else.
+    branch_made = if branch?(cwd, branch) or bring_back(cwd, branch), do: nil, else: branch
+
+    # Locked, so that no prune takes its record while `.git` is between the folders.
+    with {:ok, _} <- restore_worktree(cwd, branch, beside, lock: lock, checkout: false) do
+      attached =
+        with {:ok, _} <- Git.ok(beside, ~w(reset -q)),
+             :ok <- File.rename(made, link),
+             {:error, _} = error <- Git.ok(cwd, ["worktree", "repair", path]) do
+          File.rename(link, made)
+          error
+        end
+
+      case attached do
+        {:ok, _} ->
+          release_worktree(cwd, lock)
+          File.rmdir(beside)
+          changed(cwd)
+          changed(path)
+          {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
+
+        error ->
+          clear_worktree(cwd, beside, branch_made)
+          error
+      end
+    end
+  end
+
+  # Where the commit of a branch the storage sweep deleted is kept.
+  @merged_refs "refs/hal-c2/merged-branches"
+
+  @doc """
+  Deletes the local `branch` of the checkout `cwd`, whose pull request merged with it at
+  `head`, when it still points there and nothing has it checked out (nor is rebasing or
+  bisecting it). The host's copy may be gone and a squash merge leaves the commits
+  nowhere else, so a ref under `#{@merged_refs}` keeps them for `restore_worktree/3`; the
+  branch's configuration stays too. `:ok`, or `{:error, reason}` leaving it as it was.
+  """
+  def delete_merged_branch(cwd, branch, head) do
+    in_turn(cwd, fn ->
+      with :ok <- checked_out_nowhere(cwd, branch),
+           {:ok, before} <- superseded(cwd, kept_ref(branch), head),
+           :ok <- move_ref(cwd, "refs/heads/#{branch}", kept_ref(branch), head, before) do
+        # Another program can check it out between the look and the deletion.
+        result =
+          if checked_out?(cwd, branch) do
+            move_ref(cwd, kept_ref(branch), "refs/heads/#{branch}", head)
+            {:error, "It is checked out"}
+          else
+            :ok
+          end
+
+        changed(cwd)
+        result
+      end
+    end)
+  end
+
+  # Git refuses a fetch into a branch any checkout is on, one mid-rebase or bisect
+  # included, which `git worktree list` shows as detached. Nothing is fetched.
+  defp checked_out_nowhere(cwd, branch) do
+    ref = "refs/heads/#{branch}"
+    flags = ~w(--dry-run --no-auto-maintenance --no-tags --no-recurse-submodules)
+
+    case Git.ok(cwd, ["fetch"] ++ flags ++ [".", "#{ref}:#{ref}"]) do
+      {:ok, _} ->
+        :ok
+
+      {:error, {_status, err}} ->
+        if err =~ "refusing to fetch",
+          do: {:error, "It is checked out"},
+          else: {:error, "Its checkouts could not be read"}
+
+      {:error, _} ->
+        {:error, "Its checkouts could not be read"}
+    end
+  end
+
+  # What cannot be read counts as checked out.
+  defp checked_out?(cwd, branch) do
+    case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
+      {:ok, out} -> "branch refs/heads/#{branch}" in String.split(out, <<0>>)
+      _ -> true
+    end
+  end
+
+  # One folder deep, so that `a` and `a/b`, which were branches at different times, both fit.
+  defp kept_ref(branch) do
+    name = branch |> String.replace("%", "%25") |> String.replace("/", "%2F")
+    "#{@merged_refs}/#{name}"
+  end
+
+  # The commit kept for an earlier branch of the same name, when `head` holds it as well:
+  # `{:ok, commit | nil}`. One it does not hold may be nowhere else, and stays.
+  defp superseded(cwd, kept, head) do
+    with {:ok, out} <- Git.ok(cwd, ["rev-parse", "--verify", "--quiet", kept]),
+         before = String.trim(out),
+         {:ok, %{status: 0}} <- Git.run(cwd, ["merge-base", "--is-ancestor", before, head]) do
+      {:ok, before}
+    else
+      {:error, _} -> {:ok, nil}
+      _ -> {:error, "An earlier branch of its name had other commits, which are kept"}
+    end
+  end
+
+  # Renames a ref in one step, only while it is at `head` and the new name is free or
+  # still at `before`.
+  defp move_ref(cwd, from, to, head, before \\ nil) do
+    commands = [
+      "start",
+      "option no-deref",
+      if(before, do: "update #{to} #{head} #{before}", else: "create #{to} #{head}"),
+      "option no-deref",
+      "delete #{from} #{head}",
+      "commit"
+    ]
+
+    case Git.ok(cwd, ~w(update-ref --stdin), input: Enum.join(commands, "\n") <> "\n") do
+      {:ok, _} -> :ok
+      _ -> {:error, "Commit changed since check"}
+    end
+  end
+
+  # Whether a branch deleted by `delete_merged_branch/3` is back.
+  defp bring_back(cwd, branch) do
+    kept = kept_ref(branch)
+
+    in_turn(cwd, fn ->
+      with {:ok, head} <- Git.ok(cwd, ["rev-parse", "--verify", "--quiet", kept]),
+           :ok <- move_ref(cwd, kept, "refs/heads/#{branch}", String.trim(head)),
+           do: true,
+           else: (_ -> false)
+    end)
   end
 
   # `<remote>/<branch>` when the primary remote's copy of `branch` was fetched or pushed.
@@ -1781,7 +1968,9 @@ defmodule HalC2.Vcs do
   end
 
   defp branch_free?(cwd, name),
-    do: not ref?(cwd, "refs/heads/#{name}") and not Git.branch_path_taken?(cwd, name)
+    do:
+      not ref?(cwd, "refs/heads/#{name}") and not ref?(cwd, kept_ref(name)) and
+        not Git.branch_path_taken?(cwd, name)
 
   @doc """
   Where a new worktree of `cwd` on `branch` goes when no path is given:
@@ -1985,16 +2174,21 @@ defmodule HalC2.Vcs do
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
 
-    cond do
-      kept = kept_for(path) ->
-        {:error, git_error(cwd, "vcs.removeWorktree", "'#{path}' holds #{kept}")}
+    removal =
+      cond do
+        kept = kept_for(path) ->
+          {:error, git_error(cwd, "vcs.removeWorktree", "'#{path}' holds #{kept}")}
 
-      match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
-        remove_on_windows(cwd, path, input["force"] == true)
+        match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
+          remove_on_windows(cwd, path, input["force"] == true)
 
-      true ->
-        git_remove_worktree(cwd, path, input["force"] == true)
-    end
+        true ->
+          git_remove_worktree(cwd, path, input["force"] == true)
+      end
+
+    # A removal that fails part-way has deleted some of the files.
+    with {:error, _} <- removal, do: Enum.each([cwd, path], &changed/1)
+    removal
   end
 
   # Whose files keep the worktree at `path` from being removed, nil for nobody's.

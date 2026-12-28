@@ -465,6 +465,9 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step(&format!("{Q} is active again"), |world, c, _| {
         wait_section(world, &c[0], "active")?;
+        if !world.mc.part::<Limits>().automatic {
+            return Ok(());
+        }
         // The recovery's own snooze is ended there, so the MC does not snooze it again.
         let key = key_of(world, &c[0])?;
         let recovery = world.mc.threads[id_in(&key)]["limitRecovery"].clone();

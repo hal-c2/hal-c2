@@ -5,6 +5,7 @@
 // projectsWorld.ts keeps what each machine was asked.
 import { expect } from "bun:test";
 
+import type { Environments, KnownEnvironment } from "../../../src/environments.ts";
 import { step } from "../../steps.ts";
 import { addProject, env, ui } from "../environment.ts";
 import { projectsMc } from "../projectsWorld.ts";
@@ -33,6 +34,20 @@ step(
       };
     }
     projectsMc(ctx);
+    // The list of environments this terminal can be on: the machine it is on.
+    const here: KnownEnvironment = {
+      key: first,
+      label: first,
+      origin: `https://${first}`,
+      route: "thisMachine",
+      machine: undefined,
+      current: true,
+      removable: false,
+    };
+    const environments = { list: async () => [here] } as unknown as Environments;
+    ctx.hostOptions = { ...ctx.hostOptions, environments };
+    // Ctrl+Enter and Ctrl+Shift+P are keys of their own, as in a modern terminal.
+    ctx.kittyKeyboard = true;
   },
 );
 

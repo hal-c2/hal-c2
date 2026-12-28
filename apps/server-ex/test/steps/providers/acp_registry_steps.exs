@@ -4584,10 +4584,13 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the second is not shown as signed in", context do
+    # The two share a login, so the first's sign-in has the second's agent read again. The
+    # providers pushed as that read ends say what it found.
+    status = &HalC2.Test.FakeAcp.find(&1, "acme-two")["auth"]["status"]
+    {providers, ctx} = HalC2.Test.FakeAcp.await_providers(context, &(status.(&1) != "unknown"))
+    assert status.(providers) == "unauthenticated"
     assert Acp.provider("acme-two")["auth"]["status"] == "unauthenticated"
-    # Nor once it is checked: its own agent is still signed out.
-    assert Acp.check("acme-two")["auth"]["status"] == "unauthenticated"
-    context
+    ctx
   end
 
   @secret_key "sk-acme-0123456789-secret"

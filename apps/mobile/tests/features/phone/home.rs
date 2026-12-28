@@ -61,7 +61,7 @@ fn rows_of(world: &World, title: &str) -> Vec<String> {
 
 /// A running thread moves into the Working section, which starts folded
 /// (threads/sidebar-list.feature); the user unfolds it to see the row.
-fn unfold_working(world: &mut World, title: &str) -> Outcome {
+pub(super) fn unfold_working(world: &mut World, title: &str) -> Outcome {
     // The section first: until the row moves there, it is still listed
     // where it was, and would fold away with the section.
     world.wait_until(
@@ -105,7 +105,7 @@ fn update_thread(world: &mut World, title: &str, change: impl FnOnce(&mut Json))
 
 /// The thread "Fix cart" the scenarios speak of, with the fields `state`
 /// adds.
-fn put_state(world: &mut World, state: &str) -> Outcome {
+pub(super) fn put_state(world: &mut World, state: &str) -> Outcome {
     if !world.is_open() || world.state("connection")["phase"] != "connected" {
         pair_with_environment(world, true)?;
     }
@@ -488,7 +488,7 @@ pub fn register(steps: &mut Steps) {
     );
 
     steps.surface_step(
-        "a thread (waits for the user to approve a command|asks the user a question|has a turn running|has a queued turn waiting to start|ended its last turn with an error|hit a provider usage limit|finished work the user has not looked at)",
+        "a thread (waits for the user to approve a command|asks the user a question|has a queued turn waiting to start|ended its last turn with an error|hit a provider usage limit|finished work the user has not looked at)",
         |world, c, _| put_state(world, &c[0]),
     );
 

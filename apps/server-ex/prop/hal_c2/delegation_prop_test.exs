@@ -909,7 +909,7 @@ defmodule HalC2.DelegationPropTest do
           delivery in ~w(acknowledged disposed) and not Map.has_key?(read, "resumesAt") and
             read["workState"] ==
               if(status == "interrupted", do: "interrupted", else: "result_available"),
-        else: before == task and read_open?(read, child)
+        else: before == task and read_open?(read, child, state)
   end
 
   # The end of a move, the provider coming back or a wake that could not start changes
@@ -946,14 +946,32 @@ defmodule HalC2.DelegationPropTest do
   end
 
   # An open task says what it waits for: the reset, and until when, once its child's
-  # resume is armed and nothing of the child works.
-  defp read_open?(read, child) do
-    if limited?(child) and recovery(child) == true and
-         not Enum.any?(runs(child), &(&1["status"] in ~w(preparing starting running))),
-       do: read["workState"] == "waiting_for_usage_limit" and read["resumesAt"] == @reset,
-       else:
-         read["workState"] in ~w(preparing working waiting_for_children) and
-           not Map.has_key?(read, "resumesAt")
+  # resume is armed and nothing of the child works; that it is idle once nothing but the
+  # user starts its child again; that it works on otherwise.
+  defp read_open?(read, child, state) do
+    cond do
+      limited?(child) and recovery(child) == true and
+          not Enum.any?(runs(child), &(&1["status"] in ~w(preparing starting running))) ->
+        read["workState"] == "waiting_for_usage_limit" and read["resumesAt"] == @reset
+
+      held_only?(child, state) ->
+        read["workState"] == "idle" and not Map.has_key?(read, "resumesAt")
+
+      true ->
+        read["workState"] in ~w(preparing working waiting_for_children) and
+          not Map.has_key?(read, "resumesAt")
+    end
+  end
+
+  # The child is left with nothing but a queue held for the user: its turn ended, what
+  # waits behind it is all held, and nothing it owes or goes on with starts it again
+  # (upstream #36529). The same state the caller is told of (`held_told?/4`).
+  defp held_only?(child, state) do
+    queued = for run <- runs(child), run["status"] == "queued", do: run
+
+    queued != [] and Enum.all?(queued, &held?/1) and state.continuing == nil and
+      not Enum.any?(runs(child), &(&1["status"] in ~w(preparing starting running waiting))) and
+      not owing?(child)
   end
 
   # Whether a check of the child finds it waiting for its usage limit to reset: it was to

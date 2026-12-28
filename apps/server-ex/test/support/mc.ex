@@ -221,7 +221,8 @@ defmodule HalC2.Test.Mc do
   @doc "Opens a socket with the MC's token (or `query`) and consumes the hello frame."
   def connect(%{port: port}, query \\ nil) do
     {:ok, client} = WsClient.connect(port, "/ws?" <> (query || "token=#{HalC2.Web.token()}"))
-    {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, 1_000)
+    # Waits like `await_stream/3`: a busy machine takes seconds, only a broken socket this long.
+    {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, 30_000)
     client
   end
 
@@ -5312,10 +5313,10 @@ defmodule HalC2.Test.Mc.Host do
 
   @doc """
   Points the homes the MC reads a provider's or gh's sign-in from (`CODEX_HOME`,
-  `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`) at the
-  scenario's `~`, so a scenario never reads or writes the machine's real `~/.codex`,
-  `~/.claude`, `~/.grok`, `~/.pi/agent` or `~/.config/gh`. `$HOME` itself stays until
-  `home/1`.
+  `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`) and
+  OpenCode's history (`OPENCODE_DATA_DIR`) at the scenario's `~`, so a scenario never
+  reads or writes the machine's real `~/.codex`, `~/.claude`, `~/.grok`, `~/.pi/agent`,
+  `~/.config/gh` or `~/.local/share/opencode`. `$HOME` itself stays until `home/1`.
   """
   def provider_homes(context) do
     put_test_env("CODEX_HOME", path(context, "/home/sam/.codex"))
@@ -5323,6 +5324,7 @@ defmodule HalC2.Test.Mc.Host do
     put_test_env("GROK_HOME", path(context, "/home/sam/.grok"))
     put_test_env("PI_CODING_AGENT_DIR", path(context, "/home/sam/.pi/agent"))
     put_test_env("GH_CONFIG_DIR", path(context, "/home/sam/.config/gh"))
+    put_test_env("OPENCODE_DATA_DIR", path(context, "/home/sam/.local/share/opencode"))
   end
 
   # The fake tools a scenario runs start through `#!/usr/bin/env python3` and the like,

@@ -166,6 +166,8 @@ defmodule HalC2.Application do
       HalC2.HostDiscovery,
       HalC2.LoginShell.Refresh,
       HalC2.Devices,
+      # After it, and so stopped first: it hands the devices of the pools over to it.
+      HalC2.Devices.Simlock,
       HalC2.Diagnostics,
       HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
@@ -222,6 +224,7 @@ defmodule HalC2.Application do
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,
+      HalC2.Drives,
       HalC2.StoreSpace,
       HalC2.Store.Compactor,
       HalC2.Orchestration.IdleSessions,

@@ -705,6 +705,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   Opens questions for the user (`OrchestrationV2UserInputQuestion`s): a pending
   `user_input` request and its waiting `user_input_request` item. Answers arrive
   through `resolve_request/4` like approvals. Returns `{state, request_id}`.
+
+  In a thread launched with nobody to answer (`HalC2.Plugins.Host.launch_thread/4`'s
+  `:unattended`) the question is dismissed at once, and the provider gets the reason
+  where its protocol has room for one.
   """
   def open_question(state, native, questions), do: open(state, native, {:questions, questions})
 
@@ -749,10 +753,11 @@ defmodule HalC2.Orchestration.TurnWriter do
       end
 
     async? = match?({:async_questions, _}, what)
+    refusal = refusal(state, what)
 
     commit(state, fn stream ->
       [
-        if(not unanswerable?(what), do: woken_by_request(stream, state.thread_id, at)),
+        if(refusal == nil, do: woken_by_request(stream, state.thread_id, at)),
         Orchestration.create(
           "node",
           node_id,
@@ -804,18 +809,20 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # A worker's request goes to the agent that delegated it too, which answers for it
     # (`Delegation.request_opened/2`), apart from this process so it cannot stall it.
-    # Questions nobody could answer are shown to no one, so nobody would close them:
-    # they are dismissed at once instead, which tells the provider no and settles the
-    # request, apart from this process, whose runtime takes the dismissal.
+    # Questions nobody could answer, or nobody is there to answer, would never be
+    # closed: they are dismissed at once instead, which tells the provider no and
+    # settles the request, apart from this process, whose runtime takes the dismissal.
     thread_id = state.thread_id
 
-    if unanswerable?(what) do
+    if refusal do
       Task.start(fn ->
-        Orchestration.dispatch(%{
-          "type" => "thread.user-input.dismiss",
-          "threadId" => thread_id,
-          "requestId" => request_id
-        })
+        Orchestration.dispatch(
+          Map.merge(refusal, %{
+            "type" => "thread.user-input.dismiss",
+            "threadId" => thread_id,
+            "requestId" => request_id
+          })
+        )
       end)
     else
       Task.start(fn -> HalC2.Orchestration.Delegation.request_opened(thread_id, request_id) end)
@@ -852,13 +859,136 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   def answerable_question?(_question), do: false
 
-  defp unanswerable?({tag, questions}) when tag in [:questions, :async_questions],
-    do: not Enum.any?(List.wrap(questions), &answerable_question?/1)
+  # What dismisses a request as it opens, or nil for one the user is asked: questions
+  # with no answer to give, and any question of a run nobody watches, whose `"reason"`
+  # tells the agent what to do instead. A run the user wrote into, starting or steering
+  # it, asks them like any other. Approvals follow the thread's access mode.
+  defp refusal(state, {tag, questions}) when tag in [:questions, :async_questions] do
+    cond do
+      not Enum.any?(List.wrap(questions), &answerable_question?/1) -> %{}
+      instead = unattended(state) -> %{"reason" => "Nobody is here to answer. " <> instead}
+      true -> nil
+    end
+  end
 
-  defp unanswerable?(_what), do: false
+  defp refusal(_state, _what), do: nil
 
-  @doc "Records the decision on a prompt and closes its item and node."
+  defp by_user?(message), do: message["role"] == "user" and message["createdBy"] == "user"
+
+  defp unattended(%{thread_id: thread_id, turn: %{ids: ids}}) do
+    HalC2.Streams.read(thread_id, fn stream ->
+      with %{"plugin" => %{"unattended" => instead}} when is_binary(instead) <-
+             StreamState.get(stream, "thread")[thread_id],
+           messages = StreamState.list(stream, "message"),
+           false <- Enum.any?(messages, &(&1["runId"] == ids.run and by_user?(&1))) do
+        instead
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  @doc """
+  Closes the requests a runtime still holds as its provider session ends, before the
+  runtime ends its turn or its work: nobody can answer them any more, and each says why
+  (`close_requests/3`). A turn the user stopped is left to end them as stopped.
+  """
+  def session_ended(%{turn: turn, interrupted: true}, :failed) when turn != nil, do: :ok
+
+  def session_ended(state, ending),
+    do: close_requests(state.thread_id, Map.keys(state.requests), ending)
+
+  @doc "As `session_ended/2`, for a runtime stopping with `reason`."
+  def session_stopped(state, reason) do
+    closed? = reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
+    session_ended(state, if(closed?, do: :closed, else: :failed))
+  end
+
+  @doc """
+  Closes the pending requests `ids` of `thread_id` (`:all` of them) that only a live
+  provider session could take an answer to: `:failed` says it failed, `:closed` that it was
+  stopped. A question answered with a message stays, and a secret card closes with its run
+  (`HalC2.Orchestration.SecretRequests`). An MC on its way down leaves them to recovery.
+  """
+  def close_requests(_thread_id, [], _ending), do: :ok
+
+  def close_requests(thread_id, ids, ending) do
+    if Recovery.stopping?(),
+      do: :ok,
+      else:
+        HalC2.Streams.transact(thread_id, :thread, fn stream ->
+          changes =
+            for {id, request} <- StreamState.get(stream, "runtime-request"),
+                ids == :all or id in ids,
+                live_request?(request),
+                change <- request_closed(stream, request, ending),
+                is_tuple(change),
+                do: change
+
+          {changes, :ok}
+        end)
+  end
+
+  defp request_closed(stream, %{"id" => id, "nodeId" => node_id}, ending) do
+    at = Entities.now()
+    ended = %{"completedAt" => at}
+    item = Map.merge(ended, %{"status" => "cancelled", "updatedAt" => at})
+
+    [
+      Orchestration.upsert(stream, "runtime-request", id, &Map.merge(&1, unanswered(ending, at))),
+      Orchestration.upsert(
+        stream,
+        "turn-item",
+        request_item(node_id),
+        &(&1 && Map.merge(&1, item))
+      ),
+      Orchestration.upsert(
+        stream,
+        "node",
+        node_id,
+        &(&1 && Map.merge(&1, Map.put(ended, "status", "completed")))
+      )
+    ]
+  end
+
+  # Pending, and answered to the provider session that asked.
+  defp live_request?(request),
+    do:
+      request["status"] == "pending" and not message_request?(request) and
+        not Map.has_key?(request, "secret")
+
+  defp request_item(node_id), do: String.replace_prefix(node_id, "node:", "turn-item:")
+
+  defp unanswered(ending, at) do
+    {status, how} =
+      if ending == :failed, do: {"expired", "failed"}, else: {"cancelled", "was closed"}
+
+    %{
+      "status" => status,
+      "resolvedAt" => at,
+      "responseCapability" => %{
+        "type" => "not_resumable",
+        "reason" => "Provider session #{how} before this runtime request was resolved."
+      }
+    }
+  end
+
+  @doc """
+  Records the decision on a prompt and closes its item and node. One that closed with its
+  provider session (`session_ended/2`) keeps that end when no decision comes with this one.
+  """
   def resolve_request(state, request_id, decision, status \\ "resolved") do
+    ended? =
+      decision == nil and
+        match?(
+          %{"responseCapability" => %{"type" => "not_resumable"}},
+          HalC2.Streams.get(state.thread_id, "runtime-request", request_id)
+        )
+
+    if ended?, do: state, else: record_resolution(state, request_id, decision, status)
+  end
+
+  defp record_resolution(state, request_id, decision, status) do
     at = Entities.now()
 
     native =
@@ -1230,12 +1360,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp unrecorded(_state, _run), do: nil
 
   defp finish_active(state, status, failure, at) do
-    # A run the user stopped, or one whose provider turn failed, keeps what it changed,
-    # as a stopped one nothing drove does (`stopped_checkpoint/4`): its checkpoint and
-    # baselines are its own, captured before the run ends and so before the next run
-    # can start. It is no turn, but the next turn's own diff starts from it.
+    # A run the user or its agent stopped, or one whose provider turn failed, keeps what
+    # it changed, as a stopped one nothing drove does (`stopped_checkpoint/4`): its
+    # checkpoint and baselines are its own, captured before the run ends and so before the
+    # next run can start. It is no turn, but the next turn's own diff starts from it.
     checkpoint =
-      if status in ["completed", "interrupted", "failed"],
+      if status in ["completed", "interrupted", "cancelled", "failed"],
         do:
           HalC2.Traces.span("checkpoint.capture", trace_attributes(state), fn ->
             capture_checkpoint(state.turn, at)
@@ -1603,8 +1733,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
     TurnWatch.release(ids.run)
-    # A command the run left running has no more output to show.
-    CommandTail.drop_thread(state.thread_id)
+    # A command the run left running has no more output to show, unless it is Claude's
+    # background work.
+    background = for {_, %{item: %{id: id}}} <- Map.get(state, :work, %{}), do: id
+    CommandTail.drop_thread(state.thread_id, background)
 
     # The turn may have changed the checkout; clients watching it see the result.
     if cwd = state.turn.cwd do
@@ -1639,6 +1771,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
     note_usage(Entities.instance(ids), state.turn[:model], status, failure)
+    ask_hub_reset(state, status, failure)
 
     # Either way, a session whose secrets changed during the turn stops now, as an
     # archived thread's does (`HalC2.Orchestration.release_marked/1`).
@@ -1686,6 +1819,36 @@ defmodule HalC2.Orchestration.TurnWriter do
     do: HalC2.ProviderUsageLimits.turn_completed(instance, model)
 
   defp note_usage(_instance, _model, _status, _failure), do: :ok
+
+  # A limit whose reset the provider did not name may be a hub's, which knows when the
+  # first of its accounts is back (`HalC2.UsageLimitSources.limit_reset/3`). The run has
+  # ended by now, so a delegated child's caller has been told, as in `learned_reset/4`.
+  # A limit on using the plan in other apps has no reset, whatever its windows say.
+  defp ask_hub_reset(state, "failed", %{"class" => "usage_limit", "resetAt" => nil} = failure) do
+    if HalC2.Codex.SharingLimit.code(failure) == nil, do: learn_hub_reset(state)
+  end
+
+  defp ask_hub_reset(_state, _status, _failure), do: :ok
+
+  defp learn_hub_reset(state) do
+    {ids, model, thread} = {state.turn.ids, state.turn[:model], Map.take(state, [:thread_id])}
+    reported? = HalC2.Orchestration.Delegation.open_child?(state.thread_id)
+
+    HalC2.Streams.Tasks.start(fn ->
+      reset =
+        HalC2.UsageLimitSources.limit_reset(Entities.driver(ids), Entities.instance(ids), model)
+
+      if reset,
+        do:
+          commit(thread, fn stream ->
+            # The provider may have named it since.
+            case StreamState.get(stream, "turn-item")[failure_item_id(ids)] do
+              %{"failure" => %{"resetAt" => at}} when at != nil -> []
+              _ -> learned_reset(stream, ids, %{"resetAt" => reset}, reported?)
+            end
+          end)
+    end)
+  end
 
   # Flows' turn triggers `armed` as a run's end committed hear it end, off this process.
   # `:stopped` while `HalC2.Streams.Tasks` is down: nothing heard it.
@@ -1944,9 +2107,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp leftover_ended(_stream, _leftover, _at), do: []
 
   # The work a runtime keeps running across its runs, kept by any run of `run_id`'s
-  # provider instance up to it (one runtime drives them): open provider subagents, each
-  # with its node and item (`NativeSubagent.start/3`'s ids; an earlier run's may be
-  # cold), and background items in memory with their nodes, as `{kind, id}`s. A later
+  # provider instance up to it (one runtime drives them), as `{kind, id}`s: pending
+  # requests and open provider subagents, each with its node and item
+  # (`NativeSubagent.start/3`'s ids; an earlier run's may be cold), and background items in
+  # memory with their nodes. A later
   # run's is a later runtime's: the run's first end can start the next before a try
   # after it ends what its own runtime took. So is a subagent a later run resumed
   # (`NativeSubagent.run/1`), whatever run started it.
@@ -1985,7 +2149,21 @@ defmodule HalC2.Orchestration.TurnWriter do
           key <- [{"turn-item", id}, {"node", item["nodeId"]}],
           do: key
 
-    MapSet.new(subagents ++ items)
+    # What a subagent of an earlier run still asked the user went with the runtime too.
+    asked =
+      for {id, %{"nodeId" => node_id} = request} <- StreamState.get(stream, "runtime-request"),
+          live_request?(request),
+          into: %{},
+          do: {{"node", node_id}, id}
+
+    requests =
+      for {{"node", node_id} = key, %{"runId" => run}} <-
+            StreamState.lookup(stream, Map.keys(asked)),
+          run in of_instance,
+          key <- [key, {"turn-item", request_item(node_id)}, {"runtime-request", asked[key]}],
+          do: key
+
+    MapSet.new(subagents ++ items ++ requests)
   end
 
   defp later?(ordinal, than) when is_integer(ordinal) and is_integer(than), do: ordinal > than
@@ -2217,7 +2395,10 @@ defmodule HalC2.Orchestration.TurnWriter do
        %{"streaming" => false, "updatedAt" => at}},
       {"runtime-request", StreamState.get(stream, "runtime-request"),
        &(&1["nodeId"] in nodes and &1["status"] == "pending" and not message_request?(&1)),
-       %{"status" => "cancelled", "resolvedAt" => at}}
+       if(keep?,
+         do: %{"status" => "cancelled", "resolvedAt" => at},
+         else: unanswered(if(status == "failed", do: :failed, else: :closed), at)
+       )}
     ]
 
     open =
@@ -2241,8 +2422,13 @@ defmodule HalC2.Orchestration.TurnWriter do
     for {{kind, id}, changes} <- Map.merge(open, ended),
         change =
           Orchestration.upsert(stream, kind, id, fn entity ->
-            merged = Map.merge(entity, changes)
-            if kind == "turn-item", do: retry_title(merged, status), else: merged
+            merged = entity |> NativeSubagent.drop_command() |> Map.merge(changes)
+
+            case kind do
+              "turn-item" -> retry_title(merged, status)
+              "subagent" -> NativeSubagent.end_agents(merged, status, at)
+              _ -> merged
+            end
           end),
         do: change
   end
@@ -2323,13 +2509,14 @@ defmodule HalC2.Orchestration.TurnWriter do
     do: item_id(ids, "terminal-failure:#{Map.get(ids, :provider_turn, ids.run)}")
 
   @doc """
-  The changes that give run `ids.run`'s failure the reset its provider named only after
-  the run ended: `fields` (`resetAt`, and the `message` that says it) merge onto the
-  failure on the run's error item, the run's and its provider session's error text follow
-  while they still read the old message (the thread's `usageLimitResetAt` is read only
-  while they agree), and the thread's limit recovery is armed as `finish/3` would have
-  (`stopped_limit/4`), or, when the run's end was `reported?` as a delegated task's
-  failure, left to the user as a stopped run's is. None when the item is gone.
+  The changes that give run `ids.run`'s failure the reset its provider, or the hub it
+  runs through, named only after the run ended: `fields` (`resetAt`, and the `message`
+  that says it) merge onto the failure on the run's error item, the run's and its
+  provider session's error text follow while they still read the old message (the
+  thread's `usageLimitResetAt` is read only while they agree), and the thread's limit
+  recovery is armed as `finish/3` would have (`stopped_limit/4`), or, when the run's end
+  was `reported?` as a delegated task's failure, left to the user as a stopped run's is.
+  None when the item is gone.
   """
   def learned_reset(stream, ids, fields, reported?) do
     item_id = failure_item_id(ids)
@@ -2528,8 +2715,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   @doc "Buffers streamed `delta` for an item's `field`; written as an append on flush."
   def buffer(state, native, field, delta) do
     buffer = Map.update(state.buffer, {native, field}, delta, &(&1 <> delta))
+    flush_soon(%{state | buffer: buffer})
+  end
+
+  @doc """
+  Has the runtime flush after the flush interval, or when it was going to if that is
+  sooner: for what `buffer/4` gathers, and for text a runtime gathers elsewhere.
+  """
+  def flush_soon(state) do
     timer = state.flush_timer || Process.send_after(self(), :flush, @flush_ms)
-    %{state | buffer: buffer, flush_timer: timer}
+    %{state | flush_timer: timer}
   end
 
   @doc """

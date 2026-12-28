@@ -73,12 +73,79 @@ defmodule HalC2.WakeTest do
     Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :refuse_first, [self()]})
     Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :no_pause, []})
 
-    Wake.deliver(thread_id, %{"text" => "Background command completed"}, instance: "codex")
+    test = self()
+
+    Wake.deliver(thread_id, %{"text" => "Background command completed"},
+      instance: "codex",
+      on_sent: fn -> send(test, :sent) end,
+      on_dropped: fn -> send(test, :dropped) end
+    )
+
     :ok = Wake.drain()
 
     assert_received {:tried, %{"modelSelection" => ^codex}}
     assert_received {:tried, %{"modelSelection" => ^codex}}
     refute_received {:tried, _}
+    assert_received :sent
+    refute_received :sent
+    refute_received :dropped
+  end
+
+  test "a refused wake is dropped once it is no longer wanted", %{thread_id: thread_id} do
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :refuse_first, [self()]})
+    Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :no_pause, []})
+    test = self()
+
+    Wake.deliver(thread_id, %{"text" => "The drive is full"},
+      wanted: fn -> Process.get(:tried) == nil end,
+      on_sent: fn -> send(test, :sent) end,
+      on_dropped: fn -> send(test, :dropped) end
+    )
+
+    :ok = Wake.drain()
+    assert_received {:tried, _}
+    refute_received {:tried, _}
+    assert_received :dropped
+    refute_received :sent
+  end
+
+  @doc false
+  def tried_and_held(test, _command) do
+    send(test, {:tried, self()})
+    Process.sleep(60_000)
+  end
+
+  test "a wake sent while no Wake runs ends with the streams it writes to", %{thread_id: id} do
+    :ok = stop_supervised(Wake)
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :tried_and_held, [self()]})
+
+    {:ok, pid} = Wake.deliver(id, %{"text" => "Background command completed"})
+    assert_receive {:tried, ^pid}
+    ref = Process.monitor(pid)
+    :ok = stop_supervised(HalC2.Streams)
+    assert_receive {:DOWN, ^ref, _, _, _}
+  end
+
+  @doc false
+  def held_in_git(test, _command) do
+    pid = self()
+
+    HalC2.Git.within(60_000, fn ->
+      send(test, {:tried, pid})
+      Process.sleep(60_000)
+    end)
+  end
+
+  test "a wake stopped while its message waits for git ends then, and is not tried again",
+       %{thread_id: id} do
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :held_in_git, [self()]})
+
+    {:ok, pid} = Wake.deliver(id, %{"text" => "Background command completed"})
+    assert_receive {:tried, ^pid}
+    ref = Process.monitor(pid)
+    :ok = stop_supervised(Wake)
+    # One tried again is killed at the end of the supervisor's patience instead.
+    assert_receive {:DOWN, ^ref, _, _, :shutdown}
   end
 
   # A follow-up of a subagent's is a task of its caller's (hal-c2#1413), but not once the
@@ -107,11 +174,13 @@ defmodule HalC2.WakeTest do
 
     Wake.deliver(id, %{"text" => "Background command completed"},
       follow_up: true,
+      on_sent: fn -> send(test, :sent) end,
       on_dropped: fn -> send(test, :dropped) end
     )
 
     :ok = Wake.drain()
     assert_received :dropped
+    refute_received :sent
     refute_received {:tried, _}
     assert [%{"id" => "task"}] = StreamState.list(HalC2.Streams.state(caller), "subagent")
   end

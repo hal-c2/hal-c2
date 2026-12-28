@@ -248,6 +248,8 @@ defmodule HalC2.Rpc do
   def handle("device.list", input), do: HalC2.Devices.list(input)
   def handle("device.configure", input), do: HalC2.Devices.configure(input)
   def handle("device.testHost", input), do: HalC2.Devices.test_host(input)
+  def handle("device.easAccount", input), do: HalC2.Devices.Expo.account(input)
+  def handle("device.simlockIdentity", input), do: HalC2.Devices.Simlock.identity(input)
   def handle("device.open", input), do: HalC2.Devices.open(input)
   def handle("device.close", input), do: HalC2.Devices.close(input)
   def handle("device.shutdown", input), do: HalC2.Devices.shutdown(input)
@@ -718,6 +720,22 @@ defmodule HalC2.Rpc do
   def required_scopes("server.checkSecretSource", _payload),
     do: ["orchestration:operate", "terminal:operate"]
 
+  # A secret card answered with a secret provider's reference runs that CLI too, where a
+  # typed value (or any other command) only operates the thread.
+  def required_scopes(
+        "orchestration.dispatchCommand" = method,
+        %{"type" => "runtime-request.respond", "answers" => answers}
+      ) do
+    if HalC2.Orchestration.SecretRequests.reference?(answers),
+      do: [required_scope(method), "terminal:operate"],
+      else: [required_scope(method)]
+  end
+
+  # Sends a token of the user's from the MC's machine, to a gateway the caller names.
+  def required_scopes(method, _payload)
+      when method in ~w(device.easAccount device.simlockIdentity),
+      do: ["orchestration:operate", "terminal:operate"]
+
   def required_scopes(method, payload), do: [required_scope(method, payload)]
 
   # A settings write that changes what the MC executes (a provider binary, its
@@ -798,7 +816,9 @@ defmodule HalC2.Rpc do
       # Where credentials are read from, and with which account.
       "secretProviders" => settings["secretProviders"] || %{},
       # Whom the MC is to a source control host.
-      "sourceControlHosts" => settings["sourceControlHosts"] || %{}
+      "sourceControlHosts" => settings["sourceControlHosts"] || %{},
+      # Whom it is to Expo, and to which gateway it sends a token.
+      "deviceHosts" => Map.take(settings, HalC2.Devices.HostTokens.keys())
     }
   end
 

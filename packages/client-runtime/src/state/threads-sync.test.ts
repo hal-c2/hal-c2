@@ -1817,6 +1817,45 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect("subscribes again, later each time, after something it cannot apply", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const unreadable = { kind: "snapshot", snapshot: null } as unknown as TestThreadInput;
+      const subscriptions = Effect.gen(function* () {
+        for (let turn = 0; turn < 100; turn += 1) yield* Effect.yieldNow;
+        return yield* Ref.get(harness.subscriptionCount);
+      });
+
+      yield* Queue.offer(harness.inputs, unreadable);
+      const failed = yield* awaitThreadState(harness.observed, (value) =>
+        Option.isSome(value.error),
+      );
+      expect(Option.getOrThrow(failed.error)).toBe("Could not synchronize the thread.");
+      expect(yield* subscriptions).toBe(1);
+      yield* TestClock.adjust("250 millis");
+      expect(yield* subscriptions).toBe(2);
+
+      // The second wait is at least half of 500 ms.
+      yield* Queue.offer(harness.inputs, unreadable);
+      expect(yield* subscriptions).toBe(2);
+      yield* TestClock.adjust("249 millis");
+      expect(yield* subscriptions).toBe(2);
+      yield* TestClock.adjust("251 millis");
+      expect(yield* subscriptions).toBe(3);
+
+      // An applied batch starts the waits over: the next is at most 250 ms.
+      yield* Queue.offer(harness.inputs, snapshot(BASE_PROJECTION));
+      const recovered = yield* awaitThreadState(harness.observed, (value) =>
+        Option.isSome(value.data),
+      );
+      expect(Option.isNone(recovered.error)).toBe(true);
+      yield* Queue.offer(harness.inputs, unreadable);
+      expect(yield* subscriptions).toBe(3);
+      yield* TestClock.adjust("250 millis");
+      expect(yield* subscriptions).toBe(4);
+    }),
+  );
+
   it.effect("does not overwrite a live snapshot when the supervisor becomes ready", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ cached: BASE_PROJECTION });
@@ -1848,6 +1887,31 @@ describe("EnvironmentThreads", () => {
       }
 
       expect((yield* Ref.get(harness.latest)).status).toBe("live");
+    }),
+  );
+
+  it.effect("is live without data once the server has said it has no such thread", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ completionMarker: true });
+      yield* Queue.offer(harness.inputs, synchronized());
+      const live = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+      expect(Option.isNone(live.data)).toBe(true);
+    }),
+  );
+
+  it.effect("clears a thread whose snapshot says it was deleted", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ cached: BASE_PROJECTION });
+      yield* Queue.offer(harness.inputs, {
+        kind: "snapshot",
+        snapshotSequence: CACHED_SNAPSHOT_SEQUENCE + 1,
+        projection: {
+          ...BASE_PROJECTION,
+          thread: { ...BASE_PROJECTION.thread, deletedAt: BASE_PROJECTION.updatedAt },
+        },
+      } as OrchestrationV2ThreadStreamItem);
+      const gone = yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+      expect(Option.isNone(gone.data)).toBe(true);
     }),
   );
 

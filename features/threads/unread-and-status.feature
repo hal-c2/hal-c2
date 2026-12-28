@@ -76,7 +76,7 @@ Feature: Unread and status in the thread list
 
   # Upstream #21394: Working counts from when the run started, Waiting from when the last
   # one finished, and only the time changes, once a second.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A busy row says how long it has been working
     Given an agent started working in "Build search" 26 seconds ago
     When the user looks at the thread list
@@ -168,7 +168,7 @@ Feature: Unread and status in the thread list
   # A delegated subagent's thread has no row of its own, so what it waits on
   # shows on the nearest thread that does. Provider-native subagents already
   # ask on their parent.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A thread whose delegated subagent waits on the user says so
     Given "Build search" delegated a task whose subagent, or its own subagent, <waits>
     When the user looks at the thread list
@@ -409,14 +409,14 @@ Feature: Unread and status in the thread list
     When the user rests the pointer on "Build search"
     Then the preview lists both pull requests with their state
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A thread that left a shell running shows its unseen completion
     Given an agent ended its turn leaving only a background shell running
     When the user is in another thread
     Then its row reads Done and unread, not Waiting
 
   # Upstream #24610: a monitor waits only when the agent marks it as work it waits on.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A left-over dev server does not read as waiting
     Given an agent ended its turn leaving a dev server running
     Then the status strip reads "Running: <command>" with a still dot
@@ -462,20 +462,20 @@ Feature: Unread and status in the thread list
     When the thread is settled
     Then the subagent is still listed
 
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Working timers survive background wakes
     Given a thread has been running for 30 minutes
     When a background command finishes and wakes the agent
     Then the Working timer keeps counting from the original start
 
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Dismissing Woke clears it on every device
     Given a thread shows Woke
     When the user dismisses it from the pill or the chat banner
     Then it is dismissed on the user's other devices too
 
   # Upstream #24080: Mark unread brought a dismissed Woke back instead of showing Done.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Marking a thread unread after its wake was dismissed shows Done, not Woke
     Given "Build search" was snoozed, woke, and the user dismissed Woke
     When the user marks "Build search" unread
@@ -484,7 +484,7 @@ Feature: Unread and status in the thread list
 
   # Upstream #22947: an agent continuation queued behind active work started a new run with a
   # fresh clock, so the working timer reset mid-task.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A continuation the agent queued keeps the Working timer of the work it continues
     Given a thread has been working for 2 minutes and the agent queued a continuation behind it
     When the continuation starts on its own
@@ -501,16 +501,16 @@ Feature: Unread and status in the thread list
 
   # Upstream #28616: opening a failed thread left its red Failed badge in the sidebar (and closed
   # project folder dots) even though opening a finished thread cleared its Done badge.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a failed thread clears its Failed badge until a later failure occurs
     Given a background thread fails and shows a Failed badge in the sidebar and on its collapsed project folder
     When the user opens the failed thread
     Then the Failed badge clears and stays cleared across renames or branch changes
     And if a later run on that thread fails, the Failed badge appears again
 
-  # The contract carries a goal's status (`OrchestrationV2ProviderThreadGoal`), but no client
-  # shows it: a thread whose goal is paused, blocked or out of budget reads as if at rest.
-  @backlog @shared
+  # The thread's row carries why its goal stopped (`goalStatus`, HalC2.Projection.Shell). The
+  # desktop and phone do not read it: such a thread reads there as if at rest.
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A thread at rest says why its goal stopped
     Given no run is active and the thread's goal is <status>
     When the user looks at the thread's row and the thread itself
@@ -523,3 +523,11 @@ Feature: Unread and status in the thread list
       | blocked        | Blocked |
       | usage_limited  | Limited |
       | budget_limited | Limited |
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A goal's end shows once the user has seen that the last run failed
+    Given the thread's last run failed and its goal is blocked
+    When the user looks at the thread's row and the thread itself
+    Then both read "Failed"
+    When the user has seen the failure
+    Then both read "Blocked"

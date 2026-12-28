@@ -49,6 +49,7 @@ defmodule HalC2.HandoffHistoryProofTest do
       "HalC2.Orchestration.Handoff.plan/6" => @provider_handoff,
       "HalC2.Orchestration.Handoff.fresh_session/6" => @provider_handoff,
       "HalC2.Orchestration.Handoff.fresh_refusal/1" => @provider_handoff,
+      "HalC2.Orchestration.Handoff.merges_waiting/2" => @provider_handoff,
       "HalC2.Orchestration.Handoff.before_fresh?/3" => @provider_handoff,
       "HalC2.Orchestration.Handoff.room/3" => @provider_handoff,
       "HalC2.Orchestration.Handoff.fresh_start/2" => @provider_handoff,

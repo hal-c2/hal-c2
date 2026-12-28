@@ -44,7 +44,8 @@ defmodule HalC2.MuseRuntimePropTest do
   it goes on, under its item's id or its session's, what it answered, an item said again,
   and approvals, also of one that ended and said more than once. One that ends between
   turns, with none to follow, is reported to whoever waits on the thread. A request is open until
-  the user answers or its subagent ends, and Muse gets one answer to it at most. Only a turn
+  the user answers, its subagent ends or `muse serve` goes, which it then says, and Muse gets
+  one answer to it at most. Only a turn
   Muse reported that late usage for carries it; whether the report lands depends on the
   process living on to the next turn, so the model names where it may.
   """
@@ -60,6 +61,8 @@ defmodule HalC2.MuseRuntimePropTest do
   @tid "muse-thread"
   @fake_muse Path.expand("../../test/support/fake_muse_msp.py", __DIR__)
   @active ~w(preparing starting running waiting)
+  # The turns waiting on a request of their own.
+  @asking [:shell, :guarded, :workflow, :ask]
   @wait_ms 10_000
   @late_tokens 4321
 
@@ -277,6 +280,9 @@ defmodule HalC2.MuseRuntimePropTest do
   # status Muse is not known to use, which end with their turn;
   # said: [{id, msg}] the approvals that host's subagents asked for; asks: those open;
   # decided: [{id, choice}] the answers Muse got to them, ever;
+  # closed: [{asked, status, how}] the requests still open as their provider session ended,
+  # by the approval of a subagent's or the message of the turn that asked, and what they
+  # say of that end;
   # late: the messages whose turns Muse reports usage for as the next turn starts;
   # refused: the messages whose turns Muse refused to start; owed: those its session has
   # not been told of since;
@@ -307,7 +313,8 @@ defmodule HalC2.MuseRuntimePropTest do
       unsure: [],
       said: [],
       asks: [],
-      decided: []
+      decided: [],
+      closed: []
     }
 
   def command(%{turn: turn, next: next} = state) do
@@ -608,7 +615,7 @@ defmodule HalC2.MuseRuntimePropTest do
     do: state |> quote_held() |> end_turn("failed")
 
   def next_state(state, _result, {:call, _, :crash, _}),
-    do: state |> end_turn("failed") |> lose("failed")
+    do: state |> close_asked("failed") |> end_turn("failed") |> lose("failed")
 
   def next_state(state, _result, {:call, _, :retry, _}),
     do: %{state | turn: Map.put(state.turn, :retried, true)}
@@ -638,6 +645,7 @@ defmodule HalC2.MuseRuntimePropTest do
 
     %{state | died: state.died ++ died}
     |> quote_held()
+    |> close_asked("failed")
     |> end_turn("failed")
     |> lose("failed")
   end
@@ -698,8 +706,21 @@ defmodule HalC2.MuseRuntimePropTest do
   end
 
   # The host is gone.
-  defp lose(state, status),
-    do: %{end_subs(state, state.known, status) | host: nil, known: [], said: []}
+  defp lose(state, status) do
+    state = close_asked(state, status)
+    %{end_subs(state, state.known, status) | host: nil, known: [], said: []}
+  end
+
+  # What was still asked goes with the host, whichever turn or subagent asked it.
+  defp close_asked(state, status) do
+    own = for %{msg: msg, kind: kind} when kind in @asking <- [state.turn], do: msg
+
+    {ends, how} =
+      if status == "failed", do: {"expired", "failed"}, else: {"cancelled", "was closed"}
+
+    closed = for asked <- ids(state.asks) ++ own, do: {asked, ends, how}
+    %{state | asks: [], closed: state.closed ++ closed}
+  end
 
   defp own(msg), do: "own after #{msg}"
 
@@ -739,6 +760,7 @@ defmodule HalC2.MuseRuntimePropTest do
       subs: model.subs,
       asks: Enum.sort(ids(model.asks)),
       decided: Enum.sort(model.decided),
+      closed: Enum.sort(model.closed),
       limited: model.quota,
       host_trusted: model.host_trusted,
       notices: model.notices,
@@ -1438,6 +1460,27 @@ defmodule HalC2.MuseRuntimePropTest do
     with [_, msg] <- Regex.run(~r/refused (m\d+)\z/, text), do: msg
   end
 
+  # The requests that say they went with their provider session.
+  defp closed(state, runs) do
+    for %{"responseCapability" => %{"type" => "not_resumable", "reason" => reason}} = request <-
+          StreamState.list(state, "runtime-request") do
+      [_, how] =
+        Regex.run(~r/^Provider session (.+) before this runtime request was resolved\.$/, reason)
+
+      asked =
+        case String.split(request["id"], ":approval:child-") do
+          [_, id] ->
+            "child-" <> id
+
+          _ ->
+            run = StreamState.fetch(state, "node", request["nodeId"])["runId"]
+            Enum.find_value(runs, fn {msg, r} -> if r["id"] == run, do: msg end)
+        end
+
+      {asked, request["status"], how}
+    end
+  end
+
   defp projection(state) do
     runs = labelled(state, runs(state))
 
@@ -1467,6 +1510,7 @@ defmodule HalC2.MuseRuntimePropTest do
         |> Enum.map(&(&1["id"] |> String.split(":") |> List.last()))
         |> Enum.sort(),
       decided: Enum.sort(decisions()),
+      closed: Enum.sort(closed(state, runs)),
       limited: HalC2.Projection.Shell.thread_shell(state)["lastErrorClass"] == "usage_limit",
       host_trusted: with(%{"argv" => argv} <- last_host(), do: "--trust-workspace" in argv),
       died:

@@ -11,7 +11,7 @@ defmodule HalC2.SecretInput do
   @tool "request_secret"
   @hidden "[hidden]"
   # Where an item says what a tool was called with.
-  @fields ~w(input prompt reason title)
+  @fields ~w(input progress prompt reason title)
 
   @doc "The argument that holds a pasted secret."
   def argument, do: @argument
@@ -34,6 +34,10 @@ defmodule HalC2.SecretInput do
       end
     end)
   end
+
+  @doc "`text`, which may hold a tool call an agent wrote, without a pasted secret."
+  @spec hide_text(String.t()) :: String.t()
+  def hide_text(text) when is_binary(text), do: hidden(text)
 
   defp hidden(%{} = map) do
     Map.new(map, fn

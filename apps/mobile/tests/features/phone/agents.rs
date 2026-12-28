@@ -26,7 +26,7 @@ fn id_of(title: &str) -> String {
 /// A subagent of the running turn named `title`, with a thread of its own
 /// unless `more` says otherwise (a null field is one it does not have);
 /// started `since` seconds ago.
-fn start_subagent(world: &mut World, title: &str, more: Value, since: i64) -> Outcome {
+pub(super) fn start_subagent(world: &mut World, title: &str, more: Value, since: i64) -> Outcome {
     let (thread, run) = {
         let fake = world.mc.part::<FakeStreams>();
         (fake.thread.clone(), fake.run.clone())
@@ -72,7 +72,7 @@ fn move_subagent(world: &mut World, title: &str, fields: Value) -> Outcome {
     world.sync()
 }
 
-fn finish(world: &mut World, title: &str) -> Outcome {
+pub(super) fn finish(world: &mut World, title: &str) -> Outcome {
     move_subagent(
         world,
         title,
@@ -98,7 +98,7 @@ fn thread_screen(world: &mut World) -> Outcome {
 }
 
 /// What the thread's status says, "" while it is not shown.
-fn status(world: &World) -> String {
+pub(super) fn status(world: &World) -> String {
     world
         .find("agentsStatus")
         .filter(|item| world.flag(*item, "visible"))
@@ -111,7 +111,7 @@ fn name_of(world: &World, item: ljos::prelude::ObjectId) -> String {
 }
 
 /// The rows of the open list: (title, row).
-fn listed(world: &World) -> Vec<(String, ljos::prelude::ObjectId)> {
+pub(super) fn listed(world: &World) -> Vec<(String, ljos::prelude::ObjectId)> {
     let Some(list) = world.find("agentsList") else {
         return Vec::new();
     };
@@ -148,7 +148,7 @@ fn part_of(world: &World, row: ljos::prelude::ObjectId, part: &str) -> String {
         .unwrap_or_default()
 }
 
-fn agent_text(world: &World, title: &str, part: &str) -> String {
+pub(super) fn agent_text(world: &World, title: &str, part: &str) -> String {
     listed(world)
         .into_iter()
         .find(|(t, _)| t == title)
@@ -156,7 +156,7 @@ fn agent_text(world: &World, title: &str, part: &str) -> String {
         .unwrap_or_default()
 }
 
-fn describe_agents(world: &World) -> String {
+pub(super) fn describe_agents(world: &World) -> String {
     let rows: Vec<String> = listed(world)
         .into_iter()
         .map(|(title, row)| {
@@ -175,7 +175,7 @@ fn describe_agents(world: &World) -> String {
 }
 
 /// The user taps the thread's status, and the list opens.
-fn open_agents(world: &mut World) -> Outcome {
+pub(super) fn open_agents(world: &mut World) -> Outcome {
     thread_screen(world)?;
     world.wait_until(
         |w| !status(w).is_empty(),

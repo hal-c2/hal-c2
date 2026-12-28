@@ -98,6 +98,10 @@ clone runs in the background: you can write your first prompt, and sending waits
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer.
 
+In the terminal, **Add project** can also start one from just a name: choose **New project**, and
+the machine if several are connected. HAL-C2 makes the folder with a first commit, and can publish
+it as a private repository on a host you are signed in to.
+
 If a host refuses this machine's SSH key, HAL-C2 tries once more over HTTPS, unless you asked for
 SSH.
 
@@ -251,6 +255,10 @@ which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_re
 its choices with `list_pull_request_subscriptions`. Checks that pass without having failed wake nothing
 unless the agent asks for that, for example because you told it to wait for green. Unsubscribing keeps the pull request linked, so it
 still shows and still settles the thread; what the thread was not subscribed to is not told later.
+
+A merge or a close ends these messages for a pull request, until it is reopened. So do ten in a row that
+bring nothing but comments, and a host that keeps refusing access. The last message says why, and the
+agent can subscribe again.
 
 While the checks of a pull request it is woken for still run, a thread whose agent is done stays in
 Working and does not settle by itself. Stop ends that wait, and the wakes until the thread's next run.

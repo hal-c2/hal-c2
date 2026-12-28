@@ -161,6 +161,109 @@ defmodule HalC2.ShellProjectionPropTest do
     end
   end
 
+  # The row says why a goal stopped, and only of the conversation the thread is on now;
+  # what the goal spent meanwhile neither shows on the row nor writes it again.
+  property "a row says why its thread's goal stopped, and is not written for what a goal spends",
+    numtests: HalC2.Prop.numtests(300) do
+    forall steps <- list(goal_step()) do
+      start = %{
+        active: nil,
+        instance: "codex",
+        goals: %{"pt-codex" => nil, "pt-claude" => nil},
+        moved: 2
+      }
+
+      state =
+        fold(
+          StreamState.new(),
+          [
+            {"thread", @thread,
+             %{"s" => %{"id" => @thread, "modelSelection" => %{"instanceId" => "codex"}}}, at(0)},
+            {"provider-thread", "pt-codex", provider_patch("codex"), at(1)},
+            {"provider-thread", "pt-claude", provider_patch("claude"), at(2)}
+          ],
+          1
+        )
+
+      {_state, _model, wrong} =
+        steps
+        |> Enum.with_index(3)
+        |> Enum.reduce_while({state, start, nil}, fn {step, i}, {state, model, nil} ->
+          {kind, id, patch} = goal_patch(step)
+          next = fold(state, [{kind, id, patch, at(i)}], i + 1)
+          model = goal_model(step, i, model)
+          row = Projection.Shell.thread_shell(next)
+
+          expected =
+            {stopped_status(model),
+             at(model.moved) |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()}
+
+          if {row["goalStatus"], row["updatedAt"]} == expected and
+               not String.contains?(inspect(row), "Ship it"),
+             do: {:cont, {next, model, nil}},
+             else: {:halt, {next, model, {step, expected, row}}}
+        end)
+
+      (wrong == nil)
+      |> when_fail(
+        IO.puts("steps: #{inspect(steps, pretty: true)}\nwrong: #{inspect(wrong, pretty: true)}")
+      )
+      |> aggregate(Enum.map(steps, &elem(&1, 0)))
+    end
+  end
+
+  defp at(i), do: @t0 + i * 1_000
+
+  defp provider_patch(instance),
+    do: %{"s" => %{"id" => "pt-#{instance}", "providerInstanceId" => instance, "goal" => nil}}
+
+  defp goal_step do
+    pt = oneof(~w(pt-codex pt-claude))
+
+    frequency([
+      {8,
+       {:goal, pt, oneof(~w(active paused blocked usage_limited budget_limited complete)),
+        integer(0, 3)}},
+      {1, {:cleared, pt}},
+      {2, {:active, oneof([nil, "pt-codex", "pt-claude"])}},
+      {2, {:instance, oneof(~w(codex claude))}}
+    ])
+  end
+
+  defp goal_patch({:goal, pt, status, spent}),
+    do:
+      {"provider-thread", pt,
+       %{"s" => %{"goal" => goal(status, spent), "updatedAt" => "at #{spent}"}}}
+
+  defp goal_patch({:cleared, pt}), do: {"provider-thread", pt, %{"s" => %{"goal" => nil}}}
+
+  defp goal_patch({:active, pt}),
+    do: {"thread", @thread, %{"s" => %{"activeProviderThreadId" => pt}}}
+
+  defp goal_patch({:instance, instance}),
+    do: {"thread", @thread, %{"s" => %{"modelSelection" => %{"instanceId" => instance}}}}
+
+  defp goal(status, spent),
+    do: %{"objective" => "Ship it", "status" => status, "tokensUsed" => spent}
+
+  defp goal_model({:goal, pt, status, _spent}, i, model) do
+    was = model.goals[pt]
+    model = put_in(model.goals[pt], status)
+    if was == status, do: model, else: %{model | moved: i}
+  end
+
+  defp goal_model({:cleared, pt}, i, model), do: %{put_in(model.goals[pt], nil) | moved: i}
+  defp goal_model({:active, pt}, i, model), do: %{model | active: pt, moved: i}
+  defp goal_model({:instance, instance}, i, model), do: %{model | instance: instance, moved: i}
+
+  defp stopped_status(%{active: active, instance: instance, goals: goals}) do
+    status = goals[active]
+
+    if active == "pt-#{instance}" and
+         status in ~w(paused blocked usage_limited budget_limited),
+       do: status
+  end
+
   defp waits_on_thread?(%{"toolName" => @thread_wait}), do: true
 
   defp waits_on_thread?(%{"toolName" => "hal-c2.delegate_task", "input" => input}),
@@ -582,6 +685,13 @@ defmodule HalC2.ShellProjectionPropTest do
       {"ownerNodeId", maybe("n1")},
       {"providerInstanceId", oneof(["codex", "claude"])},
       {"createdAt", iso()},
+      {"goal",
+       oneof([
+         nil,
+         %{"objective" => "Ship it", "status" => "blocked", "tokensUsed" => 1},
+         %{"objective" => "Ship it", "status" => "blocked", "tokensUsed" => 2},
+         %{"objective" => "Ship it", "status" => "active", "tokensUsed" => 3}
+       ])},
       {"pendingBackgroundTasks",
        oneof([
          [],

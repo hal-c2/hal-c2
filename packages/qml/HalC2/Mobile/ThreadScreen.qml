@@ -19,7 +19,9 @@ import HalC2.Bricks
 // large text, the panels it has no room for are in the thread's menu instead.
 // Files dropped anywhere on the centre or the composer join
 // the draft. Above the composer, the subagents of the turn while it works
-// (TurnAgents), which open to their list.
+// (TurnAgents), which open to their list. Why the conversation may not be
+// current (threadStatus) is said in its own working line, so the conversation
+// keeps its size.
 Item {
     id: screen
 
@@ -172,6 +174,12 @@ Item {
                     property: "alwaysShowMeta"
                     value: true
                 }
+                Binding {
+                    target: centre.item
+                    when: centre.item instanceof ThreadView
+                    property: "briefNotice"
+                    value: true
+                }
             }
             // The status above the composer counts the turn's subagents and opens
             // their list; the conversation speaks only for an earlier turn's.
@@ -184,6 +192,23 @@ Item {
                 target: centre.item as ThreadView
                 property: "hasAgentsTab"
                 value: false
+            }
+            // While the connection is down a tap on the status tries it again.
+            Binding {
+                target: centre.item as ThreadView
+                property: "standing"
+                value: Shell.state.threadStatus?.text ?? ""
+            }
+            Binding {
+                target: centre.item as ThreadView
+                property: "standingRetry"
+                value: Shell.state.threadStatus?.retry === true
+            }
+            Connections {
+                target: centre.item as ThreadView
+                function onStandingActivated() {
+                    Shell.dispatch("connection.retry", {});
+                }
             }
             // A thread with no conversation yet suggests what to ask, as the web phone did.
             Binding {

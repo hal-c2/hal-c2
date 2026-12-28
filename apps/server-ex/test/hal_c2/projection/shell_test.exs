@@ -395,6 +395,54 @@ defmodule HalC2.Projection.ShellTest do
     assert shell["providerInstanceHistory"] == ["claude", "codex"]
   end
 
+  describe "why a goal stopped" do
+    defp goal(status),
+      do: %{"objective" => "Ship the search", "status" => status, "tokensUsed" => 10}
+
+    defp conversation(id, instance, goal),
+      do:
+        {"provider-thread",
+         %{
+           "id" => id,
+           "appThreadId" => "thread-1",
+           "ownerNodeId" => :null,
+           "providerInstanceId" => instance,
+           "goal" => goal
+         }}
+
+    defp on(id, extra \\ %{}),
+      do: {"thread", @thread |> Map.put("activeProviderThreadId", id) |> Map.merge(extra)}
+
+    test "the row says it, and nothing else of the goal" do
+      for status <- ~w(paused blocked usage_limited budget_limited) do
+        row = Shell.thread_shell(state([on("pt"), conversation("pt", "codex", goal(status))]))
+
+        assert row["goalStatus"] == status
+        refute inspect(row) =~ "Ship the search"
+      end
+    end
+
+    test "a goal that goes on, was reached or was cleared says nothing" do
+      for goal <- [goal("active"), goal("complete"), nil, :null] do
+        row = Shell.thread_shell(state([on("pt"), conversation("pt", "codex", goal)]))
+        refute Map.has_key?(row, "goalStatus")
+      end
+
+      refute Map.has_key?(Shell.thread_shell(state([{"thread", @thread}])), "goalStatus")
+    end
+
+    test "only the goal of the conversation the thread is on counts" do
+      old = conversation("pt-old", "codex", goal("blocked"))
+      new = conversation("pt-new", "codex", nil)
+
+      refute Map.has_key?(Shell.thread_shell(state([on("pt-new"), old, new])), "goalStatus")
+
+      # Switched to another provider, which has not run yet.
+      switched = %{"modelSelection" => %{"instanceId" => "claude", "model" => "opus"}}
+      refute Map.has_key?(Shell.thread_shell(state([on("pt-old", switched), old])), "goalStatus")
+    end
+  end
+
   test "a legacy linked pull request becomes a link" do
     linked = %{
       "projectId" => "project-1",
@@ -558,6 +606,42 @@ defmodule HalC2.Projection.ShellTest do
 
       ended = follow(gone, "run", "run-1", %{"s" => %{"status" => "completed"}}, 12)
       assert row.(ended) == "2026-09-01T10:00:12.000Z"
+    end
+
+    test "what a goal spends leaves the row as it was, and its end moves it" do
+      goal = fn status, tokens ->
+        %{
+          "s" => %{
+            "goal" => %{"objective" => "Ship it", "status" => status, "tokensUsed" => tokens},
+            "updatedAt" => "2026-09-01T10:00:#{tokens}.000Z"
+          }
+        }
+      end
+
+      started =
+        state([
+          {"thread", Map.put(@thread, "activeProviderThreadId", "pt")},
+          {"provider-thread", %{"id" => "pt", "providerInstanceId" => "codex"}}
+        ])
+        |> follow("provider-thread", "pt", goal.("active", 10), 10)
+
+      spent =
+        Enum.reduce(11..20, started, fn at, state ->
+          follow(state, "provider-thread", "pt", goal.("active", at), at)
+        end)
+
+      assert Shell.thread_shell(spent) == Shell.thread_shell(started)
+      # The stream still knows it was active.
+      assert spent.updated_at > started.updated_at
+
+      blocked = follow(spent, "provider-thread", "pt", goal.("blocked", 21), 21)
+      assert %{"goalStatus" => "blocked", "updatedAt" => at} = Shell.thread_shell(blocked)
+      assert at == "2026-09-01T10:00:21.000Z"
+
+      # A change beside the goal's count is one the row may show.
+      task = put_in(goal.("blocked", 22), ["s", "pendingBackgroundTasks"], [])
+      moved = follow(blocked, "provider-thread", "pt", task, 22)
+      assert Shell.thread_shell(moved)["updatedAt"] == "2026-09-01T10:00:22.000Z"
     end
 
     test "a stream folded before the row had its own time starts from the stream's" do

@@ -375,8 +375,10 @@ Item {
                 objectName: "newModel"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Model slug")
+                text: models.provider.newModel ?? ""
                 font.family: "monospace"
                 Accessible.name: qsTr("Custom model slug")
+                onTextEdited: models.act("modelSlug", { slug: text })
                 onAccepted: addButton.clicked()
             }
 
@@ -386,10 +388,7 @@ Item {
                 objectName: "addModel"
                 iconName: "plus"
                 text: qsTr("Add")
-                onClicked: {
-                    models.act("addModel", { slug: slugField.text });
-                    slugField.text = "";
-                }
+                onClicked: models.act("addModel", { slug: slugField.text })
             }
         }
 

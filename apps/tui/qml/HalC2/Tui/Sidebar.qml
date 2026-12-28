@@ -3,7 +3,7 @@ import OpenTUI
 // The thread list, drawn like the OpenTUI client's Sidebar: the "HAL-C2"
 // header (the logotype's orange and blue as the terminal's yellow and blue), a
 // search box (click or Ctrl+F; typing dispatches
-// `sidebar.filter.set`, Enter keeps the filter, the shell's Esc clears it),
+// `sidebar.filter.set`, Enter opens the selected result, the shell's Esc clears it),
 // the project row (the scope picker and "+" to add a project), the "Threads"
 // heading and the list. Plugins fill the "sidebar.footer" slot at the bottom.
 //

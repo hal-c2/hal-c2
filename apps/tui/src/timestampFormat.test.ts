@@ -48,7 +48,7 @@ describe("formatChatTimestampTooltip", () => {
 describe("formatUpcomingTimestamp", () => {
   it("adds the date once it is not today, and the year once it differs", () => {
     expect(formatUpcomingTimestamp(at(2026, 9, 23, 21), "12-hour", NOW)).toBe("9:05 PM");
-    expect(formatUpcomingTimestamp(at(2026, 9, 24), "24-hour", NOW)).toBe("9/24 09:05");
+    expect(formatUpcomingTimestamp(at(2026, 9, 24), "24-hour", NOW)).toBe("tomorrow at 09:05");
     expect(formatUpcomingTimestamp(at(2027, 1, 2), "12-hour", NOW)).toBe("1/2/2027 9:05 AM");
   });
 });

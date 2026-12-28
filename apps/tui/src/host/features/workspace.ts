@@ -69,9 +69,9 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     });
   };
 
-  /** Pin, archive or the way back for the current project, where its MCs keep them. */
-  const organizing = () => {
-    const current = project();
+  /** Pin, archive or the way back for `projectId` (else the current project), where its MCs keep them. */
+  const organizing = (projectId?: string) => {
+    const current = projectId === undefined ? project() : projectById(projectId);
     if (!current) return [];
     const checkouts = checkoutsOf(store.getState().shell?.projects ?? [], current);
     return organizeActions(checkouts, kit.keepsOrganization).map((action) => ({
@@ -498,7 +498,10 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
           return true;
         case "project.pin":
         case "project.archive": {
-          const wanted = organizing().find((entry) => `project.${entry.action.id}` === action);
+          const id = payloadField(payload, "projectId");
+          const wanted = organizing(typeof id === "string" ? id : undefined).find(
+            (entry) => `project.${entry.action.id}` === action,
+          );
           if (wanted) {
             void kit.track(organizeCheckouts(kit, wanted.action, wanted.title, errorText));
           }

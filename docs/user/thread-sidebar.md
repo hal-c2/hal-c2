@@ -121,6 +121,8 @@ Settings › General to arrange the active list yourself.
 Choose **Settle thread** from its menu to move finished work out of the active list
 without deleting the conversation. **Un-settle thread** restores it to active work
 and prevents automatic settlement until new activity resumes the usual rules.
+On a phone or tablet, you can also swipe a thread sideways to settle or snooze it.
+Swipe all the way across to settle it at once, or to bring back a settled or snoozed thread.
 Manually settling an idle thread dismisses unanswered async questions without
 sending an answer or restarting the agent.
 
@@ -174,6 +176,10 @@ one, starting from what you are reading; matches in earlier messages that are no
 count too. `Escape` closes the bar and leaves you where you are. The environment that owns
 the thread does the search, so an older one must be updated first.
 
+In the terminal client, press `Ctrl+X` and then `/`, or choose **Find in thread** from the
+command palette or by clicking the thread's title. `Enter` and `Down` go to the next match, `Up`
+to the previous one, starting from the first in the thread.
+
 Use **Settings › Keybindings** to find or customize shortcuts for searching files
 and copying a thread reference. A copied reference uses the thread's pull request
 link when available, otherwise its thread ID. See [keybindings](./keybindings.md)
@@ -192,6 +198,11 @@ behavior** on mobile, to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. Sending a new message, archiving, or settling the
 thread prevents a pending continuation from starting.
+
+In the terminal client, choose **Resume thread** on the limit notice, in the thread's
+menu or in the command palette to continue right away, for example after switching to
+another model. The agent continues on the model and mode the composer shows, before any
+queued messages.
 
 Choose **Snooze until reset** to hide the thread until its allowance returns.
 Snooze and auto-resume are independent: snooze alone wakes the thread without

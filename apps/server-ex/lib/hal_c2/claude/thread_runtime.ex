@@ -35,6 +35,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
+  alias HalC2.Claude.{SubagentTranscript, TaskOutput, WorkflowMembers}
   alias HalC2.Claude.TurnUsage
   alias HalC2.Orchestration
 
@@ -44,14 +45,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     Entities,
     Handoff,
     NativeSubagent,
+    ToolImages,
     UnreadSteers,
     UserFacingErrors
   }
 
+  alias HalC2.Projection.BackgroundWork
   alias HalC2.ProviderEnding
   alias HalC2.StreamState
 
-  @state_version 16
+  @state_version 17
+  @no_owner "Claude subagent has no live owning query with task stopping support."
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -101,6 +105,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   }
   # The messages a subagent sends under its tool call (`parent_tool_use_id`).
   @sidechain ~w(assistant user stream_event)
+  # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS`.
+  @transcript_flush_ms 500
   @task_status %{"completed" => "completed", "failed" => "failed", "stopped" => "cancelled"}
 
   # Why Claude ended a turn, in the user's words, by the `terminal_reason` its
@@ -228,6 +234,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     :exit, _ -> :none
   end
 
+  @doc "The thread's live `Session`, or nil. Never starts one."
+  def session(thread_id) do
+    case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+      [{pid, _}] ->
+        Orchestration.session_call(fn -> GenServer.call(pid, :session, 5_000) end, nil)
+
+      [] ->
+        nil
+    end
+  catch
+    :exit, _ -> nil
+  end
+
   @doc """
   Marks (`awaited`) or clears the mark on background work Claude runs, named by the
   task ids Claude showed it (or its tool use ids): work it waits on holds the thread
@@ -243,6 +262,57 @@ defmodule HalC2.Claude.ThreadRuntime do
   catch
     # A runtime that stopped runs no background work.
     :exit, _ -> {:ok, []}
+  end
+
+  @doc """
+  Asks Claude to stop the thread's subagent `id`, a workflow with all its agents, and
+  nothing else: what runs beside it goes on. `:ok` once Claude said how it ended, which
+  is how it reads, finished when Claude had finished it. One Claude does not say ended
+  within `:claude_stop_outcome_ms` is left as it was.
+  """
+  @spec stop_subagent(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def stop_subagent(thread_id, id) do
+    # A task of its own, for the stream's messages it waits on.
+    fn -> ask_stop(thread_id, id) end |> Task.async() |> Task.await(:infinity)
+  end
+
+  defp ask_stop(thread_id, id) do
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+    with [{pid, _}] <- Registry.lookup(HalC2.Claude.Registry, thread_id),
+         {:ok, session, task_id} <- GenServer.call(pid, {:stop_subagent, id}, 15_000) do
+      try do
+        with {:ok, _} <- Session.control(session, "stop_task", %{"task_id" => task_id}, 15_000),
+             wait = Application.get_env(:hal_c2, :claude_stop_outcome_ms, 2_000),
+             true <- subagent_ended?(thread_id, id, System.monotonic_time(:millisecond) + wait) do
+          :ok
+        else
+          _ -> {:error, "Claude subagent Stop was not confirmed by a native outcome."}
+        end
+      after
+        send(pid, {:stop_answered, task_id})
+      end
+    else
+      :ended -> :ok
+      _ -> {:error, @no_owner}
+    end
+  catch
+    # The runtime or its session went, and its work with it.
+    :exit, _ -> {:error, @no_owner}
+  end
+
+  defp subagent_ended?(thread_id, id, deadline) do
+    case HalC2.Streams.get(thread_id, "subagent", id) do
+      %{"status" => status} when status in ~w(pending running waiting) ->
+        receive do
+          {:hal_c2_stream, ^thread_id, _} -> subagent_ended?(thread_id, id, deadline)
+        after
+          max(deadline - System.monotonic_time(:millisecond), 0) -> false
+        end
+
+      _ ->
+        true
+    end
   end
 
   @doc """
@@ -426,6 +496,11 @@ defmodule HalC2.Claude.ThreadRuntime do
        tasks: %{},
        # Task ids that already ended, so late progress cannot reopen them.
        finished_tasks: MapSet.new(),
+       # The ids of the tasks a user's stop is out for (`stop_subagent/2`), each `true`.
+       stopping: %{},
+       # The workflows Claude runs, by tool call, and those that ended with a member whose
+       # thread does not show its end yet (`put_workflows/2`), each a `WorkflowMembers`.
+       workflows: %{},
        # The uuids of the task starts handled: Claude sending one again starts nothing.
        started_frames: MapSet.new(),
        # The notices of awaited commands that ended between turns, newest first, held
@@ -463,6 +538,12 @@ defmodule HalC2.Claude.ThreadRuntime do
        # of this runtime's. And the task tool calls still to report back, by tool use id.
        task_list: nil,
        task_calls: %{},
+       # The title the session was last given (`name_session/1`), and the one Claude says
+       # it has, until the `/rename` that set it is confirmed (`renamed/2`).
+       title: nil,
+       session_title: nil,
+       # The wakeup Claude scheduled for itself (`wakeup/2`): `%{at: ms, firing: nil | :early | :due}`.
+       wakeup: nil,
        # What a sandboxed review's CLI spent (#1412), a `Budget`; nil outside a sandbox.
        sandbox_spent: nil
      }}
@@ -493,8 +574,11 @@ defmodule HalC2.Claude.ThreadRuntime do
       # And a wake waiting for its run, whose delivery went with the old MC (#3108).
       owned_wake(restored)
 
-      state = Durable.restored(restored, :session, session, snapshot)
-      {:reply, :ok, resend_stop(state)}
+      # What followed its commands' output went with the old MC too.
+      state =
+        restored |> Map.delete(:outputs) |> Durable.restored(:session, session, snapshot)
+
+      {:reply, :ok, state |> forget_stops() |> refollow_members() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -740,6 +824,26 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_call({:interrupt, _run_id}, from, state), do: handle_call(:interrupt, from, state)
 
+  # The task to have Claude stop for `stop_subagent/2`, whose end is then taken as soon as
+  # Claude says it (`stopping?/2`). One whose end already waits for a turn ends now.
+  def handle_call({:stop_subagent, id}, _from, state) do
+    tool =
+      Enum.find_value(state.work, fn {tool, work} -> match?(%{sub: %{id: ^id}}, work) && tool end)
+
+    task_id = tool && Enum.find_value(state.tasks, fn {task, of} -> of == tool && task end)
+
+    cond do
+      task_id == nil or state.session == nil ->
+        {:reply, {:error, :unknown}, state}
+
+      Enum.any?(state.notices, &(&1["task_id"] == task_id)) ->
+        {:reply, :ended, release_restarted(state, task_id)}
+
+      true ->
+        {:reply, {:ok, state.session, task_id}, mark_stop(state, task_id, true)}
+    end
+  end
+
   def handle_call(:interrupt, _from, %{turn: turn, session: session} = state)
       when turn != nil and session != nil do
     {:reply, :ok, interrupt_now(state)}
@@ -749,7 +853,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # with the process that runs it; the next turn resumes the conversation. A subagent ends
   # cancelled, as Claude reports a task it stopped; a command ends interrupted.
   def handle_call(:interrupt, _from, %{turn: nil, session: session} = state)
-      when session != nil and state.work != %{} do
+      when session != nil and (state.work != %{} or state.wakeup != nil) do
     ended =
       state
       |> end_each(&match?(%{sub: %{}}, &1), "cancelled", cut_off: true)
@@ -883,6 +987,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:reply, {:ok, Enum.map(matched, &elem(&1, 0))}, state}
   end
 
+  def handle_call(:session, _from, state), do: {:reply, state.session, state}
+
   def handle_call({:respond, request_id, response}, _from, state) do
     case Map.pop(state.requests, request_id) do
       {nil, _} ->
@@ -892,7 +998,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       {{:question, control_id, input}, requests} ->
         {answer, status} =
           if response["dismissed"],
-            do: {{:deny, "The user dismissed the question."}, "cancelled"},
+            do: {{:deny, response["reason"] || "The user dismissed the question."}, "cancelled"},
             else:
               {{:allow, Map.put(input, "answers", claude_answers(response["answers"]))},
                "resolved"}
@@ -1123,6 +1229,31 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A refusal of a wake this runtime no longer holds is nobody's.
   def handle_info({:wake_refused, _id}, state), do: {:noreply, state}
 
+  def handle_info({:stop_answered, task_id}, state),
+    do: {:noreply, mark_stop(state, task_id, false)}
+
+  def handle_info({:subagent_transcript, report}, state) do
+    read_transcript(report)
+    {:noreply, state}
+  end
+
+  def handle_info(:look_at_members, state) do
+    looked = &WorkflowMembers.look(&1, member_writer())
+    workflows = Map.new(state.workflows, fn {tool, flow} -> {tool, looked.(flow)} end)
+    {:noreply, state |> Map.delete(:looking) |> put_workflows(workflows)}
+  end
+
+  def handle_info({:settle_member, tool, index, attempt}, state) do
+    case state.workflows do
+      %{^tool => flow} = workflows ->
+        flow = WorkflowMembers.settle(flow, index, attempt, member_writer())
+        {:noreply, put_workflows(state, %{workflows | tool => flow})}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:release_notices, task_id}, state) do
     cond do
       not Enum.any?(state.notices, &(&1["task_id"] == task_id)) ->
@@ -1348,6 +1479,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     if not stopped?,
       do: ProviderEnding.log("claude", state.thread_id, state.turn != nil, reason)
 
+    session_ended(state, :failed)
+
     state =
       cond do
         # Stopped before the CLI took its prompt, which went with the CLI.
@@ -1370,7 +1503,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn && prompt_unstarted?(state) ->
           HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
-          finish(state, "failed", ProviderEnding.failure("Claude", reason))
+          finish(state, "failed", unstarted_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
@@ -1599,6 +1732,9 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp stop_session(_state), do: :ok
 
+  # Runs on a live runtime as its MC updates in place, whose timers, session and callers
+  # all go on, and on the checkpoint `adopt` restores, whose went with the old MC: what
+  # only the second needs is `adopt`'s to do.
   @impl true
   def code_change(_old, state, _extra),
     do:
@@ -1608,6 +1744,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:tasks, %{})
        |> Map.put_new(:finished_tasks, MapSet.new())
        |> Map.put_new(:started_frames, MapSet.new())
+       |> Map.put_new(:stopping, %{})
+       |> Map.put_new(:workflows, %{})
        |> Map.put_new(:notices, [])
        |> Map.put_new(:activity, nil)
        |> Map.put_new(:wake_origins, [])
@@ -1627,6 +1765,9 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:goal_checked, false)
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
+       |> Map.put_new(:title, nil)
+       |> Map.put_new(:session_title, nil)
+       |> Map.put_new(:wakeup, nil)
        |> Map.put_new(:sandbox_spent, nil)
        |> Map.put_new(:elicit_grants, nil)
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
@@ -2065,7 +2206,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         _ -> :error
       end
     else
-      with path when is_binary(path) <- cwd && Path.absname(value, cwd),
+      with path when is_binary(path) <- cwd && launch_path(value, cwd),
            {:ok, text} <- File.read(path),
            {:ok, %{} = settings} <- HalC2.Claude.Skills.decode_lenient(text) do
         {:ok, settings}
@@ -2074,6 +2215,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       end
     end
   end
+
+  # A file named in the launch arguments: `~` is the user's home, as a shell would have
+  # it, and a relative path is the thread's folder's. `~name` stays a file's own name.
+  defp launch_path("~", _cwd), do: Provider.expand_home("~")
+  defp launch_path("~/" <> _ = path, _cwd), do: Provider.expand_home(path)
+  defp launch_path(path, cwd), do: Path.absname(path, cwd)
 
   # Every `--append-system-prompt[-file]` value in `args`, in order; a file is
   # read from the thread's folder, and one that cannot be read stops the turn
@@ -2112,7 +2259,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # sobelow_skip ["Traversal.FileModule"]
   defp read_appended_file(path, rest, cwd, appended, kept) do
     with true <- is_binary(cwd),
-         {:ok, text} <- File.read(Path.absname(path, cwd)) do
+         {:ok, text} <- File.read(launch_path(path, cwd)) do
       take_appended(rest, cwd, [text | appended], kept)
     else
       _ -> {:error, ~s(Claude could not start: "#{path}" could not be read.)}
@@ -2532,7 +2679,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
         end
 
-        {:ok, %{state | permission_mode: mode}}
+        {:ok, name_session(%{state | permission_mode: mode})}
 
       {:failed, state} ->
         if background?(state),
@@ -2720,6 +2867,33 @@ defmodule HalC2.Claude.ThreadRuntime do
     :exit, reason -> {:error, reason}
   end
 
+  # A thread renamed since the session was named: Claude lists the session under the new
+  # title (upstream #34775). A rename that fails costs the turn nothing, and the next
+  # one sends it again.
+  defp name_session(state) do
+    case title(state.thread_id) do
+      title when title in [nil, state.title] ->
+        state
+
+      title ->
+        timeout = Application.get_env(:hal_c2, :claude_reattach_timeout_ms, 10_000)
+        params = %{"title" => title, "source" => "host"}
+
+        case Session.control(state.session, "rename_session", params, timeout) do
+          {:error, reason} ->
+            Logger.warning("claude session not renamed: #{inspect(reason)}")
+            state
+
+          _ ->
+            %{state | title: title}
+        end
+    end
+  catch
+    :exit, _ ->
+      Logger.warning("claude session not renamed: no answer")
+      state
+  end
+
   # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
   # A sandboxed review's transcripts are in its sandbox, so nothing here is read for it.
   defp saved_session(%{fork: %{}}), do: :new
@@ -2832,13 +3006,17 @@ defmodule HalC2.Claude.ThreadRuntime do
            activity: nil,
            permission_mode: permission_mode(turn),
            launch: launch,
+           title: opts[:title],
+           session_title: nil,
            sandbox_spent: spent
        }
        # Which `claude` it is, for what its end says of it. A runtime adopted from before
        # an upgrade has none.
        |> Map.put(:started, started)
        # Where it reads the project's agent files (`subagent_model/2`).
-       |> Map.put(:cwd, Map.get(turn, :cwd))}
+       |> Map.put(:cwd, Map.get(turn, :cwd))
+       # Where it writes what its commands print (`follow_output/3`).
+       |> Map.put(:output_root, output_root(turn, opts))}
     else
       {:started, {:error, reason}, started} ->
         {:ended, reason, Map.put(state, :started, started)}
@@ -2846,6 +3024,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # A review's sandbox keeps its files to itself.
+  defp output_root(turn, opts) do
+    if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true,
+      do: TaskOutput.root(opts[:env], opts[:cd])
   end
 
   # A review in its own sandbox sees none of this machine's managed settings.
@@ -3089,6 +3273,18 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp receive_message(%{"type" => type, "parent_tool_use_id" => parent} = message, state)
        when type in @sidechain and is_binary(parent),
        do: message(message, state)
+
+  # The end of a subagent the user is stopping, who waits for it: no turn holds it. One
+  # stopped gets no answer from Claude, so a delegated task that waited on it is told.
+  defp receive_message(
+         %{"type" => "system", "subtype" => "task_notification", "task_id" => task_id} = task,
+         %{turn: nil} = state
+       )
+       when is_map_key(state.tasks, task_id) and is_map_key(state.stopping, task_id) do
+    state = message(task, state)
+    if task["status"] == "stopped", do: Orchestration.Delegation.work_ended(state.thread_id)
+    state
+  end
 
   # Claude has nothing left to run: a turn held for a notice's (`owing/2`) ends, as does
   # a wake that waited for one, and the notices whose turn was empty have had their answer.
@@ -3601,8 +3797,115 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Every message of Claude's the thread handles, between turns or in one: what it says
   # of the goal (`goal/2`), then the rest.
-  defp message(message, state),
-    do: claude_message(message, state |> goal(message) |> task_tools(message))
+  defp message(message, state) do
+    state = state |> goal(message) |> task_tools(message) |> renamed(message) |> wakeup(message)
+    claude_message(message, state)
+  end
+
+  # The user's `/rename` titles the thread as Claude titled the session (upstream #36879).
+  # The session has that title already, so the next turn does not send it back
+  # (`name_session/1`).
+  defp renamed(
+         state,
+         %{"type" => "system", "subtype" => "session_title_changed", "title" => title}
+       )
+       when is_binary(title),
+       do: %{state | session_title: non_empty(title, nil)}
+
+  defp renamed(
+         %{session_title: title} = state,
+         %{"type" => "result", "subtype" => "success", "local_command" => "rename"} = result
+       )
+       when is_binary(title) do
+    if result["is_error"] == true do
+      state
+    else
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(stream, "thread", state.thread_id, fn
+            %{"title" => ^title} = thread ->
+              thread
+
+            thread ->
+              Map.merge(thread, %{
+                "title" => title,
+                "titleRegeneration" => nil,
+                "updatedAt" => Entities.now()
+              })
+          end)
+        ]
+      end)
+
+      %{state | title: title, session_title: nil}
+    end
+  end
+
+  defp renamed(state, _message), do: state
+
+  # `ScheduleWakeup` starts no background task: its result is the only sign that Claude
+  # will start a turn by itself, and Claude keeps one wakeup per session, which a later
+  # call replaces and `stop: true` ends (`scheduledFor` 0). Until then the thread is
+  # Working (upstream #23648). The turn it starts holds the thread itself, so the wakeup
+  # goes with that turn's result.
+  #
+  # Claude fires one up to a minute early, before the time it rounded to the minute; the
+  # rest of the margin is slack. A turn Claude starts by itself within it is the wakeup's
+  # unless its result says a task's end started it.
+  @wakeup_margin_ms 120_000
+
+  defp wakeup(state, %{
+         "type" => "user",
+         "parent_tool_use_id" => parent,
+         "tool_use_result" => %{"scheduledFor" => _}
+       })
+       when is_binary(parent),
+       do: state
+
+  defp wakeup(state, %{"type" => "user", "tool_use_result" => %{"scheduledFor" => at}})
+       when is_number(at),
+       do: put_wakeup(state, if(at > 0, do: %{at: at, firing: nil}))
+
+  defp wakeup(%{wakeup: %{at: at}} = state, %{"type" => "system", "subtype" => "init"}) do
+    now = now_s() * 1000
+    own? = state.turn == nil or Map.get(state.turn, :wake) == true
+
+    firing =
+      cond do
+        now >= at -> :due
+        own? and now >= at - @wakeup_margin_ms -> :early
+        true -> nil
+      end
+
+    put_in(state.wakeup.firing, firing)
+  end
+
+  defp wakeup(%{wakeup: %{firing: firing}} = state, %{"type" => "result"} = result)
+       when firing != nil do
+    if firing == :early and notice_turn?(result),
+      do: put_in(state.wakeup.firing, nil),
+      else: put_wakeup(state, nil)
+  end
+
+  defp wakeup(state, _message), do: state
+
+  defp put_wakeup(state, wakeup) do
+    ids = (state.turn && state.turn.ids) || state.last_ids
+
+    if ids != nil and state[:wakeup] == nil != (wakeup == nil) do
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(
+            stream,
+            "provider-thread",
+            ids.provider_thread,
+            &BackgroundWork.put_wakeup(&1, wakeup != nil)
+          )
+        ]
+      end)
+    end
+
+    Map.put(state, :wakeup, wakeup)
+  end
 
   defp claude_message(%{"type" => type, "parent_tool_use_id" => parent} = message, state)
        when type in @sidechain and is_binary(parent),
@@ -3741,11 +4044,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(
-         %{"type" => "user", "message" => %{"content" => content}},
+         %{"type" => "user", "message" => %{"content" => content}} = message,
          %{turn: nil} = state
        )
        when is_list(content) do
-    Enum.reduce(content, state, fn
+    Enum.reduce(content, workflow_launched(state, content, message), fn
       %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state
       when is_map_key(state.work, tool_id) ->
         tool_result(state, tool_id, result)
@@ -3787,7 +4090,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # An answer is under way from its first partial message: should the prompt end
   # unstarted first, its size is still never reported (`answerless?/1`).
   defp claude_message(%{"type" => "stream_event", "event" => event}, state),
-    do: stream_event(event, answered(state))
+    do: event |> stream_event(answered(state)) |> reply_ended(event)
 
   defp claude_message(
          %{"type" => "assistant", "message" => %{"id" => id, "content" => content}} = message,
@@ -3856,10 +4159,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     if(synthetic?, do: holding_retry(state, write), else: write.(state))
     |> Map.put(:blocks, %{})
+    |> reply_at(if(synthetic?, do: nil, else: List.last(blocks)), id)
   end
 
   defp claude_message(%{"type" => "user", "message" => %{"content" => content}} = message, state)
        when is_list(content) do
+    state = workflow_launched(state, content, message)
+
     state =
       Enum.reduce(content, moved_to_background(state, content, message["tool_use_result"]), fn
         %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state ->
@@ -3991,7 +4297,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        )
        when reason in ["aborted_streaming", "aborted_tools"] and cuts > 0 and
               not state.interrupted,
-       do: %{spent_part(state, result) | steered: cuts - 1}
+       do: %{(state |> cut_reply(reason) |> spent_part(result)) | steered: cuts - 1}
 
   # Claude changed model rather than answer on the refused one: its own notice is
   # shown and the turn carries on.
@@ -4584,7 +4890,139 @@ defmodule HalC2.Claude.ThreadRuntime do
       _ ->
         state
     end
+    |> workflow_progress(task)
   end
+
+  # Which agents a workflow runs, and how far each got.
+  defp workflow_progress(state, %{"workflow_progress" => [_ | _]} = task) do
+    tool = state.tasks[task["task_id"]]
+
+    case state.work[tool] do
+      %{sub: %{} = sub} ->
+        workflows = state.workflows
+        flow = workflows[tool] || new_workflow(state, tool, sub)
+        {flow, ended} = WorkflowMembers.heard(flow, task, member_writer())
+        settle_soon(tool, ended)
+        put_workflows(state, Map.put(workflows, tool, flow))
+
+      _ ->
+        state
+    end
+  end
+
+  defp workflow_progress(state, _task), do: state
+
+  defp new_workflow(state, tool, sub),
+    do: WorkflowMembers.new(work_ids(state), sub, state.work[tool][:workflow])
+
+  # The launch's own result is all that names the folder of its agents' transcripts. A
+  # sandbox keeps its files to itself.
+  defp workflow_launched(state, content, %{
+         "tool_use_result" => %{"taskType" => "local_workflow", "transcriptDir" => dir} = launched
+       })
+       when is_binary(dir) do
+    with false <- sandboxed?(state),
+         %{"tool_use_id" => tool} <- Enum.find(content, &(&1["type"] == "tool_result")),
+         %{sub: %{} = sub} <- state.work[tool] do
+      ids = work_ids(state)
+      projects = Path.join(Provider.config_dir(Entities.instance(ids), state[:cwd]), "projects")
+      flow = state.workflows[tool] || new_workflow(state, tool, sub)
+      flow = WorkflowMembers.launched(flow, launched, projects)
+      put_workflows(state, Map.put(state.workflows, tool, flow))
+    else
+      _ -> state
+    end
+  end
+
+  defp workflow_launched(state, _content, _message), do: state
+
+  # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_POLL_MS`.
+  @members_poll_ms 1_000
+
+  # Looks at the members' transcripts for as long as one is at work.
+  defp put_workflows(state, workflows) do
+    open? = &(WorkflowMembers.open(&1) != [])
+    kept = Map.filter(workflows, fn {tool, f} -> is_map_key(state.work, tool) or open?.(f) end)
+    state = %{state | workflows: kept}
+
+    if state[:looking] != true and Enum.any?(Map.values(kept), open?) do
+      wait = Application.get_env(:hal_c2, :claude_members_poll_ms, @members_poll_ms)
+      Process.send_after(self(), :look_at_members, wait)
+      Map.put(state, :looking, true)
+    else
+      state
+    end
+  end
+
+  defp mark_stop(state, task_id, true) do
+    state = put_in(state.stopping[task_id], true)
+    mark_workflow(state, state.tasks[task_id], true)
+  end
+
+  defp mark_stop(state, task_id, false) do
+    state = %{state | stopping: Map.delete(state.stopping, task_id)}
+    mark_workflow(state, state.tasks[task_id], false)
+  end
+
+  defp mark_workflow(state, tool, stopping?) do
+    case state.workflows do
+      %{^tool => flow} = workflows ->
+        flow = WorkflowMembers.stopping(flow, stopping?)
+        %{state | workflows: %{workflows | tool => flow}}
+
+      _ ->
+        state
+    end
+  end
+
+  # What members said last may reach their transcripts just after Claude says they ended.
+  defp settle_soon(tool, members) do
+    wait = Application.get_env(:hal_c2, :claude_transcript_flush_ms, @transcript_flush_ms)
+
+    for {index, attempt} <- members,
+        do: Process.send_after(self(), {:settle_member, tool, index, attempt}, wait)
+  end
+
+  # Nobody waits any longer for a stop asked of the MC that went.
+  defp forget_stops(state),
+    do: Enum.reduce(Map.keys(state.stopping), state, &mark_stop(&2, &1, false))
+
+  # The timers went with the old MC.
+  defp refollow_members(state) do
+    for {tool, flow} <- state.workflows,
+        {index, %{ended: ended, attempt: attempt}} when ended != nil <- WorkflowMembers.open(flow),
+        do: settle_soon(tool, [{index, attempt}])
+
+    state |> Map.delete(:looking) |> put_workflows(state.workflows)
+  end
+
+  # The workflow `tool` ended: its members end with it, a look later (at once when its
+  # process is gone, `finish_members/2`). Gives the handles of those still to end.
+  defp end_members(state, tool, status, usage) do
+    case state.workflows do
+      %{^tool => flow} = workflows ->
+        {flow, ending} = WorkflowMembers.ended(flow, status, usage)
+        settle_soon(tool, ending)
+        running = for {_, member} <- WorkflowMembers.open(flow), do: member.sub
+        {running, %{state | workflows: %{workflows | tool => flow}}}
+
+      _ ->
+        {[], state}
+    end
+  end
+
+  @doc false
+  # What `WorkflowMembers` writes a member's thread with; its property takes it too.
+  def member_writer, do: %{block: &member_block/3, cut: &cut_short/1}
+
+  defp member_block(%{"type" => "tool_result"} = result, _key, sub),
+    do: subagent_result(result, sub)
+
+  # A transcript read again names calls whose ends the thread already shows.
+  defp member_block(%{"type" => "tool_use", "id" => id} = block, key, sub),
+    do: if(NativeSubagent.ended?(sub, id), do: sub, else: subagent_block(sub, block, key))
+
+  defp member_block(block, key, sub), do: subagent_block(sub, block, key)
 
   # A web search's pages, from the structured `tool_use_result` Claude sends with
   # the result (falling back to the `Links:` list in its text), go on the search
@@ -5315,6 +5753,36 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp stream_event(_event, state), do: state
 
+  # The text Claude wrote last, which a steer may still cut off (`cut_reply/2`): Claude
+  # reports the text it was at as a complete message before the result that says it was
+  # aborted. Its next message replaces it, and a message that said why it stopped is whole.
+  defp reply_at(state, {%{"type" => "text"}, index}, id),
+    do: put_in(state.turn[:reply], block_key(id, index))
+
+  defp reply_at(state, _block, _id), do: update_in(state.turn, &Map.delete(&1, :reply))
+
+  defp reply_ended(state, %{"type" => "message_delta", "delta" => %{"stop_reason" => reason}})
+       when is_binary(reason),
+       do: reply_at(state, nil, nil)
+
+  defp reply_ended(state, %{"type" => "message_start"}), do: reply_at(state, nil, nil)
+  defp reply_ended(state, _event), do: state
+
+  # The reply a steer cut off mid-way, and any block still streaming, end interrupted:
+  # neither reads as a finished answer (Upstream #34597).
+  defp cut_reply(state, "aborted_streaming") do
+    cut = Enum.uniq(Map.values(state.blocks) ++ List.wrap(state.turn[:reply]))
+
+    cut
+    |> Enum.reduce(flush(state), fn key, state ->
+      finish_item(state, key, "interrupted", &Map.put(&1, "streaming", false))
+    end)
+    |> Map.put(:blocks, %{})
+    |> reply_at(nil, nil)
+  end
+
+  defp cut_reply(state, _reason), do: state
+
   # A complete assistant message: finishes streamed blocks with their final text,
   # and creates items for blocks that did not stream (tool calls, unstreamed text).
   defp assistant_block(%{"type" => "text", "text" => text}, id, index, state) do
@@ -5388,14 +5856,17 @@ defmodule HalC2.Claude.ThreadRuntime do
       NativeSubagent.start(work_ids(state), tool_id, %{
         "prompt" => input["prompt"],
         "title" => input["description"],
-        "model" => subagent_model(state, input) || block[:owner_model]
+        "model" => subagent_model(state, input) || block[:owner_model],
+        "effort" => input["effort"]
       })
 
     put_in(state.work[tool_id], %{
       sub: sub,
       item: nil,
       background: input["run_in_background"] == true,
-      origin_run_id: work_origin_run_id(state)
+      origin_run_id: work_origin_run_id(state),
+      # What only its transcript says of it (`report_subagent/4`).
+      unreported: if(input["effort"] == nil, do: :effort)
     })
   end
 
@@ -5523,6 +5994,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     state
     |> parent_work(launched, origin)
+    |> hear_effort(parent)
     |> to_subagent(parent, fn sub ->
       {blocks, placed} =
         placed(sub[:placed], message["message"]["id"], with_presentation(content, message))
@@ -5727,6 +6199,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         status = result_status(result)
         field = result_field(kind)
         fields = if field, do: %{field => result_text(result["content"])}, else: %{}
+
+        fields =
+          if kind == :tool,
+            do: ToolImages.store(fields, result["content"], sub.child),
+            else: fields
 
         sub
         |> NativeSubagent.item(tool_id, @item_types[kind], status, fields)
@@ -6029,6 +6506,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp item_result(state, tool_id, result) do
+    state = unfollow_output(state, tool_id)
+
     case state.items[tool_id] do
       nil ->
         state
@@ -6037,6 +6516,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         status = result_status(result)
         output = result_text(result["content"])
 
+        images =
+          if kind == :tool,
+            do: ToolImages.store(%{}, result["content"], state.thread_id),
+            else: %{}
+
         # A web call's result is not kept on the thread, which shows what it searched
         # for or fetched; plugins that hear turns hear it.
         finish_item(
@@ -6044,7 +6528,9 @@ defmodule HalC2.Claude.ThreadRuntime do
           tool_id,
           status,
           fn entity ->
-            if field = result_field(kind), do: Map.put(entity, field, output), else: entity
+            if field = result_field(kind),
+              do: entity |> Map.put(field, output) |> Map.merge(images),
+              else: entity
           end,
           if(kind == :web, do: %{"output" => output}, else: %{})
         )
@@ -6178,8 +6664,24 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The run's failure when its session could not start: how its program ended, or why
   # none was started, without the terms such a reason may hold (`ProviderEnding.words/1`).
-  defp start_refused({:shutdown, _} = reason), do: ProviderEnding.failure("Claude", reason)
+  defp start_refused({:shutdown, _} = reason), do: unstarted_failure(reason)
   defp start_refused(reason), do: start_failure("Claude", ProviderEnding.words(reason))
+
+  # Claude Code's refusal to bypass permissions as root, which it explains only on stderr.
+  @root_refusal "--dangerously-skip-permissions cannot be used with root/sudo privileges " <>
+                  "for security reasons"
+
+  # The failure of a Claude that ended before it answered. A refusal of full access is said
+  # alone: the rest of what it printed is in the MC's log (upstream #23804).
+  defp unstarted_failure({:shutdown, {:exited, _status, stderr}} = reason)
+       when is_binary(stderr) do
+    if String.contains?(stderr, @root_refusal),
+      do:
+        "Full access cannot be used with root or sudo privileges. Claude said: #{@root_refusal}",
+      else: ProviderEnding.failure("Claude", reason)
+  end
+
+  defp unstarted_failure(reason), do: ProviderEnding.failure("Claude", reason)
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")
@@ -6319,7 +6821,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     state =
       if work,
-        do: end_work(state, tool, status, task["summary"], summary: true),
+        do: end_work(state, tool, status, task["summary"], summary: true, usage: task["usage"]),
         else: state
 
     state =
@@ -6364,6 +6866,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     tool = task["tool_use_id"] || task_id
     background? = task["is_backgrounded"] == true
+    state = follow_output(state, tool, task)
 
     cond do
       task["ambient"] == true or task["skip_transcript"] == true ->
@@ -6412,6 +6915,37 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  # A command's output while it runs, which Claude writes to a file of the task's.
+  defp follow_output(state, tool, %{"task_type" => "local_bash", "task_id" => task_id} = task) do
+    session = task["session_id"] || state.session_id
+
+    outputs =
+      state |> Map.get(:outputs, %{}) |> Map.filter(fn {_, pid} -> Process.alive?(pid) end)
+
+    with %{kind: :command, id: item_id} <- state.items[tool],
+         false <- is_map_key(outputs, tool),
+         {:ok, pid} <-
+           TaskOutput.start(state[:output_root], session, task_id, {state.thread_id, item_id}) do
+      Map.put(state, :outputs, Map.put(outputs, tool, pid))
+    else
+      _ -> state
+    end
+  end
+
+  defp follow_output(state, _tool, _task), do: state
+
+  # The command ends: what it printed last is read before its item closes.
+  defp unfollow_output(state, tool) do
+    case state do
+      %{outputs: %{^tool => pid} = outputs} ->
+        TaskOutput.stop(pid)
+        %{state | outputs: Map.delete(outputs, tool)}
+
+      _ ->
+        state
+    end
+  end
+
   defp name_subagent(state, sub, task_id) do
     commit(state, fn stream ->
       [
@@ -6454,7 +6988,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     sub =
       NativeSubagent.start(work_ids(state), tool, %{
         "prompt" => task["prompt"] || task["description"],
-        "title" => task["description"]
+        "title" => task["description"],
+        "effort" => nil
       })
 
     name_subagent(state, sub, task_id)
@@ -6463,7 +6998,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       sub: sub,
       item: nil,
       background: task["is_backgrounded"] != false,
-      origin_run_id: work_origin_run_id(state)
+      origin_run_id: work_origin_run_id(state),
+      unreported: if(forked_skill?(task), do: :model),
+      workflow: non_empty(task["workflow_name"], nil)
     }
 
     %{
@@ -6473,12 +7010,97 @@ defmodule HalC2.Claude.ThreadRuntime do
     }
   end
 
+  # A skill Claude runs in a subagent of its own (`context: fork`) starts with no call, under
+  # the skill's command as its description. Nothing says what model it runs on.
+  defp forked_skill?(%{"task_type" => "local_agent", "description" => "/" <> skill} = task),
+    do: task["tool_use_id"] == nil and skill != ""
+
+  defp forked_skill?(_task), do: false
+
+  # A running subagent replied, so its transcript may already say the effort it runs at.
+  # A few of its messages are enough to find that; its end asks once more.
+  @effort_looks 5
+
+  defp hear_effort(state, parent) do
+    with {tool, %{unreported: :effort} = work} <- running_subagent(state, parent),
+         looks when looks < @effort_looks <- Map.get(work, :looks, 0) do
+      left = if report_subagent(state, tool, work, "completed") != :read, do: :effort
+      work = Map.merge(work, %{unreported: left, looks: looks + 1})
+      put_in(state.work[tool], work)
+    else
+      _ -> state
+    end
+  end
+
+  # What Claude left out of a subagent's launch is in its transcript: `:read` once it was.
+  defp report_subagent(state, tool, %{sub: sub, unreported: what}, status) when what != nil do
+    reviewing? =
+      match?(%{turn: %{sandbox: true}}, state) or match?(%{turn: %{review_sandbox: true}}, state)
+
+    with false <- reviewing?,
+         {task_id, ^tool} <- Enum.find(state.tasks, &(elem(&1, 1) == tool)) do
+      instance = Entities.instance(work_ids(state))
+
+      read_transcript(%{
+        sub: Map.take(sub, [:id, :thread, :child]),
+        what: what,
+        dir: Provider.config_dir(instance, state[:cwd]),
+        session: state.session_id,
+        task: task_id,
+        instance: instance,
+        # A reply may be heard before it is on disk.
+        again: status == "completed"
+      })
+    else
+      _ -> :ok
+    end
+  end
+
+  defp report_subagent(_state, _tool, _work, _status), do: :ok
+
+  defp read_transcript(%{sub: sub, instance: instance} = report) do
+    case SubagentTranscript.read(report.dir, report.session, report.task) do
+      {:ok, %{model: model}} when report.what == :model and model != nil ->
+        NativeSubagent.reported(sub, %{"model" => Provider.slug(model, instance)})
+        :read
+
+      {:ok, %{effort: effort}} when report.what == :effort ->
+        if effort,
+          do:
+            NativeSubagent.reported(sub, %{"effort" => effort}, fn model ->
+              Provider.offers_option?(model, "effort", instance)
+            end)
+
+        :read
+
+      _ when report.again ->
+        wait = Application.get_env(:hal_c2, :claude_transcript_flush_ms, @transcript_flush_ms)
+        Process.send_after(self(), {:subagent_transcript, %{report | again: false}}, wait)
+
+      _ when report.what == :model ->
+        Logger.warning("claude #{sub.thread}: no model in the transcript of skill #{report.task}")
+
+      _ ->
+        :ok
+    end
+  end
+
   # Ends all work with `status`, cut off with the process or the turn that ran it, and
-  # clears queued wake origins.
+  # clears queued wake origins and the wakeup Claude scheduled, which goes with its process.
   defp end_work(state, status) when is_binary(status) do
     state
     |> end_each(fn _ -> true end, status, cut_off: true)
+    |> finish_members(status)
+    |> put_wakeup(nil)
     |> Map.put(:wake_origins, [])
+  end
+
+  # The members of workflows whose process is gone: nothing more will come of them.
+  defp finish_members(state, status) do
+    for {_, flow} <- state.workflows,
+        do: WorkflowMembers.finish_all(flow, status, member_writer())
+
+    %{state | workflows: %{}}
   end
 
   # Ends the work `which` picks with `status`. Held notices go first, so a command Claude
@@ -6494,26 +7116,39 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Ends one piece of work: its subagent with the task's `result`, or its command item.
   defp end_work(state, tool, status, result, opts \\ []) do
+    state = unfollow_output(state, tool)
+    {members, state} = end_members(state, tool, status, opts[:usage])
+
     case state.work[tool] do
       %{sub: %{} = sub} ->
         sub = if stopped?(state, status), do: cut_short(sub), else: sub
+        opts = Keyword.put(opts, :running, members)
         NativeSubagent.finish(sub, status, without_tools_note(result), opts)
+        report_subagent(state, tool, state.work[tool], status)
 
       %{item: %{id: item_id, node: node_id}} ->
+        # What it printed, when that was followed, says more than Claude's summary.
+        printed = Orchestration.CommandTail.get(state.thread_id, item_id)
+        output = if printed in [nil, ""], do: result, else: printed
+
         end_item(state, item_id, node_id, status, fn item ->
           item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
-          if result, do: Map.put(item, "output", result), else: item
+          if output, do: Map.put(item, "output", output), else: item
         end)
+
+        Orchestration.CommandTail.delete(state.thread_id, item_id)
 
       _ ->
         :ok
     end
 
-    %{
+    state = %{
       state
       | work: Map.delete(state.work, tool),
         tasks: Map.new(state.tasks, fn {task, t} -> {task, if(t != tool, do: t)} end)
     }
+
+    put_workflows(state, state.workflows)
   end
 
   # Claude Code opens a subagent's result with a note to the model that called it, on
