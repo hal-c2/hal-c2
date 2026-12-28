@@ -468,7 +468,7 @@ Feature: Terminal sessions
       Then the phone shows the same terminal and its recent output
 
     # Upstream #16039: a checkout terminal reopened in the thread's later worktree.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A terminal in the checkout stays there after the thread gets a worktree
       Given a thread's terminal runs in the project's checkout
       And the thread has since moved to a worktree
@@ -477,7 +477,7 @@ Feature: Terminal sessions
 
     # Upstream #36647: leaving a narrow mobile terminal with Back kept its cached attach stream
     # alive, preventing a wider desktop viewer from reclaiming the shared PTY column width.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Closing a narrow terminal view releases the shared terminal grid for wider viewers
       Given a desktop client and a narrow mobile client are attached to the same thread terminal
       When the user leaves the mobile terminal view

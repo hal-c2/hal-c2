@@ -11,6 +11,7 @@ import { runShell, type ShellApp } from "opentui-qml";
 import { bundledAppVersion, resolveAppVersion } from "./appVersion.ts";
 import { connectTui } from "./clusterClient.ts";
 import { createEnvironments } from "./environments.ts";
+import { watchOuterColours } from "./terminalColours.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
@@ -186,7 +187,11 @@ async function main(): Promise<void> {
   // reporting remain enabled explicitly in the shared renderer configuration.
   setTerminalReorders(terminalReorders(process.env));
   const inlineImages = detectInlineImageTransport();
-  const renderer = await createCliRenderer(tuiRendererConfig());
+  const outer = watchOuterColours();
+  const renderer = await createCliRenderer({
+    ...tuiRendererConfig(),
+    prependInputHandlers: [outer.read],
+  });
 
   scheduleColorCapabilityLog({ log: appendLog, capabilities: () => renderer.capabilities });
   installKittyClipboardExtension(renderer, {
@@ -281,6 +286,7 @@ async function main(): Promise<void> {
               height: renderer.resolution.height / renderer.height,
             }
           : null,
+      outerColours: () => outer.colours(renderer.themeMode),
       copyToClipboard: (text) => {
         renderer.copyToClipboardOSC52(text);
         return renderer.isOsc52Supported();

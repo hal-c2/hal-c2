@@ -131,8 +131,6 @@ export interface AddProjectControllerOptions {
     readonly workspaceRoot: string;
     readonly machineId?: string;
   } | null;
-  /** Folder new paths start in (the add-project base directory setting). */
-  readonly baseDirectory: () => string | null;
   /** The environment's file system takes "Shop" and "shop" for one folder. */
   readonly foldsCase: () => boolean;
   /** The popover's inner width and the rows its content may take. */
@@ -156,6 +154,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   let index = 0;
   let listFocused = true;
   let discovery: SourceControlDiscoveryResult | null = null;
+  /** The folder new paths start in on the target machine (its `addProjectBaseDirectory`). */
+  let baseDirectory: string | null = null;
   let browse: {
     readonly directoryPath: string;
     readonly status: TuiAddProjectState["status"];
@@ -580,8 +580,25 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const aim = (machine: AddProjectMachine) => {
     target = { ...machine };
     discovery = null;
+    baseDirectory = null;
     publishTo = null;
     const asked = target;
+    track(
+      adder()
+        .getServerConfig()
+        .then(
+          ({ settings }) => {
+            if (!flow || target !== asked) return;
+            const offered = getAddProjectInitialQuery(baseDirectory);
+            baseDirectory = settings.addProjectBaseDirectory;
+            // The folder list is open already, on the home folder nobody chose.
+            if (flow.step === "local" && query === offered)
+              setQuery(getAddProjectInitialQuery(baseDirectory), index);
+          },
+          // Paths start in the home folder.
+          () => {},
+        ),
+    );
     track(
       adder()
         .discoverSourceControl()
@@ -739,7 +756,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
 
   const destinationFor = (repository: string) =>
     getCloneDestinationPath(
-      getAddProjectInitialQuery(options.baseDirectory()),
+      getAddProjectInitialQuery(baseDirectory),
       getCloneDirectoryName(repository),
     );
 
@@ -835,7 +852,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         return;
       }
       if (row.source === "local") {
-        go({ step: "local" }, getAddProjectInitialQuery(options.baseDirectory()));
+        go({ step: "local" }, getAddProjectInitialQuery(baseDirectory));
       } else if (row.source === "new") {
         go({ step: "name" }, "");
       } else {

@@ -25,8 +25,9 @@ defmodule HalC2.Projection.Shell do
   # `moving` and `movedTo` mark a thread leaving for, or gone to, another machine
   # (`HalC2.ThreadMove`). `plugin` marks a thread a plugin started (`HalC2.Plugins.Host`).
   # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
+  # `heavyUse` is what its agent keeps using a lot of (`HalC2.RunUse`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt)
+                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt heavyUse)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do

@@ -1,6 +1,5 @@
 import type { PreviewSessionSnapshot, ProjectId, ProjectScript, ThreadId } from "@hal-c2/contracts";
 import { normalizePreviewUrl } from "@hal-c2/shared/preview";
-import { createComputed, createRoot } from "opentui-qml";
 
 import {
   checkoutsOf,
@@ -27,8 +26,6 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
   const { client, store } = kit;
   // The script run last in each project is offered first, as in the other clients.
   const lastRun = new Map<string, string>();
-  // Scripts that open their URL as a preview once the terminal shows it.
-  let awaitingUrls: Array<{ readonly threadId: string; readonly url: string }> = [];
 
   /** The open thread's project, else the list's scope, else the only project there is. */
   const project = () => {
@@ -171,13 +168,6 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     lastRun.set(current.id, script.id);
     // One runner for the palette, the projects page and a script's shortcut (terminalState.ts).
     kit.dispatch("project.action.run", { projectId: current.id, actionId: script.id });
-    if (current.trusted === false) {
-      kit.commandsChanged();
-      return;
-    }
-    if (script.autoOpenPreview === true && script.previewUrl) {
-      awaitingUrls = [...awaitingUrls, { threadId: workspace.threadId, url: script.previewUrl }];
-    }
     kit.commandsChanged();
   };
 
@@ -396,29 +386,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     );
   };
 
-  // A script set to open its URL: once the terminal prints it, it becomes a preview.
-  const dispose = createRoot((disposeRoot) => {
-    createComputed(() => {
-      kit.state.get("terminal");
-      if (awaitingUrls.length === 0) return;
-      const shown = terminalText();
-      const ready = awaitingUrls.filter((entry) => shown.includes(entry.url));
-      if (ready.length === 0) return;
-      awaitingUrls = awaitingUrls.filter((entry) => !ready.includes(entry));
-      for (const entry of ready) {
-        void kit.track(
-          client.openPreview(entry.threadId as ThreadId, entry.url).then(
-            () => kit.status(`Preview opened: ${entry.url}`, "success"),
-            (error: unknown) => kit.status(`Preview failed: ${errorText(error)}`, "error"),
-          ),
-        );
-      }
-    });
-    return disposeRoot;
-  });
-
   return {
-    dispose,
     commands: () => {
       const current = project();
       if (!current) return [];

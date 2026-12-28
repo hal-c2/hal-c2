@@ -97,7 +97,7 @@ Feature: Containing what an agent runs
       | where    |
       | on macOS |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A run that keeps using a lot is marked, and unmarked once it calms down
     Given the agent of "t1" and everything it started use <use>
     When that lasts for two samples in a row
@@ -112,13 +112,13 @@ Feature: Containing what an agent runs
       | more than a quarter of the agents' processes | processes |
 
   # Live numbers stay in process diagnostics; threads carry only the crossing.
-  @backlog @mc
+  @mc
   Scenario: Clients hear about a run's resource use only when it crosses a threshold
     Given a client follows "t1"
     When the use of the agent of "t1" changes without crossing a threshold
     Then the client receives no update about "t1"'s resource use
 
-  @backlog @mc
+  @mc
   Scenario Outline: Runs without a scope are measured by their processes
     Given the MC runs <where>
     And the agent of "t1" and everything it started use more than half of the machine's CPU
@@ -130,7 +130,7 @@ Feature: Containing what an agent runs
       | on Linux without a systemd user manager |
       | on macOS                                |
 
-  @backlog @mc
+  @mc
   Scenario: Ending a session on macOS ends the background jobs its agent started
     Given the MC runs on macOS
     And the agent of "t1" started a dev server in the background

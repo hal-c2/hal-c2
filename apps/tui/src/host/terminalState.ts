@@ -1,10 +1,12 @@
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core";
-import type { ThreadId } from "@hal-c2/contracts";
+import type { ProjectScript, TerminalAttachStreamEvent, ThreadId } from "@hal-c2/contracts";
 import * as XtermHeadless from "@xterm/headless";
 
 import { MIN_TERMINAL_DRAWER_ROWS } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
 import type { Store } from "../store.ts";
+import { colourReply, type TerminalColours } from "../terminalColours.ts";
+import { cancelBrokenOff, splitUnfinished, trimHistory } from "../terminalSequences.ts";
 import {
   addTab,
   closeTab,
@@ -78,13 +80,25 @@ export interface TuiTerminalState {
   readonly scrollNote: string;
 }
 
+type TerminalAction = Pick<ProjectScript, "name" | "command"> &
+  Partial<Pick<ProjectScript, "previewUrl" | "autoOpenPreview">>;
+
+/** A project action on its way into a terminal. */
+export interface ActionRun {
+  readonly threadId: string;
+  readonly terminalId: string;
+  readonly action: TerminalAction;
+  /** Whether its command reached a shell. */
+  readonly started: Promise<boolean>;
+}
+
 export interface TerminalThread {
   readonly threadId: string;
   readonly title: string;
   readonly cwd: string;
   readonly worktreePath: string | null;
-  /** What the thread's shells find in their environment (the project and worktree folders). */
-  readonly env?: Readonly<Record<string, string>>;
+  /** What a shell of the thread finds in its environment, in that worktree or the checkout. */
+  readonly env?: (worktreePath: string | null) => Readonly<Record<string, string>>;
 }
 
 export interface TerminalControllerOptions {
@@ -104,6 +118,8 @@ export interface TerminalControllerOptions {
   readonly isFocused: () => boolean;
   readonly setFocused: (focused: boolean) => void;
   readonly copyToClipboard: (text: string) => boolean;
+  /** What the drawer is drawn with now, for a program that asks; null when nothing says. */
+  readonly colours?: () => TerminalColours | null;
   readonly publish: (state: TuiTerminalState) => void;
 }
 
@@ -126,7 +142,8 @@ export interface TerminalController {
    * Type a project action's command into the thread's terminal: the active
    * one, or a new one while that is running something. False without a thread.
    */
-  readonly runAction: (action: { readonly name: string; readonly command: string }) => boolean;
+  readonly runAction: (action: TerminalAction) => boolean;
+  readonly onActionRun: (listener: (run: ActionRun) => void) => void;
   readonly scroll: (action: TerminalScrollAction) => void;
   /** Grow (+) or shrink (−) the drawer by rows. */
   readonly resizeBy: (delta: number) => void;
@@ -146,12 +163,22 @@ export interface TerminalController {
   readonly dispose: () => void;
 }
 
+/** An unmodified arrow, Home or End as a program that asked for application keys reads it. */
+const applicationCursorKey = (data: string) => data.replace(/^\x1b\[([A-DHF])$/, "\x1bO$1");
+
 export function terminalNumber(id: string, index: number): number {
   const match = /^term-(\d+)$/.exec(id);
   return match ? Number(match[1]) : index + 1;
 }
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+function errorText(error: unknown): string {
+  const { _tag, cwd, reason } = (error ?? {}) as { _tag?: string; cwd?: string; reason?: string };
+  if (_tag === "TerminalCwdNotFoundError") {
+    const missing = reason ?? `The terminal's folder is missing: ${cwd}.`;
+    return `${missing} Restore the folder there, then restart the terminal.`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 const toRgba = (color: TermColor | undefined): RGBA | undefined =>
   color === undefined ? undefined : typeof color === "string" ? RGBA.fromHex(color) : color;
@@ -229,6 +256,34 @@ export function terminalRowText(
   return new StyledText(segments.map((segment) => segmentChunk(segment, focused)));
 }
 
+interface Size {
+  readonly cols: number;
+  readonly rows: number;
+}
+
+const sameSize = (a: Size, b: Size) => a.cols === b.cols && a.rows === b.rows;
+
+interface TerminalFolder {
+  readonly cwd: string;
+  readonly worktreePath: string | null;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+interface PaneOptions {
+  readonly client: TuiClient;
+  readonly threadId: string;
+  readonly terminalId: string;
+  /** Where its shell runs, if this attach starts it. */
+  readonly folder: TerminalFolder;
+  readonly size: Size;
+  /** This client starts the shell: nobody else was there to answer its programs. */
+  readonly starts: boolean;
+  readonly shown: (pane: Pane) => boolean;
+  readonly colours: () => TerminalColours | null;
+  readonly track: (promise: Promise<unknown>) => void;
+  readonly changed: (pane: Pane) => void;
+}
+
 /**
  * One tab's emulator and live subscription. Output is acknowledged once the emulator has
  * parsed it, painted or not: a background tab keeps up, so the MC never holds it back, and
@@ -238,12 +293,31 @@ export function terminalRowText(
 class Pane {
   readonly term: XTerm;
   offset = 0;
+  /** The attach was refused; a new pane asks again. */
+  failed = false;
+  private readonly options: PaneOptions;
   private readonly unsubscribe: () => void;
-  private readonly client: TuiClient;
-  readonly threadId: string;
-  readonly terminalId: string;
-  private readonly track: (promise: Promise<unknown>) => void;
-  private readonly changed: (pane: Pane) => void;
+  private disposed = false;
+  /** The room this client has, and what the MC was last told of it. */
+  private room: Size;
+  private told: Size;
+  private telling = false;
+  private owesSize = false;
+  /** The size the program sees: the smallest room of the clients sharing the terminal. */
+  private grid: Size | null = null;
+  /** The start of a control sequence whose end has not come. The emulator never gets a half. */
+  private held = "";
+  /** Counts the replays: what was asked before one is not answered after it. */
+  private replays = 0;
+  private replies = "";
+  /**
+   * Whether this client answers the program's queries. Every client watching sees them, and a
+   * second answer reads as typed keys, so it is the one that started the shell or typed in it.
+   */
+  private answers: boolean;
+  private clearing = false;
+  /** Cleared behind a full-screen program: the shell's lines go once it gives the screen back. */
+  private clearOnReturn = false;
   // What has been parsed and not acknowledged yet, and the attach to tell.
   private handled: {
     readonly sequence: number;
@@ -252,76 +326,138 @@ class Pane {
   } | null = null;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(
-    client: TuiClient,
-    threadId: string,
-    terminalId: string,
-    thread: TerminalThread,
-    cols: number,
-    rows: number,
-    track: (promise: Promise<unknown>) => void,
-    changed: (pane: Pane) => void,
-  ) {
-    this.client = client;
-    this.threadId = threadId;
-    this.terminalId = terminalId;
-    this.track = track;
-    this.changed = changed;
-    this.term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 2000 });
+  constructor(options: PaneOptions) {
+    const { client, threadId, terminalId, folder, size } = options;
+    this.options = options;
+    this.room = size;
+    this.told = size;
+    this.answers = options.starts;
+    this.term = new Terminal({
+      cols: size.cols,
+      rows: size.rows,
+      allowProposedApi: true,
+      scrollback: 2000,
+      // Its complaints about a program's output would land on the screen.
+      logLevel: "off",
+    });
+    const { parser, buffer } = this.term;
+    for (const code of [10, 11] as const) {
+      parser.registerOscHandler(code, (data) => {
+        this.replies += colourReply(code, data, options.colours());
+        return true;
+      });
+    }
+    const keepsScreen = () => this.clearing && buffer.active.type === "alternate";
+    parser.registerCsiHandler({ final: "H" }, keepsScreen);
+    parser.registerCsiHandler({ final: "J" }, keepsScreen);
+    buffer.onBufferChange((active) => {
+      if (active.type !== "normal" || !this.clearOnReturn) return;
+      this.clearOnReturn = false;
+      this.term.clear();
+    });
     this.unsubscribe = client.subscribeTerminal(
       {
         threadId: threadId as ThreadId,
         terminalId,
-        cwd: thread.cwd,
-        worktreePath: thread.worktreePath,
-        cols,
-        rows,
-        ...(thread.env ? { env: thread.env } : {}),
+        ...folder,
+        size: () => (this.told = this.room),
+        maxHistoryBytes: TERMINAL_HISTORY_TAIL,
       },
-      (event, ack) => {
-        if (event.type === "snapshot" || event.type === "restarted") {
-          this.term.reset();
-          this.offset = 0;
-          const history = event.snapshot.history;
-          // A restart's own event comes after the snapshot it carries.
-          const sequence = Math.max(
-            event.type === "restarted" ? (event.sequence ?? -1) : -1,
-            event.snapshot.sequence ?? -1,
-          );
-          this.write(
-            history.length > TERMINAL_HISTORY_TAIL
-              ? history.slice(history.length - TERMINAL_HISTORY_TAIL)
-              : history,
-            () => {
-              if (sequence >= 0) this.acknowledge(sequence, ACK_BYTES, ack);
-            },
-          );
-          // A catch-up snapshot can be of a shell that ended while this tab was held back.
-          if (event.snapshot.status === "exited") this.writeLive("\r\n[process exited]\r\n");
-        } else if (event.type === "cleared") {
-          this.term.reset();
-          this.offset = 0;
-          this.changed(this);
-        } else if (event.type === "output") {
-          const { data, sequence } = event;
-          this.writeLive(data, () => {
-            if (sequence !== undefined) this.acknowledge(sequence, data.length, ack);
-          });
-        } else if (event.type === "exited") {
-          this.writeLive("\r\n[process exited]\r\n");
-        } else if (event.type === "error") {
-          this.writeLive(`\r\n[terminal error: ${event.message}]\r\n`);
-        }
+      (event, ack) => this.receive(event, ack),
+      (error) => {
+        this.failed = true;
+        this.note(`terminal error: ${errorText(error)}`);
       },
     );
   }
 
-  private write(data: string, after?: () => void) {
-    this.track(
+  private receive(event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) {
+    switch (event.type) {
+      case "snapshot":
+      case "restarted": {
+        const { snapshot } = event;
+        this.failed = false;
+        this.fit(snapshot);
+        // A restart's own event comes after the snapshot it carries.
+        const sequence = Math.max(
+          event.type === "restarted" ? (event.sequence ?? -1) : -1,
+          snapshot.sequence ?? -1,
+        );
+        this.replay(snapshot.history, () => {
+          if (sequence >= 0) this.acknowledge(sequence, ACK_BYTES, ack);
+        });
+        // A catch-up snapshot can be of a shell that ended while this tab was held back.
+        if (snapshot.status === "exited") this.note("process exited");
+        // The room changed while the attach was on its way.
+        if (!sameSize(this.told, this.room) && this.options.shown(this)) this.tellSize();
+        return;
+      }
+      case "activity":
+        return this.fit(event);
+      case "cleared":
+        return this.clear();
+      case "output": {
+        const { data, sequence } = event;
+        const [ready, held] = splitUnfinished(this.held + data);
+        this.held = held;
+        this.writeLive(cancelBrokenOff(ready), true, () => {
+          if (sequence !== undefined) this.acknowledge(sequence, data.length, ack);
+        });
+        return;
+      }
+      case "exited":
+        return this.note("process exited");
+      case "error":
+        return this.note(`terminal error: ${event.message}`);
+    }
+  }
+
+  /**
+   * Starts the screen over from the MC's history. The reset is written, not called: what
+   * came before it may still wait to be parsed.
+   */
+  private replay(history: string, after: () => void) {
+    this.replays += 1;
+    const [ready, held] = splitUnfinished(trimHistory(history, TERMINAL_HISTORY_TAIL));
+    // A copy: a slice would keep the whole history in memory.
+    this.held = ` ${held}`.slice(1);
+    this.write(`\x1bc${cancelBrokenOff(ready)}`, false, () => {
+      this.offset = 0;
+      this.clearOnReturn = false;
+      after();
+    });
+  }
+
+  /** Empties the screen and its scrollback, and leaves the program's modes as they are. */
+  private clear() {
+    this.write("", true, () => {
+      this.clearing = true;
+    });
+    this.write("\x1b[H\x1b[2J\x1b[3J", true, () => {
+      this.clearing = false;
+      this.clearOnReturn = this.term.buffer.active.type === "alternate";
+      this.offset = 0;
+    });
+  }
+
+  /** A line of the client's own among the output. */
+  private note(text: string) {
+    this.writeLive(`\x18\r\n[${text}]\r\n`, false);
+  }
+
+  /** `answer`: a program is waiting for the replies to what `data` asks. */
+  private write(data: string, answer: boolean, after?: () => void) {
+    const { replays } = this;
+    this.options.track(
       new Promise<void>((resolve) =>
         this.term.write(data, () => {
+          const { replies } = this;
+          this.replies = "";
+          if (answer && this.answers && replies !== "" && replays === this.replays) {
+            this.writeToShell(replies);
+          }
           after?.();
-          this.changed(this);
+          this.options.changed(this);
           resolve();
         }),
       ),
@@ -329,9 +465,9 @@ class Pane {
   }
 
   /** Live output; a scrolled-back view keeps its lines by following the growth. */
-  private writeLive(data: string, after?: () => void) {
+  private writeLive(data: string, answer: boolean, after?: () => void) {
     const previousBaseY = this.term.buffer.active.baseY;
-    this.write(data, () => {
+    this.write(data, answer, () => {
       const nextBaseY = this.term.buffer.active.baseY;
       if (this.offset > 0 && nextBaseY > previousBaseY) {
         this.offset = Math.min(nextBaseY, this.offset + nextBaseY - previousBaseY);
@@ -359,21 +495,55 @@ class Pane {
     this.handled = null;
   }
 
-  send(data: string) {
-    this.track(
-      this.client.terminalWrite(this.threadId as ThreadId, this.terminalId, data).catch(() => {}),
-    );
+  private writeToShell(data: string) {
+    if (this.disposed) return;
+    const { client, threadId, terminalId, track } = this.options;
+    track(client.terminalWrite(threadId as ThreadId, terminalId, data).catch(() => {}));
   }
 
-  resize(cols: number, rows: number, tellServer: boolean) {
-    if (this.term.cols !== cols || this.term.rows !== rows) this.term.resize(cols, rows);
-    if (tellServer) {
-      this.track(
-        this.client
-          .terminalResize(this.threadId as ThreadId, this.terminalId, cols, rows)
-          .catch(() => {}),
-      );
-    }
+  /** What the user typed or pasted. */
+  send(data: string) {
+    this.answerQueries();
+    this.writeToShell(data);
+  }
+
+  /** What runs in the terminal now was started from this client. */
+  answerQueries() {
+    this.answers = true;
+  }
+
+  resize(room: Size, tellServer: boolean) {
+    this.room = room;
+    this.fit();
+    if (tellServer) this.tellSize();
+  }
+
+  /** Draws the grid the program sees, as far as there is room for it. */
+  private fit(shared?: { readonly cols?: number | undefined; readonly rows?: number | undefined }) {
+    if (shared?.cols && shared.rows) this.grid = { cols: shared.cols, rows: shared.rows };
+    const { room, grid } = this;
+    const width = Math.min(grid?.cols ?? room.cols, room.cols);
+    const height = Math.min(grid?.rows ?? room.rows, room.rows);
+    if (this.term.cols === width && this.term.rows === height) return;
+    this.term.resize(width, height);
+    this.options.changed(this);
+  }
+
+  /** One at a time: the MC handles two at once in any order, and the last one stands. */
+  private tellSize() {
+    this.owesSize = true;
+    if (this.telling) return;
+    this.telling = true;
+    const { client, threadId, terminalId, track } = this.options;
+    const tell = async () => {
+      while (this.owesSize && !this.disposed) {
+        this.owesSize = false;
+        const { cols, rows } = (this.told = this.room);
+        await client.terminalResize(threadId as ThreadId, terminalId, cols, rows).catch(() => {});
+      }
+      this.telling = false;
+    };
+    track(tell());
   }
 
   scroll(action: TerminalScrollAction): boolean {
@@ -400,6 +570,7 @@ class Pane {
   }
 
   dispose() {
+    this.disposed = true;
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
     this.unsubscribe();
     this.term.dispose();
@@ -414,12 +585,17 @@ export function createTerminalController(options: TerminalControllerOptions): Te
   let known: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
   // Terminals (`thread:terminal`) the server says are running a command.
   const busy = new Set<string>();
+  // Terminals with a shell, once the server has said which, and the folder of every one it
+  // named: a terminal stays where it was started when its thread moves to another folder.
+  let live: Set<string> | null = null;
+  const folders = new Map<string, Pick<TerminalFolder, "cwd" | "worktreePath">>();
   const panes = new Map<string, Pane>();
   const inFlight = new Set<Promise<unknown>>();
   let renderTimer: ReturnType<typeof setTimeout> | null = null;
   let lastThreadId: string | null = null;
   let lastSize = { cols: 0, rows: 0 };
   let resizedPaneKey: string | null = null;
+  let actionRun: (run: ActionRun) => void = () => {};
 
   const track = (promise: Promise<unknown>) => {
     inFlight.add(promise);
@@ -500,6 +676,13 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     renderTimer = setTimeout(publishNow, RENDER_THROTTLE_MS);
   };
 
+  /** Where a terminal runs: the folder it was started in, else the thread's. */
+  const folderOf = (thread: TerminalThread, key: string): TerminalFolder => {
+    const { cwd, worktreePath } = folders.get(key) ?? thread;
+    const env = thread.env?.(worktreePath);
+    return { cwd, worktreePath, ...(env ? { env } : {}) };
+  };
+
   /** Mount a pane per open tab of the selected thread; drop the rest. */
   const reconcilePanes = () => {
     const thread = options.thread();
@@ -523,16 +706,18 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       if (!panes.has(key)) {
         panes.set(
           key,
-          new Pane(
+          new Pane({
             client,
-            thread.threadId,
-            id,
-            thread,
-            size.cols,
-            size.rows,
+            threadId: thread.threadId,
+            terminalId: id,
+            folder: folderOf(thread, key),
+            size,
+            starts: live !== null && !live.has(key),
+            shown: (pane) => pane === activePane(),
+            colours: options.colours ?? (() => null),
             track,
-            schedulePublish,
-          ),
+            changed: schedulePublish,
+          }),
         );
       }
     }
@@ -541,10 +726,19 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     const sizeChanged = size.cols !== lastSize.cols || size.rows !== lastSize.rows;
     for (const [key, pane] of panes) {
       const tellServer = key === activeKey && (sizeChanged || resizedPaneKey !== key);
-      pane.resize(size.cols, size.rows, tellServer);
+      pane.resize(size, tellServer);
     }
     lastSize = size;
     resizedPaneKey = activeKey;
+  };
+
+  /** A tab whose attach was refused gets a new pane, which asks again. */
+  const dropFailedPane = (key: string): boolean => {
+    const pane = panes.get(key);
+    if (!pane?.failed) return false;
+    pane.dispose();
+    panes.delete(key);
+    return true;
   };
 
   // What the layout last saw; it re-runs only when these change.
@@ -585,7 +779,10 @@ export function createTerminalController(options: TerminalControllerOptions): Te
 
   const unsubscribeMetadata = client.subscribeTerminalMetadata((event) => {
     known = reduceKnownTerminals(known, event);
-    if (event.type === "snapshot") busy.clear();
+    if (event.type === "snapshot") {
+      busy.clear();
+      live = new Set();
+    }
     for (const summary of event.type === "snapshot"
       ? event.terminals
       : event.type === "upsert"
@@ -594,8 +791,16 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       const key = paneKey(summary.threadId, summary.terminalId);
       if (summary.hasRunningSubprocess) busy.add(key);
       else busy.delete(key);
+      if (summary.status === "starting" || summary.status === "running") live?.add(key);
+      else live?.delete(key);
+      folders.set(key, { cwd: summary.cwd, worktreePath: summary.worktreePath });
     }
-    if (event.type === "remove") busy.delete(paneKey(event.threadId, event.terminalId));
+    if (event.type === "remove") {
+      const key = paneKey(event.threadId, event.terminalId);
+      busy.delete(key);
+      live?.delete(key);
+      folders.delete(key);
+    }
     if (
       event.type === "remove" &&
       tabsByThread.get(event.threadId)?.ids.includes(event.terminalId)
@@ -720,17 +925,22 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       const thread = options.thread();
       const tabs = currentTabs();
       if (!visible() || !thread || !tabs) return;
+      const key = paneKey(thread.threadId, tabs.activeId);
+      if (dropFailedPane(key)) {
+        update();
+        return;
+      }
       const size = paneSize();
+      const folder = folderOf(thread, key);
+      panes.get(key)?.answerQueries();
       store.setStatus("Restarting terminal…", "busy");
       track(
         client
           .terminalRestart({
             threadId: thread.threadId as ThreadId,
             terminalId: tabs.activeId,
-            cwd: thread.cwd,
-            worktreePath: thread.worktreePath,
-            cols: size.cols,
-            rows: size.rows,
+            ...folder,
+            ...size,
           } as Parameters<TuiClient["terminalRestart"]>[0])
           .then(
             () => store.setStatus("Terminal restarted.", "success"),
@@ -759,7 +969,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       if (!pane) return;
       // Any keystroke returns a scrolled-back view to the live tail first.
       if (pane.scroll("bottom")) publishNow();
-      pane.send(data);
+      pane.send(pane.term.modes.applicationCursorKeysMode ? applicationCursorKey(data) : data);
     },
     paste: (text) => {
       const pane = activePane();
@@ -778,37 +988,46 @@ export function createTerminalController(options: TerminalControllerOptions): Te
         tabs = updateTabs(thread.threadId, (current) => addTab(current))!;
       }
       const terminalId = tabs.activeId;
+      dropFailedPane(paneKey(thread.threadId, terminalId));
       // The drawer shows the run; the keys stay where they are.
       open = true;
       mergeDiscovered();
       update();
       const size = paneSize();
+      const env = thread.env?.(thread.worktreePath);
+      panes.get(paneKey(thread.threadId, terminalId))?.answerQueries();
       store.setStatus(`Starting ${action.name}…`, "busy");
-      track(
-        client
-          // The shell is started first (again, when it has ended), so the command always runs.
-          .terminalOpen({
-            threadId: thread.threadId as ThreadId,
-            terminalId,
-            cwd: thread.cwd,
-            worktreePath: thread.worktreePath,
-            cols: size.cols,
-            rows: size.rows,
-            ...(thread.env ? { env: thread.env } : {}),
-          })
-          .then(() =>
-            client.terminalWrite(thread.threadId as ThreadId, terminalId, `${action.command}\r`),
-          )
-          .then(
-            () => store.setStatus(`Running ${action.name} in the terminal.`, "success"),
-            (error) =>
-              store.setStatus(
-                `Failed to run action "${action.name}": ${errorText(error)}`,
-                "error",
-              ),
-          ),
-      );
+      const started = client
+        // The shell is started first (again, when it has ended), so the command always runs.
+        .terminalOpen({
+          threadId: thread.threadId as ThreadId,
+          terminalId,
+          cwd: thread.cwd,
+          worktreePath: thread.worktreePath,
+          cols: size.cols,
+          rows: size.rows,
+          ...(env ? { env } : {}),
+        })
+        .then(() =>
+          client.terminalWrite(thread.threadId as ThreadId, terminalId, `${action.command}\r`),
+        )
+        .then(
+          () => {
+            store.setStatus(`Running ${action.name} in the terminal.`, "success");
+            return true;
+          },
+          (error) => {
+            const text = `Failed to run action "${action.name}": ${errorText(error)}`;
+            store.setStatus(text, "error");
+            return false;
+          },
+        );
+      track(started);
+      actionRun({ threadId: thread.threadId, terminalId, action, started });
       return true;
+    },
+    onActionRun: (listener) => {
+      actionRun = listener;
     },
     scroll: (action) => {
       const pane = activePane();
