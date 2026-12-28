@@ -22,6 +22,7 @@ import {
   pageText,
   paneWords,
   sectionState,
+  syncMembers,
   type SettingsWorld,
 } from "../settingsWorld.ts";
 import { clickObject, pressKey, settle, snapshot } from "../world.ts";
@@ -59,8 +60,10 @@ function serversUpdate(ctx: SettingsWorld, failing: ReadonlyArray<string> = []):
     if (link && failing.includes(link.label)) {
       throw new Error("The desktop app could not be reached.");
     }
-    if (link) link.serverVersion = payload.targetVersion;
-    else fixture(ctx).local.serverVersion = payload.targetVersion;
+    if (link) {
+      link.serverVersion = payload.targetVersion;
+      syncMembers(ctx);
+    } else fixture(ctx).local.serverVersion = payload.targetVersion;
     return { targetVersion: payload.targetVersion, method: "boot-service" };
   });
 }
@@ -329,16 +332,6 @@ step(
 );
 
 step(
-  /^another machine "workstation" is behind the app and its link's session is missing (access:write|terminal:operate)$/,
-  (ctx: SettingsWorld) => {
-    const other = linkMachine(ctx, "workstation");
-    other.serverVersion = OLD_VERSION;
-    other.capabilities = { serverSelfUpdate: "boot-service" };
-    serversUpdate(ctx);
-  },
-);
-
-step(
   "the user looks at the update offer for {string}",
   async (ctx: SettingsWorld, _label: string) => {
     await connected(ctx);
@@ -376,25 +369,6 @@ step(
     expect(updates(ctx)).toEqual([]);
   },
 );
-
-step(
-  /^updating "workstation" is refused and the user is told it needs (access:write|terminal:operate)$/,
-  async (ctx: SettingsWorld, missing: string) => {
-    await openUpdates(ctx);
-    // Its row is inert and says why; the link's session decides, not this one's.
-    const pane = await paneWords(ctx);
-    expect(pane).toContain("workstation 1.3.0 → 1.4.0 · Update unavailable");
-    expect(pane).toContain(missing);
-    ctx.host!.dispatch("section.activate", { id: "server-env-workstation" });
-    await settle(ctx);
-    expect(updates(ctx)).toEqual([]);
-  },
-);
-
-step('"server" can still be updated', async (ctx: SettingsWorld) => {
-  await openUpdates(ctx);
-  expect(await paneWords(ctx)).toContain("server 1.3.0 → 1.4.0 · Update server");
-});
 
 // What the MC advertises for a provider is its own business (it asks npm for the version npm
 // would install, and says "unknown" when npm cannot answer); the Updates page shows that answer.
