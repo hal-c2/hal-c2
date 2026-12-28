@@ -2235,9 +2235,6 @@ defmodule HalC2.Orchestration do
           {[], :busy}
         else
           at = Entities.now()
-          # A live Pi drops the statuses it shows as it lets go, and one that is busy
-          # after all keeps them.
-          live? = session_running?(thread_id)
 
           changes =
             for session <- StreamState.list(state, "provider-session"),
@@ -2248,15 +2245,11 @@ defmodule HalC2.Orchestration do
                     state,
                     "provider-session",
                     session["id"],
-                    &(&1
-                      |> then(fn it ->
-                        if live?, do: it, else: HalC2.Pi.ExtensionStatus.dropped(it)
-                      end)
-                      |> Map.merge(%{
-                        "status" => "stopped",
-                        "updatedAt" => at,
-                        "stopReason" => reason
-                      }))
+                    &Map.merge(&1, %{
+                      "status" => "stopped",
+                      "updatedAt" => at,
+                      "stopReason" => reason
+                    })
                   )
 
           worked? =
@@ -2270,6 +2263,7 @@ defmodule HalC2.Orchestration do
       end)
 
     with {:ok, worked?} <- released, :ok <- stop.(thread_id) do
+      if HalC2.Pi.Registry in registries, do: drop_left_statuses(thread_id)
       end_left_work(thread_id)
       if worked?, do: HalC2.Orchestration.Delegation.work_ended(thread_id)
       :ok
@@ -2282,12 +2276,27 @@ defmodule HalC2.Orchestration do
   defp release_settled(thread_id) do
     close_settled_terminals(thread_id)
 
-    if runtime_pids(thread_id) != [],
-      do: release_session(thread_id, "Thread settled."),
-      else:
-        if(end_left_work(thread_id),
-          do: HalC2.Orchestration.Delegation.work_ended(thread_id)
-        )
+    if runtime_pids(thread_id) != [] do
+      release_session(thread_id, "Thread settled.")
+    else
+      drop_left_statuses(thread_id)
+      if end_left_work(thread_id), do: HalC2.Orchestration.Delegation.work_ended(thread_id)
+    end
+  end
+
+  # A Pi drops the statuses it shows as it lets the thread go, and one too busy to go
+  # keeps them; one that died could do neither, and nothing else would drop them until the
+  # next Pi. Whether a Pi is live is asked as the drop commits: one is registered before it
+  # writes its first status, so those of a Pi that took the thread since stay. While the MC
+  # stops they are the next boot's, as `end_left_work/1`'s work is.
+  defp drop_left_statuses(thread_id) do
+    if not HalC2.Orchestration.Recovery.stopping?() do
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        if session_running?(thread_id, [HalC2.Pi.Registry]),
+          do: {[], :ok},
+          else: {HalC2.Pi.ExtensionStatus.ended(state), :ok}
+      end)
+    end
   end
 
   # A runtime ends its session's background work as it stops, but one that died

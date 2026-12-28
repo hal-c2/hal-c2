@@ -57,7 +57,9 @@ defmodule HalC2.PiSteerPropTest do
   disk, hal-c2#1285): the MC aborts the turn, Pi goes on, and once the time Pi has to
   end it runs out the turn ends, Pi with it, and its run fails. Have an extension set,
   replace or clear a status, between turns and in them, and let an idle Pi go, or let one go
-  that is still stopping as the next turn's Pi sets a status of its own.
+  that is still stopping as the next turn's Pi sets a status of its own. Kill a Pi that
+  shows one, as another provider's runtime is live or after it refused a release, and
+  release the thread.
 
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
@@ -477,6 +479,7 @@ defmodule HalC2.PiSteerPropTest do
       {4, show_status()},
       {6, {:call, __MODULE__, :let_go, []}},
       {8, {:call, __MODULE__, :let_go_slowly, [id(next)]}},
+      {12, {:call, __MODULE__, :let_go_dead, [oneof([:claude_live, :refused])]}},
       {4, report_members()},
       {4, {:call, __MODULE__, :leave_members, [id(next)]}},
       {5,
@@ -597,6 +600,9 @@ defmodule HalC2.PiSteerPropTest do
   def precondition(state, {:call, _, :let_go, _}),
     do: state.turn == nil and state.abandoned == :none
 
+  def precondition(state, {:call, _, :let_go_dead, _}),
+    do: state.turn == nil and state.abandoned == :none
+
   def precondition(state, {:call, _, :let_go_slowly, _}),
     do: state.turn == nil and state.abandoned == :none
 
@@ -692,7 +698,7 @@ defmodule HalC2.PiSteerPropTest do
 
   # No turn comes of a status, and none ends by one: `statuses?/0` knows what shows.
   def next_state(state, _result, {:call, _, call, _})
-      when call in [:show_status, :let_go, :launch_members, :report_members],
+      when call in [:show_status, :let_go, :let_go_dead, :launch_members, :report_members],
       do: state
 
   # The turn's Pi is a new one, and the turn works as any "joins" one.
@@ -2669,8 +2675,8 @@ defmodule HalC2.PiSteerPropTest do
       try do
         # The release goes on without Pi's answer, which it waits 2 seconds for, and
         # answers once the old Pi is gone.
-        spawn(fn -> call_release(runtime) end)
-        let_go!(System.monotonic_time(:millisecond) + @wait_ms)
+        stopping(runtime, fn -> spawn(fn -> call_release(runtime) end) end)
+        [] = Registry.lookup(HalC2.Pi.Registry, @tid)
         {sent, _} = __MODULE__.send(msg, :joins)
         show_status("lint", "of the next Pi")
         true = Process.alive?(runtime)
@@ -2690,13 +2696,74 @@ defmodule HalC2.PiSteerPropTest do
     end
   end
 
-  # Returns once no Pi serves the thread.
-  defp let_go!(deadline) do
-    if Registry.lookup(HalC2.Pi.Registry, @tid) != [] do
-      if System.monotonic_time(:millisecond) > deadline, do: raise("Pi still serves the thread")
-      Process.sleep(10)
-      let_go!(deadline)
+  # Runs `release`, and returns once it has the runtime stopping, which it does when it
+  # has left the registry. A trace of its own tells of that, so nothing polls.
+  defp stopping(runtime, release) do
+    session = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      1 = :trace.function(session, {ThreadRuntime, :terminate, 2}, [{:_, [], []}], [:global])
+      :trace.process(session, runtime, true, [:call])
+      release.()
+
+      receive do
+        {:trace, ^runtime, :call, {ThreadRuntime, :terminate, _}} -> :ok
+      after
+        @wait_ms -> raise "Pi still serves the thread"
+      end
+    after
+      :trace.session_destroy(session)
     end
+  end
+
+  # A Pi that shows a status is killed, which drops none, and the thread released: with a
+  # Claude runtime live beside it, or after a release Pi was too busy for.
+  def let_go_dead(how) do
+    show_status("plan", "going")
+
+    released =
+      with {_conn, runtime} <- serving() do
+        refused =
+          if how == :refused do
+            :sys.replace_state(runtime, &%{&1 | compacting: true})
+            Orchestration.release_session(@tid)
+          end
+
+        ref = Process.monitor(runtime)
+        Process.exit(runtime, :kill)
+        receive(do: ({:DOWN, ^ref, _, _, _} -> :ok), after: (@wait_ms -> raise("Pi lives on")))
+        if how == :claude_live, do: claude_runtime()
+        {refused, Orchestration.release_session(@tid)}
+      end
+
+    reply =
+      case {how, released} do
+        {_, nil} -> {:ok, %{}}
+        {:claude_live, {nil, :ok}} -> {:ok, %{}}
+        {:refused, {:busy, :ok}} -> {:ok, %{}}
+        _ -> {:error, "released: #{inspect(released)}"}
+      end
+
+    reply(reply, [])
+  end
+
+  # Stands in for a live, idle Claude runtime of the thread, which goes when it is let go.
+  defp claude_runtime do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        {:ok, _} = Registry.register(HalC2.Claude.Registry, @tid, nil)
+        Kernel.send(test, {:registered, self()})
+
+        receive do
+          {:"$gen_call", from, :release} -> GenServer.reply(from, :ok)
+        after
+          @wait_ms -> raise "never let go"
+        end
+      end)
+
+    receive(do: ({:registered, ^pid} -> :ok), after: (@wait_ms -> raise("never registered")))
   end
 
   # The running turn's tool hands two members a run that works on in the background,

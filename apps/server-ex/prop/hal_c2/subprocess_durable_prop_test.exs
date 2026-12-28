@@ -8,7 +8,8 @@ defmodule HalC2.SubprocessDurablePropTest do
   A program another MC keeps in another home outlives both. What the program does to its
   own pipes reaches the MC within a bound, as a pipe of its own would tell it, and so
   does its exit status, after either. A program that ends at once ends the same whether
-  the MC read when it started before that or found it gone.
+  the MC read when it started before that or found it gone. How much a program wrote to
+  stderr, up to its last words as it is stopped, is still told once its dir is gone.
   """
 
   use ExUnit.Case, async: false
@@ -172,6 +173,55 @@ defmodule HalC2.SubprocessDurablePropTest do
           "#{found}, restart: #{restart}: read #{inspect(read)} of #{lines}, " <>
             "exited #{inspect(exited)} of #{status}, said #{inspect(tail)} of " <>
             "#{inspect(words)}, pid on record: #{recorded}, dir left: #{left}"
+        )
+      )
+    end
+  end
+
+  # The MC logs the size of a stopped Pi's stderr (`HalC2.JsonRpc.Connection`), whose last
+  # words come as it is told to stop: each of `before` and `during` is one write's bytes.
+  property "a program's stderr is counted to its end, though its dir is gone",
+    numtests: HalC2.Prop.numtests(8) do
+    writes = fn -> resize(4, list(integer(1, 5_000))) end
+
+    forall {before, during, restart} <- {writes.(), writes.(), boolean()} do
+      home = HalC2.Prop.scratch_home("durable-stderr")
+      flush()
+      Application.put_env(:hal_c2, :durable_programs, true)
+      Application.put_env(:hal_c2, :home, home)
+
+      program = ~S"""
+      say() { for n in $1; do printf "%${n}s" "" >&2; done; }
+      trap 'say "$2"; exit 0' TERM
+      say "$1"
+      echo ready
+      while :; do sleep 0.01; done
+      """
+
+      argv = ["sh", "-c", program, "_", Enum.join(before, " "), Enum.join(during, " ")]
+      {:ok, sub} = Subprocess.start(argv, durable: "t5", stderr_tail: true)
+      :ok = line(sub, "ready", deadline())
+
+      sub =
+        if restart do
+          detach(sub)
+          {:ok, sub} = Subprocess.adopt(sub.durable.dir, 0)
+          sub
+        else
+          sub
+        end
+
+      count = Durable.stderr_counter(sub.durable.dir)
+      stopped = Subprocess.stop(sub)
+      left = File.exists?(sub.durable.dir)
+      counted = count.()
+      Application.put_env(:hal_c2, :durable_programs, false)
+
+      (stopped == {:ok, 0} and not left and counted == Enum.sum(before) + Enum.sum(during))
+      |> when_fail(
+        IO.puts(
+          "restart: #{restart}: counted #{counted} of #{inspect(before)} and " <>
+            "#{inspect(during)}, stopped #{inspect(stopped)}, dir left: #{left}"
         )
       )
     end

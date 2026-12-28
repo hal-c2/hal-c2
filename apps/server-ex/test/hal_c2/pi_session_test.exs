@@ -8,7 +8,7 @@ defmodule HalC2.PiSessionTest do
   alias HalC2.{Orchestration, Pi, StreamState}
   alias HalC2.Orchestration.Recovery
   alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
-  alias HalC2.Test.Env
+  alias HalC2.Test.{CallTrace, Env}
 
   @moduletag :tmp_dir
   @fake_pi Path.expand("../support/fake_pi_rpc.py", __DIR__)
@@ -176,6 +176,42 @@ defmodule HalC2.PiSessionTest do
 
       :sys.replace_state(runtime(thread_id), &%{&1 | compacting: false})
       assert :ok = Orchestration.release_session(thread_id)
+      assert shown(state(thread_id)) == []
+    end
+
+    test "a dead Pi's statuses go with a release, whatever else is live", %{work: work} do
+      thread_id = showing(work)
+      kill(runtime(thread_id))
+      assert shown(state(thread_id)) == ["Planning"]
+      claude = claude_runtime(thread_id)
+      assert :ok = Orchestration.release_session(thread_id)
+      assert_receive {:DOWN, ^claude, _, _, :normal}, @wait
+      assert shown(state(thread_id)) == []
+    end
+
+    test "a Pi that died after it refused a release leaves none to the next", %{work: work} do
+      thread_id = showing(work)
+      :sys.replace_state(runtime(thread_id), &%{&1 | compacting: true})
+      assert :busy = Orchestration.release_session(thread_id)
+      # The refused release marked it so, and is what the next one finds.
+      assert [%{"status" => "stopped"}] = StreamState.list(state(thread_id), "provider-session")
+      kill(runtime(thread_id))
+      assert shown(state(thread_id)) == ["Planning"]
+      assert :ok = Orchestration.release_session(thread_id)
+      assert shown(state(thread_id)) == []
+    end
+
+    test "a dead Pi's statuses go as its thread is settled", %{work: work} do
+      thread_id = showing(work)
+      runtime = runtime(thread_id)
+      kill(runtime)
+      # The registry has handled its exit too, so the settle finds no runtime.
+      for {_, partition, _, _} <- Supervisor.which_children(HalC2.Pi.Registry),
+          do: :sys.get_state(partition)
+
+      assert Registry.lookup(HalC2.Pi.Registry, thread_id) == []
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
       assert shown(state(thread_id)) == []
     end
 
@@ -595,9 +631,11 @@ defmodule HalC2.PiSessionTest do
     %{conn: conn} = :sys.get_state(runtime)
     ref = Process.monitor(runtime)
     :erlang.suspend_process(conn)
-    # It answers once it has stopped.
+    # It stops once it has left the registry, and answers once it has stopped.
+    :ok = CallTrace.calls({HalC2.Pi.ThreadRuntime, :terminate, 2}, [:_], runtime)
     let_go = Task.async(fn -> GenServer.call(runtime, :release, @wait) end)
-    gone(thread_id, System.monotonic_time(:millisecond) + @wait)
+    assert_receive {:trace, ^runtime, :call, {_, :terminate, _}}, @wait
+    assert Registry.lookup(HalC2.Pi.Registry, thread_id) == []
 
     fn ->
       assert Process.alive?(runtime)
@@ -607,13 +645,37 @@ defmodule HalC2.PiSessionTest do
     end
   end
 
-  # Returns once no Pi serves the thread.
-  defp gone(thread_id, deadline) do
-    if Registry.lookup(HalC2.Pi.Registry, thread_id) != [] do
-      if System.monotonic_time(:millisecond) > deadline, do: flunk("Pi still serves the thread")
-      Process.sleep(10)
-      gone(thread_id, deadline)
-    end
+  # A thread whose idle Pi shows a status.
+  defp showing(work) do
+    thread_id = create_thread(work)
+    {:ok, _} = dispatch(thread_id, "m1", "hello", %{"type" => "queue_after_active"})
+    await(thread_id, &completed?/1)
+    emit(thread_id, "plan", "Planning")
+    await(thread_id, &(shown(&1) == ["Planning"]))
+    thread_id
+  end
+
+  defp kill(runtime) do
+    ref = Process.monitor(runtime)
+    Process.exit(runtime, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}, @wait
+  end
+
+  # Stands in for a live, idle Claude runtime of the thread, which goes when it is let go.
+  # Returns its monitor.
+  defp claude_runtime(thread_id) do
+    test = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        {:ok, _} = Registry.register(HalC2.Claude.Registry, thread_id, nil)
+        send(test, {:registered, self()})
+        assert_receive {:"$gen_call", from, :release}, @wait
+        GenServer.reply(from, :ok)
+      end)
+
+    assert_receive {:registered, ^pid}, @wait
+    ref
   end
 
   # The stream puts its row after a debounce, which the flush skips.

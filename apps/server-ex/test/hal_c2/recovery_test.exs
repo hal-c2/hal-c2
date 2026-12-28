@@ -169,9 +169,10 @@ defmodule HalC2.Orchestration.RecoveryTest do
 
       message =
         case i do
-          1 -> Map.merge(message, %{"streaming" => true, "steerWaiting" => true})
+          1 -> Map.merge(message, %{"streaming" => false, "steerWaiting" => true})
           # Saved by an MC from before `steerWaiting`.
           2 -> Map.put(message, "steer", "waiting")
+          3 -> Map.put(message, "streaming", true)
           _ -> message
         end
 
@@ -187,13 +188,15 @@ defmodule HalC2.Orchestration.RecoveryTest do
     end
 
     state = HalC2.Streams.state("t9")
-    assert state.floor != nil and StreamState.get(state, "message")["r1-m"] == nil
+    assert state.floor != nil
+    for i <- 1..3, do: assert(StreamState.get(state, "message")["r#{i}-m"] == nil)
 
-    assert {2, nil} = Recovery.settle("t9")
-    message = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r1-m")
-    assert message["streaming"] == false and not Map.has_key?(message, "steerWaiting")
+    assert {3, nil} = Recovery.settle("t9")
+    waiting = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r1-m")
+    assert waiting["text"] == "q1" and not Map.has_key?(waiting, "steerWaiting")
     saved = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r2-m")
     assert saved["text"] == "q2" and not Map.has_key?(saved, "steer")
+    assert StreamState.fetch(HalC2.Streams.state("t9"), "message", "r3-m")["streaming"] == false
   end
 
   # A held run that a newer message passed is numbered above the run that passed it.
