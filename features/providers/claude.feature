@@ -706,7 +706,7 @@ Feature: Claude
     And the same marker reads "Context compacted" with the token counts when it ends
 
   # Upstream #24176: on Linux with TMPDIR set, a running Bash command's output was looked for under /tmp and showed only once it finished.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A running Claude command shows its output on Linux when TMPDIR is set
     Given the MC runs on Linux with TMPDIR set to a folder other than "/tmp"
     And Claude is running a foreground Bash command that prints as it goes
@@ -1746,14 +1746,14 @@ Feature: Claude
     Then the subagent stays completed with "3 files"
 
   # Upstream #20856: workflow members stream their thinking and tool calls into their threads
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude workflow member's thread shows its work in order
     Given a Claude workflow is running with an agent "researcher"
     When "researcher" thinks, calls tools and replies
     Then the thread of "researcher" shows its thinking, its tool calls with their results and its replies in the order they happened
 
   # Upstream #20856: a member's tool call still open when it settles is marked interrupted
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A workflow member's tool call left open when it finishes is marked interrupted
     Given the Claude workflow agent "researcher" has a tool call that has not returned
     When "researcher" finishes
@@ -2615,7 +2615,7 @@ Feature: Claude
     Then that message fails and the running background work is untouched
 
   # Upstream #16486: a background subagent keeps working after its parent's turn ended.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A background Claude subagent's work shows while its parent is idle
     Given a Claude turn started a background subagent and ended
     When the subagent runs tools and writes its answer
@@ -3098,7 +3098,7 @@ Feature: Claude
 
   # Upstream #23648: a thread whose Claude scheduled its own wakeup and ended the turn left
   # Working as if done.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude thread waiting on a wakeup it scheduled stays working
     Given Claude scheduled a wakeup in ten minutes and ended its turn
     Then the thread is still shown as working
@@ -3309,7 +3309,7 @@ Feature: Claude
     Then the compaction marker uses the 150000 token window
 
   # Upstream #26668: Claude background commands show how long they have run.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude background commands show elapsed time
     When the user checks a command Claude is running in the background
     Then the user sees how long it has been running
@@ -3421,7 +3421,7 @@ Feature: Claude
     Then the parent stays asleep and its task stays open
 
   # Upstream #37019: show monitor commands in background work details.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude monitor keeps its launch command
     Given Claude started a monitor with a description and a shell command
     When the user inspects its background work after newer monitors finish
