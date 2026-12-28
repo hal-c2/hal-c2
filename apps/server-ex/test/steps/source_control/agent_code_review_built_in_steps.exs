@@ -810,37 +810,37 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   # --- what it fills -----------------------------------------------------------------------
 
   step "its agent adds more than 5 GiB to its checkout", context do
-    limit(%{bytes: 500_000})
-    fills(context, "head -c 2000000 /dev/urandom > filled")
+    context |> fills("head -c 2000000 /dev/urandom > filled") |> limit(%{bytes: 500_000})
   end
 
   step "its agent prints more than 5 GiB", context do
     # Kept in a file for the next MC, as outside the tests.
     World.put_app_env(:durable_programs, true)
     World.put_app_env(:durable_look_seconds, 1)
-    limit(%{bytes: 500_000})
-    fills(context, "head -c 2000000 /dev/urandom | base64")
+    context |> fills("head -c 2000000 /dev/urandom | base64") |> limit(%{bytes: 500_000})
   end
 
   step "its agent makes more than 500,000 files", context do
-    limit(%{files: 200})
-    fills(context, "mkdir many; for i in $(seq 300); do : > many/$i; done")
+    context
+    |> fills("mkdir many; for i in $(seq 300); do : > many/$i; done")
+    |> limit(%{files: 200})
   end
 
   step "its agent leaves this machine's disk under 2 GiB free", context do
     # More than any disk has.
-    limit(%{free: Integer.pow(2, 80)})
-    fills(context, "echo little > filled")
+    context |> fills("echo little > filled") |> limit(%{free: Integer.pow(2, 80)})
   end
 
   step "its agent writes what takes over 2 minutes to measure", context do
-    limit(%{measure_ms: 0})
-    fills(context, "echo little > filled")
+    context |> fills("echo little > filled") |> limit(%{measure_ms: 0})
   end
 
-  # Lowered once the review is open, which measures what it starts from.
-  defp limit(limits),
-    do: World.put_app_env(:review_sandbox_storage, Map.merge(@roomy, limits))
+  # Lowered once the program runs: the meter may look at any moment, and one that stopped
+  # the review before would leave nothing to start.
+  defp limit(context, limits) do
+    World.put_app_env(:review_sandbox_storage, Map.merge(@roomy, limits))
+    context
+  end
 
   # Runs `script` as a program of the review's agent, which works on after it.
   defp fills(context, script) do
