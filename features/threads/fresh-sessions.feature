@@ -50,7 +50,7 @@ Feature: Fresh sessions in the same thread
     Then it is refused with the reason
 
   # Upstream #30325: /clear in the composer arms a fresh session for the next message.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: /clear makes the next message start a fresh session
     When the user sends "/clear" in "Triage"
     Then the composer says the next message starts a fresh session
@@ -59,7 +59,7 @@ Feature: Fresh sessions in the same thread
     And the history shows a "New session" divider above it
 
   # Upstream #30325
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Dismissing the fresh-session notice keeps the current session
     Given the user sent "/clear" in "Triage"
     When the user dismisses the notice that the next message starts fresh
@@ -67,7 +67,7 @@ Feature: Fresh sessions in the same thread
 
   # Upstream #30325: HAL-C2's /clear replaces the provider's own, which would clear a session
   # HAL-C2 still treats as live.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The command list offers HAL-C2's /clear, not the provider's
     When the user types "/clear" in the composer of "Triage"
     Then the suggestions show one "/clear", which starts a fresh session
@@ -80,7 +80,7 @@ Feature: Fresh sessions in the same thread
     Then the draft holds "start over" and still starts a fresh session
 
   # Upstream #30325
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: /clear is not offered by an MC that cannot start fresh sessions
     Given "Triage" is on an MC that does not report fresh sessions
     When the user types "/" in the composer

@@ -412,6 +412,12 @@ function readInput(value: unknown): Record<string, unknown> | undefined {
   return input && typeof input.toolName === "string" ? asRecord(input.args) : input;
 }
 
+/** The thread a call of HAL-C2's thread-reading tool reads; null for any other call. */
+export function readThreadId(toolName: string, input: unknown): string | null {
+  if (halC2Tool(toolName)?.summaryAction !== "thread-read") return null;
+  return id(readInput(input)?.threadId) ?? null;
+}
+
 /** An MCP error comes back as the call's answer even when the provider finished the call. */
 export function halC2ResultFailed(output: unknown): boolean {
   return readResult(output).failed;

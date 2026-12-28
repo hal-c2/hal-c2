@@ -300,7 +300,7 @@ Feature: Connections settings
 
     # Upstream #27008: a permissions check that failed during a reconnect stayed failed while the
     # environment showed as connected.
-    @backlog @shared @priority-high
+    @shared @backlog-desktop @backlog-mobile @priority-high
     Scenario: A permissions check that fails while connected is tried again
       Given the user's environment reconnects
       And checking the session's permissions fails once the connection is up

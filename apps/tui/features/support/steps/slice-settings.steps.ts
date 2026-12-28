@@ -110,6 +110,9 @@ step("the user adds a provider instance with an API key", async (ctx: ServerWorl
   await settle(ctx);
   expect(ctx.host!.state.get("ask")).toMatchObject({ label: "OPENAI_API_KEY" });
   await typeText(ctx, API_KEY);
+  // Typed as dots: the screen never holds the key.
+  expect(await settle(ctx)).toContain("•".repeat(API_KEY.length));
+  expect(await settle(ctx)).not.toContain(API_KEY);
   await pressKey(ctx, "Enter");
   await settle(ctx);
 });

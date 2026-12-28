@@ -21,7 +21,8 @@ import type { Palette } from "../theme.ts";
 // the new palette. A block still being written is read up to its last finished line; the
 // line being written waits, and while a longer read is under way the lines read before
 // keep their colours. Languages without a grammar, and code past `MAX_CHARS`, stay plain.
-// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them. Replies, pages and the file viewer share one of these.
+// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them, and JSON is
+// read here (`jsonScopes`). Replies, pages and the file viewer share one of these.
 
 /**
  * The grammars OpenTUI ships none of. They sit next to the bundle (`dist/grammars`, copied
@@ -76,8 +77,19 @@ export interface CodeColours {
   readonly settled: () => Promise<void>;
 }
 
+/** JSON's scopes: its keys, strings, numbers and words. */
+function jsonScopes(text: string): SimpleHighlight[] {
+  const parts = /("(?:[^"\\\n]|\\.)*")(\s*:)?|-?\d[\d.eE+-]*|\b(?:true|false|null)\b/g;
+  return [...text.matchAll(parts)].map(([part, string, colon], at, all) => {
+    const start = all[at]!.index;
+    if (!string) return [start, start + part.length, "number"];
+    return [start, start + string.length, colon ? "attribute" : "string"];
+  });
+}
+
 /** OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships. */
 export const readWithTreeSitter: ReadCode = async (text, filetype) => {
+  if (filetype === "json") return jsonScopes(text);
   const client = getTreeSitterClient();
   // Only `highlightOnce` starts the worker by itself; asking for a parser first needs it
   // started, or there is no grammar yet to find.

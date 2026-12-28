@@ -82,6 +82,9 @@ export interface EnvThread {
   snoozedUntil: string | null;
   snoozedAt: string | null;
   pinnedAt: string | null;
+  /** Where the user placed it among the pinned, or the active, threads; absent when they never did. */
+  pinOrderKey?: string | null;
+  activeOrderKey?: string | null;
   /** Set while the user has turned automatic settlement off for the thread. */
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
@@ -398,8 +401,19 @@ function installClient(ctx: World): void {
       return update(id, (next) => {
         next.settledOverride = "settled";
         next.settledAt = nowIso(ctx);
+        // Settling clears the thread's place, as HalC2.Orchestration's does.
+        next.pinnedAt = null;
+        next.pinOrderKey = null;
+        next.activeOrderKey = null;
       });
     },
+    restoreThreadPlace: (id, { pinned, orderKey }) =>
+      update(id, (thread) => {
+        if (pinned) {
+          thread.pinnedAt = nowIso(ctx);
+          thread.pinOrderKey = orderKey;
+        } else thread.activeOrderKey = orderKey;
+      }),
     unsettleThread: (id) =>
       update(id, (thread) => {
         thread.settledOverride = "active";
