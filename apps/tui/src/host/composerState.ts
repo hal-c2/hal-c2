@@ -4507,7 +4507,10 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Stopping background work…");
     void track(
       client.interrupt(threadId).then(
-        () => store.setStatus("Asked the background work to stop.", "success"),
+        (asked) =>
+          asked
+            ? store.setStatus("Asked the background work to stop.", "success")
+            : store.setStatus("The background work had already ended.", "info"),
         (error: unknown) =>
           store.setStatus(`Failed to stop background work. ${errorText(error)}`, "error"),
       ),

@@ -972,9 +972,9 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<void>;
   /**
    * Stop a thread's run and what it delegated (`run.interrupt`, `stopDelegated`):
-   * `runId`, else the one `interruptibleRun` names; nothing is sent when there is none.
+   * `runId`, else the one `interruptibleRun` names. False when there is none: nothing is sent.
    */
-  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
+  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<boolean>;
   /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
   readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
   /** Stop one subagent the provider runs in `runId`, and nothing else (`subagent.stop`). */
@@ -1766,7 +1766,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         interruptThreadTurn({
           threadId,
           ...(runId === undefined ? {} : { runId: RunId.make(runId) }),
-        }).pipe(Effect.asVoid),
+          // A command the MC took has a sequence of its own; 0 is no command sent.
+        }).pipe(Effect.map(({ sequence }) => sequence > 0)),
       ),
 
     stopWithoutRun: (threadId) =>

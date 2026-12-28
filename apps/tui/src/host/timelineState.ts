@@ -928,7 +928,13 @@ function drawTimeline(input: TimelineInput): TimelineState {
     approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
     windowStart: window.start,
     windowEnd: window.end,
-    backgroundRefreshInMs: !working && showingLatest ? workerRefreshInMs(detail, input.nowMs) : 0,
+    backgroundRefreshInMs:
+      !working && showingLatest
+        ? soonest(
+            workerRefreshInMs(detail, input.nowMs),
+            limitRefreshInMs(input.error, input.nowMs),
+          )
+        : 0,
     working: working
       ? {
           elapsedSeconds: elapsed,
@@ -1006,6 +1012,20 @@ function workerRefreshInMs(detail: OrchestrationThread & TuiThreadExtras, nowMs:
   const worked = workers?.length === 1 ? workedMs(workers[0]!, nowMs) : null;
   return worked === null ? 0 : 1000 - (worked % 1000);
 }
+
+/** The usage limit line's longest wait for a redraw: a time weeks off is read again on the way. */
+const LIMIT_REFRESH_MS = 3_600_000;
+
+/** When the usage limit line next has something else to say of its reset; 0 once that is past. */
+function limitRefreshInMs(error: TimelineError | null | undefined, nowMs: number): number {
+  const resetAt = error && !error.dismissed ? error.usageLimit?.resetAt : null;
+  const left = resetAt ? Date.parse(resetAt) - nowMs : 0;
+  return left > 0 ? Math.min(left, LIMIT_REFRESH_MS) : 0;
+}
+
+/** The sooner of two waits, where 0 is never. */
+const soonest = (one: number, other: number) =>
+  one && other ? Math.min(one, other) : one || other;
 
 /** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
 const listedWork = (
@@ -2750,7 +2770,13 @@ function openedCallLines(
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
   const printed = output !== null && "lines" in output ? output : null;
-  const given = callInputRows(item, Math.max(8, ctx.width - 6), ctx.codeColours, ctx.palette);
+  const given = callInputRows(
+    item,
+    Math.max(8, ctx.width - 6),
+    ctx.codeColours,
+    ctx.palette,
+    text.chunks.map((part) => part.text).join(""),
+  );
   if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
     return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];

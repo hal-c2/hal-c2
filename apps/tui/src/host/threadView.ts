@@ -1076,10 +1076,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           const parse = latest?.type === "dynamic_tool" ? parseToolResult : parseCommandOutput;
           now.output = parse(output);
           publishTimeline();
-          if (openedCommand === id) {
-            openedCommand = null;
-            revealOpened(id);
-          }
+          revealAnswered(id);
           syncCommand(id);
         },
         () => {
@@ -1090,6 +1087,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           now.failed = true;
           now.key = "";
           publishTimeline();
+          revealAnswered(id);
         },
       );
     };
@@ -1133,6 +1131,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const toggleThought = (id: string) => {
     setView({ openThoughts: toggled(view.openThoughts, id) });
     if (view.openThoughts.has(id)) revealOpened(id);
+  };
+
+  /** Shows what a call the user just opened came to: its output, or that there is none to be had. */
+  const revealAnswered = (id: string) => {
+    if (openedCommand !== id) return;
+    openedCommand = null;
+    revealOpened(id);
   };
 
   /** Scrolls until what the call opened into is in view, unless its own row has left the view. */

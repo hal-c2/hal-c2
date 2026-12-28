@@ -48,7 +48,7 @@ export function createAgentsPanel(deps: {
    */
   readonly openThread: (threadId: string, options?: { readonly keepFocus?: boolean }) => void;
   /** Interrupt one run of a thread and what it delegated (`run.interrupt`, `stopDelegated`). */
-  readonly interrupt: (threadId: string, runId: string) => Promise<void>;
+  readonly interrupt: (threadId: string, runId: string) => Promise<unknown>;
   /** Stop a worker's thread that has no run: its parent's task still lists it as working. */
   readonly stopWithoutRun: (threadId: string) => Promise<void>;
   /** Stop one subagent of a provider's run, and nothing else (`subagent.stop`). */
