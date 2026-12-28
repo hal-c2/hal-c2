@@ -37,7 +37,7 @@ function setup() {
       sockets.push(fake);
       return fake;
     },
-    retryDelaysMs: [10],
+    firstRetryMs: 10,
     pingIntervalMs: 60_000,
   });
   return { socket, sockets };
