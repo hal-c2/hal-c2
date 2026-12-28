@@ -910,9 +910,10 @@ jobs:
           MIX_ENV: test
         run: mix compile
 
-      # Three processes on the runner's four cores: one takes 10 to 15 minutes. The
-      # runner's per-scenario timeout cannot stop a scenario that never yields; the limit
-      # here can, and that process's last (start) line names it.
+      # Three processes on the runner's four cores: all the files in a single process had
+      # grown to the 15 minutes allowed here. The runner's per-scenario timeout cannot stop
+      # a scenario that never yields; this limit can, and that process's last (start) line
+      # names it.
       - name: "@tui and @shared scenarios"
         timeout-minutes: 15
         working-directory: apps/tui
