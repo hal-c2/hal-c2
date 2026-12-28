@@ -810,6 +810,7 @@ describe("Cursor over ACP", () => {
       await interrupt("a pig, wait");
       await say("in verse");
       expect(sent()[2]).toMatch(/a dog, wait[\s\S]*a pig, wait[\s\S]*\n\nin verse$/);
+      expect(String(sent()[2]).match(/was interrupted/g)).toHaveLength(1);
     });
 
     it("waits out a compaction, and follows a slash command", async () => {

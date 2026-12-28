@@ -584,8 +584,10 @@ export function makeCursorAcp(input: {
     // A compaction carries nothing: the interrupted request waits for the next message.
     const said = compacting ? "/compress" : withInterrupted(asked, current.interrupted);
     const message: string | SDKUserMessage = images.length === 0 ? said : { text: said, images };
+    // The requests themselves are kept, so a row of interrupted ones is introduced once.
+    const requests = [current.interrupted, asked].filter(Boolean).join("\n\n");
     const keepInterrupted = () => {
-      if (!compacting) current.interrupted = said;
+      if (!compacting) current.interrupted = requests;
     };
     const notify = (target: string, update: object) =>
       write({
