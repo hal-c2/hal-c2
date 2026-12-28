@@ -121,6 +121,8 @@ Settings › General to arrange the active list yourself.
 Choose **Settle thread** from its menu to move finished work out of the active list
 without deleting the conversation. **Un-settle thread** restores it to active work
 and prevents automatic settlement until new activity resumes the usual rules.
+On a phone or tablet, you can also swipe a thread sideways to settle or snooze it.
+Swipe all the way across to settle it at once, or to bring back a settled or snoozed thread.
 Manually settling an idle thread dismisses unanswered async questions without
 sending an answer or restarting the agent.
 

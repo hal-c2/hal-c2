@@ -132,7 +132,7 @@ pub(super) fn entry(world: &World, id: &str) -> Option<ObjectId> {
 }
 
 /// Where `item`'s middle is in the window.
-fn middle(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
+pub(super) fn middle(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
     use ljos::prelude::Value;
     let engine = world.engine();
     let half = |name: &str| engine.read_by_name(item, name).to_number() / 2.0;

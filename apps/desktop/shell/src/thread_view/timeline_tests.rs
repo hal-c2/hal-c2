@@ -383,6 +383,29 @@ fn a_working_thread_counts_its_time() {
     assert_eq!(w.tl.working_label(), "");
 }
 
+#[test]
+fn the_phone_knows_while_the_agent_compacts() {
+    let mut world = World::new();
+    world.tl.set_phone(true);
+    world.open();
+    world.start_run(Some(30), "running");
+    world.add_command(1, "completed");
+    assert!(!world.tl.compacting());
+    let id = world.add_item("compaction", json!({"status": "running"}));
+    assert!(world.tl.compacting());
+    // A message steered in after it does not end it.
+    world.add_item("user_message", json!({"text": "And the tax"}));
+    assert!(world.tl.compacting());
+    let out = world.set("turn-item", &id, json!({"status": "completed"}));
+    assert!(!world.tl.compacting());
+    assert!(out.iter().any(|out| matches!(out, Out::WorkingChanged)));
+    // One left running by a turn that ended is over with it.
+    world.add_item("compaction", json!({"status": "running"}));
+    assert!(world.tl.compacting());
+    world.settle("completed", 60);
+    assert!(!world.tl.compacting());
+}
+
 // streaming.feature: "A finished turn folds its tool calls" and "A folded
 // turn can be opened and closed again".
 #[test]

@@ -13,7 +13,8 @@ Rectangle {
 
     objectName: "archivedThreads"
 
-    // Under a finger its buttons are a finger high.
+    // Under a finger its buttons are a finger high, and a long press on a
+    // thread offers them too.
     property bool touch: false
 
     readonly property var model: Shell.state.archivedThreads ?? null
@@ -111,6 +112,19 @@ Rectangle {
                                 Layout.fillWidth: true
                                 implicitWidth: rowLines.implicitWidth
                                 implicitHeight: rowLines.implicitHeight
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: modelData.title
+
+                                TapHandler {
+                                    enabled: page.touch && !row.modelData.busy
+                                    acceptedDevices: PointerDevice.TouchScreen
+                                    onLongPressed: Shell.dispatch("archivedThreads.menu", {
+                                        environmentId: row.modelData.environmentId,
+                                        threadId: row.modelData.threadId,
+                                        x: point.scenePosition.x,
+                                        y: point.scenePosition.y
+                                    })
+                                }
 
                                 ColumnLayout {
                                     id: rowLines

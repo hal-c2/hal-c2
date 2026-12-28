@@ -1237,7 +1237,7 @@ Feature: Editing the draft
     Then the composer renders them with the same ligatures used in sent messages
   # Upstream #27280: pasting text with Windows CRLF or bare CR line endings collapsed blank lines
   # and landed the caret before the pasted text.
-  @backlog @shared @priority-high
+  @shared @backlog-mobile @backlog-tui @priority-high
   Scenario Outline: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end
     Given the composer is empty
     When the user pastes text containing "<ending>" line endings and a blank line between two paragraphs
@@ -1304,7 +1304,7 @@ Feature: Editing the draft
     Then the draft stays intact and the user is asked to stash again after compression
 
   # Upstream #36285: a new line after closed formatting starts plain.
-  @backlog @shared @priority-high
+  @shared @backlog-mobile @backlog-tui @priority-high
   Scenario: A new line after closed formatting starts plain
     Given the user just closed inline code or bold text
     When the user presses Shift+Return and types more text
@@ -1318,7 +1318,7 @@ Feature: Editing the draft
     Then the keyboard stays hidden
 
   # Upstream #36363: pasted links and paths keep literal underscores.
-  @backlog @shared @priority-high
+  @shared @backlog-mobile @backlog-tui @priority-high
   Scenario: Pasted links and paths keep literal underscores
     Given the user pastes a URL and path containing paired underscores
     When the user reopens the draft

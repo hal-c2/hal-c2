@@ -26,9 +26,10 @@ Rectangle {
     // it off.
     property bool offersAddProject: true
     // A list that may be under a finger (a phone's, a tablet's): a finger
-    // dragging a row scrolls the list instead of arranging the row, and its
-    // long press opens the row's menu, which holds every row action and Move
-    // up and Move down. A mouse or trackpad arranges rows as ever.
+    // dragging a row scrolls the list instead of arranging the row, sideways
+    // uncovers the row's actions, and its long press opens the row's menu,
+    // which holds every row action and Move up and Move down. A mouse or
+    // trackpad arranges rows as ever.
     property bool touchRows: false
     // How the rows draw (LayoutController's sidebarMode): "full" two-line
     // rows, "slim" one line each (the slim setting a shell may pick), or
@@ -686,6 +687,13 @@ Rectangle {
             // more", an archived thread) hands the cursor to the row that
             // takes its place, or the one before it at the end of the list.
             property int cursorAt: -1
+            // The row a finger pulled open, by row key; scrolling closes it.
+            property string swipedKey: ""
+            onMovingChanged: {
+                if (moving) {
+                    swipedKey = "";
+                }
+            }
             onCursorIndexChanged: {
                 if (cursorIndex >= 0) {
                     cursorAt = cursorIndex;
@@ -1238,6 +1246,14 @@ Rectangle {
                         section: entry.modelData.section
                         focused: entry.focused
                         touch: sidebar.touchRows
+                        swipeOpen: list.swipedKey.length > 0 && list.swipedKey === entry.modelData.rowKey
+                        listAtRest: !list.moving
+                        onSwipeOpened: list.swipedKey = entry.modelData.rowKey
+                        onSwipeClosed: {
+                            if (swipeOpen) {
+                                list.swipedKey = "";
+                            }
+                        }
                         item: entry.kind === "draft" ? {
                             title: entry.thread.label,
                             state: "",
@@ -1300,6 +1316,9 @@ Rectangle {
                             key: entry.thread.key
                         })
                         onUnsettleRequested: Shell.dispatch("thread.unsettle", {
+                            key: entry.thread.key
+                        })
+                        onArchiveRequested: Shell.dispatch("thread.archive", {
                             key: entry.thread.key
                         })
                         onUnpinRequested: Shell.dispatch("thread.unpin", {

@@ -224,6 +224,7 @@ defmodule HalC2.Application do
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,
+      HalC2.Drives,
       HalC2.StoreSpace,
       HalC2.Store.Compactor,
       HalC2.Orchestration.IdleSessions,

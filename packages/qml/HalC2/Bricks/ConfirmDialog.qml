@@ -33,11 +33,10 @@ Dialog {
     padding: Theme.space.lg
     closePolicy: Popup.CloseOnEscape
 
-    // A popup closes itself on Escape only; a phone's Back says no to this one.
-    Shortcut {
-        sequences: ["Back"]
-        enabled: dialog.opened
-        onActivated: dialog.reject()
+    // A popup closes itself on Escape only; a phone's back says no to this one.
+    SystemBack {
+        active: dialog.opened
+        onInvoked: dialog.reject()
     }
     title: question?.title ?? ""
     onQuestionChanged: question !== null ? open() : close()

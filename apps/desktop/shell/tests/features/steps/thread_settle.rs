@@ -1,12 +1,17 @@
-//! What a settled thread says when it is open, un-settling it from there,
+//! What a settled, snoozed or just woken thread says when it is open
+//! (threads/snooze.feature for the last two), un-settling it from there,
 //! settling dismissing the agent's background questions, and turning a
 //! thread's auto-settle off and on from its menu
 //! (features/threads/settle.feature). The fake MC's rows follow the
 //! commands (thread_menu's projection). desktop-qt's ThreadSettleSteps.cpp.
 
+use std::rc::Rc;
+
+use chrono::{Duration, SecondsFormat};
 use serde_json::{Value, json};
 
-use super::thread_menu::{id_in, key_of, section_of, update_row};
+use super::thread_list::{snooze_until_tomorrow, wait_for_section, weekday_at, woke_unseen};
+use super::thread_menu::{id_in, key_of, project_thread_commands, section_of, update_row};
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::world::World;
@@ -45,6 +50,25 @@ fn wait_for_notice(world: &mut World, key: &str) -> Outcome {
         |w| {
             format!(
                 "the open thread to say it is settled; it says {}",
+                show(&notice(w))
+            )
+        },
+    )
+}
+
+/// The open thread says `title`, and under it `description`.
+fn expect_notice(world: &mut World, title: &str, description: &str, action: &str) -> Outcome {
+    world.wait_for_with(
+        |w| {
+            let now = notice(w);
+            text(&now["threadKey"]) == text(&w.state("route")["threadKey"])
+                && text(&now["title"]) == title
+                && text(&now["description"]) == description
+                && text(&now["actionLabel"]) == action
+        },
+        |w| {
+            format!(
+                "the open thread to say \"{title}\"; it says {}",
                 show(&notice(w))
             )
         },
@@ -119,14 +143,30 @@ fn auto_settle_is(world: &mut World, key: &str, on: bool) -> Outcome {
     Ok(())
 }
 
+/// How the user reaches the notice's action where the scenario has it on
+/// screen (the phone's tap); dispatched as the brick does otherwise.
+#[derive(Default)]
+pub struct NoticeAction(pub Option<fn(&mut World) -> Outcome>);
+
 /// theme.rs's "the user chooses …", when the choice is the open thread's
-/// notice action (Un-settle).
+/// notice action (Un-settle, Wake now, Dismiss).
 pub fn thread_notice_chooses(world: &mut World, choice: &str) -> Outcome<bool> {
     let now = notice(world);
     if now.is_null() || text(&now["actionLabel"]) != choice {
         return Ok(false);
     }
-    world.dispatch("threadNotice.unsettle", json!({}))?;
+    if let Some(tap) = world.part::<NoticeAction>().0 {
+        tap(world)?;
+    } else {
+        let action = match text(&now["kind"]).as_str() {
+            "stop" => "forceStop",
+            "background" => "stop",
+            "snoozed" => "wake",
+            "woke" => "dismissWoke",
+            _ => "unsettle",
+        };
+        world.dispatch(&format!("threadNotice.{action}"), json!({}))?;
+    }
     world.sync()?;
     Ok(true)
 }
@@ -229,6 +269,155 @@ pub fn register(steps: &mut Steps) {
             );
         }
         Ok(())
+    });
+
+    // A snoozed thread, and one that woke (features/threads/snooze.feature).
+    steps.step(
+        &format!("the thread says {Q} and that sending a message wakes it"),
+        |world, c, _| expect_notice(world, &c[0], "Send a message to wake it", "Wake now"),
+    );
+    steps.step(
+        &format!("the user has opened {Q}, which is snoozed until tomorrow"),
+        |world, c, _| {
+            project_thread_commands(world);
+            snooze_until_tomorrow(world, &c[0])?;
+            let key = key_of(world, &c[0])?;
+            open(world, &key)?;
+            wait_for_notice(world, &key)
+        },
+    );
+    steps.step(
+        &format!("the user has opened {Q}, which is snoozed until (\\w+day) (\\d+):(\\d+)"),
+        |world, c, _| {
+            project_thread_commands(world);
+            let key = key_of(world, &c[0])?;
+            let until = weekday_at(&c[1], &c[2], &c[3]);
+            let since = world.now() - Duration::hours(1);
+            expect!(until > world.now(), "{until} has passed");
+            update_row(world, id_in(&key), |row| {
+                row.insert(
+                    "snoozedUntil".into(),
+                    json!(until.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+                row.insert(
+                    "snoozedAt".into(),
+                    json!(since.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            })?;
+            open(world, &key)?;
+            wait_for_notice(world, &key)
+        },
+    );
+    steps.step("it is (\\w+day) (\\d+):(\\d+)", |world, c, _| {
+        world.set_time(weekday_at(&c[0], &c[1], &c[2]));
+        world.sync()
+    });
+    steps.step(
+        &format!("the thread says {Q} instead of {Q}"),
+        |world, c, _| {
+            expect_notice(world, &c[0], "Send a message to continue", "Dismiss")?;
+            let said = show(&notice(world));
+            expect!(!said.contains(&c[1]), "the thread says {said}");
+            Ok(())
+        },
+    );
+    steps.step("the environment rejects the wake", |world, _, _| {
+        world.mc.refusals.insert(
+            "thread.unsnooze".into(),
+            "The thread cannot be woken".into(),
+        );
+        Ok(())
+    });
+    steps.step(&format!("{Q} stays snoozed"), |world, c, _| {
+        world.sync()?;
+        wait_for_section(world, &c[0], "snoozed")?;
+        let key = key_of(world, &c[0])?;
+        let now = notice(world);
+        expect!(
+            text(&now["threadKey"]) == key && text(&now["actionLabel"]) == "Wake now",
+            "the thread says {}",
+            show(&now)
+        );
+        Ok(())
+    });
+    steps.step(
+        &format!("{Q} woke from a snooze and the user has not seen it since"),
+        |world, c, _| woke_unseen(world, &c[0]),
+    );
+    steps.step(&format!("the user is shown {Q}"), |world, c, _| {
+        let key = key_of(world, &c[0])?;
+        open(world, &key)
+    });
+    steps.step(
+        &format!("the thread says {Q} and to send a message to continue"),
+        |world, c, _| expect_notice(world, &c[0], "Send a message to continue", "Dismiss"),
+    );
+    steps.step("the user dismisses that notice", |world, _, _| {
+        let chosen = thread_notice_chooses(world, "Dismiss")?;
+        expect!(chosen, "the thread says {}", show(&notice(world)));
+        Ok(())
+    });
+    steps.step(
+        &format!("{Q} is no longer marked as woke in the thread list either"),
+        |world, c, _| {
+            let key = key_of(world, &c[0])?;
+            world.wait_for_with(
+                |w| {
+                    notice(w).is_null()
+                        && row_of(w, &key).is_some_and(|row| !row["wokeAt"].is_string())
+                },
+                |w| {
+                    format!(
+                        "the wake to be seen; the thread says {} and the row is {}",
+                        show(&notice(w)),
+                        show(&row_of(w, &key).unwrap_or(Value::Null))
+                    )
+                },
+            )
+        },
+    );
+    steps.step(&format!("{Q} says it woke from a snooze"), |world, c, _| {
+        woke_unseen(world, &c[0])?;
+        let key = key_of(world, &c[0])?;
+        open(world, &key)?;
+        expect_notice(
+            world,
+            "Thread woke from snooze",
+            "Send a message to continue",
+            "Dismiss",
+        )
+    });
+    steps.step(
+        &format!("the user sends a message in {Q}"),
+        |world, c, _| {
+            // A message ends the thread's snooze, as the MC's does
+            // (features/threads/snooze.feature, "@mc").
+            let id = id_in(&key_of(world, &c[0])?).to_owned();
+            world.mc.effects.push(Rc::new(move |mc, command| {
+                if text(&command["type"]) != "message.dispatch" || text(&command["threadId"]) != id
+                {
+                    return;
+                }
+                let Some(row) = mc.threads.get_mut(&id).and_then(Value::as_object_mut) else {
+                    return;
+                };
+                row.remove("snoozedUntil");
+                row.remove("snoozedAt");
+                let row = Value::Object(row.clone());
+                mc.send_row(&id, &row);
+            }));
+            world.dispatch(
+                "composer.submit",
+                json!({"text": "Carry on", "intent": "foreground"}),
+            )?;
+            world.sync()
+        },
+    );
+    steps.step("the woke notice is gone", |world, _, _| {
+        world.wait_for_with(
+            |w| notice(w).is_null(),
+            |w| format!("the woke notice to go; it says {}", show(&notice(w))),
+        )
     });
 
     // Questions the agent is waiting on.

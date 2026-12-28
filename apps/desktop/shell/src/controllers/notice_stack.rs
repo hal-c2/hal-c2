@@ -4,7 +4,7 @@
 //! ComposerBannerStack): the thread's error, a usage limit with its
 //! recovery actions and what its provider says when it cannot run stay
 //! in front of the answer to "/usage-limits" and of what the agent is
-//! doing (background work, then a settled thread). The bricks draw
+//! doing (background work, then a settled, snoozed or woken thread). The bricks draw
 //! only the front one while the stack is collapsed; asking for the
 //! other notices draws them all, and Escape (or going to another
 //! thread, or the stack shrinking to one) collapses it again.
@@ -74,7 +74,7 @@ impl NoticeStack {
         let notice = state("threadNotice");
         match notice.get("kind").and_then(Json::as_str) {
             Some("background" | "stop") => order.push("activity"),
-            Some("settled") => order.push("settled"),
+            Some("settled" | "snoozed" | "woke") => order.push("settled"),
             _ => {}
         }
         order

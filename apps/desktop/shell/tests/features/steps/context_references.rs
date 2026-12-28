@@ -21,8 +21,9 @@ use crate::steps::composer_brick::{
 };
 use crate::steps::composer_picker::model_picker_shown_open;
 use crate::steps::fake_files::fake_files;
+use crate::steps::markdown;
 use crate::steps::settings::{fake_config, publish_providers};
-use crate::steps::stream::THREAD;
+use crate::steps::stream::{THREAD, set, start_run};
 use crate::steps::turn::open_turn_thread;
 use crate::world::World;
 use crate::{expect, fail};
@@ -944,6 +945,63 @@ pub fn register(steps: &mut Steps) {
                 count > 1 && at == expected,
                 "row {at} of {count} is highlighted"
             );
+            Ok(())
+        },
+    );
+    // A file whose name is Markdown punctuation (#31593).
+    steps.step(&format!("the draft mentions {Q}"), |world, c, _| {
+        open_turn_thread(world)?;
+        let path = c[0].clone();
+        fake_files(&mut world.mc)
+            .files
+            .insert(path.clone(), String::new());
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        type_text(world, &format!("look at @{name}"))?;
+        let wanted = path.clone();
+        let found = wait_for_offered(
+            world,
+            |item| name_of(item) == wanted,
+            &format!("\"{path}\" to be offered"),
+        )?;
+        choose(world, &id_of(&found))
+    });
+    steps.step("the user sends it", |world, _, _| {
+        settle_composer(world)?;
+        let typed = draft_text(world);
+        world.dispatch(
+            "composer.submit",
+            json!({"text": typed, "intent": "foreground"}),
+        )?;
+        world.sync()?;
+        let sent: Vec<Value> = world
+            .mc
+            .commands
+            .iter()
+            .filter(|command| command["type"] == json!("message.dispatch"))
+            .cloned()
+            .collect();
+        expect!(sent.len() == 1, "the MC has {}", world.describe_commands());
+        let words = text(&sent[0]["text"]);
+        // What the MC takes comes back as the user's message in the thread.
+        let run = start_run(world, 60, "completed")?;
+        set(
+            world,
+            "turn-item",
+            &format!("message:{run}"),
+            json!({"text": words}),
+        )
+    });
+    steps.step(
+        &format!("the message shows one file reference labelled {Q} without extra emphasized text"),
+        |world, c, _| {
+            let (brick, edit) = markdown::last_user_message(world)?;
+            let shown = markdown::readable(&markdown::plain(world, edit)?);
+            expect!(
+                shown.trim_end() == format!("look at {}", c[0]),
+                "the message reads \"{shown}\""
+            );
+            let (link, _) = markdown::link_at(world, brick, edit, &c[0])?;
+            expect!(!link.is_empty(), "\"{}\" is not a link", c[0]);
             Ok(())
         },
     );
