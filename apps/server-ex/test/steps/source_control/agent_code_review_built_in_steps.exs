@@ -208,11 +208,14 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
 
   step "the user's {word} has an API key, an argument and a variable of its own in Settings",
        %{args: [agent]} = context do
+    clean_machine(context)
+    context = users_machine(context)
     driver = World.instance(agent)
 
     asked = %{
       "secret" => @secret,
       "home_variable" => "XDG_CONFIG_HOME",
+      "paths" => Enum.map(@settings, &Path.join(context.home, &1)),
       "variables" => ~w(MY_SECRET OPENCODE_CONFIG_CONTENT)
     }
 
