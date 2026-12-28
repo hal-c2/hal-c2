@@ -12,6 +12,7 @@
 use chrono::Duration;
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::threads::ThreadStore;
+use ljos::item::{KeyEvent, key};
 use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
@@ -1302,7 +1303,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "pressing it with the keyboard returns to the end",
         |world, _, _| {
+            // A button is pressed once Space comes up again.
             press(world, "space")?;
+            world.key(&KeyEvent::release(key::SPACE))?;
             wait_at_end(world)?;
             let brick = timeline_brick(world)?;
             world.wait_for("\"Scroll to end\" to go", move |w| {

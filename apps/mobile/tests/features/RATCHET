@@ -1375,6 +1375,27 @@ timeline/approvals-and-questions.feature: The user answers an approval request [
 timeline/approvals-and-questions.feature: The user answers the agent's question [one answer, "SQLite", "SQLite"]
 timeline/approvals-and-questions.feature: The user answers the agent's question [several answers, "Postgres" and "MySQL", "Postgres" and "MySQL"]
 timeline/approvals-and-questions.feature: The user writes their own answer
+timeline/markdown.feature: A GitHub alert shows its kind [CAUTION, Caution]
+timeline/markdown.feature: A GitHub alert shows its kind [IMPORTANT, Important]
+timeline/markdown.feature: A GitHub alert shows its kind [NOTE, Note]
+timeline/markdown.feature: A GitHub alert shows its kind [TIP, Tip]
+timeline/markdown.feature: A GitHub alert shows its kind [WARNING, Warning]
+timeline/markdown.feature: A Mermaid diagram being written is drawn once it is finished
+timeline/markdown.feature: A Mermaid diagram in a reply is drawn
+timeline/markdown.feature: A Mermaid diagram that cannot be drawn shows its source and says why
+timeline/markdown.feature: A bare address with a port or a one-word host in a reply is one link [http://devbox:3000/api]
+timeline/markdown.feature: A bare address with a port or a one-word host in a reply is one link [http://localhost:5173]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://example.com/a_b_]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://example.com/foo_]
+timeline/markdown.feature: A bare web address in a reply keeps a trailing underscore or tilde [https://localhost/a~]
+timeline/markdown.feature: A code block is coloured only when its fence names a language [, as plain text]
+timeline/markdown.feature: A code block is coloured only when its fence names a language [exs, coloured as Elixir]
+timeline/markdown.feature: A code block is coloured only when its fence names a language [klingon, as plain text]
+timeline/markdown.feature: A code block is coloured only when its fence names a language [py, coloured as Python]
+timeline/markdown.feature: A code block is coloured only when its fence names a language [qml, coloured as QML]
+timeline/markdown.feature: A code block is coloured only when its fence names a language [ts, coloured as TypeScript]
+timeline/markdown.feature: A code block is shown as code while it is written
+timeline/markdown.feature: A code block still being written keeps the colours of its finished lines
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [#install, not a file link]
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/Users/me/shop/src/cart.ts, a file link]
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/etc/hosts, a file link]
@@ -1385,6 +1406,40 @@ timeline/markdown.feature: A link in a reply is a file only when its destination
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [file://build-box/share/out.log, not a file link]
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [https://example.com/cart.ts, not a file link]
 timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [mailto:dev@example.com, not a file link]
+timeline/markdown.feature: A link to a script is not a link
+timeline/markdown.feature: A network path outside the project is never looked up [embeds an image from, \\\\attacker.test\share\cat.jpg, the image is blocked]
+timeline/markdown.feature: A network path outside the project is never looked up [embeds an image from, file://attacker.test/share/cat.jpg, the image is blocked]
+timeline/markdown.feature: A network path outside the project is never looked up [links to, //attacker.test/share/notes.md, it is not a file link and nothing is read]
+timeline/markdown.feature: A network path outside the project is never looked up [links to, /\\attacker.test\share\notes.md, it is not a file link and nothing is read]
+timeline/markdown.feature: A reply being written keeps what is already shown
+timeline/markdown.feature: A reply shows its formatting
+timeline/markdown.feature: A table right under a line of text is shown as a table [at the top level]
+timeline/markdown.feature: A table right under a line of text is shown as a table [inside a list item]
+timeline/markdown.feature: A table right under a line of text is shown as a table [inside a quote]
+timeline/markdown.feature: A table's rows grow to fit their wrapped cells
+timeline/markdown.feature: A user message keeps its line breaks
+timeline/markdown.feature: An image alone on its line is shown below its label
+timeline/markdown.feature: An image inside a sentence stays in the sentence
+timeline/markdown.feature: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
+timeline/markdown.feature: Character references in a reply are shown as their characters
+timeline/markdown.feature: Code follows the theme without being read again
+timeline/markdown.feature: Inline code stays whole and reads as written
+timeline/markdown.feature: Line wrap in a code block can be turned off and on
+timeline/markdown.feature: Markup in a message is shown as it was written
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [http://localhost:3000, ,]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, ...]
+timeline/markdown.feature: Punctuation after a bare web address stays outside the link [https://example.com/a, .]
+timeline/markdown.feature: Single tildes survive in sent paths
+timeline/markdown.feature: Streamed replies keep updating after a line that starts with inline triple-backtick code
+timeline/markdown.feature: Table cells can be collapsed and expanded
+timeline/markdown.feature: The user copies a code block
+timeline/markdown.feature: The user copies a table [CSV]
+timeline/markdown.feature: The user copies a table [Markdown]
+timeline/markdown.feature: Windows Markdown link and image destinations keep path separators beside ampersands
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [A \*literal\* star, A *literal* star]
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [Look in C:\Users\me\.t3\data, Look in C:\Users\me\.t3\data]
+timeline/markdown.feature: Windows paths in a message's text keep their backslashes [Open C:\a\_b, Open C:\a\_b]
+timeline/markdown.feature: Windows paths stay intact in links and images
 timeline/plans-and-subagents.feature: A background tool with no title stays listed
 timeline/plans-and-subagents.feature: A delegated task's result shows as a notification, not a message of the user's
 timeline/plans-and-subagents.feature: A finished subagent shows its result, a working one its latest progress
