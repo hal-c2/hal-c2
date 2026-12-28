@@ -36,7 +36,7 @@ Item {
         run: row.run
         onMouseDown: (mouse) => row.click(body.at(mouse))
         // Over a row of an unwrapped code block, the horizontal wheel (or Shift with the vertical
-        // one) pans the block; any other wheel is left to scroll the timeline.
+        // one) pans the block. The timeline takes the wheel from there (Timeline.qml's column).
         onMouseScroll: (mouse) => {
             if (!mouse.scroll) return
             const d = mouse.scroll.direction
@@ -45,7 +45,6 @@ Item {
             const key = by === 0 ? null : body.at(mouse)?.pan
             if (!key) return
             Shell.dispatch("timeline.code.pan", { key, by })
-            mouse.accepted = true
         }
     }
     Image {

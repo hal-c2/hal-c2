@@ -175,6 +175,17 @@ ScrollView {
         alignSelf: "center"
         width: scroller.timeline.width
 
+        // A sideways swipe across a table or code block drifts a row up or down now and then.
+        // That is no scroll of the timeline, which would stop following the reply over it.
+        property real sidewaysAt: 0
+        onMouseScroll: (mouse) => {
+            if (!mouse.scroll) return
+            const d = mouse.scroll.direction
+            const sideways = d === "left" || d === "right" || mouse.modifiers.shift
+            if (sideways) sidewaysAt = Date.now()
+            if (sideways || Date.now() - sidewaysAt < 200) mouse.accepted = true
+        }
+
         KeyedRepeater {
             model: scroller.timeline.items
             delegate: Item {
