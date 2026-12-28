@@ -146,7 +146,10 @@ async function clickOffered(ctx: OthersWorld, offer: string): Promise<void> {
 /** The message under its line, whole. */
 async function expectOpened(ctx: OthersWorld): Promise<string> {
   const { id, text, name } = ctx.sent!;
-  expect(linesOf(messageItem(ctx, id)).slice(0, 1)).toEqual([`▾ ${name}`]);
+  const lines = linesOf(messageItem(ctx, id));
+  expect(lines.slice(0, 1)).toEqual([`▾ ${name}`]);
+  // Its line says who sent it, and nothing else does.
+  expect(lines.filter((line) => /↩ from|Sent by/.test(line))).toEqual([]);
   const screen = await snapshot(ctx);
   for (const line of text.split("\n")) expect(screen).toContain(line);
   return screen;

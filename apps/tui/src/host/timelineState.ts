@@ -1638,12 +1638,13 @@ function pushFoldable(
       : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    // A message HAL-C2 sent the agent itself says so.
-    const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2
-      ? queued
-        ? "Sent by HAL-C2"
-        : "↩ from HAL-C2"
-      : null;
+    // A message HAL-C2 sent the agent itself says so; an automation's is named by its line.
+    const byHalC2 =
+      !other && (message as { sentByHalC2?: boolean }).sentByHalC2
+        ? queued
+          ? "Sent by HAL-C2"
+          : "↩ from HAL-C2"
+        : null;
     const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
     const steer = message as { steerPending?: boolean; steerWaiting?: boolean };
