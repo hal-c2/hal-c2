@@ -2063,7 +2063,11 @@ defmodule HalC2.Orchestration do
   defp response(_thread_id, %{"feedback" => feedback}),
     do: {:ok, %{"decision" => "decline", "feedback" => String.trim(feedback)}}
 
-  defp response(_thread_id, command), do: {:ok, %{"decision" => command["decision"] || "decline"}}
+  # An agent's decision (`"byAgent"`) says so: it is not the user's to allow more by.
+  defp response(_thread_id, command) do
+    decided = %{"decision" => command["decision"] || "decline"}
+    {:ok, if(command["byAgent"] == true, do: Map.put(decided, "byAgent", true), else: decided)}
+  end
 
   defp release_answers(by_question, claimed) do
     for {question, copies} <- claimed,
@@ -4881,9 +4885,12 @@ defmodule HalC2.Orchestration do
   # The thread's access changed. The next turn starts with it from the thread record; a
   # runtime that can change a running turn's access (`set_runtime_mode/2`, which must
   # not block) is told now, so the user's switch is not ignored until the turn ends. So is
-  # an idle Muse, whose next turn may be one it starts by itself.
+  # an idle Muse, whose next turn may be one it starts by itself, and an idle Codex, whose
+  # session keeps what the user always allowed in the mode they leave.
   defp runtime_mode_changed(thread_id, mode) do
-    for runtime <- Enum.uniq([active_runtime(thread_id, nil), HalC2.Muse.ThreadRuntime]),
+    idle_too = [HalC2.Muse.ThreadRuntime, HalC2.Codex.ThreadRuntime]
+
+    for runtime <- Enum.uniq([active_runtime(thread_id, nil) | idle_too]),
         runtime && Code.ensure_loaded?(runtime) &&
           function_exported?(runtime, :set_runtime_mode, 2),
         do: runtime.set_runtime_mode(thread_id, mode)
