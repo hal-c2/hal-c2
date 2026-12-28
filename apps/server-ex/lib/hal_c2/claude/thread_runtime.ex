@@ -3008,6 +3008,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp start_session(state, turn) do
     connectors = mcp_connectors(state, turn)
+    moved = moved_source(turn)
 
     trusted =
       if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
@@ -3028,9 +3029,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       strict_mcp: strict_mcp(turn),
       title: title(state.thread_id),
       permission_mode: permission_mode(turn),
-      resume: moved_source(turn) || fork_or(turn, :thread, turn.native_thread_id),
+      resume: moved || fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, resume_at(turn)),
-      fork_session: Map.get(turn, :fork) != nil,
+      fork_session: Map.get(turn, :fork) != nil or moved != nil,
       partial_messages: true,
       stop_hook: true,
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
@@ -3079,6 +3080,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        # Which `claude` it is, for what its end says of it. A runtime adopted from before
        # an upgrade has none.
        |> Map.put(:started, started)
+       # The thread's session it copies, whose copy it reports as a new one (`copied/2`).
+       |> Map.put(:copies, if(moved && Map.get(turn, :fork) == nil, do: turn.native_thread_id))
        # Where it reads the project's agent files (`subagent_model/2`).
        |> Map.put(:cwd, Map.get(turn, :cwd))
        # Where it writes what its commands print (`follow_output/3`).
@@ -3311,12 +3314,16 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp fork_or(%{fork: %{} = fork}, key, _default), do: Map.fetch!(fork, key)
   defp fork_or(_turn, _key, default), do: default
 
-  # The transcript of a fork's source that ran in another folder than the fork does, as
-  # when the project moved. Claude looks a session's id up among those of the folder it
-  # runs in, and takes a transcript's path from anywhere. Nil for any other turn; a
-  # sandboxed review keeps its transcripts to itself.
-  defp moved_source(%{fork: %{thread: id} = fork} = turn)
-       when is_binary(id) and not is_map_key(fork, :carried) do
+  # The transcript of the session a turn goes on from, the thread's own or its fork's
+  # source, when that ran in another folder than the turn does, as when the project moved.
+  # Claude looks a session's id up among those of the folder it runs in, and takes a
+  # transcript's path from anywhere: it copies that one to its own folder, as a new
+  # session. Nil for any other turn; a sandboxed review keeps its transcripts to itself.
+  defp moved_source(%{fork: %{carried: _}}), do: nil
+  defp moved_source(%{fork: %{thread: id}} = turn), do: moved_transcript(turn, id)
+  defp moved_source(turn), do: moved_transcript(turn, turn.native_thread_id)
+
+  defp moved_transcript(turn, id) when is_binary(id) do
     if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true do
       path = HalC2.PortableSessions.claude_transcript(Entities.instance(turn.ids), id, turn.cwd)
       folder = HalC2.PortableSessions.claude_folder(turn.cwd)
@@ -3324,7 +3331,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  defp moved_source(_turn), do: nil
+  defp moved_transcript(_turn, _id), do: nil
 
   # --- messages ------------------------------------------------------------------
 
@@ -4165,6 +4172,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       end)
     end
 
+    state = copied(state, session_id)
     # `/clear` left what the conversation held behind with its session.
     cleared? = turn_session(state.turn) not in [nil, session_id]
     state = %{state | session_id: session_id, turn: left_session(state.turn, session_id)}
@@ -6389,45 +6397,52 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  # How an MCP tool call reads: Claude's title for it and the integration it groups
-  # under (`HalC2.Codex.ToolPresentation` gives Codex's the same fields), else a title
-  # made from its `mcp__<server>__<tool>` name. HAL-C2's own tools are named by the
+  # How an MCP tool call reads: its title and the integration it groups under
+  # (`HalC2.Codex.ToolPresentation` gives Codex's the same fields), as Claude names them,
+  # else as its `mcp__<server>__<tool>` name does. HAL-C2's own tools are named by the
   # clients.
-  defp presentation_fields(_name, %{"display_name" => title} = meta)
-       when is_binary(title) and title != "" do
-    fields = %{"title" => bounded(title, 160)}
+  defp presentation_fields(name, meta) do
+    {server, tool} = mcp_names(name)
+    fields = if title = said(meta["display_name"]) || tool, do: %{"title" => title}, else: %{}
 
-    case meta["server_display_name"] do
-      server when is_binary(server) and server != "" ->
-        server = bounded(server, 160)
+    case said(meta["server_display_name"]) || server do
+      nil ->
+        fields
 
+      server ->
         source =
           %{"key" => "mcp:#{String.downcase(server)}", "name" => server, "kind" => "integration"}
-          |> then(fn source ->
-            case http_url(meta["icon_url"]) do
-              nil -> source
-              url -> Map.put(source, "icon", %{"_tag" => "themed-logo", "logoUrl" => url})
-            end
-          end)
 
-        Map.put(fields, "toolSource", source)
+        icon = http_url(meta["icon_url"])
 
-      _ ->
-        fields
+        Map.put(
+          fields,
+          "toolSource",
+          if(icon,
+            do: Map.put(source, "icon", %{"_tag" => "themed-logo", "logoUrl" => icon}),
+            else: source
+          )
+        )
     end
   end
 
-  defp presentation_fields("mcp__" <> rest, _meta) do
+  defp said(name) when is_binary(name) and name != "", do: bounded(name, 160)
+  defp said(_name), do: nil
+
+  # The server and the tool in an MCP tool's name. A connector of the user's Claude account
+  # is `claude_ai_<name>`, which Claude's own name for it leaves out.
+  defp mcp_names("mcp__" <> rest) do
     case String.split(rest, "__", parts: 2) do
-      [server, tool] when server not in ["hal-c2", "hal_c2"] and tool != "" ->
-        %{"title" => tool |> String.replace(["_", "-"], " ") |> String.capitalize()}
+      [server, tool] when server not in ["", "hal-c2", "hal_c2"] and tool != "" ->
+        server = server |> String.replace_prefix("claude_ai_", "") |> String.replace("_", " ")
+        {said(server), tool |> String.replace(["_", "-"], " ") |> String.capitalize()}
 
       _ ->
-        %{}
+        {nil, nil}
     end
   end
 
-  defp presentation_fields(_name, _meta), do: %{}
+  defp mcp_names(_name), do: {nil, nil}
 
   # The approval item's account of why Claude asked: its reason when it says more
   # than the prompt, and in Full access which kind of check still asked
@@ -6719,6 +6734,21 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     state
   end
+
+  # A session copied to the folder the project moved to (`moved_source/1`) goes on as
+  # `session_id`, with all the one the turn resumed held. Not when the turn is a
+  # `/clear`: Claude's new session is then an empty one.
+  defp copied(%{copies: from, turn: turn} = state, session_id) when is_binary(from) do
+    copy? = turn_session(turn) == from and String.trim(turn[:text] || "") != "/clear"
+
+    %{
+      state
+      | copies: nil,
+        turn: if(copy?, do: Map.put(turn, :on_session, session_id), else: turn)
+    }
+  end
+
+  defp copied(state, _session_id), do: state
 
   # Native `/clear` goes on in a new session (Upstream #35054). Where the turn would
   # resume the conversation (`:head`, `:resumed_at`) is a message of the session it
