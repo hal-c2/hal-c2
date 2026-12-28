@@ -115,6 +115,7 @@ SettingsPage {
                 spacing: Theme.space.md
 
                 Image {
+                    objectName: "mcPluginIcon"
                     Layout.preferredWidth: 32
                     Layout.preferredHeight: 32
                     visible: card.plugin.iconUrl.length > 0

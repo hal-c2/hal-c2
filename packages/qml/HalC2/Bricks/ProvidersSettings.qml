@@ -491,6 +491,7 @@ Rectangle {
                         spacing: Theme.space.sm
 
                         Image {
+                            objectName: "registryAgentIcon"
                             Layout.preferredWidth: 20
                             Layout.preferredHeight: 20
                             visible: agentRow.modelData.iconUrl.length > 0
