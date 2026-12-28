@@ -33,8 +33,8 @@ const STARTED_AWAY: &str = "Ship it";
 const WHILE_AWAY: &str = "Shipping is next.";
 
 #[derive(Default)]
-struct Offline {
-    connections: usize,
+pub(super) struct Offline {
+    pub(super) connections: usize,
     /// Whether the Background's thread holds what the phone last saw.
     seeded: bool,
     /// Each connection check's verdict since the app went away.
@@ -42,24 +42,24 @@ struct Offline {
     watching: bool,
 }
 
-fn offline(world: &mut World) -> &mut Offline {
+pub(super) fn offline(world: &mut World) -> &mut Offline {
     world.part::<Offline>()
 }
 
-fn screen(world: &World) -> String {
+pub(super) fn screen(world: &World) -> String {
     world.texts().join(" | ")
 }
 
-fn connected(world: &World) -> bool {
+pub(super) fn connected(world: &World) -> bool {
     world.state("connection")["phase"] == "connected"
 }
 
-fn shows(world: &World, said: &str) -> bool {
+pub(super) fn shows(world: &World, said: &str) -> bool {
     world.texts().iter().any(|text| text.contains(said))
 }
 
 /// Back to home from a thread, if one is open.
-fn leave_thread(world: &mut World) -> Outcome {
+pub(super) fn leave_thread(world: &mut World) -> Outcome {
     if world.find("threadScreen").is_some() {
         world.back()?;
         world.wait_until(
@@ -70,7 +70,7 @@ fn leave_thread(world: &mut World) -> Outcome {
     Ok(())
 }
 
-fn be_in(world: &mut World, title: &str) -> Outcome {
+pub(super) fn be_in(world: &mut World, title: &str) -> Outcome {
     if shown_thread(world) != title {
         leave_thread(world)?;
         open_thread(world, title)?;
@@ -87,7 +87,7 @@ fn say(world: &mut World, id: &str, fields: serde_json::Value) -> Outcome {
 
 /// The Background's thread holds a conversation, which the phone opened
 /// and so keeps; and a second thread it lists and never opened.
-fn seed(world: &mut World) -> Outcome {
+pub(super) fn seed(world: &mut World) -> Outcome {
     // A scenario that reviewed the thread already holds a conversation the
     // phone opened; seeding another over its runs would replace it.
     if offline(world).seeded || world.phone().thread.is_empty() || super::review::reviewing(world) {
@@ -136,7 +136,7 @@ fn other_named(world: &World, label: &str) -> Option<usize> {
 
 /// The scenario's own MC is the one named, or it has no name yet and
 /// takes this one.
-fn the_main(world: &mut World, label: &str) -> Outcome {
+pub(super) fn the_main(world: &mut World, label: &str) -> Outcome {
     if world.mc.label.is_empty() {
         world.mc.label = label.to_owned();
     }
@@ -150,7 +150,7 @@ fn the_main(world: &mut World, label: &str) -> Outcome {
 
 /// The MC takes no connection and drops the one it has; the phone keeps
 /// trying on its own, not so often that the scenario is busy with it.
-fn go_down(world: &mut World) -> Outcome {
+pub(super) fn go_down(world: &mut World) -> Outcome {
     seed(world)?;
     world
         .client()
@@ -168,7 +168,7 @@ fn go_down(world: &mut World) -> Outcome {
     )
 }
 
-fn come_back(world: &mut World) -> Outcome {
+pub(super) fn come_back(world: &mut World) -> Outcome {
     let before = world.mc.connections.len();
     offline(world).connections = before;
     world.mc.start_accepting();
@@ -215,7 +215,7 @@ pub fn past_grace(world: &mut World) -> Outcome {
     )
 }
 
-fn type_into(world: &mut World, title: &str, text: &str) -> Outcome {
+pub(super) fn type_into(world: &mut World, title: &str, text: &str) -> Outcome {
     be_in(world, title)?;
     let input = editor(world)?;
     world.touch_item(input)?;

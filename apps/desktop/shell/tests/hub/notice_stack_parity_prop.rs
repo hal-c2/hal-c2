@@ -27,7 +27,7 @@ struct Model {
     limit: bool,
     provider: bool,
     usage_limits: bool,
-    /// ThreadNotice's: 0 none, 1 background, 2 settled.
+    /// ThreadNotice's: 0 none, 1 background, 2 settled, 3 snoozed, 4 woke.
     notice: u8,
     expanded: bool,
 }
@@ -49,7 +49,7 @@ impl Model {
         }
         match self.notice {
             1 => order.push("activity"),
-            2 => order.push("settled"),
+            2..=4 => order.push("settled"),
             _ => {}
         }
         order
@@ -76,7 +76,7 @@ enum Op {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        3 => (0u8..5, any::<bool>(), 0u8..3)
+        3 => (0u8..5, any::<bool>(), 0u8..5)
             .prop_map(|(which, on, notice)| Op::Show { which, on, notice }),
         1 => Just(Op::Expand),
         1 => Just(Op::Collapse),
@@ -154,12 +154,11 @@ proptest! {
                             on,
                             json!({"usageLimits": {"accounts": []}}),
                         ),
-                        _ => show(
-                            &hub,
-                            "threadNotice",
-                            on && notice > 0,
-                            json!({"kind": if notice == 1 { "background" } else { "settled" }}),
-                        ),
+                        _ => {
+                            let kinds = ["", "background", "settled", "snoozed", "woke"];
+                            let kind = kinds[usize::from(notice)];
+                            show(&hub, "threadNotice", on && notice > 0, json!({"kind": kind}));
+                        }
                     }
                 }
                 Op::Expand => {

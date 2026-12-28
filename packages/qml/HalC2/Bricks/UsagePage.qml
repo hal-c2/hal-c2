@@ -884,11 +884,10 @@ Rectangle {
         title: credit.label ? qsTr("Use %1?").arg(credit.label) : qsTr("Use a reset credit?")
         onAccepted: Shell.dispatch("usage.resetCredit", credit.label ? { key: credit.key, creditId: credit.creditId } : { key: credit.key })
 
-        // A popup closes itself on Escape only; a phone's Back closes this one.
-        Shortcut {
-            sequences: ["Back"]
-            enabled: resetDialog.opened
-            onActivated: resetDialog.reject()
+        // A popup closes itself on Escape only; a phone's back closes this one.
+        SystemBack {
+            active: resetDialog.opened
+            onInvoked: resetDialog.reject()
         }
 
         Overlay.modal: ShellScrim {

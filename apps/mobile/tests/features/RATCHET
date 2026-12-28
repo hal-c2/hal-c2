@@ -345,6 +345,43 @@ mobile/files.feature: The user switches how a file is shown [README.md, source]
 mobile/files.feature: The user switches how a file is shown [prices.csv, source]
 mobile/files.feature: The user switches how a file is shown [prices.csv, table]
 mobile/files.feature: The user toggles word wrap
+mobile/gestures.feature: A diagonal swipe opens thread actions on Android
+mobile/gestures.feature: A full swipe commits the main action
+mobile/gestures.feature: A full swipe on a settled thread un-settles it
+mobile/gestures.feature: A full swipe on a snoozed thread wakes it
+mobile/gestures.feature: A swiped row that the environment rejects comes back
+mobile/gestures.feature: An environment without settling offers archive in the long-press menu
+mobile/gestures.feature: An environment without settling offers archive instead
+mobile/gestures.feature: Archiving is refused while the agent is working
+mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the archived threads, the list of settings shows]
+mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the thread list, the phone leaves the app]
+mobile/gestures.feature: Backing out of the snooze choice leaves the thread alone
+mobile/gestures.feature: Deleting from the long-press menu asks first
+mobile/gestures.feature: Every thread's menu offers Archive
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Copy thread ID]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Delete]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, New thread on branch]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Pin]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Regenerate title]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Rename]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Settle]
+mobile/gestures.feature: Long pressing a thread offers its actions [active, Snooze]
+mobile/gestures.feature: Long pressing a thread offers its actions [pinned, Unpin]
+mobile/gestures.feature: Long pressing a thread offers its actions [settled, Un-settle]
+mobile/gestures.feature: Long pressing a thread offers its actions [snoozed, Wake thread]
+mobile/gestures.feature: Long pressing an archived thread offers to unarchive or delete it
+mobile/gestures.feature: Snoozing by swipe offers preset times [in 1 hour]
+mobile/gestures.feature: Snoozing by swipe offers preset times [in 3 hours]
+mobile/gestures.feature: Snoozing by swipe offers preset times [next week]
+mobile/gestures.feature: Snoozing by swipe offers preset times [this evening]
+mobile/gestures.feature: Snoozing by swipe offers preset times [tomorrow]
+mobile/gestures.feature: Swipes do not trigger while the list is scrolling
+mobile/gestures.feature: Swiping a thread offers the action that fits its state [active, Settle]
+mobile/gestures.feature: Swiping a thread offers the action that fits its state [settled, Un-settle]
+mobile/gestures.feature: Swiping a thread offers the action that fits its state [snoozed, Wake]
+mobile/gestures.feature: Swiping from the edge goes back to the previous screen
+mobile/gestures.feature: The long-press menu of a settled thread leaves out the moves that do not apply [settled]
+mobile/gestures.feature: The long-press menu of a settled thread leaves out the moves that do not apply [snoozed]
 mobile/home-and-thread-list.feature: A failed archive load can be tried again
 mobile/home-and-thread-list.feature: A project that is gone stops narrowing the list
 mobile/home-and-thread-list.feature: Archived threads are fetched again each time the user opens them
@@ -435,13 +472,32 @@ mobile/notifications.feature: The user turns live activity updates off and on
 mobile/notifications.feature: The user unmutes a thread
 mobile/notifications.feature: Turning off device notifications goes through the system settings
 mobile/notifications.feature: Turning on device notifications registers the phone
+mobile/offline-and-lifecycle.feature: A conversation that cannot be loaded says why
 mobile/offline-and-lifecycle.feature: A damaged record of paired environments is discarded
+mobile/offline-and-lifecycle.feature: A stop that fails can be tried again
+mobile/offline-and-lifecycle.feature: A thread deleted elsewhere is reported when it is open
+mobile/offline-and-lifecycle.feature: A thread link is not called unavailable while the phone is still loading
+mobile/offline-and-lifecycle.feature: A thread opened while its environment reconnects opens once it syncs
+mobile/offline-and-lifecycle.feature: A thread opened while reconnecting waits before calling it a failure
+mobile/offline-and-lifecycle.feature: A working agent's status offers to reconnect when the connection drops
+mobile/offline-and-lifecycle.feature: An open thread's status offers the way back from its state [is settled, Settled, Un-settle, is active again]
+mobile/offline-and-lifecycle.feature: An open thread's status offers the way back from its state [is snoozed until tomorrow, Snoozed, Wake now, is active again]
+mobile/offline-and-lifecycle.feature: An open thread's status offers the way back from its state [woke from a snooze, Woke from snooze, Dismiss, is no longer marked woke]
+mobile/offline-and-lifecycle.feature: Background work left after the turn can be seen and stopped
 mobile/offline-and-lifecycle.feature: Cached threads open without a connection
 mobile/offline-and-lifecycle.feature: Drafts are saved before the system suspends the app
 mobile/offline-and-lifecycle.feature: Environments saved by an earlier version of the app are still paired after updating
 mobile/offline-and-lifecycle.feature: Returning to the app after a longer break reconnects
 mobile/offline-and-lifecycle.feature: Returning to the app after a moment checks the connection quickly
 mobile/offline-and-lifecycle.feature: The app keeps retrying on its own
+mobile/offline-and-lifecycle.feature: The thread's status says how the connection stands ["My MacBook" refused the connection, Failed to connect to My MacBook]
+mobile/offline-and-lifecycle.feature: The thread's status says how the connection stands ["My MacBook" runs a version this app cannot use, Client not supported]
+mobile/offline-and-lifecycle.feature: The thread's status says how the connection stands [the phone has no network, You are offline]
+mobile/offline-and-lifecycle.feature: The thread's status says how the connection stands [the phone is connecting to "My MacBook", Reconnecting to My MacBook...]
+mobile/offline-and-lifecycle.feature: The thread's status says how the connection stands [the phone retries after a failed attempt, Failed to connect. Retrying My MacBook...]
+mobile/offline-and-lifecycle.feature: The thread's status says what the phone is doing while the conversation loads [the phone has no messages of "Fix checkout" yet, Loading messages...]
+mobile/offline-and-lifecycle.feature: The thread's status says what the phone is doing while the conversation loads [the phone shows cached messages while it catches up, Syncing messages...]
+mobile/offline-and-lifecycle.feature: The thread's status says when the agent is compacting the conversation
 mobile/pairing-and-environments.feature: A camera that gives no picture is explained [another app is using the camera, the camera cannot be used]
 mobile/pairing-and-environments.feature: A camera that gives no picture is explained [the device has no camera, the device has no camera]
 mobile/pairing-and-environments.feature: A camera that stops while scanning is explained
