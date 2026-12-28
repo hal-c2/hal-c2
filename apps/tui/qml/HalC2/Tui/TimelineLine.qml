@@ -1,20 +1,18 @@
 import OpenTUI
 
-// One pre-styled timeline line (a `Shell.state.timeline` item line): its text,
-// an optional right-aligned part, and the action a click dispatches. A line
-// with an `image` draws that attachment preview inline (Kitty graphics, only
-// when the host's `graphics.inlineImages` let it load) instead of text; a line
-// with `parts` is a row of them, each with its own action.
+// A run of an item's pre-styled lines (`TimelineText.runs` of `Shell.state.timeline`'s): one text
+// that finds the line, and the part of it, a click hit. A run of one line draws that line's
+// attachment preview in place of the text (Kitty graphics, only when the host's
+// `graphics.inlineImages` let it load), or its right part beside text that leaves it no room.
 //
-// Clicks act through `Qt.callLater`: one click that reaches the line more than
+// Clicks act through `Qt.callLater`: one click that reaches the run more than
 // once (nested handlers, a repeated report) coalesces into a single dispatch
 // that runs after the mouse event has been handled.
 Item {
     id: row
-    property var line: null
-    readonly property var right: line ? line.right : null
-    readonly property var image: line ? line.image : null
-    readonly property var parts: line && line.parts ? line.parts : []
+    property var run: null
+    readonly property var right: run ? run.right : null
+    readonly property var image: run ? run.image : null
 
     flexDirection: "row"
     flexShrink: 0
@@ -27,25 +25,28 @@ Item {
         if (part && part.action) Qt.callLater(row.activate, part.action, part.payload)
     }
 
-    // Over a row of an unwrapped code block, the horizontal wheel (or Shift with the vertical
-    // one) pans the block; any other wheel is left to scroll the timeline.
-    onMouseScroll: (mouse) => {
-        if (!row.line || !row.line.pan || !mouse.scroll) return
-        const d = mouse.scroll.direction
-        const shift = mouse.modifiers && mouse.modifiers.shift
-        const by = (d === "right" || (shift && d === "down")) ? 1 : ((d === "left" || (shift && d === "up")) ? -1 : 0)
-        if (by === 0) return
-        Shell.dispatch("timeline.code.pan", { key: row.line.pan, by: by })
-        mouse.accepted = true
-    }
-
-    Text {
-        visible: row.image === null && row.parts.length === 0
+    TimelineText {
+        id: body
+        visible: row.image === null
         flexGrow: 1
         flexShrink: 1
+        // A basis of its content's width is measured again no taller than the view.
+        flexBasis: 0
         wrapMode: "word"
-        text: row.line ? row.line.text : ""
-        onMouseDown: row.click(row.line)
+        run: row.run
+        onMouseDown: (mouse) => row.click(body.at(mouse))
+        // Over a row of an unwrapped code block, the horizontal wheel (or Shift with the vertical
+        // one) pans the block; any other wheel is left to scroll the timeline.
+        onMouseScroll: (mouse) => {
+            if (!mouse.scroll) return
+            const d = mouse.scroll.direction
+            const shift = mouse.modifiers && mouse.modifiers.shift
+            const by = (d === "right" || (shift && d === "down")) ? 1 : ((d === "left" || (shift && d === "up")) ? -1 : 0)
+            const key = by === 0 ? null : body.at(mouse)?.pan
+            if (!key) return
+            Shell.dispatch("timeline.code.pan", { key, by })
+            mouse.accepted = true
+        }
     }
     Image {
         objectName: row.image ? "attachmentImage-" + row.image.id : ""
@@ -56,17 +57,10 @@ Item {
         fit: "fill"
         protocol: Shell.state.graphics.protocol
         source: row.image ? row.image.source : null
-        onMouseDown: row.click(row.line)
-    }
-    Repeater {
-        model: row.parts
-        delegate: Text {
-            text: modelData.text
-            onMouseDown: row.click(modelData)
-        }
+        onMouseDown: row.click(row.run.lines[0])
     }
     Text {
-        visible: row.right !== null && row.right.action !== ""
+        visible: row.right !== null
         text: row.right ? row.right.text : ""
         onMouseDown: row.click(row.right)
     }

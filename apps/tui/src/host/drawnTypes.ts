@@ -23,8 +23,10 @@ import {
 } from "../controlCharacters.ts";
 import { undoByAction } from "./editorUndo.ts";
 import { keyedRepeater } from "./keyedRepeater.ts";
+import { timelineText } from "./timelineRuns.ts";
 
 type Guard = (renderable: Renderable) => void;
+type ItemType = new (engine: QmlEngine, typeName: string) => Item;
 
 /** Run what `name` of a renderable is set to through `clean`. */
 function cleanSet<Value>(name: string, clean: (value: Value) => Value): Guard {
@@ -176,22 +178,19 @@ const MASKABLE: ReadonlySet<string> = new Set(["TextInput", "TextField"]);
 
 /**
  * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw
- * (and an editor that undoes by action), and the app's `KeyedRepeater`.
+ * (and an editor that undoes by action), and the app's `KeyedRepeater` and `TimelineText`.
  */
 export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   // opentui-qml does not export its text types; an engine knows them by name.
   const engine = createQmlEngine();
-  const types = Object.entries(GUARDS).map(([name, guards]) => {
-    const Base = engine.getType(name) as unknown as new (
-      engine: QmlEngine,
-      typeName: string,
-    ) => Item;
-    const Drawn = class extends Base {
+  const drawn = (name: string, guards: ReadonlyArray<Guard>): ItemType => {
+    const Base = engine.getType(name) as unknown as ItemType;
+    return class extends Base {
       constructor(owner: QmlEngine, typeName: string) {
         super(owner, typeName);
         if (!MASKABLE.has(name)) return;
         this.defineProperty("masked", {
-          type: "bool",
+          type: "var",
           onChange: () => this.renderable.requestRender(),
         });
         maskWhen(this.renderable as TextareaRenderable, () => this.peek("masked") === true);
@@ -203,8 +202,14 @@ export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
         return renderable;
       }
     };
-    return [name, Drawn as unknown as QmlTypeFactory] as const;
-  });
+  };
+  const types = Object.fromEntries(
+    Object.entries(GUARDS).map(([name, guards]) => [
+      name,
+      drawn(name, guards) as unknown as QmlTypeFactory,
+    ]),
+  );
+  const TimelineText = timelineText(drawn("Text", GUARDS.Text!));
   engine.destroy();
-  return { ...Object.fromEntries(types), KeyedRepeater: keyedRepeater };
+  return { ...types, KeyedRepeater: keyedRepeater, TimelineText };
 })();

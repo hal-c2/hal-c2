@@ -15,8 +15,8 @@ import {
   rowPosition,
   sidebar,
 } from "../threadUi.ts";
-import { hostState, message } from "../threadWorld.ts";
-import { clickObject, pressKey, settle, type World } from "../world.ts";
+import { hostState, message, numberedLines } from "../threadWorld.ts";
+import { clickObject, pressKey, settle, snapshot, type World } from "../world.ts";
 
 // --- A sidebar search result -----------------------------------------------------------------
 
@@ -145,6 +145,22 @@ step("all {int} matches can be visited in order", async (ctx: FindWorld, total: 
   await expectAt(total - 1);
   await pressKey(ctx, "Up");
   await expectAt(total - 2);
+});
+
+step(
+  "only line {int} of a message of {int} lines contains {string}",
+  (ctx: FindWorld, at: number, count: number, word: string) =>
+    openSearchable(ctx, [
+      message("m1", "user", "Go on", 0),
+      message("m2", "assistant", numberedLines(count, { [at]: `Here is the ${word}.` }), 10),
+    ]),
+);
+
+step("the line with the match is on screen", async (ctx: FindWorld) => {
+  expect(findBar(ctx)).toMatchObject({ count: "1/1", error: "" });
+  const { text } = markedMatch(ctx)!;
+  await settle(ctx);
+  expect(await snapshot(ctx)).toContain(`Here is the ${text}.`);
 });
 
 step("a video has a generated failure description", async (ctx: FindWorld) => {

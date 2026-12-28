@@ -1,5 +1,6 @@
 import { clip } from "../../format.ts";
 import { plainText, type StyledText } from "../styledText.ts";
+import type { PaletteCommand } from "../paletteState.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
 
 interface Actionable {
@@ -59,13 +60,15 @@ export function createReachFeature(kit: FeatureKit): Feature {
         | undefined
     )?.items ?? [];
 
-  const shelves = () =>
+  /** The rows of the list that a click opens or folds, other than threads. */
+  const listRows = () =>
     (
       (
         kit.state.get("sidebar") as
           | {
               rows?: ReadonlyArray<{
                 kind: string;
+                key?: string;
                 section?: string;
                 title?: string;
                 expanded?: boolean;
@@ -73,7 +76,7 @@ export function createReachFeature(kit: FeatureKit): Feature {
             }
           | undefined
       )?.rows ?? []
-    ).filter((row) => row.kind === "section" || row.kind === "more");
+    ).filter(({ kind }) => kind !== "thread" && kind !== "draft");
 
   const pickTimelineAction = () => {
     const actions = timelineActions();
@@ -166,22 +169,51 @@ export function createReachFeature(kit: FeatureKit): Feature {
             },
           ]
         : []),
-      ...shelves().map((row) =>
-        row.kind === "more"
-          ? {
+      {
+        id: "reach.list",
+        title: "Go to the thread list",
+        keywords: "focus sidebar keyboard move folders",
+        action: "sidebar.list.focus",
+      },
+      ...listRows().flatMap((row): ReadonlyArray<PaletteCommand> => {
+        if (row.kind === "folder") {
+          return [
+            {
+              id: `reach.folder.${row.key}`,
+              title: `${row.expanded ? "Close" : "Open"} the folder of ${row.title}`,
+              keywords: "project threads list collapse expand",
+              action: "sidebar.folder.toggle",
+              payload: { key: row.key },
+            },
+            {
+              id: `reach.folderMenu.${row.key}`,
+              title: `Folder menu of ${row.title}…`,
+              keywords: "project context new thread copy path pin settings",
+              action: "project.folder.menu",
+              payload: { key: row.key, x: 2, y: 4 },
+            },
+          ];
+        }
+        if (row.kind === "more") {
+          return [
+            {
               id: "reach.more",
               title: "Show more settled threads",
               keywords: "shelf list",
               action: "sidebar.more",
-            }
-          : {
-              id: `reach.shelf.${row.section}`,
-              title: `${row.expanded ? "Collapse" : "Expand"} the ${String(row.title).toLowerCase()} shelf`,
-              keywords: "threads list section",
-              action: "sidebar.section.toggle",
-              payload: { section: row.section },
             },
-      ),
+          ];
+        }
+        return [
+          {
+            id: `reach.shelf.${row.section}`,
+            title: `${row.expanded ? "Collapse" : "Expand"} the ${String(row.title).toLowerCase()} shelf`,
+            keywords: "threads list section",
+            action: "sidebar.section.toggle",
+            payload: { section: row.section },
+          },
+        ];
+      }),
       {
         id: "reach.scope",
         title: "Choose which project's threads to list…",

@@ -9,7 +9,8 @@ import {
 } from "@hal-c2/client-runtime/state/thread-settled";
 
 import type { OrchestrationShellSnapshot } from "./connection.ts";
-import { resolveThreadStatus } from "./theme.ts";
+import { projectFolders } from "./host/projectCheckouts.ts";
+import { resolveProjectStatus, resolveThreadStatus, type ThreadStatus } from "./theme.ts";
 
 export const SIDEBAR_WORKING_SECTION_ID = "sidebar-v2:working";
 export const SIDEBAR_SNOOZED_SECTION_ID = "sidebar-v2:snoozed";
@@ -35,6 +36,21 @@ export type Row =
       readonly section: SidebarSection;
       readonly projectTitle: string;
       readonly timestamp: string;
+      /** The project folder it is listed in, by the folder's id; absent for one in none. */
+      readonly folder?: string;
+    }
+  | {
+      /** A project's folder, while the list is grouped by project. */
+      readonly kind: "folder";
+      /** Its first project's id. */
+      readonly id: string;
+      readonly title: string;
+      /** The project's checkouts, one per machine. */
+      readonly projectIds: ReadonlyArray<string>;
+      readonly count: number;
+      readonly expanded: boolean;
+      /** The most urgent state among its threads; null when all are at rest. */
+      readonly status: ThreadStatus | null;
     }
   | {
       readonly kind: "section";
@@ -70,8 +86,16 @@ export function isWorking(thread: OrchestrationThreadShell): boolean {
   return key === "working" || key === "waiting" || key === "connecting";
 }
 
+/** The desktop's order of pinned threads: the user's own, then the rest with the newest first. */
+function pinnedOrder(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
+  const [a, b] = [left.pinOrderKey, right.pinOrderKey];
+  if (a != null && b != null && a !== b) return a < b ? -1 : 1;
+  if ((a == null) !== (b == null)) return a == null ? 1 : -1;
+  return activeOrder(left, right);
+}
+
 /**
- * The Working section's order: the last message the user typed, newest first. A run
+ * The order of the Working section and of a project's folder: the last message the user typed, newest first. A run
  * ending or a wake is not the user's, so it moves no row. An MC that does not say which
  * messages the user typed leaves the latest message of any kind.
  */
@@ -181,6 +205,12 @@ export const inScope = (projectScopeIds: ReadonlyArray<string>, projectId: strin
  * selection still reach them. A delegated subagent's thread is listed only while it is the
  * selected one. `isListed` keeps out the threads a running plugin
  * keeps out of the list.
+ *
+ * With `closedFolders` (the projects whose folders are closed; null lists as above) the
+ * list is grouped by project instead: the pinned threads, a folder per project with its
+ * active threads, then the snoozed and settled shelves. There is no Working section. A
+ * project without active threads has a folder only while it is pinned or the list is
+ * filtered to it.
  */
 export function buildRows(
   shell: OrchestrationShellSnapshot | null,
@@ -193,6 +223,7 @@ export function buildRows(
   showSettledPluginThreads = false,
   isListed: (thread: OrchestrationThreadShell) => boolean = () => true,
   workingShelf = false,
+  closedFolders: ReadonlySet<string> | null = null,
 ): Row[] {
   if (!shell) return [];
 
@@ -212,6 +243,7 @@ export function buildRows(
     );
   });
 
+  const pinned: OrchestrationThreadShell[] = [];
   const working: OrchestrationThreadShell[] = [];
   const active: OrchestrationThreadShell[] = [];
   const snoozed: OrchestrationThreadShell[] = [];
@@ -229,13 +261,16 @@ export function buildRows(
         needle.length === 0 &&
         thread.id !== selectedThreadId;
       if (!hidden) settled.push(thread);
-    } else if (workingShelf && isWorking(thread)) {
+    } else if (closedFolders !== null && thread.pinnedAt != null) {
+      pinned.push(thread);
+    } else if (closedFolders === null && workingShelf && isWorking(thread)) {
       working.push(thread);
     } else {
       active.push(thread);
     }
   }
 
+  pinned.sort(pinnedOrder);
   working.sort(workingOrder);
   active.sort(activeOrder);
   snoozed.sort(
@@ -249,13 +284,18 @@ export function buildRows(
       left.id.localeCompare(right.id),
   );
 
-  const rowFor = (thread: OrchestrationThreadShell, section: SidebarSection): Row => ({
+  const rowFor = (
+    thread: OrchestrationThreadShell,
+    section: SidebarSection,
+    folder?: string,
+  ): Row => ({
     kind: "thread",
     id: thread.id,
     thread,
     section,
     projectTitle: projectTitleById.get(thread.projectId as string) ?? thread.projectId,
     timestamp: section === "settled" ? settledTimestamp(thread) : activityTimestamp(thread),
+    ...(folder === undefined ? {} : { folder }),
   });
 
   const rows: Row[] = [];
@@ -274,7 +314,31 @@ export function buildRows(
     const shown = sectionExpanded ? working : keepSelectedVisible([], working, selectedThreadId);
     rows.push(...shown.map((thread) => rowFor(thread, "working")));
   }
-  rows.push(...active.map((thread) => rowFor(thread, "active")));
+  if (closedFolders === null) {
+    rows.push(...active.map((thread) => rowFor(thread, "active")));
+  } else {
+    rows.push(...pinned.map((thread) => rowFor(thread, "active")));
+    const byProject = Map.groupBy(active, (thread) => thread.projectId as string);
+    const folders = projectFolders(shell.projects, (id) => inScope(projectScopeIds, id));
+    const known = new Set(folders.flatMap(({ projectIds }) => projectIds));
+    // A thread whose project the MC does not list is not lost with it.
+    for (const id of byProject.keys()) {
+      if (!known.has(id)) folders.push({ id, title: id, projectIds: [id], kept: false });
+    }
+    for (const { id, title, projectIds, kept } of folders) {
+      const threads = projectIds.flatMap((project) => byProject.get(project) ?? []);
+      threads.sort(workingOrder);
+      if (threads.length === 0 && (searchExpanded || !(kept || projectScopeIds.length > 0)))
+        continue;
+      const folderExpanded =
+        searchExpanded || !projectIds.some((project) => closedFolders.has(project));
+      const status = resolveProjectStatus(threads, now);
+      const count = threads.length;
+      rows.push({ kind: "folder", id, title, projectIds, count, expanded: folderExpanded, status });
+      const shown = folderExpanded ? threads : keepSelectedVisible([], threads, selectedThreadId);
+      rows.push(...shown.map((thread) => rowFor(thread, "active", id)));
+    }
+  }
   if (snoozed.length > 0) {
     const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_SNOOZED_SECTION_ID);
     rows.push({
@@ -321,7 +385,11 @@ export function buildRows(
 export const cardSection = (section: SidebarSection): boolean =>
   section === "active" || section === "working";
 
+/** Whether a thread is drawn as a card; one in a project's folder is a single line. */
+export const isCard = (row: { readonly section: SidebarSection; readonly folder?: string }) =>
+  row.folder === undefined && cardSection(row.section);
+
 /** Active thread cards use two content lines (title, then project and branch) plus a gap. */
 export function rowHeight(row: Row): number {
-  return row.kind === "thread" && cardSection(row.section) ? 3 : 1;
+  return row.kind === "thread" && isCard(row) ? 3 : 1;
 }

@@ -17,6 +17,7 @@ const environment = (key: string, more: Partial<KnownEnvironment> = {}): KnownEn
   machine: undefined,
   current: false,
   removable: true,
+  extendable: false,
   ...more,
 });
 const target = (key: string) => ({ environmentId: key, label: key }) as McTarget;
