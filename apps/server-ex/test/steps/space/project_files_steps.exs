@@ -171,6 +171,41 @@ defmodule HalC2.Steps.Space.ProjectFiles do
 
   # --- listing and scanning ----------------------------------------------------------
 
+  # --- an image beside the file (markdown.feature) ---------------------------------------
+
+  step "a page that is a project file holding an image beside it", context do
+    context = files(World.create_project(context, "demo"))
+    root = root(context, "demo")
+    # Only the header is real: the MC never decodes the pixels.
+    png = <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", 2::32, 2::32, 8, 6, 0, 0, 0>>
+    put(root, "docs/plan.md", "# Plan\n\n![A cat](img/a%20cat.png)\n")
+    put(root, "docs/img/a cat.png", png)
+    commit(root)
+    Map.put(context, :image_bytes, png)
+  end
+
+  step("the user opens the page", context, do: open(context, "demo", "docs/plan.md"))
+
+  step "the image is shown from the project's files", context do
+    assert {:ok, %{"spaceId" => space, "page" => page}} = context.opened
+    {:ok, %{blocks: [image]}} = Space.page(space, page["id"])
+    assert %{"kind" => "image", "text" => "A cat", "url" => url} = image
+
+    tag = "space-page-image"
+    resource = %{"_tag" => tag, "spaceId" => space, "pageId" => page["id"], "url" => url}
+    {signed, context} = World.call!(context, "assets.createUrl", %{"resource" => resource})
+    assert signed["imageDimensions"] == %{"width" => 2, "height" => 2}
+
+    target = ~c"http://127.0.0.1:#{context.mc.port}#{signed["relativeUrl"]}"
+
+    {:ok, {{_, 200, _}, headers, body}} =
+      :httpc.request(:get, {target, []}, [timeout: 5_000], body_format: :binary)
+
+    assert body == context.image_bytes
+    assert {~c"content-type", ~c"image/png"} in headers
+    context
+  end
+
   step "the user lists the Space files of {string}", %{args: [project]} = context do
     context = files(context)
     payload = %{"projectId" => World.project(context, project).id}

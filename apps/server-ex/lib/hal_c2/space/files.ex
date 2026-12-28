@@ -521,6 +521,30 @@ defmodule HalC2.Space.Files do
 
   defp no_page(id), do: {:error, :not_found, "There is no page #{id} in this Space."}
 
+  @doc """
+  Where an image's address in a page leads: `{:ok, path}`, its links followed, beside the
+  file the page is or elsewhere in its project, as Markdown on disk means it. Nothing for
+  an address of the web or of the machine, a page that is no file, or a way out of the
+  project. What is there may be anything (`HalC2.Space.ImageFile.check/1`).
+  """
+  def beside(space_id, page_id, url) do
+    with {:ok, state} <- HalC2.Space.state(space_id),
+         {:ok, page} <- Pages.fetch_live(state, page_id),
+         {:ok, file} <- file(page),
+         {:ok, relative} <- address(url),
+         do: locate(%{file | "path" => Path.join(Path.dirname(file["path"]), relative)})
+  end
+
+  # The path an address writes: percent-encoded, less its query and fragment.
+  defp address(url) do
+    path = url |> String.split(["?", "#"], parts: 2) |> hd() |> URI.decode()
+
+    if String.valid?(path) and path != "" and not String.contains?(path, <<0>>) and
+         not Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, url) and Path.type(path) == :relative,
+       do: {:ok, path},
+       else: {:error, :outside}
+  end
+
   # What a page's file says.
   defp read(%{"file" => file}) do
     with {:ok, path} <- locate(file), do: File.read(path)
