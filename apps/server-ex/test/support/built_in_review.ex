@@ -226,7 +226,7 @@ defmodule HalC2.Test.BuiltInReview do
       {:subprocess_eof, ^reader} ->
         Enum.join(acc ++ [Subprocess.stderr_tail(sub)], "\n")
     after
-      30_000 -> flunk("the sandboxed agent did not finish: #{Enum.join(acc, "\n")}")
+      2 * HalC2.Test.Wait.ms() -> flunk("the sandboxed agent did not finish: #{Enum.join(acc, "\n")}")
     end
   end
 

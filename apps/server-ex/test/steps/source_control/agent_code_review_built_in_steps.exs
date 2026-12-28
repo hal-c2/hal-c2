@@ -19,7 +19,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   alias HalC2.{AgentSandbox, ReviewSandbox, Subprocess}
   alias HalC2.Plugins.ProviderRoutes
   alias HalC2.Steps.SourceControl.AgentCodeReview, as: Review
-  alias HalC2.Test.{BuiltInReview, Dispatcher, Mc}
+  alias HalC2.Test.{BuiltInReview, Dispatcher, Mc, Wait}
   alias HalC2.Test.Mc.World
 
   @id "code-review"
@@ -160,6 +160,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
       File.write!(path, text)
     end
 
+    # The scenario commits as this user.
+    user = "[user]\nname = User\nemail = user@example.com\n"
+    File.write!(Path.join(home, ".gitconfig"), user, [:append])
     for name <- @variables, do: World.put_os_env(name, @secret)
     Map.put(context, :home, home)
   end
@@ -265,7 +268,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   # said what it found there. A review anywhere else is as it was.
   def working(%{built_in: true} = context) do
     BuiltInReview.stopped_receipts(context.thread)
-    assert_receive {:model_call, pid, %{body: %{"found" => found}} = call}, 30_000
+    assert_receive {:model_call, pid, %{body: %{"found" => found}} = call}, 2 * Wait.ms()
     assert found["in_sandbox"]
     assert %{} = binding = ReviewSandbox.binding(context.thread)
     context = Map.merge(context, %{found: found, call: call, binding: binding})
@@ -301,7 +304,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   defp stopped(%{stopped: _} = context), do: context
 
   defp stopped(%{thread: thread} = context) do
-    assert_receive {:review_stopped, ^thread, receipt}, 30_000
+    assert_receive {:review_stopped, ^thread, receipt}, 2 * Wait.ms()
     Map.put(context, :stopped, receipt)
   end
 
@@ -379,7 +382,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   step "its agent hangs up on a model call before the answer ends, and the call uses {int} tokens",
        %{args: [tokens]} = context do
     {:ok, sub} = BuiltInReview.start_mode(spec(context), context.stand_in, ["hang_up"])
-    assert_receive {:model_call, upstream, %{body: %{"parts" => true}}}, 30_000
+    assert_receive {:model_call, upstream, %{body: %{"parts" => true}}}, 2 * Wait.ms()
     assert BuiltInReview.collect(sub) =~ "hung up"
     send(upstream, {:answer, tokens})
     context
@@ -407,7 +410,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   end
 
   defp held_call do
-    assert_receive {:model_call, pid, %{body: %{"hold" => true}}}, 30_000
+    assert_receive {:model_call, pid, %{body: %{"hold" => true}}}, 2 * Wait.ms()
     pid
   end
 
@@ -427,7 +430,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     flush_ended()
     [call | open] = context.open_calls
     send(call, :answer)
-    assert_receive :gateway_call_ended, 30_000
+    assert_receive :gateway_call_ended, 2 * Wait.ms()
     %{context | open_calls: open}
   end
 
