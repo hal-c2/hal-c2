@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
-import { ClusterSocket, type ShapeFrame, withProtocol } from "./clusterSocket.ts";
+import {
+  ClusterSocket,
+  type ClusterSocketStatus,
+  type ShapeFrame,
+  withProtocol,
+} from "./clusterSocket.ts";
 
 class FakeSocket {
   readyState: WebSocket["readyState"] = 0;
@@ -28,7 +33,7 @@ class FakeSocket {
   }
 }
 
-function setup() {
+function setup(onStatus?: (status: ClusterSocketStatus) => void) {
   const sockets: FakeSocket[] = [];
   const socket = new ClusterSocket({
     url: "ws://mc/ws",
@@ -39,6 +44,7 @@ function setup() {
     },
     firstRetryMs: 10,
     pingIntervalMs: 60_000,
+    ...(onStatus ? { onStatus } : {}),
   });
   return { socket, sockets };
 }
@@ -120,6 +126,28 @@ describe("ClusterSocket", () => {
     sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
     sockets[1]!.servePart(1, 1, true, '"rows":[]}');
     expect(frames).toEqual([]);
+    socket.close();
+  });
+
+  it("gives up a socket whose MC answers nothing, and keeps one it hears from", () => {
+    vi.useFakeTimers();
+    const statuses: ClusterSocketStatus[] = [];
+    const { socket, sockets } = setup((status) => statuses.push(status));
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+    // Busy, not gone: any frame counts, and one ping missed is made up for by the next.
+    for (let round = 0; round < 5; round++) {
+      vi.advanceTimersByTime(2 * 60_000);
+      first!.serve({ t: "pong" });
+    }
+    expect(statuses).toEqual([{ connected: true, mc: "hal_c2@a" }]);
+
+    vi.advanceTimersByTime(3 * 60_000);
+    expect(statuses.at(-1)).toEqual({ connected: false, mc: "hal_c2@a", silent: true });
+    // Said once, though the socket's own close event follows.
+    expect(statuses).toHaveLength(2);
+    vi.advanceTimersByTime(10);
+    expect(sockets).toHaveLength(2);
     socket.close();
   });
 
