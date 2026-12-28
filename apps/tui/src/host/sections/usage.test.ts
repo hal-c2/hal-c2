@@ -170,7 +170,7 @@ describe("the usage page's reads", () => {
     };
     const host = {
       client: {
-        mcCall: async () => {
+        mcRead: async () => {
           reads += 1;
           return contractVersion === null
             ? { buckets: [], sources: [] }

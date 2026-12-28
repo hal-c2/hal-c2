@@ -8,6 +8,7 @@ import type {
 } from "@hal-c2/client-runtime/connection";
 import { ConnectionTransientError } from "@hal-c2/client-runtime/connection";
 import { RpcSessionFactory, type RpcSession } from "@hal-c2/client-runtime/rpc";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -21,6 +22,7 @@ import {
   connectionPhases,
   makeTuiSupervisor,
   type TuiConnectionPhase,
+  type TuiOptions,
 } from "../../src/connection.ts";
 import type { World } from "./world.ts";
 
@@ -29,6 +31,8 @@ export interface ConnectionHarness {
   readonly connects: string[];
   /** Phases the client reported to the host, in order. */
   readonly phases: TuiConnectionPhase[];
+  /** The supervisor's state now. */
+  readonly state: () => SupervisorConnectionState;
   /** Resolves once the supervisor has connected `count` times and is connected now. */
   readonly connected: (count: number) => Promise<void>;
   /** The server side of the socket goes away. */
@@ -88,8 +92,18 @@ function waiter() {
   };
 }
 
+export interface ConnectionSetup extends Partial<
+  Pick<TuiOptions, "mintSocketUrl" | "describe" | "reconnectDelay">
+> {
+  /** What the supervisor runs on, such as a clock the scenario moves (`manualClock`). */
+  readonly services?: Context.Context<never>;
+}
+
 /** Start the supervisor against the fakes; the fake client follows its phases. */
-export async function startConnection(ctx: ReconnectWorld): Promise<ConnectionHarness> {
+export async function startConnection(
+  ctx: ReconnectWorld,
+  { services, ...setup }: ConnectionSetup = {},
+): Promise<ConnectionHarness> {
   const changed = waiter();
   const connects: string[] = [];
   const phases: TuiConnectionPhase[] = [];
@@ -109,7 +123,12 @@ export async function startConnection(ctx: ReconnectWorld): Promise<ConnectionHa
       }),
   });
 
-  const runtime = ManagedRuntime.make(Layer.succeed(RpcSessionFactory, factory));
+  const runtime = ManagedRuntime.make(
+    Layer.merge(
+      Layer.succeed(RpcSessionFactory, factory),
+      Layer.succeedContext(services ?? Context.empty()),
+    ),
+  );
   const scope = await runtime.runPromise(Scope.make());
   const supervisor = await runtime.runPromise(
     makeTuiSupervisor({
@@ -118,15 +137,16 @@ export async function startConnection(ctx: ReconnectWorld): Promise<ConnectionHa
       environmentId: "reconnect-test",
       mintSocketUrl,
       reconnectDelay: 0,
+      ...setup,
     }).pipe(Effect.provideService(Scope.Scope, scope)),
   );
   const toPhase = connectionPhases();
-  let phase: SupervisorConnectionState["phase"] = "connecting";
+  let latest = Effect.runSync(SubscriptionRef.get(supervisor.state));
   runtime.runFork(
     SubscriptionRef.changes(supervisor.state).pipe(
       Stream.runForEach((state) =>
         Effect.sync(() => {
-          phase = state.phase;
+          latest = state;
           const shown = toPhase(state);
           if (phases.at(-1) !== shown) phases.push(shown);
           ctx.fake?.emitConnection(shown);
@@ -143,9 +163,10 @@ export async function startConnection(ctx: ReconnectWorld): Promise<ConnectionHa
   const connection: ConnectionHarness = {
     connects,
     phases,
+    state: () => latest,
     connected: async (count) => {
       await changed.until(() =>
-        connects.length >= count && phase === "connected" ? true : undefined,
+        connects.length >= count && latest.phase === "connected" ? true : undefined,
       );
     },
     drop: async () => {
