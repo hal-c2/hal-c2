@@ -41,19 +41,14 @@ defmodule HalC2.Mcp.Tools.Directories do
     end
   end
 
-  def run("hal_c2_directory_list", %{"paths" => [_ | _] = paths}, %{row: me}) do
+  def run("hal_c2_directory_list", %{"paths" => [_ | _] = paths}, _caller) do
     if length(paths) <= @max_paths and Enum.all?(paths, &absolute?/1),
-      do: listed(for path <- paths, do: {:asked, path, me}),
+      do: listed(for path <- paths, do: {:asked, path}),
       else: refused("paths takes up to #{@max_paths} absolute paths.")
   end
 
-  def run("hal_c2_directory_list", %{"allThreads" => true}, %{row: me}) do
-    listed(
-      for record <- ThreadDirectories.all(),
-          match?({:ok, _}, named_thread(me, record.thread_id, :look)),
-          do: {:registered, record}
-    )
-  end
+  def run("hal_c2_directory_list", %{"allThreads" => true}, _caller),
+    do: listed(for record <- ThreadDirectories.all(), do: {:registered, record})
 
   def run("hal_c2_directory_list", args, %{row: me}) do
     with {:ok, row} <- named_thread(me, args["threadId"], :look) do
@@ -99,20 +94,11 @@ defmodule HalC2.Mcp.Tools.Directories do
     }
   end
 
-  defp entry({:asked, path, me}, deadline) do
-    # A thread the caller may not look at is not told of: the folder is then unknown to it.
-    known = fn id -> match?({:ok, _}, named_thread(me, id, :look)) end
-
+  defp entry({:asked, path}, deadline) do
     case ThreadDirectories.holder(path) do
-      {:registered, record} ->
-        if known.(record.thread_id), do: entry({:registered, record}, deadline)
-
-      {kind, id, dir} ->
-        if known.(id), do: entry({kind, id, dir}, deadline)
-
-      nil ->
-        nil
-    end || unknown(path)
+      nil -> unknown(path)
+      held -> entry(held, deadline)
+    end
   end
 
   defp entry({kind, id, path}, deadline) do

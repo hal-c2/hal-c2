@@ -721,7 +721,7 @@ Feature: Storage cleanup
         | the user's home folder                           | it is a home folder                        |
         | the folder holding the user's home folder        | it holds a home folder                     |
         | the MC's data folder                             | it belongs to HAL-C2                       |
-        | the folder holding the MC's folders              | it holds a folder of HAL-C2                |
+        | the folder holding the installed MC's folders    | it holds a folder of HAL-C2                |
         | the installed MC's data folder                   | it belongs to HAL-C2                       |
         | the project's checkout                           | it is a project's checkout                 |
         | the folder holding the project's checkout        | it holds a project's checkout              |
@@ -747,8 +747,8 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the registered directory is kept with its files
       And the list says it stays because the rule is off
-      When the user turns on deleting registered directories before the next sweep
-      Then the list says the registered directory will go
+      When the user turns on deleting registered directories
+      Then the registered directory is deleted
 
     @mc
     Scenario Outline: A registered directory stays while something may still need it
@@ -788,7 +788,7 @@ Feature: Storage cleanup
       And an idle thread "build" with a registered directory, a merged pull request and a closed one
       And a folder beside it that no thread registered
       When an agent asks about both folders
-      Then the one beside it is unknown and will not go
+      Then the registered one will go, and the one beside it is unknown and will not
       When the MC sweeps storage
       Then the registered directory is deleted
       And the folder beside it still holds its files

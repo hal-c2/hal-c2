@@ -11,7 +11,7 @@ defmodule HalC2.ThreadDirectories do
 
   With `storageCleanup.threadDirectoriesOnMerge` on (it is off by default), `sweep/0`
   deletes a registered directory once every pull request linked to its thread is merged or
-  closed and nothing goes on in the thread or its subagents. `judge/2` is the one answer to
+  closed and nothing goes on in the thread, its subagents or its side chats. `judge/2` is the one answer to
   whether it goes: the list an agent reads and the sweep both ask it, and the sweep asks
   again right before it deletes. A doubt keeps the directory. Nothing here deletes a
   directory no thread registered.
@@ -166,6 +166,7 @@ defmodule HalC2.ThreadDirectories do
     deadline = System.monotonic_time(:millisecond) + @look_ms
 
     with {_bytes, nil} <- judge(record, deadline),
+         :ok <- :telemetry.execute([:hal_c2, :thread_directories, :judged], %{}, record),
          true <- on?() and record in all(),
          nil <- standing(record) do
       case delete(record.path) do
@@ -307,11 +308,12 @@ defmodule HalC2.ThreadDirectories do
     end
   end
 
-  # The thread and every subagent under it.
+  # The thread and every subagent and side chat under it.
   defp family(id, threads) do
     children =
       Enum.group_by(threads, fn
         %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => id}} -> id
+        %{"lineage" => %{"sideChat" => true, "parentThreadId" => id}} -> id
         _ -> nil
       end)
 
