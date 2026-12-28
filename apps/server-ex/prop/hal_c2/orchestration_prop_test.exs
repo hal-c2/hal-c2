@@ -2408,7 +2408,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   # A queued message steers the running turn, or goes first in the queue when no turn
   # runs. One for another instance, or one the provider refuses to take, interrupts the
-  # running turn and goes first.
+  # running turn and goes first, held or not: the rest of a held queue stays held.
   defp promoted(thread, msg, how) do
     instance = Enum.find(thread.runs, &(&1.msg == msg)).instance
 
@@ -2419,6 +2419,7 @@ defmodule HalC2.OrchestrationPropTest do
       # A turn that compacts cannot take it: Send now stops the compaction (upstream #25837).
       %{instance: other} when other != instance or how in [:refused, :compacting] ->
         %{thread | queue: first(thread, msg)}
+        |> set_runs(&if(&1.msg == msg, do: %{&1 | held: false}, else: &1))
         |> steered_by(msg)
         |> end_running(:interrupted)
         |> start_next()

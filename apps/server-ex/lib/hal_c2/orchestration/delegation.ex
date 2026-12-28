@@ -1252,6 +1252,7 @@ defmodule HalC2.Orchestration.Delegation do
       linked =
         Orchestration.dispatch(
           link
+          |> HalC2.PullRequests.Wakes.handed_over()
           |> Map.take(
             ~w(host repository number url source heard snapshot stack notify notifyPassing pushedAt)
           )
