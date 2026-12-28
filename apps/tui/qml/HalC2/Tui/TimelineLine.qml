@@ -14,6 +14,7 @@ Item {
     readonly property var right: run ? run.right : null
     readonly property var image: run ? run.image : null
     readonly property var tiles: run ? run.tiles : null
+    readonly property var box: run ? run.box : null
 
     flexDirection: "row"
     flexShrink: 0
@@ -34,7 +35,7 @@ Item {
 
     TimelineText {
         id: body
-        visible: row.image === null && row.tiles === null
+        visible: row.image === null && row.tiles === null && row.box === null
         flexGrow: 1
         flexShrink: 1
         // A basis of its content's width is measured again no taller than the view.
@@ -65,6 +66,39 @@ Item {
         protocol: Shell.state.graphics.protocol
         source: row.image ? row.image.source : null
         onMouseDown: row.click(row.run.lines[0])
+    }
+    // An opened thought: the newest text stays in view while it is written, until the user
+    // scrolls up in it. The wheel moves the timeline once the box is at its edge.
+    KeyedRepeater {
+        model: row.box ? [row.box] : []
+        delegate: ScrollView {
+            id: thought
+            objectName: "thoughtBox-" + modelData.id
+            readonly property var thoughtData: modelData
+            focusable: false
+            marginLeft: 4
+            width: modelData.width + 1
+            height: modelData.rows
+            flexShrink: 0
+            stickyScroll: modelData.follows
+            stickyStart: "bottom"
+            onMouseScroll: (mouse) => {
+                const d = mouse.scroll ? mouse.scroll.direction : ""
+                const below = contentHeight - layoutHeight - contentY
+                if ((d === "up" && contentY > 0) || (d === "down" && below > 0)) mouse.accepted = true
+            }
+
+            KeyedRepeater {
+                model: TimelineText.runs(thought.thoughtData.lines, thought.thoughtData.width)
+                delegate: TimelineText {
+                    id: words
+                    width: thought.thoughtData.width
+                    wrapMode: "word"
+                    run: modelData
+                    onMouseDown: (mouse) => words.press(mouse, row.click, row.copy)
+                }
+            }
+        }
     }
     // The images of a message without words, each cropped to its own box.
     Repeater {

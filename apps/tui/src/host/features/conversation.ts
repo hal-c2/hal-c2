@@ -15,7 +15,7 @@ import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { fileLink, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
-import type { TuiPageState } from "../host.ts";
+import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
@@ -194,8 +194,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * the cluster knows where it went (`movedAway`), and the user is told; one on a
    * machine still loading its list is not listed yet either, and says so. Any other
    * thread the list does not have may be just made, by another client too: its MC is
-   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. A link
-   * opens no archived thread; the archive does.
+   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. With the
+   * MC out of reach the link opens at once. A link opens no archived thread; the archive does.
    */
   let look: { readonly from: string; readonly end: () => void } | null = null;
   /** What the user has open: a thread, a project or a new thread's draft. */
@@ -258,7 +258,10 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else void kit.track(lookForThread(link));
+    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting")
+      // Nobody can say where it is now: it opens with what is held of it, and loads later.
+      kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
+    else void kit.track(lookForThread(link));
     return true;
   };
 

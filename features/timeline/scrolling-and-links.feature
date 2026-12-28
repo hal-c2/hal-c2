@@ -721,7 +721,7 @@ Feature: Moving through a thread and following links
     Then thread "t2" on "laptop" opens
 
   # Upstream #32830: a thread the client had not loaded read "Thread no longer available" until searched for.
-  @backlog @mc @shared @mobile
+  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A thread link to a thread the client has not loaded shows its title and project
     Given a reply links to thread "t2", titled "Fix checkout" in the project "shop"
     And the client has not loaded "t2"
@@ -970,13 +970,13 @@ Feature: Moving through a thread and following links
     Then the client is told to resync
     And it receives everything since its last position without gaps
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Sending on an older thread does not jump to the top
     Given a thread from before runs existed
     When the user sends a message
     Then the view stays at the bottom
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Opening or closing a fold at the bottom keeps the view at the bottom
     Given the user is at the bottom of a thread
     When the user <toggles> the last <fold>
@@ -988,7 +988,7 @@ Feature: Moving through a thread and following links
       | opens   | thinking fold |
       | closes  | tool row      |
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a fold while scrolled up keeps the row in place
     Given the user has scrolled up in a thread
     When the user opens a tool group
@@ -1089,7 +1089,7 @@ Feature: Moving through a thread and following links
     Then the file opens from that checkout even if it is not registered as a project
 
   # Upstream #28469: Windows paths outside the project stay absolute.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Windows paths outside the project stay absolute
     Given the agent cites a Windows file outside the workspace
     When the user copies its path from the timeline
