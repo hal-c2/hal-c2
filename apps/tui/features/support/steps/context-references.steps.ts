@@ -352,7 +352,8 @@ step(
   "the message shows one file reference labelled {string} without extra emphasized text",
   async (ctx: ReferenceWorld, label: string) => {
     const sent = await echo(ctx);
-    expect(sent.match(/\]\(/g)).toHaveLength(1);
+    // One link, its underscores escaped: a client that reads Markdown whole would drop them.
+    expect(sent).toBe(`[${label.replaceAll("_", "\\_")}](${ctx.file})`);
     const [line, ...rest] = styledLine(ctx, label);
     expect(rest).toEqual([]);
     expect(plain(line!.text).trim()).toBe(label);
