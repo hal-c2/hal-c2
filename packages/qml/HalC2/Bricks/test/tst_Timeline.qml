@@ -14,6 +14,16 @@ Item {
     ListModel {
         id: rows
 
+        property string status: "live"
+        property bool hasEarlier: false
+        property bool loadingEarlier: false
+        property int asked: 0
+
+        function loadEarlier() {
+            asked += 1;
+            loadingEarlier = true;
+        }
+
         // The shell's model copies a message by its row.
         function copy(rowId) {
             return "";
@@ -74,6 +84,10 @@ Item {
 
         function init() {
             rows.clear();
+            rows.status = "live";
+            rows.hasEarlier = false;
+            rows.loadingEarlier = false;
+            rows.asked = 0;
             rows.append(row("user", "ask", { text: "Fix the tax line" }));
             rows.append(row("assistant", "answer", { text: "Done." }));
             before.forceActiveFocus(Qt.TabFocusReason);
@@ -263,6 +277,84 @@ Item {
             mouseClick(timeline, 5, 480);
             mouseMove(test, 0, 0);
             tryVerify(() => shownOpacity(find(timeline, "copyMessage")) === 0);
+        }
+
+        // A long thread at its end, the keyboard on it.
+        function openLong() {
+            for (let i = 0; i < 40; i++)
+                rows.append(row("assistant", "loaded" + i, { text: "Loaded " + i }));
+            const view = find(timeline, "timelineRows");
+            timeline.scrollToEnd();
+            tryVerify(() => view.following && view.nearEnd() && view.contentHeight > view.height);
+            view.forceActiveFocus(Qt.TabFocusReason);
+            wait(50);
+            return view;
+        }
+
+        function page(ids) {
+            rows.loadingEarlier = false;
+            for (const id of ids)
+                rows.insert(0, row("assistant", id, { text: "Earlier " + id }));
+        }
+
+        function atStart(view) {
+            return Math.abs(view.contentY - view.originY + view.topMargin) < 1;
+        }
+
+        function test_home_loads_page_after_page_then_goes_to_the_first_message() {
+            const view = openLong();
+            rows.hasEarlier = true;
+            keyClick(Qt.Key_Home);
+            compare(rows.asked, 1);
+            wait(50);
+            verify(view.nearEnd(), "the view waits where it is");
+            page(["a1", "a2", "a3"]);
+            tryCompare(rows, "asked", 2);
+            verify(!atStart(view));
+            rows.hasEarlier = false;
+            page(["b1", "first"]);
+            tryVerify(() => atStart(view));
+            wait(50);
+            verify(atStart(view));
+            compare(rows.asked, 2);
+            compare(view.following, false);
+            keyClick(Qt.Key_End);
+            tryVerify(() => view.following && view.nearEnd());
+        }
+
+        function test_home_from_the_middle_goes_to_the_first_message() {
+            const view = openLong();
+            keyClick(Qt.Key_PageUp);
+            compare(view.following, false);
+            rows.hasEarlier = true;
+            keyClick(Qt.Key_Home);
+            rows.hasEarlier = false;
+            page(["a1", "a2", "first"]);
+            tryVerify(() => atStart(view));
+            wait(50);
+            verify(atStart(view));
+        }
+
+        function test_what_gives_up_home_data() {
+            return [
+                { tag: "End", stop: () => keyClick(Qt.Key_End) },
+                { tag: "the wheel", stop: () => mouseWheel(timeline, 300, 100, 0, 60) },
+                { tag: "the MC refusing", stop: () => { rows.status = "unreachable"; rows.loadingEarlier = false; } }
+            ];
+        }
+
+        function test_what_gives_up_home(data) {
+            const view = openLong();
+            rows.hasEarlier = true;
+            keyClick(Qt.Key_Home);
+            compare(rows.asked, 1);
+            data.stop();
+            wait(50);
+            rows.status = "live";
+            page(["a1", "a2", "a3"]);
+            wait(100);
+            compare(rows.asked, 1);
+            verify(!atStart(view));
         }
     }
 }
