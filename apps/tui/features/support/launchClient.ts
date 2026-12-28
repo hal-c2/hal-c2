@@ -1,6 +1,5 @@
-// The real client's `createThread` over an MC that only records launches, so a
-// step or a test sees what a new thread is launched with, not what the composer
-// asked the client for.
+// The real client over an MC that is only the requests a test names, so a step or
+// a test sees what is asked of the MC, not what the composer asked the client for.
 import * as NodeCrypto from "node:crypto";
 
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
@@ -21,13 +20,25 @@ import { makeTuiClient, type TuiClient, type TuiRuntime } from "../../src/connec
 export function launchClient(
   launched: (launch: OrchestrationV2ThreadLaunchInput) => void,
 ): Pick<TuiClient, "createThread"> {
-  const client = {
-    [ORCHESTRATION_V2_WS_METHODS.launchThread]: (launch: OrchestrationV2ThreadLaunchInput) =>
-      Effect.sync(() => {
-        launched(launch);
-        return { threadId: launch.threadId, resumed: false };
-      }),
-  };
+  return clientOver({
+    [ORCHESTRATION_V2_WS_METHODS.launchThread]: (launch: OrchestrationV2ThreadLaunchInput) => {
+      launched(launch);
+      return { threadId: launch.threadId, resumed: false };
+    },
+  });
+}
+
+/** The real client over an MC at `origin` that answers the requests in `methods`; one that throws refuses. */
+export function clientOver(
+  methods: Readonly<Record<string, (payload: never) => unknown>>,
+  origin?: string,
+): TuiClient {
+  const client = Object.fromEntries(
+    Object.entries(methods).map(([method, answer]) => [
+      method,
+      (payload: never) => Effect.promise(async () => answer(payload)),
+    ]),
+  );
   const session = {
     client,
     initialConfig: Effect.succeed({ environment: { capabilities: {} } }),
@@ -50,5 +61,6 @@ export function launchClient(
   );
   return makeTuiClient(
     ManagedRuntime.make(Layer.merge(supervisor, crypto)) as unknown as TuiRuntime,
+    origin,
   );
 }

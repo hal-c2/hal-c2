@@ -21,13 +21,14 @@ import { shell, thread } from "../../features/support/fakeClient.ts";
 import {
   activity,
   approvalRequest,
+  clickText,
   hostState,
   questionRequest,
   timelineText,
 } from "../../features/support/threadWorld.ts";
 import { chooseCommand } from "../../features/support/threadUi.ts";
-import { threadKey } from "./sidebarState.ts";
 import { findObject, pressKey, settle, typeText } from "../../features/support/world.ts";
+import { threadKey } from "./sidebarState.ts";
 
 const worlds: UploadWorld[] = [];
 
@@ -186,6 +187,17 @@ describe("a message that waits for its file", () => {
     expect(sent(ctx)).toEqual([["t1", "review this", ["pending-a"]]]);
   });
 
+  it("is taken back by a click on it in the conversation", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await clickText(ctx, "Take back");
+    await settle(ctx);
+    expect([composer(ctx).text, names(ctx)]).toEqual(["review this", ["design.pdf"]]);
+    await endUpload(ctx, done("pending-a"));
+    expect(sent(ctx)).toEqual([]);
+  });
+
   it("does not decline waiting approvals before its file is there", async () => {
     const ctx = await start({
       ...running(thread()),
@@ -235,6 +247,20 @@ describe("a new thread's first message with a file", () => {
     expect(callsTo(ctx, "createThread").map(({ args }) => args[0])).toMatchObject([
       { firstMessage: "review this", attachments: [{ type: "file", id: "pending-a" }] },
     ]);
+  });
+
+  it("comes back with Esc while its file uploads", async () => {
+    const ctx = await start();
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+    expect(findObject(ctx, "composerInput").get("text")).toBe("review this");
+    expect(names(ctx)).toEqual(["design.pdf"]);
+    await endUpload(ctx, done("pending-a"));
+    expect(callsTo(ctx, "createThread")).toEqual([]);
   });
 
   it("is back in its draft when the upload fails", async () => {

@@ -23,9 +23,9 @@ the agent a file path; it does not enable native video input. Antigravity does
 not accept video attachments.
 
 Uploads begin when you add an attachment, and the chip shows how much has
-gone up. On mobile, a message sent while an upload is still going waits and
-sends when the upload finishes; on desktop, all uploads must finish before
-the message can send. Retry or remove a failed upload. On desktop, reloading
+gone up. On mobile and in the terminal client, a message sent while an upload is
+still going waits and sends when the upload finishes; on desktop, all uploads must
+finish before the message can send. Retry or remove a failed upload. On desktop, reloading
 before an upload finishes requires you to attach that file again.
 
 On desktop, you can paste images into the composer, or drop files anywhere
@@ -33,6 +33,12 @@ over the conversation to attach them; a dropped folder is referenced by its
 path. HEIC and HEIF photos are converted to JPEG there and when selected from the mobile photo
 library; photos over the image limit are also resized to fit. On mobile, you can
 also send files to HAL-C2 through another app's system share sheet.
+
+In the terminal client, run **Attach a file** from the command palette and give the file's
+path on the machine the terminal runs on; the file is uploaded, so the environment can be
+another machine. A message that still waits for its files can be taken back into the prompt
+with **Take back**, and it comes back by itself, with everything it held, when an upload
+fails.
 
 See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
 
