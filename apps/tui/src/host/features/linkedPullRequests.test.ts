@@ -49,6 +49,21 @@ it("goes back to the action still under way when the one started after it ends f
   expect(shown().rows[0]!.state).toBe("open");
 });
 
+it("says how an open pull request's checks stand, and nothing of a finished one's", () => {
+  const { shown } = card([
+    link(1, { checksState: "passing" }),
+    link(2, { checksState: "failing", isDraft: true }),
+    link(3, { checksState: "pending" }),
+    link(4, { checksState: "passing", state: "merged" }),
+  ]);
+  expect(shown().rows.map(({ state }) => state)).toEqual([
+    "open checks ✓",
+    "draft checks ✗",
+    "open checks …",
+    "merged",
+  ]);
+});
+
 it("says each state, and shows only the text and web links of a host's answer", () => {
   const { shown } = card([
     link(1, { isDraft: true, title: "A\u001b[31m red\u0007 title that is far too long to fit" }),
