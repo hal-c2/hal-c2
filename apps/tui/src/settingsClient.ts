@@ -39,6 +39,20 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { readSession, SessionRefused } from "./sessionRead.ts";
 
+/** How long an upload's bytes may take before it counts as failed, as on the desktop. */
+const UPLOAD_TIMEOUT_MS = 5 * 60_000;
+
+/** Send a file's bytes to an address an MC signed, which is its own authorization. */
+export async function uploadToMc(address: URL, bytes: Uint8Array, mimeType: string): Promise<void> {
+  const response = await fetch(address, {
+    method: "POST",
+    headers: { "content-type": mimeType },
+    body: bytes as Uint8Array<ArrayBuffer>,
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`The MC refused the upload (${response.status}).`);
+}
+
 /** What the limits page pools: this machine's providers and the hubs it reads. */
 export interface UsageLimitsSnapshot {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -330,15 +344,8 @@ export function makeTuiSettingsClient(
           return (yield* member.initialConfig).environment.capabilities;
         }),
       ),
-    // The signed address is its own authorization, like the MC's other upload clients use it.
-    uploadToMc: async (relativeUrl, bytes, mimeType) => {
-      const response = await fetch(new URL(relativeUrl, origin || undefined), {
-        method: "POST",
-        headers: { "content-type": mimeType },
-        body: bytes as Uint8Array<ArrayBuffer>,
-      });
-      if (!response.ok) throw new Error(`The MC refused the upload (${response.status}).`);
-    },
+    uploadToMc: (relativeUrl, bytes, mimeType) =>
+      uploadToMc(new URL(relativeUrl, origin || undefined), bytes, mimeType),
     subscribeScheduledTasks: (onTasks, environmentId) =>
       drain(
         (environmentId === undefined

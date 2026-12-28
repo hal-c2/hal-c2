@@ -79,8 +79,6 @@ export type OutboxEvent =
       readonly lost: boolean;
     }
   | { readonly type: "takeBack"; readonly id: string }
-  /** The MC took these files with something that did not wait here. */
-  | { readonly type: "claimed"; readonly files: ReadonlyArray<string> }
   | { readonly type: "disconnect" }
   | { readonly type: "reconnect" };
 
@@ -205,9 +203,6 @@ export function step(
       if (messages.some((message) => message.id === event.id && message.phase === "waiting")) {
         handBack(event.id, null);
       }
-      break;
-    case "claimed":
-      for (const file of event.files) uploads.delete(file);
       break;
     case "disconnect":
       online = false;
