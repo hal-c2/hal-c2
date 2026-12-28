@@ -1235,7 +1235,7 @@ Feature: Threads that work on or link pull requests
     Then the child thread starts with no pull request links
 
   # Upstream #33214: a watch holds a thread while checks are pending.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A thread stays in Working between wakes while checks run
     Given a thread whose agent ended its turn while watching a pull request
     When checks are still running and nothing has woken it yet
