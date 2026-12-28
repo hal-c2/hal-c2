@@ -571,9 +571,10 @@ defmodule HalC2.PreviewAutomation do
     end
   end
 
-  # Removes a host's connection: its session assignments go, but for those whose
-  # current tab is the session's own (`kept_tab/2`), its unanswered requests fail,
-  # and an evicted host's stream ends so it registers again.
+  # Removes a host's connection: every unanswered request on it fails, whoever owns
+  # the tab, while its session assignments go except those whose current tab is the
+  # session's own, which `kept_tab/2` hands back. An evicted host's stream ends so
+  # it registers again.
   defp drop_connection(state, client_id, how) do
     case Map.pop(state.clients, client_id) do
       {nil, _} ->
