@@ -68,6 +68,8 @@ export interface FeatureKit {
   readonly showDiff: (review: DiffReview) => void;
   /** The host's clock (tests pin it). */
   readonly nowMs: () => number;
+  /** Run `run` after `ms`, returning its cancel (tests fire it by hand). */
+  readonly after: (ms: number, run: () => void) => () => void;
   /** Run another host action (a palette command, a chord's action). */
   readonly dispatch: (action: string, payload?: unknown) => boolean;
   /** Keep a request in `host.settled()` until it lands. */

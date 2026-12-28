@@ -6,6 +6,8 @@ import { clip, oneLine, plainLines } from "../../format.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
+import { shellSummary } from "../../store.ts";
+import type { TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /**
@@ -54,6 +56,9 @@ export function filePaths(text: string): string[] {
 }
 
 const ARCHIVED = "That thread is archived: open it from the archive.";
+const LOOKING = "Looking for the thread…";
+/** How long an MC has to say whether it has the thread a link names. */
+const LOOK_MS = 10_000;
 
 /**
  * What the user takes out of the conversation: a message's text to the
@@ -183,17 +188,49 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * One that moved to a machine this terminal cannot reach is not listed, but
    * the cluster knows where it went (`movedAway`), and the user is told; one on a
    * machine still loading its list is not listed yet either, and says so. Any other
-   * thread the list does not have may be just made: its MC is asked. A link opens no
-   * archived thread; the archive does.
+   * thread the list does not have may be just made, by another client too: its MC is
+   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. A link
+   * opens no archived thread; the archive does.
    */
-  let looking = 0;
+  let look: { readonly from: string; readonly end: () => void } | null = null;
+  /** What the user has open: a thread, a project or a new thread's draft. */
+  const here = () => {
+    const { selection } = kit.store.getState();
+    const page = kit.state.get("page") as TuiPageState;
+    return `${selection?.kind}:${selection?.id}:${page.kind === "draft" ? page.draftId : ""}`;
+  };
+  /** The user went elsewhere, or followed another link: no answer moves them now. */
+  const stopLooking = () => {
+    if (!look) return;
+    look.end();
+    const { shell, status } = kit.store.getState();
+    if (status === LOOKING) kit.status(shell ? shellSummary(shell) : "");
+  };
   const lookForThread = async (link: ThreadLink) => {
-    const look = ++looking;
-    const from = kit.store.getState().selection;
-    kit.status("Looking for the thread…", "busy");
-    const found = await kit.client.findThread(link.threadId as ThreadId, link.environmentId);
-    // The user followed another link, or went elsewhere, while the MC was asked.
-    if (look !== looking || kit.store.getState().selection !== from) return;
+    const given = Promise.withResolvers<"unanswered">();
+    const giveUp = () => given.resolve("unanswered");
+    const cancel = kit.after(LOOK_MS, giveUp);
+    const mine = {
+      from: here(),
+      end: () => {
+        look = null;
+        cancel();
+        giveUp();
+      },
+    };
+    look = mine;
+    kit.status(LOOKING, "busy");
+    const found = await Promise.race([
+      kit.client
+        .findThread(link.threadId as ThreadId, link.environmentId)
+        .catch(() => "unanswered" as const),
+      given.promise,
+    ]);
+    if (look !== mine) return;
+    if (here() !== mine.from) return stopLooking();
+    mine.end();
+    if (found === "unanswered")
+      return kit.status("No answer about that thread. Open the link again to retry.", "warning");
     if (found === "archived") return kit.status(ARCHIVED, "warning");
     if (found === "missing") return kit.status("Thread no longer available.", "warning");
     kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
@@ -206,7 +243,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     const shell = kit.store.getState().shell;
     const listed = shell?.threads.find((row) => row.id === link.threadId);
     const away = shell?.movedAway?.find((row) => row.id === link.threadId)?.movedTo;
-    looking++;
+    stopLooking();
     if (listed?.archivedAt) kit.status(ARCHIVED, "warning");
     else if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
     else if (away) {
@@ -481,5 +518,9 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           return false;
       }
     },
+    sync: () => {
+      if (look && here() !== look.from) stopLooking();
+    },
+    dispose: () => look?.end(),
   };
 }

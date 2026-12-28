@@ -2077,6 +2077,7 @@ export function createHost(options: HostOptions): Host {
         return { threadId: workspace.threadId, projectId, home, worktree, cwd: workspace.cwd };
       },
       nowMs: () => Date.parse(now()),
+      after: (ms, run) => after(ms, run),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) =>
         threadView.addAnswerContext(record) ? "answer" : composer!.addContext(record) && "prompt",
