@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type OrchestrationThread,
   ProjectId,
+  PROVIDER_DISPLAY_NAMES,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -2102,7 +2103,10 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const providerName = (provider: ServerProvider) =>
-    provider.displayName ?? provider.driver ?? provider.instanceId;
+    provider.displayName ??
+    PROVIDER_DISPLAY_NAMES[provider.driver] ??
+    provider.driver ??
+    provider.instanceId;
   /** The account a selection runs on, as the user knows it. */
   const providerLabel = (model: ModelSelection): string => {
     const provider = providers.find((candidate) => candidate.instanceId === model.instanceId);

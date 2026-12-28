@@ -679,6 +679,13 @@ function drawTimeline(input: TimelineInput): TimelineState {
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
+    rendered: (turnId) =>
+      turnId !== null &&
+      detail.activities.some(
+        ({ turnId: turn, payload }) =>
+          turn === turnId &&
+          (payload as { turnItem?: { mcpApp?: unknown } } | null)?.turnItem?.mcpApp !== undefined,
+      ),
     keyName,
     approvalFor: approvalCalls(rows, pending),
     drawnApprovals: new Set(),
@@ -935,6 +942,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
             elapsed,
             palette,
             keyName,
+            input.agentName,
           ),
         }
       : null,
@@ -1178,13 +1186,15 @@ function backgroundCommand(
 /**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
- * A turn with nothing left but its subagents names them.
+ * A turn with nothing left but its subagents names them, and one the agent has shown nothing of
+ * says what it waits on: the workspace, the provider, or the agent's first thought.
  */
 function workingText(
-  { runStop: stop, awaitedSubagents }: TuiThreadExtras,
+  { runStop: stop, awaitedSubagents, opening, startingAs }: TuiThreadExtras,
   elapsed: number | null,
   palette: Palette,
   keyName: KeyNameOf,
+  agentName: string | undefined,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
@@ -1202,12 +1212,23 @@ function workingText(
   }
   if (stop)
     return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
-  if (awaitedSubagents) {
-    const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
+  const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
+  const doing = awaitedSubagents
+    ? `Waiting on ${named}`
+    : startingAs === "preparing"
+      ? AGENT_STATES.preparing.word
+      : opening === "thinking"
+        ? "Thinking"
+        : opening
+          ? ["Starting", opening === "startingProvider" ? agentName : null]
+              .filter(Boolean)
+              .join(" ")
+          : null;
+  if (doing) {
     const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
     return styled(
       chunk("● ", { fg: palette.accent }),
-      chunk(`Waiting on ${named}${time}`, { fg: palette.dim }),
+      chunk(`${doing}${time}`, { fg: palette.dim }),
     );
   }
   return styled(
@@ -1352,6 +1373,8 @@ interface RowContext {
   readonly timestampFormat: TimestampFormat;
   /** The replies that end a settled turn, which carry its time and actions. */
   readonly withMeta: ReadonlySet<string>;
+  /** Whether a call of the turn returned an MCP App, which is what the turn has to show. */
+  readonly rendered: (turnId: string | null) => boolean;
 }
 
 const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
@@ -1687,9 +1710,16 @@ function pushFoldable(
   // A sent message's quotes are drawn as their own lines, under the user's words.
   const text = drawnMessageText(message);
   const sent = message.role === "user" ? splitCitations(text) : { words: text, citations: [] };
-  const wordless = message.role === "user" && (message.attachments ?? []).length > 0;
+  const attached = (message.attachments ?? []).length > 0;
+  // An agent's reply that ended without a word says so, unless something else of it is shown.
+  const ended = message.role === "assistant" && !message.streaming;
+  const nothing = ended ? "(empty response)" : "…";
   const rawBody =
-    sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 || wordless ? "" : "…";
+    sent.words.trim().length > 0
+      ? sent.words
+      : sent.citations.length > 0 || attached || (ended && ctx.rendered(message.turnId))
+        ? ""
+        : nothing;
   const body = linkifyTimelineUrls(rawBody);
   const quotes = sent.citations;
   // Images draw (when the terminal can) and files list; a kind this build does not know is
@@ -1923,26 +1953,26 @@ function pushFoldable(
   const imageLines = images.flatMap((attachment) => attachmentLines(attachment, width, ctx));
   const meta = ctx.withMeta.has(message.id) && !message.streaming;
   const checkpoint = ctx.checkpointByMessage.get(message.id);
-  const { lines: reply, row: markedRow } = markedLines(message.id, width, ctx, () =>
-    replyLines(message.id, body, message.streaming, ctx),
-  );
-  items.push(
-    item(
-      row.id,
-      "message",
-      width,
-      [
-        ...reply,
-        ...(imageLines.length > 0 ? [line(styled(chunk(""))), ...imageLines] : []),
-        ...(meta ? [replyMetaLine(message, ctx)] : []),
-      ],
-      {
+  const { lines: reply, row: markedRow } =
+    body === ""
+      ? { lines: [], row: null }
+      : markedLines(message.id, width, ctx, () =>
+          replyLines(message.id, body, message.streaming, ctx),
+        );
+  const lines = [
+    ...reply,
+    ...(imageLines.length > 0 && reply.length > 0 ? [line(styled(chunk("")))] : []),
+    ...imageLines,
+    ...(meta ? [replyMetaLine(message, ctx)] : []),
+  ];
+  if (lines.length > 0)
+    items.push(
+      item(row.id, "message", width, lines, {
         marginTop: 1,
         marginBottom: checkpoint ? 0 : 1,
         ...(markedRow === null ? {} : { marked: markedRow }),
-      },
-    ),
-  );
+      }),
+    );
   if (checkpoint) {
     items.push(
       item(`files:${message.id}`, "files", width, changedFilesLines(checkpoint, ctx), {

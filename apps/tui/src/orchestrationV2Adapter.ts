@@ -918,6 +918,8 @@ export interface TuiThreadExtras {
   readonly awaitedSubagents?: number;
   /** Why a starting session has not started work yet. */
   readonly startingAs?: StartingState;
+  /** What the running turn is at while the agent has shown nothing of it; absent once it has. */
+  readonly opening?: TurnOpening;
   /** The latest run failed on a usage limit. */
   readonly usageLimited?: boolean;
   /**
@@ -931,6 +933,43 @@ export interface TuiThreadExtras {
   readonly allowableHost?: { readonly itemId: string; readonly host: string };
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
+}
+
+/**
+ * A turn before its first output: its provider is still starting (`startingProvider` when
+ * the MC knows its session, so it can be named), or has opened the turn and thinks.
+ */
+export type TurnOpening = "starting" | "startingProvider" | "thinking";
+
+/** How far the active run is before the agent's first item; null once there is one, or no run. */
+export function turnOpeningOf(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "attempts" | "providerTurns" | "providerSessions" | "turnItems"
+  >,
+): TurnOpening | null {
+  const run = projection.runs.findLast(
+    ({ status }) => status === "starting" || status === "running",
+  );
+  const attempt = projection.attempts.findLast(({ id }) => id === run?.activeAttemptId);
+  if (!run || !attempt) return null;
+  const opened =
+    attempt.providerTurnId !== null ||
+    projection.providerTurns.some((turn) => turn.runAttemptId === attempt.id);
+  if (opened)
+    return projection.turnItems.findLast(
+      (item) => item.runId === run.id && item.type !== "user_message",
+    )
+      ? null
+      : "thinking";
+  // The thread names its own provider, which a pick made since the run began may have changed.
+  const own = run.providerInstanceId === projection.thread.providerInstanceId;
+  return own &&
+    projection.providerSessions.some(
+      (session) => session.providerInstanceId === run.providerInstanceId,
+    )
+    ? "startingProvider"
+    : "starting";
 }
 
 export interface TuiRunStop {
@@ -1449,6 +1488,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ];
   });
   const startingAs = startingState(runtime?.status);
+  const opening = turnOpeningOf(projection);
   const session: OrchestrationThread["session"] =
     runtime === null
       ? null
@@ -1653,6 +1693,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(runStop === null ? {} : { runStop }),
     ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
     ...(startingAs === null ? {} : { startingAs }),
+    ...(opening === null ? {} : { opening }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
     // A request the ended run left open is answered first: a Resume would leave it behind.
     ...(latestRun?.status === "interrupted" &&

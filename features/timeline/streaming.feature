@@ -583,7 +583,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #28221: a paragraph the agent finished stayed hidden until the next one began, so a
   # pause in a long turn left the last finished paragraph unseen.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A finished paragraph shows once the agent pauses
     Given the agent has written a paragraph and stopped writing mid-turn
     When about 800 milliseconds pass with nothing new
@@ -606,7 +606,7 @@ Feature: Streaming the agent's reply
     Then it reads "12m 0s"
   # Upstream #34182: a reply with no text whose run rendered an HTML preview or an MCP app was
   # also shown as "(empty response)", so a success looked like a failure.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A reply with no text is not called empty when its run shows a rendered result
     Given the agent's run rendered a page preview and ended with a reply that has no text
     Then the reply shows no "(empty response)"
@@ -635,7 +635,7 @@ Feature: Streaming the agent's reply
     But a message at least twice the folded height is folded
   # Upstream #35008: while a run was starting its provider (such as booting Claude CLI or MCP
   # registration), clients showed "Thinking" before any provider turn existed.
-  @backlog @shared @desktop @mobile
+  @shared @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A starting run says Starting with the provider name until the provider opens its turn
     Given a thread run is starting or running on Claude and its active attempt has no provider turn yet
     When the user views the live run row on desktop or mobile
