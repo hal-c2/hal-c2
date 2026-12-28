@@ -999,8 +999,8 @@ step(
 );
 
 step("it points to {string} with the original line number", (ctx: MarkdownWorld, path: string) => {
-  const read = ctx.fake!.calls.filter((call) => call.method === "readFile");
-  expect(read[0]!.args[1]).toBe(path);
+  const read = ctx.fake!.calls.find((call) => call.method === "readFile");
+  expect(read!.args[1]).toBe(path);
   expect(ctx.edited).toEqual([{ args: ["+7"], file: path }]);
 });
 

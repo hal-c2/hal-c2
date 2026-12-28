@@ -5,7 +5,6 @@
 // from now on; the thread's row keeps its pending request and has no active run.
 import { expect } from "bun:test";
 
-import type { OrchestrationV2ThreadShell } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
@@ -28,7 +27,6 @@ const QUESTION = "Which colour should the button be?";
 
 /** The thread's shell row as the MC projects it (HalC2.Projection.Shell), through the TUI's adapter. */
 async function pushRow(ctx: TurnWorld, fields: Partial<Record<string, unknown>>) {
-  const fixture = await turns(ctx);
   const at = DateTime.makeUnsafe(new Date(NOW_MS));
   const row = presentTuiThreadShell(
     mcThreadRow(ctx, {
