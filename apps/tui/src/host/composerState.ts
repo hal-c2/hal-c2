@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -3444,8 +3444,12 @@ export function createComposer(options: ComposerOptions): Composer {
             place: client.placeThread,
           });
     // Asked again under these after a lost connection, the MC answers with the thread it made.
-    const threadId = draft.checkout?.threadId ?? (files.length > 0 ? randomUUID() : undefined);
-    const ids = files.length > 0 ? { messageId: randomUUID(), commandId: randomUUID() } : undefined;
+    const threadId =
+      draft.checkout?.threadId ?? (files.length > 0 ? NodeCrypto.randomUUID() : undefined);
+    const ids =
+      files.length > 0
+        ? { messageId: NodeCrypto.randomUUID(), commandId: NodeCrypto.randomUUID() }
+        : undefined;
     const create = (uploaded: DraftMessage["attachments"]) =>
       placing.then((placed) => {
         const elsewhere = placed.id !== project.id;
@@ -3666,7 +3670,7 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
   ) => {
-    const ids = { messageId: randomUUID(), commandId: randomUUID() };
+    const ids = { messageId: NodeCrypto.randomUUID(), commandId: NodeCrypto.randomUUID() };
     // Asked again after a lost connection, the approvals are declined already.
     let first = true;
     uploads.hold();
@@ -4374,7 +4378,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     try {
       const { mimeType } = await options.openLocalFile!(path);
-      const file: DraftFile = { id: randomUUID(), name, mimeType, path };
+      const file: DraftFile = { id: NodeCrypto.randomUUID(), name, mimeType, path };
       // With a question open the file belongs to its answer.
       if (!newDraft && options.answers?.attach(file)) {
         uploads.sync();
