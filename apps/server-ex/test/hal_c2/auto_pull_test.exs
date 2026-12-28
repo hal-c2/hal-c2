@@ -122,6 +122,10 @@ defmodule HalC2.AutoPullTest do
     assert %{"local" => %{"hasWorkingTreeChanges" => false}} =
              HalC2.Vcs.Watch.subscribe(repo, self())
 
+    # The watcher's own first reads end here, so what follows is what the pull asked for.
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    HalC2.Test.VcsWatch.settle(watch)
+
     log = ExUnit.CaptureLog.capture_log(fn -> :ok = HalC2.Projects.auto_pull() end)
     assert log =~ "automatic pull of #{repo} failed"
     assert head_message(repo) == "first"

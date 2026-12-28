@@ -252,6 +252,9 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     %{root: root} = World.project(context, "shop")
     context = context |> refused_part_way("shop", "false") |> World.watch_vcs(root)
     refute context.vcs.local["hasWorkingTreeChanges"]
+    # The watcher's own first reads end here, so what follows is what the pull asked for.
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, root)
+    HalC2.Test.VcsWatch.settle(watch)
 
     context = World.capture_log(context)
     :ok = HalC2.Projects.auto_pull()
