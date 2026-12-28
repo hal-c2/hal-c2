@@ -38,6 +38,7 @@ function pageOn(settings: Record<string, unknown>) {
   return {
     fake,
     document,
+    calls,
     said,
     section,
     row,
@@ -53,9 +54,15 @@ test("a read asked before a change does not put the old value back over it", asy
   await page.settled();
   const read = page.fake.settings.hold("hal-c2.readSettings");
   page.section.machinesChanged!();
+  const [reading] = page.calls;
   await read.arrived;
+  const write = page.fake.settings.hold("hal-c2.writeSettings");
   page.row("keep-awake").run!();
+  await write.arrived;
   read.release();
+  await reading;
+  expect(page.row("keep-awake").value).toBe("off");
+  write.release();
   await page.settled();
   expect(page.document.settings.keepAwakeWhileAgentsWork).toBe(false);
   expect(page.row("keep-awake").value).toBe("off");
