@@ -17,9 +17,10 @@
 #   packages/shared/src/threadPullRequests.ts (threadPullRequestSearchTerms)
 #   apps/tui/src/components/Sidebar.logic.ts (filter)
 #   apps/tui/src/commands.ts (Filter threads)
+#   apps/tui/src/host/threadFind.ts (the terminal's find bar)
 #   packages/qml/HalC2/Bricks/Sidebar.qml (Search opens the palette)
 #   packages/contracts/src/rpc.ts (searchThreads)
-#   apps/server-ex/lib/hal_c2/search.ex
+#   apps/server-ex/lib/hal_c2/search.ex, thread_find.ex (find in one thread)
 #   https://github.com/pingdotgg/t3code/pull/34991
 
 Feature: Searching threads
@@ -204,7 +205,7 @@ Feature: Searching threads
     Then the find bar opens on the open thread
 
   # Upstream #22352: a phone had no way to open find in thread
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Find in thread is the first entry of the thread title's menu
     Given the open thread can be searched
     When the user opens the menu on the thread's title
@@ -301,13 +302,13 @@ Feature: Searching threads
     Then that turn is not matched as "(empty response)"
 
   # Upstream #27109: picking a sidebar search result scrolls the list to that thread.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Selecting a search result brings the thread into view
     When the user chooses a sidebar search result for a thread outside the visible list
     Then the search clears and the list scrolls to the opened thread
 
   # Upstream #24637: video playback errors are excluded from thread search.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Video playback errors are excluded from thread search
     Given a video has a generated failure description
     When the user searches the thread for words found only in that description
@@ -321,14 +322,14 @@ Feature: Searching threads
     Then the thread being dragged is identified even within the results
 
   # Upstream #31593: file mentions of __init__.py keep their name as the label.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: File mentions are searchable by their literal names
     Given a message mentions "pkg/__init__.py"
     When the user searches for "__init__.py"
     Then the message matches with the underscores intact
 
   # Upstream #34402: keep thread find working with many matches in one row.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Find handles many matches in a single message
     Given one message contains 200000 occurrences of "ab"
     When the user finds "ab" in the thread

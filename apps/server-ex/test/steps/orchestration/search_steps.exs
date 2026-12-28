@@ -138,6 +138,31 @@ defmodule HalC2.Steps.Orchestration.Search do
     context |> ensure_thread("t1") |> World.add_message("t1", "user", text)
   end
 
+  # As the prompt's @ menu writes it: the file's name, leading to its path.
+  step "a message mentions {string}", %{args: [path]} = context do
+    context = context |> World.providers() |> World.named_thread("t1")
+    turns(context, "t1", ["Look at [#{Path.basename(path)}](#{path}) please"])
+    context
+  end
+
+  # Both ways a client searches: every thread's messages, and one thread's text.
+  step "the user searches for {string}", %{args: [query]} = context do
+    {{:ok, found}, context} = find(context, "t1", query)
+    {reply, context} = search(context, %{"query" => query})
+    Map.merge(context, %{reply: reply, in_thread: found, query: query})
+  end
+
+  step "the message matches with the underscores intact", context do
+    assert %{"totalMatches" => 1, "match" => %{"occurrence" => 0}} = context.in_thread
+    assert [%{"source" => "user", "snippet" => snippet}] = found(context, "t1")
+    assert snippet =~ context.query
+
+    # The underscores count: the name without them is not in the message.
+    without = String.replace(context.query, "_", "")
+    assert {{:ok, %{"totalMatches" => 0}}, context} = find(context, "t1", without)
+    context
+  end
+
   step "a message in {string} quotes {string} with the comment {string}",
        %{args: [thread, quoted, comment]} = context do
     query =
