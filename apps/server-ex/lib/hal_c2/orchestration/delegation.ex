@@ -27,7 +27,8 @@ defmodule HalC2.Orchestration.Delegation do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, LimitRecovery}
+  alias HalC2.Orchestration.{AppliedModel, AwaitedWorktree, ContinuationRetry}
+  alias HalC2.Orchestration.{Entities, LimitRecovery}
   alias HalC2.Orchestration.SecretRequests
   alias HalC2.Projection.PullRequests, as: Links
 
@@ -2970,6 +2971,7 @@ defmodule HalC2.Orchestration.Delegation do
       |> put_resumes_at(resumes_at)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
+      |> put_stuck(task, AwaitedWorktree.stuck?(child, thread))
       |> put_latest(answer(child, task))
       |> then(&{&1, blocked})
     else
@@ -3022,6 +3024,11 @@ defmodule HalC2.Orchestration.Delegation do
 
   @running_next "Completion wakes this thread, so end your turn once your other work is done. Meanwhile, carry on with work that does not need its result. Do not wait on it or poll it."
   @by_message_next "The result reaches this thread as a message once this turn ends, so end your turn."
+
+  @worktree_missing_next "The thread's worktree could not be set up, so nothing in its queue starts. Retry the setup with hal_c2_queue_resume for that thread, or cancel the message with hal_c2_queue_cancel and give the work to a new task with delegate_task."
+
+  @doc "The hint for a message to a thread whose worktree could not be set up."
+  def worktree_missing_next, do: @worktree_missing_next
 
   @doc "The hint a result of a task still working carries: its completion wakes the caller."
   def running_next, do: @running_next
@@ -3351,6 +3358,19 @@ defmodule HalC2.Orchestration.Delegation do
          get_in(task, ["completionDelivery", "state"]) != "disposed",
        do: Map.put(status, "next", @running_next),
        else: status
+  end
+
+  # A follow-up nothing starts, as its child never got the worktree it works in.
+  defp put_stuck(status, task, stuck) do
+    if stuck and task["status"] not in @terminal do
+      Map.merge(status, %{
+        "workState" => "idle",
+        "worktreeMissing" => true,
+        "next" => @worktree_missing_next
+      })
+    else
+      status
+    end
   end
 
   defp subagent(thread_id, task_id), do: StreamState.get(stream(thread_id), "subagent")[task_id]

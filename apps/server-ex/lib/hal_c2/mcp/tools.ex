@@ -15,7 +15,7 @@ defmodule HalC2.Mcp.Tools do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Projection.Timeline
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{AwaitedWorktree, Entities}
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -1856,14 +1856,15 @@ defmodule HalC2.Mcp.Tools do
     state = stream(thread_id)
 
     case StreamState.get(state, "run")[run_id] || run do
-      %{"status" => "queued"} = run -> queued(state, run)
+      %{"status" => "queued"} = run -> queued(state, thread_id, run)
       run -> %{"status" => run["status"]}
     end
   end
 
   defp waiting(_thread_id, _run), do: %{}
 
-  defp queued(state, run) do
+  defp queued(state, thread_id, run) do
+    stuck = AwaitedWorktree.stuck?(state, StreamState.get(state, "thread")[thread_id])
     runs = StreamState.list(state, "run")
     queued = runs |> Enum.filter(&(&1["status"] == "queued"))
     active = Enum.find(runs, &(&1["status"] in ~w(preparing starting running waiting)))
@@ -1889,7 +1890,12 @@ defmodule HalC2.Mcp.Tools do
       "activeRunId" => active && active["id"],
       "activeRunStartedAt" => active && (active["startedAt"] || active["createdAt"]),
       "blockedOn" => blocked && %{"requestId" => blocked["id"], "kind" => blocked["kind"]},
-      "next" => queued_next(run, blocked)
+      "worktreeMissing" => if(stuck, do: true),
+      "next" =>
+        if(stuck,
+          do: HalC2.Orchestration.Delegation.worktree_missing_next(),
+          else: queued_next(run, blocked)
+        )
     }
     |> Map.reject(fn {_key, value} -> value == nil end)
   end

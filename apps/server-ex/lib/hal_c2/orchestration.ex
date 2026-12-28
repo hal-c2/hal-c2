@@ -8243,9 +8243,8 @@ defmodule HalC2.Orchestration do
   # Why nothing in the thread's queue may start: the worktree that could not be made.
   # One still being made holds nothing back for the user to resume.
   defp awaited(state, thread_id) do
-    if AwaitedWorktree.missing?(state, StreamState.get(state, "thread")[thread_id]) and
-         not Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "preparing")),
-       do: @no_worktree
+    if AwaitedWorktree.stuck?(state, StreamState.get(state, "thread")[thread_id]),
+      do: @no_worktree
   end
 
   # Why `queued-run.start` did not start `run_id` (`decide_next/3` said idle). The
