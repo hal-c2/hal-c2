@@ -125,6 +125,8 @@ export interface SectionHost {
   /** Move the selection to a row (a page that opened on something new). */
   readonly select: (rowId: string) => void;
   readonly copyToClipboard: (text: string) => boolean;
+  /** Close settings and open a thread, and its project where the sidebar is filtered to others. */
+  readonly openThread: (threadId: string, projectId: string) => void;
   /** The address this terminal reached its MC at, when known. */
   readonly origin?: string;
   readonly now: () => number;
@@ -417,6 +419,7 @@ export function createSettingsSections(ctx: {
   /** The conversation pane's size: the page fills it. */
   readonly pane: () => { readonly width: number; readonly rows: number };
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
+  readonly openThread: (threadId: string, projectId: string) => void;
   readonly origin?: string;
   readonly now: () => number;
   readonly keyName: KeyNameOf;
@@ -563,6 +566,7 @@ export function createSettingsSections(ctx: {
       if (current?.id === id) publish();
     },
     copyToClipboard: (text) => ctx.copyToClipboard?.(text) === true,
+    openThread: ctx.openThread,
     ...(ctx.origin ? { origin: ctx.origin } : {}),
     now: ctx.now,
     keyName: ctx.keyName,

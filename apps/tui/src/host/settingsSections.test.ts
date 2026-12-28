@@ -34,6 +34,7 @@ function wideSections() {
     restingMode: () => "compose",
     pane: () => ({ width: 34, rows: 20 }),
     copyToClipboard: undefined,
+    openThread: () => {},
     now: () => 0,
     publish: (next) => {
       state = next;
