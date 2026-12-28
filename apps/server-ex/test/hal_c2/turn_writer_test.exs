@@ -137,6 +137,62 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       assert CommandTail.get("t1", "i2") == nil
     end
 
+    # Regression: the 64K a running command keeps started wherever 64K before its end was,
+    # so what was left of a colour code or a character showed as stray characters.
+    test "a cut inside a colour code or a character leaves nothing of it" do
+      alias HalC2.Orchestration.CommandTail
+      limit = CommandTail.limit()
+
+      for {unit, inside} <- [
+            {"\e[38;5;196m", 1..10},
+            {"\e]0;a title\a", 1..11},
+            {"日", 1..2}
+          ],
+          into <- inside do
+        id = "cut-#{byte_size(unit)}-#{into}"
+        rest = String.duplicate("x", limit - (byte_size(unit) - into))
+        CommandTail.append("t1", id, "before" <> unit)
+        CommandTail.append("t1", id, rest)
+        assert {id, CommandTail.get("t1", id)} == {id, rest}
+
+        # The same when it all came at once, and for what the thread keeps.
+        assert CommandTail.cut("before" <> unit <> rest, limit) == rest
+      end
+
+      # A cut before one keeps it whole.
+      rest = String.duplicate("x", limit - 5)
+      assert CommandTail.cut("before\e[31m" <> rest, limit) == "\e[31m" <> rest
+    end
+
+    test "a colour code or a character printed in part is held back until it is whole" do
+      alias HalC2.Orchestration.CommandTail
+
+      for {unit, name} <- [
+            {"\e[38;5;196m", "colour"},
+            {"\e]0;a title\a", "title"},
+            {"日", "character"}
+          ],
+          into <- 1..(byte_size(unit) - 1) do
+        id = "#{name}-#{into}"
+        <<start::binary-size(^into), rest::binary>> = unit
+        CommandTail.append("t1", id, "before" <> start)
+        assert {id, CommandTail.get("t1", id)} == {id, "before"}
+        CommandTail.append("t1", id, rest <> "after")
+        assert {id, CommandTail.get("t1", id)} == {id, "before" <> unit <> "after"}
+      end
+    end
+
+    test "an escape sequence longer than what is kept shows none of its inside" do
+      alias HalC2.Orchestration.{CommandScreen, CommandTail}
+      picture = String.duplicate("QUJD", div(CommandTail.limit(), 4))
+      CommandTail.append("t1", "picture", "before\e]1337;File=:" <> picture)
+      assert CommandTail.get("t1", "picture") == ""
+      CommandTail.append("t1", "picture", "QUJD")
+      assert CommandTail.get("t1", "picture") == ""
+      CommandTail.append("t1", "picture", "QUJD\aafter")
+      assert CommandScreen.render(CommandTail.get("t1", "picture")) == "after"
+    end
+
     test "a command the turn stopped keeps what it printed and frees its tail" do
       alias HalC2.Orchestration.CommandTail
       {:ok, _} = HalC2.Streams.commit("t1", :thread, [{"node", "n2", %{"s" => %{"id" => "n2"}}}])

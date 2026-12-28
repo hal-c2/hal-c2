@@ -2702,11 +2702,11 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "the turn fails with {string}", %{args: [message]} = context do
-    if context[:cursor_world] do
-      # A Cursor thread on the AcpFixtures world: its failed run's own reason,
-      # the session's last error and its error item saying the same.
+    if context[:cursor_world] || context[:provider] == "acme" do
+      # A thread of Cursor's or of "acme" on the AcpFixtures world: its failed run's own
+      # reason, the session's last error and its error item saying the same.
       alias HalC2.Test.AcpFixtures, as: Acp
-      assert [%{"status" => "failed"}] = Acp.runs(context.threads[context.thread])
+      assert [%{"status" => "failed"}] = Acp.await_runs(context.threads[context.thread], 1)
       state = Acp.stream(context.threads[context.thread])
       assert [%{"lastError" => ^message}] = StreamState.list(state, "provider-session")
       Map.put(context, :failure_message, message)

@@ -196,4 +196,22 @@ defmodule HalC2.AcpClientTerminalsTest do
       refute Output.new(5) |> Output.add(:stdout, "abcde") |> Output.truncated?()
     end
   end
+
+  # Regression: what the user is shown started and ended wherever the bytes read did.
+  test "output that is cut starts after the colour code the cut lands in" do
+    for into <- 1..4 do
+      rest = String.duplicate("x", 100 - (5 - into))
+      output = Output.new(100) |> Output.add(:stdout, "before\e[31m" <> rest)
+      assert Output.text(output) == rest
+      assert Output.since(output, 0, 100) == rest
+    end
+  end
+
+  test "output since a point goes on exactly from there" do
+    output = Output.new(100) |> Output.add(:stdout, "red \e[3")
+    shown = Output.since(output, 0, 100)
+    output = Output.add(output, :stdout, "1mhot")
+    assert shown <> Output.since(output, byte_size(shown), 100) == "red \e[31mhot"
+    assert Output.since(output, 13, 100) == ""
+  end
 end

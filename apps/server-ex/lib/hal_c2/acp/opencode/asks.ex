@@ -18,7 +18,9 @@ defmodule HalC2.Acp.OpenCode.Asks do
   the thread's own are the user's to answer, over ACP: they are left alone. The watcher
   follows the server's events, and each time it has connected it also goes through the asks
   already waiting and the sessions that work, so nothing in between is missed. A stream that
-  ends, and anything that fails, is tried again after a pause.
+  ends, and anything that fails, is tried again after a pause: for as long as the agent runs,
+  and after a longer pause each time it fails in a row, up to 30 seconds. A server
+  that is slow to answer holds up the watcher alone, never the runtime or its turn.
 
   An ask is refused with a message, which the subagent reads and works on from; without
   one OpenCode would stop it. OpenCode itself ends the other waiting asks of a session
@@ -38,6 +40,8 @@ defmodule HalC2.Acp.OpenCode.Asks do
 
   # OpenCode sends a heartbeat every 10 seconds.
   @silence 30_000
+
+  @longest_pause 30_000
 
   @type ask :: %{optional(String.t()) => term}
   @type notice :: {:refused, ask} | {:failed, String.t()}
@@ -76,7 +80,9 @@ defmodule HalC2.Acp.OpenCode.Asks do
       buffer: "",
       todo: [],
       doing: nil,
-      activity: %Activity{}
+      activity: %Activity{},
+      # How often it failed since it last had everything from the server.
+      failures: 0
     })
   end
 
@@ -105,8 +111,11 @@ defmodule HalC2.Acp.OpenCode.Asks do
     }
   end
 
-  @doc "How long the watcher waits before it tries again."
-  def pause, do: Application.get_env(:hal_c2, :opencode_asks_pause_ms, 1_000)
+  # How long the watcher waits before it tries again, after so many `failures` in a row.
+  defp pause(failures) do
+    first = Application.get_env(:hal_c2, :opencode_asks_pause_ms, 1_000)
+    min(first * 2 ** min(max(failures - 1, 0), 16), @longest_pause)
+  end
 
   @doc false
   # A watcher that an older version left, after an upgrade in place: the mode of its agent
@@ -118,6 +127,9 @@ defmodule HalC2.Acp.OpenCode.Asks do
 
   def step(state, event) when not is_map_key(state, :activity),
     do: step(Map.put(state, :activity, %Activity{}), event)
+
+  def step(state, event) when not is_map_key(state, :failures),
+    do: step(Map.put(state, :failures, 0), event)
 
   def step(state, :start) do
     Process.monitor(state.conn)
@@ -161,11 +173,13 @@ defmodule HalC2.Acp.OpenCode.Asks do
     next(state)
   end
 
-  defp called({:working, _at}, {:ok, nil}, state), do: next(state)
+  # The sessions that work are asked for last: what was missed is made up for.
+  defp called({:working, _at}, {:ok, nil}, state), do: next(%{state | failures: 0})
 
   defp called({:working, at}, {:ok, sessions}, state) do
     tell(state, {:working, sessions, at})
-    next(%{state | activity: Activity.listed(state.activity, sessions, state.session)})
+    activity = Activity.listed(state.activity, sessions, state.session)
+    next(%{state | activity: activity, failures: 0})
   end
 
   defp called({:idle, session, outcome}, said, state) do
@@ -257,13 +271,15 @@ defmodule HalC2.Acp.OpenCode.Asks do
 
   defp failed(state, reason) do
     tell(state, {:failed, reason})
-    again(state)
+    again(%{state | failures: state.failures + 1})
   end
 
   # The asks left to do are found again by the next connection's list.
   defp again(state) do
     if state.stream, do: OpenCode.hang_up(state.stream)
-    {:receive, %{DOWN: true}, pause(), %{state | stream: nil, buffer: "", todo: [], doing: nil}}
+
+    {:receive, %{DOWN: true}, pause(state.failures),
+     %{state | stream: nil, buffer: "", todo: [], doing: nil}}
   end
 
   defp tell(state, event), do: send(state.runtime, {:opencode_asks, state.conn, event})

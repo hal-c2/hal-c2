@@ -10,6 +10,11 @@
 // With FAKE_AGENT_DEVICE_OUTLIVES_STOP set, `daemon stop` fails and the daemon runs on, as
 // the one of an MC that crashed does.
 //
+// With `--json` it is the CLI against a Simlock pool's gateway (`HalC2.Test.FakeSimlock`):
+// `open` leases a device there with the token of `--config` and writes the lease down in
+// that config's `stateDir`, and errors go to stdout. As with the real one, the environment
+// wins over the config.
+//
 // What tests use to look inside, on the daemon's own port:
 //   GET  /fake/sessions  the device each session holds
 //   POST /fake/config    shapes later answers: `failRelease` (the devices whose release
@@ -90,10 +95,10 @@ const serve = () => {
   });
 };
 
-const post = (base, path, body) =>
+const post = (base, path, body, token = TOKEN) =>
   fetch(base + path, {
     method: "POST",
-    headers: { authorization: `Bearer ${TOKEN}` },
+    headers: { authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
   });
 
@@ -104,6 +109,23 @@ if (args[0] === "fake-serve") {
   const state = readState();
   if (state) await post(`http://127.0.0.1:${state.httpPort}`, "/fake/exit", {}).catch(() => {});
   Fs.rmSync(stateFile, { force: true });
+} else if (flag("--config") && args.includes("--json")) {
+  const config = JSON.parse(Fs.readFileSync(flag("--config"), "utf8"));
+  const base = process.env.AGENT_DEVICE_DAEMON_BASE_URL ?? config.daemonBaseUrl;
+  const token = process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN ?? config.daemonAuthToken;
+  const params = { command: args[0], platform: flag("--platform"), device: flag("--device") };
+  const answer = await (await post(base, "/rpc", { params }, token)).json();
+  if (answer.error) {
+    console.log(JSON.stringify(answer));
+    process.exit(1);
+  }
+  if (answer.leaseId) {
+    const dir = Path.join(config.stateDir, "remote-connections");
+    Fs.mkdirSync(dir, { recursive: true });
+    const lease = JSON.stringify({ leaseId: answer.leaseId });
+    Fs.writeFileSync(Path.join(dir, `${flag("--session")}.json`), lease);
+  }
+  console.log("{}");
 } else if (flag("--config")) {
   const config = JSON.parse(Fs.readFileSync(flag("--config"), "utf8"));
   const params = {

@@ -65,6 +65,17 @@ defmodule HalC2.Steps.Providers.CodexTools do
   end
 
   step "the command's environment names {string} as its thread", %{args: [thread]} = context do
+    # The threads of an ACP agent, with what each printed (`acp_registry_turns_steps.exs`).
+    if named = context[:named_threads] do
+      assert List.keymember?(named, thread, 0)
+      for {title, printed} <- named, do: assert(printed == World.thread_id(context, title))
+      context
+    else
+      codex_named!(context, thread)
+    end
+  end
+
+  defp codex_named!(context, thread) do
     other = context.other_thread
     id = World.thread_id(context, thread)
     other_id = World.thread_id(context, other)

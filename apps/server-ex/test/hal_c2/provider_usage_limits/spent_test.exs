@@ -7,8 +7,10 @@ defmodule HalC2.ProviderUsageLimits.SpentTest do
   @codex %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
   setup do
-    # Stands in for the usage service: the readings are the test's.
-    :ets.new(HalC2.ProviderUsageLimits, [:named_table])
+    # Stands in for the usage service: the readings are the test's. ExUnit waits for what a
+    # test supervises to end, but not for the test's own process, so the table is not its.
+    new = fn -> :ets.new(HalC2.ProviderUsageLimits, [:named_table, :public]) end
+    start_supervised!({Agent, new})
     :ok
   end
 

@@ -221,11 +221,12 @@ defmodule HalC2.Acp.ClientAccess do
   end
 
   # The process that runs the agent's commands, started by the first one with what the
-  # agent's own program was given: the project's environment and the agent's settings, not
-  # HAL-C2's address and credential.
+  # agent's own program was given: the project's environment, the agent's settings and the
+  # thread it runs for, not HAL-C2's address and credential.
   defp started(%{client: %{terminals: nil}} = state) do
     with {:ok, command, env} <-
            HalC2.Acp.command(state.agent, state.mode, trusted: state.trusted),
+         env = env ++ [{"HAL_C2_THREAD_ID", state.thread_id}],
          {:ok, pid} <-
            ClientTerminals.start_link(
              thread_id: state.thread_id,
