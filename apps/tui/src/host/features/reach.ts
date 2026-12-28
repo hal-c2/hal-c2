@@ -129,11 +129,11 @@ export function createReachFeature(kit: FeatureKit): Feature {
     });
   };
 
-  /** The open thread's menu, where a right-click would put it: at the top of the list. */
+  /** The open thread's menu, as a click on its title opens it. */
   const openThreadMenu = () => {
     const key = (kit.state.get("sidebar") as { activeThreadKey?: string | null } | undefined)
       ?.activeThreadKey;
-    if (key) kit.dispatch("thread.menu", { key, x: 2, y: 4 });
+    if (key) kit.dispatch("thread.title.menu", { x: 2, y: 4 });
     else kit.status("Select a thread first.", "info");
   };
 

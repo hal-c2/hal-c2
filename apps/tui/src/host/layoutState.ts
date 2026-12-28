@@ -32,6 +32,8 @@ export type TuiMode =
   // The agents panel has the keys (`agentsPanel.ts`).
   | "agents"
   | "compose"
+  // The bar that finds text in the open thread (`threadFind.ts`).
+  | "find"
   | "newThread"
   | "list"
   | "join"

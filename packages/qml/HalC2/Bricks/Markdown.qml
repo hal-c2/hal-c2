@@ -1106,6 +1106,7 @@ Item {
 
                         SideScroll {
                             id: tableScroll
+                            objectName: "tableScroll"
                             width: grid.width
                             height: tableBody.height
                             contentWidth: grid.naturalWidth * grid.stretch

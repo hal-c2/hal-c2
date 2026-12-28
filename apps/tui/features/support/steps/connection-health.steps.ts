@@ -12,7 +12,7 @@ import type { OrchestrationThread } from "@hal-c2/contracts";
 import { HELLO_TIMEOUT_MS } from "../../../../../packages/client-runtime/src/v3/session.ts";
 import { PING_INTERVAL_MS } from "../../../../../packages/client-runtime/src/v3/clusterSocket.ts";
 import { connectTui } from "../../../src/clusterClient.ts";
-import type { OrchestrationShellSnapshot, TuiClient } from "../../../src/connection.ts";
+import type { OrchestrationShellSnapshot, TuiClient, TuiOptions } from "../../../src/connection.ts";
 import { step } from "../../steps.ts";
 import {
   startFakeClusterMc,
@@ -25,7 +25,7 @@ import { connected } from "../settingsWorld.ts";
 import { openSavedThread } from "./fallback-accounts.steps.ts";
 import { settle } from "../world.ts";
 
-interface Following {
+export interface Following {
   readonly mc: FakeClusterMc;
   readonly client: TuiClient;
   shell: OrchestrationShellSnapshot | null;
@@ -38,7 +38,7 @@ interface Following {
   until(check: () => boolean, what: string): Promise<void>;
 }
 
-interface HealthWorld extends LaunchWorld {
+export interface HealthWorld extends LaunchWorld {
   connectBy?: () => Promise<void>;
   following?: Following;
   /** Subs the MC had been sent when the connection dropped. */
@@ -87,7 +87,7 @@ step(
 
 // --- The client against a fake cluster ------------------------------------------
 
-const member = (name: string, threads: FakeMember["threads"]): FakeMember => ({
+export const member = (name: string, threads: FakeMember["threads"]): FakeMember => ({
   environmentId: `env-${name}`,
   mc: `${name}@fake`,
   label: name,
@@ -95,13 +95,15 @@ const member = (name: string, threads: FakeMember["threads"]): FakeMember => ({
 });
 
 /** The terminal's client on `members` (the first is the MC it connects to), with a fast keepalive. */
-function follow(
+export function follow(
   ctx: HealthWorld,
   members: ReadonlyArray<FakeMember>,
   options?: FakeClusterOptions,
+  connection: Partial<TuiOptions> = {},
+  connect: (options: TuiOptions) => TuiClient = connectTui,
 ): Following {
   const mc = startFakeClusterMc(members, options);
-  const client = connectTui({
+  const client = connect({
     origin: mc.origin,
     bearerToken: "fake-bearer",
     mintSocketUrl: () => mc.mintSocketUrl(),
@@ -111,6 +113,9 @@ function follow(
     orchestrationProtocolVersion: 3,
     // Pings every few milliseconds, so a held answer spans many of them.
     pingIntervalMs: 5,
+    // The fake answers every one; a busy test machine must not read as a silent MC.
+    silentPings: 1_000,
+    ...connection,
   });
   const waiters = new Set<() => void>();
   const wake = () => {
@@ -156,11 +161,11 @@ function follow(
   return state;
 }
 
-const listed = (state: Following, threadId: string) =>
+export const listed = (state: Following, threadId: string) =>
   state.shell?.threads.some((thread) => thread.id === threadId) === true;
 
 /** Opens `threadId` in the client; resolves once its stream was asked for. */
-async function open(state: Following, threadId: string, ctx: HealthWorld): Promise<void> {
+export async function open(state: Following, threadId: string, ctx: HealthWorld): Promise<void> {
   const before = streamSubs(state.mc, threadId).length;
   const stop = state.client.subscribeThread(threadId as never, (thread: OrchestrationThread) => {
     state.threads.set(threadId, thread);
@@ -170,7 +175,7 @@ async function open(state: Following, threadId: string, ctx: HealthWorld): Promi
   await state.until(() => streamSubs(state.mc, threadId).length > before, `${threadId}'s stream`);
 }
 
-const streamSubs = (mc: FakeClusterMc, threadId: string) =>
+export const streamSubs = (mc: FakeClusterMc, threadId: string) =>
   mc.subs.filter((sub) => sub.shape.type === "stream" && sub.shape.stream === threadId);
 const shellSubs = (mc: FakeClusterMc) => mc.subs.filter((sub) => sub.shape.type === "shell");
 
@@ -178,7 +183,10 @@ const allThreads = (members: ReadonlyArray<FakeMember>) =>
   members.flatMap((entry) => entry.threads.map((thread) => thread.id));
 
 /** Waits until every thread of `members` is in the client's list. */
-async function listsAll(state: Following, members: ReadonlyArray<FakeMember>): Promise<void> {
+export async function listsAll(
+  state: Following,
+  members: ReadonlyArray<FakeMember>,
+): Promise<void> {
   const ids = allThreads(members);
   await state.until(() => ids.every((id) => listed(state, id)), "every MC's threads in the list");
 }

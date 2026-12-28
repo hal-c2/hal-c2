@@ -22,6 +22,7 @@ import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../
 import {
   chordHint,
   effectiveChord,
+  keyed,
   KEYMAP_PARITY,
   type KeyBindingGroup,
   type KeymapLayer,
@@ -85,6 +86,7 @@ import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { createMachineList } from "./sections/shared.ts";
+import { createVisits } from "./visits.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
 import {
   createSettingsSections,
@@ -109,6 +111,7 @@ import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
 import type { TuiGitState } from "./gitState.ts";
 import { createMcClock } from "./mcClock.ts";
+import { createThreadFind, type ThreadFind } from "./threadFind.ts";
 import { createThreadView, type HeldAnswers } from "./threadView.ts";
 import type { CellPixels } from "./timelineState.ts";
 import type { InlineImageProtocol, InlineImageTransport } from "../terminalGraphics.ts";
@@ -387,10 +390,13 @@ export function createHost(options: HostOptions): Host {
   let rightPanel: string | null = null;
   let rightPanelFocused = false;
   let settingsOpen = false;
+  let find: ThreadFind | undefined;
   // The file browser takes the conversation pane's place (FilesView).
   let filesOpen = false;
   // So do the Spaces and their pages (SpaceView).
   let spaceOpen = false;
+  // Told what the user has seen, once the host is built.
+  let visits: ReturnType<typeof createVisits> | null = null;
   // Requests an action started outside the composer (a worker's interrupt): `idle()` waits on them.
   const requests = new Set<Promise<unknown>>();
   // The prompt's editor rows (the composer's 3–8, or as set by Ctrl+Up / Ctrl+Down).
@@ -398,6 +404,7 @@ export function createHost(options: HostOptions): Host {
   let popoverRows = 0;
   let settlementSupported = false;
   let autoSettleOptOutSupported = false;
+  let visitedTrackingSupported = false;
   let projectOrganizationSupported = false;
   let environmentId: string | null = null;
   let environmentOs: string | null = null;
@@ -455,7 +462,8 @@ export function createHost(options: HostOptions): Host {
       const current = store.getState();
       if (current.statusKind !== "error" || current.status !== errorText) return;
       // The resting message: the shell's summary, or the store's own before it has one.
-      if (current.shell) store.setStatus(shellSummary(current.shell), "info");
+      if (current.shell)
+        store.setStatus(shellSummary(current.shell, current.projectScopeIds), "info");
       else store.setStatus("Connecting…", "busy");
     },
     pick: (request) => composer!.pick(request),
@@ -553,6 +561,7 @@ export function createHost(options: HostOptions): Host {
     changed: () => {
       threadView.dispatch("timeline.tick", null);
       agents.dispatch("agents.tick", null);
+      publishSidebar(false);
     },
   });
   const threadView = createThreadView({
@@ -651,6 +660,8 @@ export function createHost(options: HostOptions): Host {
       addProject.relayout();
     }
     if (settingsOpen && previous?.chatWidth !== layout.chatWidth) publishSettings();
+    // What took the conversation's place may be gone: the thread is being read again.
+    visits?.sync();
   };
   /** The popover's inner width and content rows (ChatView's mainWidth - 4 and pickerContentRows). */
   const popoverViewport = () => {
@@ -721,6 +732,7 @@ export function createHost(options: HostOptions): Host {
       projectScopeIds: next.projectScopeIds,
       filter: next.filter,
       now: at,
+      workNowMs: mcClock.homeNowMs(),
       settlementSupported,
       draft: sidebarDraft(),
       viewportRows: Math.max(1, resolveSidebarListViewport(box.rows) - sidebarReserved),
@@ -732,8 +744,14 @@ export function createHost(options: HostOptions): Host {
     scrollTop = sidebar.scrollTop;
     state.set("sidebar", sidebar);
     const due = nextSidebarRefreshAt(next.shell, Date.parse(at));
+    // A row that counts seconds is due each second, but only while it is on screen.
+    const onScreen = box.width > 0 ? sidebar.visibleRows : [];
+    const rowsDue = onScreen.flatMap((row) =>
+      row.kind === "thread" && row.thread.changesInMs !== undefined ? [row.thread.changesInMs] : [],
+    );
     state.set("clock", {
-      refreshInMs: due === null ? 0 : Math.max(1, due - Date.parse(at)),
+      refreshInMs:
+        due === null ? 0 : Math.max(1, Math.ceil(Math.min(due - Date.parse(at), ...rowsDue))),
     } satisfies TuiClockState);
   };
   const publishPage = () => {
@@ -802,6 +820,10 @@ export function createHost(options: HostOptions): Host {
       );
     }
     threadView.sync(next, prev);
+    if (find?.threadId() != null) {
+      if (next.selection?.kind !== "thread" || next.selection.id !== find.threadId()) closeFind();
+      else if (prev?.detail !== next.detail) find.threadChanged();
+    }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
@@ -816,6 +838,7 @@ export function createHost(options: HostOptions): Host {
       space.close();
     }
     if (prev && prev.shell !== next.shell) addProject.sync();
+    visits?.sync();
   };
 
   /**
@@ -836,7 +859,9 @@ export function createHost(options: HostOptions): Host {
                 ? "pluginPage"
                 : composer?.draft()
                   ? "newThread"
-                  : threadView.composeMode()))
+                  : find?.threadId() != null
+                    ? "find"
+                    : threadView.composeMode()))
         : requested;
     if (next === mode) return;
     mode = next;
@@ -851,6 +876,26 @@ export function createHost(options: HostOptions): Host {
     return draft?.projectId
       ? { draftId: draft.draftId, projectId: draft.projectId, listed: draft.hasContent }
       : null;
+  };
+
+  /** The thread whose conversation is on screen, the one find works on. */
+  const findableThread = (): string | null => {
+    const { selection, detail } = store.getState();
+    const covered =
+      filesOpen ||
+      spaceOpen ||
+      settingsOpen ||
+      sections?.isOpen() ||
+      threadView.paneReplaced() ||
+      pluginParts.selected() !== "" ||
+      composer?.draft();
+    return !covered && selection?.kind === "thread" && detail?.id === selection.id
+      ? selection.id
+      : null;
+  };
+  const closeFind = () => {
+    find?.close();
+    if (mode === "find") setMode(restingMode());
   };
 
   /** The mode a focused detail panel of `kind` takes. */
@@ -977,6 +1022,50 @@ export function createHost(options: HostOptions): Host {
       return workspace ? { threadId: workspace.threadId, cwd: workspace.cwd } : null;
     },
     now,
+  });
+  const after =
+    options.after ??
+    ((ms: number, run: () => void) => {
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    });
+  state.set("threadFind", null);
+  find = createThreadFind({
+    search: (input) => client.searchThread(input),
+    after,
+    show: (match, stay) => threadView.showFound(match, stay),
+    publish: (next) =>
+      state.set(
+        "threadFind",
+        next && {
+          ...next,
+          hint: [
+            "Find in thread",
+            ...keyed(keyName("thread.find.next", "find"), "next"),
+            ...keyed(keyName("thread.find.previous", "find"), "previous"),
+            ...keyed(keyName("thread.find.close", "find"), "close"),
+          ].join(" · "),
+        },
+      ),
+  });
+  visits = createVisits({
+    client,
+    open: () => {
+      const { selection, detail, shell } = store.getState();
+      // Something else in the conversation's place, or a list over it, shows no thread.
+      const hidden =
+        settingsOpen ||
+        filesOpen ||
+        spaceOpen ||
+        sections?.isOpen() === true ||
+        layout.sidebarAsMain ||
+        composer?.draft() != null;
+      if (hidden || selection?.kind !== "thread" || detail?.id !== selection.id) return null;
+      return shell?.threads.find((thread) => thread.id === selection.id) ?? null;
+    },
+    ready: () => visitedTrackingSupported && !offline(),
+    now,
+    after,
   });
   // The terminal fills the `layout.drawer` slot; the layout sizes it.
   const terminal = createTerminalController({
@@ -1374,6 +1463,7 @@ export function createHost(options: HostOptions): Host {
       const detail = store.getState().detail;
       return {
         ...context,
+        reconnecting: offline(),
         projects: organizeProjects(store.getState().shell?.projects ?? []).pickable.map(
           (project) => ({
             title: projectLabel(project),
@@ -1578,6 +1668,10 @@ export function createHost(options: HostOptions): Host {
       void loadBalancing.refresh();
     }
     if (palette.dispatch(action, payload)) return true;
+    if (action === "connection.retry") {
+      if (offline()) client.retryNow();
+      return true;
+    }
     // A draft would have nowhere to go: say so instead of opening one.
     if (action === "thread.new" && offline()) {
       store.setStatus("The environment is offline.", "error");
@@ -1605,7 +1699,31 @@ export function createHost(options: HostOptions): Host {
         composer!.dispatch("select.close");
         // A focused panel gives the keys up with it, so ^X a focuses it again.
         if (rightPanelFocused) setRightPanel(rightPanel, false);
+        closeFind();
         setMode("compose");
+        return true;
+      case "thread.find.open": {
+        const threadId = findableThread();
+        if (threadId === null) {
+          store.setStatus("Show a thread's conversation to find text in it.", "error");
+          return true;
+        }
+        if (rightPanelFocused) handle("rightPanel.blur");
+        find!.open(threadId);
+        setMode("find");
+        return true;
+      }
+      case "thread.find.type":
+        find!.typed(String(payloadField(payload, "text") ?? ""));
+        return true;
+      case "thread.find.next":
+        find!.step(1);
+        return true;
+      case "thread.find.previous":
+        find!.step(-1);
+        return true;
+      case "thread.find.close":
+        closeFind();
         return true;
       case "thread.open": {
         const key = payloadField(payload, "key");
@@ -1614,6 +1732,8 @@ export function createHost(options: HostOptions): Host {
         sections!.close();
         setMode("compose");
         store.select({ kind: "thread", id: idFromKey(key) });
+        // A search is over once it found the thread; the list scrolls to it.
+        if (store.getState().filter !== "") store.setFilter("");
         return true;
       }
       case "thread.next":
@@ -1677,15 +1797,25 @@ export function createHost(options: HostOptions): Host {
         store.setFilter(typeof query === "string" ? query : "");
         return true;
       }
-      case "sidebar.filter.commit":
+      case "sidebar.filter.commit": {
+        const { filter, selection } = store.getState();
+        const result =
+          filter !== "" &&
+          rowsNow().find((row) => row.kind === "thread" && row.id === selection?.id);
+        // Enter opens the result the selection is on; a filter that found nothing stays.
+        if (result) return dispatch("thread.open", { key: threadKey(result.id) });
         setMode(restingMode());
         return true;
+      }
       case "sidebar.filter.cancel":
         store.setFilter("");
         setMode(restingMode());
         return true;
       case "clock.tick":
-        publishSidebar();
+        // Time passing moves nothing: a list the user scrolled away stays where it is.
+        publishSidebar(false);
+        // The open thread's snooze may have ended.
+        threadView.sync(store.getState(), store.getState());
         return true;
       case "update.notice.dismiss":
         updateNotice.dismiss();
@@ -2025,12 +2155,16 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     settlementSupported: () => settlementSupported,
     autoSettleOptOutSupported: () => autoSettleOptOutSupported,
+    visitedTrackingSupported: () => visitedTrackingSupported,
+    dismissWoke: (thread) => visits!.dismissWoke(thread),
     environmentId: () => environmentId,
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
     canMove: move.available,
     move: move.start,
+    canFind: () => findableThread() !== null,
+    find: () => void dispatch("thread.find.open"),
   });
 
   const ask = createAsk({ state, mode: () => mode, setMode: (next) => setMode(next) });
@@ -2093,6 +2227,7 @@ export function createHost(options: HostOptions): Host {
       environmentOs = config.environment?.platform?.os ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
+      visitedTrackingSupported = config.environment?.capabilities?.threadVisitedTracking === true;
       projectOrganizationSupported = config.environment?.capabilities?.projectOrganization === true;
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
@@ -2133,6 +2268,7 @@ export function createHost(options: HostOptions): Host {
           working:
             (state.get("composer") as { isRunning?: boolean } | undefined)?.isRunning === true,
           draft: page?.kind === "draft",
+          reconnecting: (state.get("connection") as TuiConnectionState).state === "reconnecting",
           pinnedError: (state.get("statusError") as { text: string } | null)?.text ?? null,
           keyName,
           paletteAvailable: paletteChord(state.get("mode") as TuiMode) !== null,
@@ -2196,15 +2332,14 @@ export function createHost(options: HostOptions): Host {
   // What the user was doing (the thread, the draft, open panels) is the
   // host's own state and stays; the status line says what happened. A drop
   // that is over within a second and a half says nothing, as on the desktop.
-  const after =
-    options.after ??
-    ((ms: number, run: () => void) => {
-      const timer = setTimeout(run, ms);
-      return () => clearTimeout(timer);
-    });
   let cancelDropNotice: (() => void) | null = null;
   let dropAnnounced = false;
-  const unsubscribeConnection = client.subscribeConnection((phase) => {
+  let refused: string | null = null;
+  const sayReconnecting = () => {
+    dropAnnounced = true;
+    store.setStatus("The server went away; reconnecting…", "busy");
+  };
+  const unsubscribeConnection = client.subscribeConnection((phase, refusal) => {
     const before = connectionPhase;
     connectionPhase = phase;
     state.set("connection", { state: phase } satisfies TuiConnectionState);
@@ -2217,8 +2352,7 @@ export function createHost(options: HostOptions): Host {
       cancelDropNotice?.();
       cancelDropNotice = after(RECONNECT_GRACE_MS, () => {
         cancelDropNotice = null;
-        dropAnnounced = true;
-        store.setStatus("The server went away; reconnecting…", "busy");
+        sayReconnecting();
       });
     } else if (before === "reconnecting" && phase === "connected") {
       cancelDropNotice?.();
@@ -2228,9 +2362,23 @@ export function createHost(options: HostOptions): Host {
         store.setStatus("The server is back; carrying on where you were.", "success");
       }
     }
+    // The MC turned this client down: its reason takes the place of "reconnecting…".
+    if (refusal !== refused) {
+      if (refused !== null) statusLog.withdraw(refused);
+      refused = refusal;
+      if (refusal !== null) {
+        cancelDropNotice?.();
+        cancelDropNotice = null;
+        dropAnnounced = true;
+        store.setStatus(refusal, "error");
+      } else if (phase === "reconnecting") {
+        sayReconnecting();
+      }
+    }
     // A report belongs to the socket it was sent on: a new connection sends it again.
     if (phase === "connected") {
       clientActivity.renew();
+      visits?.sync();
       // A diagram the lost connection refused is asked for again.
       diagrams.retry();
       // Whether threads can move depends on the cluster this connection reaches.
@@ -2305,6 +2453,8 @@ export function createHost(options: HostOptions): Host {
       disposeKeyHints();
       disposeRebind();
       clientActivity.dispose();
+      visits?.dispose();
+      find?.close();
       unsubscribeConnection();
       cancelDropNotice?.();
       unsubscribeCluster();
