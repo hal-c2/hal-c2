@@ -398,12 +398,14 @@ composer/question-answers.feature: Undo restores an answer without leaving a sec
 composer/queue-and-steer.feature: A held queue is resumed from the composer
 composer/queue-and-steer.feature: A held queue says its messages are safe
 composer/queue-and-steer.feature: A held queue that only waits on the provider can be resumed
+composer/queue-and-steer.feature: A message is sent in the mode the composer shows
 composer/queue-and-steer.feature: A queued message being edited is marked in the queue
 composer/queue-and-steer.feature: A queued message can steer the running turn
 composer/queue-and-steer.feature: A queued message cannot be edited while a question is open
 composer/queue-and-steer.feature: A queued message is listed before the MC confirms it
 composer/queue-and-steer.feature: A queued message offers to send it now, edit it or remove it
 composer/queue-and-steer.feature: A queued message on a stopped thread is offered to send now
+composer/queue-and-steer.feature: A queued message says the mode it runs in while the thread is in another
 composer/queue-and-steer.feature: A queued message that quotes the agent shows the quoted words
 composer/queue-and-steer.feature: A queued message's attachments are listed and open full size
 composer/queue-and-steer.feature: A removal the MC refuses is reported
@@ -3297,6 +3299,7 @@ source-control/agent-code-review.feature: The reviews page shows which machine r
 source-control/agent-code-review.feature: The reviews page starts a queued review now
 source-control/agent-code-review.feature: The settings offer each source control host
 source-control/agent-code-review.feature: The user starts a review from the reviews page
+source-control/checkpoint-diffs.feature: A POSIX file name containing a backslash stays one file in the Changes tree
 source-control/checkpoint-diffs.feature: A diff can be shown side by side or as one column
 source-control/checkpoint-diffs.feature: A large file's changes start collapsed and can be expanded
 source-control/checkpoint-diffs.feature: A turn's diff that cannot be loaded can be asked for again
@@ -4388,18 +4391,22 @@ threads/sidebar-list.feature: Threads started by other agents are not listed
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
 threads/sidebar-list.feature: Working threads keep their order while agents finish and wake
 threads/snooze.feature: "This evening" is not offered when the evening is less than an hour away
+threads/snooze.feature: A background update does not wake a snoozed thread [a pull request is linked to it]
+threads/snooze.feature: A background update does not wake a snoozed thread [the MC syncs the state of its pull request]
+threads/snooze.feature: A background update does not wake a snoozed thread [the user renames it]
+threads/snooze.feature: A background update does not wake a snoozed thread [the user reorders the threads]
 threads/snooze.feature: A custom snooze time must be in the future and exist [Tuesday 09:00]
 threads/snooze.feature: A custom snooze time must be in the future and exist [a time skipped by a daylight saving change]
 threads/snooze.feature: A custom snooze time must be in the future and exist [an unreadable date]
 threads/snooze.feature: A failed snooze is reported
+threads/snooze.feature: A late failure from an earlier run does not wake a snoozed thread
+threads/snooze.feature: A run that finished before the snooze does not wake the thread
+threads/snooze.feature: A run that finishes does not wake a snoozed thread
 threads/snooze.feature: A snoozable thread offers snoozing from the list
 threads/snooze.feature: A snoozed thread wakes early only when it needs the user [a run that started after the snooze fails]
 threads/snooze.feature: A snoozed thread wakes early only when it needs the user [the agent asks for an approval]
 threads/snooze.feature: A snoozed thread wakes early only when it needs the user [the agent asks the user a question]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [a run that started after the snooze finishes]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [the agent asks for an approval]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [the agent asks the user a question]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [the agent run fails]
+threads/snooze.feature: A snoozed thread whose failed run has no finish time stays snoozed after an update
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
@@ -4504,6 +4511,7 @@ timeline/approvals-and-questions.feature: A request says what kind of permission
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to read a file, File read approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
+timeline/approvals-and-questions.feature: A request that was settled stays settled whatever order the news arrived in
 timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
 timeline/approvals-and-questions.feature: An answer waiting on the MC is not sent twice
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [apply_patch_approval, change files]

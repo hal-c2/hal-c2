@@ -10,7 +10,7 @@ use std::rc::Rc;
 use chrono::{Duration, SecondsFormat};
 use serde_json::{Value, json};
 
-use super::thread_list::{snooze_until_tomorrow, wait_for_section, weekday_at, woke_unseen};
+use super::thread_list::{snooze_until_tomorrow, weekday_at, woke_unseen};
 use super::thread_menu::{id_in, key_of, project_thread_commands, section_of, update_row};
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
@@ -328,18 +328,35 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    steps.step(&format!("{Q} stays snoozed"), |world, c, _| {
-        world.sync()?;
-        wait_for_section(world, &c[0], "snoozed")?;
-        let key = key_of(world, &c[0])?;
-        let now = notice(world);
-        expect!(
-            text(&now["threadKey"]) == key && text(&now["actionLabel"]) == "Wake now",
-            "the thread says {}",
-            show(&now)
-        );
-        Ok(())
-    });
+    steps.step(
+        &format!("{Q} (?:stays snoozed|stays in Snoozed|is still snoozed)"),
+        |world, c, _| {
+            world.sync()?;
+            // A rename leaves the thread under a new title while the scenario
+            // still names it by the one it was given.
+            let key = match key_of(world, &c[0]) {
+                Ok(key) => key,
+                Err(failure) => match super::thread_snooze::subject(world) {
+                    subject if subject.is_empty() => return Err(failure),
+                    subject => subject,
+                },
+            };
+            world.wait_for_with(
+                |w| section_of(w, &key) == "snoozed",
+                |w| format!("{} in snoozed; it is in \"{}\"", c[0], section_of(w, &key)),
+            )?;
+            // Where it is the open thread, its own notice says so too.
+            if text(&world.state("route")["threadKey"]) == key {
+                let now = notice(world);
+                expect!(
+                    text(&now["threadKey"]) == key && text(&now["actionLabel"]) == "Wake now",
+                    "the thread says {}",
+                    show(&now)
+                );
+            }
+            Ok(())
+        },
+    );
     steps.step(
         &format!("{Q} woke from a snooze and the user has not seen it since"),
         |world, c, _| woke_unseen(world, &c[0]),

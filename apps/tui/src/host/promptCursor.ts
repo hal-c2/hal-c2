@@ -1,9 +1,14 @@
 import type { QmlObject } from "opentui-qml";
 
+import type { EditPrompt } from "./promptLists.ts";
+
 interface PromptEditor {
   readonly plainText: string;
-  readonly cursorOffset: number;
+  /** In cells, a line break being one: what a wide character takes, not its length. */
+  cursorOffset: number;
+  hasSelection(): boolean;
   setText(text: string): void;
+  replaceText(text: string): void;
   gotoBufferEnd(): void;
   getTextRange(from: number, to: number): string;
   handlePaste(event: { readonly bytes: Uint8Array }): void;
@@ -42,4 +47,20 @@ export function movePromptCursorToEnd(root: QmlObject, text: string): void {
   // the cursor lands after the completed text, not after the old one.
   if (editor.plainText !== text) editor.setText(text);
   editor.gotoBufferEnd();
+}
+
+/**
+ * Edit the prompt around its cursor, as one step to undo; false when `edit` has nothing to do
+ * there. `edit` may change only plain ASCII ahead of the cursor.
+ */
+export function editAtPromptCursor(root: QmlObject, edit: EditPrompt): boolean {
+  const editor = promptEditor(root);
+  if (!editor || editor.hasSelection()) return false;
+  const cells = editor.cursorOffset;
+  const caret = editor.getTextRange(0, cells).length;
+  const edited = edit(editor.plainText, caret);
+  if (!edited) return false;
+  editor.replaceText(edited.text);
+  editor.cursorOffset = cells + edited.caret - caret;
+  return true;
 }

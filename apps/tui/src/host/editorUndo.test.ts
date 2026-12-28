@@ -1,8 +1,12 @@
 import { afterEach, expect, it } from "bun:test";
 
+import type { TextareaRenderable } from "@opentui/core";
 import { testQml, type QmlTestApp } from "opentui-qml/testing";
 
 import { drawnTypes } from "./drawnTypes.ts";
+import { forgetUndo } from "./editorUndo.ts";
+import { editAtPromptCursor } from "./promptCursor.ts";
+import { nestItem } from "./promptLists.ts";
 
 const apps: QmlTestApp[] = [];
 afterEach(() => {
@@ -13,7 +17,7 @@ async function editor() {
   const app = await testQml(
     `import OpenTUI
      TextArea {
-       focus: true; width: 40; height: 5
+       objectName: "composerInput"; focus: true; width: 40; height: 5
        property string told: ""
        onTextEdited: (text) => told = text
        keyBindings: [
@@ -99,4 +103,41 @@ it("forgets what was done to a text that was replaced", async () => {
   await undo();
   expect(app.root.get("text")).toBe("another draft");
   expect(await app.snapshot()).toContain("another draft");
+});
+
+it("forgets on request what was done to a text that stays", async () => {
+  const { app, undo, text } = await editor();
+  await app.typeText("the same words");
+  forgetUndo((app.root as unknown as { renderable: TextareaRenderable }).renderable);
+  await undo();
+  expect(await text()).toBe("the same words");
+});
+
+it("takes back an edit of the lines in one step, the caret staying in its word", async () => {
+  const { app, undo, redo, text } = await editor();
+  // Wide characters: the caret counts cells, the text does not.
+  await app.typeText("1. 日本");
+  await app.pressEnter();
+  await app.typeText("2. 東京 station");
+  for (let at = 0; at < 3; at += 1) await app.pressKey("ARROW_LEFT");
+  expect(editAtPromptCursor(app.root, nestItem)).toBe(true);
+  await app.typeText("|");
+  expect(await text()).toBe("1. 日本\n   1. 東京 stat|ion");
+  await undo();
+  await undo();
+  expect(await text()).toBe("1. 日本\n2. 東京 station");
+  await redo();
+  expect(await text()).toBe("1. 日本\n   1. 東京 station");
+});
+
+it("leaves the prompt alone when there is nothing to nest, or text is selected", async () => {
+  const { app } = await editor();
+  await app.typeText("plain");
+  expect(editAtPromptCursor(app.root, nestItem)).toBe(false);
+  app.root.set("text", "1. a\n2. b");
+  const field = (app.root as unknown as { renderable: TextareaRenderable }).renderable;
+  field.gotoBufferEnd();
+  field.selectAll();
+  expect(editAtPromptCursor(app.root, nestItem)).toBe(false);
+  expect(app.root.get("text")).toBe("1. a\n2. b");
 });

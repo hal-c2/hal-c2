@@ -17,7 +17,12 @@ import { memoryWorkingSection } from "../../src/host/workingSectionSetting.ts";
 import { drawnTypes } from "../../src/host/drawnTypes.ts";
 import { createHost, type Host, type HostOptions } from "../../src/host/host.ts";
 import { enginePluginPort } from "../../src/host/plugins.ts";
-import { movePromptCursorToEnd, pasteAtPromptCursor } from "../../src/host/promptCursor.ts";
+import { filePromptStash } from "../../src/host/promptStash.ts";
+import {
+  editAtPromptCursor,
+  movePromptCursorToEnd,
+  pasteAtPromptCursor,
+} from "../../src/host/promptCursor.ts";
 import type { StepContext } from "../steps.ts";
 import { fakeClient } from "./fakeClient.ts";
 import { TerminalBytes } from "./terminalBytes.ts";
@@ -64,6 +69,8 @@ export interface World extends StepContext {
   connectOnBoot?: boolean;
   /** Extra host options (editor runner, env, local files) set before boot. */
   hostOptions?: Partial<HostOptions>;
+  /** Set at any time: takes what the host asks to run later, for a wait no test can sit out. */
+  later?: NonNullable<HostOptions["after"]>;
   /** Every action the host saw, oldest first. */
   dispatched?: Array<{ action: string; payload: unknown }>;
   /**
@@ -88,6 +95,10 @@ export interface World extends StepContext {
   prepare?: () => void;
   /** Plugin loads the host started (`plugin.load`); await them before asserting. */
   pluginLoads?: Array<Promise<void>>;
+  /** Where stashed prompts go; set it before boot to share one with another client. */
+  stashDir?: string;
+  /** Set at any time: writes the stash's files instead of the disk. */
+  writeStash?: (path: string, data: string | Uint8Array) => void;
   /** Where downloads go (made on first write, removed after the scenario), never ~/Downloads. */
   downloadsDir?: string;
 }
@@ -117,10 +128,23 @@ export async function boot(
     `tui-downloads-${process.pid}-${NodeCrypto.randomUUID()}`,
   ));
   ctx.cleanups.push(() => NodeFS.rmSync(downloadsDir, { recursive: true, force: true }));
+  const stashDir = (ctx.stashDir ??= NodePath.join(
+    NodeOS.tmpdir(),
+    `tui-stash-${process.pid}-${NodeCrypto.randomUUID()}`,
+  ));
+  ctx.cleanups.push(() => NodeFS.rmSync(stashDir, { recursive: true, force: true }));
   const host = createHost({
+    promptStash: filePromptStash(stashDir, (path, data) =>
+      (ctx.writeStash ?? NodeFS.writeFileSync)(path, data),
+    ),
     // The product default: on. Scenarios about the order the user arranges say
     // "the Working section is off" (threads-working.steps.ts).
     workingSection: memoryWorkingSection(true),
+    after: (ms, run) => {
+      if (ctx.later) return ctx.later(ms, run);
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    },
     ...ctx.hostOptions,
     features: { downloadsDir, ...ctx.hostOptions?.features },
     client: ctx.hostClient ?? fake.client,
@@ -139,6 +163,7 @@ export async function boot(
     promptCursorToEnd: (text) => {
       if (ctx.app) movePromptCursorToEnd(ctx.app.root, text);
     },
+    editAtPromptCursor: (edit) => !!ctx.app && editAtPromptCursor(ctx.app.root, edit),
     pasteAtPromptCursor: (text) => (ctx.app ? pasteAtPromptCursor(ctx.app.root, text) : null),
   });
   ctx.cleanups.push(() => host.destroy());

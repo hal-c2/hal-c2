@@ -246,6 +246,11 @@ local time zone, or a duration in minutes, hours, or days. Durations start when
 you confirm; one day means 24 hours. On desktop, you can also snooze
 several selected threads together. Choose **Wake thread** to bring a thread back early.
 
+A snoozed thread comes back by itself only when it needs you: the agent asks for
+an approval or a question, or a run it started after you snoozed it fails. Work
+that merely finishes, including a run the thread started on its own, leaves it
+snoozed until its wake time.
+
 The choices in the **Snooze** menu are yours to pick: up to eight, kept by the
 environment, so every device connected to it shares the same list. Each is a
 duration such as "In 2 hours" or a day and time such as "Tomorrow at 21:00" or
