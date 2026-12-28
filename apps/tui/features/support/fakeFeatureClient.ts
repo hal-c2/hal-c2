@@ -9,6 +9,7 @@ import {
   type PullRequestActionInput,
   type PullRequestActivity,
   type PullRequestDetail,
+  type PullRequestAction,
   type PullRequestListEntry,
   type ProviderInstanceMutation,
   type ServerProvider,
@@ -116,6 +117,19 @@ const HOOKS = {
 } as const;
 
 /** What the MC streams while a stacked action runs: each phase, and the hooks git fires in it. */
+/** What the host's reply to an action says of the pull request. */
+export const REPLIES: Partial<
+  Record<
+    PullRequestAction,
+    Partial<Pick<PullRequestListEntry, "state" | "isDraft" | "autoMergeEnabled">>
+  >
+> = {
+  merge: { state: "merged" },
+  close: { state: "closed" },
+  ready: { isDraft: false },
+  "enable-auto-merge": { autoMergeEnabled: true },
+};
+
 export function fakeGitProgress(input: {
   readonly cwd: string;
   readonly action: GitStackedAction;
@@ -324,6 +338,10 @@ export function fakeFeatureClient(shell: FakeShellPort): {
         }
         world.maintainerEdits = allow;
       }
+      // The MC puts the host's reply in what it holds: the list and the pull request itself.
+      const change = REPLIES[input.action as PullRequestAction];
+      if (change && world.entry) world.entry = { ...world.entry, ...change };
+      if (change && world.detail) world.detail = { ...world.detail, ...change };
     },
     reviewerCandidates: async ({ query }) => {
       // Whoever is asked already leads, as github.ex lists them; a query reaches everyone.

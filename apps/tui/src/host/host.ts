@@ -58,6 +58,7 @@ import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
+import { withFreshRefs } from "./freshRefs.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
 import type { LocalFile } from "./uploads.ts";
@@ -414,7 +415,8 @@ const SHOWN_WITH_THE_THREADS = new Set([
 ]);
 
 export function createHost(options: HostOptions): Host {
-  const { client, log } = options;
+  const { log } = options;
+  const client = withFreshRefs(options.client);
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, {
     now,

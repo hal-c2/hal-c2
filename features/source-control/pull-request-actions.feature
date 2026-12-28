@@ -154,7 +154,7 @@ Feature: Acting on a pull request
 
   # Upstream #25761: after an action, clients waited for fresh reads although the host's reply
   # already said what changed.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A pull request action shows the host's reply at once
     When the user <action> pull request 42 on GitHub
     Then the pull request, its row in the list and its thread's card show it <state> from the host's reply

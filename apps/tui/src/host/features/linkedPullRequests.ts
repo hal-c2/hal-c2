@@ -54,9 +54,12 @@ export const stateOf = (snapshot: State | null): string => {
   return snapshot.autoMergeEnabled ? "auto-merge on" : "open";
 };
 
+const CHECKS = { passing: "checks ✓", failing: "checks ✗", pending: "checks …" } as const;
+
 function rowOf(link: ThreadPullRequestLink, pending: PullRequestAction | undefined) {
   const name = `◰ PR ${sigil(link.url)}${link.number}`;
-  const settled = stateOf(link.snapshot);
+  const checks = link.snapshot?.state === "open" ? link.snapshot.checksState : null;
+  const settled = [stateOf(link.snapshot), checks ? CHECKS[checks] : ""].filter(Boolean).join(" ");
   const state = pending ? (underWay[pending] ?? "working…") : settled;
   const title = printable(link.snapshot?.title ?? "");
   return {

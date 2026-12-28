@@ -1315,14 +1315,14 @@ Feature: Threads that work on or link pull requests
     Then the thread keeps waiting for checks on the new head
 
   # Upstream #35768: fork PR worktrees no longer fail when a local branch owns the t3code/pr-<n> prefix.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A fork checkout avoids branch prefix collisions
     Given a local branch already owns the prefix intended for a fork pull request
     When the user opens the pull request in a worktree
     Then the worktree uses a free branch name and preserves the existing branch
 
   # Upstream #27853: PR checkout respects restricted fetch mappings.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Checking out a pull request preserves restricted fetch rules
     Given a GitHub remote fetches only selected branches excluding the pull request branch
     When the user checks out that pull request
