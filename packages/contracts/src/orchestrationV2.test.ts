@@ -357,6 +357,25 @@ describe("orchestration V2 contracts", () => {
     expect(() => decode({ ...file, path: "" })).toThrow();
   });
 
+  // hal-c2#4315. A client that leaves it out decodes as before (the command below).
+  it("reads the mode a message was sent in", () => {
+    const message = {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "command-1",
+      threadId: "thread-1",
+      messageId: "message-1",
+      text: "hello",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+    };
+    expect(decodeOrchestrationV2Command({ ...message, interactionMode: "plan" })).toMatchObject({
+      interactionMode: "plan",
+    });
+    expect("interactionMode" in decodeOrchestrationV2Command(message)).toBe(false);
+  });
+
   it("decodes command and domain event shapes for command-to-projection tests", () => {
     const command = decodeOrchestrationV2Command({
       type: "message.dispatch",

@@ -31,7 +31,7 @@ const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
 const STEERED = "Steered the active turn";
 
 /** The thread the Background opened is the projection's base from here on. */
-async function adopt(ctx: TurnWorld): Promise<void> {
+export async function adopt(ctx: TurnWorld): Promise<void> {
   ctx.thread ??= ctx.fake!.currentThread("t1") as never;
   await turns(ctx);
 }

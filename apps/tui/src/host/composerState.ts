@@ -880,6 +880,7 @@ interface HeldSend {
   pick: ThreadPick | undefined;
   /** What the thread ran on then. */
   readonly model: ModelSelection;
+  /** The mode shown then, which the message names: a switch made since is for the next. */
   readonly mode: ProviderInteractionMode;
   /** The revision the thread showed then, on an MC that keeps them. */
   readonly revision: number | undefined;
@@ -989,12 +990,6 @@ export function createComposer(options: ComposerOptions): Composer {
   const heldSends = new Set<HeldSend>();
   const heldFor = (threadId: ThreadKey) =>
     [...heldSends].filter((send) => send.threadId === threadId);
-  /**
-   * The mode the MC was last given for each thread that messages wait for (`sendLater`).
-   * A message names no mode, its turn runs in the thread's: so a switch made while one
-   * waits is kept here, in `interactionOverrides`, until the message has gone.
-   */
-  const savedModes = new Map<ThreadKey, ProviderInteractionMode>();
   /**
    * The MC answered: the revision the change moved the thread to, or none when it
    * moved nothing or was refused (`null`). An MC that keeps revisions names one in
@@ -3305,38 +3300,19 @@ export function createComposer(options: ComposerOptions): Composer {
     interactionOverrides.set(threadId, next);
     store.setStatus(next === "plan" ? "Plan mode." : "Build mode.", "success");
     publish();
-    if (!savedModes.has(threadId)) saveMode(detail, next);
-  };
-
-  /** Gives the thread the mode; rejects when the MC did not take it. */
-  const giveMode = (thread: RunsOn, mode: ProviderInteractionMode): Promise<void> => {
-    const change = ownModeSent(thread);
-    return client.setInteractionMode(thread.id, mode).then(
-      (revision) => ownModeAnswered(thread.id, change, revision),
-      (error) => {
-        failedModes.set(thread.id, { reason: errorText(error) });
-        ownModeAnswered(thread.id, change, null);
-        throw error;
-      },
-    );
-  };
-  /** Gives the thread the mode the user switched to; one the MC did not take is dropped. */
-  const saveMode = (thread: RunsOn, mode: ProviderInteractionMode) => {
+    const change = ownModeSent(detail);
     void track(
-      giveMode(thread, mode).catch((error) => {
-        if (interactionOverrides.get(thread.id) === mode) interactionOverrides.delete(thread.id);
-        store.setStatus(`mode change failed: ${String(error)}`, "error");
-        publish();
-      }),
+      client.setInteractionMode(threadId, next).then(
+        (revision) => ownModeAnswered(threadId, change, revision),
+        (error) => {
+          failedModes.set(threadId, { reason: errorText(error) });
+          ownModeAnswered(threadId, change, null);
+          if (interactionOverrides.get(threadId) === next) interactionOverrides.delete(threadId);
+          store.setStatus(`mode change failed: ${String(error)}`, "error");
+          publish();
+        },
+      ),
     );
-  };
-  /** A switch gives way once the thread is in that mode, and no waiting message moves it off. */
-  const settleMode = (thread: RunsOn) => {
-    const mode = interactionOverrides.get(thread.id);
-    const stays =
-      (savedModes.get(thread.id) ?? mode) === mode &&
-      heldFor(thread.id).every((send) => send.mode === mode);
-    if (mode === thread.interactionMode && stays) interactionOverrides.delete(thread.id);
   };
 
   const toggleInteractionMode = () => {
@@ -3971,40 +3947,20 @@ export function createComposer(options: ComposerOptions): Composer {
     return held;
   };
   /**
-   * Brings the thread to what a message that waited was sent with, before it goes. The
-   * user's later switches here were kept back for it (`savedModes`, `savePick`), and the MC
-   * refuses a pick the thread moved past; anything else changed elsewhere is refused here.
+   * Refuses a message that waited without a pick once the thread's model changed elsewhere:
+   * it would run on one the user did not see. The MC refuses a pick the thread moved past.
    */
-  const readyFor = async (held: HeldSend, detail: RunsOn) => {
-    const now = lastHeard(detail);
-    const revision = now.selectionRevision;
-    const current =
-      revision !== undefined &&
-      !(ownChanges.get(detail.id) ?? []).some((change) => ownChangeAhead(change, revision));
-    if (current) {
-      const { modelSelection: model, interactionMode: mode } = now;
-      if (mode !== held.mode && mode !== savedModes.get(detail.id))
-        throw new SelectionMoved(
-          `This thread is in ${interactionModeLabel(mode)} mode now. Check it and send again.`,
-        );
-      if (!held.pick && !modelSelectionsEqual(model, held.model)) throw movedTo(model, held.by);
-    }
-    if (savedModes.get(detail.id) === held.mode) return;
-    await giveMode(now, held.mode);
-    savedModes.set(detail.id, held.mode);
+  const refuseMovedModel = (held: HeldSend, detail: RunsOn) => {
+    const { selectionRevision: revision, modelSelection: model } = lastHeard(detail);
+    if (held.pick || revision === undefined) return;
+    if ((ownChanges.get(detail.id) ?? []).some((change) => ownChangeAhead(change, revision)))
+      return;
+    if (!modelSelectionsEqual(model, held.model)) throw movedTo(model, held.by);
   };
-  /** The message is gone, or back in its draft: what the user switched to since is saved. */
-  const releaseSend = (held: HeldSend, detail: RunsOn) => {
-    const { threadId } = held;
+  /** The message is gone, or back in its draft: the model picked since is saved. */
+  const releaseSend = (held: HeldSend) => {
     heldSends.delete(held);
-    savePick(threadId);
-    if (heldFor(threadId).length > 0) return;
-    const saved = savedModes.get(threadId);
-    savedModes.delete(threadId);
-    const wanted = interactionOverrides.get(threadId);
-    const now = lastHeard(detail);
-    if (wanted !== undefined && wanted !== saved) saveMode(now, wanted);
-    else settleMode(now);
+    savePick(held.threadId);
   };
   /** Sends a message, or a resume's prompt, to its thread; rejects with why it was not taken. */
   const transmit = (
@@ -4057,7 +4013,7 @@ export function createComposer(options: ComposerOptions): Composer {
           await declined;
           await ownChangesSettled(detail.id);
           send.resume?.check();
-          if (waited) await readyFor(held, detail);
+          if (waited) refuseMovedModel(held, detail);
           sent = held.pick;
           if (noRevisions && sent) await client.setThreadModel(detail.id, sent.selection);
           // With no pick, one that waited names the model it was sent on, which the MC refuses
@@ -4148,12 +4104,11 @@ export function createComposer(options: ComposerOptions): Composer {
   const replyMessage = (sent: SentReply): OutgoingMessage => {
     const { ids, to, key, content, held, declines, dispatchMode, startsOver } = sent;
     onTheWay.set(ids.messageId, sent);
-    if (!savedModes.has(to.id)) savedModes.set(to.id, held.mode);
     // Asked again after a lost connection, the approvals are declined already.
     let first = true;
     const over = () => {
       onTheWay.delete(ids.messageId);
-      releaseSend(held, to);
+      releaseSend(held);
     };
     return {
       id: ids.messageId,
@@ -5440,7 +5395,8 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     leaveRemovedProject();
     const detail = selectedDetail();
-    if (detail) settleMode(detail);
+    if (detail && interactionOverrides.get(detail.id) === detail.interactionMode)
+      interactionOverrides.delete(detail.id);
     settlePick(detail);
     endVanishedEdit(detail);
     settleFallbacks();

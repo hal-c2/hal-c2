@@ -102,6 +102,8 @@ composer/drafting-and-sending.feature:Send stands out*
 composer/queue-and-steer.feature:A shortcut bound to stop*
 composer/queue-and-steer.feature:Queued messages are listed*
 composer/queue-and-steer.feature:A queued message that quotes the agent*
+composer/queue-and-steer.feature:A queued message says the mode*
+composer/queue-and-steer.feature:A message is sent in the mode*
 composer/queue-and-steer.feature:What the MC queued for the agent itself*
 composer/queue-and-steer.feature:Removing a queued message cancels its run*
 composer/queue-and-steer.feature:A removal the MC refuses*

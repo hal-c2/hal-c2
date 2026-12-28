@@ -91,6 +91,33 @@ defmodule HalC2.Orchestration.SelectionTest do
       assert state |> Selection.stamp(higher) |> revision_after() == 9
     end
 
+    test "a queued run keeps the mode it was sent in as the thread's changes" do
+      queued =
+        {"run", "r1",
+         %{
+           "id" => "r1",
+           "threadId" => "t1",
+           "status" => "queued",
+           "modelSelection" => @codex,
+           "providerInstanceId" => "codex",
+           "interactionMode" => "plan",
+           "selectionPicked" => true
+         }}
+
+      state = state([{"thread", "t1", thread()}, queued])
+
+      for change <- [
+            %{"interactionMode" => "default"},
+            %{"interactionMode" => "plan"},
+            %{"runtimeMode" => "approval-required"},
+            %{"modelSelection" => @other}
+          ],
+          {"run", "r1", patch} <- Selection.stamp(state, [set(change)]) do
+        refute Map.has_key?(patch["s"] || %{}, "interactionMode")
+        refute "interactionMode" in (patch["u"] || [])
+      end
+    end
+
     test "queued runs follow a change, picked or not, unless it is a queued run's own pick" do
       run = fn id, picked ->
         {"run", id,

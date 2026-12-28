@@ -161,6 +161,7 @@ impl Plan {
             "text": format!("{IMPLEMENT_PREFIX}{}", markdown.trim()),
             "attachments": [],
             "titleSeed": title,
+            "interactionMode": "default",
             "dispatchMode": {"type": "start_immediately"},
             // The MC marks the plan carried out in the thread that proposed
             // it.
