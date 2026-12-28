@@ -41,7 +41,7 @@ Feature: Custom themes
     And the user is in Settings › Appearance
 
   # Upstream #25130: Esc closes the theme editor, not Settings.
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Escape closes the theme editor and leaves Settings open
     Given the user is editing a theme name in Settings
     When the user presses Escape
@@ -286,7 +286,7 @@ Feature: Custom themes
       Then the theme editor opens with the name "Nord copy"
 
     # Legacy: apps/web/src/components/settings/ThemeSettings.tsx (built-in and environment cards pass no edit, export or remove)
-    @backlog @desktop
+    @desktop
     Scenario Outline: Built-in and published themes can only be used or duplicated
       Given the theme "<theme>" is <kind>
       Then "<theme>" offers duplicating
@@ -299,7 +299,7 @@ Feature: Custom themes
         | nightfall | published by the environment  |
 
     # Legacy: apps/web/src/components/settings/ThemeSettings.tsx (activeThemeForAppearance, initialAppearance)
-    @backlog @desktop
+    @desktop
     Scenario: A new theme starts from the theme shown for the appearance being edited
       Given "Solarized" is the light theme and "Nord" is the dark theme
       And the appearance is Dark
@@ -397,7 +397,7 @@ Feature: Custom themes
 
     # Upstream #23162: names with no Latin letters or digits, like "夜" and "朝", all got the id
     # "custom-theme", so the second offered to add a palette to the first.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Themes named without Latin letters stay apart
       Given "夜" is installed with only a dark palette
       When the user creates a dark theme named "朝" and saves it
@@ -424,7 +424,7 @@ Feature: Custom themes
       Then the editor says "Theme saved, but it could not be made active. Try again."
       And saving again works instead of failing on the name
 
-    @backlog @desktop
+    @desktop
     Scenario: Filtering colors with no match says so
       Given the advanced colors are shown
       When the user filters the colors for a name nothing matches
@@ -513,7 +513,7 @@ Feature: Custom themes
         | to rename "Dusk Night" to the name of installed "Dusk"      | Merge into “Dusk”    |
 
     # Legacy: apps/web/src/components/settings/ThemeEditorPanel.tsx (Button disabled={!name.trim()})
-    @backlog @desktop
+    @desktop
     Scenario: Saving is unavailable while the name is blank
       Given the theme editor is open
       When the user clears the theme name or types only spaces
@@ -645,7 +645,7 @@ Feature: Custom themes
         | Cancel          | nothing changes                          |
     # Upstream #23223: a file that failed in the same batch hid the already-installed prompt,
     # so the newer copy was dropped without a word.
-    @backlog @desktop
+    @desktop
     Scenario: A failed file in a batch does not hide a theme that is already installed
       Given "Dusk" is installed
       When the user imports "Dawn.json", a changed "Dusk.json" and a file that cannot be read, together
@@ -655,7 +655,7 @@ Feature: Custom themes
       And the dialog stays open
 
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: Importing a theme file that breaks the rules explains why
       When the user imports a theme file that <problem>
       Then the user is told "<message>"
@@ -668,14 +668,18 @@ Feature: Custom themes
         | has no name or one over 48 characters         | Theme files need a name (48 characters or fewer).                    |
         | has an appearance other than light or dark    | Theme files need an appearance of "light" or "dark".                 |
         | has no colors                                 | Add at least one color role to the theme file.                       |
-        | names a color the app does not have           | "background" is not a supported theme color role.                    |
-        | uses a color that is not a literal CSS color  | The color for "accent" must be a literal CSS color such as oklch(0.62 0.2 280). |
         | has an id with capitals or spaces             | Theme ids may only contain lowercase letters, numbers, and hyphens.  |
-        | takes the id of a built-in theme              | The theme id "default" is reserved.                                  |
         | takes the id of the standard theme            | The theme id "hal-c2" is reserved.                                   |
         | has a variant that repeats the base appearance | Theme variants must not repeat the base appearance "dark".           |
+        | names a color the app does not have           | "background" is not a supported theme color role.                    |
+        | uses a color that is not a literal CSS color  | The color for "accent" must be a literal CSS color such as oklch(0.62 0.2 280). |
 
-    @backlog @desktop
+      @backlog
+      Examples:
+        | problem                                       | message                                                              |
+        | takes the id of a built-in theme              | The theme id "default" is reserved.                                  |
+
+    @desktop
     Scenario Outline: Theme files accept the usual CSS color notations
       When the user imports a theme file whose accent is "<notation>"
       Then the theme is added with that accent
@@ -683,24 +687,24 @@ Feature: Custom themes
       Examples:
         | notation                       |
         | #abcd                          |
+        | oklch(62% 0.2 280deg / 50%)    |
+        | rebeccapurple                  |
         | rgb(10 20 30 / 50%)            |
         | hsl(350 80% 50%)               |
-        | oklch(62% 0.2 280deg / 50%)    |
         | color(display-p3 0.8 0.2 0.3)  |
-        | rebeccapurple                  |
         | transparent                    |
 
-    @backlog @desktop
+    @desktop
     Scenario: A theme file only needs to list the colors it changes
       When the user imports a theme file with a name, an appearance and one color
       Then every other color comes from the built-in palette of that appearance
 
-    @backlog @desktop
+    @desktop
     Scenario: A theme file can carry its other appearance
       When the user imports a theme file that has light colors and a dark variant
       Then one theme is added that has both a light and a dark palette
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A VS Code theme's appearance follows its declared type
       When the user imports a VS Code theme whose type is <type>
       Then the theme is a <appearance> theme
@@ -713,7 +717,7 @@ Feature: Custom themes
         | hc-black                     | dark                                        |
         | missing                      | light or dark by how bright its editor background is |
 
-    @backlog @desktop
+    @desktop
     Scenario: A VS Code theme without an editor background is refused
       When the user imports a VS Code theme that has no editor background color
       Then the user is told 'That VS Code theme has no "editor.background" color, so there is nothing to build a palette from.'
@@ -737,23 +741,23 @@ Feature: Custom themes
       When the user imports a HAL-C2 theme file that has a trailing comma
       Then the theme is not added
 
-    @backlog @desktop
+    @desktop
     Scenario: A VS Code theme fills the colors it leaves out
       When the user imports a VS Code theme that only sets the editor background and a few other colors
       Then the surfaces and accent come from the theme
       And every color it omits gets a readable derived value
 
-    @backlog @desktop
+    @desktop
     Scenario: A VS Code color that would be unreadable is not used
       When the user imports a VS Code theme whose foreground cannot be read on its own background
       Then the imported theme uses a readable text color instead
 
-    @backlog @desktop
+    @desktop
     Scenario: A VS Code theme's translucent colors are flattened onto the surface they sit on
       When the user imports a VS Code theme that uses colors with transparency
       Then the imported colors are opaque and match what the surface shows
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A VS Code theme's name is tidied
       When the user imports a VS Code theme with <source>
       Then the theme is named "<name>"
@@ -781,13 +785,13 @@ Feature: Custom themes
       Then each is labelled from its file name
       And a number is appended only when the file names are the same too
 
-    @backlog @desktop
+    @desktop
     Scenario: A batch import reports the files that failed and adds the rest
       When the user imports three theme files and one of them is invalid
       Then the other two themes are added without becoming active
       And the user is told which file failed and why
 
-    @backlog @desktop
+    @desktop
     Scenario: Files in a batch that are too large are named
       When the user imports several files and "huge.json" is larger than 256 KB
       Then the user is told "huge.json: too large"
@@ -834,7 +838,7 @@ Feature: Custom themes
       Then adding the theme cannot be chosen until the file has been read
 
     # Legacy: apps/web/src/components/settings/ThemeImportDialog.tsx (handleSubmit describeOversizedThemeFile)
-    @backlog @desktop
+    @desktop
     Scenario: Pasted JSON is held to the same size limit as a file
       When the user pastes more than 256 KB of text and chooses Add theme
       Then the user is told the pasted text is too large and the limit is 256 KB
@@ -849,7 +853,7 @@ Feature: Custom themes
       Then the pasted or chosen JSON is shown again for editing
 
     # Legacy: apps/web/src/components/settings/ThemeImportDialog.tsx (resolveConflicts, conflicts list)
-    @backlog @desktop
+    @desktop
     Scenario: Already installed themes in a batch are listed and decided together
       Given "Nord" and "Dusk" are installed
       When the user imports "Nord", "Dusk" and a new theme "Aurora" together
@@ -859,14 +863,14 @@ Feature: Custom themes
       Then both installed themes are replaced and the user is told "2 themes updated"
 
     # Legacy: apps/web/src/components/settings/ThemeImportDialog.tsx (resolveConflicts, existingTheme.collection)
-    @backlog @desktop
+    @desktop
     Scenario: Updating an installed theme keeps it in its collection
       Given "Dracula Soft" is installed as part of the "Dracula" collection
       When the user imports "Dracula Soft" again and chooses Update existing
       Then "Dracula Soft" is replaced and is still part of the "Dracula" collection
 
     # Legacy: apps/web/src/components/settings/ThemeImportDialog.tsx (useEffect on open resets the dialog)
-    @backlog @desktop
+    @desktop
     Scenario: The add-theme dialog opens empty every time
       Given the user closed the add-theme dialog with JSON and an error showing
       When the user opens the add-theme dialog again
@@ -1071,7 +1075,7 @@ Feature: Custom themes
       And the user is told the variants can be restored by importing the extension again
 
     # Legacy: apps/web/src/components/settings/ThemeSettings.tsx (AlertDialogDescription)
-    @backlog @desktop
+    @desktop
     Scenario: Removing a single theme says it can be imported again
       When the user removes "My Theme"
       Then the user is told it can be brought back anytime by importing its JSON file
@@ -1082,14 +1086,14 @@ Feature: Custom themes
       When the user removes it
       Then the user is told "Couldn’t remove theme"
 
-    @backlog @desktop
+    @desktop
     Scenario: Removing the theme in use moves the selection off it first
       Given "My Theme" is the active theme
       When the user removes "My Theme" and confirms
       Then the app uses the standard theme
       And the appearance mode is unchanged
 
-    @backlog @desktop
+    @desktop
     Scenario: Removing a theme that owns only one appearance leaves the other alone
       Given "Solarized" is the light theme and "Nord" is the dark theme
       When the user removes "Nord" and confirms
@@ -1114,14 +1118,14 @@ Feature: Custom themes
       Then the change is refused
       And the stored themes are left as they were
 
-    @backlog @desktop
+    @desktop
     Scenario: One broken stored theme does not hide the others
       Given the stored themes include one entry that is malformed
       When the app lists the installed themes
       Then every valid theme is listed
       And the malformed entry is not written back over the others
 
-    @backlog @desktop
+    @desktop
     Scenario: A stored theme cannot take the id of a built-in theme
       Given a stored theme reuses the id of a built-in theme
       When the app lists the installed themes

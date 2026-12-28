@@ -10,6 +10,8 @@ use crate::json::Json;
 /// A theme file larger than this is not read: they are a few KB.
 pub const MAX_THEME_FILE_BYTES: u64 = 256 * 1024;
 
+const NO_COLORS: &str = "Add at least one color role to the theme file.";
+
 /// A theme's id from its name: lowercase letters and digits, runs of
 /// anything else one dash.
 pub fn id_from_name(name: &str) -> String {
@@ -42,11 +44,12 @@ fn byte_size(bytes: u64) -> String {
     }
 }
 
-/// Why a file of `bytes` is not read, or `None` when it may be.
-pub fn oversized(bytes: u64) -> Option<String> {
+/// Why a `what` ("file", "text") of `bytes` is not read, or `None` when it
+/// may be.
+pub fn oversized(what: &str, bytes: u64) -> Option<String> {
     (bytes > MAX_THEME_FILE_BYTES).then(|| {
         format!(
-            "That file is {}. Theme files are only a few KB, so this one was not read (limit {}).",
+            "That {what} is {}. Theme files are only a few KB, so this one was not read (limit {}).",
             byte_size(bytes),
             byte_size(MAX_THEME_FILE_BYTES)
         )
@@ -66,6 +69,23 @@ pub fn overlay(mut base: Map<String, Json>, colors: &Map<String, Json>) -> Map<S
         }
     }
     base
+}
+
+/// Refuses colours [`overlay`] would leave out: a theme of only those would
+/// be saved and never offered.
+fn drawable(colors: &Map<String, Json>) -> Result<(), String> {
+    let roles = &built_ins().roles;
+    for (role, value) in colors {
+        if !roles.contains(role) {
+            return Err(format!("\"{role}\" is not a supported theme color role."));
+        }
+        if canonical_color(string_of(value)).is_none() {
+            return Err(format!(
+                "The color for \"{role}\" must be a literal CSS color such as oklch(0.62 0.2 280)."
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -111,8 +131,11 @@ pub fn parse_file(text: &[u8]) -> Result<Map<String, Json>, String> {
         return Err("Theme files need an appearance of \"light\" or \"dark\".".to_owned());
     }
     let Some(Json::Object(colors)) = file.get("colors") else {
-        return Err("Theme files need a colors object.".to_owned());
+        return Err(NO_COLORS.to_owned());
     };
+    if colors.is_empty() {
+        return Err(NO_COLORS.to_owned());
+    }
     let id = match file.get("id") {
         Some(id) => string_of(id).to_owned(),
         None => id_from_name(name),
@@ -128,6 +151,7 @@ pub fn parse_file(text: &[u8]) -> Result<Map<String, Json>, String> {
     {
         return Err(format!("The theme id \"{id}\" is reserved."));
     }
+    drawable(colors)?;
     let mut theme = Map::new();
     theme.insert("id".into(), json!(id));
     theme.insert("label".into(), json!(name));
@@ -144,7 +168,9 @@ pub fn parse_file(text: &[u8]) -> Result<Map<String, Json>, String> {
                 "Theme variants must not repeat the base appearance \"{appearance}\"."
             ));
         }
-        let colors = overlay(Map::new(), &object_of(Some(&value)));
+        let colors = object_of(Some(&value));
+        drawable(&colors)?;
+        let colors = overlay(Map::new(), &colors);
         variants.insert(key, Json::Object(colors));
     }
     if !variants.is_empty() {

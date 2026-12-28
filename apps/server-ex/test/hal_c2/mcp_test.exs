@@ -1184,6 +1184,40 @@ defmodule HalC2.McpTest do
     assert [%{"number" => 3}, %{"number" => 4}] = links.()
   end
 
+  # The page of a server on its own port is on that port, whichever way its host is named.
+  test "a number on a server on its own port links to the address with the port", %{work: work} do
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", ["-C", work | &1], env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
+    {_, 0} = git.(~w(remote add origin http://gitlab.internal:8080/team/app.git))
+
+    number = fn args ->
+      args = Map.merge(%{"repository" => "team/app", "number" => 5}, args)
+      assert {:ok, %{"url" => url} = link} = tool.("link_pull_request", args)
+      {:ok, _} = tool.("unlink_pull_request", %{"url" => url})
+      # Two Forgejo servers may share a machine, each on its port.
+      if url =~ "3000", do: assert(link["host"] == "forgejo.internal:3000")
+      url
+    end
+
+    gitlab = "http://gitlab.internal:8080/team/app/-/merge_requests/5"
+    assert number.(%{}) == gitlab
+    assert number.(%{"host" => "gitlab.internal"}) == gitlab
+    # Another server's port is not known from this one's.
+    elsewhere = %{"host" => "gitlab.example.com", "repository" => "team/app", "number" => 5}
+    assert {:ok, %{"url" => url}} = tool.("link_pull_request", elsewhere)
+    refute url =~ "8080"
+
+    {_, 0} = git.(~w(remote set-url origin http://forgejo.internal:3000/team/app.git))
+    forgejo = "http://forgejo.internal:3000/team/app/pulls/5"
+    assert number.(%{}) == forgejo
+    assert number.(%{"host" => "forgejo.internal"}) == forgejo
+    assert number.(%{"host" => "forgejo.internal:3000"}) == forgejo
+
+    # A clone over SSH says nothing of the web port.
+    {_, 0} = git.(~w(remote set-url origin ssh://git@forgejo.internal:2222/team/app.git))
+    assert number.(%{}) == "https://forgejo.internal/team/app/pulls/5"
+  end
+
   test "the pull request tools act on the caller's own thread only" do
     {caller, tool} = caller("wait for it")
     {other, _} = caller("wait for it")

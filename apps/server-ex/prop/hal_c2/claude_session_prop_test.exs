@@ -93,6 +93,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   and is complete only once the turn completed with all of it counted: partial while the
   turn runs, when Claude's process dies or the user stops it before the last result, and
   when an MC from before the parts were counted (v14) left the turn running.
+
+  A reply the first steer cut off, streaming or reported as far as it got, ends
+  interrupted, however the turn ends (upstream #34597). One reported to an MC from before
+  that was kept, which this one adopted since, reads as completed.
   """
 
   use ExUnit.Case, async: false
@@ -122,8 +126,12 @@ defmodule HalC2.ClaudeSessionPropTest do
     mod_pane: "mod pane run: rm -r build",
     which_tools: "which tools",
     halfway: "answer halfway",
+    streaming: "stream halfway",
     waiting: "wait for me"
   }
+  # How a turn that is steered opens: at work without a word, partway through an answer
+  # Claude reported as far as it got, or streaming one.
+  @openings [:waiting, :halfway, :streaming]
   # What a prompt says first after a settle ended the work a `:background` turn left.
   @note """
   <server_restart>
@@ -464,10 +472,10 @@ defmodule HalC2.ClaudeSessionPropTest do
 
       walk([
         :hello,
-        {:steered, [:n, "claude-opus-4-6", true, parts, unquote(how)]},
+        {:steered, [:n, "claude-opus-4-6", true, :waiting, parts, unquote(how)]},
         :which_mode,
         {:let_go, []},
-        {:steered, [:n, "claude-opus-4-6", true, parts, unquote(how)]},
+        {:steered, [:n, "claude-opus-4-6", true, :waiting, parts, unquote(how)]},
         :hello
       ])
     end
@@ -476,7 +484,19 @@ defmodule HalC2.ClaudeSessionPropTest do
   # A thread's first process is still starting when its run does.
   test "steers sent at once wait for a thread's first process" do
     parts = [{718, 1453, 250, 3331, 3382}, {2419, 304, 2526, 1043, 4290}]
-    walk([{:steered, [:n, "claude-haiku-4-5", false, parts, :quick]}])
+    walk([{:steered, [:n, "claude-haiku-4-5", false, :waiting, parts, :quick]}])
+  end
+
+  for how <- [:result, :quick, :exit, :stop, :current, :older],
+      opening <- [:halfway, :streaming] do
+    test "a steer marks the reply it cut off as interrupted (#{opening}, #{how})" do
+      parts = [{100, 2000, 300, 40, 10}, {7, 5000, 60, 20, 5}]
+
+      walk([
+        {:steered, [:n, "claude-opus-4-6", true, unquote(opening), parts, unquote(how)]},
+        :hello
+      ])
+    end
   end
 
   # The upgrade found on #1736, checked by the model on every run: a prompt an older
@@ -646,7 +666,7 @@ defmodule HalC2.ClaudeSessionPropTest do
       n: 1
     }
 
-  @turn_texts Map.keys(@texts) -- [:halfway, :waiting]
+  @turn_texts Map.keys(@texts) -- [:halfway, :streaming, :waiting]
   @unstarted [:never_start, :never_start_streaming]
   # Texts whose turn fails. None is refused: the next message would quote it to the fake.
   @failing [:start_failing | @unstarted]
@@ -670,7 +690,9 @@ defmodule HalC2.ClaudeSessionPropTest do
        {:call, __MODULE__, :held_turn,
         [n, oneof(@models), oneof([:unset, false, true]), oneof(@held_texts)]}},
       {2, {:call, __MODULE__, :let_go, []}},
-      {2, {:call, __MODULE__, :steered, [n, model(state), fast(state), parts(), ending()]}},
+      {2,
+       {:call, __MODULE__, :steered,
+        [n, model(state), fast(state), oneof(@openings), parts(), ending()]}},
       {2, {:call, __MODULE__, :lose, [oneof([:messages, :file, :head])]}}
       | cut_off(state)
     ])
@@ -697,6 +719,12 @@ defmodule HalC2.ClaudeSessionPropTest do
     part = {integer(1, 5000), count, count, count, count}
     let(more <- oneof([[part], [part, part]]), do: [part | more])
   end
+
+  # How a reply the first steer cut off ends; `:waiting` wrote none. An older MC did not keep
+  # which reply was the last, for the steer after it went down.
+  defp cut_status(:waiting, _parts, _how), do: nil
+  defp cut_status(:halfway, [_, _], :older), do: "completed"
+  defp cut_status(_opening, _parts, _how), do: "interrupted"
 
   defp ending, do: oneof([:result, :quick, :exit, :stop, :current, :older])
 
@@ -762,11 +790,14 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   # A steered turn's own text starts it: no refused message, handoff or `/compact`. What a
   # stop does to earlier background work is not modelled.
-  def precondition(%{held: nil} = state, {:call, _, :steered, [_n, model, fast, _parts, how]}),
-    do:
-      not (how == :stop and state.background) and state.missed == [] and not state.marked and
-        not state.lost and
-        not refused?(state, model, fast) and not unstartable?(state, model, fast)
+  def precondition(
+        %{held: nil} = state,
+        {:call, _, :steered, [_n, model, fast, _opening, _parts, how]}
+      ),
+      do:
+        not (how == :stop and state.background) and state.missed == [] and not state.marked and
+          not state.lost and
+          not refused?(state, model, fast) and not unstartable?(state, model, fast)
 
   def precondition(%{held: nil} = state, {:call, _, :lose, [_]}),
     do: state.launch != nil and not state.session and not state.lost and not state.marked
@@ -855,7 +886,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: %{state | n: state.n + 1, session: false, background: false}
 
   # A turn whose process exits ends the work the process ran.
-  def next_state(state, _result, {:call, _, :steered, [_n, model, fast, _parts, how]}) do
+  def next_state(state, _result, {:call, _, :steered, [_n, model, fast, _opening, _parts, how]}) do
     state = ran(%{state | n: state.n + 1}, model, fast, :hello)
 
     if how == :exit, do: %{state | session: false, background: false}, else: state
@@ -1088,7 +1119,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def postcondition(_state, {:call, _, :force_stop, _}, seen),
     do: seen.status == "interrupted" and interrupted?(seen.ended)
 
-  def postcondition(state, {:call, _, :steered, [_n, model, fast, parts, how]}, seen) do
+  def postcondition(state, {:call, _, :steered, [_n, model, fast, opening, parts, how]}, seen) do
     # A process that resumes the session first reports in a turn of its own.
     own = if reused?(state, model, fast) or fresh?(state), do: [], else: [{1000, 0, 0, 50, 0}]
 
@@ -1106,7 +1137,8 @@ defmodule HalC2.ClaudeSessionPropTest do
     seen.status == status and Enum.all?(seen.running, &(&1 == "partial")) and
       seen.usage["usageStatus"] ==
         if(how in [:result, :quick, :current], do: "complete", else: "partial") and
-      seen.usage["hasSubagents"] == false and counts(seen.usage) == total(counted)
+      seen.usage["hasSubagents"] == false and counts(seen.usage) == total(counted) and
+      seen.cut == cut_status(opening, parts, how)
   end
 
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
@@ -1261,15 +1293,16 @@ defmodule HalC2.ClaudeSessionPropTest do
     }
   end
 
-  # A turn steered between each two of `parts`, each part reporting its tokens, that ends
-  # as `how` says: on Claude's last result, on the exit of its process or the user's
+  # A turn that opens as `opening` says and is steered between each two of `parts`, each
+  # part reporting its tokens, that ends as `how` says: on Claude's last result, on the exit of its process or the user's
   # stop before it, or on the last result after an MC adopted the turn in its second
   # part (`adopt/1`). `running` is its usage's status after each steer; none when they are
   # `:quick`, all sent before Claude reads the first.
-  def steered(n, model, fast, [first | steers], how) do
+  # `cut` is how the reply it opened with ends, nil when it wrote none.
+  def steered(n, model, fast, opening, [first | steers], how) do
     runs = ended_runs()
     {session, native} = {session(), native(current(@tid))}
-    dispatch(n, model, fast, "wait for me, " <> spending(first))
+    dispatch(n, model, fast, @texts[opening] <> ", " <> spending(first))
     %{"id" => id} = await(&Enum.find(started(&1), fn run -> run["id"] not in runs end), "no run")
 
     # The run starts before a new process has: a steer waits until that process has taken
@@ -1318,7 +1351,15 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
 
     run = await_run(runs, System.monotonic_time(:millisecond) + @wait_ms)
-    %{status: run["status"], usage: usage(current(@tid), run), running: running}
+    state = current(@tid)
+
+    cut =
+      Enum.find(
+        items(state, run),
+        &(&1["type"] == "assistant_message" and &1["text"] =~ "Half an answer")
+      )
+
+    %{status: run["status"], usage: usage(state, run), running: running, cut: cut["status"]}
   end
 
   defp started(state),
@@ -1507,7 +1548,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp saved_by(:older, survivor),
     do:
       update_in(survivor.snapshot.state, fn state ->
-        %{state | v: 12, turn: Map.drop(state.turn, [:answered, :spent])}
+        %{state | v: 12, turn: Map.drop(state.turn, [:answered, :spent, :reply])}
       end)
 
   # The user stops the turn whose message is held.

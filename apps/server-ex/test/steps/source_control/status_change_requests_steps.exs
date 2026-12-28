@@ -222,6 +222,8 @@ defmodule HalC2.Steps.SourceControl.StatusChangeRequests do
   defp assert_asked(_context, "Bitbucket") do
     assert_received {:bitbucket_request, "/2.0/repositories/acme/shop/pullrequests", query}
     assert query =~ ~s(source.branch.name = "#{@branch}")
+    # Not a fork's branch of the same name.
+    assert query =~ ~s(source.repository.full_name = "acme/shop")
   end
 
   # --- a fork's same-named branch on Azure DevOps -------------------------------------------

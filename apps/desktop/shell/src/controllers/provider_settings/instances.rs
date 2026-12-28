@@ -36,8 +36,8 @@
 //! reference}. Setting one (null to hold a value again) is the secret source
 //! picker; a variable that has one is always sensitive.
 //!
-//! `wizard`: {step, steps, drivers [{id, label, badge}], driver,
-//! driverLabel, label, accentColor, instanceId, instanceIdError ("" until
+//! `wizard`: {step, steps, drivers [{id, label, badge}], registryBadge,
+//! driver, driverLabel, accountNote ("" unless one is signed in), label, accentColor, instanceId, instanceIdError ("" until
 //! moving on was tried), fields, saving, registry (see [`super::registry`])}.
 
 use std::cell::Cell;
@@ -608,7 +608,28 @@ impl ProviderSettings {
                 }
                 self.set_variables(engine, &instance_id, rows);
             }
-            "providerSettings.delete" => self.delete_instance(engine, &instance_id, &driver),
+            "providerSettings.delete" => {
+                let built_in = drivers::find(&driver).is_some_and(|d| d.built_in);
+                if driver.is_empty() || (built_in && instance_id == driver) {
+                    return true;
+                }
+                let name = self.instance_name(&instance_id, &driver);
+                super::confirm(
+                    engine,
+                    &self.me,
+                    &format!("Delete {name}?"),
+                    "Its saved settings, including any custom binary path, will be removed.",
+                    "Delete",
+                    move |c, engine| c.delete_instance(engine, &instance_id, &driver),
+                );
+            }
+            // The id typed for a new custom model.
+            "providerSettings.modelSlug" => {
+                self.model_error.remove(&instance_id);
+                self.model_slug
+                    .insert(instance_id, input_string(payload, "slug"));
+                self.publish(engine);
+            }
             "providerSettings.addModel"
             | "providerSettings.saveModel"
             | "providerSettings.removeModel" => {
@@ -656,19 +677,23 @@ impl ProviderSettings {
                 if !built_in || instance_id != driver {
                     return true;
                 }
-                self.variables.remove(&instance_id);
-                self.save(
+                let name = self.instance_name(&instance_id, &driver);
+                let mut description =
+                    "Its saved settings, including any custom binary path, will be removed."
+                        .to_owned();
+                // The MC runs only Codex and Claude without being told to
+                // (`HalC2.Acp.enabled?/1`).
+                let off = !matches!(driver.as_str(), "codex" | "claudeAgent");
+                if off && super::bool_at(&self.provider(&instance_id), "enabled") {
+                    description += &format!(" {name} is off by default, so it will be turned off.");
+                }
+                super::confirm(
                     engine,
-                    move |settings, _| {
-                        let settings = instances::with(settings, &driver, json!({}));
-                        let mut providers = object_at(&settings, "providers");
-                        providers.remove(&driver);
-                        let mut root = settings.as_object().cloned().unwrap_or_default();
-                        root.insert("providers".into(), Json::Object(providers));
-                        Json::Object(root)
-                    },
-                    None,
-                    "Could not reset provider instance",
+                    &self.me,
+                    &format!("Reset {name} to its defaults?"),
+                    &description,
+                    "Reset",
+                    move |c, engine| c.reset_instance(engine, &driver),
                 );
             }
             _ => return false,
@@ -885,11 +910,42 @@ impl ProviderSettings {
         );
     }
 
-    fn delete_instance(&mut self, engine: &Engine, instance_id: &str, driver: &str) {
-        let built_in = drivers::find(driver).is_some_and(|d| d.built_in);
-        if driver.is_empty() || (built_in && instance_id == driver) {
-            return;
+    /// What the user calls the instance.
+    fn instance_name(&self, instance_id: &str, driver: &str) -> String {
+        let reported = str_at(&self.provider(instance_id), "displayName").to_owned();
+        if !reported.is_empty() {
+            return reported;
         }
+        let settings = self.shown_settings().unwrap_or_else(|| json!({}));
+        let instance = instances::of(&settings, instance_id, driver);
+        let saved = str_at(&instance, "displayName");
+        if !saved.is_empty() {
+            return saved.to_owned();
+        }
+        drivers::find(driver)
+            .map_or(instance_id, |d| d.label)
+            .to_owned()
+    }
+
+    fn reset_instance(&mut self, engine: &Engine, driver: &str) {
+        self.variables.remove(driver);
+        let driver = driver.to_owned();
+        self.save(
+            engine,
+            move |settings, _| {
+                let settings = instances::with(settings, &driver, json!({}));
+                let mut providers = object_at(&settings, "providers");
+                providers.remove(&driver);
+                let mut root = settings.as_object().cloned().unwrap_or_default();
+                root.insert("providers".into(), Json::Object(providers));
+                Json::Object(root)
+            },
+            None,
+            "Could not reset provider instance",
+        );
+    }
+
+    fn delete_instance(&mut self, engine: &Engine, instance_id: &str, driver: &str) {
         let agent_id = self
             .shown_settings()
             .map(|settings| {
@@ -985,23 +1041,53 @@ impl ProviderSettings {
         self.model_error.remove(instance_id);
         let add = action == "providerSettings.addModel";
         let replace = action == "providerSettings.saveModel";
-        if !add {
+        // What was typed stays until it is saved, and what the user has moved
+        // on to by then is theirs to keep.
+        let typed = self.model_slug.get(instance_id).cloned();
+        let edited = self.model_draft.get(instance_id).cloned();
+        if add {
+            // A filter would keep the new model out of sight.
+            self.model_filter.remove(instance_id);
+        } else if !replace && edited.as_ref().is_some_and(|d| str_at(d, "slug") == slug) {
             self.model_draft.remove(instance_id);
         }
+        if !add && !replace && self.model_added.get(instance_id) == Some(&slug) {
+            self.model_added.remove(instance_id);
+        }
         self.publish(engine);
+        let (id, added) = (instance_id.to_owned(), slug.clone());
+        let done: Saved = Box::new(move |c: &mut ProviderSettings, engine: &Engine, saved| {
+            if !saved {
+                return;
+            }
+            if add {
+                if c.model_slug.get(&id) == typed.as_ref() {
+                    c.model_slug.remove(&id);
+                }
+                c.model_added.insert(id, added);
+            } else if replace && c.model_draft.get(&id) == edited.as_ref() {
+                c.model_draft.remove(&id);
+            }
+            c.publish(engine);
+        });
         self.edit_instance(
             engine,
             instance_id,
             move |instance| {
                 let mut next = Vec::new();
+                let mut listed = false;
                 for value in array_at(at(&instance, "config"), "customModels") {
                     if entry_slug(value) != slug {
                         next.push(value.clone());
                     } else if replace {
                         next.push(stored.clone());
+                    } else if add {
+                        // Another client added it first, perhaps with options.
+                        next.push(value.clone());
+                        listed = true;
                     }
                 }
-                if add {
+                if add && !listed {
                     next.push(stored.clone());
                 }
                 // An emptied list stays stored: it overrides the driver's own
@@ -1012,7 +1098,7 @@ impl ProviderSettings {
                 instance.insert("config".into(), Json::Object(config));
                 Json::Object(instance)
             },
-            None,
+            Some(done),
         );
     }
 
@@ -1165,7 +1251,7 @@ impl ProviderSettings {
         result
     }
 
-    pub(super) fn wizard_entry(&self) -> Json {
+    pub(super) fn wizard_entry(&self, engine: &Engine) -> Json {
         let Some(wizard) = self.wizard.as_ref().filter(|_| self.open) else {
             return Json::Null;
         };
@@ -1195,13 +1281,31 @@ impl ProviderSettings {
             None => drivers::derive_id(driver.id, &label, &taken),
         };
         let config = wizard.config.get(driver.id).cloned().unwrap_or_default();
+        // Claude and Codex keep one account per home folder, so a second
+        // instance is often a second sign-in to the same account.
+        let signed_in = matches!(driver.id, "codex" | "claudeAgent")
+            && self.providers.iter().flatten().any(|provider| {
+                str_at(provider, "driver") == driver.id
+                    && str_at(at(provider, "auth"), "status") == "authenticated"
+            });
+        let account_note = if signed_in {
+            format!(
+                "{} already has a {} account signed in. You can still add another.",
+                self.label(engine, &self.followed),
+                driver.label
+            )
+        } else {
+            String::new()
+        };
         json!({
             "step": wizard.step,
             "steps": steps(driver.id, wizard.manual),
             "registry": self.registry_entry(),
+            "registryBadge": drivers::find(REGISTRY).map(|d| d.badge).unwrap_or_default(),
             "drivers": choices,
             "driver": driver.id,
             "driverLabel": driver.label,
+            "accountNote": account_note,
             "label": label,
             "accentColor": str_at(&identity, "accentColor"),
             "instanceId": id,

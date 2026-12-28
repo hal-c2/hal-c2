@@ -3,12 +3,14 @@ defmodule Mix.Tasks.HalC2.Thread do
   @moduledoc """
   Drives threads of the running MC from a terminal or script (`HalC2.ThreadCommand`):
 
-      mix hal_c2.thread start MESSAGE [--title TITLE] [--access supervised|auto-accept|full]
+      mix hal_c2.thread start MESSAGE [--project FOLDER] [--title TITLE]
+                              [--access supervised|auto-accept|full]
       mix hal_c2.thread send THREAD MESSAGE
       mix hal_c2.thread wait THREAD [--timeout SECONDS]
 
-  `wait` exits 0 with the reply, 1 when the run failed or was stopped, 2 when it waits
-  for an answer. An installed MC has the same command as `hal-c2-service thread ...`.
+  `start` takes the project that holds `--project`, or this folder without it. `wait`
+  exits 0 with the reply, 1 when the run failed or was stopped, 2 when it waits for an
+  answer. An installed MC has the same command as `hal-c2-service thread ...`.
   """
 
   use Mix.Task

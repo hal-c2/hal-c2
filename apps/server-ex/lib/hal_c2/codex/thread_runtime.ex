@@ -1101,6 +1101,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
+    session_ended(state, :failed)
     state = %{state | conn: nil}
 
     # A turn left running went with the app-server.
@@ -1230,6 +1231,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       when is_binary(line) do
     Process.unlink(conn)
     stop_conn(conn)
+    session_ended(state, :failed)
     state = %{state | conn: nil, native_thread_id: nil, compacted: false}
 
     state =

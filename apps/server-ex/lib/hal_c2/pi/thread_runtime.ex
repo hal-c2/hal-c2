@@ -817,6 +817,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     stopped? = state.turn != nil and state.interrupted
     if not stopped?, do: ProviderEnding.log("pi", state.thread_id, state.turn != nil, reason)
     failure = ProviderEnding.exited("Pi", reason) || "Pi process exited unexpectedly."
+    session_ended(state, :failed)
 
     state =
       if state.turn && not HalC2.Orchestration.Recovery.stopping?(),
