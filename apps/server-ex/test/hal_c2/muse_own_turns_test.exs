@@ -518,6 +518,62 @@ defmodule HalC2.MuseOwnTurnsTest do
              ] = received(context, "approval/decide")
     end
 
+    test "takes its open request with it as Muse dies", context do
+      left_running(context, "approval-required")
+      heard("approval/requested", asked("approval-1", %{"agentId" => "sub-1"}))
+      assert ["pending"] = requests(state())
+      signal(context, "KILL")
+      state = await(&(requests(&1) != ["pending"]))
+
+      # Nothing waits on it: its item is not left asking either.
+      assert [{"expired", "Provider session failed" <> _}] = ends(state)
+
+      assert ["cancelled"] =
+               for(
+                 %{"type" => "approval_request"} = item <- StreamState.list(state, "turn-item"),
+                 do: item["status"]
+               )
+    end
+
+    test "has its open request closed with a session the thread no longer needs", context do
+      left_running(context, "approval-required")
+      heard("approval/requested", asked("approval-1", %{"agentId" => "sub-1"}))
+      assert Orchestration.release_session(@tid) == :ok
+      state = await(&(requests(&1) != ["pending"]))
+      assert [{"cancelled", "Provider session was closed" <> _}] = ends(state)
+    end
+
+    test "has the request of an earlier run closed as a later one is lost with Muse", context do
+      left_running(context, "approval-required")
+      send_message("m2", "wait")
+      await_text("Waiting.")
+      heard("approval/requested", asked("approval-1", %{"agentId" => "sub-1"}))
+      signal(context, "KILL")
+      state = await_runs(["completed", "failed"])
+      assert [{"expired", "Provider session failed" <> _}] = ends(state)
+    end
+
+    test "whose runtime died has its open request closed as the session is", context do
+      left_running(context, "approval-required")
+      heard("approval/requested", asked("approval-1", %{"agentId" => "sub-1"}))
+      runtime = runtime()
+      ref = Process.monitor(runtime)
+      Process.exit(runtime, :kill)
+      assert_receive {:DOWN, ^ref, _, _, _}
+      assert ["pending"] = requests(state())
+
+      [session] = StreamState.list(state(), "provider-session")
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "provider-session.detach",
+          "threadId" => @tid,
+          "providerSessionId" => session["id"]
+        })
+
+      assert [{"cancelled", "Provider session was closed" <> _}] = ends(state())
+    end
+
     test "keeps running as a later turn stops, which takes its own requests", context do
       left_running(context, "approval-required")
       send_message("m2", "wait")
@@ -596,6 +652,14 @@ defmodule HalC2.MuseOwnTurnsTest do
     |> StreamState.list("runtime-request")
     |> Enum.sort_by(& &1["id"])
     |> Enum.map(& &1["status"])
+  end
+
+  # How each request ended: its status and what it says of its session.
+  defp ends(state) do
+    state
+    |> StreamState.list("runtime-request")
+    |> Enum.sort_by(& &1["id"])
+    |> Enum.map(&{&1["status"], &1["responseCapability"]["reason"]})
   end
 
   # A thread at a turn Muse started by itself, which waits for a steer, a stop or SIGUSR1.

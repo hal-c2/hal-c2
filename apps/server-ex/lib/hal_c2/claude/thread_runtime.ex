@@ -1365,6 +1365,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     if not stopped?,
       do: ProviderEnding.log("claude", state.thread_id, state.turn != nil, reason)
 
+    session_ended(state, :failed)
+
     state =
       cond do
         # Stopped before the CLI took its prompt, which went with the CLI.

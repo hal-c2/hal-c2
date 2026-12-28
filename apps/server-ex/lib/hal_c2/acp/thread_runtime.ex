@@ -1203,6 +1203,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     reason = HalC2.ProviderSecrets.hide(reason, state.agent)
     log_ending(state, reason)
     stopping? = HalC2.Orchestration.Recovery.stopping?()
+    session_ended(state, :failed)
     state = if stopping?, do: state, else: let_go(state)
 
     # The MC ending the agent on the way down leaves the run and its work for the next
@@ -1247,6 +1248,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       Process.unlink(conn)
       Connection.stop(conn)
+      session_ended(state, :failed)
       state = let_go(state)
       state = if state.turn, do: end_turn(state, "failed", failure), else: state
 
@@ -2138,6 +2140,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     unless HalC2.Orchestration.Recovery.stopping?(), do: close_mcp_bridge(state)
 
     unless reason in [:normal, :shutdown] or match?({:shutdown, _}, reason) do
+      session_ended(state, :failed)
+
       for {_, %{done: false, sub: sub}} <- state.subagents,
           do: NativeSubagent.finish(sub, "failed", nil)
 
@@ -2149,10 +2153,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     stop_conn(state)
   end
 
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
     Registry.unregister(@registry, state.thread_id)
     state = ClientAccess.stop(state)
     Durable.leaving(state, &flush(&1, :timer))
+    # A form can wait on the user after its turn ended.
+    session_stopped(state, reason)
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
     unless HalC2.Orchestration.Recovery.stopping?(), do: close_mcp_bridge(state)

@@ -787,6 +787,8 @@ defmodule HalC2.Orchestration do
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)
       HalC2.Subprocess.kill_thread(thread_id, programs)
+      # Every runtime of the thread was killed, one another provider's turn had left too.
+      :ok = HalC2.Orchestration.TurnWriter.close_requests(thread_id, :all, :closed)
       # Before the run ends: its end delivers what is still owed.
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id)
 
@@ -2451,7 +2453,14 @@ defmodule HalC2.Orchestration do
 
     with :ok <- release_all(pids) do
       if pids == [], do: HalC2.StorageCleanup.session_stopped(thread_id)
-      if session_running?(thread_id), do: :ok, else: HalC2.Mcp.revoke(thread_id)
+
+      if session_running?(thread_id) do
+        :ok
+      else
+        # Those of a runtime that died before it could close them.
+        :ok = HalC2.Orchestration.TurnWriter.close_requests(thread_id, :all, :closed)
+        HalC2.Mcp.revoke(thread_id)
+      end
     end
   end
 
