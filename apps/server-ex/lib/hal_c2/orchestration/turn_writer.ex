@@ -2360,7 +2360,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     for {{kind, id}, changes} <- Map.merge(open, ended),
         change =
           Orchestration.upsert(stream, kind, id, fn entity ->
-            merged = Map.merge(entity, changes)
+            merged = entity |> NativeSubagent.drop_command() |> Map.merge(changes)
 
             case kind do
               "turn-item" -> retry_title(merged, status)

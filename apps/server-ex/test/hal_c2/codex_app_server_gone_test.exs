@@ -4,7 +4,8 @@ defmodule HalC2.CodexAppServerGoneTest do
   # `turn_start_failed` in place of resuming the thread on a new app-server.
   use ExUnit.Case, async: false
 
-  alias HalC2.Orchestration.ContinuationRetry
+  alias HalC2.Codex.ChatGpt
+  alias HalC2.Orchestration.{ContinuationRetry, IdleSessions}
   alias HalC2.Test.GoneAtSend
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -43,18 +44,97 @@ defmodule HalC2.CodexAppServerGoneTest do
     assert [_, _] = World.codex_requests(context, "turn/start")
   end
 
+  # The app-server holds the login it started with, so it went on with the account HAL-C2
+  # connected although the user had chosen the Codex CLI's.
+  test "a turn after the instance changed whose login it uses runs on a new app-server", %{
+    context: context
+  } do
+    sign_in = &World.put_settings(&1, %{"providers" => %{"codex" => %{"setupMode" => &2}}})
+    context = context |> sign_in.("managed") |> World.launch_on(@thread, "codex", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    {runtime, %{conn: conn}} = World.codex_runtime(context, @thread)
+
+    context = sign_in.(context, "existing")
+    World.post_message(context, @thread, "hello again")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert {^runtime, %{conn: new}} = World.codex_runtime(context, @thread)
+    assert new != conn
+
+    # Nothing changed since: the next turn keeps it.
+    World.post_message(context, @thread, "and again")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+    assert {^runtime, %{conn: ^new}} = World.codex_runtime(context, @thread)
+  end
+
+  # A session a sign-in could not stop ran the next turn on the account before, though the
+  # sign-in had said it succeeded.
+  test "a turn after a new ChatGPT login runs on it, whatever became of the session's release",
+       %{context: context} do
+    World.put_env("FAKE_CODEX_CHATGPT", "1")
+    setting = %{"providers" => %{"codex" => %{"setupMode" => "managed"}}}
+    context = World.put_settings(context, setting)
+    :ok = sign_in("first@example.com")
+    context = World.launch_on(context, @thread, "codex", "say the sign-in after gate first")
+    World.await_runs(context, @thread, ["running"])
+    {runtime, %{conn: conn}} = World.codex_runtime(context, @thread)
+
+    # The new login comes mid-turn, and what was to stop the session at its end is lost.
+    :ok = sign_in("second@example.com")
+    thread_id = World.thread_id(context, @thread)
+    assert {_, _, [^runtime], _} = mark = IdleSessions.marked(thread_id)
+    :ok = IdleSessions.unmark(mark)
+    context = World.open_gate(context, "first")
+    World.await_runs(context, @thread, ["completed"])
+    assert {^runtime, %{conn: ^conn}} = World.codex_runtime(context, @thread)
+
+    context = World.open_gate(context, "second")
+    World.post_message(context, @thread, "say the sign-in after gate second")
+    World.await_runs(context, @thread, ["completed", "completed"])
+
+    assert World.replies(context, @thread) == [
+             "signed in as first@example.com with fake-access-1",
+             "signed in as second@example.com with fake-access-1"
+           ]
+
+    # Codex renews the token of the login it holds: that is no new login.
+    {^runtime, %{conn: new}} = World.codex_runtime(context, @thread)
+    assert new != conn
+    context = context |> World.open_gate("token-expired") |> World.open_gate("third")
+    World.post_message(context, @thread, "say the sign-in after gate third")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+
+    assert List.last(World.replies(context, @thread)) ==
+             "signed in as second@example.com with fake-access-2"
+
+    assert {^runtime, %{conn: ^new}} = World.codex_runtime(context, @thread)
+  end
+
+  # As `HalC2.ProviderAuth` keeps a finished sign-in, which ran in a home of its own.
+  defp sign_in(email) do
+    home = ChatGpt.home("codex") <> ".sign-in"
+    File.mkdir_p!(home)
+
+    File.write!(
+      Path.join(home, "auth.json"),
+      JSON.encode!(%{
+        "auth_mode" => "chatgpt",
+        "tokens" => %{"refresh_token" => "fake", "access_token" => "fake-access-1"},
+        "fake_account" => %{"email" => email, "planType" => "pro"}
+      })
+    )
+
+    account = %{"type" => "chatgpt", "email" => email, "planType" => "pro"}
+    nil = ChatGpt.signed_in("codex", %{home: home, account: account, first?: false})
+    :ok
+  end
+
   test "a left-over turn whose app-server exited does not hold up the next", %{context: context} do
     World.put_app_env(:codex_interrupt_deadline_ms, 100)
-    # Codex acknowledges the stop and goes on with the turn.
+    # Codex acknowledges the stop, one no user waits on, and goes on with the turn.
     World.put_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
     context = World.launch_on(context, @thread, "codex", "wait for it")
-    World.await_latest_run(context, @thread, "running")
-
-    assert {:ok, _} =
-             HalC2.Orchestration.dispatch(%{
-               "type" => "run.interrupt",
-               "threadId" => World.thread_id(context, @thread)
-             })
+    run = World.await_latest_run(context, @thread, "running")["id"]
+    :ok = HalC2.Codex.ThreadRuntime.interrupt(World.thread_id(context, @thread), run)
 
     World.await_runs(context, @thread, ["interrupted"])
     assert {_, %{conn: conn, leftover: %{}}} = World.codex_runtime(context, @thread)

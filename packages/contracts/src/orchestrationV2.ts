@@ -948,9 +948,16 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   nativeThreadRef: Schema.optional(OrchestrationV2ProviderRef),
   /**
    * The provider's thread was given this one's earlier conversation as its own history
-   * right before the turn (Codex): a rollback past the turn leaves that thread.
+   * right before the turn (Codex): a rollback past the turn leaves that thread. With
+   * `noInput`, nothing was given: it is there for MCs that do not know `noInput`.
    */
   givenHistory: Schema.optional(Schema.Boolean),
+  /**
+   * The provider was sent no message for the turn (a Codex Resume with nothing to say): a
+   * rollback by count leaves it out. A server that does not know this would count one, so
+   * the turn is also marked `givenHistory`, which has it leave the provider's thread.
+   */
+  noInput: Schema.optional(Schema.Boolean),
   ordinal: PositiveInt,
   status: Schema.Literals([
     "pending",
