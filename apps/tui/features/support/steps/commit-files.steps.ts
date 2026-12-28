@@ -17,7 +17,7 @@ import {
   statusText,
   vcsStatus,
 } from "../gitWorld.ts";
-import { pressKey, typeText, type World } from "../world.ts";
+import { findObject, pressKey, typeText, type World } from "../world.ts";
 import { shell } from "../fakeClient.ts";
 
 type CommitWorld = World & { indexLocked?: boolean };
@@ -269,3 +269,36 @@ step(
     expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: [first, second] }]);
   },
 );
+
+// --- a commit a hook rejects ---
+
+step("a hook rejects the user's commit", async (ctx: World) => {
+  setCheckout(ctx, vcsStatus(changes("src/cart.ts")));
+  ctx.fake!.setGitOutcome({ kind: "fail", message: "pre-commit hook: lint failed" });
+  await startCommit(ctx, MESSAGE);
+  await submit(ctx);
+  expect(gitState(ctx).failed).toBe(true);
+  expect(statusText(ctx)).toContain("lint failed");
+});
+
+step("the user tries to commit again", async (ctx: World) => {
+  await runFromPanel(ctx, "Commit");
+  expect(hostMode(ctx)).toBe("commit");
+});
+
+step("the message they wrote is still available", async (ctx: World) => {
+  expect(findObject(ctx, "commitMessage").get("text")).toBe(MESSAGE);
+  expect(await settle(ctx)).toContain(MESSAGE);
+  // It is the commit's again as it stands, and a commit that lands forgets it.
+  ctx.fake!.setGitOutcome({
+    kind: "succeed",
+    result: serverResult("commit", { subject: MESSAGE }),
+  });
+  await submit(ctx);
+  expect(ctx.fake!.gitCalls.map((call) => "commitMessage" in call && call.commitMessage)).toEqual([
+    MESSAGE,
+    MESSAGE,
+  ]);
+  await runFromPanel(ctx, "Commit");
+  expect(findObject(ctx, "commitMessage").get("text")).toBe("");
+});

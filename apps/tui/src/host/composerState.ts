@@ -63,11 +63,14 @@ import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
+  projectLabel,
+  type TuiProjectShell,
   type TuiQueuedMessage,
   type TuiThreadExtras,
   type TuiThreadShell,
 } from "../orchestrationV2Adapter.ts";
 import {
+  checkoutsOf,
   machinesOf,
   organizeProjects,
   projectScopes,
@@ -172,6 +175,12 @@ const COMPACT_SURFACE_WIDTH = 64;
 /** ChatComposer's attachment chip width (plus one cell between chips). */
 const ATTACHMENT_CHIP_WIDTH = 14;
 
+/** HAL-C2's own "/clear": answered here, and the thread's next message starts over. */
+const FRESH_COMMAND = {
+  name: "clear",
+  description: "Start a fresh session with the next message",
+};
+
 export interface ComposerOptions {
   readonly client: TuiClient;
   readonly store: Store;
@@ -212,6 +221,8 @@ export interface ComposerOptions {
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The connection to the environment is lost: nothing can be sent. */
   readonly offline?: () => boolean;
+  /** The thread's MC can start a fresh session in it: "/clear" is offered there. */
+  readonly startsFresh?: (threadId: string) => boolean;
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
@@ -451,6 +462,8 @@ export interface TuiComposerState {
   } | null;
   /** What "/usage-limits" answered, until the next message is sent: one entry per row. */
   readonly limitLines: ReadonlyArray<string>;
+  /** The next message starts a fresh session ("/clear"), until it is sent or dismissed. */
+  readonly freshNotice: string | null;
   /** Rows besides the editor: borders, footer, question, attachments, context row. */
   readonly chromeRows: number;
   /** Editor height in rows: grows with the text from 3 to 8, or as set by Ctrl+Up / Ctrl+Down. */
@@ -791,6 +804,8 @@ export interface Composer {
     readonly referenceCount: number;
     /** The default the shown fallback notice is about, by name. */
     readonly fallbackFor: string | null;
+    /** The next message starts a fresh session. */
+    readonly startsFresh: boolean;
   };
 }
 
@@ -891,6 +906,8 @@ interface SentReply {
   /** Approvals are declined for it first; it then steers the turn that waited on them. */
   readonly declines: boolean;
   readonly dispatchMode: "queue" | undefined;
+  /** It starts a fresh session ("/clear"). */
+  readonly startsOver: boolean;
 }
 
 /** A new thread's first message with files, after Enter. */
@@ -1166,6 +1183,43 @@ export function createComposer(options: ComposerOptions): Composer {
     stopLimits = null;
     limitsShown = null;
   };
+  /** Threads whose next message starts a fresh session. */
+  const fresh = new Set<string>();
+  /** Whether the prompt is a thread's whose MC can start one. */
+  const canStartFresh = (): boolean => {
+    const selection = store.getState().selection;
+    return (
+      !newDraft &&
+      !openPage() &&
+      selection?.kind === "thread" &&
+      options.startsFresh?.(selection.id) === true
+    );
+  };
+  const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
+  /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
+  const armFresh = (key: string) => {
+    fresh.add(key);
+    setDraft(key, (current) => ({ ...current, text: "" }));
+    store.setStatus("The next message starts a fresh session.", "info");
+    publish();
+  };
+  /** Whether there was one to dismiss: the next message goes on in the session as it is. */
+  const dismissFresh = (): boolean => {
+    const key = target();
+    if (key === null || !startsFresh(key)) return false;
+    fresh.delete(key);
+    store.setStatus("The next message continues the current session.", "info");
+    publish();
+    return true;
+  };
+  /**
+   * A provider's own commands, with "/usage-limits" where the MC knows its limits. Never its
+   * "/clear": that would end a session HAL-C2 still takes to be running.
+   */
+  const providerCommands = (provider: ServerProvider | undefined) =>
+    (
+      withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
+    ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
   /** The provider behind the model the next turn runs on. */
   const activeProvider = () =>
     providers.find((candidate) => candidate.instanceId === activeModel()?.instanceId);
@@ -1845,6 +1899,7 @@ export function createComposer(options: ComposerOptions): Composer {
       };
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
+    const freshNotice = startsFresh(key) ? "The next message starts a fresh session" : null;
     chromeParts = {
       question: question ? question.visibleOptions + 4 : 0,
       attachments: attachments.length === 0 ? 0 : options.inlineImages ? 4 : 1,
@@ -1854,7 +1909,8 @@ export function createComposer(options: ComposerOptions): Composer {
         noticeLines.length +
         (childRequest ? 1 : 0) +
         (fallback ? fallback.lines.length + 1 : 0) +
-        limitLines.length,
+        limitLines.length +
+        (freshNotice ? 1 : 0),
       references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
@@ -1967,6 +2023,7 @@ export function createComposer(options: ComposerOptions): Composer {
       childRequest: childRequest || null,
       fallback,
       limitLines,
+      freshNotice,
       chromeRows,
     };
   };
@@ -2815,33 +2872,66 @@ export function createComposer(options: ComposerOptions): Composer {
     picker = { ...picker, options: listed, index: Math.max(0, kept) };
   };
 
+  const moveDraft = (draft: NewDraft, project: TuiProjectShell) => {
+    newDraft = {
+      ...draft,
+      projectId: project.id,
+      branch: null,
+      worktreePath: null,
+      contextWorktreePath: null,
+      refs: [],
+      refsStatus: "loading",
+      plainFolder: false,
+      modeBeforePlain: undefined,
+      cloning: false,
+      workspaceChosen: false,
+      checkout: undefined,
+      providersThere: project.machineId ? null : undefined,
+    };
+    stopFollowingClone();
+    client.viewProject(project.id);
+    askProviders(draft.draftId, project);
+    void loadRefs(draft.draftId, project.id, project.workspaceRoot);
+  };
+
   const setDraftProject = (projectId: string) => {
     const draft = newDraft;
     const project = projects().find((candidate) => candidate.id === projectId);
     if (!draft || !project || switchPending) return;
-    if (draft.projectId !== projectId) {
-      newDraft = {
-        ...draft,
-        projectId,
-        branch: null,
-        worktreePath: null,
-        contextWorktreePath: null,
-        refs: [],
-        refsStatus: "loading",
-        plainFolder: false,
-        modeBeforePlain: undefined,
-        cloning: false,
-        workspaceChosen: false,
-        checkout: undefined,
-        providersThere: project.machineId ? null : undefined,
-      };
-      stopFollowingClone();
-      client.viewProject(projectId);
-      askProviders(draft.draftId, project);
-      void loadRefs(draft.draftId, projectId, project.workspaceRoot);
-    }
+    if (draft.projectId !== projectId) moveDraft(draft, project);
     store.setStatus(`Project → ${project.title}`, "success");
     publish();
+    options.onDraftChange?.();
+  };
+
+  /** The projects as last listed: what tells which project a removed one was a checkout of. */
+  let listedProjects: ReadonlyArray<TuiProjectShell> = [];
+  /**
+   * The open draft's project was removed: the draft goes on in another checkout of it, one
+   * that is not archived if there is one, and closes when that was the last.
+   */
+  const leaveRemovedProject = () => {
+    // Before the first list arrives nothing is known to be gone.
+    if (!store.getState().shell) return;
+    const before = listedProjects;
+    const now = projects();
+    listedProjects = now;
+    const draft = newDraft;
+    if (!draft?.projectId || now.some((project) => project.id === draft.projectId)) return;
+    const gone = before.find((project) => project.id === draft.projectId);
+    const others = gone ? checkoutsOf(now, gone) : [];
+    const next = others.find((project) => !project.archivedAt) ?? others[0];
+    // One already sent has its project: the MC's answer says what became of it.
+    if (!next || draft.sending) return closeNewThread();
+    // A branch switch in the removed checkout has nothing left to answer.
+    switchToken += 1;
+    switchPending = false;
+    if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
+    moveDraft(draft, next);
+    store.setStatus(
+      `Draft moved to ${projectLabel(next)}: ${projectLabel(gone!)} is gone.`,
+      "info",
+    );
     options.onDraftChange?.();
   };
 
@@ -3930,6 +4020,7 @@ export function createComposer(options: ComposerOptions): Composer {
       readonly reply?: {
         readonly held: HeldSend;
         readonly ids: TuiSendIds;
+        readonly startsOver: boolean;
         readonly waited: boolean;
       };
     },
@@ -3981,6 +4072,7 @@ export function createComposer(options: ComposerOptions): Composer {
             unpicked ? held.revision : ((sent && standingBase(sent)) ?? undefined),
             declined ? "steer" : send.dispatchMode,
             send.reply?.ids,
+            send.reply?.startsOver || undefined,
           ];
         }
         const [, , , selection, , base] = held.asked;
@@ -4026,8 +4118,11 @@ export function createComposer(options: ComposerOptions): Composer {
     draft: DraftContent,
     declines: boolean,
     dispatchMode: "queue" | undefined,
+    startsOver: boolean,
   ) => {
     uploads.hold();
+    // Its own from here on: the message after it goes on in the session it starts.
+    if (startsOver) fresh.delete(key);
     setDraft(key, (current) => withoutSent(current, draft));
     const content = draft;
     const held = holdSend(detail);
@@ -4041,6 +4136,7 @@ export function createComposer(options: ComposerOptions): Composer {
         held,
         declines,
         dispatchMode,
+        startsOver,
       }),
     );
   };
@@ -4050,7 +4146,7 @@ export function createComposer(options: ComposerOptions): Composer {
   });
   /** A message to a thread, as `uploads` sends it. */
   const replyMessage = (sent: SentReply): OutgoingMessage => {
-    const { ids, to, key, content, held, declines, dispatchMode } = sent;
+    const { ids, to, key, content, held, declines, dispatchMode, startsOver } = sent;
     onTheWay.set(ids.messageId, sent);
     if (!savedModes.has(to.id)) savedModes.set(to.id, held.mode);
     // Asked again after a lost connection, the approvals are declined already.
@@ -4070,13 +4166,14 @@ export function createComposer(options: ComposerOptions): Composer {
         await transmit(to, messageOf(content, uploaded), {
           declines: declines && !again,
           dispatchMode: declines && again ? "steer" : dispatchMode,
-          reply: { held, ids, waited: true },
+          reply: { held, ids, startsOver, waited: true },
         });
         over();
         sayReplySent();
       },
       handBack: (reason) => {
         over();
+        if (startsOver) fresh.add(key);
         setDraft(key, (current) =>
           current.editing ? giveTo(current, content) : mergeDrafts(content, current),
         );
@@ -4149,6 +4246,10 @@ export function createComposer(options: ComposerOptions): Composer {
       saveQueuedEdit(detail.id, key, draft);
       return;
     }
+    if (typed.toLowerCase() === `/${FRESH_COMMAND.name}` && canStartFresh()) {
+      armFresh(key);
+      return;
+    }
     if (resumeUnderWay(detail.id)) return;
     // The machine it is leaving would refuse the message: the draft waits for the thread.
     const moving = rowOf(detail.id)?.moving;
@@ -4197,8 +4298,10 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     // A message sent while approvals wait redirects the agent: they are declined first, and it
-    // steers the turn that waited on them. "Queue message" leaves them to be answered.
-    const declines = dispatchMode !== "queue";
+    // steers the turn that waited on them. "Queue message" leaves them to be answered, and so
+    // does a fresh session: it starts once the turn has ended.
+    const startsOver = startsFresh(key);
+    const declines = dispatchMode !== "queue" && !startsOver;
     const redirects = declines && derivePendingApprovals(detail.activities).length > 0;
     const waits =
       uploads.attachments(files) === null || ahead.some(({ lane }) => lane === detail.id);
@@ -4212,7 +4315,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     if (files.length > 0 || ahead.length > 0) {
-      sendLater(detail, key, contentOf(draft), redirects, dispatchMode);
+      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver);
       return;
     }
     replyPending = true;
@@ -4223,16 +4326,17 @@ export function createComposer(options: ComposerOptions): Composer {
     const ids = sendIds();
     const to = detail;
     const content = contentOf(draft);
-    direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode };
+    direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
     void track(
       transmit(detail, message, {
         declines,
         dispatchMode,
-        reply: { held, ids, waited: false },
+        reply: { held, ids, startsOver, waited: false },
       }).then(
         () => {
           replyPending = false;
           direct = null;
+          if (startsOver) fresh.delete(key);
           // Clear only what was sent; text typed while sending stays.
           setDraft(key, (current) => withoutSent(current, draft));
           sayReplySent();
@@ -4702,6 +4806,7 @@ export function createComposer(options: ComposerOptions): Composer {
       else page.leave();
       return;
     }
+    if (dismissFresh()) return;
     const detail = selectedDetail();
     if (detail && isWorking(detail)) interrupt();
   };
@@ -5057,7 +5162,7 @@ export function createComposer(options: ComposerOptions): Composer {
       foldersAsked.set(folder, { reading: true, kept: false, stands: Infinity });
       const own =
         trigger === "/" && !midLine
-          ? (withUsageLimitsCommands([entry], usageSources)[0]?.slashCommands ?? []).length > 0
+          ? providerCommands(entry).length > 0
           : (entry.skills ?? []).some((skill) => skill.enabled);
       const waits = !own && !hasFolder(entry, cwd);
       const key = target();
@@ -5117,8 +5222,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     if (trigger === "/") {
       // A provider whose limits the MC knows also answers "/usage-limits" (here, not in a turn).
-      const commands =
-        withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? [];
+      const commands = [...providerCommands(provider), ...(canStartFresh() ? [FRESH_COMMAND] : [])];
       if (commands.length === 0) return;
       pick({
         title: "commands",
@@ -5131,6 +5235,10 @@ export function createComposer(options: ComposerOptions): Composer {
         onChoose: (name) => {
           // Answered here and takes no arguments: picking it is running it.
           const key = target();
+          if (name === FRESH_COMMAND.name && key !== null && canStartFresh()) {
+            armFresh(key);
+            return;
+          }
           if (name === USAGE_LIMITS_COMMAND.name && provider && key !== null && !newDraft) {
             showLimits(key, provider);
             return;
@@ -5330,14 +5438,7 @@ export function createComposer(options: ComposerOptions): Composer {
       if (current.movedByList) newDraft = { ...newDraft, originKey: key };
       else closeNewThread();
     }
-    // A draft's project was removed: the draft goes with it.
-    if (
-      newDraft?.projectId &&
-      current.shell &&
-      !current.shell.projects.some((project) => project.id === newDraft!.projectId)
-    ) {
-      closeNewThread();
-    }
+    leaveRemovedProject();
     const detail = selectedDetail();
     if (detail) settleMode(detail);
     settlePick(detail);
@@ -5444,6 +5545,9 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.fallback.dismiss":
         dismissFallback();
+        return true;
+      case "composer.fresh.dismiss":
+        dismissFresh();
         return true;
       case "composer.notice.allowHost":
         allowHost();
@@ -5861,6 +5965,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const asked = detail && !newDraft && !page ? childRequestOf(detail.id) : undefined;
       return {
         fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
+        startsFresh: startsFresh(target()),
         newDraft: newDraft !== null,
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,

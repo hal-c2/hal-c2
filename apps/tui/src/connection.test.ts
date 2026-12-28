@@ -220,6 +220,18 @@ describe("reply turn model selection", () => {
     });
 
     expect(turn.modelSelection).toEqual(modelSelection);
+    expect(turn).not.toHaveProperty("freshSession");
+  });
+
+  it("Given a message that starts a fresh session, then the turn says so", () => {
+    const turn = buildThreadReplyTurn({
+      thread: { id: tid("A"), runtimeMode: "full-access", interactionMode: "default" },
+      messageId: MessageId.make("message-1"),
+      text: "Start over",
+      attachments: [],
+      freshSession: true,
+    });
+    expect(turn).toMatchObject({ freshSession: true });
   });
 });
 

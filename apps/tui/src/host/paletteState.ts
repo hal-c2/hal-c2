@@ -102,6 +102,8 @@ export interface PaletteContext {
   readonly allowableHost?: string | false | undefined;
   /** The default a fallback notice offers to use after all, by name, if one shows. */
   readonly fallbackFor?: string | null | undefined;
+  /** The open thread's next message starts a fresh session. */
+  readonly startsFresh?: boolean | undefined;
   /** Where a new thread can start, as the options of "New thread in...". */
   readonly projects: ReadonlyArray<PaletteOption>;
   readonly attachmentCount: number;
@@ -348,6 +350,14 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
         action: "composer.fallback.dismiss",
       },
     );
+  }
+  if (context.startsFresh) {
+    list.push({
+      id: "fresh-dismiss",
+      title: "Continue the current session",
+      keywords: "clear fresh new session dismiss cancel notice",
+      action: "composer.fresh.dismiss",
+    });
   }
   if (context.threadId !== null && context.allowableHost) {
     list.push({

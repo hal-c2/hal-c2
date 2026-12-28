@@ -31,7 +31,7 @@ function machine(name: string, status?: () => ClusterStatus) {
   const onTerminals = new Set<(event: unknown) => void>();
   // Whether paths are hosted here, and what its pull request answers wait for.
   const local = { here: true, answers: Promise.resolve() };
-  const capabilities = { projectOrganization: false };
+  const capabilities = { projectOrganization: false, threadFreshSessions: false };
   const client = {
     subscribeShell: (callback: typeof onShell) => {
       onShell = callback;
@@ -366,7 +366,7 @@ describe("makeClusterClient", () => {
     expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, undefined]);
   });
 
-  it("Given a member whose MC learns to keep project pins, when it comes back, then its machine says so", async () => {
+  it("Given a member whose MC learns to keep project pins and start fresh sessions, when it comes back, then its machine says so", async () => {
     const { laptop, desktop, client, last, setStatus } = await clustered();
     const offline = member("env-server", "server", false);
     laptop.pushShell(shell([], []));
@@ -375,6 +375,7 @@ describe("makeClusterClient", () => {
     expect(said()).toEqual([undefined, undefined, undefined]);
 
     desktop.capabilities.projectOrganization = true;
+    desktop.capabilities.threadFreshSessions = true;
     await client.clusterStatus();
     expect(desktop.calls).toEqual([]);
     setStatus(cluster([member("env-desktop", "desktop", false), offline]));
@@ -384,6 +385,11 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["getServerConfig"]);
     expect(said()).toEqual([undefined, true, undefined]);
+    expect(last().machines?.map((entry) => entry.freshSessions)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ]);
   });
 
   it("Given a thread on its way to another machine, when only the one it is leaving lists it, then it is shown there as moving", async () => {

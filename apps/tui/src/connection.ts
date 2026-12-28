@@ -94,6 +94,8 @@ import {
   interruptibleThreadRun,
   markThreadUnread as markThreadUnreadOp,
   respondToThreadApproval,
+  pinThread,
+  reorderActiveThread,
   respondToThreadUserInput,
   allowSandboxHost,
   resumeThreadQueue,
@@ -306,6 +308,8 @@ export function buildThreadReplyTurn(input: {
    * "steer" joins it whatever the MC's follow-up setting says.
    */
   readonly dispatchMode?: "queue" | "steer";
+  /** Start a new provider conversation with this message (the MC reports `threadFreshSessions`). */
+  readonly freshSession?: boolean;
 }) {
   return {
     threadId: input.thread.id,
@@ -319,6 +323,7 @@ export function buildThreadReplyTurn(input: {
     runtimeMode: input.thread.runtimeMode,
     interactionMode: input.thread.interactionMode,
     ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
+    ...(input.freshSession ? { freshSession: true } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -900,6 +905,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     /** Wait behind the running turn, or join it, instead of the MC's own choice. */
     dispatchMode?: "queue" | "steer",
     ids?: TuiSendIds,
+    /** Start a new provider conversation with this message, with nothing handed over. */
+    freshSession?: boolean,
   ) => Promise<number | undefined>;
   /**
    * Uploads a file for a message or an answer to name, to the MC of `machineId` (null is the
@@ -1005,6 +1012,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /** Have the thread work in another checkout: a worktree, or (null) the project's own folder. */
+  readonly moveThreadToCheckout: (
+    threadId: ThreadId,
+    checkout: { readonly branch: string; readonly worktreePath: string | null },
+  ) => Promise<void>;
   /** Resume the thread when the usage limit of `runId` resets at `resetAt` (or stop doing so). */
   readonly setLimitRecovery: (
     threadId: ThreadId,
@@ -1017,6 +1029,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly settleThread: (threadId: ThreadId) => Promise<void>;
   /** Return a settled thread to Active, pinned there until real activity clears the pin server-side. */
   readonly unsettleThread: (threadId: ThreadId) => Promise<void>;
+  /** Put a thread back where the user had it among the pinned or the active threads (settling clears it). */
+  readonly restoreThreadPlace: (
+    threadId: ThreadId,
+    place: { readonly pinned: boolean; readonly orderKey: string | null },
+  ) => Promise<void>;
   /** Turn automatic settlement off (`enabled: false`) or back on for one thread; settling by hand still works. */
   readonly setThreadAutoSettle: (threadId: ThreadId, enabled: boolean) => Promise<void>;
   /** Hide the thread until `snoozedUntil` (ISO); the server refuses one that waits on the user. */
@@ -1545,6 +1562,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       selectionBase,
       dispatchMode,
       ids,
+      freshSession,
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
@@ -1563,6 +1581,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 ...(selectionBase === undefined ? {} : { selectionBase }),
                 ...(context ? { context } : {}),
                 ...(dispatchMode ? { dispatchMode } : {}),
+                ...(freshSession ? { freshSession } : {}),
               }),
             }),
           );
@@ -1794,6 +1813,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ),
       ),
 
+    moveThreadToCheckout: (threadId, checkout) =>
+      runtime.runPromise(updateThreadMetadata({ threadId, ...checkout }).pipe(Effect.asVoid)),
+
     setLimitRecovery: (threadId, recovery) =>
       runtime.runPromise(
         updateThreadMetadata({
@@ -1816,6 +1838,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     unsettleThread: (threadId) =>
       runtime.runPromise(unsettleThreadOp({ threadId, reason: "user" }).pipe(Effect.asVoid)),
+
+    restoreThreadPlace: async (threadId, { pinned, orderKey }) => {
+      const key = orderKey === null ? {} : { orderKey };
+      if (pinned) await runtime.runPromise(pinThread({ threadId, ...key }));
+      else if (orderKey !== null) {
+        await runtime.runPromise(reorderActiveThread({ threadId, orderKey }));
+      }
+    },
 
     setThreadAutoSettle: (threadId, enabled) =>
       runtime.runPromise(setThreadAutoSettleOp({ threadId, enabled }).pipe(Effect.asVoid)),

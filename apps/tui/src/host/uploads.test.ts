@@ -1,6 +1,7 @@
 // Files on messages, from the prompt to the MC: what a thread switch, a lost
 // connection, a second message or a change of mind does to one on its way.
 // Every order of these is covered without a host in outbox.test.ts.
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { afterEach, describe, expect, it } from "bun:test";
 
 import {
@@ -55,6 +56,7 @@ async function start(
   options: World["hostOptions"] = {},
   shellSnapshot = shell(threads()),
   before = (_ctx: UploadWorld) => {},
+  client: Parameters<typeof openOnThread>[2] = {},
 ): Promise<UploadWorld> {
   const ctx = { tags: [], cleanups: [] } as unknown as UploadWorld;
   worlds.push(ctx);
@@ -62,7 +64,7 @@ async function start(
     ctx.hostOptions = { ...ctx.hostOptions, ...options };
     before(ctx);
   };
-  await openOnThread(ctx, detail, { shellSnapshot });
+  await openOnThread(ctx, detail, { shellSnapshot, ...client });
   holdUploads(ctx);
   return ctx;
 }
@@ -126,6 +128,46 @@ const names = (ctx: UploadWorld) => composer(ctx).attachments.map(({ name }) => 
 const answerFiles = (ctx: UploadWorld) =>
   (hostState(ctx, "userInput").files as ReadonlyArray<{ text: string }>).map(({ text }) => text);
 const status = (ctx: UploadWorld) => (hostState(ctx, "status") as { text: string }).text;
+
+/** After "/clear", a message is on its way to thread t1 while its file uploads. */
+async function clearedAndSent(): Promise<UploadWorld> {
+  const ctx = await start(undefined, undefined, undefined, undefined, {
+    getServerConfig: async () =>
+      ({
+        settings: DEFAULT_SERVER_SETTINGS,
+        environment: { capabilities: { threadFreshSessions: true } },
+      }) as never,
+  });
+  await send(ctx, "/clear");
+  expect(composer(ctx).freshNotice).not.toBeNull();
+  await attachByPath(ctx, "design.pdf");
+  await send(ctx, "start over");
+  // The mark went with the message: the next one goes on in the session it starts.
+  expect(composer(ctx).freshNotice).toBeNull();
+  return ctx;
+}
+const sentFresh = (ctx: UploadWorld) =>
+  callsTo(ctx, "sendReply").map(({ args }) => [args[1], args[8] === true]);
+
+describe("a message after /clear that waits for its file", () => {
+  it("starts the fresh session, and the one behind it goes on there", async () => {
+    const ctx = await clearedAndSent();
+    await send(ctx, "and be quick");
+    expect(sentFresh(ctx)).toEqual([]);
+    await endUpload(ctx, done("pending-a"));
+    expect(sentFresh(ctx)).toEqual([
+      ["start over", true],
+      ["and be quick", false],
+    ]);
+  });
+
+  it("gives the fresh start back with the words when the upload fails", async () => {
+    const ctx = await clearedAndSent();
+    await endUpload(ctx, fails(new Error("The file is too large.")));
+    expect(composer(ctx).text).toBe("start over");
+    expect(composer(ctx).freshNotice).not.toBeNull();
+  });
+});
 
 describe("a message that waits for its file", () => {
   it("goes to the thread it was written in after another one was opened", async () => {

@@ -20,6 +20,8 @@ interface Machine {
   connected: boolean;
   /** Its MC keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
+  /** Its MC can start a fresh session in a thread (`capabilities.threadFreshSessions`). */
+  freshSessions: boolean;
 }
 
 /**
@@ -243,6 +245,7 @@ export function makeClusterClient(
           online: connected,
           ...(off ? { off } : {}),
           ...(members.get(id)?.projectOrganization ? { projectOrganization: true } : {}),
+          ...(members.get(id)?.freshSessions ? { freshSessions: true } : {}),
         })),
       ],
     };
@@ -279,8 +282,10 @@ export function makeClusterClient(
     void machine.client.getServerConfig().then(
       ({ environment }) => {
         const keeps = environment?.capabilities?.projectOrganization === true;
-        if (keeps === machine.projectOrganization) return;
+        const fresh = environment?.capabilities?.threadFreshSessions === true;
+        if (keeps === machine.projectOrganization && fresh === machine.freshSessions) return;
         machine.projectOrganization = keeps;
+        machine.freshSessions = fresh;
         changed();
       },
       () => {
@@ -316,6 +321,7 @@ export function makeClusterClient(
         stop: () => {},
         connected: true,
         projectOrganization: false,
+        freshSessions: false,
       };
       members.set(member.id, machine);
       askWhatItKeeps(machine);
@@ -484,6 +490,8 @@ export function makeClusterClient(
     setThreadModel: (threadId, modelSelection, selectionBase) =>
       clientForThread(threadId).setThreadModel(threadId, modelSelection, selectionBase),
     renameThread: (threadId, title) => clientForThread(threadId).renameThread(threadId, title),
+    moveThreadToCheckout: (threadId, checkout) =>
+      clientForThread(threadId).moveThreadToCheckout(threadId, checkout),
     setLimitRecovery: (threadId, recovery) =>
       clientForThread(threadId).setLimitRecovery(threadId, recovery),
     archiveThread: (threadId) => clientForThread(threadId).archiveThread(threadId),
@@ -491,6 +499,8 @@ export function makeClusterClient(
     deleteThread: (threadId) => clientForThread(threadId).deleteThread(threadId),
     settleThread: (threadId) => clientForThread(threadId).settleThread(threadId),
     unsettleThread: (threadId) => clientForThread(threadId).unsettleThread(threadId),
+    restoreThreadPlace: (threadId, place) =>
+      clientForThread(threadId).restoreThreadPlace(threadId, place),
     snoozeThread: (threadId, until) => clientForThread(threadId).snoozeThread(threadId, until),
     unsnoozeThread: (threadId) => clientForThread(threadId).unsnoozeThread(threadId),
     visitThread: (threadId, visitedAt) =>

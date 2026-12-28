@@ -9,8 +9,8 @@ defmodule HalC2.Steps.Plugins.WebPush do
   `context.phone`), registered over `hal-c2.registerPush` as in
   `features/mobile/notifications.feature` — whose "an agent finishes" steps these
   scenarios share. "The phone is pushed" is what the endpoint accepted, decrypted,
-  once the core has handed its alert event out (`HalC2.Push.drain/0`) and the
-  plugin's deliveries have drained.
+  once the thread has stayed done, the core has handed its alert event out and the
+  plugin's deliveries have drained (`PushPhone.stay_done/0`).
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -163,6 +163,7 @@ defmodule HalC2.Steps.Plugins.WebPush do
   end
 
   step "that flow has run with the alert for {string}", %{args: [title]} = context do
+    :ok = drain()
     runs = await_flow(context, context.heard_flow)
     assert Enum.any?(runs, &(&1["trigger"]["summary"] =~ title))
     context
@@ -197,16 +198,11 @@ defmodule HalC2.Steps.Plugins.WebPush do
     Mc.ensure(PushPhone.service())
     input = PushPhone.registration(context.phone)
     {{:ok, %{}}, context} = World.call(context, "hal-c2.registerPush", input, "phone")
-    :ok = drain()
+    :ok = PushPhone.drain()
     context
   end
 
-  # The core hands its alert event out, then the plugin's deliveries land.
-  defp drain do
-    :ok = Push.drain()
-    if Code.ensure_loaded?(HalC2Plugins.WebPush), do: apply(HalC2Plugins.WebPush, :drain, [])
-    :ok
-  end
+  defp drain, do: PushPhone.stay_done()
 
   # The flow's runs once one of them ended and none is going, waited for on its
   # stream — a run the alert started is a receipt there, not a timing guess.

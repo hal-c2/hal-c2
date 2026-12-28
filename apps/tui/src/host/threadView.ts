@@ -1310,6 +1310,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           };
         }),
       customAnswer: question.customAnswer,
+      secret: current.secret === true,
       comments: (question.comments[current.id] ?? []).map((record) => `▪ ${record.label}`),
       files: (question.files[current.id] ?? []).map(({ id, name }) => {
         const upload = options.uploads?.()?.status(id);

@@ -170,6 +170,23 @@ describe("Sidebar V2 row model", () => {
     });
   });
 
+  it("Given threads the user placed by hand, then they follow the new ones in that order", () => {
+    const rows = build(
+      shell([
+        thread("placed-second", "p1", {
+          createdAt: "2026-07-28T11:00:00.000Z",
+          activeOrderKey: "b",
+        }),
+        thread("placed-first", "p2", {
+          createdAt: "2026-07-28T09:00:00.000Z",
+          activeOrderKey: "a",
+        }),
+        thread("new", "p1", { createdAt: "2026-07-28T08:00:00.000Z" }),
+      ]),
+    );
+    expect(rows.map((row) => row.id)).toEqual(["new", "placed-first", "placed-second"]);
+  });
+
   it("Given a project scope and search, then both filter the same flat list", () => {
     const snapshot = shell([
       thread("alpha-login", "p1", { title: "Fix login" }),

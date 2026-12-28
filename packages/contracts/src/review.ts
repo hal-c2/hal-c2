@@ -56,6 +56,11 @@ export const ReviewDiffPreviewSource = Schema.Struct({
    * or are too large to read.
    */
   files: Schema.optionalKey(Schema.Array(ReviewDiffFileStat)),
+  /**
+   * `true` when the untracked files were too many to list, so `files` is absent: a client
+   * says that in place of the change totals. Absent otherwise, and on older servers.
+   */
+  tooManyUntracked: Schema.optionalKey(Schema.Boolean),
 });
 export type ReviewDiffPreviewSource = typeof ReviewDiffPreviewSource.Type;
 

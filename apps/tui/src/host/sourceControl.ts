@@ -58,8 +58,14 @@ export function createSourceControl(deps: {
   let gitIndex = 0;
   let commitPrompt: Pick<NonNullable<TuiGitState["commitPrompt"]>, "action" | "label"> | null =
     null;
-  /** Counts the prompts, so each one starts with an empty message. */
+  /** Counts the prompts, so each one starts with its own message. */
   let promptSeq = 0;
+  /** What was written for a commit that did not happen, by thread or project: its next prompt starts with it. */
+  const notCommitted = new Map<string, string>();
+  const where = () => {
+    const { selection } = store.getState();
+    return `${selection?.kind}:${selection?.id}`;
+  };
   /**
    * Paths the user left out of the commit being asked about. What is left out stays out
    * while the list of changes moves; a new file is in.
@@ -117,7 +123,7 @@ export function createSourceControl(deps: {
       ],
       deps.composerWidth(),
     );
-    return { ...commitPrompt, seq: promptSeq, hint };
+    return { ...commitPrompt, seq: promptSeq, message: notCommitted.get(where()) ?? "", hint };
   };
 
   const gitState = () =>
@@ -345,11 +351,15 @@ export function createSourceControl(deps: {
         // then. What was left out may be off the list now and change again before that.
         const filePaths =
           excluded.size > 0 && chosen.length > 0 ? chosen.map((file) => file.path) : undefined;
+        const asked = where();
+        const onNotCommitted = () => void notCommitted.set(asked, text);
+        notCommitted.delete(asked);
         // An empty message keeps the prompt open; the store says why.
         store.runGitAction(commitPrompt.action, generate ? undefined : text, {
           ...(generate ? { generateMessage: true } : {}),
           featureBranch,
           ...(filePaths ? { filePaths } : {}),
+          ...(text ? { onNotCommitted } : {}),
         });
         if (generate || text.length > 0) endCommitPrompt();
         return true;
