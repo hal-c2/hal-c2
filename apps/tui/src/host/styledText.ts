@@ -182,6 +182,25 @@ export function fileLink(destination: string): FileLink | null {
   return { path: path.replace(/^\.\//, ""), line: at.line };
 }
 
+/** A file on a share as the MC embeds its image: `file://host/share/fox.png`. */
+const SHARED_FILE = /^file:\/\/([\w.-]+)\/(.+)$/i;
+
+/**
+ * The file a Markdown link (`LINK`'s groups) leads to. An image's may be on a share, which a
+ * link's never is: opening it asks the MC, which reads a share for a project on it alone.
+ */
+export function linkedFile(link: {
+  readonly image?: string | undefined;
+  readonly angled?: string | undefined;
+  readonly url?: string | undefined;
+}): FileLink | null {
+  const destination = link.angled ?? link.url ?? "";
+  const [, host, rest] = (link.image && SHARED_FILE.exec(destination)) || [];
+  if (host === undefined) return fileLink(destination);
+  const file = fileLink(rest!);
+  return file && { ...file, path: `\\\\${host}\\${file.path.replaceAll("/", "\\")}` };
+}
+
 // Files whose names have no extension.
 const BARE_FILE =
   /^(?:README|LICENSE|CHANGELOG|Makefile|Dockerfile|Justfile|Gemfile|Rakefile|Procfile)$/i;
@@ -221,7 +240,7 @@ function addressEnd(address: string): string {
 /**
  * Inline Markdown: code spans, bold, italic, strikethrough, links (their title
  * left out) and autolinks, `<https://…>` and `www.…`. An image is a link to its
- * address (nothing is fetched); a link that is not safe to open is just its
+ * address or its file (nothing is fetched); a link that is not safe to open is just its
  * text. HTML is not Markdown here: it shows as it was written.
  */
 /** The named character references an agent's prose uses; numeric ones decode below. */
@@ -300,6 +319,10 @@ let fileNames: ReadonlyMap<string, string> | null = null;
 
 const nameOf = (path: string) => path.split(/[\\/]/).at(-1)!;
 
+/** Whether a link to the file at `path` reads its name: as its label, or an image without one. */
+const readsName = (link: Record<string, string | undefined>, path: string) =>
+  link.label === "" ? link.image !== undefined : linkDestination(link.label!) === nameOf(path);
+
 /**
  * The files `markdown` links by their bare names where two of them share one, each with as much
  * of its folder path as tells it from the others: `(a)/page.tsx` and `(b)/page.tsx`.
@@ -310,8 +333,8 @@ function sharedNames(markdown: string): ReadonlyMap<string, string> | null {
   mapProseLines(markdown, (line) => {
     if (!line.includes("](")) return line;
     for (const { groups } of line.matchAll(new RegExp(LINK, "gu"))) {
-      const path = groups!.image ? null : fileLink(groups!.angled ?? groups!.url!)?.path;
-      if (!path || linkDestination(groups!.label!) !== nameOf(path)) continue;
+      const path = linkedFile(groups!)?.path;
+      if (!path || !readsName(groups!, path)) continue;
       byName.set(nameOf(path), (byName.get(nameOf(path)) ?? new Set()).add(path));
     }
     return line;
@@ -403,10 +426,10 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
     } else if (authoredUrl !== undefined) {
       const url = linkDestination(authoredUrl);
       // Safe as written and as read: `\/host` and `&#47;/host` are network paths too.
-      const file = span.image ? null : fileLink(authoredUrl);
+      const file = linkedFile(span);
       const safe = file !== null || (isSafeLink(authoredUrl) && isSafeLink(url));
       const label = span.label !== "" ? span.label! : span.image ? url : "";
-      const name = file && linkDestination(label) === nameOf(file.path) ? nameOf(file.path) : null;
+      const name = file && readsName(span, file.path) ? nameOf(file.path) : null;
       const now =
         name !== null
           ? (fileNames?.get(file!.path) ?? name)
@@ -417,7 +440,7 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       // Pushed raw: the replacement is plain text, never read as Markdown. A link that can
       // open nothing is no link.
       if (now === UNREACHABLE_LINK || now === GONE_LINK) pushRaw(now, { fg: palette.dim });
-      else if (now !== null) pushRaw(now, style);
+      else if (now !== null) pushRaw(now.replaceAll("\n", " "), style);
       else if (label === "") push(match[0], {});
       // An image with no alt text shows its address itself, and a mention the last part of
       // its address: plain, not reparsed.
