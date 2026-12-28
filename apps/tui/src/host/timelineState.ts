@@ -1630,7 +1630,10 @@ function pushFoldable(
       .join("\n");
     const rtl = readsRtl(proseChunks(written));
     const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
-    const drawBody = () => markdownBlockLines(body, palette, innerWidth).map(textLine);
+    const drawBody = () =>
+      markdownBlockLines(body, palette, innerWidth, false, undefined, undefined, true).map(
+        textLine,
+      );
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
     // Images sent without words stand on their own, with no bubble behind them.

@@ -22,6 +22,7 @@ import {
   hostState,
   latestTurn,
   message,
+  openThread,
   plain,
   recorded,
   settle,
@@ -30,7 +31,7 @@ import {
 } from "../threadWorld.ts";
 import { pressKey, snapshot, typeText } from "../world.ts";
 
-interface LinkWorld extends ThreadWorld {
+export interface LinkWorld extends ThreadWorld {
   /** The words the link under test reads on screen (moving.steps.ts clicks them). */
   replyLink?: string;
   /** The thread id that link names. */
@@ -55,6 +56,7 @@ async function render(ctx: LinkWorld) {
 type Shell = ReturnType<NonNullable<ThreadWorld["fake"]>["latestShell"]>;
 
 async function changeShell(ctx: LinkWorld, change: (shell: any) => object) {
+  if (!ctx.fake) await openThread(ctx);
   const shell = ctx.fake!.latestShell();
   ctx.fake!.emitShell({ ...shell, ...change(shell) } as Shell);
   await render(ctx);
@@ -263,6 +265,57 @@ step(
 step("the link reads {string} and opens nothing", (ctx: LinkWorld, reads: string) =>
   expectOpensNothing(ctx, reads),
 );
+
+step(
+  "the thread {string} is in the project {string}",
+  async (ctx: LinkWorld, title: string, project: string) => {
+    await list(ctx, "t-linked", title);
+    await changeShell(ctx, (shell) => ({
+      projects: shell.projects.map((row: any) =>
+        row.id === "p-laptop"
+          ? { ...row, title: project, projectIcon: { kind: "emoji", emoji: "🛒" } }
+          : row,
+      ),
+    }));
+  },
+);
+step(
+  "the agent's reply links to {string} with the text {string}",
+  (ctx: LinkWorld, title: string, text: string) => {
+    const linked = ctx.fake!.latestShell().threads.find((row) => row.title === title)!;
+    return linkTo(ctx, linked.id, `hal-c2://thread/${ENVIRONMENT_ID}/${linked.id}`, text);
+  },
+);
+step(
+  "the link is shown as a chip titled {string} with the icon of {string}",
+  async (ctx: LinkWorld, title: string, project: string) => {
+    const shell = ctx.fake!.latestShell();
+    const linked = shell.threads.find((row) => row.id === ctx.linked)!;
+    const shop = shell.projects.find((row) => row.id === linked.projectId)! as any;
+    expect(shop.title).toBe(project);
+    expect(links(ctx).map((link) => link.text)).toEqual([`${shop.projectIcon.emoji} ${title}`]);
+    expect(await linkLine(ctx)).toContain(`${title} when you are ready.`);
+  },
+);
+/** "following it opens {string}" for a thread link; a terminal's own links have their step. */
+export async function followThread(ctx: LinkWorld, title: string) {
+  await clickText(ctx, `${title} when`);
+  await render(ctx);
+  expect(selectedThread(ctx)).toBe(ctx.linked!);
+}
+
+step("the agent's reply links to a thread that has been deleted", async (ctx: LinkWorld) => {
+  await connect(ctx);
+  await list(ctx, "t-gone", "Fix checkout");
+  await linkTo(ctx, "t-gone", `hal-c2://thread/${ENVIRONMENT_ID}/t-gone`);
+  expect(await linkLine(ctx)).toContain("Continue in Fix checkout when");
+  await changeShell(ctx, (shell) => ({
+    threads: shell.threads.filter((thread: any) => thread.id !== "t-gone"),
+  }));
+});
+// A terminal shows no tooltip: the link itself says it, so it is there to point at.
+step("the user points at the link", (ctx: LinkWorld) => render(ctx));
+step("it says {string}", (ctx: LinkWorld, words: string) => expectOpensNothing(ctx, words));
 
 // --- quotes in sent messages ---------------------------------------------------------------
 

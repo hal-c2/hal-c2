@@ -16,6 +16,7 @@ import { expectColour, rectOf, regionRows, textWithin, type Rect } from "../desi
 import { shell } from "../fakeClient.ts";
 import { recorded } from "../threadWorld.ts";
 import { chooseCommand, palette } from "../threadUi.ts";
+import { followThread, type LinkWorld } from "./timeline-links.steps.ts";
 import {
   boot,
   paste,
@@ -1061,6 +1062,7 @@ step("only {string} is a link", (ctx: World, url: string) => {
   expect(linked(ctx).map((chunk) => chunk.text)).toEqual([url]);
 });
 step("following it opens {string}", (ctx: World, url: string) => {
+  if ((ctx as LinkWorld).linked) return followThread(ctx as LinkWorld, url);
   expect(linked(ctx).map((chunk) => chunk.link!.url)).toEqual([url]);
 });
 

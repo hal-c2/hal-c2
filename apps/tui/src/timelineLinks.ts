@@ -29,7 +29,8 @@ const columnsOf = (text: string) => {
   for (const char of text) columns += char === "\t" ? 4 - (columns % 4) : 1;
   return columns;
 };
-const indentOf = (line: string) => columnsOf(/^[ \t]*/.exec(line)![0]);
+/** How many columns in `line` starts. */
+export const indentOf = (line: string) => columnsOf(/^[ \t]*/.exec(line)![0]);
 
 /** `line` without the first `columns` of its indent. */
 function outdent(line: string, columns: number): string {
@@ -182,7 +183,9 @@ function linkifyLine(line: string): string {
       const stars = match.text.length - match.text.replace(/\*+$/, "").length;
       const closing =
         stars === 0 ? 0 : Math.min(stars, openStars(line, match.start, protectedRanges));
-      const text = match.text.slice(0, match.text.length - closing);
+      const kept = match.text.slice(0, match.text.length - closing);
+      // What ends the sentence inside the bold is no part of the address either.
+      const text = closing > 0 ? kept.replace(/[.,;:!?،؛؟۔]+$/, "") : kept;
       return { ...match, text, end: match.start + text.length };
     })
     .filter(

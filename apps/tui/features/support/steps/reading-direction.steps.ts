@@ -16,7 +16,7 @@ interface DirectionWorld extends TurnWorld {
   said?: string;
 }
 
-const backToFront = (text: string) => [...text].toReversed().join("");
+export const backToFront = (text: string) => [...text].toReversed().join("");
 const SENTENCES = ["يعمل الكود.", "نجح الاختبار.", "انتهى العمل."];
 const ENGLISH = "The long English sentence here has many more words than those three do.";
 
@@ -28,12 +28,12 @@ async function answer(ctx: DirectionWorld, text: string) {
 }
 
 /** The reply's drawn rows that hold something, to their full width, without its own actions. */
-const replyRows = async (ctx: DirectionWorld) =>
+export const replyRows = async (ctx: DirectionWorld) =>
   (await objectRows(ctx, "timelineItem-reply")).filter(
     (row) => row.trim() !== "" && !row.includes("⧉ Copy ·"),
   );
 
-const onTheRight = (row: string) => expect(row).toMatch(/^\s{2,}\S.*\S$/);
+export const onTheRight = (row: string) => expect(row).toMatch(/^\s{2,}\S.*\S$/);
 const onTheLeft = (row: string) => expect(row).toMatch(/^\S.*\s{2,}$/);
 
 step(

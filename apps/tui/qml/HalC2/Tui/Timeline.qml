@@ -9,6 +9,8 @@ import OpenTUI
 ScrollView {
     id: scroller
     objectName: "timeline"
+    // Its keys are the host's: a click in the conversation leaves the keyboard with the prompt.
+    focusable: false
     readonly property var timeline: Shell.state.timeline
     readonly property var scrollRequest: Shell.state.timelineScroll ?? null
     readonly property int scrollSeq: scrollRequest ? scrollRequest.seq : 0
