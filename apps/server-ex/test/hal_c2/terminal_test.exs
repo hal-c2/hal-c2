@@ -156,6 +156,39 @@ defmodule HalC2.TerminalTest do
       assert History.value(History.reopen("\e(\\", 1_000)) == "\e(\\\e(B"
     end
 
+    test "clearing keeps the modes that hold, for a client that attaches afterwards" do
+      cleared = fn output -> History.new() |> History.append(output) |> History.clear() end
+
+      # vim, with the mouse, a hidden cursor and its own keyboard flags; what it drew and
+      # what it switched off again go.
+      vim =
+        "$ vim\r\n\e[?2004l\e[?1049h\e[?1003;1006h\e[?1003l\e[?1002h\e[>1u\e[2J~ a file\e[?25l"
+
+      assert History.value(cleared.(vim)) ==
+               "\e[?1049h\e[?1006h\e[?1002h\e[>1u\e[?25l"
+
+      assert cleared.(vim <> "\e[<u\e[?25h\e[?1002;1006l\e[?1049l$ ") |> History.value() == ""
+      assert cleared.(vim <> "\ec") |> History.value() == ""
+
+      # Cleared twice says it once, and what holds is part of the history's size.
+      twice = History.clear(cleared.(vim))
+      assert twice == cleared.(vim)
+      assert twice.bytes == byte_size(History.value(twice))
+
+      # Colours add up until they are reset; each is said once.
+      assert History.value(cleared.("\e[1mx\e[0;4mx\e[31mx\e[32mx\e[31mx")) ==
+               "\e[0;4m\e[32m\e[31m"
+    end
+
+    test "a sequence the clear cuts through is still whole afterwards" do
+      cut = fn before, rest ->
+        History.new() |> History.append(before) |> History.clear() |> History.append(rest)
+      end
+
+      assert History.value(cut.("a\e[?10", "49hb")) == "\e[?1049hb"
+      assert History.value(cut.("a\e]0;" <> String.duplicate("title", 9), "more\ab")) == "b"
+    end
+
     test "a full-screen program that died with its shell is left out" do
       shell = "$ vim\r\n"
       program = "\e[?1049h\e[?1h\e[2J~ a file"

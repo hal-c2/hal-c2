@@ -670,6 +670,38 @@ defmodule HalC2.TerminalPropTest do
     end
   end
 
+  property "a cleared history draws nothing and holds the modes, and joins the live output",
+    numtests: HalC2.Prop.numtests(400),
+    max_size: 60 do
+    forall {tokens, cuts, at} <-
+             {list(frequency([{1, stream_token()}, {2, mode()}])), list(integer(1, 9)),
+              integer(0, 200)} do
+      output = Enum.join(tokens)
+      {before, live} = split_at_character(output, at)
+      history = feed(History.new(), before, cuts)
+      cleared = History.clear(history)
+      value = History.value(cleared)
+
+      (Reference.printed(value) == "" and
+         Reference.modes(value) == Reference.modes(History.value(history)) -- [:link] and
+         History.clear(cleared) == cleared and
+         cleared.bytes == byte_size(value) and cleared.lines == 0 and
+         ends_with?(drawn(output), drawn(live_after(cleared, live))))
+      |> when_fail(
+        IO.inspect({before, live, value, history.pending, Reference.modes(value)},
+          label: "cleared",
+          limit: 500
+        )
+      )
+    end
+  end
+
+  # What a client that attaches after the clear is sent, without the modes.
+  defp live_after(cleared, live) do
+    modes = History.value(cleared)
+    String.replace_prefix(History.replay(cleared) <> live, modes, "")
+  end
+
   # As a terminal's reads arrive: cut at any byte, a character's too.
   defp feed(history, output, cuts) do
     {history, ""} =

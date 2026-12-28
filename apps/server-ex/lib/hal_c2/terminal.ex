@@ -614,7 +614,7 @@ defmodule HalC2.Terminal do
       state
       |> stop_shell()
       |> launch_context(input)
-      |> Map.update!(:history, &History.clear/1)
+      |> Map.put(:history, History.new())
       |> start_shell("restarted")
 
     {:reply, {:ok, snapshot(state)}, state}
@@ -835,7 +835,7 @@ defmodule HalC2.Terminal do
           state
           |> stop_shell()
           |> launch_context(input)
-          |> Map.update!(:history, &History.clear/1)
+          |> Map.put(:history, History.new())
           |> schedule_persist()
 
         state.cwd == nil ->
