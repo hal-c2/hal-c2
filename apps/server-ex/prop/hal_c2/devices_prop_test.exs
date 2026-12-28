@@ -159,6 +159,7 @@ defmodule HalC2.DevicesPropTest do
   # device since support was last turned on.
   def initial_state, do: %{enabled: false, hub: nil, delay: nil, known: false}
 
+  # A listing that fails after one that named the device is what keeps it, so that comes often.
   def command(state) do
     frequency(
       [
@@ -166,6 +167,7 @@ defmodule HalC2.DevicesPropTest do
         {1, {:call, __MODULE__, :disable, []}},
         {3, {:call, __MODULE__, :refresh, [boolean()]}}
       ] ++
+        if(state.known, do: [{12, {:call, __MODULE__, :refresh, [false]}}], else: []) ++
         if state.hub do
           [
             {8, {:call, __MODULE__, :crash, []}},
