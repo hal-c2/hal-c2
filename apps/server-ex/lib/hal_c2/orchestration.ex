@@ -2094,26 +2094,31 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
-  Releases (`release_session/3`) every thread whose live session runs on one of
-  `instances`, so the thread's next message starts the provider again with what
-  settings hold then. A thread mid-turn keeps its session until the turn ends, and is
-  released then (`release_marked/1`). Returns the threads released now.
+  Releases every live session that runs on one of `instances`, as `release_session/3`
+  does a whole thread's, so the thread's next message there starts the provider again
+  with what settings hold then. A session the thread has on another provider, whose
+  background work may still run, is left alone. A thread mid-turn keeps its session until
+  the turn ends, and is released then (`release_marked/1`). Returns the threads with a
+  session released now.
   """
   def release_instances(instances, reason \\ nil) do
     for registry <- @session_registries,
         Process.whereis(registry) != nil,
-        thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
-        Enum.any?(instances, &live_on?(thread_id, &1)),
-        release_or_mark(thread_id, reason) == :ok,
+        {thread_id, pid} <-
+          Registry.select(registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]),
+        runs_on?(thread_id, registry, instances),
+        release_or_mark(thread_id, pid, reason) == :ok,
         uniq: true,
         do: thread_id
   end
 
-  # The mark goes first: a turn that ends between it and the release finds it.
-  defp release_or_mark(thread_id, reason) do
-    mark = IdleSessions.mark(thread_id, runtime_pids(thread_id), reason)
+  # The mark goes first: a turn that ends between it and the release finds it. It holds
+  # what an earlier mark of the thread was still to stop too.
+  defp release_or_mark(thread_id, pid, reason) do
+    mark = IdleSessions.mark(thread_id, [pid], reason)
+    pids = with {_, _, pids, _} <- mark, do: pids, else: (nil -> [pid])
 
-    case release_session(thread_id, reason) do
+    case release_only(thread_id, pids, reason) do
       :ok ->
         IdleSessions.unmark(mark)
         :ok
@@ -2137,7 +2142,7 @@ defmodule HalC2.Orchestration do
     if (HalC2.Streams.get(thread_id, "thread", thread_id) || %{})["archivedAt"],
       do: release_session(thread_id, "Thread archived.")
 
-    release_mark(thread_id, &release_session/2)
+    release_mark(thread_id, &release_only/3)
   end
 
   # The mark stays until its session stopped: taken off first, a turn starting while
@@ -2148,10 +2153,41 @@ defmodule HalC2.Orchestration do
         :ok
 
       {_, _, pids, reason} = mark ->
-        if Enum.any?(pids, &Process.alive?/1) and release.(thread_id, reason) == :busy,
+        if Enum.any?(pids, &Process.alive?/1) and release.(thread_id, pids, reason) == :busy,
           do: :busy,
           else: IdleSessions.unmark(mark)
     end
+  end
+
+  # Whether the thread's runtime in `registry` runs for one of `instances`. Instances of
+  # one provider share the runtime, which is on the one of its last run that started, or of
+  # one since that did not get that far, whatever the others' session records say.
+  defp runs_on?(thread_id, registry, instances) do
+    live =
+      Enum.filter(
+        instances,
+        &(session_registry(runtime(&1)) == registry and live_on?(thread_id, &1))
+      )
+
+    live != [] and
+      case last_instances(HalC2.Streams.state(thread_id), registry) do
+        [] -> true
+        last -> Enum.any?(live, &(&1 in last))
+      end
+  end
+
+  defp last_instances(state, registry) do
+    {since, started} =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(
+        &(&1["status"] != "queued" and
+            session_registry(instance_runtime(run_instance(&1))) == registry)
+      )
+      |> Enum.sort_by(& &1["ordinal"], :desc)
+      |> Enum.split_while(&(&1["startedAt"] == nil))
+
+    Enum.map(since ++ Enum.take(started, 1), &run_instance/1)
   end
 
   defp live_on?(thread_id, instance) do
@@ -2175,7 +2211,23 @@ defmodule HalC2.Orchestration do
   `busy?` reads the thread as the release commits, and refuses it too: a caller that
   chose the thread from what it read before asks again there.
   """
-  def release_session(thread_id, reason \\ nil, busy? \\ fn _state -> false end) do
+  def release_session(thread_id, reason \\ nil, busy? \\ fn _state -> false end),
+    do: release_session(thread_id, reason, busy?, @session_registries, &stop_session/1)
+
+  # `release_session/3` of the sessions the runtimes `pids` run, and no other.
+  defp release_only(thread_id, pids, reason) do
+    release_session(
+      thread_id,
+      reason,
+      fn _state -> false end,
+      registries_of(thread_id, pids),
+      &stop_only(&1, pids)
+    )
+  end
+
+  # Marks the live sessions stopped whose provider's runtime is in one of `registries`
+  # (every one, for all of them), and stops them with `stop`.
+  defp release_session(thread_id, reason, busy?, registries, stop) do
     released =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) or
@@ -2187,6 +2239,7 @@ defmodule HalC2.Orchestration do
           changes =
             for session <- StreamState.list(state, "provider-session"),
                 session["status"] != "stopped",
+                registries == @session_registries or session_in?(session, registries),
                 do:
                   upsert(
                     state,
@@ -2209,7 +2262,7 @@ defmodule HalC2.Orchestration do
         end
       end)
 
-    with {:ok, worked?} <- released, :ok <- stop_session(thread_id) do
+    with {:ok, worked?} <- released, :ok <- stop.(thread_id) do
       end_left_work(thread_id)
       if worked?, do: HalC2.Orchestration.Delegation.work_ended(thread_id)
       :ok
@@ -2307,7 +2360,13 @@ defmodule HalC2.Orchestration do
       for %{"origin" => "provider_native"} = subagent <- StreamState.list(state, "subagent"),
           subagent["status"] in ~w(pending running waiting),
           kind <- ~w(subagent node),
-          do: upsert(state, kind, subagent["id"], &(&1 && Map.merge(&1, ended)))
+          do:
+            upsert(
+              state,
+              kind,
+              subagent["id"],
+              &(&1 && Map.merge(HalC2.Orchestration.NativeSubagent.drop_command(&1), ended))
+            )
 
     items =
       for %{"type" => type} = item <- StreamState.list(state, "turn-item"),
@@ -2320,6 +2379,7 @@ defmodule HalC2.Orchestration do
               "turn-item",
               item["id"],
               &(&1
+                |> HalC2.Orchestration.NativeSubagent.drop_command()
                 |> Map.merge(Map.put(ended, "streaming", false))
                 |> HalC2.Orchestration.Recovery.cut_off())
             )
@@ -2461,6 +2521,40 @@ defmodule HalC2.Orchestration do
       end
     end
   end
+
+  # `stop_session/1` of the runtimes `pids` alone: what the thread runs on another provider
+  # goes on, and its agent keeps its tools.
+  defp stop_only(thread_id, pids) do
+    registries = registries_of(thread_id, pids)
+
+    with :ok <- release_all(pids) do
+      cond do
+        not session_running?(thread_id) ->
+          HalC2.Mcp.revoke(thread_id)
+
+        session_running?(thread_id, registries) ->
+          :ok
+
+        true ->
+          for session <- StreamState.list(HalC2.Streams.state(thread_id), "provider-session"),
+              session_in?(session, registries),
+              do: HalC2.Mcp.revoke(thread_id, session["providerInstanceId"])
+
+          :ok
+      end
+    end
+  end
+
+  # The registries that hold one of the thread's runtimes `pids`.
+  defp registries_of(thread_id, pids) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        Enum.any?(Registry.lookup(registry, thread_id), fn {pid, _} -> pid in pids end),
+        do: registry
+  end
+
+  defp session_in?(session, registries),
+    do: session_registry(instance_runtime(session["providerInstanceId"])) in registries
 
   # Whether any built-in runtime is live for the thread right now. A crashed
   # runtime never unregisters itself (only `:release` does), so its entry can
@@ -3046,7 +3140,7 @@ defmodule HalC2.Orchestration do
   defp leave_marked(_thread_id, %{wake: true}), do: :ok
 
   defp leave_marked(thread_id, _turn),
-    do: _ = release_mark(thread_id, fn thread_id, _reason -> stop_session(thread_id) end)
+    do: _ = release_mark(thread_id, fn thread_id, pids, _reason -> stop_only(thread_id, pids) end)
 
   # A run on another provider leaves the one the thread ran on: its idle runtime stops,
   # unless work it started still runs in the background, which it is left to finish.
@@ -5258,7 +5352,7 @@ defmodule HalC2.Orchestration do
 
   # A restart's message starts when the run it interrupted ends (`start_next/1`). A
   # provider that never ends that run fails the restart instead, so no second turn runs
-  # alongside the first. Bundled runtimes settle a turn that ignores its stop within
+  # alongside the first. Bundled runtimes settle a turn that ignores a restart's stop within
   # their own deadline (Codex's `:codex_interrupt_deadline_ms`), well inside this one.
   defp await_restart(thread_id, interrupted, run_id) do
     deadline =

@@ -455,8 +455,10 @@ defmodule HalC2.Orchestration.Rollback do
              |> get_in(["nativeTurnRef", "nativeId"]),
            head: get_in(resumed, ["nativeTurnRef", "nativeId"]),
            # The native thread was given the thread's earlier conversation for a turn it
-           # drops, which its Codex cannot take back: it is left for a new one.
-           leaves: Enum.any?(native.dropped, &(&1["givenHistory"] == true)),
+           # drops, which its Codex cannot take back: it is left for a new one. One marked
+           # `noInput` was given nothing; the mark is for an MC that does not know that.
+           leaves:
+             Enum.any?(native.dropped, &(&1["givenHistory"] == true and &1["noInput"] != true)),
            # The conversation the head is in, for a provider whose thread can go on in a
            # new one (Claude's `/clear`); nil for a turn that did not record it.
            head_thread: head_thread,
@@ -505,12 +507,15 @@ defmodule HalC2.Orchestration.Rollback do
   # How many of the user's messages the `dropped` turns of the runs `later` gave the
   # provider, which is what a Codex that drops by count counts. A run gave its own
   # once, however many turns it took (each retry of an overloaded one is another), and
-  # none when it only had Codex go on with its goal. What the user steered it to counts
-  # too, but only in a run that completed: a stopped or failed one may hold a steer Codex
-  # never read. Too few leaves some of a dropped turn; too many drops one the user kept.
+  # none when it only had Codex go on with its goal or, sent no input, with a stopped turn
+  # (`noInput`; a Resume that had to hand Codex the conversation is a message). What the user
+  # steered it to counts too, but only in a run that completed: a stopped or failed one
+  # may hold a steer Codex never read. Too few leaves some of a dropped turn; too many
+  # drops one the user kept.
   defp user_messages(state, later, dropped) do
     ordinals = MapSet.new(dropped, & &1["ordinal"])
     runs = for run <- later, run["ordinal"] in ordinals, into: %{}, do: {run["id"], run}
+    silent = for %{"noInput" => true} = turn <- dropped, into: MapSet.new(), do: turn["ordinal"]
 
     state
     |> StreamState.run_rows(Map.keys(runs))
@@ -520,7 +525,7 @@ defmodule HalC2.Orchestration.Rollback do
         own = id == run["userMessageId"]
 
         cond do
-          own and goal_resumed?(message) -> count - 1
+          own and (goal_resumed?(message) or run["ordinal"] in silent) -> count - 1
           own or run["status"] != "completed" or message["steer"] != nil -> count
           true -> count + 1
         end
