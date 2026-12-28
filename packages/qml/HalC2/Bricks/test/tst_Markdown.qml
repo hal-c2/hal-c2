@@ -4,6 +4,7 @@
 import QtQuick
 import QtTest
 import "../js/findText.js" as FindText
+import "../js/markdown.js" as Rendered
 import HalC2.Bricks
 
 Item {
@@ -95,13 +96,74 @@ Item {
                 { tag: "arabic semicolon", text: "**https://example.com/a؛**", link: "https://example.com/a" },
                 { tag: "arabic question mark", text: "https://example.com/a؟", link: "https://example.com/a" },
                 { tag: "arabic full stop", text: "https://example.com/a۔", link: "https://example.com/a" },
-                { tag: "percent-encoded", text: "See https://example.com/%E3%80%82x now", link: "https://example.com/%E3%80%82x" }
+                { tag: "percent-encoded", text: "See https://example.com/%E3%80%82x now", link: "https://example.com/%E3%80%82x" },
+                { tag: "ideographic iteration mark", text: "See https://example.com/人々 now", link: "https://example.com/人々" },
+                { tag: "ideographic zero", text: "See https://example.com/二〇二六/a。", link: "https://example.com/二〇二六/a" },
+                { tag: "ideographic space", text: "See https://example.com/a\u3000b", link: "https://example.com/a" },
+                { tag: "parens", text: "(https://example.com/a_(b)).", link: "https://example.com/a_(b)" },
+                { tag: "markup in the word before", text: "x_y,https://example.com/_a_b_ now", link: "https://example.com/_a_b_" }
             ];
         }
         function test_a_bare_address_is_linked_whole(data) {
             markdown.text = data.text;
             const links = () => [...(find(markdown, "markdownProse")?.text ?? "").matchAll(/<a href="([^"]*)"[^>]*>(.*?)<\/a>/g)].map(found => `${found[1]} ${found[2].replace(/<[^>]*>/g, "")}`).join();
             tryVerify(() => links() === `${data.link} ${data.link}`, 5000, data.tag);
+        }
+
+        // Markup's "_" is an address's own only as far as the address goes.
+        function test_emphasis_starts_where_an_address_has_ended_data() {
+            const link = "<a>https://example.com</a>";
+            return [
+                { tag: "ideographic stop", text: "https://example.com。_next_", html: `${link}。<i>next</i>` },
+                { tag: "corner bracket", text: "https://example.com「_next_」", html: `${link}「<i>next</i>」` },
+                { tag: "quote", text: "https://example.com\"_next_\"", html: `${link}&quot;<i>next</i>&quot;` },
+                { tag: "a stop as a reference", text: "https://example.com&#12290;_next_", html: `${link}。<i>next</i>` },
+                { tag: "bold", text: "**https://example.com**_next_", html: `<b>${link}</b><i>next</i>` },
+                { tag: "a second address", text: "https://example.com。https://example.com/_a_b", html: `${link}。<a>https://example.com/_a_b</a>` },
+                { tag: "an address in italics", text: "_https://example.com/_a_b c_", html: "<i><a>https://example.com/_a_b</a> c</i>" },
+                { tag: "letters among the marks", text: "**人々**は", html: "<b>人々</b>は" }
+            ];
+        }
+        function test_emphasis_starts_where_an_address_has_ended(data) {
+            const html = Rendered.segments(data.text, {}).map(segment => segment.html).join("");
+            compare(html.replace(/<a [^>]*>/g, "<a>").replace(/<\/?p[^>]*>/g, ""), data.html);
+        }
+
+        // The characters the expressions are given to test and take in matches
+        // while `text` is rendered.
+        function read(text) {
+            const { exec, test } = RegExp.prototype;
+            let count = 0;
+            RegExp.prototype.exec = function (given) {
+                const match = exec.call(this, given);
+                count += match ? match[0].length : 0;
+                return match;
+            };
+            RegExp.prototype.test = function (given) {
+                count += String(given).length;
+                return test.call(this, given);
+            };
+            try {
+                Rendered.segments(text, {});
+            } finally {
+                RegExp.prototype.exec = exec;
+                RegExp.prototype.test = test;
+            }
+            return count;
+        }
+
+        // Twice the text is about twice the reading, not four times.
+        function test_addresses_are_read_once_data() {
+            return [
+                { tag: "one after another", of: count => "https://x。".repeat(count) },
+                { tag: "underscores in one", of: count => "https://x/" + "a_".repeat(count) + "a" },
+                { tag: "underscores after one", of: count => "https://x。" + "a_".repeat(count) + "a" }
+            ];
+        }
+        function test_addresses_are_read_once(data) {
+            const [once, twice] = [read(data.of(100)), read(data.of(200))];
+            verify(once > 100, `${once} read`);
+            verify(twice < once * 2.5, `${once} read, then ${twice}`);
         }
 
         // An image alone on its line keeps the line, one in a sentence does not
