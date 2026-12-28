@@ -479,10 +479,13 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     });
   };
 
-  /** Open the browser, or with `onlyFile` just its viewer: the workspace is not listed then. */
+  /**
+   * Open the browser, or with `onlyFile` just its viewer: the workspace is not listed then.
+   * Not over an edit, which would be gone.
+   */
   const openBrowser = (forAttach = false, onlyFile = false) => {
     const workspace = options.cwd();
-    if (workspace === null) return;
+    if (workspace === null || holdsEdit()) return;
     const token = ++generation;
     open = true;
     alone = onlyFile;
@@ -976,7 +979,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     dispatch: (action, payload) => {
       switch (action) {
         case "files.open":
-          if (!open || !holdsEdit()) openBrowser(field(payload, "attach") === true);
+          openBrowser(field(payload, "attach") === true);
           return true;
         case "files.attach":
           openBrowser(true);
@@ -1012,7 +1015,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           // file is asked for `alone`.
           const path = field(payload, "path");
           const line = field(payload, "line");
-          if (typeof path !== "string") return true;
+          if (typeof path !== "string" || holdsEdit()) return true;
           const only = field(payload, "alone") === true && (alone || !open);
           if (!open || (alone && !only)) openBrowser(false, only);
           if (!open) return false;

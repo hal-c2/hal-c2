@@ -262,15 +262,23 @@ describe("the links of the open document, from the keyboard", () => {
 });
 
 describe("editing the open file", () => {
-  it("is not dropped by opening the browser again", async () => {
-    const { files, said, state } = viewerOf({ contents: START, truncated: false });
-    files.dispatch("files.view", { path: "a.ts" });
-    await files.settled();
-    files.dispatch("files.editor.open", undefined);
-    files.dispatch("files.editor.set", { text: "mine" });
-    files.dispatch("files.open", undefined);
-    expect(state()!.viewer).toMatchObject({ path: "a.ts", editText: "mine" });
-    expect(said.at(-1)).toEqual({ text: "Close a.ts first: it has your edit.", kind: "warning" });
+  it.each([
+    ["the browser", "files.open", undefined],
+    ["the browser to attach an image", "files.attach", undefined],
+    ["another file", "files.view", { path: "b.ts" }],
+    ["another file alone", "files.view", { path: "b.ts", alone: true }],
+  ])("is not dropped by opening %s", async (_what, action, payload) => {
+    for (const alone of [false, true]) {
+      const { files, said, state } = viewerOf({ contents: START, truncated: false });
+      files.dispatch("files.view", { path: "a.ts", alone });
+      await files.settled();
+      files.dispatch("files.editor.open", undefined);
+      files.dispatch("files.editor.set", { text: "mine" });
+      files.dispatch(action, payload);
+      await files.settled();
+      expect(state()).toMatchObject({ attach: false, viewer: { path: "a.ts", editText: "mine" } });
+      expect(said).toEqual([{ text: "Close a.ts first: it has your edit.", kind: "warning" }]);
+    }
   });
 
   it.each([
