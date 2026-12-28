@@ -2513,15 +2513,11 @@ export function createComposer(options: ComposerOptions): Composer {
   let lastSelect = "";
   let lastPickerRows = 0;
   let shownModels = named;
-  let shownHandoff = false;
   const publish = () => {
     uploads.sync();
     const composer = composerState();
-    const thread = selectedDetail();
-    const handoff = thread !== null && handsOff(thread);
-    if (named !== shownModels || handoff !== shownHandoff) {
+    if (named !== shownModels) {
       shownModels = named;
-      shownHandoff = handoff;
       options.onModels?.();
     }
     // Previews compare by size: stringifying their bytes on every keystroke is costly.
