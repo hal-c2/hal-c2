@@ -389,7 +389,7 @@ defmodule HalC2.TerminalPropTest do
   use PropCheck.StateM
 
   alias HalC2.Terminal
-  alias HalC2.Terminal.{History, Hub}
+  alias HalC2.Terminal.{Answers, History, Hub}
   alias HalC2.TerminalPropTest.{Client, Reference}
 
   @moduletag timeout: :infinity
@@ -765,6 +765,61 @@ defmodule HalC2.TerminalPropTest do
   defp mode do
     let {number, on} <- {elements(~w(1 7 25 1000 1002 1006 1049 1049 2004)), elements(~w(h l))} do
       "\e[?#{number}#{on}"
+    end
+  end
+
+  # Pieces a client writes: text, and answers named by the question they are for.
+  @said [
+    {nil, "ls\r"},
+    {nil, "\e[A"},
+    {nil, "\e[<0;3;4M"},
+    {nil, "\e"},
+    {:cursor, "\e[12;40R"},
+    {:cursor, "\e[7;1R"},
+    {:device, "\e[?62;22c"},
+    {:colours, "\e]10;rgb:0/0/0\a"},
+    {:colours, "\e]11;rgb:f/f/f\e\\"},
+    {:version, "\eP>|term 1\e\\"}
+  ]
+
+  # Checked from what was sent alone: nobody else answered shortly before an answer that
+  # went through, somebody still there did before one that was left out, and no text went.
+  property "one client at a time answers a program, and no answer is left out for nobody's",
+    numtests: 400 do
+    write = {:write, range(0, 2), resize(4, list(elements(@said))), range(0, 1_200)}
+
+    forall ops <- list(frequency([{8, write}, {1, {:leave, range(0, 2)}}])) do
+      clients = List.to_tuple(for _ <- 0..2, do: spawn(fn -> :ok end))
+      hold = Answers.hold_ms()
+
+      {_, _, _, ok?} =
+        Enum.reduce(ops, {%{}, 0, [], true}, fn
+          {:leave, who}, {held, now, gave, ok?} ->
+            {Answers.leave(held, elem(clients, who)), now,
+             Enum.reject(gave, &(elem(&1, 0) == who)), ok?}
+
+          {:write, who, pieces, later}, {held, now, gave, ok?} ->
+            now = now + later
+            data = Enum.map_join(pieces, &elem(&1, 1))
+            {held, sent} = Answers.take(held, data, elem(clients, who), now)
+
+            someone? = fn kind ->
+              Enum.any?(gave, fn {by, of, at} -> by != who and of == kind and now - at < hold end)
+            end
+
+            {expected, new} =
+              Enum.reduce(pieces, {"", []}, fn {kind, piece}, {text, new} ->
+                cond do
+                  kind == nil -> {text <> piece, new}
+                  someone?.(kind) -> {text, new}
+                  true -> {text <> piece, [{who, kind, now} | new]}
+                end
+              end)
+
+            {held, now, new ++ gave, ok? and sent == expected}
+        end)
+
+      ok?
     end
   end
 

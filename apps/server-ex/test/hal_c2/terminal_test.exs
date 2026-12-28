@@ -805,6 +805,34 @@ defmodule HalC2.TerminalTest do
       assert {:ok, %{"status" => "running"}} = Terminal.attach(resume, self())
     end
 
+    test "a program's question gets one answer from the clients that show it", %{input: input} do
+      {:ok, _} = Terminal.attach(input, self())
+      other = spawn_link(fn -> Process.sleep(:infinity) end)
+      {:ok, _} = Terminal.attach(Map.delete(input, "cwd"), other)
+      {:ok, nil} = Terminal.write(Map.put(input, "data", "stty -echo; echo rea''dy; cat -v\n"))
+      await_output("ready")
+
+      say = fn client, data ->
+        input = Map.merge(input, %{"data" => data, client: client})
+        assert {:ok, nil} = Terminal.write(input)
+      end
+
+      say.(self(), "\e[12;40R")
+      say.(other, "\e[12;40R")
+      # What the other types goes through, and so does an answer once the first has left.
+      say.(other, "typed\n")
+      assert await_output("typed") =~ ~r/(^|\n)\^\[\[12;40Rtyped/
+
+      Terminal.detach("thread-1", "term-1", self())
+      say.(other, "\e[13;1R")
+      say.(other, "left\n")
+      {:ok, _} = Terminal.attach(Map.delete(input, "cwd"), self())
+      say.(other, "end\n")
+      await_output("end")
+      assert {:ok, %{"history" => history}} = Terminal.open(input)
+      assert history =~ "^[[13;1Rleft"
+    end
+
     test "a missing cwd is a contract error", %{input: input} do
       assert {:error, %{"_tag" => "TerminalCwdNotFoundError"} = error} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})
