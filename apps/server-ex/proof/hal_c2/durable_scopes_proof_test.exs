@@ -8,6 +8,7 @@ defmodule HalC2.DurableScopesProofTest do
   @outside "outside the boot scope reap / durable survivor protocol"
   @naming "pure unit/slice naming and parser helpers"
   @fallback "non-scope process-group / mark fallback path"
+  @macos_jobs "macOS's stand-in for the mark sweep, by parentage, where there is no scope"
   @durable_io "durable log, checkpoint, and socket I/O mechanics"
 
   use HalC2.Proof,
@@ -82,6 +83,11 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.ask_moved/3" =>
         "the SIGTERM ahead of the mark sweep's kill, where no scope holds the program",
       "HalC2.Subprocess.Orphans.dir/0" => @fallback,
+      "HalC2.Subprocess.Orphans.descendants/2" => @macos_jobs,
+      "HalC2.Subprocess.Orphans.end_started/1" => @macos_jobs,
+      "HalC2.Subprocess.Orphans.end_started/2" => @macos_jobs,
+      "HalC2.Subprocess.Orphans.parse_ps_table/1" => @macos_jobs,
+      "HalC2.Subprocess.Orphans.started_by/1" => @macos_jobs,
       "HalC2.Subprocess.Orphans.gone?/1" => @fallback,
       "HalC2.Subprocess.Orphans.holds_own?/3" => @fallback,
       "HalC2.Subprocess.Orphans.kill_program/1" =>

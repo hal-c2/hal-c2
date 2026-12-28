@@ -198,12 +198,14 @@ defmodule HalC2.Subprocess do
   its process group, what carries its mark and its scope (`Orphans.kill_program/1`):
   the user's Force stop. SIGKILL reaches a program the kernel stopped or throttles,
   where a closed stdin or SIGTERM waits for it to run again. `programs` are the owned
-  ones `programs/1` listed before their owners were stopped.
+  ones `programs/1` listed before their owners were stopped, as `with_started/1` reads
+  them.
   """
   def kill_thread(thread_id, programs \\ nil) do
-    for %{pid: pid, scope: scope} <- programs || programs(thread_id) do
+    for %{pid: pid, scope: scope} = program <- programs || with_started(programs(thread_id)) do
       if scope, do: Scopes.stop(scope, :kill)
       if is_integer(pid), do: Orphans.kill_program(pid)
+      Orphans.end_started(program[:started] || [], :sigkill)
     end
 
     result = Durable.kill_thread(thread_id)
@@ -217,6 +219,13 @@ defmodule HalC2.Subprocess do
   rescue
     ArgumentError -> []
   end
+
+  @doc """
+  `programs` with what each has started where only its parents name it
+  (`Orphans.started_by/1`): read before an owner is stopped, as a program may end with it.
+  """
+  def with_started(programs),
+    do: for(program <- programs, do: Map.put(program, :started, Orphans.started_by(program.pid)))
 
   @doc "Every program this MC owns, as `{thread id or :program, %{pid, scope}}`."
   def programs do
@@ -869,9 +878,15 @@ defmodule HalC2.Subprocess do
   end
 
   defp end_program(%__MODULE__{} = sub, timeout) do
-    stop_group(sub, timeout)
-  after
-    end_moved(sub)
+    agent? = Map.get(sub, :unscoped_agent)
+    started = if agent?, do: Orphans.started_by(port_pid(sub.proc)), else: []
+
+    try do
+      stop_group(sub, timeout)
+    after
+      end_moved(sub)
+      Orphans.end_started(started)
+    end
   end
 
   defp stop_group(%__MODULE__{proc: proc} = sub, timeout) do
