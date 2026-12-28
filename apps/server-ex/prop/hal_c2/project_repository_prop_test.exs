@@ -1,15 +1,18 @@
 defmodule HalC2.ProjectRepositoryPropTest do
   @moduledoc """
   The repository a checkout is grouped under (`HalC2.Projects.repository_identity/1`),
-  whatever remotes it has: the `upstream` remote, else `origin`, else the first by
-  name, never one that is a folder; the grouping key ignores the capitals the remote
+  whatever remotes it has: the one `gh repo set-default` marked (`base`, or the
+  `OWNER/REPO` a remote fetches; several marks, or one no remote answers to, choose
+  nothing), else the `upstream` remote, else `origin`, else the first by name, never one
+  that is a folder; the grouping key ignores the capitals the remote
   writes while the repository's name and owner keep them. The checkout's folder may begin
   or end in spaces, and beside it is another repository, in the folder of the name
   without them, which is never the one identified (hal-c2#3971). Pure over a scratch
   repo, so a plain `forall`. A project stored with another identity than its checkout has takes
   the checkout's on `HalC2.Projects.identify_repositories/0`, or on `identify_repository/1`
   for it alone, whichever field differed, also when the MC restarted in between, and a
-  second pass writes nothing.
+  second pass writes nothing. So does one whose checkout was too slow to read as it was
+  added.
   """
 
   use ExUnit.Case, async: false
@@ -27,18 +30,35 @@ defmodule HalC2.ProjectRepositoryPropTest do
     "C:\\git\\shop"
   ]
 
-  property "the chosen remote is upstream, else origin, else the first by name, never a folder",
+  property "the chosen remote is gh's, else upstream, else origin, else the first by name, never a folder",
     numtests: HalC2.Prop.numtests(100),
     max_size: 12 do
-    forall {folder, remotes} <- {folder(), remotes()} do
+    forall {folder, remotes, marks} <- {folder(), remotes(), marks()} do
       home = HalC2.Prop.scratch_home("project_repository")
       root = checkout(home, folder)
 
       for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
 
+      for {name, mark} <- marks, do: git!(root, ["config", "remote.#{name}.gh-resolved", mark])
+
       hosted = for {name, "https://" <> _ = url} <- remotes, do: {name, url}
-      expected = Enum.find(["upstream", "origin"], &List.keymember?(hosted, &1, 0))
-      expected = expected || hosted |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> List.first()
+      preferred = Enum.sort_by(hosted, fn {name, _} -> {rank(name), name} end)
+
+      # The marks of remotes that can be fetched from.
+      marked =
+        case Enum.filter(marks, fn {name, _} -> List.keymember?(hosted, name, 0) end) do
+          [{name, "base"}] ->
+            name
+
+          [{_name, mark}] ->
+            url = String.downcase("https://github.com/#{mark}.git")
+            Enum.find_value(preferred, fn {name, at} -> String.downcase(at) == url && name end)
+
+          _ ->
+            nil
+        end
+
+      expected = marked || with [{name, _} | _] <- preferred, do: name, else: ([] -> nil)
 
       identity = HalC2.Projects.repository_identity(root)
 
@@ -61,8 +81,8 @@ defmodule HalC2.ProjectRepositoryPropTest do
   property "a stored identity converges to the checkout's and a second pass writes nothing",
     numtests: HalC2.Prop.numtests(30),
     max_size: 12 do
-    forall {folder, remotes, stale, first, restart, second} <-
-             {folder(), hosted_remotes(), stale(), pass(), boolean(), pass()} do
+    forall {folder, remotes, slow, stale, first, restart, second} <-
+             {folder(), hosted_remotes(), boolean(), stale(), pass(), boolean(), pass()} do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -79,14 +99,26 @@ defmodule HalC2.ProjectRepositoryPropTest do
 
             HalC2.Prop.start_services(services)
 
-            {:ok, %{"workspaceRoot" => stored_root}} =
+            if slow, do: Application.put_env(:hal_c2, :repository_lookup_ms, 0)
+
+            {:ok, %{"workspaceRoot" => stored_root} = created} =
               HalC2.Projects.mutate(%{
                 "type" => "project.create",
                 "projectId" => "p1",
                 "workspaceRoot" => root
               })
 
+            Application.delete_env(:hal_c2, :repository_lookup_ms)
             computed = HalC2.Projects.repository_identity(root)
+            told = created["repositoryIdentity"] == if(slow, do: nil, else: computed)
+
+            # A slow one is identified on its own; the stale identity is stored after that.
+            for pid <- Task.Supervisor.children(HalC2.Streams.Tasks) do
+              ref = Process.monitor(pid)
+              receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
+            end
+
+            told = told and stored("p1")["repositoryIdentity"] == computed
             :ok = store("p1", stale.(computed))
             HalC2.Streams.flush_shell("p1")
             :ok = identify(first)
@@ -104,14 +136,15 @@ defmodule HalC2.ProjectRepositoryPropTest do
             again = seq("p1")
             HalC2.Prop.stop_services()
 
-            (stored_root == root and converged == computed and again == seq)
+            (told and stored_root == root and converged == computed and again == seq)
             |> when_fail(
-              IO.inspect({stored_root, computed, converged, seq, again}, label: "identity")
+              IO.inspect({told, stored_root, computed, converged, seq, again}, label: "identity")
             )
           end,
           fn ->
             %{
               folder: folder,
+              slow: slow,
               stale: stale,
               remotes: remotes,
               first: first,
@@ -189,6 +222,21 @@ defmodule HalC2.ProjectRepositoryPropTest do
 
   defp git!(cwd, args) do
     {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+  end
+
+  defp rank(name), do: Enum.find_index(~w(upstream origin), &(&1 == name)) || 2
+
+  # Mostly one mark, as gh leaves it.
+  defp marks do
+    let marks <-
+          resize(
+            2,
+            list(
+              {oneof(@names), oneof(["base", let({o, r} <- {part(), part()}, do: "#{o}/#{r}")])}
+            )
+          ) do
+      Enum.uniq_by(marks, &elem(&1, 0))
+    end
   end
 
   defp remotes do

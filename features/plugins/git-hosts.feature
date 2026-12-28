@@ -38,7 +38,7 @@ Feature: Git hosting as bundled plugins
     When the user turns "github" on accepting what it asks for
     Then pull requests on "github" are gated on
 
-  @mc @backlog
+  @mc
   Scenario: A host whose plugin is off cannot be browsed, and can again when it is on
     Given a project whose repository is on GitHub
     When the user turns the "github" plugin off
@@ -48,10 +48,9 @@ Feature: Git hosting as bundled plugins
     Then the project's pull requests can be browsed again
     And its linked pull requests and subscriptions are still there
 
-  # Proven at the MC by apps/server-ex/test/hal_c2/pull_requests/wakes_gate_test.exs
-  # and apps/server-ex/prop/hal_c2/pull_request_wakes_prop_test.exs; no step
-  # drives a linked thread against the real packages yet.
-  @mc @backlog
+  # The gate itself: apps/server-ex/test/hal_c2/pull_requests/wakes_gate_test.exs and
+  # apps/server-ex/prop/hal_c2/pull_request_wakes_sweep_prop_test.exs.
+  @mc
   Scenario: News recorded before a host plugin was turned off does not wake its thread
     Given a thread linked to a pull request on GitHub
     And the MC has read news of it the thread has not been told
@@ -62,14 +61,14 @@ Feature: Git hosting as bundled plugins
     When the user turns the "github" plugin on
     Then the thread is woken with that news
 
-  @mc @backlog
+  @mc
   Scenario: Local git works with both host plugins off
     Given a project whose repository is on GitHub
     When the user turns the "github" plugin off
     And the user turns the "forgejo" plugin off
     Then the project's git status, branches, worktrees, checkpoints and commits still work
 
-  @mc @backlog
+  @mc
   Scenario: The agent pull request tools work while the host plugin is on
     Given a thread and a pull request on GitHub
     When the agent links the pull request to the thread and subscribes to its news

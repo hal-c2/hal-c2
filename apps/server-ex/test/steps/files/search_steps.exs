@@ -7,7 +7,7 @@ defmodule HalC2.Steps.Files.Search do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Test.{CallTrace, Mc}
+  alias HalC2.Test.{CallTrace, HeldCommand, Mc, WsClient}
   alias HalC2.Test.Mc.{Host, World}
 
   step "{string} holds {string}, {string}, {string} and {string}",
@@ -615,6 +615,106 @@ defmodule HalC2.Steps.Files.Search do
         do: assert({asked, paths} == {asked, context.visible})
 
     context
+  end
+
+  # Upstream #36273. What reads a changed file here is the listing the next search asks for
+  # and the content search itself, so both programs hold what they read.
+  step "the file watcher is reading a large changed file", context do
+    root = World.project(context, "shop").root
+    context = context |> World.create_thread("Another thread", "shop") |> listed("shop")
+    write(root, "src/large.ts", String.duplicate("// a large cart\n", 50_000))
+    HalC2.Workspace.invalidate(root)
+    held = Mc.tmp_dir(context.mc, "held")
+
+    Map.merge(context, %{
+      git_gate: HeldCommand.hold(held, :git_command, "git", "--others"),
+      rg_gate: HeldCommand.hold(held, :ripgrep, "rg", "--json")
+    })
+  end
+
+  step "the user starts a file search and opens another thread", context do
+    client = ask(World.client(context), context, 71, "projects.searchEntries", "large")
+    git = HeldCommand.await_held(context.git_gate)
+    client = ask(client, context, 72, "projects.searchContents", "a large cart")
+    rg = HeldCommand.await_held(context.rg_gate)
+
+    client =
+      Mc.sub(client, 73, %{
+        "type" => "stream",
+        "environment" => context.mc.environment,
+        "stream" => World.thread_id(context, "Another thread")
+      })
+
+    context |> World.put_client(client) |> Map.put(:held_reads, [git, rg])
+  end
+
+  step "the thread opens before the watcher finishes", context do
+    ended? = &(&1["id"] == 73 and &1["t"] in ["live", "error"])
+    {last, before, client} = WsClient.recv_until(World.client(context), ended?)
+    assert last["t"] == "live", inspect(last)
+    refute Enum.any?(before, &(&1["id"] in [71, 72])), "a search ended while its read was held"
+
+    # Both were still reading: they answer once they may.
+    Enum.each(context.held_reads, &HeldCommand.let_go/1)
+    found = &(Mc.reply?(&1).(&2) and &2["result"] != nil)
+    {_, client} = Mc.await_all(client, [&found.(71, &1), &found.(72, &1)])
+    World.put_client(context, client)
+  end
+
+  # Upstream #35059. An editor's save replaces the file, so the listing that reads the folder
+  # in between does not see it, and then hangs with that.
+  step "a changed file in {string} hangs while being read", %{args: [project]} = context do
+    root = World.project(context, project).root
+    context = listed(context, project)
+    File.rm!(Path.join(root, "src/cart.ts"))
+    HalC2.Workspace.invalidate(root)
+    held = Mc.tmp_dir(context.mc, "held")
+    Map.put(context, :git_gate, HeldCommand.hold(held, :git_command, "git", "--others"))
+  end
+
+  step "the search watcher refreshes that file and a client sends another request to the MC",
+       context do
+    client = ask(World.client(context), context, 71, "projects.searchEntries", "cart")
+    held = HeldCommand.await_held(context.git_gate)
+    notes = %{"cwd" => World.project(context).root, "relativePath" => "docs/shopping-cart.md"}
+    client = Mc.rpc(client, context.mc.environment, 72, "projects.readFile", notes)
+    context |> World.put_client(client) |> Map.put(:held_reads, [held])
+  end
+
+  step "the MC answers the other request without waiting for the stalled read", context do
+    {reply, before, client} = WsClient.recv_until(World.client(context), Mc.reply?(72))
+    assert reply["result"]["contents"] =~ "shopping cart"
+    refute Enum.any?(before, &(&1["id"] == 71)), "the search ended while its read was held"
+    World.put_client(context, client)
+  end
+
+  step "a later save of that file replaces the stalled read's index entry", context do
+    root = World.project(context).root
+    saved = %{"cwd" => root, "relativePath" => "src/cart.ts", "contents" => "export {};\n"}
+    {{:ok, _}, context} = World.call(context, "projects.writeFile", saved)
+    Enum.each(context.held_reads, &HeldCommand.let_go/1)
+    {stalled, client} = Mc.await(World.client(context), Mc.reply?(71))
+    refute "src/cart.ts" in Enum.map(stalled["result"]["entries"], & &1["path"])
+
+    context = context |> World.put_client(client) |> search_entries("shop", "cart", "files", 50)
+    assert "src/cart.ts" in context.listing, inspect(context.listing)
+    context
+  end
+
+  # The project's files as git lists them, known to the MC, whose searches from here on wait
+  # for a newer list however long it takes.
+  defp listed(context, project) do
+    root = World.project(context, project).root
+    World.put_os_env("GIT_CONFIG_GLOBAL", "/dev/null")
+    git(root, ~w(init -q))
+    World.put_app_env(:workspace_rescan_wait_ms, 60_000)
+    search_entries(context, project, "cart", "files", 50)
+  end
+
+  # Sends a search of "shop" as request `id`, without waiting for its answer.
+  defp ask(client, context, id, method, query) do
+    input = %{"cwd" => World.project(context, "shop").root, "query" => query, "limit" => 50}
+    Mc.rpc(client, context.mc.environment, id, method, input)
   end
 
   defp commit(root) do

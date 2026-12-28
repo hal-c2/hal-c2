@@ -122,6 +122,10 @@ def save(sid, msgs):
 def directory_file(sid):
     return os.path.join(SESSIONS, "%s.dir" % sid)
 
+# Whether the store has `sid`, with or without messages.
+def known(sid):
+    return os.path.exists(os.path.join(SESSIONS, "%s.json" % sid)) or os.path.exists(directory_file(sid))
+
 def set_directory(sid, cwd):
     os.makedirs(SESSIONS, exist_ok=True)
     with open(directory_file(sid), "w") as f:
@@ -165,6 +169,12 @@ class Api(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def handle_any(self, method):
+        # A session that is not in the store can be neither read nor forked.
+        parts = self.path.partition("?")[0].strip("/").split("/")
+        reads = method == "GET" and len(parts) == 2 and parts[1] != "status"
+        if parts[0] == "session" and (reads or parts[2:] == ["fork"]) and not known(parts[1]):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            return self.reply(404, {"message": "Session not found: %s" % parts[1]})
         if asks.handle(self, method):
             return
         length = int(self.headers.get("content-length") or 0)

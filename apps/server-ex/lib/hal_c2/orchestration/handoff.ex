@@ -265,10 +265,11 @@ defmodule HalC2.Orchestration.Handoff do
           {history, nil}
       end
 
-    # A carried session has a fallback of its own. An OpenCode that cannot make the fork
-    # is handed the thread (`HalC2.Acp.ThreadRuntime`), as one that lost its session is.
+    # A carried session has a fallback of its own. A provider that no longer has the
+    # session a native fork copies is handed the thread, as one that lost its own is, and
+    # so is an OpenCode that cannot make the fork (`HalC2.Acp.ThreadRuntime`).
     fallback =
-      if conversation in [:resume, :resend] or match?(%{whole: _}, fork),
+      if conversation in [:resume, :resend] or native_fork?(fork),
         do: %{
           thread: ids.thread,
           ordinal: ordinal,

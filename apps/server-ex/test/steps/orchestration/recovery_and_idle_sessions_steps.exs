@@ -3042,7 +3042,15 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     Map.put(context, :claude, claude)
   end
 
+  # Of a thread linked to a pull request (`HalC2.Steps.Orchestration.PullRequestWakes`)
+  # it is the news that might wake it, here what the restart cut short.
   step "the thread is not woken", context do
+    if is_map_key(context, :prs),
+      do: HalC2.Steps.Orchestration.PullRequestWakes.not_woken(context),
+      else: not_continued(context)
+  end
+
+  defp not_continued(context) do
     id = World.thread_id(context, "t1")
     :ok = HalC2.Orchestration.Effects.drain(id)
     state = World.state(context, "t1")
