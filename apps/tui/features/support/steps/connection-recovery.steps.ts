@@ -694,9 +694,17 @@ interface RecoveryWorld {
 
 /** Waits until what the client told the host makes `check` hold. */
 async function told(ctx: RecoveryWorld, check: () => boolean): Promise<void> {
-  while (ctx.told!.length === 0 || !check()) {
-    await ctx.blocked!.change.promise;
-    ctx.blocked!.change = Promise.withResolvers<void>();
+  const late = setTimeout(
+    () => ctx.blocked!.change.reject(new Error(`the client only told ${JSON.stringify(ctx.told)}`)),
+    10_000,
+  );
+  try {
+    while (ctx.told!.length === 0 || !check()) {
+      await ctx.blocked!.change.promise;
+      ctx.blocked!.change = Promise.withResolvers<void>();
+    }
+  } finally {
+    clearTimeout(late);
   }
 }
 
@@ -760,7 +768,7 @@ step("it is never shown as unable to report", async (ctx: RecoveryWorld) => {
     expect(screen).toContain(LOADING);
     expect(screen).not.toMatch(/could not report|disconnected|offline|failed/i);
   }
-  // Nor does it stay loading: the new session's answer is what shows.
+  // It was looked at all through the handover, not only at its end.
   expect(ctx.seen!.length).toBeGreaterThan(1);
 });
 

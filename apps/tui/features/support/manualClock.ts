@@ -7,10 +7,13 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
 
+/** How long, in real time, what the clock drives may take to ask for its next sleep. */
+const WAITED_TIMEOUT_MS = 10_000;
+
 export interface ManualClock {
   /** How long each sleep asked for was, in milliseconds, oldest first. */
   readonly waits: ReadonlyArray<number>;
-  /** Resolves once `count` sleeps were asked for. */
+  /** Resolves once `count` sleeps were asked for; rejects when that does not come. */
   waited(count: number): Promise<void>;
   /** Moves the time on, ending the sleeps that are over by then. */
   advance(ms: number): void;
@@ -59,9 +62,14 @@ export function manualClock(
   return {
     waits,
     waited: (count) =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          watching.delete(check);
+          reject(new Error(`timed out waiting for sleep ${count}, after ${waits.join(", ")} ms`));
+        }, WAITED_TIMEOUT_MS);
         const check = () => {
           if (waits.length < count) return;
+          clearTimeout(timer);
           watching.delete(check);
           resolve();
         };

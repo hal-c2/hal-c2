@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 import { refusedFolderOwner } from "../operations/projects.ts";
 import { v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
+  ClusterDisconnectedError,
   ClusterRpcError,
   type ClusterSocket,
   type ShapeFrame,
@@ -124,6 +125,69 @@ describe("makeV3Session", () => {
       expect(refusedFolderOwner(error)).toBe("p1");
     }),
   );
+
+  it.effect("tells a call the connection was lost under from one the MC refused", () =>
+    Effect.gen(function* () {
+      const lost = new ClusterDisconnectedError("disconnected");
+      const refused = new ClusterRpcError("no such project", { code: "not_found" });
+      const { socket } = socketAnswering((method) =>
+        Promise.reject(method === "lost" ? lost : refused),
+      );
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const call = (method: string) => Effect.flip(session.callEnvironment!("other", method, {}));
+
+      expect((yield* call("lost")).cause).toBe(lost);
+      expect(yield* call("refused")).toBe(refused);
+    }),
+  );
+
+  for (const [what, frame, message] of [
+    [
+      "the MC ends it",
+      { t: "error", reason: "MC unavailable: nodedown" },
+      "MC unavailable: nodedown",
+    ],
+    [
+      "it sends what the client cannot read",
+      {
+        t: "snapshot",
+        rows: [["thread", v2ThreadId, { id: 7 }]],
+        part: 0,
+        done: true,
+        offset: 1,
+        floor: null,
+      },
+      "The MC sent something this client cannot read.",
+    ],
+  ] as const) {
+    it.effect(`fails a thread's stream when ${what}`, () =>
+      Effect.gen(function* () {
+        const { socket } = socketAnswering(async () => null);
+        const session = yield* makeV3Session({
+          environmentId: ENVIRONMENT,
+          socket: {
+            ...socket,
+            subscribeWindow: (
+              _shape: unknown,
+              _items: number,
+              listener: (frame: ShapeFrame) => void,
+            ) => {
+              queueMicrotask(() => listener(frame as unknown as ShapeFrame));
+              return { more: () => false, resumePoint: () => null, unsubscribe: () => {} };
+            },
+          } as unknown as ClusterSocket,
+        });
+
+        const error = yield* Effect.flip(
+          session.client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: v2ThreadId,
+          } as never).pipe(Stream.runDrain),
+        );
+
+        expect((error as Error).message).toBe(message);
+      }),
+    );
+  }
 
   it.effect("asks its own MC where another machine's file is here", () =>
     Effect.gen(function* () {
