@@ -23,18 +23,19 @@ defmodule HalC2.ProviderUpdateProgressPropTest do
 
   @max 200
 
-  # Sequences an installer colours and redraws with, each one a terminal reads and shows
-  # nothing of.
+  # Sequences an installer writes that a terminal reads and shows nothing of, and that
+  # leave its text where it was: colours, a hidden cursor, a window title, a link. What
+  # erases or moves about the screen instead belongs to the frame itself (`frame/0`),
+  # since where it leaves the text is `HalC2.Orchestration.CommandScreen`'s promise.
   @escapes [
     "\e[0m",
     "\e[1;32m",
-    "\e[2K",
-    "\e[K",
     "\e[?25l",
-    "\e[1A",
     "\e]0;upgrading\a",
     "\e]8;;https://example.invalid\e\\"
   ]
+  # Text the installer draws that a terminal shows something of.
+  @shown ["Upgrading", "Downloading 2.1.293...", "⠋", "é€", String.duplicate("x", 250)]
   @plains [
     "Upgrading",
     "Downloading 2.1.293...",
@@ -86,8 +87,9 @@ defmodule HalC2.ProviderUpdateProgressPropTest do
     |> Enum.all?(fn [{before, _}, {at, _}] -> at - before >= interval end)
   end
 
-  # The newest frame drawn is the last line handed on. A frame already handed on is not
-  # handed on again, which leaves that same line the last one.
+  # The newest frame drawn is the last line handed on: each frame that redraws in place
+  # clears its line first, so what it drew is all the screen is left showing. A frame
+  # already handed on is not handed on again, which leaves that same line the last one.
   defp newest?(lines, frames) do
     case frames |> Enum.map(&plain/1) |> Enum.reject(&(&1 == "")) |> List.last() do
       nil -> lines == []
@@ -139,31 +141,43 @@ defmodule HalC2.ProviderUpdateProgressPropTest do
 
   defp split(bytes, [size | sizes], read) do
     size = size |> max(1) |> min(byte_size(bytes))
-    <<chunk::binary-size(size), rest::binary>> = bytes
+    <<chunk::binary-size(^size), rest::binary>> = bytes
     split(rest, sizes, [chunk | read])
   end
 
   # --- output ----------------------------------------------------------------------
 
   defp written do
-    let {ended, drawing, sizes, gaps, interval} <-
-          {list(frame()), oneof([[], [drawing()]]), non_empty(list(integer(1, 40))),
+    let {frames, sizes, gaps, interval} <-
+          {oneof([[], drawn()]), non_empty(list(integer(1, 40))),
            non_empty(list(integer(0, 2_000))), oneof([0, 1, 250, 1_000])} do
-      %{frames: ended ++ drawing, sizes: sizes, gaps: gaps, interval: interval}
+      %{frames: frames, sizes: sizes, gaps: gaps, interval: interval}
+    end
+  end
+
+  # The frames an installer drew, the last of them leaving something on the screen. One
+  # that clears its line and draws nothing leaves the message already sent as the newest
+  # thing the user was told, which the update holds on to rather than blanking it, and
+  # which is what a terminal shows too.
+  defp drawn do
+    let {ended, last, shown} <- {list(frame()), oneof([frame(), drawing()]), oneof(@shown)} do
+      ended ++ [%{last | pieces: last.pieces ++ [{:plain, shown}]}]
     end
   end
 
   # A frame the installer ended, by any of the line endings a terminal takes: returning to
-  # the start of the line to draw over it, or ending it outright.
+  # the start of the line to draw over it, or ending it outright. One that draws over the
+  # line clears it first, as an installer does, so that what it drew is all that is left
+  # of it and not the tail of a longer frame underneath.
   defp frame do
     let {pieces, ending} <- {list(piece()), oneof(["\r", "\n", "\r\n"])} do
-      %{pieces: pieces, ending: ending}
+      %{pieces: [{:escape, "\e[2K"} | pieces], ending: ending}
     end
   end
 
   # The frame the installer is drawing when its output ends, which it never finished.
   defp drawing do
-    let pieces <- list(piece()), do: %{pieces: pieces, ending: ""}
+    let pieces <- list(piece()), do: %{pieces: [{:escape, "\e[2K"} | pieces], ending: ""}
   end
 
   defp piece do

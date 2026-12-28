@@ -42,19 +42,25 @@ defmodule HalC2.ProviderUpdateProgressTest do
 
     # Never two frames joined into one line, however the writes are cut up.
     assert lines([Enum.join(frames)]) == ["Upgrading ⠼"]
-    # A write cut in the middle of a frame shows what has been drawn of it, as a
-    # terminal would, and never the frame before it joined to it.
-    assert lines(["\rUpgrading ⠋\rUpgrad", "ing ⠙\r"]) == ["Upgrad", "Upgrading ⠙"]
+    # A write cut in the middle of a frame leaves the frame being drawn over showing,
+    # as a terminal would, and never the two of them joined.
+    assert lines(["\rUpgrading ⠋\rUpgrad", "ing ⠙\r"]) == ["Upgrading ⠋", "Upgrading ⠙"]
+    # The line an installer clears before redrawing holds only what it drew after.
+    assert lines(["Downloading\r\e[2KDone"]) == ["Done"]
+    # One that does not clear it leaves the rest of the longer frame, which is what the
+    # user is looking at in their own terminal too.
+    assert lines(["Downloading\r", "Done\r"]) == ["Downloading", "Doneloading"]
   end
 
   test "colour and other escape codes are left out" do
-    bar = "\e[32m\e[1mDownloading\e[0m \e[2K[====>   ] 66%\e[?25l"
+    bar = "\e[32m\e[1mDownloading\e[0m [====>   ] 66%\e[?25l"
     assert lines([bar]) == ["Downloading [====>   ] 66%"]
 
     # An operating system command holds a `[` of its own, and ends on a bell.
     assert lines(["\e]0;npm install\aInstalling"]) == ["Installing"]
-    # A lone escape, a backspace and a tab are not shown either.
-    assert lines(["\e7a\bb\tc"]) == ["a b c"]
+    # A lone escape is not shown; a backspace and a tab move the cursor as they do on a
+    # terminal.
+    assert lines(["\e7a\bb\tc"]) == ["b c"]
   end
 
   test "a line is cut to 200 characters" do
@@ -77,14 +83,14 @@ defmodule HalC2.ProviderUpdateProgressTest do
 
     # The first goes at once, the next two are held back, and the one after the
     # interval goes.
-    {"one", progress} = Progress.take(progress, "one\r", 0)
-    {nil, progress} = Progress.take(progress, "two\r", 300)
-    {nil, progress} = Progress.take(progress, "three\r", 900)
-    {"four", progress} = Progress.take(progress, "four\r", 1_000)
+    {"10%", progress} = Progress.take(progress, "10%\r", 0)
+    {nil, progress} = Progress.take(progress, "20%\r", 300)
+    {nil, progress} = Progress.take(progress, "30%\r", 900)
+    {"40%", progress} = Progress.take(progress, "40%\r", 1_000)
 
     # What was held back since goes when the installer's output ends.
-    {nil, progress} = Progress.take(progress, "five\r", 1_100)
-    assert {"five", progress} = Progress.flush(progress, 1_200)
+    {nil, progress} = Progress.take(progress, "50%\r", 1_100)
+    assert {"50%", progress} = Progress.flush(progress, 1_200)
     # And nothing is handed on twice.
     assert {nil, _progress} = Progress.flush(progress, 9_000)
   end
