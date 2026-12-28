@@ -182,6 +182,26 @@ Feature: Approvals, questions and plans
     And the questions are closed as answered
 
   @mc @priority-high
+  Scenario: Files attached to an answer given by message go with the message
+    Given the provider asked "Which database?" and "Which port?" without waiting on them
+    When the user answers "Postgres" and "5432", attaching "ports.png" to the second
+    Then the message answering "t1" carries "ports.png", which the thread keeps
+    And the questions are closed as answered
+
+  @mc
+  Scenario: A file alone answers a question answered by message
+    Given the provider asked a question the user can answer with a message
+    When the user answers it with "error.png" and no text
+    Then the message answering "t1" carries "error.png", which the thread keeps
+
+  @mc @priority-high
+  Scenario: An answer given by message with a file that cannot be sent leaves the question open
+    Given the provider asked a question the user can answer with a message
+    When the user answers it attaching "error.png", whose upload expired
+    Then the command fails with "Attachment 'error.png' was not uploaded."
+    And nothing is sent to the thread
+
+  @mc @priority-high
   Scenario Outline: An answer given by message is delivered the way the provider can take it
     Given the running turn of "t1" is on a provider that <steering>
     And the provider asked a question it does not wait on and its turn is still running

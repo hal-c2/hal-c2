@@ -55,7 +55,43 @@ export async function uploadToMc(address: URL, bytes: Uint8Array, mimeType: stri
     body: bytes as Uint8Array<ArrayBuffer>,
     signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`The MC refused the upload (${response.status}).`);
+  if (response.ok) return;
+  const reason = await readRefusalText(response, REFUSAL_BODY_MS);
+  throw new Error(reason || `The MC refused the upload (${response.status}).`);
+}
+
+/** The most of a refusal's text that is read and shown, in bytes. */
+const REFUSAL_TEXT_BYTES = 500;
+
+/**
+ * What a refusal says in plain text, on one line and no longer than its limit; "" for a
+ * page (a proxy's, not the MC's) and for one that says nothing within `ms`.
+ */
+export async function readRefusalText(response: Response, ms: number): Promise<string> {
+  if (response.headers.get("content-type")?.includes("html")) return "";
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const giveUp = () => void reader.cancel().catch(() => {});
+  const timer = setTimeout(giveUp, ms);
+  const text = new Uint8Array(REFUSAL_TEXT_BYTES);
+  let length = 0;
+  try {
+    while (length < text.length) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const taken = value.subarray(0, text.length - length);
+      text.set(taken, length);
+      length += taken.length;
+    }
+  } catch {
+    // What arrived before the body broke off still says something.
+  } finally {
+    clearTimeout(timer);
+    giveUp();
+  }
+  // A letter cut in two at the limit is left out.
+  const said = new TextDecoder().decode(text.subarray(0, length), { stream: true });
+  return said.replace(/\s+/g, " ").trim();
 }
 
 /** What the limits page pools: this machine's providers and the hubs it reads. */

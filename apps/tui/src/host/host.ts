@@ -1361,7 +1361,8 @@ export function createHost(options: HostOptions): Host {
     if ((state.get("git") as TuiGitState).commitPrompt !== null) {
       return "Finish or cancel the commit before leaving this environment.";
     }
-    return composer!.sending() && !offline()
+    // Offline it may take long: a message the MC was asked to take is asked about on return.
+    return composer!.mustAnswer() || (composer!.sending() && !offline())
       ? "Your message is still being sent. Try again once it has gone."
       : null;
   };
@@ -1488,7 +1489,11 @@ export function createHost(options: HostOptions): Host {
     },
     question: () => threadView.question(),
     declineApprovals: () => threadView.declineApprovals(),
-    answers: { files: threadView.answerFiles, attach: threadView.attachToAnswer },
+    answers: {
+      files: threadView.answerFiles,
+      open: threadView.openAnswer,
+      attach: threadView.attachToAnswer,
+    },
     ask: (spec) => ask.ask(spec),
     onUploads: () => threadView.uploadsChanged(),
     inlineImages: (options.inlineImages ?? null) !== null,

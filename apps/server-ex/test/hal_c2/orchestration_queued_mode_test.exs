@@ -299,7 +299,13 @@ defmodule HalC2.OrchestrationQueuedModeTest do
     mode(id, "plan")
     assert %{"selectionRevision" => 1} = thread(id)
 
-    send_message(id, "m1", %{"interactionMode" => "default", "selectionBase" => 0})
+    # The TUI names the model a message that waited was sent on, which did not move.
+    send_message(id, "m1", %{
+      "interactionMode" => "default",
+      "modelSelection" => thread(id)["modelSelection"],
+      "selectionBase" => 0
+    })
+
     await(id, ["running"])
     assert told(context) == [{"m1", "default"}]
     assert thread(id)["interactionMode"] == "plan"

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { readBodyWithin } from "./settingsClient.ts";
+import { readBodyWithin, readRefusalText } from "./settingsClient.ts";
 
 describe("readBodyWithin", () => {
   it("gives up on a body that never finishes, at once for the caller", async () => {
@@ -22,5 +22,49 @@ describe("readBodyWithin", () => {
   it("keeps the reason of a complete body", async () => {
     const response = new Response(JSON.stringify({ message: "Not allowed" }), { status: 403 });
     expect(await readBodyWithin(response, 1_000)).toEqual({ message: "Not allowed" });
+  });
+});
+
+describe("readRefusalText", () => {
+  it("keeps what the MC says, on one line", async () => {
+    const response = new Response("The link is\ninvalid or expired.\n", { status: 403 });
+    expect(await readRefusalText(response, 1_000)).toBe("The link is invalid or expired.");
+  });
+
+  it("reads no more of a long body than it shows", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new TextEncoder().encode("é".repeat(100)));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    expect(await readRefusalText(new Response(body, { status: 400 }), 1_000)).toBe("é".repeat(250));
+    expect(pulled).toBeLessThan(6);
+    expect(cancelled).toBe(true);
+  });
+
+  it("keeps what arrived of a body that never finishes", async () => {
+    const body = new ReadableStream({
+      start: (controller) => controller.enqueue(new TextEncoder().encode("Too large")),
+    });
+    expect(await readRefusalText(new Response(body, { status: 413 }), 20)).toBe("Too large");
+  });
+
+  it.each([
+    ["has no body", new Response(null, { status: 502 })],
+    [
+      "is a proxy's page",
+      new Response("<html>Bad gateway</html>", {
+        status: 502,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    ],
+  ])("says nothing for a refusal that %s", async (_name, response) => {
+    expect(await readRefusalText(response, 1_000)).toBe("");
   });
 });

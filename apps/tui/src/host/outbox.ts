@@ -22,6 +22,8 @@ export interface OutboxUpload {
   /** The upload that may answer for this file; an answer from an older one is left over. */
   readonly attempt: number;
   readonly attachmentId: string | null;
+  /** What that attempt sent, for the message to name; null until the file is there. */
+  readonly sizeBytes: number | null;
   readonly reason: string | null;
 }
 
@@ -38,6 +40,8 @@ export interface OutboxMessage {
 export interface Outbox {
   readonly online: boolean;
   readonly uploads: ReadonlyMap<string, OutboxUpload>;
+  /** The attempts not answered yet, those for files nobody wants any more included. */
+  readonly running: ReadonlySet<number>;
   readonly messages: ReadonlyArray<OutboxMessage>;
   /** Uploads nobody wants, to discard once the MC can be reached. */
   readonly leftovers: ReadonlyArray<{ readonly place: string; readonly attachmentId: string }>;
@@ -48,7 +52,7 @@ export interface Outbox {
 }
 
 export type OutboxEvent =
-  /** Every file a draft or an answer holds now, and the machine it is for. */
+  /** Every file a draft, an answer or a waiting message holds now, and the machine it is for. */
   | { readonly type: "held"; readonly files: ReadonlyMap<string, string | null> }
   | {
       readonly type: "uploaded";
@@ -56,6 +60,7 @@ export type OutboxEvent =
       readonly attempt: number;
       readonly place: string;
       readonly attachmentId: string;
+      readonly sizeBytes: number;
     }
   | {
       readonly type: "failed";
@@ -70,6 +75,13 @@ export type OutboxEvent =
       readonly id: string;
       readonly lane: string;
       readonly files: ReadonlyArray<string>;
+    }
+  /** A message an earlier outbox sent, whose answer never came, with its files as uploaded. */
+  | {
+      readonly type: "unsettled";
+      readonly id: string;
+      readonly lane: string;
+      readonly uploads: ReadonlyMap<string, OutboxUpload>;
     }
   | { readonly type: "started"; readonly id: string }
   | {
@@ -96,13 +108,20 @@ export type OutboxEffect =
 export const emptyOutbox = (online: boolean): Outbox => ({
   online,
   uploads: new Map(),
+  running: new Set(),
   messages: [],
   leftovers: [],
   attempts: 0,
   beforeReconnect: 0,
 });
 
-const WAITING = { phase: "waiting", attempt: 0, attachmentId: null, reason: null } as const;
+const WAITING = {
+  phase: "waiting",
+  attempt: 0,
+  attachmentId: null,
+  sizeBytes: null,
+  reason: null,
+} as const;
 
 export function step(
   outbox: Outbox,
@@ -111,6 +130,7 @@ export function step(
   let { online, attempts, beforeReconnect } = outbox;
   let messages = outbox.messages;
   const uploads = new Map(outbox.uploads);
+  const running = new Set(outbox.running);
   const leftovers = [...outbox.leftovers];
   const effects: OutboxEffect[] = [];
 
@@ -133,7 +153,11 @@ export function step(
 
   switch (event.type) {
     case "held": {
-      const sent = new Set(messages.flatMap((message) => message.files));
+      const filesOf = (sent: ReadonlyArray<OutboxMessage>) =>
+        new Set(sent.flatMap((message) => message.files));
+      const sent = filesOf(messages);
+      // The MC may have been given these: they stay as they were named to it.
+      const asked = filesOf(messages.filter(({ phase }) => phase !== "waiting"));
       for (const [file, upload] of uploads) {
         if (event.files.has(file) || sent.has(file)) continue;
         leave(upload);
@@ -141,19 +165,21 @@ export function step(
       }
       for (const [file, place] of event.files) {
         const upload = uploads.get(file);
-        if (upload && (sent.has(file) || place === null || upload.place === place)) continue;
+        if (upload && (asked.has(file) || place === null || upload.place === place)) continue;
         if (upload) leave(upload);
         uploads.set(file, { ...WAITING, place });
       }
       break;
     }
     case "uploaded": {
+      running.delete(event.attempt);
       const upload = uploads.get(event.file);
       if (upload?.phase === "uploading" && upload.attempt === event.attempt) {
         uploads.set(event.file, {
           ...upload,
           phase: "done",
           attachmentId: event.attachmentId,
+          sizeBytes: event.sizeBytes,
         });
       } else {
         leftovers.push({ place: event.place, attachmentId: event.attachmentId });
@@ -161,6 +187,7 @@ export function step(
       break;
     }
     case "failed": {
+      running.delete(event.attempt);
       const upload = uploads.get(event.file);
       if (upload?.phase !== "uploading" || upload.attempt !== event.attempt) break;
       uploads.set(event.file, {
@@ -180,6 +207,19 @@ export function step(
       messages = [
         ...messages,
         { id: event.id, lane: event.lane, files: event.files, phase: "waiting", attempt: 0 },
+      ];
+      break;
+    case "unsettled":
+      for (const [file, upload] of event.uploads) uploads.set(file, upload);
+      messages = [
+        {
+          id: event.id,
+          lane: event.lane,
+          files: [...event.uploads.keys()],
+          phase: online ? "waiting" : "lost",
+          attempt: 0,
+        },
+        ...messages,
       ];
       break;
     case "started": {
@@ -232,12 +272,11 @@ export function step(
     for (const { place, attachmentId } of leftovers.splice(0)) {
       effects.push({ type: "discard", place, attachmentId });
     }
-    let running = [...uploads.values()].filter(({ phase }) => phase === "uploading").length;
     for (const [file, upload] of uploads) {
-      if (running >= MAX_UPLOADS) break;
+      if (running.size >= MAX_UPLOADS) break;
       if (upload.phase !== "waiting" || upload.place === null) continue;
-      running += 1;
       attempts += 1;
+      running.add(attempts);
       uploads.set(file, { ...upload, phase: "uploading", attempt: attempts });
       effects.push({ type: "upload", file, attempt: attempts, place: upload.place });
     }
@@ -255,5 +294,5 @@ export function step(
       return { ...message, phase: "sending", attempt: attempts };
     });
   }
-  return [{ online, uploads, messages, leftovers, attempts, beforeReconnect }, effects];
+  return [{ online, uploads, running, messages, leftovers, attempts, beforeReconnect }, effects];
 }

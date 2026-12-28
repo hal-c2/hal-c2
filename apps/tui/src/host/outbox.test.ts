@@ -30,6 +30,7 @@ const uploaded = (file: string, attempt: number, place = "here"): OutboxEvent =>
   attempt,
   place,
   attachmentId: `${file}@${attempt}`,
+  sizeBytes: attempt,
 });
 const send = (id: string, files: ReadonlyArray<string>, lane = "a"): OutboxEvent => ({
   type: "send",
@@ -129,7 +130,8 @@ const random = (seed: number) => {
 /**
  * A composer over two threads on two machines, and the MCs behind it. Every
  * answer comes when the generator says so, and a lost connection may have lost
- * the request or only its answer.
+ * the request or only its answer. Threads move between the machines, and while
+ * offline the user can leave for another environment and come back.
  */
 function world(seed: number) {
   const pick = random(seed);
@@ -146,7 +148,13 @@ function world(seed: number) {
   const handedBack = new Set<string>();
   const taken = new Map<string, ReadonlyArray<string>>();
   /** What each MC keeps for a message to name. */
-  const stored = new Map<string, { file: string; place: string }>();
+  const stored = new Map<string, { file: string; place: string; sizeBytes: number }>();
+  let arrivals = 0;
+  let settled = 0;
+  /** The messages an MC was asked to take. */
+  const asked = new Set<string>();
+  /** Those the outbox after a return has not been told of yet. */
+  const returning = new Set<string>();
   const uploading: Array<Extract<OutboxEffect, { type: "upload" }>> = [];
   const dispatching: string[] = [];
   const check = (what: unknown, message: string) => {
@@ -165,6 +173,12 @@ function world(seed: number) {
       else if (effect.type === "dispatch") {
         check(!dispatching.includes(effect.id), "a message is sent while it is being sent");
         dispatching.push(effect.id);
+        const { lane, files } = sent.get(effect.id)!;
+        if (!asked.has(effect.id)) {
+          const away = files.some((file) => outbox.uploads.get(file)?.place !== places[lane]);
+          check(!away, "a message goes without the files its thread's machine has");
+        }
+        asked.add(effect.id);
       } else {
         const message = sent.get(effect.id)!;
         check(!taken.has(effect.id), "a message the MC has is handed back");
@@ -173,31 +187,43 @@ function world(seed: number) {
         drafts.get(message.lane)!.push(...message.files);
       }
     }
-    const running = [...outbox.uploads.values()].filter(({ phase }) => phase === "uploading");
-    check(running.length <= MAX_UPLOADS, "too many uploads at once");
+    check(uploading.length <= MAX_UPLOADS, "too many uploads at once");
     for (const id of sent.keys()) {
       const waiting = outbox.messages.some((message) => message.id === id);
-      check(waiting || handedBack.has(id) || taken.has(id), "a message is lost");
+      check(
+        waiting || handedBack.has(id) || taken.has(id) || returning.has(id),
+        "a message is lost",
+      );
       check(!waiting || !handedBack.has(id), "a message both waits and is handed back");
     }
   };
-  const hold = () =>
+  const hold = () => {
+    const wanted = [
+      ...drafts,
+      ...outbox.messages.map(({ lane, files }) => [lane, files] as const),
+    ] as const;
     tell({
       type: "held",
       files: new Map(
-        [...drafts].flatMap(([lane, files]) => files.map((file) => [file, places[lane]!] as const)),
+        wanted.flatMap(([lane, files]) => files.map((file) => [file, places[lane]!] as const)),
       ),
     });
-  /** The MC takes a message: every file it was sent with must be there, on its machine. */
+  };
+  /**
+   * The MC takes a message: every file it was sent with must be there, as large as it says.
+   * It refuses one whose thread has moved here since its files went to the other machine.
+   */
   const arrive = (id: string) => {
     if (taken.has(id)) return;
-    const { files } = sent.get(id)!;
-    for (const file of files) {
-      const { attachmentId, place } = outbox.uploads.get(file)!;
+    const { lane, files } = sent.get(id)!;
+    const named = files.map((file) => ({ file, ...outbox.uploads.get(file)! }));
+    for (const { file, attachmentId, place, sizeBytes } of named) {
       const upload = attachmentId === null ? undefined : stored.get(attachmentId);
       check(upload?.file === file && upload.place === place, `sent without ${file}`);
-      stored.delete(attachmentId!);
+      check(upload?.sizeBytes === sizeBytes, `${file} is named with another attempt's size`);
     }
+    if (named.some(({ place }) => place !== places[lane])) return;
+    for (const { attachmentId } of named) stored.delete(attachmentId!);
     const earlier = [...sent].filter(([, message]) => message.lane === sent.get(id)!.lane);
     for (const [other] of earlier.slice(
       0,
@@ -214,9 +240,11 @@ function world(seed: number) {
       tell({ type: "failed", file, attempt, reason: "Refused.", lost: outcome === "lost" });
       return;
     }
-    const attachmentId = `${file}@${attempt}`;
-    stored.set(attachmentId, { file, place });
-    tell({ type: "uploaded", file, attempt, place, attachmentId });
+    // The file on disk grew since the last attempt.
+    const sizeBytes = (arrivals += 1);
+    const attachmentId = `${file}@${sizeBytes}`;
+    stored.set(attachmentId, { file, place, sizeBytes });
+    tell({ type: "uploaded", file, attempt, place, attachmentId, sizeBytes });
   };
   const answerDispatch = (outcome: "started" | "refused" | "lost") => {
     const id = take(dispatching);
@@ -226,9 +254,43 @@ function world(seed: number) {
     else tell({ type: "refused", id, reason: "Not now.", lost: false });
   };
 
+  /**
+   * The user leaves for another environment and comes back to a new outbox: the calls on
+   * their way are never answered, what the MC was not asked for is a draft again, and the
+   * rest is asked about.
+   */
+  const leaveAndReturn = () => {
+    trail.push("leaves and returns");
+    for (const id of dispatching.splice(0)) if (pick(2) === 0) arrive(id);
+    uploading.splice(0);
+    const left = outbox;
+    const unsettled = left.messages.filter(({ phase }) => phase !== "waiting");
+    for (const { id, lane, files, phase } of left.messages) {
+      if (phase !== "waiting") continue;
+      check(!asked.has(id), "a message the MC may have is a draft again");
+      handedBack.add(id);
+      drafts.get(lane)!.push(...files);
+    }
+    const uploadsOf = (files: ReadonlyArray<string>) =>
+      new Map(files.map((file) => [file, left.uploads.get(file)!] as const));
+    const named = new Set(
+      unsettled.flatMap(({ files }) => files.map((file) => left.uploads.get(file)!.attachmentId)),
+    );
+    // The MC sweeps what no message names.
+    for (const id of stored.keys()) if (!named.has(id)) stored.delete(id);
+    outbox = emptyOutbox(pick(2) === 0);
+    for (const { id } of unsettled) returning.add(id);
+    for (const { id, lane, files } of unsettled) {
+      returning.delete(id);
+      settled += 1;
+      tell({ type: "unsettled", id, lane, uploads: uploadsOf(files) });
+    }
+    hold();
+  };
+
   const act = () => {
     const draft = drafts.get(thread)!;
-    switch (pick(11)) {
+    switch (pick(12)) {
       case 0:
         draft.push(`f${(count += 1)}`);
         return hold();
@@ -267,6 +329,10 @@ function world(seed: number) {
         tell({ type: "reconnect" });
         while (dispatching.length > 0) answerDispatch("lost");
         return;
+      case 10:
+        // With the connection up, leaving waits until a message has gone.
+        if (!outbox.online || outbox.messages.length === 0) leaveAndReturn();
+        return;
       default:
         if (pick(4) === 0) places[thread] = places[thread] === "one" ? "two" : "one";
         else if (!outbox.online) tell({ type: "reconnect" });
@@ -294,7 +360,7 @@ function world(seed: number) {
       );
       const files = [...drafts.values()].flat();
       check(files.length === outbox.uploads.size, "a file in a draft has no upload");
-      return { taken: taken.size, handedBack: handedBack.size };
+      return { taken: taken.size, handedBack: handedBack.size, settled };
     },
   };
 }
@@ -302,14 +368,17 @@ function world(seed: number) {
 it("loses, doubles or strips no message in any order of events", () => {
   let taken = 0;
   let handedBack = 0;
+  let settled = 0;
   for (let seed = 1; seed <= 400; seed += 1) {
     const composer = world(seed);
     for (let at = 0; at < 60; at += 1) composer.act();
     const end = composer.end();
     taken += end.taken;
     handedBack += end.handedBack;
+    settled += end.settled;
   }
   // The orders reach both ends often enough to mean something.
   expect(taken).toBeGreaterThan(400);
   expect(handedBack).toBeGreaterThan(400);
+  expect(settled).toBeGreaterThan(50);
 });
