@@ -36,7 +36,7 @@ import {
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
-import type { Composer, OutgoingRow } from "./composerState.ts";
+import type { AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
 import type { DraftFile } from "./draft.ts";
 import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
@@ -196,8 +196,10 @@ export interface ThreadView {
     /** The files attached to its answer. */
     readonly files: ReadonlyArray<DraftFile>;
   } | null;
-  /** A file for the open question's answer; false with no question open, or one that takes none. */
-  readonly attachToAnswer: (file: DraftFile) => boolean;
+  /** The question a file attached now is for; null with none open, or one that takes no file. */
+  readonly openAnswer: () => AnswerOwner | null;
+  /** A file for the answer to `to`; false when that is not the open question any more. */
+  readonly attachToAnswer: (file: DraftFile, to: AnswerOwner) => boolean;
   /** The files on the answers begun, each with the thread that asked. */
   readonly answerFiles: () => ReadonlyArray<{
     readonly file: DraftFile;
@@ -1416,7 +1418,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /**
    * The highlighted option, which Enter takes. Until the user moves, it is the
    * one already picked, else the first; a request of several questions has none,
-   * so Enter alone never moves past a question with no answer.
+   * so Enter alone never moves past a question with no answer. Nor has one with a
+   * file attached: the file is an answer by itself.
    */
   const highlight = (): number => {
     if (question.optionIndex !== null) return question.optionIndex;
@@ -1427,7 +1430,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       question.selections[current.id]?.includes(option.label),
     );
     if (picked >= 0) return picked;
-    return current.multiSelect || pending.questions.length === 1 ? 0 : -1;
+    return current.multiSelect || (pending.questions.length === 1 && !hasFiles(current)) ? 0 : -1;
   };
 
   /** What the panel shows for one question: what was typed for it, and no move made yet. */
@@ -1502,6 +1505,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /**
    * The question's answer, or null while it has none: typed text, else the
    * picks, and for the open single-choice question the highlighted option.
+   * One with files needs neither: it is then empty.
    */
   const answerOf = (entry: UserInputQuestion): string | string[] | null => {
     const open = entry.id === activeQuestion()?.questions[question.questionIndex]?.id;
@@ -1514,8 +1518,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     const custom = typed?.trim();
     if (custom) return entry.secret ? typed! : custom;
-    if (entry.multiSelect) return picked.length > 0 ? [...picked] : null;
-    return (open ? entry.options[highlight()]?.label : picked[0]) ?? null;
+    if (entry.multiSelect) return picked.length > 0 || hasFiles(entry) ? [...picked] : null;
+    const option = open ? entry.options[highlight()]?.label : picked[0];
+    return option ?? (hasFiles(entry) ? "" : null);
   };
 
   /** The question a comment made now belongs to: the one open in the composer. */
@@ -1543,18 +1548,38 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return true;
   };
 
+  const hasFiles = (entry: UserInputQuestion) => (question.files[entry.id]?.length ?? 0) > 0;
   const openFiles = () => question.files[commentedQuestion()?.id ?? ""] ?? [];
 
   const setAnswerFiles = (files: ReadonlyArray<DraftFile>) =>
     setQuestion({ files: { ...question.files, [commentedQuestion()!.id]: files } });
 
-  const attachToAnswer = (file: DraftFile): boolean => {
+  /** Whether the open question's answer is on its way with the files it had: they stay as they are. */
+  const answerIsSent = (): boolean => {
+    if (!answering.has(question.requestId ?? "")) return false;
+    store.setStatus("The answer is being sent. Its files stay as they are.", "info");
+    return true;
+  };
+
+  const openAnswer = (): AnswerOwner | null => {
     const current = commentedQuestion();
-    if (!current || !takesMore(current)) return false;
+    const { threadId, requestId } = question;
+    if (!current || !takesMore(current) || !threadId || !requestId) return null;
+    return { threadId, requestId, questionId: current.id };
+  };
+
+  const attachToAnswer = (file: DraftFile, to: AnswerOwner): boolean => {
+    const now = openAnswer();
+    // Asked again, a question can have the id it had.
+    if (now?.requestId !== to.requestId || now.questionId !== to.questionId) return false;
+    if (now.threadId !== to.threadId) return false;
+    if (answerIsSent()) return true;
     const held = openFiles();
+    // The limit is the message's, which carries the files of every question.
+    const count = Object.values(question.files).reduce((sum, files) => sum + files.length, 0);
     if (held.some(({ path }) => path === file.path)) {
       store.setStatus(`${file.name} is already attached.`, "info");
-    } else if (held.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+    } else if (count >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
       store.setStatus(
         `An answer can have up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files.`,
         "warning",
@@ -1567,7 +1592,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const removeAnswerFile = (id: unknown): boolean => {
     const held = openFiles();
     const gone = id === undefined ? held.at(-1) : held.find((file) => file.id === id);
-    if (gone) setAnswerFiles(held.filter((file) => file !== gone));
+    if (gone && !answerIsSent()) setAnswerFiles(held.filter((file) => file !== gone));
     return gone !== undefined;
   };
 
@@ -1631,7 +1656,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const picks =
       current.initialAnswer !== undefined
         ? [""]
-        : !current.multiSelect && !question.typed[current.id]?.trim()
+        : !current.multiSelect && answer !== "" && !question.typed[current.id]?.trim()
           ? [answer as string]
           : null;
     const selections = picks
@@ -2633,6 +2658,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       await codeColours.settled();
     },
     addAnswerContext,
+    openAnswer,
     attachToAnswer,
     answerFiles: () =>
       [question, ...heldAnswers.values()].flatMap(({ files, threadId }) =>

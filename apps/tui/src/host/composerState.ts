@@ -57,7 +57,7 @@ import {
   COMPOSER_MIN_EDITOR_ROWS,
   countWrappedComposerLines,
 } from "../layout.ts";
-import type { TuiClient } from "../connection.ts";
+import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
@@ -123,7 +123,14 @@ import {
 } from "../promptEditor.ts";
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
-import { createUploads, type LocalFile, type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
+import type { OutboxUpload } from "./outbox.ts";
+import {
+  createUploads,
+  type LocalFile,
+  type OutgoingMessage,
+  type Uploads,
+  WAIT_FOR_UPLOADS,
+} from "./uploads.ts";
 import { formatUpcomingTimestamp, type TimestampFormat } from "../timestampFormat.ts";
 import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
@@ -229,8 +236,10 @@ export interface ComposerOptions {
   /** The files on the answers begun, and the way for the open question's answer to take one. */
   readonly answers?: {
     readonly files: () => ReadonlyArray<{ readonly file: DraftFile; readonly threadId: string }>;
-    /** False with no question open, or one that takes no file. */
-    readonly attach: (file: DraftFile) => boolean;
+    /** The open question, null with none open or one that takes no file. */
+    readonly open: () => AnswerOwner | null;
+    /** False when `to` is not the open question any more. */
+    readonly attach: (file: DraftFile, to: AnswerOwner) => boolean;
   };
   /** Asks for a line of text in the prompt's place. */
   readonly ask?: (spec: {
@@ -490,12 +499,21 @@ export interface TuiSelectState {
   readonly detailMore: string;
 }
 
-/** The text a composer holds unsent: a later one on the same environment starts with it. */
+/** The question an answer is for. */
+export interface AnswerOwner {
+  readonly threadId: string;
+  readonly requestId: string;
+  readonly questionId: string;
+}
+
+/** What a composer holds that is not in a thread yet: a later one on the same environment starts with it. */
 export interface KeptDrafts {
   readonly drafts: ReadonlyMap<string, Draft>;
   readonly newDraft: NewDraft | null;
   /** A first message that was not sent, for the next new-thread draft. */
   readonly unsent: Draft | null;
+  /** Messages the MC was asked to take and never answered for: it may have them. */
+  readonly unsettled: ReadonlyArray<UnsettledSend>;
 }
 
 /** A pull request checked out for a thread that is not started yet (`thread.new`'s `checkout`). */
@@ -721,6 +739,8 @@ export interface Composer {
   readonly kept: () => KeptDrafts;
   /** A message or a new thread is on its way to the environment. */
   readonly sending: () => boolean;
+  /** One that `kept` cannot carry on with: the user stays until it is answered. */
+  readonly mustAnswer: () => boolean;
   /** Re-derive after a store change (selection, detail, shell). */
   readonly sync: () => void;
   /** Re-derive after a layout change (compact footer). */
@@ -839,6 +859,50 @@ interface HeldSend {
   /** What the thread ran on then. */
   readonly model: ModelSelection;
   readonly mode: ProviderInteractionMode;
+  /** The revision the thread showed then, on an MC that keeps them. */
+  readonly revision: number | undefined;
+  /**
+   * What the MC was asked, from the first time on. It may have the message though its answer
+   * was lost, so asked again it is given the same command, whatever has changed since.
+   */
+  asked?: Parameters<TuiClient["sendReply"]>;
+}
+
+/** What a message to a thread is sent to: the thread as it was at Enter. */
+type ReplyTo = RunsOn &
+  Pick<OrchestrationThread, "runtimeMode"> &
+  Partial<Pick<OrchestrationThread, "messages">>;
+
+/** A reply after Enter, with all it takes to send it, to ask again and to give it back. */
+interface SentReply {
+  readonly kind: "reply";
+  readonly ids: TuiSendIds;
+  readonly to: ReplyTo & Pick<OrchestrationThread, "title">;
+  readonly key: string;
+  readonly content: DraftContent;
+  readonly held: HeldSend;
+  /** Approvals are declined for it first; it then steers the turn that waited on them. */
+  readonly declines: boolean;
+  readonly dispatchMode: "queue" | undefined;
+}
+
+/** A new thread's first message with files, after Enter. */
+interface SentThread {
+  readonly kind: "thread";
+  readonly ids: TuiSendIds;
+  readonly draftId: string;
+  readonly content: DraftContent;
+  readonly input: Omit<TuiCreateThreadInput, "attachments">;
+  /** The MC was asked for the thread, and may have made it. */
+  asked: boolean;
+}
+
+/** A message whose answer never came, with its files as they were uploaded for it. */
+export interface UnsettledSend {
+  readonly sent: SentReply | SentThread;
+  readonly uploads: ReadonlyMap<string, OutboxUpload>;
+  /** The machine that was asked, when it is not this environment. */
+  readonly machine: string | null;
 }
 
 export function createComposer(options: ComposerOptions): Composer {
@@ -1187,6 +1251,7 @@ export function createComposer(options: ComposerOptions): Composer {
   /** A first message that was not sent, waiting for the draft it goes back into. */
   let unsent: Draft | null = options.kept?.unsent ?? null;
   /** The threads being made, a draft closed meanwhile included. */
+  /** Of those, the ones without files: under no ids of their own, they cannot be asked for again. */
   let creating = 0;
   let switchPending = false;
   let draftCount = 0;
@@ -1225,6 +1290,9 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     hold(unsent, null);
     for (const edit of savingEdits) hold(edit, null);
+    // A message that waits goes to the machine its thread is on by then.
+    for (const { lane, content } of uploads.outgoing())
+      hold(content, sentThread(lane) ? null : (threadMachine(lane) ?? ""));
     for (const { file, threadId } of options.answers?.files() ?? [])
       held.push({ file, place: threadMachine(threadId) ?? "" });
     return held;
@@ -1254,6 +1322,8 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   /** The open Space page, unless a new-thread draft has the prompt. */
   const openPage = (): ComposerPage | null => (newDraft ? null : (options.page?.() ?? null));
+  /** Whether a message's lane is a new thread's, by its draft. */
+  const sentThread = (lane: string) => lane.startsWith(`${NEW_TARGET}:`);
   const target = (): string | null => {
     if (newDraft) return NEW_TARGET;
     const page = openPage();
@@ -1263,19 +1333,18 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   const draftFor = (key: string | null): Draft =>
     key ? (drafts.get(key) ?? EMPTY_DRAFT) : EMPTY_DRAFT;
+  const isBlank = (draft: Draft) =>
+    draft.text.length === 0 &&
+    attachmentCount(draft) === 0 &&
+    !draft.contexts?.length &&
+    !draft.citations?.length &&
+    !draft.editing;
   const setDraft = (key: string | null, update: (draft: Draft) => Draft) => {
     if (!key) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
-    if (
-      next.text.length === 0 &&
-      attachmentCount(next) === 0 &&
-      !next.contexts?.length &&
-      !next.citations?.length &&
-      !next.editing
-    ) {
-      drafts.delete(key);
-    } else drafts.set(key, next);
+    if (isBlank(next)) drafts.delete(key);
+    else drafts.set(key, next);
     publish();
     // The new-thread draft's sidebar row follows whether it holds anything.
     if (key === NEW_TARGET && had !== drafts.has(key)) options.onDraftChange?.();
@@ -3562,7 +3631,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const atSubmit = settings;
     const runtimeMode = draftRuntime(draft);
     newDraft = { ...draft, sending: true };
-    creating += 1;
+    if (files.length === 0) creating += 1;
     // The user may have started another draft since: this one's answer leaves it alone.
     const stillShown = () => newDraft?.draftId === draft.draftId;
     store.setStatus("Creating thread and starting its first turn…", "busy");
@@ -3587,53 +3656,61 @@ export function createComposer(options: ComposerOptions): Composer {
       files.length > 0
         ? { messageId: NodeCrypto.randomUUID(), commandId: NodeCrypto.randomUUID() }
         : undefined;
-    const create = (uploaded: DraftMessage["attachments"]) =>
-      placing.then((placed) => {
-        const elsewhere = placed.id !== project.id;
-        // Placed in another checkout, the thread gets no more access than either allows.
-        const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
-        return client
-          .createThread({
-            threadId: threadId as ThreadId | undefined,
-            ids,
-            projectId: placed.id,
-            projectCwd: placed.workspaceRoot,
-            title: typed.length > 0 ? truncate(typed) : (files[0]?.name ?? "Image attachment"),
-            modelSelection,
-            firstMessage: message,
-            attachments: [...images.map((image) => image.upload), ...uploaded],
-            runtimeMode:
-              RUNTIME_MODES.indexOf(there) < RUNTIME_MODES.indexOf(runtimeMode)
-                ? there
-                : runtimeMode,
-            interactionMode: draft.interactionMode,
-            // The branch this machine's checkout is on says nothing of another's;
-            // a new worktree's base branch is the repository's on either.
-            branch: elsewhere && !createWorktree ? null : draft.branch,
-            worktreePath: createWorktree ? null : draft.worktreePath,
-            createWorktree,
-            startFromOrigin: createWorktree && atSubmit.newWorktreesStartFromOrigin,
-          })
-          .then((threadId) => ({ threadId, placed, elsewhere }));
+    const input = (placed: typeof project): SentThread["input"] => {
+      const elsewhere = placed.id !== project.id;
+      // Placed in another checkout, the thread gets no more access than either allows.
+      const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
+      return {
+        threadId: threadId as ThreadId | undefined,
+        ids,
+        projectId: placed.id,
+        projectCwd: placed.workspaceRoot,
+        title: typed.length > 0 ? truncate(typed) : (files[0]?.name ?? "Image attachment"),
+        modelSelection,
+        firstMessage: message,
+        runtimeMode:
+          RUNTIME_MODES.indexOf(there) < RUNTIME_MODES.indexOf(runtimeMode) ? there : runtimeMode,
+        interactionMode: draft.interactionMode,
+        // The branch this machine's checkout is on says nothing of another's;
+        // a new worktree's base branch is the repository's on either.
+        branch: elsewhere && !createWorktree ? null : draft.branch,
+        worktreePath: createWorktree ? null : draft.worktreePath,
+        createWorktree,
+        startFromOrigin: createWorktree && atSubmit.newWorktreesStartFromOrigin,
+      };
+    };
+    const create = async () => {
+      const placed = await placing;
+      const threadId = await client.createThread({
+        ...input(placed),
+        attachments: images.map((image) => image.upload),
       });
+      return { threadId, placed, elsewhere: placed.id !== project.id };
+    };
     /** The draft stays in the prompt while its files upload; Esc takes it back (`escape`). */
-    const withFiles = () => {
-      type Made = Awaited<ReturnType<typeof create>>;
-      const { promise, resolve, reject } = Promise.withResolvers<Made>();
+    const withFiles = async () => {
+      const { promise, resolve, reject } = Promise.withResolvers<ThreadId>();
       uploads.hold();
-      uploads.send({
-        id: ids!.messageId,
-        lane: `${NEW_TARGET}:${draft.draftId}`,
-        content: contentOf(sent),
-        deliver: (uploaded) => create(uploaded).then(resolve),
-        handBack: (reason) => reject(reason === null ? null : new Error(reason)),
-      });
-      return promise;
+      uploads.send(
+        threadMessage(
+          {
+            kind: "thread",
+            ids: ids!,
+            draftId: draft.draftId,
+            content: contentOf(sent),
+            input: input(project),
+            asked: false,
+          },
+          resolve,
+          (reason) => reject(reason === null ? null : new Error(reason)),
+        ),
+      );
+      return { threadId: await promise, placed: project, elsewhere: false };
     };
     void track(
-      (files.length > 0 ? withFiles() : create([])).then(
+      (files.length > 0 ? withFiles() : create()).then(
         ({ threadId, placed, elsewhere }) => {
-          creating -= 1;
+          if (files.length === 0) creating -= 1;
           rememberModel(modelSelection);
           if (!stillShown()) {
             store.setStatus("Thread created.", "success");
@@ -3652,7 +3729,7 @@ export function createComposer(options: ComposerOptions): Composer {
           publish();
         },
         (error) => {
-          creating -= 1;
+          if (files.length === 0) creating -= 1;
           let kept = "";
           if (stillShown()) {
             newDraft = { ...newDraft!, sending: false };
@@ -3660,19 +3737,51 @@ export function createComposer(options: ComposerOptions): Composer {
             const earlier = unsent;
             unsent = null;
             if (earlier) setDraft(NEW_TARGET, (current) => mergeDrafts(earlier, current));
-          } else if (newDraft && !newDraft.sending) {
-            setDraft(NEW_TARGET, (current) => mergeDrafts(sent, current));
-          } else {
-            // No draft is open, or the one that is will be dropped once it is sent.
-            unsent = unsent ? mergeDrafts(unsent, sent) : sent;
-            kept = " (It is in the new-thread draft.)";
-          }
+          } else kept = giveNewThread(sent);
           if (error === null) store.setStatus(`Taken back.${kept}`, "info");
           else store.setStatus(`create failed: ${String(error)}${kept}`, "error");
           publish();
         },
       ),
     );
+  };
+  /** Gives back a first message whose own draft is gone; what to add to the status about it. */
+  const giveNewThread = (sent: DraftContent): string => {
+    if (newDraft && !newDraft.sending) {
+      setDraft(NEW_TARGET, (current) => mergeDrafts(sent, current));
+      return "";
+    }
+    // No draft is open, or the one that is will be dropped once it is sent.
+    unsent = unsent ? mergeDrafts(unsent, sent) : sent;
+    return " (It is in the new-thread draft.)";
+  };
+  /** Each message after Enter that `uploads` has, by its id, for `kept` to keep. */
+  const onTheWay = new Map<string, SentReply | SentThread>();
+  /** A first message with files, as `uploads` sends it. */
+  const threadMessage = (
+    sent: SentThread,
+    made: (threadId: ThreadId) => void,
+    refused: (reason: string | null) => void,
+  ): OutgoingMessage => {
+    onTheWay.set(sent.ids.messageId, sent);
+    return {
+      id: sent.ids.messageId,
+      lane: `${NEW_TARGET}:${sent.draftId}`,
+      content: sent.content,
+      deliver: async (uploaded) => {
+        sent.asked = true;
+        const threadId = await client.createThread({
+          ...sent.input,
+          attachments: [...sent.content.images.map((image) => image.upload), ...uploaded],
+        });
+        onTheWay.delete(sent.ids.messageId);
+        made(threadId);
+      },
+      handBack: (reason) => {
+        onTheWay.delete(sent.ids.messageId);
+        refused(reason);
+      },
+    };
   };
 
   // ── Replies ──────────────────────────────────────────────────────────────
@@ -3699,6 +3808,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const home = shell?.machines?.[0]?.id;
     // Home is named the same whether or not the environment is in a cluster (`machineOf`).
     return id === undefined || id === home ? (options.environmentId?.() ?? home ?? null) : id;
+  };
+
+  /** The machine, unless it is this environment. */
+  const awayOn = (machine: string | null): string | null => {
+    const home = options.environmentId?.() ?? store.getState().shell?.machines?.[0]?.id ?? null;
+    return machine === home ? null : machine;
   };
 
   /**
@@ -3744,6 +3859,7 @@ export function createComposer(options: ComposerOptions): Composer {
       pick,
       model: detail.modelSelection,
       mode: threadInteraction(detail),
+      revision: detail.selectionRevision,
     };
     heldSends.add(held);
     return held;
@@ -3786,9 +3902,7 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   /** Sends a message, or a resume's prompt, to its thread; rejects with why it was not taken. */
   const transmit = (
-    captured: RunsOn &
-      Pick<OrchestrationThread, "runtimeMode"> &
-      Partial<Pick<OrchestrationThread, "messages">>,
+    captured: ReplyTo,
     { text, attachments, context }: DraftMessage,
     send: {
       /** It redirects the agent: the approvals the open thread waits on are declined first. */
@@ -3796,17 +3910,18 @@ export function createComposer(options: ComposerOptions): Composer {
       readonly dispatchMode?: "queue" | "steer" | undefined;
       /** A resume, with what it holds and a last look before it goes, which throws to stop it. */
       readonly resume?: { readonly held: HeldSend; readonly check: () => void };
-      /** One that waited (`sendLater`), which its sender releases. */
-      readonly waited?: {
+      /** One the user sent, under its own ids; `waited`: by `replyMessage`, which releases it. */
+      readonly reply?: {
         readonly held: HeldSend;
-        readonly messageId: string;
-        readonly commandId: string;
+        readonly ids: TuiSendIds;
+        readonly waited: boolean;
       };
     },
   ): Promise<void> => {
     // Only the user's pick rides on the message: with none the turn runs on what the
     // thread runs then, and a thread whose account cannot run is never moved to another.
-    const held = send.waited?.held ?? send.resume?.held ?? holdSend(captured);
+    const held = send.reply?.held ?? send.resume?.held ?? holdSend(captured);
+    const waited = send.reply?.waited === true;
     const run = async () => {
       const open = selectedDetail();
       const detail = open?.id === captured.id ? open : captured;
@@ -3822,42 +3937,45 @@ export function createComposer(options: ComposerOptions): Composer {
       // The send is an own change too: a pick saved after it stands on the revision it made.
       let sendChange: OwnSelectionChange | null = null;
       const answered = (revision: number | undefined | null) => {
-        if (!send.waited) heldSends.delete(held);
+        if (!waited) heldSends.delete(held);
         if (sendChange) ownModeAnswered(detail.id, sendChange, revision);
         else savePick(detail.id);
       };
       try {
-        const declined =
-          send.declines && open?.id === captured.id ? (options.declineApprovals?.() ?? null) : null;
-        await declined;
-        await ownChangesSettled(detail.id);
-        send.resume?.check();
-        // Asked again after a lost connection, one the thread shows is only answered.
-        const { messageId } = send.waited ?? {};
-        if (messageId && !detail.messages?.some(({ id }) => id === messageId))
-          await readyFor(held, detail);
-        sent = held.pick;
-        if (noRevisions && sent) await client.setThreadModel(detail.id, sent.selection);
-        const base = (sent && standingBase(sent)) ?? undefined;
+        if (!held.asked) {
+          const declined =
+            send.declines && open?.id === captured.id
+              ? (options.declineApprovals?.() ?? null)
+              : null;
+          await declined;
+          await ownChangesSettled(detail.id);
+          send.resume?.check();
+          if (waited) await readyFor(held, detail);
+          sent = held.pick;
+          if (noRevisions && sent) await client.setThreadModel(detail.id, sent.selection);
+          // With no pick, one that waited names the model it was sent on, which the MC refuses
+          // when the thread was given another in the meantime.
+          const unpicked = waited && !sent && held.revision !== undefined;
+          held.asked = [
+            { ...detail, interactionMode: held.mode },
+            text,
+            attachments,
+            unpicked ? held.model : sent?.selection,
+            context,
+            unpicked ? held.revision : ((sent && standingBase(sent)) ?? undefined),
+            declined ? "steer" : send.dispatchMode,
+            send.reply?.ids,
+          ];
+        }
+        const [, , , selection, , base] = held.asked;
         if (!noRevisions)
           sendChange = ownModeSent({
             id: detail.id,
             selectionRevision: base ?? lastHeard(detail).selectionRevision,
           });
-        const revision = await client.sendReply(
-          { ...detail, interactionMode: held.mode },
-          text,
-          attachments,
-          sent?.selection,
-          context,
-          base,
-          declined ? "steer" : send.dispatchMode,
-          ...(send.waited
-            ? [{ messageId: send.waited.messageId, commandId: send.waited.commandId }]
-            : []),
-        );
+        const revision = await client.sendReply(...held.asked);
         answered(revision);
-        if (held.by === "send") rememberModel(sent?.selection ?? threadModel(detail));
+        if (held.by === "send") rememberModel(selection ?? threadModel(detail));
       } catch (error) {
         const stale = selectionStaleRefusal(error);
         const stands = stale !== null && standOnRefusal(detail.id, stale);
@@ -3893,42 +4011,108 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
   ) => {
-    const held = holdSend(detail);
-    if (!savedModes.has(detail.id)) savedModes.set(detail.id, held.mode);
-    const ids = { messageId: NodeCrypto.randomUUID(), commandId: NodeCrypto.randomUUID() };
-    // Asked again after a lost connection, the approvals are declined already.
-    let first = true;
     uploads.hold();
     setDraft(key, (current) => withoutSent(current, draft));
-    uploads.send({
+    const content = draft;
+    const held = holdSend(detail);
+    uploads.send(
+      replyMessage({
+        kind: "reply",
+        ids: sendIds(),
+        to: detail,
+        key,
+        content,
+        held,
+        declines,
+        dispatchMode,
+      }),
+    );
+  };
+  const sendIds = (): TuiSendIds => ({
+    messageId: NodeCrypto.randomUUID(),
+    commandId: NodeCrypto.randomUUID(),
+  });
+  /** A message to a thread, as `uploads` sends it. */
+  const replyMessage = (sent: SentReply): OutgoingMessage => {
+    const { ids, to, key, content, held, declines, dispatchMode } = sent;
+    onTheWay.set(ids.messageId, sent);
+    if (!savedModes.has(to.id)) savedModes.set(to.id, held.mode);
+    // Asked again after a lost connection, the approvals are declined already.
+    let first = true;
+    const over = () => {
+      onTheWay.delete(ids.messageId);
+      releaseSend(held, to);
+    };
+    return {
       id: ids.messageId,
-      lane: detail.id,
-      content: draft,
+      lane: to.id,
+      content,
       deliver: async (uploaded) => {
         const again = !first;
         first = false;
         store.setStatus("Sending reply…", "busy");
-        await transmit(detail, messageOf(draft, uploaded), {
+        await transmit(to, messageOf(content, uploaded), {
           declines: declines && !again,
           dispatchMode: declines && again ? "steer" : dispatchMode,
-          waited: { held, ...ids },
+          reply: { held, ids, waited: true },
         });
-        releaseSend(held, detail);
+        over();
         sayReplySent();
       },
       handBack: (reason) => {
-        releaseSend(held, detail);
+        over();
         setDraft(key, (current) =>
-          current.editing ? giveTo(current, draft) : mergeDrafts(draft, current),
+          current.editing ? giveTo(current, content) : mergeDrafts(content, current),
         );
-        const where = target() === key ? "" : ` (It is in the draft of “${detail.title}”.)`;
+        const where = target() === key ? "" : ` (It is in the draft of “${to.title}”.)`;
         if (reason === null) store.setStatus(`Taken back.${where}`, "info");
         else {
           sendFailures.set(key, reason);
           store.setStatus(`Not sent: ${reason}${where}`, "error");
         }
       },
-    });
+    };
+  };
+  /** The message sent straight from the prompt, until the MC has answered. */
+  let direct: SentReply | null = null;
+
+  /** Messages the MC never answered for, until the machine that was asked is listed again. */
+  let unsettled = options.kept?.unsettled ?? [];
+  /** Asks for them again, each as the same command, so the MC says what became of it. */
+  const settleSends = () => {
+    const { shell } = store.getState();
+    if (!shell || unsettled.length === 0) return;
+    const there = ({ machine, sent }: UnsettledSend) =>
+      machine === null ||
+      shell.projects.some((project) => project.machineId === machine) ||
+      (sent.kind === "reply" && rowOf(sent.to.id) !== undefined);
+    const ready = unsettled.filter(there);
+    if (ready.length === 0) return;
+    unsettled = unsettled.filter((send) => !ready.includes(send));
+    store.setStatus("Checking whether your last message was sent…", "busy");
+    for (const { sent, uploads: files } of ready) {
+      let message: OutgoingMessage;
+      if (sent.kind === "reply") {
+        // The pick was the last composer's: what it sent is in `asked`.
+        const held = { ...sent.held, pick: undefined };
+        heldSends.add(held);
+        message = replyMessage({ ...sent, held });
+      } else {
+        message = threadMessage(
+          // Its draft is gone, and a new one can have the id that draft had.
+          { ...sent, draftId: sent.ids.messageId },
+          () => {
+            rememberModel(sent.input.modelSelection);
+            store.setStatus("Thread created.", "success");
+          },
+          (reason) => {
+            const where = giveNewThread(sent.content);
+            store.setStatus(`create failed: ${reason}${where}`, "error");
+          },
+        );
+      }
+      uploads.settle({ ...message, uploads: files });
+    }
   };
 
   const sendReply = (dispatchMode?: "queue") => {
@@ -4019,10 +4203,20 @@ export function createComposer(options: ComposerOptions): Composer {
     replyKey = key;
     store.setStatus("Sending reply…", "busy");
     publish();
+    const held = holdSend(detail);
+    const ids = sendIds();
+    const to = detail;
+    const content = contentOf(draft);
+    direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode };
     void track(
-      transmit(detail, message, { declines, dispatchMode }).then(
+      transmit(detail, message, {
+        declines,
+        dispatchMode,
+        reply: { held, ids, waited: false },
+      }).then(
         () => {
           replyPending = false;
+          direct = null;
           // Clear only what was sent; text typed while sending stays.
           setDraft(key, (current) => withoutSent(current, draft));
           sayReplySent();
@@ -4030,6 +4224,7 @@ export function createComposer(options: ComposerOptions): Composer {
         },
         (error: unknown) => {
           replyPending = false;
+          direct = null;
           // The status line has room for a few words; the composer says it in full.
           const reason = errorText(error);
           sendFailures.set(key, reason);
@@ -4508,14 +4703,16 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Answer the pending question before attaching an image.", "warning");
       return false;
     }
-    if (attachmentCount(draftFor(key)) + imageLoads.size >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
-      store.setStatus(
-        `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} images.`,
-        "warning",
-      );
-      return false;
-    }
-    return true;
+    return hasRoom(key);
+  };
+  const hasRoom = (key: string): boolean => {
+    if (attachmentCount(draftFor(key)) + imageLoads.size < PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
+      return true;
+    store.setStatus(
+      `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} images.`,
+      "warning",
+    );
+    return false;
   };
 
   /** Take a place in the draft for an image being read: `add` puts it there, `end` lets go. */
@@ -4674,7 +4871,10 @@ export function createComposer(options: ComposerOptions): Composer {
     return true;
   };
 
-  /** Attaches a file of this machine: the bytes go to the MC, which may be another machine. */
+  /**
+   * Attaches a file of this machine: the bytes go to the MC, which may be another machine.
+   * It is for the answer or the draft open now, whatever is open once the file has been read.
+   */
   const attachFile = async (path: string) => {
     const key = target();
     const name = NodePath.basename(path);
@@ -4686,23 +4886,37 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Select a thread before attaching a file.", "warning");
       return;
     }
+    // With a question open the file belongs to its answer.
+    const answer = newDraft ? null : (options.answers?.open() ?? null);
+    const draftId = newDraft?.draftId;
+    if (!answer) {
+      if (imageMimeTypeForPath(path)) {
+        await loadImage(key, path);
+        return;
+      }
+      if (!canAttach(key)) return;
+    }
     try {
       const { mimeType } = await options.openLocalFile!(path);
       const file: DraftFile = { id: NodeCrypto.randomUUID(), name, mimeType, path };
-      // With a question open the file belongs to its answer.
-      if (!newDraft && options.answers?.attach(file)) {
-        uploads.sync();
+      if (answer) {
+        if (options.answers!.attach(file, answer)) uploads.sync();
+        else
+          store.setStatus(
+            `${name} was not attached: its question is not open any more.`,
+            "warning",
+          );
         return;
       }
-      if (imageMimeTypeForPath(path)) {
-        attachPath(path);
+      if (key === NEW_TARGET && newDraft?.draftId !== draftId) {
+        store.setStatus(`${name} was not attached: its draft is not open any more.`, "warning");
         return;
       }
       if (draftFor(key).files?.some((held) => held.path === path)) {
         store.setStatus(`${name} is already attached.`, "info");
         return;
       }
-      if (!canAttach(key)) return;
+      if (!hasRoom(key)) return;
       setDraft(key, (draft) => ({ ...draft, files: [...(draft.files ?? []), file] }));
     } catch {
       store.setStatus(`${name} could not be read.`, "error");
@@ -5110,6 +5324,7 @@ export function createComposer(options: ComposerOptions): Composer {
     endVanishedEdit(detail);
     settleFallbacks();
     projectsChanged();
+    settleSends();
     publish();
   };
 
@@ -5476,15 +5691,61 @@ export function createComposer(options: ComposerOptions): Composer {
         closePicker();
     },
     kept: () => {
-      // A message still waiting would not be sent once this composer is gone: it is a draft again.
+      // The MC may have a message it was asked to take: that one is asked about again. Any
+      // other would not be sent once this composer is gone: it is a draft again.
       const back = new Map(drafts);
-      for (const { lane, content, sending: gone } of uploads.outgoing().toReversed()) {
-        if (gone || lane.startsWith(`${NEW_TARGET}:`)) continue;
-        const key = threadTarget(lane);
-        const current = back.get(key) ?? EMPTY_DRAFT;
-        back.set(key, current.editing ? giveTo(current, content) : mergeDrafts(content, current));
+      let draft = newDraft;
+      let first = unsent;
+      const keepFirst = (content: DraftContent) => {
+        first = first ? mergeDrafts(content, first) : content;
+      };
+      const asked = ({ sent }: Pick<UnsettledSend, "sent">) =>
+        sent.kind === "reply" ? sent.held.asked !== undefined : sent.asked;
+      const without = (key: string, content: DraftContent) => {
+        const rest = withoutSent(back.get(key) ?? EMPTY_DRAFT, content);
+        if (isBlank(rest)) back.delete(key);
+        else back.set(key, rest);
+      };
+      const maybeSent: UnsettledSend[] = [...unsettled];
+      const keep = (sent: UnsettledSend["sent"]) => {
+        const files = (sent.content.files ?? []).map(
+          ({ id }) => [id, uploads.status(id)!] as const,
+        );
+        maybeSent.push({
+          sent,
+          uploads: new Map(files),
+          machine: awayOn(
+            sent.kind === "reply"
+              ? threadMachine(sent.to.id)
+              : (projects().find(({ id }) => id === sent.input.projectId)?.machineId ?? null),
+          ),
+        });
+      };
+      if (direct && asked({ sent: direct })) {
+        keep(direct);
+        without(direct.key, direct.content);
       }
-      return { drafts: back, newDraft, unsent };
+      for (const { id, lane, content } of uploads.outgoing().toReversed()) {
+        const sent = onTheWay.get(id)!;
+        const shown = sent.kind === "thread" && sent.draftId === newDraft?.draftId;
+        if (asked({ sent })) {
+          keep(sent);
+          if (!shown) continue;
+          // What was written in its draft since is the next one's.
+          without(NEW_TARGET, content);
+          const rest = back.get(NEW_TARGET);
+          if (rest) keepFirst(rest);
+          back.delete(NEW_TARGET);
+          draft = null;
+        } else if (sent.kind === "thread") {
+          if (!shown) keepFirst(content);
+        } else {
+          const key = threadTarget(lane);
+          const current = back.get(key) ?? EMPTY_DRAFT;
+          back.set(key, current.editing ? giveTo(current, content) : mergeDrafts(content, current));
+        }
+      }
+      return { drafts: back, newDraft: draft, unsent: first, unsettled: maybeSent };
     },
     uploads,
     outgoing: (threadId) =>
@@ -5509,6 +5770,7 @@ export function createComposer(options: ComposerOptions): Composer {
           };
         }),
     sending: () => replyPending || creating > 0 || uploads.outgoing().length > 0,
+    mustAnswer: () => creating > 0 || (replyPending && direct === null),
     draft: () =>
       newDraft
         ? {

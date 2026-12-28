@@ -30,6 +30,12 @@ export interface OutgoingMessage {
   readonly handBack: (reason: string | null) => void;
 }
 
+/** A message whose answer never came: the MC may have it. */
+export interface UnsettledMessage extends OutgoingMessage {
+  /** Its files, as they were uploaded for it. */
+  readonly uploads: ReadonlyMap<string, OutboxUpload>;
+}
+
 export interface Uploads {
   /** Looks again at what the drafts and answers hold, once the current change is through. */
   readonly sync: () => void;
@@ -43,6 +49,8 @@ export interface Uploads {
   readonly status: (id: string) => OutboxUpload | undefined;
   readonly retry: (id: string) => void;
   readonly send: (message: OutgoingMessage) => void;
+  /** Goes on with a message an earlier composer sent, ahead of any sent here. */
+  readonly settle: (message: UnsettledMessage) => void;
   readonly takeBack: (id: string) => void;
   /** Those not started yet, in the order they were sent. */
   readonly outgoing: () => ReadonlyArray<OutgoingMessage & { readonly sending: boolean }>;
@@ -71,15 +79,13 @@ export function createUploads(options: {
   let outbox = emptyOutbox(options.online);
   let looking = false;
   const files = new Map<string, DraftFile>();
-  /** The size each file had when it was uploaded. */
-  const sizes = new Map<string, number>();
   const messages = new Map<string, OutgoingMessage>();
 
   const attachments: Uploads["attachments"] = (wanted) => {
     const ready = wanted.flatMap(({ id, name, mimeType }) => {
-      const attachmentId = outbox.uploads.get(id)?.attachmentId;
+      const { attachmentId, sizeBytes } = outbox.uploads.get(id) ?? {};
       return attachmentId
-        ? [{ type: "file" as const, id: attachmentId, name, mimeType, sizeBytes: sizes.get(id)! }]
+        ? [{ type: "file" as const, id: attachmentId, name, mimeType, sizeBytes }]
         : [];
     });
     return ready.length === wanted.length ? (ready as unknown as ChatFileAttachment[]) : null;
@@ -97,8 +103,7 @@ export function createUploads(options: {
         { name: file.name, mimeType: file.mimeType, sizeBytes },
         local.read,
       );
-      sizes.set(id, sizeBytes);
-      tell({ type: "uploaded", file: id, attempt, place, attachmentId });
+      tell({ type: "uploaded", file: id, attempt, place, attachmentId, sizeBytes });
     } catch (error) {
       tell({
         type: "failed",
@@ -142,11 +147,7 @@ export function createUploads(options: {
     const held = options.held();
     for (const { file } of held) files.set(file.id, file);
     tell({ type: "held", files: new Map(held.map(({ file, place }) => [file.id, place])) });
-    for (const id of files.keys()) {
-      if (outbox.uploads.has(id)) continue;
-      files.delete(id);
-      sizes.delete(id);
-    }
+    for (const id of files.keys()) if (!outbox.uploads.has(id)) files.delete(id);
   };
 
   return {
@@ -173,6 +174,12 @@ export function createUploads(options: {
         lane: message.lane,
         files: (message.content.files ?? []).map(({ id }) => id),
       });
+    },
+    settle: (message) => {
+      messages.set(message.id, message);
+      for (const file of message.content.files ?? []) files.set(file.id, file);
+      const { id, lane, uploads } = message;
+      tell({ type: "unsettled", id, lane, uploads });
     },
     takeBack: (id) => tell({ type: "takeBack", id }),
     outgoing: () =>
