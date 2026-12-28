@@ -367,15 +367,16 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     });
   };
 
-  const openBrowser = (forAttach = false) => {
+  /** Open the browser, or with `onlyFile` just its viewer: the workspace is not listed then. */
+  const openBrowser = (forAttach = false, onlyFile = false) => {
     const workspace = options.cwd();
     if (workspace === null) return;
     const token = ++generation;
     open = true;
-    alone = false;
+    alone = onlyFile;
     attach = forAttach;
     cwd = workspace;
-    status = "loading";
+    status = onlyFile ? "ready" : "loading";
     tree = [];
     collapsed = new Set();
     selectedPath = null;
@@ -383,6 +384,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     options.setOpen(true);
     publish();
     loadEditors(token, workspace);
+    if (onlyFile) return;
     track(
       client.listEntries(workspace).then(
         (entries) => {
@@ -748,9 +750,8 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           const line = field(payload, "line");
           if (typeof path !== "string") return true;
           const only = field(payload, "alone") === true && (alone || !open);
-          if (!open) openBrowser();
+          if (!open || (alone && !only)) openBrowser(false, only);
           if (!open) return false;
-          alone = only;
           selectedPath = path;
           openFile(path, typeof line === "number" ? line : undefined);
           return true;

@@ -27,10 +27,13 @@ defmodule HalC2.Orchestration.FileDiff do
 
   @doc """
   Whether a stored `diffStr` is a diff a client can show. Threads recorded before agents'
-  changes were kept as patches hold the tool's own words there.
+  changes were kept as patches hold the tool's own words there, and a Codex change is
+  stored whole however long it is.
   """
   @spec diff?(term) :: boolean
-  def diff?(text), do: is_binary(text) and String.starts_with?(text, "diff --git ")
+  def diff?(text) do
+    is_binary(text) and byte_size(text) <= @max and String.starts_with?(text, "diff --git ")
+  end
 
   @doc """
   The change that turns the text `before` into `edited`; nil for `before` is a new file,

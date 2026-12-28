@@ -192,6 +192,15 @@ defmodule HalC2.Web.WireTest do
                change(%{"failure" => "No such file"})
     end
 
+    # A Codex change is stored whole, however long.
+    test "with a diff longer than one that is kept has none" do
+      room = 256 * 1024 - byte_size(@diff)
+      kept = @diff <> String.duplicate(" ", room)
+
+      assert Wire.entity("turn-item", change(%{"diffStr" => kept})) == change(%{"hasDiff" => true})
+      assert Wire.entity("turn-item", change(%{"diffStr" => kept <> " "})) == change(%{})
+    end
+
     # Regression: threads recorded before hold the tool's own words where the diff goes.
     test "with only a tool's words where its diff goes has none" do
       for text <- ["The file a has been updated.", "--- before\na\n+++ after\nb", ""],

@@ -15,10 +15,14 @@ function viewerOf(file: TuiFileText) {
   const said: Array<{ text: string; kind: string | undefined }> = [];
   const copied: string[] = [];
   const written: string[] = [];
+  const listed: string[] = [];
   let state: TuiFilesState | null = null;
   const options: FilesControllerOptions = {
     client: {
-      listEntries: async () => [],
+      listEntries: async (cwd) => {
+        listed.push(cwd);
+        return [{ path: "a.ts", kind: "file" }] as never;
+      },
       readFile: async () => file,
       writeFile: async (_cwd, path) => {
         written.push(path);
@@ -38,8 +42,32 @@ function viewerOf(file: TuiFileText) {
     },
   };
   const files = createFilesController(options);
-  return { files, said, copied, written, state: () => state };
+  return { files, said, copied, written, listed, state: () => state };
 }
+
+describe("a file opened alone", () => {
+  const alone = { path: "src/app.ts", alone: true };
+
+  it("does not list the workspace, which it never shows", async () => {
+    const { files, listed, state } = viewerOf({ contents: START, truncated: false });
+    files.dispatch("files.view", alone);
+    await files.settled();
+    expect(state()?.viewer?.path).toBe("src/app.ts");
+    files.dispatch("files.back", undefined);
+    expect(state()?.open).toBe(false);
+    expect(listed).toEqual([]);
+  });
+
+  it("lists it once the browser is asked for, so closing that file finds the tree", async () => {
+    const { files, listed, state } = viewerOf({ contents: START, truncated: false });
+    files.dispatch("files.view", alone);
+    files.dispatch("files.view", { path: "a.ts" });
+    await files.settled();
+    files.dispatch("files.back", undefined);
+    expect(state()).toMatchObject({ open: true, viewer: null, status: "ready" });
+    expect(listed).toEqual(["/w"]);
+  });
+});
 
 describe("copying the open file", () => {
   it("says only the first 1 MB was copied when the MC read only that much", async () => {
