@@ -1,4 +1,5 @@
 Code.require_file("../../../../plugins/office/mc/floor.ex", __DIR__)
+Code.require_file("../../../../plugins/office/mc/office.ex", __DIR__)
 
 defmodule HalC2.OfficePropTest do
   @moduledoc """
@@ -32,8 +33,10 @@ defmodule HalC2.OfficePropTest do
   - a call too long to hear whole is a talk all the same, read from its input: a
     hand-off says its title or its task's first line, a message its first line.
 
-  A second property holds the deadline `next_change/2` names to `view/2`: an idle thread
-  is in the office the millisecond before it and gone at it, whatever its idle hours.
+  A second holds the deadline `next_change/2` names to `view/2`: an idle thread is in the
+  office the millisecond before it and gone at it, whatever its idle hours. A third holds
+  the floor to what the plugin accepts: a setting `validate_settings/1` turns down leaves
+  the office as it would be with nothing given.
 
   The plugin process, the host and the page are covered by
   `features/plugins/office.feature`.
@@ -89,6 +92,47 @@ defmodule HalC2.OfficePropTest do
 
       at == nil or (in_office?(floor, at - 1) and not in_office?(floor, at))
     end
+  end
+
+  # A settings file written by hand or by an older version can hold a value the office
+  # refuses. The floor then seats the default, so the office is the one nothing was given:
+  # a `maxPeople` the floor took under one would leave it empty and an `idleHours` of none
+  # would forget every idle thread at once, with nothing on the page to say why. The other
+  # setting is given a value the plugin accepts, so the refusal is about this one.
+  property "a setting the office refuses is as if it had not been given",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {{key, value}, age} <- {setting(), integer(0, 10_000_000)} do
+      whole = Map.merge(%{"maxPeople" => 24, "idleHours" => 24}, %{key => value})
+
+      implies HalC2Plugins.Office.validate_settings(whole) != :ok do
+        now = @start
+
+        rows = [
+          row("t1", "working", :none, nil, now),
+          row("t2", "idle", :none, nil, now - age)
+        ]
+
+        refused = %{key => value} |> Floor.new() |> Floor.load(rows, now)
+        nothing = %{} |> Floor.new() |> Floor.load(rows, now)
+
+        (Floor.view(refused, now) == Floor.view(nothing, now) and
+           Floor.next_change(refused, now) == Floor.next_change(nothing, now))
+        |> collect(key)
+      end
+    end
+  end
+
+  # One setting and a value for it, mostly numbers around the edges of what it may be.
+  defp setting do
+    value =
+      oneof([
+        integer(-3, 2),
+        let(n <- integer(-30, 30), do: n / 10),
+        integer(8_759, 8_762),
+        elements(["lots", nil, true, :max, [], %{}])
+      ])
+
+    let({key, value} <- {elements(["maxPeople", "idleHours"]), value}, do: {key, value})
   end
 
   # Hours whose milliseconds are mostly not whole, a few of them short enough to pass.

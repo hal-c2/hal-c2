@@ -30,7 +30,10 @@ defmodule HalC2.PreviewAutomation do
   that reused a tab (the one asked for, or the session's current tab) claims
   nothing. Ownership is keyed by tab, so it outlives the host reconnecting or
   being dropped, and lives in memory like the tabs themselves: an MC restart
-  forgets both.
+  forgets both. So does a session's current tab when it is the session's own: once
+  its desktop is back (a window reload registers afresh), an action naming no tab
+  goes on in that tab, on that desktop unless another one shows the tab or has a
+  live page for it.
 
   An agent session keeps at most 8 tabs of its own open, and agents 32 across
   the MC, counting opens on their way. At the MC's limit an open closes the
@@ -166,7 +169,7 @@ defmodule HalC2.PreviewAutomation do
 
       "PreviewAutomationTimeoutError" ->
         "Preview automation #{op} timed out after #{error["timeoutMs"]}ms." <>
-          timeout_cause(error)
+          waiting_for(error["pendingStages"]) <> timeout_cause(error)
 
       "PreviewAutomationNavigationTimeoutError" ->
         "Preview automation navigation timed out after #{error["timeoutMs"]}ms."
@@ -187,6 +190,9 @@ defmodule HalC2.PreviewAutomation do
         error["remoteMessage"] || "Preview automation #{op} failed on client #{client}."
     end
   end
+
+  defp waiting_for([_ | _] = stages), do: " Waiting for: #{Enum.join(stages, ", ")}."
+  defp waiting_for(_), do: ""
 
   @doc "Why a timeout happened, from its `hostResponding`, as sentences to append."
   def timeout_cause(%{"hostResponding" => true}),
@@ -271,7 +277,7 @@ defmodule HalC2.PreviewAutomation do
     current =
       case assigned do
         {_, _, %{tab_id: tab}} -> tab
-        _ -> nil
+        nil -> kept_tab(state, key)
       end
 
     input = own_open(state, key, operation, opts[:tab_id], current, input)
@@ -325,7 +331,8 @@ defmodule HalC2.PreviewAutomation do
           end
 
         nil ->
-          route(state, operation, profile, opts)
+          last = tab && state.assignments[key].client_id
+          route(state, operation, profile, Keyword.put_new(opts, :tab_id, tab), last)
       end
 
     makes_tab = makes_tab?(operation, input)
@@ -344,12 +351,7 @@ defmodule HalC2.PreviewAutomation do
 
     case room do
       nil ->
-        {:reply, {:error, no_host(scope, operation)},
-         %{
-           state
-           | assignments:
-               if(assigned, do: state.assignments, else: Map.delete(state.assignments, key))
-         }}
+        {:reply, {:error, no_host(scope, operation)}, state}
 
       {:error, error} ->
         {:reply, {:error, error}, state}
@@ -569,8 +571,10 @@ defmodule HalC2.PreviewAutomation do
     end
   end
 
-  # Removes a host's connection: its session assignments go, its unanswered requests
-  # fail, and an evicted host's stream ends so it registers again.
+  # Removes a host's connection: every unanswered request on it fails, whoever owns
+  # the tab, while its session assignments go except those whose current tab is the
+  # session's own, which `kept_tab/2` hands back. An evicted host's stream ends so
+  # it registers again.
   defp drop_connection(state, client_id, how) do
     case Map.pop(state.clients, client_id) do
       {nil, _} ->
@@ -596,8 +600,8 @@ defmodule HalC2.PreviewAutomation do
         end
 
         assignments =
-          Map.reject(state.assignments, fn {_key, a} ->
-            a.connection_id == client.connection_id
+          Map.reject(state.assignments, fn {key, a} ->
+            a.connection_id == client.connection_id and ownership(state, key, a.tab_id) != :own
           end)
 
         # A host registering again is alive; one evicted or closed is not.
@@ -686,18 +690,33 @@ defmodule HalC2.PreviewAutomation do
     end
   end
 
+  # The current tab of a session whose host's connection went: its own tab, while
+  # the thread still has it.
+  defp kept_tab(state, {thread, _instance} = key) do
+    with %{tab_id: tab} when is_binary(tab) <- state.assignments[key],
+         :own <- ownership(state, key, tab),
+         {:ok, tabs} <- thread_tabs(thread),
+         true <- MapSet.member?(tabs, tab) do
+      tab
+    else
+      _ -> nil
+    end
+  end
+
   # The host a session with no live assignment goes to: one that can do
   # `operation` and has the named profile, never a snapshot-only one, best
-  # serving the tab asked about, then the most capable, focused, latest.
-  defp route(state, operation, profile, opts) do
+  # serving the tab asked about, then `last` (the host that had the session's
+  # current tab), then the most capable, focused, latest.
+  defp route(state, operation, profile, opts, last \\ nil) do
     state.clients
     |> Enum.filter(fn {_id, client} ->
       MapSet.member?(client.operations, operation) and
         Map.get(client, :snapshot_only) != true and offers?(client, profile)
     end)
     |> Enum.max_by(
-      fn {_id, c} ->
-        {tab_tier(c, opts[:tab_id]), MapSet.size(c.operations), c.focused, c.focus_order}
+      fn {id, c} ->
+        {tab_tier(c, opts[:tab_id]), id == last, MapSet.size(c.operations), c.focused,
+         c.focus_order}
       end,
       fn -> nil end
     )
@@ -1079,6 +1098,7 @@ defmodule HalC2.PreviewAutomation do
     |> Map.merge(%{"remoteTag" => error["_tag"], "remoteMessage" => error["message"]})
     |> put_present("maximumBytes", get_in(error, ["detail", "maximumBytes"]))
     |> put_present("targetMatched", get_in(error, ["detail", "matched"]))
+    |> put_present("pendingStages", pending_stages(error["detail"]))
     # A desktop reporting its own timeout is plainly still answering.
     |> then(
       &if(tag == "PreviewAutomationTimeoutError",
@@ -1091,6 +1111,13 @@ defmodule HalC2.PreviewAutomation do
 
   defp remote_error(context, _missing),
     do: tagged("PreviewAutomationMalformedResponseError", context)
+
+  # What a timed-out snapshot was still waiting for, by the desktop's names for its
+  # stages (such as "screenshot").
+  defp pending_stages(%{"pendingStages" => stages}) when is_list(stages),
+    do: Enum.filter(stages, &is_binary/1)
+
+  defp pending_stages(_detail), do: nil
 
   defp no_host(scope, operation),
     do:

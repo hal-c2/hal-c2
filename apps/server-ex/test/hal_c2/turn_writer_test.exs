@@ -211,8 +211,14 @@ defmodule HalC2.Orchestration.TurnWriterTest do
 
       # A run that ends with a command still running leaves no tail either.
       CommandTail.append("t1", "i9", "left")
-      CommandTail.drop_thread("t1")
+      CommandTail.append("t1", "i10", "in the background")
+      CommandTail.append("t2", "i9", "another thread's")
+      CommandTail.drop_thread("t1", ["i10"])
       assert CommandTail.get("t1", "i9") == nil
+      assert CommandTail.get("t1", "i10") == "in the background"
+      CommandTail.drop_thread("t1")
+      assert CommandTail.get("t1", "i10") == nil
+      assert CommandTail.get("t2", "i9") == "another thread's"
     end
 
     test "a retry item left open is retitled by how the turn ended" do

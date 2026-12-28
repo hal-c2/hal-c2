@@ -578,6 +578,15 @@ export const PreviewAutomationSnapshot = Schema.Struct({
     width: Schema.Int,
     height: Schema.Int,
   }),
+  /** The capture before it was narrowed for the agent, sent when the input asks for `fullScreenshot`. */
+  fullScreenshot: Schema.optional(
+    Schema.Struct({
+      mimeType: Schema.Literal("image/png"),
+      data: Schema.String,
+      width: Schema.Int,
+      height: Schema.Int,
+    }),
+  ),
 });
 export type PreviewAutomationSnapshot = typeof PreviewAutomationSnapshot.Type;
 
@@ -680,6 +689,7 @@ export const PreviewAutomationResponse = Schema.Struct({
     Schema.Struct({
       _tag: TrimmedNonEmptyString,
       message: Schema.String,
+      // By tag; a timeout may name what it still waited for as `pendingStages`, a list of strings.
       detail: Schema.optional(Schema.Unknown),
       // The tab a failed open reached (one it made, or reused), so the MC
       // can close a tab it made that the agent never hears of.

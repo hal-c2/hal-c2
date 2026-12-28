@@ -77,6 +77,10 @@ defmodule HalC2.Projection.TimelineTest do
       entity.("message", "from-queue", said.("user", "stopped")),
       entity.("turn-item", "turn-item:user:from-queue", shows.("stopped", "queued_turn", nil)),
       entity.("message", "cut-off", said.("assistant", "stopped")),
+      # Its agent cancelled it, having started it.
+      entity.("run", "gave-up", %{"status" => "cancelled", "startedAt" => "2026-01-01"}),
+      entity.("message", "sent", said.("user", "gave-up")),
+      entity.("turn-item", "turn-item:user:sent", shows.("gave-up", "queued_turn", nil)),
       entity.("message", "next", said.("user", "waiting")),
       entity.("message", "elsewhere", said.("user", nil))
     ]
@@ -89,13 +93,14 @@ defmodule HalC2.Projection.TimelineTest do
           HalC2.StreamState.apply_event(state, event)
       end
 
-    assert Timeline.visible_messages(state, ["gone", "stopped", "waiting"]) == %{
+    assert Timeline.visible_messages(state, ["gone", "stopped", "gave-up", "waiting"]) == %{
              "asked" => false,
              "answer" => false,
              "unsent" => false,
              "started" => true,
              "from-queue" => false,
              "cut-off" => true,
+             "sent" => true,
              "next" => true
            }
 

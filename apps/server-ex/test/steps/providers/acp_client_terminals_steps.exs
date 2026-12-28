@@ -376,8 +376,10 @@ defmodule HalC2.Steps.Providers.AcpClientTerminals do
     ])
   end
 
+  # `:at` is where a step put the scenario's "/w", when it needed real files there.
   step "{string} is answered {string}", %{args: [_agent, message]} = context do
-    assert error(context, "asked")["message"] == message
+    expected = String.replace(message, "/w/", Map.get(context, :at, "/w") <> "/")
+    assert error(context, "asked")["message"] == expected
     context
   end
 

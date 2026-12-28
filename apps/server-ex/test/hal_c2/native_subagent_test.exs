@@ -387,6 +387,73 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
 
   # Thread "p" with runs of `statuses` by ordinal, and a provider subagent run `origin`
   # started and ended, which run `resumer` resumed: it runs a command in its thread "c".
+  describe "what a provider reports of a subagent once it has run" do
+    setup do
+      selection = %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-opus-5-5",
+        "options" => [%{"id" => "effort", "value" => "high"}, %{"id" => "fast", "value" => true}]
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"thread", "p", %{"s" => %{"id" => "p", "modelSelection" => selection}}}
+        ])
+
+      ids = %{
+        thread: "p",
+        run: "r1",
+        root_node: "node:root:r1",
+        provider_thread: "pt",
+        driver: "claudeAgent"
+      }
+
+      {:ok, ids: ids}
+    end
+
+    test "is its effort only then, its other options its parent's", %{ids: ids} do
+      sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Go", "effort" => nil})
+      assert {"claude-opus-5-5", %{"fast" => true}} = ran_on(sub)
+
+      NativeSubagent.reported(sub, %{"effort" => "low"}, &(&1 != "claude-opus-5-5"))
+      assert {_, %{"fast" => true} = options} = ran_on(sub)
+      refute is_map_key(options, "effort")
+
+      NativeSubagent.reported(sub, %{"effort" => "low"}, &(&1 == "claude-opus-5-5"))
+      assert {"claude-opus-5-5", %{"fast" => true, "effort" => "low"}} = ran_on(sub)
+    end
+
+    test "is its launch's when that named one", %{ids: ids} do
+      sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Go", "effort" => "max"})
+      assert {_, %{"effort" => "max"}} = ran_on(sub)
+      # A provider that says nothing of effort leaves the parent's.
+      sub = NativeSubagent.start(ids, "agent-2", %{"prompt" => "Go"})
+      assert {_, %{"effort" => "high"}} = ran_on(sub)
+    end
+
+    test "is its model, which one its launch named stays before", %{ids: ids} do
+      task = %{"prompt" => "Go", "effort" => nil}
+      sub = NativeSubagent.start(ids, "agent-1", task)
+      NativeSubagent.reported(sub, %{"model" => "claude-haiku-4-5"})
+      assert {"claude-haiku-4-5", options} = ran_on(sub)
+      refute is_map_key(options, "effort")
+      assert recorded_model(sub) == "claude-haiku-4-5"
+
+      sub = NativeSubagent.start(ids, "agent-2", Map.put(task, "model", "claude-sonnet-4-6"))
+      NativeSubagent.reported(sub, %{"model" => "claude-haiku-4-5"})
+      assert recorded_model(sub) == "claude-sonnet-4-6"
+    end
+  end
+
+  defp ran_on(sub) do
+    thread = StreamState.get(HalC2.Streams.state(sub.child), "thread")[sub.child]
+    selection = thread["modelSelection"]
+    {selection["model"], Map.new(selection["options"] || [], &{&1["id"], &1["value"]})}
+  end
+
+  defp recorded_model(sub),
+    do: StreamState.get(HalC2.Streams.state("p"), "subagent")[sub.id]["model"]
+
   defp resumed_subagent(statuses, origin, resumer) do
     subagent(statuses, origin)
     resume(resumer)

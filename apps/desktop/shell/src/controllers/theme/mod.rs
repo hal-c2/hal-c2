@@ -1125,7 +1125,8 @@ impl View {
         let index_of =
             |saved: &[Json], id: &str| saved.iter().position(|t| string_of(&t["id"]) == id);
         let mut id = string_of(theme.get("id").unwrap_or(&Json::Null)).to_owned();
-        if index_of(&saved, &id).is_none() {
+        // No id is a new theme's, not that of a stored entry without one.
+        if id.is_empty() || index_of(&saved, &id).is_none() {
             // A new theme: an id from its name no other theme or the
             // standard look has.
             let base = id_from_name(&label);
@@ -1146,7 +1147,7 @@ impl View {
             "colors": canonical_colors(&object_of(theme.get("colors"))),
         });
         match index_of(&saved, &id) {
-            Some(at) => saved[at] = entry,
+            Some(at) => saved[at] = edited_over(&saved[at], entry),
             None => saved.push(entry),
         }
         device.insert(CUSTOM_THEMES.into(), Json::Array(saved));
@@ -1197,7 +1198,7 @@ impl View {
         self.confirm_removal(
             engine,
             &format!("Remove “{}”?", definition.label),
-            "This device will no longer offer it.",
+            "You can bring it back anytime by importing its JSON file.",
             ids,
         );
     }
@@ -1424,7 +1425,17 @@ impl View {
         for theme in themes {
             let id = string_of(&theme["id"]);
             match saved.iter().position(|t| string_of(&t["id"]) == id) {
-                Some(at) => saved[at] = theme.clone(),
+                Some(at) => {
+                    // A file without its family leaves the theme in the one
+                    // it was installed with.
+                    let mut updated = theme.clone();
+                    if updated.get("collection").is_none()
+                        && let Some(collection) = saved[at].get("collection")
+                    {
+                        updated["collection"] = collection.clone();
+                    }
+                    saved[at] = updated;
+                }
                 None => saved.push(theme.clone()),
             }
         }
@@ -1512,7 +1523,7 @@ impl View {
     fn import_text(&self, engine: &Engine, text: &str) -> bool {
         self.clear_import(engine);
         // Pasted text gets the file's limit too.
-        if let Some(too_big) = oversized(text.len() as u64) {
+        if let Some(too_big) = oversized("text", text.len() as u64) {
             self.fail_import(engine, &too_big);
             return false;
         }
@@ -1555,7 +1566,7 @@ impl View {
         let read = |path: &str| -> Result<Vec<u8>, String> {
             // The size first: a large file is never read at all.
             if let Ok(meta) = std::fs::metadata(path)
-                && let Some(too_big) = oversized(meta.len())
+                && let Some(too_big) = oversized("file", meta.len())
             {
                 return Err(too_big);
             }
@@ -1729,6 +1740,28 @@ fn as_copy(mut draft: Map<String, Json>) -> Map<String, Json> {
     draft.insert("id".into(), json!(""));
     draft.insert("label".into(), json!(format!("{label} copy")));
     draft
+}
+
+/// What `stored` becomes once `edited` is saved over it. The editor holds one
+/// appearance, so the theme's other one and the family it was installed with
+/// stay as they are.
+fn edited_over(stored: &Json, mut edited: Json) -> Json {
+    let appearance = appearance_of(edited.get("appearance"));
+    let own = appearance_of(stored.get("appearance"));
+    let variants = object_of(stored.get("variants"));
+    if appearance != own && variants.contains_key(appearance) {
+        let mut kept = stored.clone();
+        kept["label"] = edited["label"].take();
+        kept["variants"][appearance] = edited["colors"].take();
+        return kept;
+    }
+    if appearance == own && !variants.is_empty() {
+        edited["variants"] = Json::Object(variants);
+    }
+    if let Some(collection) = stored.get("collection") {
+        edited["collection"] = collection.clone();
+    }
+    edited
 }
 
 /// `device[key] = map`, or no `key` when the map is empty.
