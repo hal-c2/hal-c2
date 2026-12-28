@@ -160,13 +160,15 @@ defmodule HalC2.Push.AlertsTest do
       {seen, []} = observe(%{}, [row("a")])
       queued = %{"latestRunId" => "run-2", "status" => "queued"}
       {[], waiting} = settle({%{}, seen}, [completed("a", @t0 + 1)], @t0)
-      assert {[], {%{}, _} = waiting} = settle(waiting, [row("a", queued)], @t0 + 1_000)
+      assert {[], {held, _} = waiting} = settle(waiting, [row("a", queued)], @t0 + 1_000)
+      assert held == %{}
       {[], waiting} = settle(waiting, [completed("a", @t0 + 1)], @t0 + 2_000)
       assert {["env:a:done:" <> _], waiting} = settle(waiting, [], @t0 + 7_000)
 
       # Not one that was told, nor one archived while it waited.
       {[], waiting} = settle(waiting, [row("a", queued)], @t0 + 8_000)
-      assert {[], {%{}, _}} = settle(waiting, [completed("a", @t0 + 1)], @t0 + 9_000)
+      assert {[], {held, _}} = settle(waiting, [completed("a", @t0 + 1)], @t0 + 9_000)
+      assert held == %{}
 
       archived = completed("b", @t0 + 1, %{"archivedAt" => iso(@t0 + 2)})
       {seen, []} = observe(%{}, [row("b")])
