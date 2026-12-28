@@ -66,6 +66,7 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
+import type { PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
   EFFORT_DISPLAY_LABELS,
@@ -92,6 +93,8 @@ import { createPalette, type PaletteCommand } from "./paletteState.ts";
 import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.ts";
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
+import { forgettingDeletedThreads } from "./deletedThreads.ts";
+import { leavingOutRemovedProjects } from "./removedProjects.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { effectiveScopes } from "./sections/secrets.ts";
 import { createMachineList } from "./sections/shared.ts";
@@ -243,6 +246,8 @@ export interface HostOptions {
   readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
+  /** Where this device keeps the editor files open in (default: this run only). */
+  readonly preferredEditor?: PreferredEditorStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
   readonly projectSections?: MutedThreadsStore;
   /**
@@ -414,7 +419,15 @@ const SHOWN_WITH_THE_THREADS = new Set([
 ]);
 
 export function createHost(options: HostOptions): Host {
-  const { client, log } = options;
+  const { log } = options;
+  const client = forgettingDeletedThreads(
+    leavingOutRemovedProjects(options.client),
+    () => store.getState().shell?.threads ?? [],
+    (threadId) => {
+      composer?.forgetThread(threadId);
+      terminal.forgetThread(threadId);
+    },
+  );
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, {
     now,
@@ -1215,6 +1228,14 @@ export function createHost(options: HostOptions): Host {
       const id = machineOf(filesProject) ?? machines[0]?.id;
       return machines.find((machine) => machine.id === id)?.label || null;
     },
+    project: () =>
+      store.getState().shell?.projects.find((project) => project.id === filesProject)?.title ??
+      null,
+    drawsImages: (options.inlineImages ?? null) !== null,
+    ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
+    ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
+    ...(options.preferredEditor ? { preferredEditor: options.preferredEditor } : {}),
+    menu: (spec) => composer!.pick(spec),
     height: () => layout.panesRows,
     width: () => layout.chatWidth,
     setOpen: (open) => {

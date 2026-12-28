@@ -358,6 +358,11 @@ export const isSubagentThread = (thread: {
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
 }): boolean => thread.lineage?.relationshipToParent === "subagent";
 
+/** Whether this is a side chat of the thread it was forked from, which it opens beside and goes with. */
+export const isSideChat = (thread: {
+  readonly lineage?: TuiThreadShell["lineage"] | undefined;
+}): boolean => thread.lineage?.sideChat === true;
+
 /** What a subagent asks. Its parent's agent can answer an `input`; the others are the user's. */
 export type ChildRequestKind = "approval" | "secret" | "input";
 
@@ -372,7 +377,7 @@ export const mayBeSnoozed = (thread: TuiThreadShell, now: string): boolean =>
 export const isOwnThread = (thread: {
   readonly archivedAt?: string | null | undefined;
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
-}): boolean => thread.archivedAt == null && !isSubagentThread(thread);
+}): boolean => thread.archivedAt == null && !isSubagentThread(thread) && !isSideChat(thread);
 
 /**
  * A delegated subagent's thread has no row, so what it asks shows on the nearest thread that
