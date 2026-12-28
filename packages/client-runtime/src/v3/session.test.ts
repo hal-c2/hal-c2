@@ -134,7 +134,8 @@ describe("makeV3Session", () => {
         Promise.reject(method === "lost" ? lost : refused),
       );
       const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
-      const call = (method: string) => Effect.flip(session.callEnvironment!("other", method, {}));
+      const call = (method: string) =>
+        Effect.flip(Effect.asVoid(session.callEnvironment!("other", method, {})));
 
       expect((yield* call("lost")).cause).toBe(lost);
       expect(yield* call("refused")).toBe(refused);
