@@ -1089,7 +1089,7 @@ Feature: Moving through a thread and following links
     Then the file opens from that checkout even if it is not registered as a project
 
   # Upstream #28469: Windows paths outside the project stay absolute.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Windows paths outside the project stay absolute
     Given the agent cites a Windows file outside the workspace
     When the user copies its path from the timeline
