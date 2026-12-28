@@ -387,6 +387,21 @@ defmodule HalC2.Test.Mc do
   the scenario stop the MC itself (`:init.stop/0`) and still clean up after it.
   """
   def start_peer(mc, opts \\ []) do
+    name = peer_vm(opts)
+
+    HalC2.Test.PeerEnv.start_mc(
+      &:erpc.call(name, &1, &2, &3),
+      [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
+    )
+
+    name
+  end
+
+  @doc """
+  The VM of a second MC with none started yet, for a step that watches one start
+  (`HalC2.Test.PeerEnv.start_mc/2`). Takes `:stoppable` as `start_peer/2` does.
+  """
+  def peer_vm(opts \\ []) do
     distribute()
 
     {:ok, peer, name} =
@@ -399,12 +414,6 @@ defmodule HalC2.Test.Mc do
       })
 
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
-
-    HalC2.Test.PeerEnv.start_mc(
-      &:erpc.call(name, &1, &2, &3),
-      [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
-    )
-
     name
   end
 

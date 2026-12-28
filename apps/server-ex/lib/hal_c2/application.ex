@@ -23,7 +23,9 @@ defmodule HalC2.Application do
         _ = HalC2.LogFile.install()
         :ok = load_policy()
         :ok = check_store()
-        children()
+        children = Enum.map(children(), &Supervisor.child_spec(&1, []))
+        :ok = answer_while_migrating(children)
+        children
       else
         []
       end
@@ -259,6 +261,8 @@ defmodule HalC2.Application do
       %{id: :cut_off_updates, start: {HalC2.ProviderUpdates, :start_cut_off, []}},
       # Before the listener: a message reaching a thread first would start a second program.
       %{id: :reattach, start: {HalC2.Orchestration.Recovery, :start_reattach, []}},
+      # What told clients that the store was migrating leaves the address to the listener.
+      %{id: :starting, start: {HalC2.Web.Starting, :close, []}},
       HalC2.Web,
       # server-runtime.json, once the listener is bound; removed first on the way down.
       HalC2.RuntimeRecord,
@@ -337,6 +341,14 @@ defmodule HalC2.Application do
       {:error, message} ->
         refuse(message, @store_damaged)
     end
+  end
+
+  # The listener is up only once the store is ready, so while a store has migrations to run
+  # another says at its address that the MC is starting (`HalC2.Web.Starting`).
+  defp answer_while_migrating(children) do
+    if HalC2.Store.pending_migrations(HalC2.Store.home_path()) == [],
+      do: :ok,
+      else: children |> Enum.find(&(&1.id == HalC2.Web)) |> HalC2.Web.Starting.open()
   end
 
   # The exit status of an MC whose managed policy cannot be enforced (EX_NOPERM). It fails

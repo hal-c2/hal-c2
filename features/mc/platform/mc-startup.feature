@@ -753,7 +753,7 @@ Feature: Starting the MC
   # Upstream #35486: long startup database migrations ran in one blocking transaction on the main
   # thread, leaving the listening port hanging with zero log output and restarting from scratch
   # on interruption.
-  @backlog @mc
+  @mc
   Scenario: Long startup migrations answer 503 promptly, log progress, and resume after a restart
     Given an existing database has several slow pending schema migrations at startup
     When the MC starts and clients probe its environment endpoint before migrations finish
