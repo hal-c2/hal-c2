@@ -24,13 +24,7 @@ import { IMAGE_READ_ONLY, isImageFile, readFileImage } from "./fileImage.ts";
 import { fitImageToCells } from "./imageViewer.ts";
 import { findLinkedFile } from "./linkedFile.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
-import {
-  LINKED_READ_ONLY,
-  linkFromDocument,
-  missingFile,
-  outsideWorkspace,
-  unreadableFile,
-} from "./openedFile.ts";
+import { linkFromDocument, missingFile, outsideWorkspace, unreadableFile } from "./openedFile.ts";
 import { pathLine } from "../controlCharacters.ts";
 import { memoryPreferredEditor, type PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { chunk, markdownBlockLines, plainText, styled, type StyledText } from "./styledText.ts";
@@ -301,8 +295,6 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       | undefined;
     /** An edit a refused write left on screen: not on disk, it goes only when the user lets it. */
     kept?: boolean;
-    /** A link led here: outside the project the file is only read. */
-    linked?: boolean;
     /** The file as an image, or why it is not drawn as one. */
     image?: ImagePreview;
     note?: string;
@@ -325,7 +317,6 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   /** Why the viewer's file cannot be edited here, or null. */
   const readOnly = (file: NonNullable<typeof viewer>) => {
     if (file.image || file.note !== undefined) return IMAGE_READ_ONLY;
-    if (file.linked && outsideWorkspace(cwd, file.path)) return LINKED_READ_ONLY;
     if (file.truncated) return TRUNCATED_READ_ONLY;
     return file.path.startsWith("/") && hostWritesRefused.has(cwd) ? HOST_WRITE_REFUSED : null;
   };
@@ -545,7 +536,6 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       status: "loading",
       lines: [],
       top: 0,
-      linked,
       ...(line ? { source: true } : {}),
     };
     publish();

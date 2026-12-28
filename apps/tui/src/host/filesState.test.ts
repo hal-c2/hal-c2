@@ -188,6 +188,27 @@ describe("opening a file an agent names", () => {
 });
 
 describe("editing the open file", () => {
+  it.each([
+    ["/tmp/report/menu.csv", "/tmp/report/menu.csv"],
+    ["../notes/plan.md", "/notes/plan.md"],
+    ["~/todo.txt", "/home/me/todo.txt"],
+  ])("saves one a link led to outside the project, %s, by its full path", async (link, whole) => {
+    const { files, said, written, state } = viewerOf((path) => ({
+      contents: "soup",
+      truncated: false,
+      path: path.replace(/^~/, "/home/me"),
+    }));
+    files.dispatch("files.view", { path: link, linked: true });
+    await files.settled();
+    expect(state()!.viewer).toMatchObject({ path: whole, readOnly: null });
+    files.dispatch("files.editor.open", undefined);
+    files.dispatch("files.editor.set", { text: "bread" });
+    files.dispatch("files.editor.done", undefined);
+    await files.settled();
+    expect(written).toEqual([whole]);
+    expect(said.at(-1)).toEqual({ text: `Saved ${whole}.`, kind: "success" });
+  });
+
   it("is refused when only its start was read, so a save cannot cut it short", async () => {
     const { files, said, written, state } = viewerOf({ contents: START, truncated: true });
     files.dispatch("files.view", { path: "logs/big.log" });

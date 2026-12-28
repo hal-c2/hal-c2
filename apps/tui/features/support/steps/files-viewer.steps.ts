@@ -451,8 +451,8 @@ step(
   "the user opens {string} and edits it",
   async (ctx: ViewerWorld & FilesWorld, path: string) => {
     servesWrites(ctx);
-    // As a search match opens it: from a link it is only read.
-    ctx.host!.dispatch("files.view", { path });
+    // As a link to it in the conversation opens it.
+    ctx.host!.dispatch("files.view", { path, linked: true });
     await settle(ctx);
     expect(viewer(ctx)).toMatchObject({ path, status: "ready" });
     await pressKey(ctx, "i");

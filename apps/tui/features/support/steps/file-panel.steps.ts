@@ -1,17 +1,27 @@
 // The file viewer as links lead to it, its path, its images and the editor it hands files to
 // (features/files/file-viewer-and-editing.feature, file-explorer.feature).
 import { expect } from "bun:test";
+import * as NodeFS from "node:fs";
 import { DEFAULT_SERVER_SETTINGS, EDITORS } from "@hal-c2/contracts";
 
 import type { TuiFilesState } from "../../../src/host/filesState.ts";
-import { LINKED_READ_ONLY } from "../../../src/host/openedFile.ts";
 import { memoryPreferredEditor } from "../../../src/host/preferredEditorSetting.ts";
 import { step } from "../../steps.ts";
 import { thread as baseThread } from "../fakeClient.ts";
 import { clickText } from "../threadWorld.ts";
 import { addItem, startRun, turns, type TurnWorld } from "../turnWorld.ts";
 import { chooseCommand } from "../threadUi.ts";
-import { findObject, geometry, pressKey, resize, settle, snapshot, type World } from "../world.ts";
+import {
+  advance,
+  findObject,
+  geometry,
+  pressKey,
+  resize,
+  settle,
+  snapshot,
+  typeText,
+  type World,
+} from "../world.ts";
 import { PNG } from "./appearance.steps.ts";
 import { browse, ensureOpen, openFile, openOnWorkspace, selectRow } from "./files.steps.ts";
 import type { FilesWorld } from "./files.steps.ts";
@@ -26,11 +36,11 @@ const labelled = (label: string) => EDITORS.find((editor) => editor.label === la
 
 // --- Links ---------------------------------------------------------------------------------
 
-/** Every file a link in these scenarios can lead to, by the path the MC is asked for. */
+/** Every file a link in these scenarios can lead to, by where it is. */
 const LINKED: Record<string, string> = {
   "docs/b.md": "the project's own b",
   "/home/sam/other/notes.md": "notes beside the project",
-  "~/notes/todo.txt": "buy milk",
+  "/home/sam/notes/todo.txt": "buy milk",
 };
 
 step("a thread in {string} at {string}", (ctx: PanelWorld, name: string, root: string) => {
@@ -50,35 +60,47 @@ step("the agent linked {string}", async (ctx: PanelWorld, link: string) => {
   await settle(ctx);
 });
 
-/** `path` is in the viewer with its text; neither editor opens it, nor is it written. */
-async function expectReadOnly(ctx: PanelWorld, path: string, text: string) {
-  expect(viewer(ctx)).toMatchObject({ path, status: "ready", readOnly: LINKED_READ_ONLY });
+/** `path` is in the viewer with its text, and both editors save it where it is. */
+async function expectEditable(ctx: PanelWorld, path: string, project: string) {
+  const text = LINKED[path]!;
+  expect(files(ctx).project).toBe(project);
+  expect(viewer(ctx)).toMatchObject({ path, status: "ready", readOnly: null });
   expect(await snapshot(ctx)).toContain(text);
-  let started = false;
-  ctx.runEditor = async () => {
-    started = true;
+  ctx.fake!.override("writeFile", async (_cwd, at, contents) => {
+    ctx.files![at] = contents;
+  });
+
+  await pressKey(ctx, "i");
+  await settle(ctx);
+  expect(ctx.host!.state.get("mode")).toBe("fileEdit");
+  await typeText(ctx, "mine, ");
+  await advance(ctx, 500);
+  await pressKey(ctx, "escape");
+  await settle(ctx);
+  expect(status(ctx)).toEqual({ kind: "success", text: `Saved ${path}.` });
+
+  ctx.runEditor = async (_command, file) => {
+    const copy = file.replace(/:\d+$/, "");
+    NodeFS.writeFileSync(copy, `${NodeFS.readFileSync(copy, "utf8")}, theirs`);
   };
-  for (const key of ["i", "e"]) {
-    ctx.host!.dispatch("status.clear");
-    await pressKey(ctx, key);
-    await settle(ctx);
-    expect(status(ctx)).toEqual({ kind: "warning", text: LINKED_READ_ONLY });
-    expect(ctx.host!.state.get("mode")).toBe("files");
-  }
-  expect(started).toBe(false);
-  expect(ctx.fake!.calls.filter((call) => call.method === "writeFile")).toEqual([]);
+  await pressKey(ctx, "e");
+  await settle(ctx);
+  expect(status(ctx)).toEqual({ kind: "success", text: `Saved ${path}.` });
+
+  const written = ctx.fake!.calls.filter((call) => call.method === "writeFile");
+  expect(written.map((call) => call.args)).toEqual([
+    [SHOP, path, `mine, ${text}`],
+    [SHOP, path, `mine, ${text}, theirs`],
+  ]);
 }
 
-step("{string} opens read-only as a host file", (ctx: PanelWorld, path: string) =>
-  expectReadOnly(ctx, path, LINKED[path]!),
+step("{string} opens as a host file", (ctx: PanelWorld, path: string) =>
+  expectEditable(ctx, path, ""),
 );
 
-step("{string} opens as a project file", async (ctx: PanelWorld, path: string) => {
-  expect(viewer(ctx)).toMatchObject({ path, status: "ready", readOnly: null });
-  expect(await snapshot(ctx)).toContain(LINKED[path]!);
-  await pressKey(ctx, "i");
-  expect(ctx.host!.state.get("mode")).toBe("fileEdit");
-});
+step("{string} opens as a project file", (ctx: PanelWorld, path: string) =>
+  expectEditable(ctx, path, "shop"),
+);
 
 step(
   "the thread's MC runs as the user {string} with the home {string}",
@@ -88,20 +110,24 @@ step(
     ctx.files = { ...LINKED };
     await ensureOpen(ctx);
     ctx.fake!.override("readFile", async (_cwd, path) => {
-      const contents = ctx.files![path];
-      if (contents === undefined) return null;
-      return { contents, truncated: false, path: path.replace(/^~/, home) };
+      const whole = path.replace(/^~/, home);
+      const contents = ctx.files![whole];
+      return contents === undefined ? null : { contents, truncated: false, path: whole };
     });
   },
 );
 
-step("{string} opens read-only in the file panel", (ctx: PanelWorld, path: string) =>
-  expectReadOnly(ctx, path, LINKED[path.replace("/home/sam", "~")]!),
+step("{string} opens in the file panel", (ctx: PanelWorld, path: string) =>
+  expectEditable(ctx, path, ""),
 );
 
 step("the home is the thread's MC's, not the client machine's", (ctx: PanelWorld) => {
   const asked = ctx.fake!.calls.filter((call) => call.method === "readFile");
-  expect(asked.map((call) => call.args)).toEqual([[SHOP, "~/notes/todo.txt"]]);
+  // As the agent wrote it, then by the full path that MC answered with.
+  expect(asked[0]!.args).toEqual([SHOP, "~/notes/todo.txt"]);
+  expect(new Set(asked.slice(1).map((call) => call.args[1]))).toEqual(
+    new Set(["/home/sam/notes/todo.txt"]),
+  );
 });
 
 // The agent's document names its neighbour, which is looked for beside the document.

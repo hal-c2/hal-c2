@@ -5,7 +5,6 @@ import * as NodePath from "node:path";
 import { resolveEditorCommand, type EditorCommand } from "../../promptEditor.ts";
 import { TRUNCATED_READ_ONLY, workspacePath } from "../filesState.ts";
 import { findLinkedFile } from "../linkedFile.ts";
-import { LINKED_READ_ONLY, outsideWorkspace } from "../openedFile.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 export interface EditorOptions {
@@ -93,14 +92,8 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
    * it (`linkedFile.ts`). A file that is there but cannot be read
    * is not looked for elsewhere: why is shown. A checkout's file goes by its full path
    * in the workspace, whose machine has it: another one can list a project at that folder.
-   * With `linked`, a file in neither the workspace nor a checkout is not opened for writing.
    */
-  const edit = (
-    cited: string,
-    line: number | null,
-    checkouts: ReadonlyArray<string> = [],
-    linked = false,
-  ) => {
+  const edit = (cited: string, line: number | null, checkouts: ReadonlyArray<string> = []) => {
     const workspace = kit.workspace();
     if (!workspace) {
       kit.status("Open a thread to edit its files.", "warning");
@@ -125,11 +118,6 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
         }
         if (read === null) {
           kit.status(`Could not read ${cited}.`, "error");
-          return;
-        }
-        const at = workspacePath(cwd, read.path ?? path);
-        if (linked && [cwd, ...checkouts].every((folder) => outsideWorkspace(folder, at))) {
-          kit.status(LINKED_READ_ONLY, "warning");
           return;
         }
         // Only its first 1 MB was read: saving that would cut the file short.
@@ -218,7 +206,6 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
           path,
           typeof line === "number" ? line : null,
           Array.isArray(checkouts) ? checkouts.filter((entry) => typeof entry === "string") : [],
-          true,
         );
       return true;
     },

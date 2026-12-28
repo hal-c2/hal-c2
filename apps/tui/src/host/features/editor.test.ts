@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import * as NodeFSP from "node:fs/promises";
 
 import type { TuiFileText } from "../../connection.ts";
-import { LINKED_READ_ONLY } from "../openedFile.ts";
 import { createEditorFeature } from "./editor.ts";
 import type { FeatureKit } from "./kit.ts";
 
@@ -19,6 +18,7 @@ async function follow(
   const statuses: string[] = [];
   const menus: string[] = [];
   const opened: string[] = [];
+  const written: Array<{ cwd: string; path: string; contents: string }> = [];
   const pending: Array<Promise<unknown>> = [];
   const kit = {
     client: {
@@ -27,6 +27,9 @@ async function follow(
         return readFile(path);
       },
       searchFiles: async () => ({ paths: found, truncated: false }),
+      writeFile: async (cwd: string, path: string, contents: string) => {
+        written.push({ cwd, path, contents });
+      },
     },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
     status: (message: string) => statuses.push(message),
@@ -41,7 +44,7 @@ async function follow(
     },
   }).dispatch("file.edit", { path, line: null, checkouts: ["/one", "/two"] });
   await Promise.all(pending);
-  return { asked, last: statuses.at(-1), menus, opened };
+  return { asked, last: statuses.at(-1), menus, opened, written };
 }
 
 describe("opening a cited file", () => {
@@ -62,17 +65,26 @@ describe("opening a cited file", () => {
     expect(several.last).toBe("Could not read plan.md.");
   });
 
-  it("takes one named in full from where it is, for writing only in the project", async () => {
-    for (const [path, read, writable] of [
-      ["/repo/docs/plan.md", "docs/plan.md", true],
-      ["/two/docs/plan.md", "/two/docs/plan.md", true],
-      ["../notes/plan.md", "/notes/plan.md", false],
-      ["/two/../notes/plan.md", "/notes/plan.md", false],
-    ] as const) {
-      const { asked, last, opened } = await follow(() => text("plan"), undefined, path);
-      expect([...new Set(asked)]).toEqual([read]);
-      expect(opened).toEqual(writable ? ["plan"] : []);
-      if (!writable) expect(last).toBe(LINKED_READ_ONLY);
+  it("takes one beside the workspace, or named in full, from where it is", async () => {
+    for (const [path, read] of [
+      ["../notes/plan.md", "/notes/plan.md"],
+      ["/repo/docs/plan.md", "docs/plan.md"],
+    ]) {
+      const { asked, opened } = await follow(() => text("plan"), undefined, path);
+      expect([...new Set(asked)]).toEqual([read!]);
+      expect(opened).toEqual(["plan"]);
+    }
+  });
+
+  it("saves the edit of one outside the project by its full path", async () => {
+    for (const [path, whole] of [
+      ["/tmp/report/menu.md", "/tmp/report/menu.md"],
+      ["../notes/plan.md", "/notes/plan.md"],
+    ]) {
+      const edit = (file: string) => NodeFSP.writeFile(file, "edited");
+      const { last, written } = await follow(() => text("plan"), edit, path);
+      expect(written).toEqual([{ cwd: "/repo", path: whole!, contents: "edited" }]);
+      expect(last).toBe(`Saved ${whole}.`);
     }
   });
 

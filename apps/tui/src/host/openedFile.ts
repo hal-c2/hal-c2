@@ -1,11 +1,8 @@
-// What the file viewer knows of the file it opens: whether it is the project's own, why it
-// cannot be edited here, and what to say when it cannot be read.
+// What the file viewer knows of the file it opens: whether it is the project's own, where
+// a link in it leads, and what to say when it cannot be read.
 import * as NodePath from "node:path";
 
 import { pathLine } from "../controlCharacters.ts";
-
-/** Why a file outside the project that a link led to cannot be edited here. */
-export const LINKED_READ_ONLY = "A file outside the project opens read-only from a link.";
 
 /** Path rules of the machine `cwd` is on, which need not be this one. */
 const pathsOf = (cwd: string) =>

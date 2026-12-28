@@ -316,7 +316,9 @@ Feature: Viewing and editing files
       And its files open read-only
 
     # Upstream #22853: a "../" link that climbs out of the project was read as a project path,
-    # which the MC refused, so it failed to open.
+    # which the MC refused, so it failed to open. Upstream opens such a file read-only; here
+    # it is edited where it is, as "A file on the host outside the project is written back by
+    # its full path" further down says.
     @shared @backlog-desktop @backlog-mobile
     Scenario Outline: A relative file link resolves inside or outside the project by where it lands
       Given a thread in "shop" at "/home/sam/shop"
@@ -325,17 +327,17 @@ Feature: Viewing and editing files
       Then <outcome>
 
       Examples:
-        | link                | outcome                                                  |
-        | ../other/notes.md   | "/home/sam/other/notes.md" opens read-only as a host file |
-        | docs/a/../b.md      | "docs/b.md" opens as a project file                      |
+        | link              | outcome                                         |
+        | ../other/notes.md | "/home/sam/other/notes.md" opens as a host file |
+        | docs/a/../b.md    | "docs/b.md" opens as a project file             |
 
     # Upstream #20950: "~/" links opened in an external editor instead of the file panel.
     @shared @mc @backlog-desktop @backlog-mobile
-    Scenario: A home-relative file link opens read-only in the file panel
+    Scenario: A home-relative file link opens in the file panel
       Given the thread's MC runs as the user "sam" with the home "/home/sam"
       And the agent linked "~/notes/todo.txt"
       When the user opens the link
-      Then "/home/sam/notes/todo.txt" opens read-only in the file panel
+      Then "/home/sam/notes/todo.txt" opens in the file panel
       And the home is the thread's MC's, not the client machine's
 
     # Upstream #22188: a relative link to a folder ending in "/" did nothing when clicked.
