@@ -482,7 +482,11 @@ defmodule HalC2.CodexTurnEndPropTest do
     next = map_size(state.files) + 1
     subs = for {"running", n} <- Enum.with_index(state.subs, 1), do: n
     running = for {n, %{status: "running"}} <- state.files, do: {:parent, n}
-    ended = &{:call, __MODULE__, :end_change, [&1, oneof(@changes), oneof(@change_ends)]}
+    new = oneof(for who <- [:parent | subs], do: {who, next})
+    ended = &{:call, __MODULE__, :end_change, [&1, &2, oneof(@change_ends)]}
+    # What an end tells matters most where it differs from what the start told: a diff
+    # with no counts, or no files.
+    told = frequency([{3, :short}, {2, :none}, {3, oneof(@changes)}])
 
     case state.phase do
       :running ->
@@ -490,15 +494,16 @@ defmodule HalC2.CodexTurnEndPropTest do
           {if(state.subs == [], do: 3, else: 1),
            {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
           {4, {:call, __MODULE__, :start_change, [next, oneof(@changes)]}},
-          {5, ended.(oneof(running ++ for(who <- [:parent | subs], do: {who, next})))},
+          {3, ended.(new, oneof(@changes))},
           {1, {:call, __MODULE__, :end_turn, [:completed]}},
           {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream])]}}
+          | if(running == [], do: [], else: [{5, ended.(oneof(running), told)}])
         ])
 
       :reported ->
         frequency([
           {1, {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}}
-          | for(n <- subs, do: {2, ended.({n, next})})
+          | for(n <- subs, do: {2, ended.({n, next}, oneof(@changes))})
         ])
 
       _ ->
