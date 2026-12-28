@@ -266,7 +266,7 @@ defmodule HalC2.ProviderUsageLimits.Codex do
 
       with {:ok, %{"account" => %{} = account}} <- read do
         if managed?, do: HalC2.Codex.ChatGpt.seen(instance, account)
-        Limits.remember_account(instance, account(account))
+        Limits.remember_account(instance, account(account, instance, login_workspace(instance)))
       end
 
       with {:ok, %{} = account} <- read,
@@ -381,19 +381,33 @@ defmodule HalC2.ProviderUsageLimits.Codex do
     end
   end
 
+  # `account/1` with the workspace it is signed in to, known before (and without) a quota
+  # answer when Codex keeps the login in a file. Without one it is the last answer's, so
+  # the account does not lose its workspace while a check runs or fails.
+  defp account(acct, instance, workspace) do
+    case account(acct) do
+      %{"email" => email} = account ->
+        id = Limits.workspace_id(workspace) || Limits.published_workspace(instance, email)
+        Limits.put_present(account, "workspaceId", id)
+
+      account ->
+        account
+    end
+  end
+
+  defp present(value), do: if(is_binary(value) and value != "", do: value)
+
   # The plan in Codex's cached login can lag a downgrade: a plan its usage read
   # names (and this release knows) is the account's plan. A usage read naming
   # none, or one unknown here, leaves the login's label as it was.
   defp remember_usage_plan(instance, %{"type" => "chatgpt"} = acct, response) do
-    snapshot = snapshot(response)
+    label = known_plan_label((snapshot(response) || %{})["planType"])
+    workspace = present(response["accountId"]) || login_workspace(instance)
 
-    case snapshot && known_plan_label(snapshot["planType"]) do
-      label when is_binary(label) ->
-        Limits.remember_account(instance, Map.put(account(acct), "label", label))
-
-      _ ->
-        :ok
-    end
+    Limits.remember_account(
+      instance,
+      acct |> account(instance, workspace) |> Limits.put_present("label", label)
+    )
   end
 
   defp remember_usage_plan(_instance, _account, _response), do: :ok

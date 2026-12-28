@@ -13,6 +13,13 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
 
   # A project whose origin is on `remote`, with `gh` answered by `rules` (fake_gh.py).
   defp pull_request_project(context, remote, rules) do
+    context = context |> fake_gh(rules) |> World.create_project("widgets")
+    root = World.project(context, "widgets").root
+    {_, 0} = System.cmd("git", ["remote", "add", "origin", remote], cd: root)
+    context
+  end
+
+  defp fake_gh(context, rules) do
     home = context.mc.home
     World.put_app_env(:gh_command, @fake_gh)
     System.put_env("FAKE_GH_RULES", Path.join(home, "gh-rules.json"))
@@ -24,15 +31,12 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
     end)
 
     File.write!(Path.join(home, "gh-rules.json"), JSON.encode!(rules))
-    context = World.create_project(context, "widgets")
-    root = World.project(context, "widgets").root
-    {_, 0} = System.cmd("git", ["remote", "add", "origin", remote], cd: root)
     context
   end
 
-  defp ask_diff(context) do
+  defp ask_diff(context, title \\ "widgets") do
     ref = %{
-      "projectId" => World.project(context, "widgets").id,
+      "projectId" => World.project(context, title).id,
       "repository" => "acme/widgets",
       "number" => 5
     }
@@ -184,6 +188,79 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
   step "the project's MC answers with the diff", context do
     assert {200, _, %{"patch" => @patch, "truncated" => false}} = context.response
     context
+  end
+
+  # Several projects, as which machine's row the shell lists first differs from id to id.
+  step "two MCs in a cluster hold projects of the same ids, each with checkouts of its own",
+       context do
+    {mc, peer} = Mc.cluster(context.mc)
+    context = Map.merge(context, %{mc: mc, peer: peer, clients: %{}})
+    ids = for i <- 1..8, do: "shared-#{i}"
+
+    theirs = Map.new(ids, &{&1, World.git_repo(context, "peer-#{&1}")})
+    ours = Map.new(ids, &{&1, World.git_repo(context, "own-#{&1}")})
+
+    for root <- Map.values(theirs) ++ Map.values(ours),
+        do: World.git!(root, ~w(remote add origin https://github.com/acme/widgets.git))
+
+    rules =
+      for root <- Map.values(theirs) ++ Map.values(ours),
+          do: %{"args" => ["pr diff 5"], "cwd" => root, "stdout" => patch_of(root)}
+
+    context = fake_gh(context, rules)
+
+    fake_env = Map.new(~w(FAKE_GH_RULES FAKE_GH_LOG), &{&1, System.fetch_env!(&1)})
+    :ok = :erpc.call(peer.name, System, :put_env, [fake_env])
+    :ok = :erpc.call(peer.name, Application, :put_env, [:hal_c2, :gh_command, @fake_gh])
+
+    for {id, root} <- theirs do
+      {:ok, _} =
+        :erpc.call(peer.name, HalC2.Projects, :mutate, [
+          %{
+            "type" => "project.create",
+            "projectId" => id,
+            "title" => id,
+            "workspaceRoot" => root
+          }
+        ])
+
+      await_peer_row(peer.name, id)
+    end
+
+    context =
+      Enum.reduce(ours, context, fn {id, root}, context ->
+        World.create_project(context, id, %{"projectId" => id, "workspaceRoot" => root})
+      end)
+
+    Map.put(context, :checkouts, ours)
+  end
+
+  step "it asks one of them for each project's pull request diff over HTTP", context do
+    diffs = Map.new(context.checkouts, fn {id, _root} -> {id, ask_diff(context, id).response} end)
+    Map.put(context, :diffs, diffs)
+  end
+
+  step "that MC answers each with the diff of its own checkout", context do
+    assert map_size(context.diffs) == 8
+
+    for {id, root} <- context.checkouts do
+      patch = patch_of(root)
+      assert {200, _, %{"patch" => ^patch, "truncated" => false}} = context.diffs[id]
+    end
+
+    context
+  end
+
+  defp patch_of(root), do: String.replace(@patch, "+b", "+#{Path.basename(root)}")
+
+  defp await_peer_row(peer, id) do
+    if HalC2.Shell.row(peer, id) == nil do
+      receive do
+        {:hal_c2_shell, _} -> await_peer_row(peer, id)
+      after
+        HalC2.Test.Wait.ms() -> flunk("the shell never heard of #{id} on #{peer}")
+      end
+    end
   end
 
   step ~r/^it asks for a pull request diff and (?<problem>the pull request provider is unavailable|fetching the diff fails)$/,

@@ -13,6 +13,11 @@ defmodule HalC2.SubprocessStderrTailTest do
 
   # The tail as its owner gets it, from a reader fed these reads.
   defp owned(reads, lines, tail \\ "") do
+    reads |> reader(tail) |> Subprocess.stderr_tail(5_000, lines)
+  end
+
+  # A program whose stderr reader was fed these reads, and answers one question.
+  defp reader(reads, tail \\ "") do
     reader = %{kind: :stderr, proc: nil, owner: self(), prefix: nil, partial: "", tail: tail}
 
     reader =
@@ -24,13 +29,13 @@ defmodule HalC2.SubprocessStderrTailTest do
     errors =
       spawn_link(fn ->
         receive do
-          message -> {:done, :ok} = Subprocess.step(reader, {:message, message})
+          message -> Subprocess.step(reader, {:message, message})
         after
           5_000 -> :ok
         end
       end)
 
-    Subprocess.stderr_tail(%Subprocess{proc: nil, reader: self(), errors: errors}, 5_000, lines)
+    %Subprocess{proc: nil, reader: self(), errors: errors}
   end
 
   # The same of a kept program, whose stderr is a file.
@@ -161,5 +166,22 @@ defmodule HalC2.SubprocessStderrTailTest do
       assert String.ends_with?(tail, "word it failed"), inspect(way)
       assert byte_size(tail) in (@kept - 10)..@kept, inspect(way)
     end
+  end
+
+  test "what a program wrote is counted whole, however little of it is kept" do
+    reads = [String.duplicate("a", 3 * @kept), "é", "\n"]
+    assert Subprocess.stderr_written(reader(reads)) == 3 * @kept + 3
+    assert Subprocess.stderr_written(reader([])) == 0
+
+    dir = Path.join(System.tmp_dir!(), "written-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    kept = %Subprocess{proc: nil, reader: self(), durable: %{dir: dir}}
+    assert Subprocess.stderr_written(kept) == 0
+    File.write!(Path.join(dir, "err"), reads)
+    assert Subprocess.stderr_written(kept) == 3 * @kept + 3
+
+    # One whose stderr nobody reads.
+    assert Subprocess.stderr_written(%Subprocess{proc: nil, reader: self()}) == 0
   end
 end

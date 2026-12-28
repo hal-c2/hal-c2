@@ -1186,6 +1186,15 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
+  @doc "How many bytes the program of `dir` wrote to stderr so far, 0 when it was not kept."
+  @spec stderr_written(Path.t()) :: non_neg_integer
+  def stderr_written(dir) do
+    case File.stat(Path.join(dir, "err")) do
+      {:ok, %{size: size}} -> size
+      _none -> 0
+    end
+  end
+
   @doc """
   Kills the program of `dir` (and its systemd scope, if any) at once and removes the
   dir. `{:error, reason}` when the scope could not be stopped: the dir is then kept,

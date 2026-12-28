@@ -252,6 +252,86 @@ defmodule HalC2.Steps.Providers.PiTools do
     context
   end
 
+  # --- the tools Pi searches for ---
+
+  @delegation ~w(orchestrator_capabilities delegate_task task_status task_cancel)
+
+  defp ours(names), do: for("mcp__hal-c2__" <> name <- names, do: name) |> Enum.sort()
+
+  step ~r{^Pi (0\.99 or newer|older than 0\.99) is installed$}, %{args: [version]} = context do
+    {version, search} =
+      case version do
+        "0.99 or newer" -> {"0.99.0", "builtin:tool-search"}
+        "older than 0.99" -> {"0.98.0", nil}
+      end
+
+    args = "--exclude-tools bash,mcp__hal-c2__send_to_user"
+    Mc.ensure(HalC2.Mcp)
+    context = install(context, %{"version" => version})
+    FakeAcp.settings(&put_in(&1, ["providers", "pi", "launchArgs"], args))
+    Map.put(context, :search, search)
+  end
+
+  # What the thread's Pi, started with `argv`, offers and can find.
+  defp told(context, argv \\ []) do
+    ctx = %{"argv" => argv}
+    ctx = if context.search, do: Map.put(ctx, "search", context.search), else: ctx
+    told = PiExtension.run("session_start", @session_start, ctx, pi_start(context)["env"])
+    assert told["notices"] == []
+    told
+  end
+
+  step "Pi finds the optional HAL-C2 tools by searching, and the delegation tools are offered directly",
+       context do
+    all = Map.keys(mc_tools(context))
+    told = told(context)
+    assert ours(told["active"]) == Enum.sort(@delegation)
+    assert ours(told["found"]) == Enum.sort(all -- @delegation)
+    assert "tool_search" in told["active"]
+    context
+  end
+
+  step "every HAL-C2 tool is offered directly", context do
+    told = told(context)
+    assert ours(told["active"]) == Enum.sort(Map.keys(mc_tools(context)))
+    refute "tool_search" in told["active"]
+    context
+  end
+
+  # Pi applies its flags itself, to the names the tools are registered under.
+  step "tool selections the user made with Pi's tool flags keep applying by tool name", context do
+    %{"argv" => argv} = pi_start(context)
+    at = Enum.find_index(argv, &(&1 == "--exclude-tools"))
+    assert Enum.at(argv, at + 1) == "bash,mcp__hal-c2__send_to_user"
+    refute Enum.any?(argv, &(&1 in ["--tools", "-t"]))
+
+    all = context |> mc_tools() |> Map.keys() |> Enum.sort()
+    assert ours(Enum.map(told(context)["tools"], & &1["name"])) == all
+
+    # A tool named in `--tools` is offered, not left to be searched for.
+    named = told(context, ["--tools", "read,mcp__hal-c2__preview_open"])
+    assert ours(named["active"]) == all
+    assert named["found"] == []
+    context
+  end
+
+  step("OmO identifies its built-in search as {string}", %{args: [path]} = context,
+    do: Map.put(context, :search, path)
+  )
+
+  step "a Pi agent searches for browser tools", context do
+    context = with_tools(context)
+    Map.put(context, :found, told(context))
+  end
+
+  step "the available preview tools appear in the results", context do
+    previews = for "preview_" <> _ = name <- Map.keys(mc_tools(context)), do: name
+    assert "preview_open" in previews
+    assert "tool_search" in context.found["active"]
+    assert previews -- ours(context.found["found"]) == []
+    context
+  end
+
   # --- a tool call ---
 
   # The extension's answer to a call of the MC's `name`, and the thread as Pi reports it.

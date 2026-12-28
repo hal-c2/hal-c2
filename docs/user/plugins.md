@@ -368,9 +368,11 @@ twice. When the proxy is down, **CLIProxyAPI** is listed with the reason.
 
 A hub only supplies usage information. To send agent requests through it,
 use the plugin's **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**
-instances above, pointing the plugin at that proxy. Hubs you added in
-**Settings › Providers** before they moved here are kept: the first time the
-plugin runs, they become its hubs with their labels and keys.
+instances above, pointing the plugin at that proxy. When every account of
+the hub is out of usage, a thread stopped by that limit says when the first
+of them is back and can resume then. Hubs you added in **Settings ›
+Providers** before they moved here are kept: the first time the plugin runs,
+they become its hubs with their labels and keys.
 
 ## Connect Slack for plugins
 

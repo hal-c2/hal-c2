@@ -213,6 +213,13 @@ defmodule HalC2Plugins.CliProxyApi do
     UsageLimits.consume_source(dir, source_id, account_id, credit_id, own())
   end
 
+  @impl HalC2.Plugins.UsageLimitSource.Own
+  def limit_reset(request, settings) do
+    dir = Host.data_dir(@id)
+    Hubs.migrate_legacy(dir, settings)
+    {:ok, UsageLimits.limit_reset(dir, request, own())}
+  end
+
   defp own do
     Agent.get(@own, & &1)
   catch

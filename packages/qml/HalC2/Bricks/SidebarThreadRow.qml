@@ -638,8 +638,6 @@ Item {
         // while this Loader is hidden.
         readonly property bool drawn: item !== null && item.item !== null
 
-        implicitWidth: drawn ? item.implicitWidth : 0
-        implicitHeight: drawn ? item.implicitHeight : 0
         active: wanted && !!row.item.plugin
         visible: drawn
         sourceComponent: PluginThreadPart {

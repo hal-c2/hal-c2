@@ -11,10 +11,11 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     every tool call still running in their threads, which no sidebar row shows active;
   - it leaves alone what had ended, and the threads of subagents that had ended, which
     are not its to settle;
-  - a subagent that ends ends the tool calls still running in its thread, and plugins
-    that hear turns hear each of them once, ended, as its parent turn's: a call cut
-    short is still a use; the provider's own late report of a call's end
-    (`NativeSubagent.item/5`) is heard only for a call still running;
+  - a subagent that ends ends the tool calls still running in its thread, and whole the
+    subagents it started that still run, however deep; plugins that hear turns hear each
+    of those once, ended, as its parent turn's: a call cut short is still a use; the
+    provider's own late report of a call's end (`NativeSubagent.item/5`) is heard only
+    for a call still running;
   - the command a Codex subagent runs (`NativeSubagent.progress/3`) shows on it and on its
     row for as long as each reads as running, whatever ended it;
   - a subagent resumed keeps the spans it worked before, in order and apart, so the
@@ -138,11 +139,14 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     do: put_in(state.items[item(i)], {child(n), "running"})
 
   def next_state(state, _result, {:call, _, :finish, [n]}) do
+    threads = threads(ended(state, n))
+
     state
     |> update_in([:subagents, n], fn {under, _} -> {under, "completed"} end)
     |> update_in([:rows, n], fn {under, _} -> {under, "completed"} end)
-    |> Map.update!(:items, &settle(&1, [child(n)], "completed"))
-    |> Map.update!(:rows, &settle(&1, [child(n)], "completed"))
+    |> Map.update!(:subagents, &settle(&1, threads, "completed"))
+    |> Map.update!(:items, &settle(&1, threads, "completed"))
+    |> Map.update!(:rows, &settle(&1, threads, "completed"))
   end
 
   def next_state(state, _result, {:call, _, :resume, [n]}) do
@@ -190,14 +194,15 @@ defmodule HalC2.NativeSubagentSettlePropTest do
         }
   end
 
-  # Heard once each, ended, as the parent turn's: the calls its thread had running, and
-  # the rows of the subagents it had started still shown running there.
+  # Heard once each, ended, as the parent turn's: the calls its thread had running, the
+  # rows of the subagents it had started still shown running there, and theirs in turn.
   def postcondition(state, {:call, _, :finish, [n]} = call, {heard, shown}) do
     {under, _} = state.subagents[n]
+    threads = threads(ended(state, n))
 
     running =
-      for({id, {thread, "running"}} <- state.items, thread == child(n), do: id) ++
-        for {m, {thread, "running"}} <- state.rows, thread == child(n), do: row(m)
+      for({id, {thread, "running"}} <- state.items, thread in threads, do: id) ++
+        for {m, {thread, "running"}} <- state.rows, thread in threads, do: row(m)
 
     shown == shown(next_state(state, nil, call)) and
       Enum.sort(Enum.map(heard, & &1["itemId"])) == Enum.sort(running) and
@@ -256,10 +261,15 @@ defmodule HalC2.NativeSubagentSettlePropTest do
 
   # The subagents the settle reaches: running, under the thread or under a subagent it
   # reaches (a thread is settled for the subagents it ends).
-  defp ended(state) do
-    Stream.iterate(MapSet.new(), fn reached ->
+  defp ended(state), do: reached(state, [], [@thread])
+
+  # The same from the end of subagent `n`.
+  defp ended(state, n), do: reached(state, [n], [])
+
+  defp reached(state, from, roots) do
+    Stream.iterate(MapSet.new(from), fn reached ->
       for {n, {under, "running"}} <- state.subagents,
-          under == @thread or under in threads(reached),
+          under in roots or under in threads(reached),
           into: reached,
           do: n
     end)
@@ -310,6 +320,8 @@ defmodule HalC2.NativeSubagentSettlePropTest do
          "origin" => "provider_native",
          "driver" => "codex",
          "status" => "running",
+         "subagentId" => id,
+         "childThreadId" => child(n),
          "ordinal" => 1000 + n
        }}
     ])

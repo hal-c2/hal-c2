@@ -767,6 +767,110 @@ defmodule HalC2.VcsTest do
     end
   end
 
+  # Upstream #19686, for the actions beside the pull: git can fail with the checkout
+  # already changed, and only a fresh read shows what it left.
+  describe "an action that fails part-way has the checkout's watcher read it again" do
+    # Git writes the files it can before the one its filter refuses, and stays on the
+    # branch it was on.
+    test "a switch", %{repo: repo} do
+      git!(repo, ~w(checkout -q -b other))
+      File.write!(Path.join(repo, ".gitattributes"), "z.txt filter=broken\n")
+      for name <- ~w(b.txt z.txt), do: File.write!(Path.join(repo, name), name)
+      git!(repo, ~w(add .))
+      commit!(repo, "other")
+      git!(repo, ~w(checkout -q main))
+
+      for {key, value} <- [smudge: "false", clean: "cat", required: "true"],
+          do: git!(repo, ["config", "filter.broken.#{key}", value])
+
+      assert %{"hasWorkingTreeChanges" => false} = watch(repo)
+
+      assert {:error, %{"operation" => "vcs.switchRef"}} =
+               Vcs.switch_ref(%{"cwd" => repo, "refName" => "other"})
+
+      assert HalC2.Git.current_branch(repo) == "main"
+
+      read_again(repo)
+
+      assert_received {:hal_c2_vcs, ^repo,
+                       %{"local" => %{"hasWorkingTreeChanges" => true} = local}}
+
+      assert "b.txt" in Enum.map(local["workingTree"]["files"], & &1["path"])
+    end
+
+    # A checkout hook that fails leaves the worktree git made. The folder was watched
+    # while it was no checkout yet.
+    test "a new worktree", %{repo: repo, tmp_dir: dir} do
+      hooks = Path.join(dir, "hooks")
+      File.mkdir_p!(hooks)
+      File.write!(Path.join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n")
+      File.chmod!(Path.join(hooks, "post-checkout"), 0o755)
+      git!(repo, ["config", "core.hooksPath", hooks])
+      path = Path.join(dir, "worktree")
+      File.mkdir_p!(path)
+      assert %{"isRepo" => false} = watch(path)
+
+      assert {:error, %{"operation" => "vcs.createWorktree"}} =
+               Vcs.create_worktree(%{
+                 "cwd" => repo,
+                 "refName" => "main",
+                 "newRefName" => "feature",
+                 "path" => path
+               })
+
+      read_again(path)
+      assert_received {:hal_c2_vcs, ^path, %{"local" => %{"refName" => "feature"}}}
+    end
+
+    # Git deletes what it can of a worktree before it reports what it could not.
+    test "a worktree removal", %{repo: repo, tmp_dir: dir} do
+      path = Path.join(dir, "worktree")
+      git!(repo, ["worktree", "add", "-q", "-b", "feature", path])
+      assert %{"hasWorkingTreeChanges" => false} = watch(path)
+
+      cut_short(dir, ~s|*"worktree remove"*) for last; do :; done; rm "$last/a.txt"|)
+
+      assert {:error, %{"operation" => "vcs.removeWorktree"}} =
+               Vcs.remove_worktree(%{"cwd" => repo, "path" => path})
+
+      read_again(path)
+      assert_received {:hal_c2_vcs, ^path, %{"local" => %{"hasWorkingTreeChanges" => true}}}
+    end
+
+    test "an init", %{tmp_dir: dir} do
+      fresh = Path.join(dir, "fresh")
+      File.mkdir_p!(fresh)
+      assert %{"isRepo" => false} = watch(fresh)
+      cut_short(dir, ~s|*" init") git "$@"|)
+
+      assert {:error, %{"operation" => "vcs.init"}} = Vcs.init(%{"cwd" => fresh})
+
+      read_again(fresh)
+      assert_received {:hal_c2_vcs, ^fresh, %{"local" => %{"isRepo" => true}}}
+    end
+  end
+
+  # Watches `cwd` and answers the status its first read found, with that read over.
+  # No timed fetch: it would read the checkout whether or not an action asked.
+  defp watch(cwd) do
+    :ok =
+      HalC2.Settings.update(&Map.put(&1, "backgroundActivity", %{"profile" => "battery-saver"}))
+
+    %{"local" => local} = HalC2.Vcs.Watch.subscribe(cwd, self())
+    read_again(cwd)
+    flush_vcs(cwd)
+    local
+  end
+
+  # Ends the reads of `cwd` already asked for.
+  defp read_again(cwd), do: HalC2.Test.VcsWatch.settle_cwd(cwd)
+
+  # A git that does `run` in place of the command its `case` pattern matches, then fails.
+  defp cut_short(dir, run) do
+    stand_in(Path.join(dir, "git-cut-short"), run <> "; exit 128;;")
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+  end
+
   test "refs: current first, remote mirrors hidden, remote-only branches trackable", %{
     repo: repo,
     other: other

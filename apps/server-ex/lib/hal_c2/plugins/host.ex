@@ -145,6 +145,12 @@ defmodule HalC2.Plugins.Host do
   def provider_plan_label(_driver, _plan), do: nil
 
   @doc """
+  The `workspaceId` of a usage limit source's account in the provider's own workspace
+  `id` (Codex's `chatgpt_account_id`), as the same account signed in here has it.
+  """
+  def workspace_id(id), do: HalC2.ProviderUsageLimits.workspace_id(id)
+
+  @doc """
   The sources plugin `id` reports changed outside a limits read (the user
   edited them on its page): read every plugin's sources again soon
   (`HalC2.UsageLimitSources`).
