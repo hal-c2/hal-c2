@@ -111,4 +111,36 @@ defmodule HalC2.Vcs.CheckoutLockTest do
     assert CheckoutLock.run(other, "elsewhere", fn -> :ok end) == :ok
     send(first, :go)
   end
+
+  test "a repository's worktrees share a queue apart from each one's own", %{repo: repo} do
+    git = &({_, 0} = System.cmd("git", ["-C", repo | &1]))
+    git.(~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m first))
+    git.(["worktree", "add", "-q", "--detach", Path.join(repo, "beside")])
+    beside = Path.join(repo, "beside")
+    assert CheckoutLock.repository_key(beside) == CheckoutLock.repository_key(repo)
+    test = self()
+
+    # Its checkout first, then the repository: another worktree waits for the second.
+    first =
+      spawn(fn ->
+        CheckoutLock.run(repo, "checkout", fn ->
+          CheckoutLock.repository(repo, "first", fn ->
+            send(test, {:running, "first"})
+            receive do: (:go -> :ok)
+          end)
+        end)
+      end)
+
+    assert_receive {:running, "first"}
+    assert CheckoutLock.run(beside, "own checkout", fn -> :ok end) == :ok
+
+    spawn(fn ->
+      CheckoutLock.repository(beside, "second", fn -> send(test, {:running, "second"}) end)
+    end)
+
+    assert_receive {:receipt, :queued, "second"}
+    refute_received {:running, "second"}
+    send(first, :go)
+    assert_receive {:running, "second"}
+  end
 end

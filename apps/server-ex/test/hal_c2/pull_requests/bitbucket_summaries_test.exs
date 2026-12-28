@@ -8,14 +8,15 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
   use ExUnit.Case, async: false
 
   alias HalC2.PullRequests.Bitbucket
+  alias HalC2.SourceControl.ChangeRequests
   alias HalC2.Test.FakeHttp
 
   @path "/2.0/repositories/Acme/Demo/pullrequests/5"
 
   defp serve(pull), do: answer({200, pull})
 
-  defp answer(reply) do
-    {base, log} = FakeHttp.start(%{@path => reply})
+  defp answer(reply, path \\ @path) do
+    {base, log} = FakeHttp.start(%{path => reply})
 
     saved =
       for name <- ~w(HAL_C2_BITBUCKET_API_BASE_URL HAL_C2_BITBUCKET_ACCESS_TOKEN),
@@ -59,6 +60,21 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
     log = serve(raw("OPEN"))
     Bitbucket.summaries([{"Acme/Demo", 5}])
     assert [%{"query" => "fields=%2Bclosed_on"}] = FakeHttp.requests(log)
+  end
+
+  test "a branch pushed to a fork is looked up as the fork's, in the repository it is for" do
+    log = answer({200, %{"values" => []}}, "/2.0/repositories/acme/demo/pullrequests")
+    remote = %{kind: "bitbucket", host: "bitbucket.org", repository: "acme/demo"}
+    fork = %{cross?: true, repository: "Kim/Demo"}
+
+    for opts <- [[], [head: fork]],
+        do: ChangeRequests.for_branch(nil, remote, "tax", opts)
+
+    assert [own, forks] =
+             for(%{"query" => query} <- FakeHttp.requests(log), do: URI.decode_query(query)["q"])
+
+    assert own =~ ~s(source.repository.full_name = "acme/demo")
+    assert forks =~ ~s(source.repository.full_name = "kim/demo")
   end
 
   test "a merge is timed by closed_on, not by a later update" do
