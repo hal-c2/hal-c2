@@ -1157,7 +1157,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     entryRow(
       `draft:${draft.id}`,
       "draft",
-      `✎ not saved (e tries again · w copies it · d drops it): ${oneLine(draft.text)}`,
+      `✎ not saved · e retry · w copy · d drop: ${oneLine(draft.text)}`,
       {},
       palette.warning,
     );

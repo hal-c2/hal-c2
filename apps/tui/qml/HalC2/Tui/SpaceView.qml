@@ -18,7 +18,7 @@ Rectangle {
     color: Theme.colors.bg
     paddingX: 1
     // An open image closes on a click, as the chat's does; the click that opened it is its row's.
-    onMouseDown: if (view.space.view === "image") Qt.callLater(Shell.dispatch, "space.back")
+    onMouseDown: if (view.space.view === "image") Shell.dispatch("space.back")
 
     Text {
         objectName: "spaceHeader"
@@ -46,7 +46,7 @@ Rectangle {
         text: view.space.message
         color: view.space.status === "error" ? Theme.colors.error
             : view.space.status === "waiting" ? Theme.colors.warning : Theme.colors.dim
-        onMouseDown: Qt.callLater(Shell.dispatch, "space.pressMessage")
+        onMouseDown: Shell.dispatch("space.pressMessage")
     }
 
     Repeater {

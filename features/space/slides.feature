@@ -153,6 +153,15 @@ Feature: Slide decks in a Space
       Then the slide "One" shows the line "Up"
       And the slide "One" shows the line "Down"
 
+    Scenario: Text the MC refused is offered again, also after the client starts again
+      Given the MC refuses changes to slides
+      When the user changes the slide "One" to "One" reading "Up to ten"
+      Then the deck "Pitch" offers the unsaved text "Up to ten"
+      When the client starts again
+      Then the deck "Pitch" offers the unsaved text "Up to ten"
+      When the user saves the unsaved text "Up to ten" of "Pitch"
+      Then the slide "One" shows the line "Up to ten"
+
   @desktop
   Rule: Writing a deck's title in place
 
