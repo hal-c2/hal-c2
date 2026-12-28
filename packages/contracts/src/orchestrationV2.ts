@@ -694,6 +694,13 @@ export const OrchestrationV2CheckpointScope = Schema.Struct({
 });
 export type OrchestrationV2CheckpointScope = typeof OrchestrationV2CheckpointScope.Type;
 
+/** A status text an agent's extension shows (Pi's `setStatus`), one a key. */
+export const OrchestrationV2ExtensionStatus = Schema.Struct({
+  key: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+});
+export type OrchestrationV2ExtensionStatus = typeof OrchestrationV2ExtensionStatus.Type;
+
 export const OrchestrationV2ProviderSession = Schema.Struct({
   id: ProviderSessionId,
   driver: ProviderDriverKind,
@@ -707,6 +714,11 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   lastError: Schema.NullOr(Schema.String),
   // Why a stopped session stopped, such as "Thread archived.".
   stopReason: Schema.optional(Schema.NullOr(Schema.String)),
+  // What the live session's extensions show, in the order their keys first came: shown
+  // whether or not a turn runs, and no sign that one does. Absent when there is none.
+  extensionStatuses: Schema.optional(
+    Schema.Array(OrchestrationV2ExtensionStatus).check(Schema.isMaxLength(32)),
+  ),
 });
 export type OrchestrationV2ProviderSession = typeof OrchestrationV2ProviderSession.Type;
 
@@ -1013,8 +1025,9 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
-  // In the running turn, and the provider can still refuse it.
-  steer: Schema.optional(Schema.Literal("pending")),
+  // In the running turn: "pending" while the provider can still refuse it, "waiting"
+  // once the provider holds it queued and the turn has yet to read it.
+  steer: Schema.optional(Schema.Literals(["pending", "waiting"])),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with
@@ -1437,8 +1450,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; an agent
+     * extension's notice says its own level; absent is an ordinary notice.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1787,6 +1803,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   owedResults: Schema.optional(Schema.Boolean),
   /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
   goalWaits: Schema.optional(Schema.Boolean),
+  /** True while the thread's session shows an extension's status (its `extensionStatuses`); omitted otherwise. */
+  extensionStatuses: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   /** Start of the activity-owning run; request time while it is preparing. */
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2247,8 +2265,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; an agent
+     * extension's notice says its own level; absent is an ordinary notice.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

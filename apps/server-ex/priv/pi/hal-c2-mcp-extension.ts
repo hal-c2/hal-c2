@@ -12,6 +12,15 @@ const ORCHESTRATION_INSTRUCTIONS = "__HAL_C2_INSTRUCTIONS__";
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(["edit", "write"]);
+// The tools for handing work out are always in front of the model; it searches for the rest.
+const DELEGATION_TOOLS = new Set([
+  "orchestrator_capabilities",
+  "delegate_task",
+  "task_status",
+  "task_cancel",
+]);
+// Where the built-in `tool_search` says it is from: Pi's, and OmO's.
+const BUILTIN_SEARCH = new Set(["builtin:tool-search", "<builtin:tool-search>"]);
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
@@ -63,6 +72,16 @@ type McpTool = {
 function env(name: string): string | undefined {
   const value = process.env[name];
   return value && value.length > 0 ? value : undefined;
+}
+
+/**
+ * What the user's `--tools` and `-t` list. Pi keeps an MCP tool from the model only when
+ * an entry starts with `mcp__`, and `-tool_search` is the user's no to searching.
+ */
+function toolsFlag(): string[] {
+  return process.argv
+    .filter((_arg, at, args) => ["--tools", "-t"].includes(args[at - 1] ?? ""))
+    .flatMap((value) => value.split(",").map((entry) => entry.trim()));
 }
 
 function runtimeMode(): RuntimeMode {
@@ -311,6 +330,30 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
   const client = createMcpClient(endpoint, token);
   let started: Promise<void> | undefined;
 
+  // HAL-C2's optional tools, registered for `tool_search` to find (Pi before 0.99 knows
+  // no exposure and offers every tool directly). A thread kept to its plugin's tools
+  // needs them all, and a tool the user names in `--tools` is one they want offered.
+  const flag = toolsFlag();
+  const searchable =
+    process.env.HAL_C2_MCP_PLUGIN_TOOLS !== "1" &&
+    !flag.some((entry) => entry.startsWith("mcp__") || entry === "-tool_search");
+  const optional: Array<Parameters<typeof pi.registerTool>[0]> = [];
+  let searching = false;
+
+  // Which tools Pi has is known once a session starts. Without a built-in search, as when
+  // the user's flags leave it out, the optional tools are offered directly after all.
+  const offerOptional = () => {
+    if (optional.length === 0) return;
+    const search = pi.getAllTools().find((tool) => tool.name === "tool_search");
+    searching = search !== undefined && BUILTIN_SEARCH.has(search.sourceInfo.path);
+    if (searching) {
+      readOnlyTools.add("tool_search");
+      pi.setActiveTools([...new Set([...pi.getActiveTools(), "tool_search"])]);
+    } else {
+      for (const tool of optional.splice(0)) pi.registerTool({ ...tool, exposure: "direct" });
+    }
+  };
+
   const ensureStarted = () => {
     if (started !== undefined) return started;
     const attempt = (async () => {
@@ -322,7 +365,7 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
         const registeredName = `mcp__hal-c2__${name}`;
         const description = tool.description ?? name;
         if (tool.annotations?.readOnlyHint === true) readOnlyTools.add(registeredName);
-        pi.registerTool({
+        const definition: Parameters<typeof pi.registerTool>[0] = {
           name: registeredName,
           label: name,
           description,
@@ -345,7 +388,12 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
               details: { server: "hal-c2", tool: name },
             };
           },
-        });
+        };
+        if (searchable && !DELEGATION_TOOLS.has(name)) {
+          definition.exposure = "deferred";
+          optional.push(definition);
+        }
+        pi.registerTool(definition);
       }
     })();
     started = attempt;
@@ -364,6 +412,7 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     try {
       await ensureStarted();
+      offerOptional();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ctx.ui.notify(`hal-c2 MCP unavailable: ${message}`, "warning");
@@ -376,6 +425,10 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
   // A thread kept to its plugin's tools (a code review) has no orchestration tools.
   if (process.env.HAL_C2_MCP_PLUGIN_TOOLS === "1") return;
   pi.on("before_agent_start", (event) => ({
-    systemPrompt: event.systemPrompt + "\n\n" + ORCHESTRATION_INSTRUCTIONS,
+    systemPrompt:
+      event.systemPrompt +
+      "\n\n" +
+      ORCHESTRATION_INSTRUCTIONS +
+      (searching ? "\n\nFind HAL-C2 tools that are not listed with `tool_search`." : ""),
   }));
 }

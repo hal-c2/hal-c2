@@ -1492,13 +1492,13 @@ defmodule HalC2.Orchestration do
         input = steer_input(Map.merge(message, picked))
 
         case ask_steer(instance, thread_id, target["id"], input) do
-          answer when answer in [:ok, :held] ->
+          answer when answer in [:ok, :held, :queued] ->
             :ok =
               HalC2.Streams.transact(thread_id, :thread, &{written_over(&1, message), :ok})
 
             {:ok,
              Map.merge(
-               %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok},
+               %{"sequence" => sequence(thread_id), "confirmed" => answer != :held},
                revised(moved)
              )}
 
@@ -2245,11 +2245,13 @@ defmodule HalC2.Orchestration do
                     state,
                     "provider-session",
                     session["id"],
-                    &Map.merge(&1, %{
-                      "status" => "stopped",
-                      "updatedAt" => at,
-                      "stopReason" => reason
-                    })
+                    &(&1
+                      |> HalC2.Pi.ExtensionStatus.dropped()
+                      |> Map.merge(%{
+                        "status" => "stopped",
+                        "updatedAt" => at,
+                        "stopReason" => reason
+                      }))
                   )
 
           worked? =
@@ -6162,6 +6164,10 @@ defmodule HalC2.Orchestration do
   # `:held` (`HalC2.RuntimeSteer`): the message stays in the turn, and the receipt's
   # `"confirmed"` says nobody heard the provider take it.
   #
+  # One whose provider took it into a queue the turn has yet to read (Pi) answers
+  # `:queued`, having marked the message `"steer" => "waiting"` itself, and takes the
+  # mark off once the provider reads it or the turn ends.
+  #
   # A refusal takes the reserved message back out of the run. While the turn still
   # runs that is an error for the sender: the message was not delivered, so it is
   # neither shown in the turn nor queued. One sent to be delivered automatically waits in
@@ -6171,10 +6177,12 @@ defmodule HalC2.Orchestration do
   defp steer(thread_id, run, message_id, command) do
     instance = run["providerInstanceId"] || "codex"
 
-    case ask_steer(instance, thread_id, run["id"], steer_input(command)) do
-      answer when answer in [:ok, :held] ->
-        :ok = HalC2.Streams.transact(thread_id, :thread, &steer_taken(&1, message_id))
-        {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok}}
+    input = steer_input(Map.put(command, "id", message_id))
+
+    case ask_steer(instance, thread_id, run["id"], input) do
+      answer when answer in [:ok, :held, :queued] ->
+        :ok = HalC2.Streams.transact(thread_id, :thread, &steer_taken(&1, message_id, answer))
+        {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer != :held}}
 
       {:error, reason} ->
         resend = command |> Map.put("messageId", message_id) |> sent_as_queued()
@@ -6196,12 +6204,13 @@ defmodule HalC2.Orchestration do
 
   # The steer the provider took answers the questions asked in the background, as any
   # message the user writes does as its run starts (`new_run/5`).
-  defp steer_taken(state, message_id) do
+  defp steer_taken(state, message_id, answer) do
     message = StreamState.fetch(state, "message", message_id)
 
     taken =
       upsert(state, "message", message_id, fn
         nil -> nil
+        message when answer == :queued -> message
         message -> Map.delete(message, "steer")
       end)
 
@@ -6214,7 +6223,7 @@ defmodule HalC2.Orchestration do
   running: the agent gets a message when its provider takes the run, not while it waits
   in the queue, where the user can still take it back, nor when the run is refused
   before the provider has it. A steer closes them once its provider takes it
-  (`steer_taken/2`).
+  (`steer_taken/3`).
   """
   @spec run_taken(StreamState.t(), String.t()) :: [tuple]
   def run_taken(state, run_id) do
@@ -6257,7 +6266,7 @@ defmodule HalC2.Orchestration do
            {instance, thread_id, run_id, input}
          ) do
       {:ok, :ok} -> :ok
-      {:ok, :held} -> :held
+      {:ok, held} when held in [:held, :queued] -> held
       other -> other
     end
   end
@@ -6265,7 +6274,7 @@ defmodule HalC2.Orchestration do
   defp ask_steer_now(instance, thread_id, run_id, input) do
     case runtime(instance).steer(thread_id, run_id, input) do
       :ok -> :ok
-      :held -> {:ok, :held}
+      held when held in [:held, :queued] -> {:ok, held}
       {:error, reason} when is_binary(reason) -> {:error, String.slice(reason, 0, 200)}
       other -> {:error, "its runtime answered #{inspect(other, limit: 3, printable_limit: 80)}"}
     end
@@ -6329,6 +6338,7 @@ defmodule HalC2.Orchestration do
   # (`Plugins.Host.steer/4`): its steer is a redirect meant to cut the turn short.
   defp steer_input(message) do
     %{
+      id: message["id"],
       text:
         HalC2.ComposerContext.for_provider(
           message["text"] || "",
@@ -7696,7 +7706,9 @@ defmodule HalC2.Orchestration do
             state,
             "provider-session",
             session["id"],
-            &Map.merge(&1, %{"status" => "stopped", "updatedAt" => at})
+            &(&1
+              |> HalC2.Pi.ExtensionStatus.dropped()
+              |> Map.merge(%{"status" => "stopped", "updatedAt" => at}))
           )
   end
 
