@@ -10,10 +10,11 @@ use serde_json::{Value, json};
 
 use super::{
     commands_of, finish_turn, last_command, listed, open_draft, question, queue_message,
-    requests_brick, submit, thread_b, thread_key, toasts, turn, type_into,
+    requests_brick, submit, thread_b, thread_key, toasts, turn, type_into, update_row,
 };
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::composer_brick::{press_in_composer, type_in_composer};
+use crate::steps::composer_picker::offer_named;
 use crate::steps::keybinding::press_key;
 use crate::steps::stream::{self, FakeStreams, THREAD};
 use crate::world::World;
@@ -165,6 +166,32 @@ fn edit_count(world: &mut World) -> Outcome<usize> {
 
 fn look(world: &mut World, key: &str) -> Outcome {
     stream::look(world, key, true)
+}
+
+/// The thread runs a model whose provider plans, with the plan mode setting
+/// on: the composer offers Build and Plan.
+fn offer_plan_mode(world: &mut World) -> Outcome {
+    if composer(world)["showInteractionModeToggle"] == json!(true) {
+        return Ok(());
+    }
+    let (instance, model) = offer_named(world, "Codex", "GPT-5.4")?;
+    update_row(
+        world,
+        json!({"modelSelection": {"instanceId": instance, "model": model}}),
+    )?;
+    let engine = world.engine().clone();
+    expect!(
+        Settings::of(&engine).write_device(&engine, "planModeEnabled", json!(true)),
+        "the plan mode setting could not be turned on"
+    );
+    world.wait_for_with(
+        |w| {
+            let shown = composer(w);
+            shown["showInteractionModeToggle"] == json!(true)
+                && shown["selectedModel"] == json!(model)
+        },
+        |w| format!("Build and Plan; the composer shows {}", show(&composer(w))),
+    )
 }
 
 pub fn register(steps: &mut Steps) {
@@ -424,16 +451,23 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user puts the thread in {Q} mode"),
         |world, c, _| {
+            offer_plan_mode(world)?;
             let mode = c[0].clone();
             world.dispatch("composer.interactionMode.set", json!({"mode": mode}))?;
             world.wait_for_with(
                 |w| {
-                    let thread = w.peek_part::<FakeStreams>().map(|s| s.thread.clone());
                     composer(w)["interactionMode"] == json!(mode)
-                        && w.mc.threads[&thread.unwrap_or_default()]["interactionMode"]
-                            == json!(mode)
+                        && w.mc.threads.get(THREAD).is_some_and(|row| {
+                            row["interactionMode"].as_str().unwrap_or("default") == mode
+                        })
                 },
-                |w| format!("the mode; the composer shows {}", show(&composer(w))),
+                |w| {
+                    format!(
+                        "the {mode} mode; the thread is {} and the composer shows {}",
+                        show(&json!(w.mc.threads.get(THREAD))),
+                        show(&composer(w))
+                    )
+                },
             )
         },
     );
