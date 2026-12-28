@@ -1,7 +1,7 @@
 # The desktop scenarios that pass on the Ljós desktop, one id per line.
 # `cargo test -p hal_c2_shell --test features` fails when one of them stops
-# passing; `-- --raise` adds the ones that newly pass. Never remove a line to
 # make a run pass: fix the regression.
+# passing; `-- --raise` adds the ones that newly pass. Never remove a line to
 composer/attachments.feature: A Snap Shot attachment names the window it came from
 composer/attachments.feature: A copied picture pasted into the prompt is attached [mod+v]
 composer/attachments.feature: A copied picture pasted into the prompt is attached [shift+insert]
@@ -4309,14 +4309,11 @@ threads/snooze.feature: A custom snooze time must be in the future and exist [an
 threads/snooze.feature: A failed snooze is reported
 threads/snooze.feature: A late failure from an earlier run does not wake a snoozed thread
 threads/snooze.feature: A run that finished before the snooze does not wake the thread
+threads/snooze.feature: A run that finishes does not wake a snoozed thread
 threads/snooze.feature: A snoozable thread offers snoozing from the list
 threads/snooze.feature: A snoozed thread wakes early only when it needs the user [a run that started after the snooze fails]
 threads/snooze.feature: A snoozed thread wakes early only when it needs the user [the agent asks for an approval]
 threads/snooze.feature: A snoozed thread wakes early only when it needs the user [the agent asks the user a question]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [a run that started after the snooze finishes]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [the agent asks for an approval]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [the agent asks the user a question]
-threads/snooze.feature: A snoozed thread wakes early when it needs the user [the agent run fails]
 threads/snooze.feature: A snoozed thread whose failed run has no finish time stays snoozed after an update
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]

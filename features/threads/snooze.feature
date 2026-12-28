@@ -319,24 +319,8 @@ Feature: Snoozing threads
       | the user renames it                        |
       | the user reorders the threads              |
 
-  # Upstream #17118: a run requested before the snooze no longer ends it when it completes.
-  @desktop @mobile @backlog-mobile @priority-high
-  Scenario Outline: A snoozed thread wakes early when it needs the user
-    Given "Refactor cart" is snoozed until tomorrow
-    When <event>
-    Then "Refactor cart" returns to the active threads
-    And it is marked as woke
-
-    Examples:
-      | event                                        |
-      | the agent asks for an approval               |
-      | the agent asks the user a question           |
-      | the agent run fails                          |
-      | a run that started after the snooze finishes |
-
-  # Upstream #22202: a completed run no longer ends a snooze, so a thread that wakes itself
-  # for background work stays shelved until its wake time.
-  # Replaces the scenario above once desktop and mobile carry it.
+  # Upstream #17118, #22202: a completed run no longer ends a snooze, so a thread that wakes
+  # itself for background work stays shelved until its wake time.
   @mc @desktop @mobile @priority-high
   Scenario Outline: A snoozed thread wakes early only when it needs the user
     Given "Refactor cart" is snoozed until tomorrow
@@ -351,7 +335,7 @@ Feature: Snoozing threads
       | a run that started after the snooze fails    |
 
   # Upstream #22202
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  @mc @desktop @mobile @backlog-mobile @priority-high
   Scenario: A run that finishes does not wake a snoozed thread
     Given "Refactor cart" is snoozed until tomorrow
     When a run that started after the snooze finishes
