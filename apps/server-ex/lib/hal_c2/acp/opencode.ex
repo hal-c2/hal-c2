@@ -91,6 +91,28 @@ defmodule HalC2.Acp.OpenCode do
   def hidden?(_update), do: false
 
   @doc """
+  The goal a session update tells of, as a provider thread keeps it
+  (`OrchestrationV2ProviderThreadGoal`), or nil inside the tuple for one that was cleared.
+  `:error` for an update that says nothing of a goal. Only OpenCode 2 reports its goals.
+  """
+  @spec goal(map) :: {:ok, map | nil} | :error
+  def goal(%{"sessionUpdate" => "session_info_update", "_meta" => %{"opencode/goal" => goal}}) do
+    case goal do
+      nil ->
+        {:ok, nil}
+
+      %{"objective" => objective, "status" => status} when is_binary(objective) ->
+        status = if status in ~w(active complete), do: status, else: "paused"
+        {:ok, %{"objective" => objective, "status" => status}}
+
+      _ ->
+        :error
+    end
+  end
+
+  def goal(_update), do: :error
+
+  @doc """
   A turn's token usage (`TurnTokenUsage` in the contracts, less `hasSubagents`) from the
   `usage` of the prompt's reply, by the OpenCode `major` that replied and how the turn
   ended. OpenCode 2 adds up every step that ended, so a completed turn's is complete and

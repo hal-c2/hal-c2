@@ -882,6 +882,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       OpenCode.Replies.repeat?(state.replies, update) ->
         {:noreply, state}
 
+      goal = opencode?(state) && told_goal(update) ->
+        {:noreply, put_goal(state, goal)}
+
       state.turn == nil ->
         state = if(compacted?(update), do: forgotten(state), else: state)
         {:noreply, keep_reply(state, {:update, update})}
@@ -4178,6 +4181,26 @@ defmodule HalC2.Acp.ThreadRuntime do
     native_call(state.conn, method, params)
   end
 
+  defp told_goal(update), do: with(:error <- OpenCode.goal(update), do: nil)
+
+  # The session's goal, which OpenCode changes in a turn or between two.
+  defp put_goal(state, {:ok, goal}) do
+    if ids = (state.turn && state.turn.ids) || state.last_ids do
+      commit(state, fn stream ->
+        known = HalC2.StreamState.get(stream, "provider-thread")[ids.provider_thread]
+
+        if known == nil or known["goal"] == goal do
+          []
+        else
+          put = &Map.put(&1, "goal", goal)
+          [Orchestration.upsert(stream, "provider-thread", ids.provider_thread, put)]
+        end
+      end)
+    end
+
+    state
+  end
+
   # The session the thread resumes from now on, and the directory it was opened in
   # (`started_in/2`).
   defp record_session(state, session_id) do
@@ -4188,12 +4211,20 @@ defmodule HalC2.Acp.ThreadRuntime do
       [
         Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
           thread
+          |> left_goal(session_id)
           |> Map.put("nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
           |> Map.update("nativeMetadata", session_cwd(%{}, cwd), &session_cwd(&1 || %{}, cwd))
         end)
       ]
     end)
   end
+
+  # A goal is its session's own: one in place of another starts without.
+  defp left_goal(%{"goal" => %{}, "nativeThreadRef" => %{"nativeId" => id}} = thread, session)
+       when id != session,
+       do: Map.put(thread, "goal", nil)
+
+  defp left_goal(thread, _session), do: thread
 
   defp session_cwd(metadata, cwd) when is_binary(cwd), do: Map.put(metadata, "sessionCwd", cwd)
   defp session_cwd(metadata, _cwd), do: Map.delete(metadata, "sessionCwd")

@@ -5,12 +5,13 @@ defmodule HalC2.OpencodeShellsPropTest do
   agent marks one it waits on or takes the mark back, commands end between turns, in a turn
   or while no MC runs, a process id goes to another process, the MC goes down and the next
   one adopts the program, and the user stops the thread between turns.
+  OpenCode also sets, changes and clears its session's goal between turns.
 
   The promise: the thread shows as running exactly the commands that run, each with its
   mark, across any number of restarts. The end of a command the agent waits on wakes the
   thread once, one wake for all a look finds; nothing wakes it for a command nobody waits
   on, one that ended in a turn, whose end OpenCode tells its agent itself, or one a stop
-  ended.
+  ended. The goal shown is the last one OpenCode reported.
 
   Turns run on the scripted fake in `test/support/fake_acp_scripted.py`; the processes are
   those of a machine made of data (`HalC2.Test.FakeHost`), and the runtime looks at it when
@@ -64,8 +65,9 @@ defmodule HalC2.OpencodeShellsPropTest do
   # --- model -------------------------------------------------------------------
 
   # open: the commands that run, by number, and whether each is awaited; wakes: the
-  # commands each wake named; next: the next turn's number.
-  def initial_state, do: %{open: %{}, wakes: [], next: 1}
+  # commands each wake named; goal: the state of OpenCode's goal; next: the next turn's
+  # number.
+  def initial_state, do: %{open: %{}, wakes: [], goal: nil, next: 1}
 
   def command(state) do
     n = state.next
@@ -79,6 +81,7 @@ defmodule HalC2.OpencodeShellsPropTest do
             {4, {:call, __MODULE__, :mark, [oneof(running), frequency([{3, true}, {1, false}])]}},
             {4, {:call, __MODULE__, :finish, [at_least_one_of(running), boolean()]}},
             {2, {:call, __MODULE__, :restart, [some_of(running)]}},
+            {2, {:call, __MODULE__, :goal, [oneof([nil, "active", "paused", "complete"])]}},
             {1, {:call, __MODULE__, :stop, []}}
           ],
           else: []
@@ -111,7 +114,9 @@ defmodule HalC2.OpencodeShellsPropTest do
   def precondition(state, {:call, _, :restart, [ns]}),
     do: state.open != %{} and Enum.all?(ns, &is_map_key(state.open, &1))
 
-  def precondition(state, {:call, _, :stop, []}), do: state.open != %{}
+  # While a command runs, so does OpenCode.
+  def precondition(state, {:call, _, name, _}) when name in [:goal, :stop],
+    do: state.open != %{}
 
   def next_state(state, _result, {:call, _, :leave, [n]}),
     do: %{state | open: Map.put(state.open, n, false), next: n + 1}
@@ -127,6 +132,7 @@ defmodule HalC2.OpencodeShellsPropTest do
 
   def next_state(state, _result, {:call, _, :finish, [ns, _]}), do: ended(state, ns)
   def next_state(state, _result, {:call, _, :restart, [ns]}), do: ended(state, ns)
+  def next_state(state, _result, {:call, _, :goal, [status]}), do: %{state | goal: status}
   def next_state(state, _result, {:call, _, :stop, []}), do: %{state | open: %{}}
 
   defp ended(state, ns) do
@@ -140,7 +146,7 @@ defmodule HalC2.OpencodeShellsPropTest do
 
   def postcondition(state, call, seen), do: shows?(next_state(state, nil, call), seen)
 
-  defp shows?(state, seen), do: seen == Map.take(state, [:open, :wakes])
+  defp shows?(state, seen), do: seen == Map.take(state, [:open, :wakes, :goal])
 
   # --- commands ------------------------------------------------------------------
 
@@ -158,9 +164,11 @@ defmodule HalC2.OpencodeShellsPropTest do
 
   # Its own command and `others` end before the turn does, seen by a look.
   def end_in_turn(n, marked, others) do
+    shell = id(n)
     prompt(n, [shell(n, process(n)), %{"waitFile" => "end #{n}"}])
-    await_until(fn -> is_map_key(open(), n) end)
-    if marked, do: {:ok, [_]} = ThreadRuntime.await_background(@tid, [id(n)], true)
+    # The command shows as running from its call on, and has its shell id once it is left.
+    await_until(fn -> match?({_, %{shells: %{running: %{^shell => _}}}}, runtime()) end)
+    if marked, do: {:ok, [_]} = ThreadRuntime.await_background(@tid, [shell], true)
     exits([n | others], false)
     look()
     File.write!(Path.join(fake(), "end #{n}"), "")
@@ -192,6 +200,16 @@ defmodule HalC2.OpencodeShellsPropTest do
     :ok = ThreadRuntime.adopt(@tid, Map.fetch!(Durable.survivors_peek(), @tid))
     look()
     settled()
+    seen()
+  end
+
+  def goal(status) do
+    {pid, %{conn: conn, session_id: session}} = runtime()
+    goal = status && %{"objective" => "Ship it", "status" => status}
+    update = %{"sessionUpdate" => "session_info_update", "_meta" => %{"opencode/goal" => goal}}
+    params = %{"sessionId" => session, "update" => update}
+    send(pid, {:json_rpc, conn, {:notification, "session/update", params}})
+    :sys.get_state(pid)
     seen()
   end
 
@@ -241,7 +259,10 @@ defmodule HalC2.OpencodeShellsPropTest do
     :sys.get_state(pid)
   end
 
-  defp seen, do: %{open: open(), wakes: wakes()}
+  defp seen, do: %{open: open(), wakes: wakes(), goal: shown_goal()}
+
+  defp shown_goal,
+    do: Enum.find_value(entities("provider-thread"), &get_in(&1, ["goal", "status"]))
 
   # The commands the thread shows running, and which of them it waits on.
   defp open do

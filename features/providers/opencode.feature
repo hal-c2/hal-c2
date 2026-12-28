@@ -1534,7 +1534,6 @@ Feature: OpenCode
     Then the question is shown and can be answered
 
   # Upstream #33758: OpenCode's own goals were not mirrored in the thread.
-  @backlog
   Scenario: OpenCode's goal shows in the thread
     When OpenCode sets a goal for the session
     Then the thread shows the goal and its state
