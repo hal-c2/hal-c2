@@ -61,6 +61,12 @@ interface Address extends Partial<SavedSession> {
 const tells = (error: unknown) =>
   !(error instanceof EnvironmentError) || error.problem !== "unreachable";
 
+const isPaired = (addresses: ReadonlyArray<Address>) =>
+  addresses.some((address) => address.pairedAt !== undefined);
+/** Whether another address can be added: this machine's own MC is reached without pairing, at one. */
+const extendable = (addresses: ReadonlyArray<Address>) =>
+  isPaired(addresses) && addresses.some((address) => address.environmentId !== undefined);
+
 export function createEnvironments(
   options: {
     /** The state and data dirs of the MC on this machine. */
@@ -118,7 +124,6 @@ export function createEnvironments(
           (address) => address.origin === at.origin || address.environmentId === at.environmentId,
         );
         const shown = (current && addresses.find((a) => a.origin === at.origin)) || addresses[0]!;
-        const paired = addresses.some((address) => address.pairedAt !== undefined);
         const route = routes.includes("thisMachine") ? "thisMachine" : routeOf(shown, ours);
         return {
           key,
@@ -127,8 +132,8 @@ export function createEnvironments(
           route,
           machine: addresses.find((address) => address.machine !== undefined)?.machine,
           current,
-          removable: !current && paired,
-          extendable: paired && addresses.some((address) => address.environmentId !== undefined),
+          removable: !current && isPaired(addresses),
+          extendable: extendable(addresses),
         };
       });
       const rank = (environment: KnownEnvironment) => (environment.route === "thisMachine" ? 0 : 1);
@@ -156,7 +161,13 @@ export function createEnvironments(
         pair,
         // An extendable environment is listed under its id.
         ...(addTo === undefined ? {} : { addTo }),
-        originsOf: (id) => (known().get(id) ?? []).map((address) => address.origin),
+        knownAt: (id) => {
+          const addresses = known().get(id) ?? [];
+          return {
+            origins: addresses.map((address) => address.origin),
+            extendable: extendable(addresses),
+          };
+        },
       }),
     remove: (key) =>
       forgetSessions(

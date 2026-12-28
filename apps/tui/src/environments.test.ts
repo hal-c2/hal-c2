@@ -349,6 +349,25 @@ describe("the known environments", () => {
     expect((await environments.reach("env-far")).origin).toBe(far.origin);
   });
 
+  it("says what can be done about a known environment's link: a machine never paired has no address to add", async () => {
+    const here = mc(HERE);
+    const { environments } = await known(await serveHere(here));
+    await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) });
+    const refusal = async (claimed: FakeMcOptions) =>
+      (await failure(environments.pair({ pairingUrl: linkTo(mc(claimed)) }))).message;
+    const extendable = async (label: string) =>
+      (await environments.list()).find((entry) => entry.label === label)!.extendable;
+
+    expect(await extendable("ai-beast")).toBe(true);
+    expect(await refusal(FORWARDED)).toContain("add this address to it in Settings → Environments");
+
+    expect(await extendable("Laptop")).toBe(false);
+    const own = await refusal(HERE);
+    expect(own).toContain(`already knows at ${here.origin}`);
+    expect(own).not.toContain("add this address");
+    expect(own).toContain("choose it in the list in Settings → Environments");
+  });
+
   it("does not add another environment's address to one", async () => {
     const { environments } = await known(await serveHere(mc(HERE)));
     const far = mc(FORWARDED);

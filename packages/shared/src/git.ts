@@ -98,11 +98,15 @@ export function deriveLocalBranchNameFromRemoteRef(branchName: string): string {
  * Refs already checked out in another worktree are reused. Otherwise the
  * current checkout is switched in place, except when leaving a secondary
  * worktree for the default ref, which returns to the main repository.
+ *
+ * `refName` is as listed from the project's own folder: the ref that is current there is
+ * the project's, wherever in its checkout the folder lies. Paths cannot tell, as a project
+ * may be a subfolder of its repository or a worktree inside another checkout of it.
  */
 export function resolveBranchSelectionTarget(input: {
   readonly activeProjectCwd: string;
   readonly activeWorktreePath: string | null;
-  readonly refName: Pick<VcsRef, "isDefault" | "worktreePath">;
+  readonly refName: Pick<VcsRef, "current" | "isDefault" | "worktreePath">;
 }): {
   readonly checkoutCwd: string;
   readonly nextWorktreePath: string | null;
@@ -111,14 +115,9 @@ export function resolveBranchSelectionTarget(input: {
   const { activeProjectCwd, activeWorktreePath, refName } = input;
 
   if (refName.worktreePath) {
-    // A project may be a subfolder of its repository: the checkout around it is its own.
-    const holdsProject =
-      activeProjectCwd === refName.worktreePath ||
-      (activeProjectCwd.startsWith(refName.worktreePath) &&
-        /[\\/]/.test(activeProjectCwd.charAt(refName.worktreePath.length)));
     return {
-      checkoutCwd: holdsProject ? activeProjectCwd : refName.worktreePath,
-      nextWorktreePath: holdsProject ? null : refName.worktreePath,
+      checkoutCwd: refName.current ? activeProjectCwd : refName.worktreePath,
+      nextWorktreePath: refName.current ? null : refName.worktreePath,
       reuseExistingWorktree: true,
     };
   }
