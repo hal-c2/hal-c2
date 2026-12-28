@@ -461,8 +461,9 @@ defmodule HalC2.CodexDelegatedSubagentTest do
 
   defp stream(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
 
-  # Wakes on the threads' own commits.
-  defp await(fun, thread \\ @tid, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+  # Wakes on the threads' own commits; on a busy machine a turn's git checkpoint alone can
+  # take 5 seconds.
+  defp await(fun, thread \\ @tid, deadline \\ System.monotonic_time(:millisecond) + 30_000) do
     case fun.() do
       result when result in [nil, false, []] ->
         receive do
