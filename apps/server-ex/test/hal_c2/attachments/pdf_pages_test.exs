@@ -51,6 +51,18 @@ defmodule HalC2.Attachments.PdfPagesTest do
     end
   end
 
+  # Read again from each word, this file would take minutes.
+  @tag timeout: 20_000
+  test "a file full of words that start no object is read once" do
+    words = :binary.copy(" obj", 256 * 1024)
+
+    assert PdfPages.count(String.replace(Pdf.bytes(1), "trailer", words <> "\ntrailer")) ==
+             {:ok, 1}
+
+    ended = words <> "\n9 0 obj\n<< >>\nendobj\n"
+    assert PdfPages.count(String.replace(Pdf.bytes(1), "trailer", ended <> "trailer")) == {:ok, 1}
+  end
+
   test "an object stream that expands past the limit is unknown" do
     bomb = :zlib.compress(:binary.copy(<<0>>, 40 * 1024 * 1024))
     assert byte_size(bomb) < 100_000

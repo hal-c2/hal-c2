@@ -36,21 +36,34 @@ defmodule HalC2.Attachments.PdfPages do
 
   defp has?(bytes, word), do: :binary.match(bytes, word) != :nomatch
 
-  # Every "<number> <generation> obj" from `at` on. What a stream holds is stepped over.
+  # Every "<number> <generation> obj" from `at` on. The word on its own is passed over
+  # before any end is looked for: a file full of them would be read again from each one.
   defp objects(bytes, at, seen) do
-    with {found, 4} <- match(bytes, " obj", at),
-         {stop, length} <- match(bytes, ["endobj", "stream"], found + 4) do
-      dict = binary_part(bytes, found + 4, stop - found - 4)
-      number = number(bytes, found)
+    case match(bytes, " obj", at) do
+      nil ->
+        seen
 
-      cond do
-        number == nil ->
-          objects(bytes, found + 4, seen)
+      {found, 4} ->
+        case number(bytes, found) do
+          nil -> objects(bytes, found + 4, seen)
+          number -> object_from(bytes, found + 4, number, seen)
+        end
+    end
+  end
 
-        binary_part(bytes, stop, length) == "endobj" ->
+  # The object whose content starts at `at`, then the rest. What a stream holds is stepped
+  # over.
+  defp object_from(bytes, at, number, seen) do
+    case match(bytes, ["endobj", "stream"], at) do
+      nil ->
+        seen
+
+      {stop, length} ->
+        dict = binary_part(bytes, at, stop - at)
+
+        if binary_part(bytes, stop, length) == "endobj" do
           objects(bytes, stop + length, object(seen, number, dict))
-
-        true ->
+        else
           {finish, 9} = match(bytes, "endstream", stop + length) || throw(:unknown)
           data = binary_part(bytes, stop + length, finish - stop - length)
 
@@ -58,9 +71,7 @@ defmodule HalC2.Attachments.PdfPages do
             if dict =~ ~r"/Type\s*/ObjStm\b", do: packed(seen, dict, data), else: seen
 
           objects(bytes, finish + 9, seen)
-      end
-    else
-      nil -> seen
+        end
     end
   end
 
