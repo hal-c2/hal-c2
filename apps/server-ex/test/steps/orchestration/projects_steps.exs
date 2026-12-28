@@ -10,7 +10,7 @@ defmodule HalC2.Steps.Orchestration.Projects do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
-  alias HalC2.Test.SlowGit
+  alias HalC2.Test.HeldCommand
 
   @old "2020-01-01T00:00:00.000Z"
 
@@ -910,7 +910,13 @@ defmodule HalC2.Steps.Orchestration.Projects do
       end
 
     World.put_app_env(:repository_lookup_ms, 50)
-    context = Map.put(context, :git_gate, SlowGit.hold(Mc.tmp_dir(context.mc, "slow-git")))
+
+    context =
+      Map.put(
+        context,
+        :git_gate,
+        HeldCommand.hold(Mc.tmp_dir(context.mc, "slow-git"), :git_command, "git", "--get-regexp")
+      )
 
     Enum.zip_reduce(ids, roots, context, fn id, root, context ->
       World.create_project(context, id, %{"projectId" => id, "workspaceRoot" => root})
@@ -949,7 +955,7 @@ defmodule HalC2.Steps.Orchestration.Projects do
           context
       end
 
-    SlowGit.release(context.git_gate)
+    HeldCommand.release(context.git_gate)
 
     for id <- Map.keys(context.projects) do
       key = "github.com/acme/#{id}"
@@ -962,9 +968,11 @@ defmodule HalC2.Steps.Orchestration.Projects do
 
   # What the MC does as it starts and as it loads new code.
   step "the MC is checking the repository again", context do
-    gate = SlowGit.hold(Mc.tmp_dir(context.mc, "slow-git"))
+    gate =
+      HeldCommand.hold(Mc.tmp_dir(context.mc, "slow-git"), :git_command, "git", "--get-regexp")
+
     checking = Task.async(&HalC2.Projects.identify_repositories/0)
-    Map.merge(context, %{git_held: SlowGit.await_held(gate), checking: checking})
+    Map.merge(context, %{git_held: HeldCommand.await_held(gate), checking: checking})
   end
 
   step "project {string} is still a checkout of {string}", %{args: [id, key]} = context do
@@ -978,7 +986,7 @@ defmodule HalC2.Steps.Orchestration.Projects do
       Mc.tmp_dir(context.mc, "git")
     )
 
-    :ok = :file.close(context.git_held)
+    HeldCommand.let_go(context.git_held)
     Task.await(context.checking, HalC2.Test.Wait.ms())
     assert known.() == key
     context

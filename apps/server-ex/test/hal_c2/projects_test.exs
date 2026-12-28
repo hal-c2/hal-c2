@@ -2,7 +2,7 @@ defmodule HalC2.ProjectsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Projects
-  alias HalC2.Test.SlowGit
+  alias HalC2.Test.HeldCommand
 
   @moduletag :tmp_dir
 
@@ -600,14 +600,14 @@ defmodule HalC2.ProjectsTest do
       end
 
     HalC2.Test.Mc.World.put_app_env(:repository_lookup_ms, 100)
-    gate = SlowGit.hold(dir)
+    gate = HeldCommand.hold(dir, :git_command, "git", "--get-regexp")
     assert {:ok, project} = create("p1", shop)
     refute Map.has_key?(project, "repositoryIdentity")
     open(gate)
     assert identity("p1")["canonicalKey"] == "github.com/acme/shop"
 
     # Named its own folder again it keeps what it had; in another, that is not its own.
-    gate = SlowGit.hold(dir)
+    gate = HeldCommand.hold(dir, :git_command, "git", "--get-regexp")
     update = %{"type" => "project.update", "projectId" => "p1"}
     assert {:ok, project} = Projects.mutate(Map.put(update, "workspaceRoot", shop))
     assert project["repositoryIdentity"]["canonicalKey"] == "github.com/acme/shop"
@@ -620,7 +620,7 @@ defmodule HalC2.ProjectsTest do
   # Lets the held gits go on and waits for the lookups they are of.
   defp open(gate) do
     lookups = for pid <- Task.Supervisor.children(HalC2.Streams.Tasks), do: Process.monitor(pid)
-    SlowGit.release(gate)
+    HeldCommand.release(gate)
     for ref <- lookups, do: assert_receive({:DOWN, ^ref, _, _, _}, HalC2.Test.Wait.ms())
   end
 
