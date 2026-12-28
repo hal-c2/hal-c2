@@ -1230,12 +1230,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp unrecorded(_state, _run), do: nil
 
   defp finish_active(state, status, failure, at) do
-    # A run the user stopped, or one whose provider turn failed, keeps what it changed,
-    # as a stopped one nothing drove does (`stopped_checkpoint/4`): its checkpoint and
-    # baselines are its own, captured before the run ends and so before the next run
-    # can start. It is no turn, but the next turn's own diff starts from it.
+    # A run the user or its agent stopped, or one whose provider turn failed, keeps what
+    # it changed, as a stopped one nothing drove does (`stopped_checkpoint/4`): its
+    # checkpoint and baselines are its own, captured before the run ends and so before the
+    # next run can start. It is no turn, but the next turn's own diff starts from it.
     checkpoint =
-      if status in ["completed", "interrupted", "failed"],
+      if status in ["completed", "interrupted", "cancelled", "failed"],
         do:
           HalC2.Traces.span("checkpoint.capture", trace_attributes(state), fn ->
             capture_checkpoint(state.turn, at)
@@ -1603,8 +1603,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
     TurnWatch.release(ids.run)
-    # A command the run left running has no more output to show.
-    CommandTail.drop_thread(state.thread_id)
+    # A command the run left running has no more output to show, unless it is Claude's
+    # background work.
+    background = for {_, %{item: %{id: id}}} <- Map.get(state, :work, %{}), do: id
+    CommandTail.drop_thread(state.thread_id, background)
 
     # The turn may have changed the checkout; clients watching it see the result.
     if cwd = state.turn.cwd do

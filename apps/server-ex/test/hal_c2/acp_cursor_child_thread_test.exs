@@ -166,4 +166,38 @@ defmodule HalC2.Acp.CursorChildThreadTest do
              |> Enum.filter(&(&1["type"] == "assistant_message"))
              |> Enum.map(& &1["text"])
   end
+
+  # Regression: a subagent's call kept no image its tool returned.
+  test "an image a child's tool returned is one of the call's attachments, saved once", %{
+    state: state
+  } do
+    data = Base.encode64(<<137, 80, 78, 71, 13, 10, 26, 10, 1>>)
+
+    returned = [
+      %{"type" => "content", "content" => %{"type" => "text", "text" => "The page."}},
+      %{
+        "type" => "content",
+        "content" => %{"type" => "image", "mimeType" => "image/png", "data" => data}
+      }
+    ]
+
+    call = %{"sessionUpdate" => "tool_call_update", "toolCallId" => "c1", "kind" => "other"}
+
+    state =
+      state
+      |> update(%{call | "sessionUpdate" => "tool_call"} |> Map.put("title", "browser_capture"))
+      |> update(Map.put(call, "content", returned))
+
+    tools = &Enum.filter(items(&1), fn item -> item["type"] == "dynamic_tool" end)
+    assert [%{"attachments" => [%{"id" => id}] = saved}] = tools.(state)
+    assert File.read!(HalC2.Attachments.path(%{"id" => id})) == Base.decode64!(data)
+
+    # The update that ends the call says it all again, or leaves it out.
+    state = update(state, call |> Map.put("content", returned) |> Map.put("status", "completed"))
+    assert [%{"attachments" => ^saved, "status" => "completed"} = item] = tools.(state)
+    refute JSON.encode!(item) =~ data
+
+    assert [%{"attachments" => ^saved}] =
+             tools.(update(state, Map.put(call, "status", "completed")))
+  end
 end

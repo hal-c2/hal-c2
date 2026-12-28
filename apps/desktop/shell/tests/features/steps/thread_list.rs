@@ -58,7 +58,7 @@ struct StatusSubject(String);
 
 /// A row the row-lines steps draw on its own.
 #[derive(Default)]
-struct RowItem(Value);
+pub(super) struct RowItem(pub(super) Value);
 
 /// The titles of the active section, top first.
 fn active_titles(world: &World) -> Vec<String> {
@@ -89,7 +89,7 @@ fn thread_list(world: &mut World) -> Outcome<Brick> {
     Ok(brick)
 }
 
-fn list_rows(brick: &Brick, world: &World) -> Vec<Value> {
+pub(super) fn list_rows(brick: &Brick, world: &World) -> Vec<Value> {
     let Some(root) = brick.root(world) else {
         return Vec::new();
     };
@@ -100,7 +100,12 @@ fn list_rows(brick: &Brick, world: &World) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn number(brick: &Brick, world: &World, item: ljos::prelude::ObjectId, name: &str) -> f64 {
+pub(super) fn number(
+    brick: &Brick,
+    world: &World,
+    item: ljos::prelude::ObjectId,
+    name: &str,
+) -> f64 {
     let value = brick.read(world, item, name);
     hal_c2_shell::json::from_value(world.engine(), &value)
         .as_f64()
@@ -109,7 +114,7 @@ fn number(brick: &Brick, world: &World, item: ljos::prelude::ObjectId, name: &st
 
 /// Where the row's top is in the list's view, or -1 when it is not wholly
 /// in it (or not drawn).
-fn row_top(brick: &Brick, world: &World, key: &str) -> Outcome<f64> {
+pub(super) fn row_top(brick: &Brick, world: &World, key: &str) -> Outcome<f64> {
     let list = brick.item(world, "list")?;
     if !brick.flag(world, list, "visible") {
         return Ok(-1.0);
@@ -171,7 +176,7 @@ fn has_thread(world: &World, title: &str) -> bool {
         .any(|row| text(&row["title"]) == title)
 }
 
-fn first_project(world: &World) -> String {
+pub(super) fn first_project(world: &World) -> String {
     world.mc.projects.keys().next().cloned().unwrap_or_default()
 }
 
@@ -273,7 +278,7 @@ fn active_projects(world: &World) -> BTreeSet<String> {
         .collect()
 }
 
-fn titles_of(world: &World, section: &str) -> Vec<String> {
+pub(super) fn titles_of(world: &World, section: &str) -> Vec<String> {
     sidebar(world)[section]
         .as_array()
         .into_iter()
@@ -329,7 +334,7 @@ fn expect_word(world: &mut World, key: &str, word: &str) -> Outcome {
     Ok(())
 }
 
-fn set_state(row: &mut Map<String, Value>, now: DateTime<Utc>, state: &str) {
+pub(super) fn set_state(row: &mut Map<String, Value>, now: DateTime<Utc>, state: &str) {
     let run = |row: &mut Map<String, Value>, status: &str| {
         row.insert("latestRunId".into(), json!("r1"));
         row.insert("status".into(), json!(status));
@@ -885,6 +890,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} is snoozed until tomorrow"), |world, c, _| {
+        ensure_thread(world, &c[0], "")?;
         snooze_until_tomorrow(world, &c[0])
     });
     steps.step(

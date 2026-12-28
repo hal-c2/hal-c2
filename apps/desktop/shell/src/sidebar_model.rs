@@ -439,11 +439,17 @@ pub fn working(thread: &Thread) -> bool {
 /// settles it.
 pub const WORKING_EXIT_GRACE_MS: i64 = 2000;
 
+/// A run last seen going that ended this long ago ended while the app was
+/// not looking, so its thread leaves the section at once. Well over the
+/// grace, as the time is the MC's clock and not this machine's.
+const WORKING_EXIT_STALE_MS: i64 = 60_000;
+
 /// The Working section's placement on this device (upstream's
 /// createInboxReturnTracker): observe() every list of threads the sidebar
 /// is built from. A thread that stops working stays in the section for
 /// [`WORKING_EXIT_GRACE_MS`], unless it asks for something, fails, or the
-/// user or the MC moves it (pins, snoozes, settles, archives); when it
+/// user or the MC moves it (pins, snoozes, settles, archives), or its run
+/// ended over a minute ago, while the app was closed or cut off; when it
 /// leaves, the time is its return to the inbox. Threads not observed
 /// since are forgotten.
 #[derive(Clone, Debug, Default)]
@@ -458,6 +464,8 @@ pub struct WorkingTracker {
 #[derive(Clone, Debug, Default)]
 struct WorkingState {
     working: bool,
+    /// Its run was going, rather than background work a run left behind.
+    running: bool,
     deadline: Option<i64>,
     /// Where the thread was placed while it worked; a change is a move.
     placement: Option<String>,
@@ -511,7 +519,14 @@ impl WorkingTracker {
                 || thread.pinned_at.is_some()
                 || thread.settled_override.as_deref() == Some("settled")
                 || effective_snoozed(thread, now_ms);
-            let deadline = if !actual && was_working && !actionable && !moved && !excluded {
+            let stale = previous.as_ref().is_some_and(|p| p.running)
+                && thread
+                    .latest_run
+                    .as_ref()
+                    .and_then(|r| parse(&r.completed_at))
+                    .is_some_and(|at| now_ms - at > WORKING_EXIT_STALE_MS);
+            let held = !actionable && !moved && !excluded && !stale;
+            let deadline = if !actual && was_working && held {
                 Some(
                     previous
                         .as_ref()
@@ -531,6 +546,10 @@ impl WorkingTracker {
                     key.clone(),
                     WorkingState {
                         working: true,
+                        running: thread
+                            .runtime
+                            .as_ref()
+                            .is_some_and(|r| active_run_status(&r.status)),
                         deadline,
                         placement: Some(placement),
                     },
@@ -1136,9 +1155,18 @@ fn first_timestamp(first: Option<&str>, second: &str) -> f64 {
     parse_iso(first).map_or_else(|| timestamp(second), |ms| ms as f64)
 }
 
+/// When the user last wrote in the thread, or when it was made if they never
+/// did. A message an agent posts moves no thread; an MC that does not say
+/// which messages the user typed leaves the latest one.
 fn thread_sort_timestamp(thread: &Thread, sort_order: &str) -> f64 {
     if sort_order == "created_at" {
         return first_timestamp(Some(&thread.created_at), &thread.updated_at);
+    }
+    match &thread.latest_user_authored_message_at {
+        Some(Some(at)) => return first_timestamp(Some(at), &thread.created_at),
+        // The MC says the user typed nothing here, whatever agents posted.
+        Some(None) => return first_timestamp(Some(&thread.created_at), &thread.updated_at),
+        None => {}
     }
     if let Some(ms) = parse(&thread.latest_user_message_at) {
         return ms as f64;
@@ -1341,7 +1369,7 @@ pub fn group_projects(
     if settings.sort_order != "manual" {
         let mut with_threads = HashSet::new();
         for thread in threads {
-            if thread.archived_at.is_some() {
+            if thread.archived_at.is_some() || thread.subagent {
                 continue;
             }
             let Some(&index) = index_by_project_key.get(&thread.project_key()) else {
@@ -1371,7 +1399,10 @@ pub fn group_projects(
 /// the shell sees in "updated_at" order, whatever order the sidebar is set to.
 pub fn most_recent_project(projects: &[Project], threads: &[Thread]) -> Option<Project> {
     let mut latest: HashMap<String, f64> = HashMap::new();
-    for thread in threads.iter().filter(|t| t.archived_at.is_none()) {
+    for thread in threads
+        .iter()
+        .filter(|t| t.archived_at.is_none() && !t.subagent)
+    {
         let at = thread_sort_timestamp(thread, "updated_at");
         latest
             .entry(thread.project_key())

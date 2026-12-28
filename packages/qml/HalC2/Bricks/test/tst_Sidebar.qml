@@ -92,6 +92,31 @@ Item {
             verify(row.y + row.height <= list.contentY + list.height + 0.5, "the row is cut at the bottom");
         }
 
+        // Rows that come in above it, or a scroll, leave the open thread out of
+        // view: Tab into the list put the cursor there, and showed nothing.
+        function test_the_cursor_is_in_view_when_the_keyboard_comes_to_the_list() {
+            Shell.state = Object.assign({}, Shell.state, {
+                sidebar: test.sidebarState("t30")
+            });
+            const sidebar = createTemporaryObject(sidebarComponent, test, {
+                height: 700
+            });
+            const list = findChild(sidebar, "list");
+            tryVerify(() => list.contentY > 0);
+            wait(50);
+            list.positionViewAtBeginning();
+            verify(list.itemAtIndex(30) === null, "the open thread is still in view");
+
+            list.forceActiveFocus(Qt.TabFocusReason);
+
+            compare(list.cursorKey, sidebar.rows[30].rowKey);
+            tryVerify(() => list.itemAtIndex(30) !== null);
+            const row = list.itemAtIndex(30);
+            verify(row.focused, "the row does not show the cursor");
+            verify(row.y >= list.contentY - 0.5, "the row is cut at the top");
+            verify(row.y + row.height <= list.contentY + list.height + 0.5, "the row is cut at the bottom");
+        }
+
         function test_every_button_is_in_the_sidebar_data() {
             return [
                 {

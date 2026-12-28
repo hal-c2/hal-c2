@@ -270,6 +270,99 @@ fn the_tally_counts_as_working_what_the_working_section_lists() {
     }
 }
 
+// A run that ended while the app was closed held its thread in the section
+// for the grace on launch. Background work that ends long after its run does
+// keep the grace: the agent's next run follows it.
+#[test]
+fn a_run_that_ended_unseen_leaves_the_working_section_at_once() {
+    let thread = |extra: Value| [thread_from_row("e", &with(row("t"), extra))];
+    let ended = json!({"latestRunId": "r", "status": "idle",
+                       "latestRunCompletedAt": "2026-09-23T08:58:50Z"});
+    let running = json!({"latestRunId": "r", "activeRunId": "r", "status": "running"});
+    let mut waiting = ended.clone();
+    waiting["pendingBackgroundTasks"] = json!([{"id": "b"}]);
+    for (before, still_working) in [(running, false), (waiting, true)] {
+        let mut tracker = WorkingTracker::default();
+        let (before, after) = (thread(before), thread(ended.clone()));
+        tracker.observe(&before, now());
+        assert!(tracker.is_working(&before[0]));
+        tracker.observe(&after, now() + 1);
+        assert_eq!(tracker.is_working(&after[0]), still_working);
+    }
+}
+
+// A message an agent posts carries the user role; it moved its thread's
+// project up as though the user had written. A provider's own subagent
+// thread moved it too.
+#[test]
+fn only_what_the_user_wrote_moves_a_project_up() {
+    let projects = [("p1", "One", "/one"), ("p2", "Two", "/two")].map(|(id, title, root)| {
+        project_from_row(
+            "e",
+            json!({"id": id, "title": title, "workspaceRoot": root, "updatedAt": AT})
+                .as_object()
+                .unwrap(),
+        )
+    });
+    let thread = |id: &str, project: &str, extra: Value| {
+        thread_from_row(
+            "e",
+            &with(with(row(id), json!({"projectId": project})), extra),
+        )
+    };
+    let first = thread(
+        "t1",
+        "p1",
+        json!({"latestUserAuthoredMessageAt": "2026-09-23T08:30:00Z"}),
+    );
+    let early = json!({"createdAt": "2026-09-20T00:00:00Z", "updatedAt": "2026-09-23T08:59:00Z",
+                       "latestUserMessageAt": "2026-09-23T08:59:00Z"});
+    let order = |threads: &[Thread]| {
+        let groups = group_projects(&projects, &GroupingSettings::default(), "", threads);
+        assert_eq!(
+            groups[0].key,
+            format!(
+                "e:{}",
+                most_recent_project(&projects, threads)
+                    .unwrap()
+                    .workspace_root
+            )
+        );
+        groups[0].key.clone()
+    };
+    for (extra, top) in [
+        (
+            json!({"latestUserAuthoredMessageAt": "2026-09-23T08:10:00Z"}),
+            "e:/one",
+        ),
+        (json!({"latestUserAuthoredMessageAt": null}), "e:/one"),
+        (
+            json!({"latestUserAuthoredMessageAt": "2026-09-23T08:59:00Z"}),
+            "e:/two",
+        ),
+        // An MC that does not say which messages the user typed.
+        (json!({}), "e:/two"),
+    ] {
+        let second = thread(
+            "t2",
+            "p2",
+            with(early.as_object().unwrap().clone(), extra).into(),
+        );
+        assert_eq!(order(&[first.clone(), second]), top);
+    }
+    let own = thread(
+        "t2",
+        "p2",
+        json!({"latestUserAuthoredMessageAt": "2026-09-23T08:10:00Z"}),
+    );
+    let subagent = thread(
+        "t3",
+        "p2",
+        json!({"latestUserMessageAt": AT, "lineage": {"relationshipToParent": "subagent"}}),
+    );
+    assert_eq!(order(&[first, own, subagent]), "e:/one");
+}
+
 #[test]
 fn completed_is_unread_only_after_a_visit_before_it() {
     let base = json!({"latestRunId": "r", "latestRunCompletedAt": "2026-09-23T08:00:00Z"});
@@ -1343,6 +1436,8 @@ mod working_tracker {
     #[derive(Default)]
     struct Reference {
         states: HashMap<String, (bool, Option<i64>, Option<String>)>,
+        /// The runs going when last observed.
+        running: HashSet<String>,
         returns: HashMap<String, i64>,
     }
 
@@ -1380,13 +1475,29 @@ mod working_tracker {
                 let excluded = thread.archived_at.is_some()
                     || thread.pinned_at.is_some()
                     || effective_snoozed(thread, now_ms);
+                let was_running = self.running.remove(&key);
+                if thread
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.status == "running")
+                {
+                    self.running.insert(key.clone());
+                }
+                let stale = was_running
+                    && thread
+                        .latest_run
+                        .as_ref()
+                        .and_then(|r| parse(&r.completed_at))
+                        .is_some_and(|at| at < now_ms - 60_000);
                 let deadline =
-                    (!actual && was_working && !actionable && !moved && !excluded).then(|| {
-                        previous
-                            .as_ref()
-                            .and_then(|p| p.1)
-                            .unwrap_or(now_ms + WORKING_EXIT_GRACE_MS)
-                    });
+                    (!actual && was_working && !actionable && !moved && !excluded && !stale).then(
+                        || {
+                            previous
+                                .as_ref()
+                                .and_then(|p| p.1)
+                                .unwrap_or(now_ms + WORKING_EXIT_GRACE_MS)
+                        },
+                    );
                 let still_working = actual || deadline.is_some_and(|d| d > now_ms);
                 if was_working && !still_working {
                     self.returns.insert(key.clone(), now_ms);
@@ -1396,6 +1507,7 @@ mod working_tracker {
                     .insert(key, (still_working, deadline, placement));
             }
             self.states.retain(|key, _| present.contains(key));
+            self.running.retain(|key| present.contains(key));
             self.returns.retain(|key, _| present.contains(key));
         }
 
@@ -1406,14 +1518,15 @@ mod working_tracker {
         }
     }
 
-    /// Of four threads, the ones in a list and how each is: busy, asking,
-    /// failed, pinned, and its place among the active ones.
+    /// Of four threads, the ones in a list and how each is: with background
+    /// work, asking, its run (failed, going, ended now or long ago), pinned,
+    /// and its place among the active ones.
     fn threads() -> impl Strategy<Value = Vec<Thread>> {
         prop::collection::vec(
             (
                 any::<bool>(),
                 any::<bool>(),
-                any::<bool>(),
+                prop::sample::select(vec!["", "failed", "running", "ended", "ended long ago"]),
                 any::<bool>(),
                 prop::option::of(prop::sample::select(vec!["a", "b"])),
             ),
@@ -1426,15 +1539,28 @@ mod working_tracker {
                 .zip(listed)
                 .enumerate()
                 .filter(|(_, (_, listed))| *listed)
-                .map(|(i, ((busy, asking, failed, pinned, order), _))| Thread {
+                .map(|(i, ((busy, asking, run, pinned, order), _))| Thread {
                     environment_id: "e".into(),
                     id: format!("t{i}"),
                     created_at: AT.into(),
                     listed: true,
                     pending_background_tasks: usize::from(busy),
                     has_pending_approvals: asking,
-                    latest_run: failed.then(|| RunSummary {
-                        status: "failed".into(),
+                    runtime: (run == "running").then(|| RuntimeSummary {
+                        status: "running".into(),
+                        ..Default::default()
+                    }),
+                    latest_run: (!run.is_empty()).then(|| RunSummary {
+                        status: if run.starts_with("ended") {
+                            "completed".into()
+                        } else {
+                            run.into()
+                        },
+                        completed_at: match run {
+                            "ended" => Some(AT.to_owned()),
+                            "ended long ago" => Some("2026-09-23T08:00:00Z".to_owned()),
+                            _ => None,
+                        },
                         ..Default::default()
                     }),
                     pinned_at: pinned.then(|| AT.to_owned()),
