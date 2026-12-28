@@ -261,14 +261,72 @@ Feature: GitHub Markdown in a page
         | paragraph   | Ship it.               | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
         | details_end | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
 
-    # Until a client draws these kinds, each shows what the MC writes around its text, and
-    # the text stays editable as before; a checklist item keeps its tick, which stands for
-    # `- [ ]`. A list item's marker is drawn with its text, after the indent that nests it, so
-    # its line reads as the MC writes it too.
+    # Until the clients draw these kinds, each shows what the MC writes around its text, and
+    # the text stays editable as before; a checklist item keeps its tick and a callout its
+    # tint, which stand for `- [ ]` and `> `. A list item's marker is drawn with its text,
+    # after the indent that nests it, so its line reads as the MC writes it too.
     # https://github.com/hal-c2/hal-c2/issues/869
     # https://github.com/hal-c2/hal-c2/issues/877
-    @shared
+    @desktop @mobile
     Scenario: Blocks the clients do not draw yet are shown as the MC writes them
+      Given the page "Plan" holds the blocks:
+        | kind        | text                   | depth | start | checked | alert   | label | language | fence | url                          | marker                  |
+        | numbered    | Release                | -     | 3     | false   | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Ship                   | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | bullet      | Tag                    | 1     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Notes                  | 2     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Docs                   | 2     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | checklist   | Changelog              | 3     | -     | true    | -       | -     | -        | -     | -                            | -                       |
+        | numbered    | Announce               | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | callout     | Ship on a weekday.     | -     | -     | false   | warning | -     | -        | -     | -                            | -                       |
+        | divider     | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | paragraph   | Read the notes.[^wiki] | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | footnote    | Kept in the wiki.      | -     | -     | false   | -       | wiki  | -        | -     | -                            | -                       |
+        | details     | Steps                  | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | paragraph   | Tag it.                | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | details_end | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | code        | E = mc^2               | -     | -     | false   | -       | -     | math     | $$    | -                            | -                       |
+        | code        | a^2 + b^2 = c^2        | -     | -     | false   | -       | -     | math     | -     | -                            | -                       |
+        | image       | Logo                   | -     | -     | false   | -       | -     | -        | -     | https://example.com/logo.png | -                       |
+        | divider     | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | ***                     |
+        | details     | More                   | -     | -     | false   | -       | -     | -        | -     | -                            | <details open><summary> |
+        | paragraph   | Ship it.               | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+        | details_end | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
+      When the user opens "Plan"
+      Then each block is shown as this Markdown, line for line:
+        """
+        3. Release
+        4. Ship
+           - Tag
+             1. Notes
+             2. Docs
+                - [x] Changelog
+        5. Announce
+        > [!WARNING]
+        > Ship on a weekday.
+        ---
+        Read the notes.[^wiki]
+        [^wiki]: Kept in the wiki.
+        <details>
+        <summary>Steps</summary>
+        Tag it.
+        </details>
+        $$
+        E = mc^2
+        $$
+        ```math
+        a^2 + b^2 = c^2
+        ```
+        ![Logo](https://example.com/logo.png)
+        ***
+        <details open><summary>More</summary>
+        Ship it.
+        </details>
+        """
+
+    # The terminal draws alerts, dividers and collapsed sections itself: see their own rules.
+    @tui
+    Scenario: Blocks the terminal does not draw yet are shown as the MC writes them
       Given the page "Plan" holds the blocks:
         | kind        | text                   | depth | start | checked | alert   | label | language | fence | url                          | marker                  |
         | numbered    | Release                | -     | 3     | false   | -       | -     | -        | -     | -                            | -                       |
@@ -302,38 +360,6 @@ Feature: GitHub Markdown in a page
         a^2 + b^2 = c^2
         ```
         ![Logo](https://example.com/logo.png)
-        """
-
-    # The terminal draws these (see their own rules); a callout's tint stands for `> `.
-    # https://github.com/hal-c2/hal-c2/issues/869
-    # https://github.com/hal-c2/hal-c2/issues/877
-    @desktop @mobile
-    Scenario: Alerts, dividers and collapsed sections are shown as the MC writes them
-      Given the page "Plan" holds the blocks:
-        | kind        | text                   | depth | start | checked | alert   | label | language | fence | url                          | marker                  |
-        | callout     | Ship on a weekday.     | -     | -     | false   | warning | -     | -        | -     | -                            | -                       |
-        | divider     | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
-        | details     | Steps                  | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
-        | paragraph   | Tag it.                | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
-        | details_end | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
-        | divider     | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | ***                     |
-        | details     | More                   | -     | -     | false   | -       | -     | -        | -     | -                            | <details open><summary> |
-        | paragraph   | Ship it.               | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
-        | details_end | -                      | -     | -     | false   | -       | -     | -        | -     | -                            | -                       |
-      When the user opens "Plan"
-      Then each block is shown as this Markdown, line for line:
-        """
-        > [!WARNING]
-        > Ship on a weekday.
-        ---
-        <details>
-        <summary>Steps</summary>
-        Tag it.
-        </details>
-        ***
-        <details open><summary>More</summary>
-        Ship it.
-        </details>
         """
 
   Rule: Headings
