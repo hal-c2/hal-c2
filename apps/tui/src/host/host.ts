@@ -1399,6 +1399,7 @@ export function createHost(options: HostOptions): Host {
     appVersion: options.appVersion ?? null,
     after,
     usageView: options.usageView ?? memoryUsageView(),
+    connected: () => connectionPhase === "connected",
     diagrams,
     serverUpdated: () => updateNotice.check(),
     // An action runs in the open thread's workspace, so only for a thread of its project.
