@@ -84,7 +84,6 @@ defmodule HalC2.DurableScopesProofTest do
         "the SIGTERM ahead of the mark sweep's kill, where no scope holds the program",
       "HalC2.Subprocess.Orphans.dir/0" => @fallback,
       "HalC2.Subprocess.Orphans.descendants/2" => @macos_jobs,
-      "HalC2.Subprocess.Orphans.end_started/1" => @macos_jobs,
       "HalC2.Subprocess.Orphans.end_started/2" => @macos_jobs,
       "HalC2.Subprocess.Orphans.parse_ps_table/1" => @macos_jobs,
       "HalC2.Subprocess.Orphans.started_by/1" => @macos_jobs,
