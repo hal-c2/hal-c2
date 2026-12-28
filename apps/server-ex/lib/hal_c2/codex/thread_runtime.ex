@@ -6497,30 +6497,45 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp spawned(state, %{"tool" => "spawnAgent", "id" => id} = item) do
-    known = Map.get(state, :subagents, %{})
+    model = if(item["model"] in [nil, ""], do: nil, else: item["model"])
+    receivers = Enum.filter(item["receiverThreadIds"] || [], &is_binary/1)
+    known = state |> Map.get(:subagents, %{}) |> named_model(receivers, model)
 
     subagents =
-      for thread <- item["receiverThreadIds"] || [],
-          is_binary(thread) and not is_map_key(known, thread),
-          into: known do
+      for thread <- receivers, not is_map_key(known, thread), into: known do
         sub =
           HalC2.Orchestration.NativeSubagent.start(state.turn.ids, "#{id}:#{thread}", %{
             "id" => thread,
             "prompt" => item["prompt"] || "",
             "title" => nil,
-            "model" => if(item["model"] in [nil, ""], do: nil, else: item["model"]),
+            "model" => model,
             # Codex names each subagent's own effort; none named is none, not the parent's.
             "reasoningEffort" =>
               if(item["reasoningEffort"] in [nil, ""], do: nil, else: item["reasoningEffort"])
           })
 
-        {thread, %{sub: sub, done: false, origin_run_id: state.turn.ids.run, mcp_calls: %{}}}
+        entry = %{sub: sub, done: false, origin_run_id: state.turn.ids.run, mcp_calls: %{}}
+        {thread, if(model, do: entry, else: Map.put(entry, :model_unknown, true))}
       end
 
     Map.put(state, :subagents, subagents)
   end
 
   defp spawned(state, _item), do: Map.put_new(state, :subagents, %{})
+
+  # Codex can start a subagent before it says which model runs it: the spawn's later
+  # report names it. A report without one leaves what is known.
+  defp named_model(subagents, _receivers, nil), do: subagents
+
+  defp named_model(subagents, receivers, model) do
+    for thread <- receivers,
+        %{model_unknown: true} = entry <- [subagents[thread]],
+        reduce: subagents do
+      subagents ->
+        HalC2.Orchestration.NativeSubagent.reported(entry.sub, %{"model" => model})
+        Map.put(subagents, thread, Map.delete(entry, :model_unknown))
+    end
+  end
 
   @agent_status %{
     "pendingInit" => "pending",

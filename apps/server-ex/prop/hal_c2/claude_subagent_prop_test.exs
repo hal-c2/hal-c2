@@ -25,6 +25,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   is a subagent's (`ThreadRuntime.subagent_tool?/2`, which refuses it `delegate_task`)
   exactly while the subagent that made it runs, never Claude's own.
 
+  A launch names no model. The first message a subagent sends that names one is what it
+  runs on from then on, whatever its later ones say or leave out.
+
   A subagent's command left open ends as its result says; once the user presses Stop,
   a result marked "user-rejected" ends it interrupted. A subagent that ends after the
   Stop (its own call's result, marked or not, or the turn's end) cuts the commands it
@@ -244,6 +247,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
   #   streaming, or nil; commands: how many commands the parent ran;
   # agents: name -> %{done: whether its tool result came, said: its texts in order,
   #   run_said: those since it last started or resumed, commands: how many it ran,
+  #   model: the first model a message of its named, or nil;
   #   background: whether Claude resumed it after it completed, or a steer moved it to the
   #   background, so its task's notification, not its call's result, ends it};
   #   calls: the id of each tool call left waiting -> the
@@ -333,6 +337,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
           {4, {:call, __MODULE__, :agent_says, [oneof(running), n, boolean()]}},
           {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
+          {2, {:call, __MODULE__, :agent_replies_on, [oneof(running), n, model()]}},
           {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_opens, [oneof(running), n]}},
           {1, {:call, __MODULE__, :fork_note, [oneof(running)]}}
@@ -386,6 +391,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> frequency()
   end
 
+  defp model, do: oneof(["claude-haiku-4-5", "claude-opus-4-6", "<synthetic>"])
+
   # A diff placed in the file, of a new file, none (a subagent's), or a refused edit.
   defp edit_end, do: oneof([:placed, :created, :unplaced, :refused])
 
@@ -428,7 +435,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
     do: match?(%{status: "completed"}, agents[a])
 
   def precondition(%{agents: agents}, {:call, _, name, [a | _]})
-      when name in [:agent_streams, :agent_runs, :agent_calls, :agent_opens, :fork_note],
+      when name in [
+             :agent_streams,
+             :agent_runs,
+             :agent_replies_on,
+             :agent_calls,
+             :agent_opens,
+             :fork_note
+           ],
       do: match?(%{done: false}, agents[a])
 
   def precondition(%{agents: agents, open: open}, {:call, _, :replay_start, [a]}),
@@ -494,6 +508,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
         said: [],
         run_said: [],
         commands: 0,
+        model: nil,
         status: "running",
         background: false
       })
@@ -549,6 +564,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   defp step(state, {_, _, _, [a, _]}, :agent_runs),
     do: update_in(state.agents[a].commands, &(&1 + 1))
+
+  defp step(state, {_, _, _, [a, n, model]}, :agent_replies_on) do
+    named = if model != "<synthetic>", do: model
+
+    state
+    |> step({:call, __MODULE__, :agent_says, [a, n, false]}, :agent_says)
+    |> update_in([:agents, a, :model], &(&1 || named))
+  end
 
   defp step(state, {_, _, _, [n]}, :parent_calls), do: put_in(state.calls["call-#{n}"], :parent)
   defp step(state, {_, _, _, [a, n]}, :agent_calls), do: put_in(state.calls["call-#{n}"], a)
@@ -663,6 +686,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
              prompt: "Do #{a}",
              said: agent.said,
              commands: agent.commands,
+             model: agent.model,
              status: agent.status,
              opens: opens
            }}
@@ -956,6 +980,12 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def agent_says(a, n, thinks),
     do: says(Enum.map(blocks("s#{n}", "S#{n}", thinks), &under(a, &1)))
 
+  # A message that names the model it came from, as Claude's do.
+  def agent_replies_on(a, n, model) do
+    said = put_in(assistant("s#{n}", [text("S#{n}")])["message"]["model"], model)
+    says([under(a, said)])
+  end
+
   def agent_streams(a, n) do
     says(
       Enum.map(
@@ -1081,6 +1111,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
            prompt: prompt,
            said: Enum.map(said, &elem(&1, 1)),
            commands: Enum.count(child_items, &(&1["type"] == "command_execution")),
+           model: sub["model"],
            status: sub["status"],
            opens:
              for(

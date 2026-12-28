@@ -60,6 +60,35 @@ defmodule HalC2.CodexDelegatedSubagentTest do
     assert_settled(pid)
   end
 
+  # Codex can say which model runs a subagent only once it has started it.
+  test "a subagent spawned without a model shows the one a later report names", %{work: work} do
+    delegated(work)
+    {pid, runtime} = running_turn()
+    native = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+
+    reports = fn event, item ->
+      notify(pid, runtime, "item/#{event}", Map.put(native, "item", item))
+      _ = :sys.get_state(pid)
+    end
+
+    models = fn ->
+      [%{"childThreadId" => child} = subagent] = list(@tid, "subagent")
+      [thread] = list(child, "thread")
+      {subagent["model"], thread["modelSelection"]["model"]}
+    end
+
+    reports.("started", collab())
+    assert {nil, _} = models.()
+
+    reports.("completed", Map.put(collab(), "model", "gpt-5.5"))
+    assert models.() == {"gpt-5.5", "gpt-5.5"}
+
+    # One that leaves it out, or a later one, changes nothing.
+    reports.("completed", collab())
+    reports.("completed", Map.put(collab(), "model", "gpt-5.4"))
+    assert models.() == {"gpt-5.5", "gpt-5.5"}
+  end
+
   # Codex telling of the subagent's end in a report of its agents' states, between the
   # child's turns: no turn of the child's reports the end, so the runtime does.
   test "a subagent Codex reports ended between a delegated child's turns settles the task",

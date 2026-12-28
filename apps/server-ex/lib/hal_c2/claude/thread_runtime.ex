@@ -5914,12 +5914,13 @@ defmodule HalC2.Claude.ThreadRuntime do
        when name in @agent_tools and not is_map_key(state.work, tool_id) do
     input = block["input"] || %{}
     state = flush(state)
+    model = subagent_model(state, input) || block[:owner_model]
 
     sub =
       NativeSubagent.start(work_ids(state), tool_id, %{
         "prompt" => input["prompt"],
         "title" => input["description"],
-        "model" => subagent_model(state, input) || block[:owner_model],
+        "model" => model,
         "effort" => input["effort"]
       })
 
@@ -5929,7 +5930,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       background: input["run_in_background"] == true,
       origin_run_id: work_origin_run_id(state),
       # What only its transcript says of it (`report_subagent/4`).
-      unreported: if(input["effort"] == nil, do: :effort)
+      unreported: if(input["effort"] == nil, do: :effort),
+      # Its launch named no model: its first reply does (`hear_model/3`).
+      model_unknown: model == nil
     })
   end
 
@@ -5961,7 +5964,8 @@ defmodule HalC2.Claude.ThreadRuntime do
           sub: sub,
           item: nil,
           background: true,
-          origin_run_id: work_origin_run_id(state)
+          origin_run_id: work_origin_run_id(state),
+          model_unknown: entity["model"] == nil
         })
 
       # An agent this thread has no record of, as when the MC missed its launch: the
@@ -6058,6 +6062,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     state
     |> parent_work(launched, origin)
     |> hear_effort(parent)
+    |> hear_model(parent, message["message"]["model"])
     |> to_subagent(parent, fn sub ->
       {blocks, placed} =
         placed(sub[:placed], message["message"]["id"], with_presentation(content, message))
@@ -7086,7 +7091,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       sub: sub,
       item: nil,
       background: task["is_backgrounded"] != false,
-      origin_run_id: work_origin_run_id(state)
+      origin_run_id: work_origin_run_id(state),
+      model_unknown: entity["model"] == nil
     }
 
     %{
@@ -7117,6 +7123,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       background: task["is_backgrounded"] != false,
       origin_run_id: work_origin_run_id(state),
       unreported: if(forked_skill?(task), do: :model),
+      model_unknown: true,
       workflow: non_empty(task["workflow_name"], nil)
     }
 
@@ -7148,6 +7155,21 @@ defmodule HalC2.Claude.ThreadRuntime do
       _ -> state
     end
   end
+
+  # Each reply of a subagent names the model it ran on, which its launch may not have.
+  defp hear_model(state, parent, model) when is_binary(model) and model != "<synthetic>" do
+    case running_subagent(state, parent) do
+      {tool, %{model_unknown: true, sub: sub} = work} ->
+        instance = Entities.instance(work_ids(state))
+        NativeSubagent.reported(sub, %{"model" => Provider.slug(model, instance)})
+        put_in(state.work[tool], %{work | model_unknown: false})
+
+      _ ->
+        state
+    end
+  end
+
+  defp hear_model(state, _parent, _model), do: state
 
   # What Claude left out of a subagent's launch is in its transcript: `:read` once it was.
   defp report_subagent(state, tool, %{sub: sub, unreported: what}, status) when what != nil do

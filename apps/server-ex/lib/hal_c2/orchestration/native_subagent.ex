@@ -650,9 +650,22 @@ defmodule HalC2.Orchestration.NativeSubagent do
   defp ran(thread, said, offers?) do
     was = thread["modelSelection"] || %{}
     selection = subagent_selection(was, said["model"])
-    known = Enum.find_value(was["options"] || [], &(&1["id"] == "effort" && &1["value"]))
-    effort = (said["effort"] && offers?.(selection["model"]) && said["effort"]) || known
-    selection = if effort, do: with_effort(selection, "effort", effort), else: selection
+
+    known =
+      for %{"id" => id, "value" => effort} <- was["options"] || [],
+          id in ["reasoningEffort", "effort"],
+          do: {id, effort}
+
+    heard =
+      if said["effort"] && offers?.(selection["model"]),
+        do: [{"effort", said["effort"]}],
+        else: []
+
+    selection =
+      Enum.reduce(known ++ heard, selection, fn {id, effort}, selection ->
+        with_effort(selection, id, effort)
+      end)
+
     Map.put(thread, "modelSelection", selection)
   end
 

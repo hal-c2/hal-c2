@@ -1361,15 +1361,25 @@ export const OrchestrationV2WebSearchResult = Schema.Struct({
 });
 export type OrchestrationV2WebSearchResult = typeof OrchestrationV2WebSearchResult.Type;
 
+/**
+ * On the message a new model or effort took effect with: what changed, ready to show
+ * above it ("High → Low").
+ */
+const OrchestrationV2SelectionChangeFields = {
+  selectionChange: Schema.optional(Schema.String),
+} as const;
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("notification"),
     ...OrchestrationV2Notification.fields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2CreationFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2219,12 +2229,14 @@ const OrchestrationV2TurnItemJsonBaseFields = {
 export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("notification"),
     ...OrchestrationV2Notification.fields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     ...OrchestrationV2CreationFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),

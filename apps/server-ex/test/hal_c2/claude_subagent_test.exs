@@ -509,6 +509,44 @@ defmodule HalC2.ClaudeSubagentTest do
     assert [%{"value" => "high"}] = Enum.filter(options, &(&1["id"] == "effort"))
   end
 
+  # Claude names no model as it launches one: its replies do.
+  test "a subagent launched without a model shows the one its first reply names", %{
+    context: context
+  } do
+    model = fn ->
+      [subagent] = StreamState.list(World.stream(context, @thread), "subagent")
+      {subagent["model"], child_selection(context)["model"]}
+    end
+
+    replies = fn id, model ->
+      said = assistant(id, [%{"type" => "text", "text" => "On it"}])
+      said = if model, do: put_in(said["message"]["model"], model), else: said
+      claude_says(context, Map.put(said, "parent_tool_use_id", "agent-1"))
+      _ = :sys.get_state(runtime(context))
+    end
+
+    for message <- [
+          assistant("p1", [tool_use("agent-1", "Agent", %{"prompt" => "Survey"})]),
+          task("task_started", %{"prompt" => "Survey", "task_type" => "local_agent"})
+        ],
+        do: claude_says(context, message)
+
+    _ = :sys.get_state(runtime(context))
+    {_, parents} = before = model.()
+    assert before == {nil, parents}
+
+    # Words Claude Code writes itself name no model.
+    replies.("s0", "<synthetic>")
+    assert model.() == before
+
+    replies.("s1", "claude-haiku-4-5")
+    assert model.() == {"claude-haiku-4-5", "claude-haiku-4-5"}
+
+    replies.("s2", nil)
+    replies.("s3", "claude-opus-4-6")
+    assert model.() == {"claude-haiku-4-5", "claude-haiku-4-5"}
+  end
+
   # The reply may reach the transcript just after the task's end does (upstream #34848).
   test "an effort written after the subagent ended is read once more", %{
     context: context,

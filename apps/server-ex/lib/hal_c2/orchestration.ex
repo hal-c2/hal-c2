@@ -18,6 +18,7 @@ defmodule HalC2.Orchestration do
 
   alias HalC2.Orchestration.{ContinuationRetry, Entities, FileDiff, Handoff, IdleSessions}
   alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
+  alias HalC2.Orchestration.SelectionChange
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -9721,6 +9722,9 @@ defmodule HalC2.Orchestration do
         true -> %{"sentTokens" => handoff.sent_tokens}
       end
 
+    # A run that reaches no provider changes nothing the thread runs on.
+    selection_change = unless untouched?, do: SelectionChange.since(runs, selection)
+
     # Whatever run this is, it ends the wait to continue again (`ContinuationRetry`): a
     # rollback of it must not bring the wait back.
     retry_change = upsert(state, "thread", thread_id, &Map.delete(&1, "continuationRetry"))
@@ -9792,6 +9796,12 @@ defmodule HalC2.Orchestration do
               at,
               command,
               if(queued && queued["status"] == "queued", do: "queued_turn", else: "turn_start")
+            )
+            |> then(
+              &if(selection_change,
+                do: Map.put(&1, "selectionChange", selection_change),
+                else: &1
+              )
             )
           )
         ]
