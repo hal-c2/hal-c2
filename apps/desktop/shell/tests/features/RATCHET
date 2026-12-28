@@ -1,7 +1,7 @@
 # The desktop scenarios that pass on the Ljós desktop, one id per line.
 # `cargo test -p hal_c2_shell --test features` fails when one of them stops
-# make a run pass: fix the regression.
 # passing; `-- --raise` adds the ones that newly pass. Never remove a line to
+# make a run pass: fix the regression.
 composer/attachments.feature: A Snap Shot attachment names the window it came from
 composer/attachments.feature: A copied picture pasted into the prompt is attached [mod+v]
 composer/attachments.feature: A copied picture pasted into the prompt is attached [shift+insert]
