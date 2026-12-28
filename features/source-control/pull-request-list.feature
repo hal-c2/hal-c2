@@ -804,7 +804,7 @@ Feature: Browsing pull requests
     Then the user is offered to start a thread on #7
 
   # Upstream #27941: a lone settled thread opened by itself, and settled threads were mixed in with live ones.
-  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Continuing a pull request keeps settled threads apart
     Given "Fix tax" and "Tax rounding" work on #12 and "Tax rounding" is settled
     When the user continues #12 from the pull requests page
@@ -813,7 +813,7 @@ Feature: Browsing pull requests
     And starting a new thread on #12 is still offered
 
   # Upstream #27941
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: A pull request whose only thread is settled asks before opening it
     Given only the settled thread "Tax rounding" works on #12
     When the user continues #12 from the pull requests page

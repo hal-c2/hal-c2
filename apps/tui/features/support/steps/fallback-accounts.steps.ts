@@ -256,6 +256,8 @@ step(
 /** "the user opens the thread": the saved one, on the accounts the config has now. */
 export async function openSavedThread(ctx: World): Promise<void> {
   const world = ctx as FallbackWorld;
+  // A Given that opened its thread already leaves the user looking at it.
+  if (!world.saved && ctx.app) return void (await settle(ctx));
   if (!world.saved) throw new Error("No thread was saved to open.");
   await connect(world, world.saved);
 }

@@ -67,9 +67,7 @@ export function pullRequestThreads(
         ).then(
           () =>
             kit.status(
-              watching
-                ? `No longer watching ${nameOf(entry)}.`
-                : `Watching ${nameOf(entry)}: its news wakes this thread.`,
+              watching ? `No longer watching ${nameOf(entry)}.` : `Watching ${nameOf(entry)}.`,
               "success",
             ),
           (error: unknown) => kit.status(printable(reasonText(error)), "error"),

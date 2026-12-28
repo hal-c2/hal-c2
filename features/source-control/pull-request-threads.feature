@@ -1113,7 +1113,7 @@ Feature: Threads that work on or link pull requests
 
   # The MC: passing checks wake only a thread whose watch asked for that; checks that pass again
   # after failing always do.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: An agent can watch a pull request and be woken
     Given a thread linked to a pull request
     When the agent calls subscribe_pull_request, or the user picks Watch for changes
@@ -1242,7 +1242,7 @@ Feature: Threads that work on or link pull requests
     Then the thread stays in Working with a "Waiting" status and does not settle by itself
     And it returns to the inbox when the checks finish, the watch ends, the pull request merges or closes, the agent asks a question, or the run fails
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The composer names the pull request a waiting thread watches
     Given a thread whose only wait is a watch on pull request 17627
     When the user opens the thread
@@ -1293,7 +1293,7 @@ Feature: Threads that work on or link pull requests
     And a pull request from another repository acts through that repository's project
 
   # Upstream #33389: reject PR watches when hosting dependencies are unavailable.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A watch requires the tools to read the pull request
     Given the MC has no glab command
     When an agent asks to watch a GitLab merge request
