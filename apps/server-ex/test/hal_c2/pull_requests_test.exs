@@ -1961,6 +1961,34 @@ defmodule HalC2.PullRequestsTest do
                post(url, token, Map.put(@ref, "cursor", "nonsense"))
     end
 
+    # A clone or a project record that travelled with a thread leaves two machines holding
+    # one project id. Enough other machines that this MC's row is not listed first by luck.
+    test "this MC's own project answers, not another's of the same id", %{
+      dir: dir,
+      url: url,
+      token: token
+    } do
+      rules!(dir, [%{"args" => ["pr diff 5"], "stdout" => "diff --git a/a b/a\n"}])
+      others = for i <- 1..50, do: :"mc#{i}@127.0.0.1"
+      hold_elsewhere!(others, "p1")
+      hold_elsewhere!(others, "theirs")
+
+      assert {200, %{"patch" => "diff --git a/a b/a\n"}} = post(url, token, @ref)
+
+      # One only others hold is still asked of them, and none of these is running.
+      assert {502, %{"detail" => "The MC holding this project is unavailable."}} =
+               post(url, token, %{@ref | "projectId" => "theirs"})
+
+      # So is one this MC deleted: its row stays, and no longer counts.
+      {:ok, _} = HalC2.Projects.mutate(%{"type" => "project.delete", "projectId" => "p1"})
+      :ok = HalC2.Streams.flush_shell("p1")
+      assert [{_, {"project", %{"deletedAt" => at}}}] = HalC2.Shell.query(mc: :local, id: "p1")
+      assert is_binary(at)
+
+      assert {502, %{"detail" => "The MC holding this project is unavailable."}} =
+               post(url, token, @ref)
+    end
+
     test "a client needs orchestration:read, and a host the MC can read", %{
       dir: dir,
       url: url,
@@ -1986,6 +2014,14 @@ defmodule HalC2.PullRequestsTest do
       assert {503, %{"_tag" => "PullRequestUnavailableError", "reason" => "provider-unsupported"}} =
                post(url, token, %{"projectId" => "p2", "repository" => "acme/app", "number" => 1})
     end
+  end
+
+  # The shell's rows of the project `id` on `mcs`, as those machines would have sent them.
+  defp hold_elsewhere!(mcs, id) do
+    :sys.replace_state(HalC2.Shell, fn state ->
+      :ets.insert(HalC2.Shell, for(mc <- mcs, do: {{mc, id}, {"project", %{"id" => id}}}))
+      state
+    end)
   end
 
   defp post(url, token, body) do
