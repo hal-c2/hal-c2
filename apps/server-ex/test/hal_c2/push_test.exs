@@ -293,13 +293,98 @@ defmodule HalC2.PushTest do
 
   test "an MC updated in place from one where finished turns did not wait has none waiting" do
     assert {:ok, %{finished: %{}, seen: %{}}} = Push.code_change("1.0.0", %{seen: %{}}, [])
-    waiting = %{finished: %{"t" => %{}}, pending: []}
+    waiting = %{finished: %{"t" => %{}}, pending: [], seen: %{}, unplaced: %{}}
     assert {:ok, ^waiting} = Push.code_change("1.0.0", waiting, [])
   end
 
   test "an MC updated in place still tells of the threads it was about to look at" do
-    state = %{finished: %{}, pending: [%{thread_id: "t"}]}
-    assert {:ok, %{pending: [%{seen_as: "t"}]}} = Push.code_change("1.0.0", state, [])
+    view = %{thread_id: "t", attention: "request:a:approval", attention_at: 5}
+    state = %{finished: %{}, seen: %{}, pending: [view]}
+    assert {:ok, %{pending: [view]}} = Push.code_change("1.0.0", state, [])
+    assert %{seen_as: "t", open: [{"request:a:approval", 5}]} = view
+  end
+
+  test "an MC updated in place remembers what each thread was last told of" do
+    entry = %{completion: 7, state: :going}
+    asked = Map.put(entry, :attention, "request:a:approval")
+
+    state = %{
+      finished: %{},
+      pending: [],
+      seen: %{"t" => asked, "u" => Map.put(entry, :attention, nil)}
+    }
+
+    assert {:ok, %{seen: seen} = state} = Push.code_change("1.0.0", state, [])
+    assert seen["t"] == Map.put(entry, :told, ["request:a:approval"])
+    assert seen["u"] == Map.put(entry, :told, [])
+    assert {:ok, ^state} = Push.code_change("1.0.0", state, [])
+  end
+
+  describe "a subagent that asks before the thread that started it is here" do
+    # The rows of a member as the shell takes them, `version` its count of them.
+    defp member_rows(peer, version, rows, whole? \\ false) do
+      if whole?, do: send(HalC2.Shell, {:nodeup, peer})
+      rows = for %{"id" => id} = row <- rows, do: {id, {"thread", row}, version}
+
+      GenServer.cast(
+        HalC2.Shell,
+        {:peer_rows, peer, {"#{peer}", version}, max(version - 1, 0), rows, whole?}
+      )
+
+      :ok = drain()
+    end
+
+    defp asking_child do
+      %{
+        "id" => "child",
+        "title" => "Child",
+        "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "starter"},
+        "latestRunId" => "run-1",
+        "status" => "running",
+        "updatedAt" => World.iso_from_now(1000),
+        "pendingRuntimeRequest" => %{
+          "id" => "rq",
+          "kind" => "command",
+          "createdAt" => World.iso_from_now(1000)
+        }
+      }
+    end
+
+    @starter %{"id" => "starter", "title" => "Starter", "status" => "idle"}
+
+    test "alerts once that thread comes, once", %{context: context, phone: phone} do
+      register(context, phone)
+      member_rows(:"child@127.0.0.1", 0, [], true)
+      member_rows(:"child@127.0.0.1", 1, [asking_child()])
+      assert PushPhone.alerts(phone) == []
+
+      member_rows(:"starter@127.0.0.1", 0, [@starter], true)
+      assert [%{"kind" => "approval", "title" => "Starter"}] = PushPhone.alerts(phone)
+      member_rows(:"starter@127.0.0.1", 1, [@starter])
+      assert [_] = PushPhone.alerts(phone)
+    end
+
+    test "says nothing once it was answered", %{context: context, phone: phone} do
+      register(context, phone)
+      member_rows(:"child@127.0.0.1", 0, [], true)
+      member_rows(:"child@127.0.0.1", 1, [asking_child()])
+      member_rows(:"child@127.0.0.1", 2, [%{asking_child() | "pendingRuntimeRequest" => nil}])
+      member_rows(:"starter@127.0.0.1", 0, [@starter], true)
+      assert PushPhone.alerts(phone) == []
+    end
+
+    test "says nothing of what its MC joined with", %{context: context, phone: phone} do
+      register(context, phone)
+      child = asking_child()
+      member_rows(:"child@127.0.0.1", 0, [child], true)
+      member_rows(:"starter@127.0.0.1", 0, [@starter], true)
+      member_rows(:"child@127.0.0.1", 1, [Map.put(child, "title", "Renamed")])
+      assert PushPhone.alerts(phone) == []
+
+      again = put_in(child["pendingRuntimeRequest"]["id"], "rq2")
+      member_rows(:"child@127.0.0.1", 2, [again])
+      assert [%{"title" => "Starter"}] = PushPhone.alerts(phone)
+    end
   end
 
   test "a registration survives a restart", %{context: context, phone: phone} do

@@ -1052,6 +1052,8 @@ describe("orchestration V2 contracts", () => {
     });
 
     expect(shell.pendingBackgroundTasks).toEqual([]);
+    // Nor does an older MC say what waits under its newest request.
+    expect(shell.pendingRuntimeRequests).toBeUndefined();
   });
 });
 

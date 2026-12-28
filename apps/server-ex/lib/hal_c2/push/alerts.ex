@@ -6,9 +6,10 @@ defmodule HalC2.Push.Alerts do
   channel's (`plugins/web-push`), not the core's.
 
   Alerts fire on transitions as the desktop's `AlertController` does: each thread is
-  remembered by its id as `%{attention, completion, state}`, and an alert is due when its
-  attention (a pending approval or question, a failed run) changes to something new, or
-  its latest run completes later than before. That last one is sent only once the thread
+  remembered by its id as `%{told, completion, state}`, and an alert is due when its
+  attention (a pending approval or question, a failed run) is one it was not told of, or
+  its latest run completes later than before. An older request shows again once a newer one
+  is answered, which is no news of it. That last one is sent only once the thread
   has stayed done for a few seconds (`settled/4`): a run that ends is often continued a
   moment later (upstream pingdotgg/t3code#24769). A thread keeps its id when it moves to
   another MC, so what was seen of it moves too. A thread seen for the first time is a
@@ -20,12 +21,16 @@ defmodule HalC2.Push.Alerts do
   agent's to hear, and so is a question of its own.
   """
 
+  alias HalC2.Projection.Shell
+
   @title_limit 120
   @finished_kept :timer.minutes(15)
   @active_expiry :timer.hours(2)
   # A card for work still running is sent again this long before it would expire.
   @refresh_ahead :timer.hours(1)
   @max_rows 5
+  # How many of the last things told of a thread are remembered: more than it has open at once.
+  @told_kept 50
   # How long a thread stays done before its finished turn is alerted.
   @stays_done :timer.seconds(5)
 
@@ -36,7 +41,8 @@ defmodule HalC2.Push.Alerts do
   """
   def thread(environment_id, row, project) do
     if row["deletedAt"] == nil and row["movedTo"] == nil and not subagent?(row) do
-      request = row["pendingRuntimeRequest"]
+      requests = Shell.user_requests(row)
+      request = List.first(requests)
       status = status(row, request)
 
       %{
@@ -52,6 +58,7 @@ defmodule HalC2.Push.Alerts do
         waiting: row["pendingBackgroundTasks"] not in [nil, []] or run_status(row) == "waiting",
         attention: attention(row, request, status),
         attention_at: attention_at(row, request, status),
+        open: Enum.map(requests, &open/1),
         completion:
           if(status == "ready" and row["status"] == "completed",
             do: ms(row["latestRunCompletedAt"])
@@ -69,37 +76,39 @@ defmodule HalC2.Push.Alerts do
   Whether what the subagent of `row` waits on is the user's to give: an approval, or a
   secret while it works. A question of its own goes to the agent that started it.
   """
-  def asks_user?(%{"pendingRuntimeRequest" => %{"kind" => kind} = request} = row) do
-    gone? = Enum.any?(~w(archivedAt deletedAt movedTo), &(row[&1] != nil))
+  def asks_user?(row), do: asked_of_user(row) != []
 
-    case kind do
-      _ when gone? -> false
-      "auth_refresh" -> false
-      "user_input" -> request["secret"] == true and at_work?(row)
-      _approval -> true
+  # The requests that do, newest first: a question asked meanwhile hides none of them.
+  defp asked_of_user(row) do
+    if Enum.any?(~w(archivedAt deletedAt movedTo), &(row[&1] != nil)) do
+      []
+    else
+      Enum.filter(
+        Shell.user_requests(row),
+        &(&1["kind"] != "user_input" or (&1["secret"] == true and at_work?(row)))
+      )
     end
   end
-
-  def asks_user?(_row), do: false
 
   @doc """
   The view `starter` of the thread a subagent works under, as it stands while the
   subagent of `row` asks the user (`asks_user?/1`). It is remembered apart from the
-  thread's own, by the subagent's id.
+  thread's own, by the subagent's id. `baseline/2` needs no more of `starter` than whether
+  it is `archived`.
   """
   def asking(starter, row) do
-    request = row["pendingRuntimeRequest"]
+    [request | _] = requests = asked_of_user(row)
     status = status(row, request)
 
-    %{
-      starter
-      | seen_as: row["id"],
-        status: status,
-        phase: phase(row, request),
-        attention: attention(row, request, status),
-        attention_at: attention_at(row, request, status),
-        completion: nil
-    }
+    Map.merge(starter, %{
+      seen_as: row["id"],
+      status: status,
+      phase: phase(row, request),
+      attention: attention(row, request, status),
+      attention_at: attention_at(row, request, status),
+      open: Enum.map(requests, &open/1),
+      completion: nil
+    })
   end
 
   defp at_work?(row),
@@ -112,11 +121,8 @@ defmodule HalC2.Push.Alerts do
     kind = request && request["kind"]
 
     cond do
-      kind == "user_input" ->
-        "input"
-
-      kind not in [nil, "auth_refresh"] ->
-        "approval"
+      kind != nil ->
+        asks(request)
 
       row["latestRunId"] == nil and row["activeProviderThreadId"] == nil ->
         "ready"
@@ -135,6 +141,13 @@ defmodule HalC2.Push.Alerts do
     end
   end
 
+  defp asks(%{"kind" => "user_input"}), do: "input"
+  defp asks(_approval), do: "approval"
+
+  # A request as `told` has it, and when it was made.
+  defp open(request),
+    do: {"request:#{request["id"]}:#{asks(request)}", ms(request["createdAt"])}
+
   defp run_status(row), do: row["activityRunStatus"] || row["status"]
 
   # The activity phase, as upstream's `projectThreadAwarenessV2`.
@@ -143,7 +156,7 @@ defmodule HalC2.Push.Alerts do
 
     cond do
       kind == "user_input" -> "waiting_for_input"
-      kind not in [nil, "auth_refresh"] -> "waiting_for_approval"
+      kind != nil -> "waiting_for_approval"
       run_status(row) in ~w(preparing queued starting) -> "starting"
       run_status(row) in ~w(running waiting) -> "running"
       run_status(row) == "completed" -> "completed"
@@ -153,7 +166,7 @@ defmodule HalC2.Push.Alerts do
   end
 
   defp attention(_row, request, status) when status in ~w(approval input),
-    do: "request:#{request["id"]}:#{status}"
+    do: request |> open() |> elem(0)
 
   defp attention(row, _request, status) when status in ~w(failed limited),
     do: "run:#{row["latestRunId"]}:#{status}"
@@ -175,7 +188,11 @@ defmodule HalC2.Push.Alerts do
   def observe(seen, threads, started_at) do
     Enum.reduce(threads, {seen, []}, fn thread, {seen, due} ->
       prior = seen[thread.seen_as]
-      seen = remember(seen, thread, prior)
+      # First seen: what it asked before the MC started is no news later either.
+      old =
+        if prior, do: [], else: for({ask, at} <- thread.open, not after?(at, started_at), do: ask)
+
+      seen = remember(seen, thread, prior, old)
 
       case event(thread, prior, started_at) do
         nil -> {seen, due}
@@ -188,9 +205,13 @@ defmodule HalC2.Push.Alerts do
 
   @doc "Remembers `threads` in `seen` as they are, with no alert for any of them."
   def baseline(seen, threads),
-    do: Enum.reduce(threads, seen, &remember(&2, &1, &2[&1.seen_as]))
+    do:
+      Enum.reduce(threads, seen, fn thread, seen ->
+        remember(seen, thread, seen[thread.seen_as], Enum.map(thread.open, &elem(&1, 0)))
+      end)
 
-  defp remember(seen, thread, prior) do
+  # `told`: what else than its attention is no news of it from now on.
+  defp remember(seen, thread, prior, told) do
     completion = thread.completion || (prior && prior.completion)
 
     state =
@@ -200,7 +221,12 @@ defmodule HalC2.Push.Alerts do
         true -> :going
       end
 
-    entry = %{attention: thread.attention, completion: completion, state: state}
+    told =
+      (List.wrap(thread.attention) ++ told ++ if(prior, do: prior.told, else: []))
+      |> Enum.uniq()
+      |> Enum.take(@told_kept)
+
+    entry = %{told: told, completion: completion, state: state}
     Map.put(seen, thread.seen_as, entry)
   end
 
@@ -248,7 +274,7 @@ defmodule HalC2.Push.Alerts do
 
   defp event(thread, prior, _started_at) do
     cond do
-      thread.attention && thread.attention != prior.attention ->
+      thread.attention && thread.attention not in prior.told ->
         attention_event(thread)
 
       thread.completion && (prior.completion == nil or thread.completion > prior.completion) ->
