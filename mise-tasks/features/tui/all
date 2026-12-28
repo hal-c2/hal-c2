@@ -2,9 +2,27 @@
 #MISE description="Run every feature file with @tui or @shared scenarios on the terminal client"
 #MISE dir="{{config_root}}/apps/tui"
 #USAGE flag "--backlog" help="Also run @backlog scenarios (or set INCLUDE_BACKLOG=1)"
+# TUI_JOBS=3 runs the files in three processes side by side, as CI does; one without it.
 set -euo pipefail
 # The runner's own default is features/tui/ only; @shared scenarios live in every domain.
 # A read loop, not mapfile: macOS ships bash 3.2.
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(cd ../../features && grep -rlE --include='*.feature' '@(tui|shared)\b' . | sed 's|^\./||' | sort)
-exec "$MISE_CONFIG_ROOT/mise-tasks/features/tui/_default" "$@" ${files[@]+"${files[@]}"}
+run=$MISE_CONFIG_ROOT/mise-tasks/features/tui/_default
+jobs=${TUI_JOBS:-1}
+if ((jobs <= 1 || ${#files[@]} < jobs)); then
+  exec "$run" "$@" ${files[@]+"${files[@]}"}
+fi
+
+# Deals the files out, one process each share. Lines carry their process's number, but for
+# GitHub's own (`::error`), which it reads only at the start of a line.
+pids=()
+for ((job = 0; job < jobs; job++)); do
+  share=()
+  for ((i = job; i < ${#files[@]}; i += jobs)); do share+=("${files[i]}"); done
+  ("$run" "$@" "${share[@]}" 2>&1 | sed -u "/^::/!s/^/[$((job + 1))] /") &
+  pids+=($!)
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+exit "$failed"
