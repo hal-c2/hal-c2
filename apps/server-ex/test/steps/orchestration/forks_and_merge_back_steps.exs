@@ -321,7 +321,9 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
 
   step "{string} was merged back into {string} once already", %{args: [fork, parent]} = context do
     context = merged(context, fork, parent)
-    context = finish(context, parent, "Continue")
+    # Codex says how full its conversation is, so the next run goes on in it: a new one is
+    # handed the thread's history, and what was merged into it.
+    context = finish(context, parent, "Continue, and report usage 1000")
     assert [%{"status" => "consumed"}] = merge_backs(context, parent)
     context
   end

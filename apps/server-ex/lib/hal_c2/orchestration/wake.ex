@@ -157,6 +157,7 @@ defmodule HalC2.Orchestration.Wake do
   catch
     # The wake matters more than its task, and a message that did go out is not sent twice.
     kind, reason ->
+      HalC2.Git.exit_if_stopped()
       Logger.warning("wake of #{wake.thread_id} is no task: #{inspect({kind, reason})}")
       send_wake(wake, 0)
   end
@@ -218,7 +219,9 @@ defmodule HalC2.Orchestration.Wake do
       end
     end
   catch
-    kind, reason -> retry(wake, attempt, {kind, reason})
+    kind, reason ->
+      HalC2.Git.exit_if_stopped()
+      retry(wake, attempt, {kind, reason})
   end
 
   # A wake steered into a run that would not take it (the user is stopping it) waits

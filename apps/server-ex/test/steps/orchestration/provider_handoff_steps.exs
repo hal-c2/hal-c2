@@ -2493,6 +2493,8 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
         "another agent" -> "claudeAgent"
       end
 
+    # What Claude is sent, for `prompt/1`.
+    context = if context[:claude_log], do: context, else: World.log_claude_prompts(context)
     context = carry_on(context, thread, text, instance)
 
     assert %{"status" => "completed", "providerInstanceId" => ^instance} =
