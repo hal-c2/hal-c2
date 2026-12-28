@@ -109,6 +109,8 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
+  /** A fork that opens beside its parent, and is in no list of its own. */
+  sideChat: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
@@ -3540,6 +3542,11 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    /**
+     * What went wrong in full, for a client to open from the short `message`. The MC
+     * sends it in its `rpc.error` detail for a command its own storage failed.
+     */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 

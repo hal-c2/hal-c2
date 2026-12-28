@@ -61,7 +61,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       label: "project name",
       value: current.title,
       onSubmit: (title) => {
-        if (title !== "" && title === current.title) return;
+        if (title !== "" && checkouts.every((checkout) => checkout.title === title)) return;
         void kit.track(renameCheckouts(kit, checkouts, title, errorText));
       },
     });
@@ -96,16 +96,21 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       threads === 0
         ? "It has no threads."
         : `Clears its ${threads} thread${threads === 1 ? " and its" : "s and their"} conversation history.`;
+    const removes = several
+      ? `Removes its ${checkouts.length} checkouts on ${checkouts.map((checkout) => checkout.machine ?? "this machine").join(" and ")}. ${clears}`
+      : clears;
+    // Under the choices, in full: the row above it is cut to the menu's width.
+    const goes = `${threads === 0 ? "Any" : threads === 1 ? "That thread and any" : "Those threads and any"} archived threads are deleted from HAL-C2. The provider's own sessions are kept.`;
+    const detail = several ? `${removes} ${goes}` : goes;
     kit.menu({
       title: `remove ${current.title}${several ? " everywhere" : ""}? its files on disk are kept`,
       options: [
-        { label: `Keep ${current.title}`, description: "Change nothing.", value: "keep" },
+        { label: `Keep ${current.title}`, description: "Change nothing.", value: "keep", detail },
         {
           label: `Remove ${current.title}${several ? " everywhere" : ""}`,
-          description: several
-            ? `Removes its ${checkouts.length} checkouts on ${checkouts.map((checkout) => checkout.machine ?? "this machine").join(" and ")}. ${clears}`
-            : clears,
+          description: removes,
           value: "remove",
+          detail,
         },
       ],
       onChoose: (choice) => {

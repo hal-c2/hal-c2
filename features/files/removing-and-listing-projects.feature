@@ -51,7 +51,7 @@ Feature: Removing and updating projects
     And the user is told the files on disk are kept
 
   # Upstream #22867: the removal warning left unclear whether the provider's own sessions went too.
-  @backlog @desktop @mobile @tui
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Scenario: Removing a project says the provider's own sessions are kept
     Given "shop" has threads whose provider kept its own session files
     When the user asks to remove "shop"
@@ -66,7 +66,7 @@ Feature: Removing and updating projects
     And the draft for "shop" is gone
 
   # Upstream #15864: removing a project no longer opens a new thread for it
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Removing the most recent project does not open a new thread in it
     Given "shop" is the project the user worked in most recently
     When the user confirms removing "shop"

@@ -18,8 +18,10 @@ import { drawnTypes } from "./host/drawnTypes.ts";
 import { setTerminalReorders, terminalReorders } from "./host/textDirection.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
 import { filePromptStash } from "./host/promptStash.ts";
+import { fileSpaceDrafts } from "./host/spaceDraftStore.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
 import { fileUsageView, USAGE_VIEW_FILE } from "./host/usageViewSetting.ts";
+import { filePreferredEditor, PREFERRED_EDITOR_FILE } from "./host/preferredEditorSetting.ts";
 import { COLOUR_THEME_FILE, fileColourTheme } from "./host/colourThemeSetting.ts";
 import { fileProjectFolders, PROJECT_FOLDERS_FILE } from "./host/projectFoldersSetting.ts";
 import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSetting.ts";
@@ -37,7 +39,11 @@ import {
   resetKeymapFile,
   saveKeymapRebind,
 } from "./host/userConfig.ts";
-import { resolvePromptStashDir, resolveShellConfigDir } from "./shellConfigDir.ts";
+import {
+  resolvePromptStashDir,
+  resolveShellConfigDir,
+  resolveSpaceDraftsDir,
+} from "./shellConfigDir.ts";
 import {
   connectRemoteMc,
   credentialsPath,
@@ -153,11 +159,9 @@ async function main(): Promise<void> {
     homeDir: NodeOS.homedir(),
     platform: hostPlatform,
   });
-  const stashDir = resolvePromptStashDir({
-    env: process.env,
-    homeDir: NodeOS.homedir(),
-    platform: hostPlatform,
-  });
+  const dirs = { env: process.env, homeDir: NodeOS.homedir(), platform: hostPlatform };
+  const stashDir = resolvePromptStashDir(dirs);
+  const spaceDraftsDir = resolveSpaceDraftsDir(dirs);
   const configWarnings: string[] = [];
   const userConfig = readUserConfig({
     configDir,
@@ -295,6 +299,7 @@ async function main(): Promise<void> {
       dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
       dismissedFallbacks: fileMutedThreads(NodePath.join(configDir, "dismissed-fallbacks.json")),
       promptStash: filePromptStash(stashDir),
+      spaceDrafts: fileSpaceDrafts(spaceDraftsDir),
       // Plugins turned off, and where downloaded ones came from, are this device's too.
       pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
       pluginDir: NodePath.join(configDir, PLUGINS_DIR),
@@ -314,6 +319,7 @@ async function main(): Promise<void> {
       ),
       colourTheme: fileColourTheme(NodePath.join(configDir, COLOUR_THEME_FILE), environmentId),
       usageView: fileUsageView(NodePath.join(configDir, USAGE_VIEW_FILE)),
+      preferredEditor: filePreferredEditor(NodePath.join(configDir, PREFERRED_EDITOR_FILE)),
       // So are the Space pane's project sections the user expanded.
       projectSections: fileMutedThreads(NodePath.join(configDir, "space-sections.json")),
       // ^G: hand the terminal to the editor, then take the screen back.

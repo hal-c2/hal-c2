@@ -515,7 +515,7 @@ Feature: What the engine projects for clients
 
   # Upstream #34490: a todo list is never closed when its run ends, so every old todo list kept
   # its run's work in each window of a long thread, and the thread opened slowly.
-  @backlog @mc
+  @mc
   Scenario: Old todo lists do not pull finished runs into a thread's window
     Given a long thread whose finished runs each left a todo list
     When a client opens the thread's newest window

@@ -486,8 +486,7 @@ defmodule HalC2.Acp.Auth do
     # erlexec sets a blank variable rather than unsetting it, so the whole environment.
     env = Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env ++ method_env(method)))
     # erlexec runs an argv as is, so the program is looked up on the child's own PATH.
-    found = :os.find_executable(to_charlist(program), to_charlist(env["PATH"] || ""))
-    {[if(found, do: to_string(found), else: program) | args], env}
+    {[HalC2.Executable.find(program, env["PATH"] || "") || program | args], env}
   end
 
   defp method_args(method), do: Enum.filter(List.wrap(method["args"]), &is_binary/1)

@@ -1,10 +1,10 @@
 import { type SpaceBlock, WS_METHODS } from "@hal-c2/contracts";
 
 import { oneLine } from "../format.ts";
-import type { AskSpec } from "./askState.ts";
 import type { PickRequest } from "./composerState.ts";
 import type { SpaceBlockChange } from "./spaceEdits.ts";
-import { findCell, findColumn, findRow, type Grid } from "./spaceTable.ts";
+import { MOVED, type SpaceField } from "./spaceFields.ts";
+import { findColumn, findRow, type Grid } from "./spaceTable.ts";
 
 /** An alert's name and colour, as GitHub gives them. A callout without one is a plain quote. */
 export const ALERTS = {
@@ -24,17 +24,10 @@ export interface SpaceBlockVerb {
 
 export interface SpaceBlockMenuOptions {
   readonly menu: (spec: PickRequest) => void;
-  /** Asks for a line of text whose refused save is kept: `make` says what it changes. */
-  readonly ask: (
-    block: SpaceBlock,
-    spec: Pick<AskSpec, "label" | "placeholder">,
-    value: string,
-    make: (text: string) => (now: SpaceBlock) => SpaceBlockChange,
-  ) => void;
+  /** Asks for a field's text, from `value`; a save the MC refuses is kept. */
+  readonly ask: (block: SpaceBlock, field: SpaceField, value: string) => void;
   readonly change: (block: SpaceBlock, make: (now: SpaceBlock) => SpaceBlockChange) => void;
 }
-
-const MOVED = "The table changed meanwhile: pick the place again.";
 
 const update = (input: object): SpaceBlockChange => ({
   method: WS_METHODS.spaceBlockUpdate,
@@ -72,13 +65,7 @@ export function blockVerbs(
         {
           label: "Change the language…",
           description: block.language ?? "none",
-          run: () =>
-            options.ask(
-              block,
-              { label: "language", placeholder: "empty for none" },
-              block.language ?? "",
-              (text) => () => update({ language: text === "" ? null : text }),
-            ),
+          run: () => options.ask(block, { type: "language" }, block.language ?? ""),
         },
       ];
     case "table":
@@ -120,16 +107,7 @@ function tableVerbs(
       run: () =>
         pick("Change a cell of which row?", rowNames, (row) =>
           pick("Which cell?", columnNames, (column) =>
-            options.ask(
-              block,
-              { label: "cell" },
-              shown[row]![column] ?? "",
-              (text) => (now) =>
-                edit(now, (rows) => {
-                  const found = findCell(shown, rows, row, column);
-                  return found && { type: "setCell", ...found, text };
-                }),
-            ),
+            options.ask(block, { type: "cell", shown, row, column }, shown[row]![column] ?? ""),
           ),
         ),
     },

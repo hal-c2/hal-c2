@@ -101,7 +101,7 @@ defmodule HalC2.SourceControl do
      }}
   end
 
-  defp find(exe), do: System.find_executable(command(exe))
+  defp find(exe), do: HalC2.Executable.find(command(exe))
 
   # The logins saved in Settings a tool is asked with, so an answer is kept only while they
   # stay the same.
@@ -461,7 +461,7 @@ defmodule HalC2.SourceControl do
 
   # The path of `exe` when it was found but is built for another processor, else nil.
   defp other_processor(exe) do
-    path = System.find_executable(command(exe))
+    path = HalC2.Executable.find(command(exe))
     if path && built_for_another_processor?(path), do: path
   end
 
@@ -481,7 +481,7 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  # Reads the first bytes of an executable System.find_executable found on PATH,
+  # Reads the first bytes of an executable HalC2.Executable.find found on PATH,
   # never a path a client sent.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_header(path) do

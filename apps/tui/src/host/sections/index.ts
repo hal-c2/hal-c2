@@ -86,7 +86,7 @@ export function registerSettingsSections(
   const { environments } = options;
   if (environments)
     sections.register("environments", (host) => environmentsSection(host, environments));
-  sections.register("connections", connectionsSection);
+  sections.register("connections", (host) => connectionsSection(host, { after: options.after }));
   sections.register("loadBalancing", () => loadBalancingSection(options.loadBalancing));
   sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);

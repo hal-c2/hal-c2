@@ -12,7 +12,8 @@ defmodule HalC2.StorePropTest do
   no batch in order brought), write what an older MC does, damage a stored event's patch
   behind the store's back (it reads back as the void patch, changing nothing, and the
   rest of its stream as it was), and restart the store, which must lose nothing it
-  acknowledged. The time the store reports busy (`Store.busy_ms/0`)
+  acknowledged, nor when it comes back in an older format and is ended between any two of
+  its migrations: the next open runs the ones left and no other. The time the store reports busy (`Store.busy_ms/0`)
   never goes back, never grows faster than the clock, and counts a write the store is
   still in, read while a write is held in it. `HalC2.StoreParallelPropTest` runs the same model with concurrent
   appenders and readers, and `HalC2.StoreRestartPropTest` with concurrent writers and
@@ -28,6 +29,16 @@ defmodule HalC2.StorePropTest do
   import HalC2.Prop.PatchGenerators, only: [damaged_patch: 0]
 
   alias HalC2.Store
+  alias HalC2.Test.HeldMigrations
+
+  # What an older release's store has not, and this one's open makes again: three migrations.
+  @older """
+  DROP INDEX events_shell;
+  DROP INDEX messages_typed;
+  DROP TRIGGER messages_refold;
+  DROP INDEX messages_unfolded;
+  ALTER TABLE messages DROP COLUMN folded;
+  """
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -140,6 +151,7 @@ defmodule HalC2.StorePropTest do
         if(mode == :sequential,
           do: [
             {1, {:call, __MODULE__, :restart, []}},
+            {1, {:call, __MODULE__, :migrations_cut_short, [integer(0, 2)]}},
             {1, {:call, __MODULE__, :busy, []}},
             {1, {:call, __MODULE__, :held_busy, [batches(state), at()]}},
             {1, {:call, __MODULE__, :stalled_append, [batches(state), at()]}},
@@ -427,6 +439,9 @@ defmodule HalC2.StorePropTest do
   # Opening the store fills every folded text it lacks.
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | unfolded: %{}}
 
+  def next_state(state, _result, {:call, _, :migrations_cut_short, [_ran]}),
+    do: %{state | unfolded: %{}}
+
   # A patch the store cannot read is read as the void patch (`HalC2.StreamState.void?/1`),
   # and says so.
   def next_state(state, _result, {:call, _, :corrupt, [seq, _damage]}) do
@@ -492,6 +507,9 @@ defmodule HalC2.StorePropTest do
 
   # Locked out past its bounded retries, the store answers instead of
   # crashing, and writes nothing (`next_state` leaves the model as it was).
+  def postcondition(_state, {:call, _, :migrations_cut_short, [ran]}, {pending, left, last}),
+    do: length(pending) == 3 and left == Enum.drop(pending, ran) and last == []
+
   def postcondition(_state, {:call, _, :locked_append, _}, result),
     do: result == {:error, "database is locked"}
 
@@ -939,6 +957,41 @@ defmodule HalC2.StorePropTest do
 
   # Stopping and starting again must keep everything acknowledged.
   def restart, do: HalC2.Prop.restart_service(Store)
+
+  # The store of an older release opens, and its MC ends once `ran` of its migrations
+  # have. What was pending before, after that, and after the open that follows.
+  def migrations_cut_short(ran) do
+    test = self()
+    path = Store.home_path()
+
+    HalC2.Prop.restart_service(Store, fn ->
+      {:ok, db} = Exqlite.Sqlite3.open(path)
+      :ok = Exqlite.Sqlite3.execute(db, @older)
+      :ok = Exqlite.Sqlite3.close(db)
+      pending = Store.pending_migrations(path)
+      HeldMigrations.install(test)
+
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        Store.start_link(path: path)
+      end)
+
+      held =
+        for _ <- 1..ran//1 do
+          {store, _line} = HeldMigrations.next()
+          HeldMigrations.go(store)
+        end
+
+      {store, _line} = HeldMigrations.next()
+      HeldMigrations.cut(store)
+      HeldMigrations.uninstall()
+      send(test, {:cut_short, length(held), pending, Store.pending_migrations(path)})
+    end)
+
+    receive do
+      {:cut_short, ^ran, pending, left} -> {pending, left, Store.pending_migrations(path)}
+    end
+  end
 
   # Stored patches no MC writes: torn JSON, JSON that is no object or an object no patch
   # is, and a compressed one whose bytes are not zstd or whose JSON is no patch.

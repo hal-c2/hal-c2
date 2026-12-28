@@ -118,6 +118,10 @@ describe("pairing", () => {
     expect(
       await attempt((async () => new Response("no", { status: 403 })) as unknown as typeof fetch),
     ).toEqual({ asked: ["https:"], problem: "notHalC2" });
+    // An MC that is still starting is worth another try, but not one without encryption.
+    expect(
+      await attempt((async () => new Response("", { status: 503 })) as unknown as typeof fetch),
+    ).toEqual({ asked: ["https:"], problem: "unreachable" });
     // The last two are how Bun 1.5 and 1.4 name a server that only speaks HTTP.
     for (const code of ["ECONNREFUSED", "EPROTO", "UNKNOWN_CERTIFICATE_VERIFICATION_ERROR"]) {
       expect(await attempt(failingWith(code))).toEqual({

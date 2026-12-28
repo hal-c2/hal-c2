@@ -348,7 +348,7 @@ defmodule HalC2.ProjectEnvironment do
             [path, "export", "json"]
 
           state ->
-            [System.find_executable("env") | Enum.flat_map(state, &["-u", &1])] ++
+            [HalC2.Executable.find("env") | Enum.flat_map(state, &["-u", &1])] ++
               [path, "export", "json"]
         end
 
@@ -434,7 +434,7 @@ defmodule HalC2.ProjectEnvironment do
   # `:project_environment_commands` stands in for a manager (tests).
   defp executable(name) do
     case Application.get_env(:hal_c2, :project_environment_commands, %{})[name] do
-      nil -> System.find_executable(name)
+      nil -> HalC2.Executable.find(name)
       path -> path
     end
   end

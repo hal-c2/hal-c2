@@ -3,7 +3,9 @@ defmodule HalC2.Steps.Orchestration.Threads do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.WsClient
 
   @model %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
@@ -1554,6 +1556,66 @@ defmodule HalC2.Steps.Orchestration.Threads do
     {pages, _context} = all_pages(context, context.history["cursor"], [])
     items = page_items(context.history) ++ Enum.flat_map(pages, &page_items/1)
     assert Enum.sort(items) == Enum.to_list(1..context.agent_runs)
+    context
+  end
+
+  # --- messages arriving together ---------------------------------------------------------
+
+  # The thread's stream is held while both arrive, so each has reached it, the user's
+  # first, before either is decided: what is asked of the thread before a message is
+  # taken in would show as the wrong order.
+  step "a user message arrives on a thread just before an agent message is dispatched on the same thread",
+       context do
+    context = context |> World.providers() |> World.named_thread("shared")
+    stream = HalC2.Streams.ensure("shared")
+    :ok = :sys.suspend(stream)
+    ExUnit.Callbacks.on_exit(fn -> if Process.alive?(stream), do: :sys.resume(stream) end)
+
+    user = World.message_command(context, "shared", "say from the user")
+    rpc = System.unique_integer([:positive])
+
+    client =
+      context
+      |> World.client()
+      |> Mc.rpc(context.mc.environment, rpc, "orchestration.dispatchCommand", user)
+
+    :ok = WsClient.await_calls(stream, 1)
+
+    # As `hal_c2_thread_send` dispatches it, without what the tool reads of the thread first:
+    # one thing asked on the user's side then lets this one past.
+    agent =
+      context
+      |> World.message_command("shared", "say from the agent")
+      |> Map.merge(%{"createdBy" => "agent", "creationSource" => "mcp"})
+
+    sending = Task.async(fn -> HalC2.Orchestration.dispatch(agent) end)
+    :ok = WsClient.await_calls(stream, 2)
+
+    context
+    |> World.put_client(client)
+    |> Map.merge(%{stream: stream, rpc: rpc, user: user, agent: agent, sending: sending})
+  end
+
+  step "both messages are accepted concurrently", context do
+    :ok = :sys.resume(context.stream)
+    assert {:ok, _} = Task.await(context.sending, 30_000)
+    {reply, client} = Mc.await(World.client(context), Mc.reply?(context.rpc))
+    assert reply["t"] == "rpc.result", inspect(reply)
+    World.put_client(context, client)
+  end
+
+  step "intake is serialized per thread before lineage lookup so the user message always keeps an earlier run ordinal",
+       context do
+    ordinals =
+      Map.new(World.runs(context, "shared"), &{&1["userMessageId"], &1["ordinal"]})
+
+    assert ordinals == %{context.user["messageId"] => 1, context.agent["messageId"] => 2}
+    # The agent's keeps who sent it.
+    messages = World.entities(context, "shared", "message")
+
+    assert %{"createdBy" => "agent"} =
+             Enum.find(messages, &(&1["id"] == context.agent["messageId"]))
+
     context
   end
 end

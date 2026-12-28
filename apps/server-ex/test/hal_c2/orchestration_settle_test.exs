@@ -282,9 +282,9 @@ defmodule HalC2.OrchestrationSettleTest do
     end
   end
 
-  # Upstream #24610: only Claude implements `await_background/3`
+  # Upstream #24610: only Claude and OpenCode 2 take `await_background/3`
   # (`hal_c2_background_wait`). On the other adapters (Codex here; the ACP
-  # adapter behind Grok, Cursor, OpenCode and Antigravity is the same) the
+  # adapter behind Grok, Cursor and Antigravity is the same) the
   # mark is refused as unsupported, so a running command or monitor can never
   # hold the thread: settlement must not answer "has background work" for it,
   # and the thread may auto-settle while it runs. The work still counts as

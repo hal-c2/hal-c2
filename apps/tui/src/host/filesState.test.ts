@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { TuiFileText } from "../connection.ts";
+import type { PickRequest } from "./composerState.ts";
 import {
   createFilesController,
   TRUNCATED_READ_ONLY,
@@ -18,6 +19,7 @@ function viewerOf(file: TuiFileText | ((path: string) => TuiFileText | null)) {
   const copied: string[] = [];
   const written: string[] = [];
   const listed: string[] = [];
+  const menus: PickRequest[] = [];
   let state: TuiFilesState | null = null;
   const options: FilesControllerOptions = {
     client: {
@@ -38,13 +40,14 @@ function viewerOf(file: TuiFileText | ((path: string) => TuiFileText | null)) {
       state = next;
     },
     status: (text, kind) => said.push({ text, kind }),
+    menu: (request) => menus.push(request),
     copy: (text) => {
       copied.push(text);
       return true;
     },
   };
   const files = createFilesController(options);
-  return { files, said, copied, written, listed, state: () => state };
+  return { files, said, copied, written, listed, menus, state: () => state };
 }
 
 describe("a file opened alone", () => {
@@ -169,19 +172,136 @@ describe("opening a file an agent names", () => {
   it("says why it cannot be read", async () => {
     const { files, state } = viewerOf((path) => {
       if (path === "gone.ts") return null;
-      throw new Error("'src/v1.2' is not a file.");
+      throw path === "locked.ts"
+        ? Object.assign(new Error("eacces"), { failure: "operation_failed" })
+        : Object.assign(new Error("'src/v1.2' is not a file."), { failure: "path_not_file" });
     });
     const said = async (path: string) => {
       files.dispatch("files.view", { path });
       await files.settled();
       return state()!.viewer!.message;
     };
-    expect(await said("gone.ts")).toBe("failed to read file: there is no /w/gone.ts here.");
+    expect(await said("gone.ts")).toBe(
+      "failed to read file: there is no /w/gone.ts here (looked up in /w).",
+    );
     expect(await said("src/v1.2")).toBe("failed to read file: 'src/v1.2' is not a file.");
+    // What the MC's platform said is no help.
+    expect(await said("locked.ts")).toBe("failed to read file: locked.ts (looked up in /w).");
+  });
+});
+
+describe("the links of the open document, from the keyboard", () => {
+  const DOCUMENT = [
+    "[a](a.ts), [the same](./a.ts), [its line](a.ts:3)",
+    "[host](/home/me/b.md) and [the web](https://example.com/c.md)",
+    "",
+    "| table |",
+    "| --- |",
+    "| [up](../d.md) |",
+  ].join("\n");
+  const read = (path: string) => ({
+    contents: path.endsWith("index.md") ? DOCUMENT : START,
+    truncated: false,
+  });
+  const titles = (files: ReturnType<typeof viewerOf>["files"]) =>
+    files.commands().map((command) => command.title);
+
+  it("are listed once each by where they lead, and the chosen one opens", async () => {
+    const { files, menus, state } = viewerOf(read);
+    files.dispatch("files.view", { path: "docs/index.md" });
+    await files.settled();
+    expect(titles(files)).toContain("Open a link in this file…");
+    files.dispatch("files.links", undefined);
+    expect(menus[0]!.options.map((option) => option.label)).toEqual([
+      "docs/a.ts",
+      "docs/a.ts:3",
+      "/home/me/b.md",
+      "d.md",
+    ]);
+    menus[0]!.onChoose("docs/a.ts:3");
+    await files.settled();
+    expect(state()!.viewer).toMatchObject({ path: "docs/a.ts", status: "ready", top: 2 });
+    // A file with nothing rendered has no links to offer.
+    expect(titles(files)).not.toContain("Open a link in this file…");
+  });
+
+  it("are not followed once another file is open", async () => {
+    const { files, menus, state } = viewerOf(read);
+    files.dispatch("files.view", { path: "docs/index.md" });
+    await files.settled();
+    files.dispatch("files.links", undefined);
+    files.dispatch("files.view", { path: "other.md" });
+    await files.settled();
+    menus[0]!.onChoose("docs/a.ts");
+    await files.settled();
+    expect(state()!.viewer?.path).toBe("other.md");
+  });
+
+  it("says so when there are none", async () => {
+    const { files, menus, said } = viewerOf({ contents: "plain", truncated: false });
+    files.dispatch("files.view", { path: "a.md" });
+    await files.settled();
+    files.dispatch("files.links", undefined);
+    expect(menus).toEqual([]);
+    expect(said).toEqual([{ text: "This file links to no other file.", kind: "warning" }]);
+  });
+
+  it("name a file with a newline in its name on one line, and open it by its own", async () => {
+    const { files, menus, state } = viewerOf((path) => ({
+      contents: path === "a.md" ? "[x](b%0Ac.ts)" : START,
+      truncated: false,
+    }));
+    files.dispatch("files.view", { path: "a.md" });
+    await files.settled();
+    files.dispatch("files.links", undefined);
+    expect(menus[0]!.options).toEqual([{ value: "b\nc.ts", label: "b␊c.ts" }]);
+    menus[0]!.onChoose("b\nc.ts");
+    await files.settled();
+    expect(state()!.viewer).toMatchObject({ path: "b\nc.ts", status: "ready" });
   });
 });
 
 describe("editing the open file", () => {
+  it.each([
+    ["the browser", "files.open", undefined],
+    ["the browser to attach an image", "files.attach", undefined],
+    ["another file", "files.view", { path: "b.ts" }],
+    ["another file alone", "files.view", { path: "b.ts", alone: true }],
+  ])("is not dropped by opening %s", async (_what, action, payload) => {
+    for (const alone of [false, true]) {
+      const { files, said, state } = viewerOf({ contents: START, truncated: false });
+      files.dispatch("files.view", { path: "a.ts", alone });
+      await files.settled();
+      files.dispatch("files.editor.open", undefined);
+      files.dispatch("files.editor.set", { text: "mine" });
+      files.dispatch(action, payload);
+      await files.settled();
+      expect(state()).toMatchObject({ attach: false, viewer: { path: "a.ts", editText: "mine" } });
+      expect(said).toEqual([{ text: "Close a.ts first: it has your edit.", kind: "warning" }]);
+    }
+  });
+
+  it.each([
+    ["/tmp/report/menu.csv", "/tmp/report/menu.csv"],
+    ["../notes/plan.md", "/notes/plan.md"],
+    ["~/todo.txt", "/home/me/todo.txt"],
+  ])("saves one a link led to outside the project, %s, by its full path", async (link, whole) => {
+    const { files, said, written, state } = viewerOf((path) => ({
+      contents: "soup",
+      truncated: false,
+      path: path.replace(/^~/, "/home/me"),
+    }));
+    files.dispatch("files.view", { path: link, linked: true });
+    await files.settled();
+    expect(state()!.viewer).toMatchObject({ path: whole, readOnly: null });
+    files.dispatch("files.editor.open", undefined);
+    files.dispatch("files.editor.set", { text: "bread" });
+    files.dispatch("files.editor.done", undefined);
+    await files.settled();
+    expect(written).toEqual([whole]);
+    expect(said.at(-1)).toEqual({ text: `Saved ${whole}.`, kind: "success" });
+  });
+
   it("is refused when only its start was read, so a save cannot cut it short", async () => {
     const { files, said, written, state } = viewerOf({ contents: START, truncated: true });
     files.dispatch("files.view", { path: "logs/big.log" });

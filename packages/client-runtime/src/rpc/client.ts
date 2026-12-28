@@ -167,12 +167,12 @@ export const mcRequest = Effect.fn("EnvironmentRpc.mcRequest")(function* (
   return yield* session.mcCall(method, payload);
 });
 
-/** Reads settled threads the shell left out into it (`RpcSession.readSettled`). */
+/** Reads settled threads the shell left out into it, and gives their ids (`RpcSession.readSettled`). */
 export const readSettledThreads = Effect.fn("EnvironmentRpc.readSettledThreads")(function* (
   ask: SettledAsk,
 ) {
   const session = yield* currentSession();
-  if (session.readSettled) yield* session.readSettled(ask);
+  return session.readSettled ? yield* session.readSettled(ask) : [];
 });
 
 /**
