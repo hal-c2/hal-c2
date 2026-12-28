@@ -65,6 +65,7 @@ import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
+  isSubagentThread,
   projectLabel,
   type TuiProjectShell,
   type TuiQueuedMessage,
@@ -80,6 +81,7 @@ import {
   type ProjectPinning,
 } from "./projectCheckouts.ts";
 import {
+  getReasoningEffort,
   interactionModeLabel,
   RUNTIME_MODE_META,
   RUNTIME_MODES,
@@ -1554,6 +1556,11 @@ export function createComposer(options: ComposerOptions): Composer {
   /** What a started thread's composer shows: the user's pick, else what it runs, never another account. */
   const threadModel = (detail: RunsOn): ModelSelection | null =>
     modelOverrides.get(detail.id)?.selection ?? ownModel(detail.modelSelection);
+  /** A subagent whose agent has not said its effort: the model's default would be a guess. */
+  const effortUnreported = (detail: RunsOn): boolean =>
+    !modelOverrides.has(detail.id) &&
+    isSubagentThread(rowOf(detail.id) ?? {}) &&
+    getReasoningEffort(detail.modelSelection) === null;
   /** A thread's selection on its own account, a model saved under an alias ("5.4") named as listed. */
   const ownModel = (selection: ModelSelection | null | undefined): ModelSelection | null => {
     if (!selection) return null;
@@ -1838,8 +1845,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // An effort the prompt asks for (Ultrathink) is the one shown.
     const effort =
       promptEffort(modelOptions, model, draft.text)?.value ??
-      reasoningChoicesForSelection(modelOptions, model)?.selectedId ??
-      null;
+      (detail && effortUnreported(detail)
+        ? null
+        : (reasoningChoicesForSelection(modelOptions, model)?.selectedId ?? null));
     const readout = model && effort ? effortReadout(modelOptions, model, effort) : null;
     const effortBars =
       (options.effortDisplay?.() ?? "label") === "bars" ? (readout?.bars ?? null) : null;
@@ -3308,12 +3316,16 @@ export function createComposer(options: ComposerOptions): Composer {
       if (!detail) return;
       pickOnThread(detail, next);
     }
-    const label =
-      modelOptionStates(modelOptions, selection).find((option) => option.id === id)?.label ??
-      "Effort";
+    const trait = modelOptionStates(modelOptions, selection).find((option) => option.id === id);
     const reasoning = reasoningChoicesForSelection(modelOptions, selection)?.descriptorId === id;
+    const chosen =
+      typeof value === "boolean"
+        ? value
+          ? "on"
+          : "off"
+        : (trait?.choices.find((choice) => choice.id === value)?.label ?? value);
     store.setStatus(
-      `${reasoning ? "Effort" : label} → ${typeof value === "boolean" ? (value ? "on" : "off") : value} ${whenPickRuns(next)}`,
+      `${reasoning ? "Effort" : (trait?.label ?? "Effort")} → ${chosen} ${whenPickRuns(next)}`,
       "success",
     );
     publish();
@@ -3370,11 +3382,14 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("This model has no options.", "info");
       return;
     }
+    // Fast mode not chosen is off; whether a model thinks is then the model's own default.
     const shown = (trait: ModelOptionState) =>
       trait.type === "boolean"
         ? trait.value === true
           ? "on"
-          : "off"
+          : trait.value === null && trait.id === "thinking"
+            ? "default"
+            : "off"
         : (trait.choices.find((choice) => choice.id === trait.value)?.label ?? "—");
     pick({
       title: "options",
