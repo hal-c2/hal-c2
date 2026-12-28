@@ -755,14 +755,14 @@ defmodule HalC2.SpaceTest do
 
       resolved = fn ->
         {:ok, %{comments: comments}} = Space.page(space, page)
-        for c <- comments, c["resolvedAt"], into: MapSet.new(), do: c["replyTo"] || c["id"]
+        for c <- comments, do: {c["replyTo"] || c["id"], c["resolvedAt"] != nil}
       end
 
       {:ok, %{"id" => ^first}} = Space.resolve_comment(space, first)
-      assert resolved.() == MapSet.new([first])
+      thread = List.duplicate({first, true}, 3)
+      assert Enum.sort(resolved.()) == Enum.sort([{other, false} | thread])
       {:ok, _} = Space.reopen_comment(space, first)
-      assert resolved.() == MapSet.new()
-      refute other in resolved.()
+      refute Enum.any?(resolved.(), &elem(&1, 1))
 
       assert {:error, :invalid, _} = Space.reply_to_comment(space, first, " ", author)
       assert {:error, :not_found, _} = Space.reply_to_comment(space, "elsewhere", "Hm", author)

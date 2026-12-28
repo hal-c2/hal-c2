@@ -74,7 +74,7 @@ defmodule HalC2.SpacePropTest do
 
   @pages ~w(p1 p2 p3 p4)
   @blocks ~w(b1 b2 b3 b4 b5 b6 b7 b8)
-  @comments ~w(c1 c2 c3)
+  @comments ~w(c1 c2 c3 c4)
   @saves ~w(s1 s2)
   @decks ~w(d1 d2 d3)
   @user %{"type" => "user"}
@@ -96,33 +96,7 @@ defmodule HalC2.SpacePropTest do
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            home = HalC2.Prop.scratch_home("space")
-
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams
-            ])
-
-            {:ok, space} = Space.create("Prop")
-            Process.put(:space, space["id"])
-            File.mkdir_p!(HalC2.Attachments.dir())
-            Process.put(:names, %{})
-            Process.put(:saves, %{})
-            Process.delete(:links)
-            Process.delete(:tokens)
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            HalC2.Prop.stop_services()
-
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+      follows(cmds)
     end
   end
 
@@ -167,33 +141,47 @@ defmodule HalC2.SpacePropTest do
     numtests: HalC2.Prop.numtests(500),
     max_size: 60 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :links)) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            home = HalC2.Prop.scratch_home("space")
+      follows(cmds)
+    end
+  end
 
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams
-            ])
+  # And those of comments: a thread resolved with its answers in it is rare among them all.
+  property "a page's comments and their answers follow the model",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 40 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :comments)) do
+      follows(cmds)
+    end
+  end
 
-            {:ok, space} = Space.create("Prop")
-            Process.put(:space, space["id"])
-            File.mkdir_p!(HalC2.Attachments.dir())
-            Process.put(:names, %{})
-            Process.put(:saves, %{})
-            Process.delete(:links)
-            Process.delete(:tokens)
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            HalC2.Prop.stop_services()
+  # Runs `cmds` on a Space of their own, against the model.
+  defp follows(cmds) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          home = HalC2.Prop.scratch_home("space")
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+          HalC2.Prop.start_services([
+            {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+            HalC2.Streams
+          ])
+
+          {:ok, space} = Space.create("Prop")
+          Process.put(:space, space["id"])
+          File.mkdir_p!(HalC2.Attachments.dir())
+          Process.put(:names, %{})
+          Process.put(:saves, %{})
+          Process.delete(:links)
+          Process.delete(:tokens)
+          {history, state, result} = run_commands(__MODULE__, cmds)
+          HalC2.Prop.stop_services()
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -290,6 +278,42 @@ defmodule HalC2.SpacePropTest do
              {:call, __MODULE__, :edit_block,
               [elements(blocks), elements(Map.keys(@wikilinks)), nil, nil, nil, :keep, nil]}},
             {1, {:call, __MODULE__, :delete_block, [elements(blocks)]}}
+          ]
+        )
+    )
+  end
+
+  def command(%{focus: :comments} = s) do
+    pages = Map.keys(s.pages)
+    blocks = Map.keys(s.blocks)
+    comments = Map.keys(s.comments)
+
+    frequency(
+      [{1, {:call, __MODULE__, :create_page, [elements(@pages), nil]}}] ++
+        if(pages == [],
+          do: [],
+          else: [
+            {1, {:call, __MODULE__, :trash_page, [elements(pages)]}},
+            {2, {:call, __MODULE__, :restore_page, [in_trash(s, pages)]}},
+            {1, {:call, __MODULE__, :delete_page, [in_trash(s, pages)]}},
+            {2,
+             {:call, __MODULE__, :insert_block,
+              [elements(@blocks), elements(pages), "paragraph", false, :last]}}
+          ]
+        ) ++
+        if(blocks == [],
+          do: [],
+          else: [
+            {1, {:call, __MODULE__, :delete_block, [elements(blocks)]}},
+            {4, {:call, __MODULE__, :add_comment, [elements(@comments), elements(blocks)]}}
+          ]
+        ) ++
+        if(comments == [],
+          do: [],
+          else: [
+            {6, {:call, __MODULE__, :reply, [elements(@comments), elements(comments)]}},
+            {4, {:call, __MODULE__, :resolve_comment, [elements(comments)]}},
+            {3, {:call, __MODULE__, :reopen_comment, [elements(comments)]}}
           ]
         )
     )
