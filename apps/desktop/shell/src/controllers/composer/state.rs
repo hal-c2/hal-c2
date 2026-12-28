@@ -319,7 +319,7 @@ impl Composer {
             // step with its status and how long it took. Not shown while an
             // approval or a question waits above the composer.
             let mut tasks = Json::Null;
-            let active_run = thread.as_ref().and_then(|t| t.active_run_id.as_deref());
+            let active_run = thread.active_run_id.as_deref();
             if let Some(run_id) = active_run
                 && approvals.is_empty()
                 && questions.is_empty()
