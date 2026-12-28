@@ -36,16 +36,24 @@ defmodule HalC2.TurnsProofTest do
       {:exports, HalC2.Orchestration.Recovery},
       {:exports, HalC2.Orchestration.TurnWriter},
       {:messages, HalC2.Codex.ThreadRuntime},
-      {:exports, HalC2.Orchestration}
+      {:exports, HalC2.Orchestration},
+      {:commands, HalC2.Orchestration, ~w(run.interrupt run.force-stop)}
     ],
     covers: %{
       "HalC2.Orchestration.dispatch/1" =>
         ~w(dispatch begin-turn retry start-failed delete stop-runtimes interrupt-any
-           interrupt-unknown interrupt-undriven archive-release archive-idle archive-keep),
+           interrupt-unknown interrupt-undriven force-stop archive-release archive-idle
+           archive-keep),
+      "HalC2.Orchestration dispatch run.interrupt" =>
+        ~w(interrupt-any interrupt-unknown interrupt-undriven),
+      # Taken for any active run, it is modelled where the clients offer it: a user's
+      # stop of the turn the runtime drives.
+      "HalC2.Orchestration dispatch run.force-stop" => "force-stop",
       # dispatch/1 behind a receipt: a repeated command id is answered from it, unchanged.
       "HalC2.Orchestration.dispatch_once/1" =>
         ~w(dispatch begin-turn retry start-failed delete stop-runtimes interrupt-any
-           interrupt-unknown interrupt-undriven archive-release archive-idle archive-keep),
+           interrupt-unknown interrupt-undriven force-stop archive-release archive-idle
+           archive-keep),
       # dispatch/1's message path, split around a caller's own transaction (delegation).
       "HalC2.Orchestration.decide_dispatch/3" => "dispatch",
       "HalC2.Orchestration.dispatched/3" => ~w(begin-turn retry start-failed interrupt-any),
@@ -60,9 +68,9 @@ defmodule HalC2.TurnsProofTest do
         ~w(start-next decideNext begin-turn retry start-failed),
       "HalC2.Orchestration.release_session/3" =>
         ~w(release-session release-idle keep-turn archive-release archive-idle archive-keep),
-      # release_session/3 of each thread whose live session runs on the instances named.
+      # release_session/3 of the sessions the instances named run, thread by thread.
       "HalC2.Orchestration.release_instances/2" => ~w(release-session release-idle keep-turn),
-      # release_session/3 at a turn's end of a thread release_instances/2 found mid-turn,
+      # The same at a turn's end of a thread release_instances/2 found mid-turn,
       # unless its session stopped since, or of an archived thread.
       "HalC2.Orchestration.release_marked/1" => ~w(release-session release-idle keep-turn),
       # cancel_queued/1, an interrupt of each active run, then release_session/3 once none is
@@ -87,9 +95,10 @@ defmodule HalC2.TurnsProofTest do
       # interrupt step is simply never taken.
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" =>
         ~w(interrupted stale-pin no-turn stop-work),
-      # The deadline after an interrupt Codex never answered: the interrupted end
-      # of that same run, arriving without Codex acknowledging it.
-      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "interrupted",
+      # The deadline after a stop Codex answered and did not act on. It ends a turn the
+      # runtime stopped itself; one a user asked to stop, this leaves for Codex or
+      # Force stop to end.
+      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "deadline",
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",
@@ -102,14 +111,14 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_info {:reset_unanswered, _}" => "finish",
       # A provider retry that never recovered within its budget: the runtime's own
       # interrupt, whose end finish/3 turns into the retry's failure.
-      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
-      "HalC2.Orchestration.TurnWriter.retry_deadline/2" => "interrupted",
-      "HalC2.Orchestration.TurnWriter.retry_ending/3" => "finish",
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "retry-out",
+      "HalC2.Orchestration.TurnWriter.retry_deadline/2" => "retry-out",
+      "HalC2.Orchestration.TurnWriter.retry_ending/3" => ~w(stop-answered deadline),
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:notification, _, _}}" =>
-        ~w(finish halt),
+        ~w(finish stop-answered halt),
       "HalC2.Codex.ThreadRuntime handle_info {:EXIT, _, _}" => ~w(exit unwork),
       # Output that is not the protocol at all: the app-server session is closed
       # and the turn fails, as when the app-server exits under it.
@@ -293,7 +302,8 @@ defmodule HalC2.TurnsProofTest do
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
         "opens an unloaded native thread again for an MCP app's request; no run changes",
-      # A turn held for a left-over one is between turns for what Codex asks meanwhile.
+      # A turn held for a left-over one, or stopped, is between turns for what Codex asks.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}} = _" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>
         @items,
@@ -365,6 +375,7 @@ defmodule HalC2.TurnsProofTest do
       "refused" => "the provider refuses to start the turn",
       "exit" => "the app-server exits under a turn",
       "background" => "the provider completes a turn leaving a command running",
+      "go-on" => "the provider goes on with a turn, asked to stop it or not",
       "restart" => "the MC stops and starts again"
     },
     scenarios: %{
@@ -374,6 +385,8 @@ defmodule HalC2.TurnsProofTest do
         "A turn that ends after its thread was deleted stays cancelled",
         "A turn that starts after its thread was deleted stays cancelled",
         "A turn that starts after its start gave up stays failed",
+        "A turn stuck retrying fails once the provider has been silent too long",
+        "Force stop ends the turn and kills the thread's own agent",
         "The next queued message starts when a run ends",
         "Interrupting the running turn",
         "Interrupting when nothing is running is refused",
@@ -393,9 +406,16 @@ defmodule HalC2.TurnsProofTest do
       ]
     }
 
-  # Rules the environment may or may not take; the code's own may not stop.
-  @faults ~w(crash raise time-out lose-start refused exit restart)
-  @fair ~w(dispatch begin-turn start-failed start-next take started finish interrupted
+  # Rules the environment may or may not take; the code's own may not stop. Codex ending
+  # a turn asked to stop is among them: it may never act on the stop and go on with the
+  # turn, and Force stop is then the way out.
+  @faults ~w(crash raise time-out lose-start refused exit restart retry-out go-on
+             stop-answered)
+  # Every step the code takes by itself, and two that need Codex: it ends a turn no one
+  # stopped ([finish]), and answers the runtime's own stop, which starts the deadline
+  # ([deadline]). A user's stop ends by neither of these, but by Codex acting on it
+  # ([stop-answered]) or by the user's Force stop, so neither is in the list.
+  @fair ~w(dispatch begin-turn start-failed start-next take started finish deadline interrupted
            stale-pin no-turn stop-work interrupt-any interrupt-unknown interrupt-undriven delete
            stop-runtimes abandon start-lost
            end-abandoned release-session release-idle keep-turn retry archive-release
@@ -462,23 +482,58 @@ defmodule HalC2.TurnsProofTest do
     end
   end
 
+  # Every run ends, and a queued message starts once none is active.
+  @all_end "[] (active(r1) -> <> ~ active(r1)) /\\ [] (active(r2) -> <> ~ active(r2)) /\\ " <>
+             "[] (active(q) -> <> ~ active(q)) /\\ [] (waiting(q) -> <> ~ waiting(q)) /\\ " <>
+             "[] (waiting(r2) -> <> ~ waiting(r2))"
+
+  # So they do where no user stops a turn.
   for init <- [
         "turns(2, empty, false, ready)",
-        "turns(2, intr(r1), false, ready)",
         "turns(2, empty, true, ready)",
-        "turns(1, intr(r1), true, ready)",
-        "turns(1, intr(any), false, ready)",
         "turns(1, intr(unknown), false, ready)",
         "turns(1, archiving, false, ready)"
       ] do
     test "every run ends, and a queued message starts once none is active, from #{init}",
          %{proof: proof} do
+      assert_ltl(proof, unquote(init), @all_end, fair: @fair)
+    end
+  end
+
+  # After a user's stop they do if Codex acts on it, and they do if the user takes Force
+  # stop; the MC alone gets every run to its end or to waiting for one of the two.
+  for init <- [
+        "turns(2, intr(r1), false, ready)",
+        "turns(1, intr(r1), true, ready)",
+        "turns(1, intr(any), false, ready)"
+      ] do
+    for {way, rule} <- [
+          {"Codex acts on a stop", "stop-answered"},
+          {"the user force stops", "force-stop"}
+        ] do
+      test "every run ends, and a queued message starts, when #{way}, from #{init}",
+           %{proof: proof} do
+        assert_ltl(proof, unquote(init), @all_end, fair: [unquote(rule) | @fair])
+      end
+    end
+
+    test "every run ends or waits on a user's stop, and so does what queued behind it, from #{init}",
+         %{proof: proof} do
       formula =
-        "[] (active(r1) -> <> ~ active(r1)) /\\ [] (active(r2) -> <> ~ active(r2)) /\\ " <>
-          "[] (active(q) -> <> ~ active(q)) /\\ [] (waiting(q) -> <> ~ waiting(q)) /\\ " <>
-          "[] (waiting(r2) -> <> ~ waiting(r2))"
+        for(
+          state <- ~w[active(r1) active(r2) active(q) waiting(q) waiting(r2)],
+          do: "[] (#{state} -> <> (~ #{state} \\/ stopping))"
+        )
+        |> Enum.join(" /\\ ")
 
       assert_ltl(proof, unquote(init), formula, fair: @fair)
+    end
+  end
+
+  # With neither, a stopped run stays active: the MC does not end it by itself.
+  test "a run whose stop Codex never acts on goes on until Force stop", %{proof: proof} do
+    assert_raise ExUnit.AssertionError, fn ->
+      assert_ltl(proof, "turns(0, intr(r1), false, ready)", @all_end, fair: @fair)
     end
   end
 end

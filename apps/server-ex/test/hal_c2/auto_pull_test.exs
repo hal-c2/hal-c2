@@ -45,6 +45,20 @@ defmodule HalC2.AutoPullTest do
     git(cwd, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message])
   end
 
+  # Someone pushes a file that needs a filter, which `refuse_filter/1` makes fail in a checkout.
+  defp push_filtered(dir) do
+    other = Path.join(dir, "other")
+    File.write!(Path.join(other, ".gitattributes"), "z.txt filter=broken\n")
+    File.write!(Path.join(other, "z.txt"), "z")
+    commit(other, "third")
+    git(other, ~w(push -q origin main))
+  end
+
+  defp refuse_filter(repo) do
+    for {key, value} <- [smudge: "false", clean: "cat", required: "true"],
+        do: git(repo, ["config", "filter.broken.#{key}", value])
+  end
+
   defp head_message(repo) do
     {out, 0} = System.cmd("git", ~w(log -1 --format=%s), cd: repo)
     String.trim(out)
@@ -85,6 +99,76 @@ defmodule HalC2.AutoPullTest do
 
     :ok = HalC2.Projects.auto_pull()
     assert head_message(repo) == "first"
+  end
+
+  # Upstream #19686. Git writes the files it can before the one its filter refuses, and
+  # leaves HEAD where it was: only a fresh read shows what the pull left behind.
+  test "a boot pull that fails part-way has the checkout's watcher read it again", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    start_supervised!({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    {_, version} = HalC2.Settings.get()
+
+    # No timed fetch: it would read the checkout whether or not the pull asked.
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{
+          "projectSettingsOverrides" => %{"p1" => %{"defaultAutoPull" => true}},
+          "backgroundActivity" => %{"profile" => "battery-saver"}
+        },
+        version
+      )
+
+    push_filtered(dir)
+    refuse_filter(repo)
+
+    assert %{"local" => %{"hasWorkingTreeChanges" => false}} =
+             HalC2.Vcs.Watch.subscribe(repo, self())
+
+    # The watcher's own first reads end here, so what follows is what the pull asked for.
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    HalC2.Test.VcsWatch.settle(watch)
+
+    log = ExUnit.CaptureLog.capture_log(fn -> :ok = HalC2.Projects.auto_pull() end)
+    assert log =~ "automatic pull of #{repo} failed"
+    assert head_message(repo) == "first"
+
+    # The reads the pull asked for end here.
+    HalC2.Test.VcsWatch.settle(watch)
+    assert_received {:hal_c2_vcs, ^repo, %{"local" => %{"hasWorkingTreeChanges" => true} = local}}
+
+    assert "second.txt" in Enum.map(local["workingTree"]["files"], & &1["path"])
+  end
+
+  # Projects are read in no order of theirs, so both fail: the second is tried whichever it is.
+  test "a pull that fails at boot does not keep another project from being pulled", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    second = Path.join(dir, "second")
+    git(dir, ["clone", "-q", Path.join(dir, "origin.git"), second])
+    git(second, ~w(reset -q --hard HEAD~1))
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "p2",
+        "title" => "Second",
+        "workspaceRoot" => second
+      })
+
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p2", _}]}}, HalC2.Test.Wait.ms()
+    {_, version} = HalC2.Settings.get()
+    on = %{"defaultAutoPull" => true}
+
+    {:ok, _} =
+      HalC2.Settings.put(%{"projectSettingsOverrides" => %{"p1" => on, "p2" => on}}, version)
+
+    push_filtered(dir)
+    for root <- [repo, second], do: refuse_filter(root)
+    log = ExUnit.CaptureLog.capture_log(fn -> :ok = HalC2.Projects.auto_pull() end)
+    for root <- [repo, second], do: assert(log =~ "automatic pull of #{root} failed")
   end
 
   # The watcher's fetch pulls with a checkout's time limit (hal-c2#3394): a pull whose git

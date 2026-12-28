@@ -622,6 +622,55 @@ export const OrchestrationV2ExecutionNode = Schema.Struct({
 });
 export type OrchestrationV2ExecutionNode = typeof OrchestrationV2ExecutionNode.Type;
 
+/** Phases a workflow comes to while it runs join when they start. */
+export const OrchestrationV2WorkflowPhase = Schema.Struct({
+  index: NonNegativeInt,
+  title: TrimmedNonEmptyString,
+});
+export type OrchestrationV2WorkflowPhase = typeof OrchestrationV2WorkflowPhase.Type;
+
+/** An agent of a workflow. Its times are epoch milliseconds; its thread has its prompt and answer. */
+export const OrchestrationV2WorkflowAgent = Schema.Struct({
+  index: NonNegativeInt,
+  label: TrimmedNonEmptyString,
+  agentId: Schema.optional(TrimmedNonEmptyString),
+  childThreadId: Schema.optional(ThreadId),
+  state: Schema.Literals(["queued", "running", "completed", "failed", "cancelled", "interrupted"]),
+  phaseIndex: Schema.optional(NonNegativeInt),
+  phaseTitle: Schema.optional(TrimmedNonEmptyString),
+  model: Schema.optional(TrimmedNonEmptyString),
+  effort: Schema.optional(TrimmedNonEmptyString),
+  speed: Schema.optional(TrimmedNonEmptyString),
+  /** Its latest try, which the counts and times are of. */
+  attempt: Schema.optional(NonNegativeInt),
+  totalTokens: Schema.optional(NonNegativeInt),
+  toolCalls: Schema.optional(NonNegativeInt),
+  durationMs: Schema.optional(NonNegativeInt),
+  queuedAt: Schema.optional(NonNegativeInt),
+  startedAt: Schema.optional(NonNegativeInt),
+  completedAt: Schema.optional(NonNegativeInt),
+});
+export type OrchestrationV2WorkflowAgent = typeof OrchestrationV2WorkflowAgent.Type;
+
+export const OrchestrationV2WorkflowRunHandles = Schema.Struct({
+  runId: Schema.optional(TrimmedNonEmptyString),
+  transcriptDir: Schema.optional(TrimmedNonEmptyString),
+  scriptPath: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2WorkflowRunHandles = typeof OrchestrationV2WorkflowRunHandles.Type;
+
+/** The workflow a provider subagent runs (Claude's `Workflow` tool). */
+export const OrchestrationV2SubagentWorkflow = Schema.Struct({
+  name: Schema.optional(TrimmedNonEmptyString),
+  runHandles: Schema.optional(OrchestrationV2WorkflowRunHandles),
+  phases: Schema.Array(OrchestrationV2WorkflowPhase),
+  agents: Schema.Array(OrchestrationV2WorkflowAgent),
+  totalTokens: Schema.optional(NonNegativeInt),
+  toolCalls: Schema.optional(NonNegativeInt),
+  durationMs: Schema.optional(NonNegativeInt),
+});
+export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWorkflow.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -657,6 +706,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   // A provider subagent resumed after it stopped: when it started working again, and
@@ -694,6 +744,13 @@ export const OrchestrationV2CheckpointScope = Schema.Struct({
 });
 export type OrchestrationV2CheckpointScope = typeof OrchestrationV2CheckpointScope.Type;
 
+/** A status text an agent's extension shows (Pi's `setStatus`), one a key. */
+export const OrchestrationV2ExtensionStatus = Schema.Struct({
+  key: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+});
+export type OrchestrationV2ExtensionStatus = typeof OrchestrationV2ExtensionStatus.Type;
+
 export const OrchestrationV2ProviderSession = Schema.Struct({
   id: ProviderSessionId,
   driver: ProviderDriverKind,
@@ -707,6 +764,11 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   lastError: Schema.NullOr(Schema.String),
   // Why a stopped session stopped, such as "Thread archived.".
   stopReason: Schema.optional(Schema.NullOr(Schema.String)),
+  // What the live session's extensions show, in the order their keys first came: shown
+  // whether or not a turn runs, and no sign that one does. Absent when there is none.
+  extensionStatuses: Schema.optional(
+    Schema.Array(OrchestrationV2ExtensionStatus).check(Schema.isMaxLength(32)),
+  ),
 });
 export type OrchestrationV2ProviderSession = typeof OrchestrationV2ProviderSession.Type;
 
@@ -898,9 +960,16 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   nativeThreadRef: Schema.optional(OrchestrationV2ProviderRef),
   /**
    * The provider's thread was given this one's earlier conversation as its own history
-   * right before the turn (Codex): a rollback past the turn leaves that thread.
+   * right before the turn (Codex): a rollback past the turn leaves that thread. With
+   * `noInput`, nothing was given: it is there for MCs that do not know `noInput`.
    */
   givenHistory: Schema.optional(Schema.Boolean),
+  /**
+   * The provider was sent no message for the turn (a Codex Resume with nothing to say): a
+   * rollback by count leaves it out. A server that does not know this would count one, so
+   * the turn is also marked `givenHistory`, which has it leave the provider's thread.
+   */
+  noInput: Schema.optional(Schema.Boolean),
   ordinal: PositiveInt,
   status: Schema.Literals([
     "pending",
@@ -1006,8 +1075,9 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
-  // In the running turn, and the provider can still refuse it.
-  steer: Schema.optional(Schema.Literal("pending")),
+  // In the running turn: "pending" while the provider can still refuse it, "waiting"
+  // once the provider holds it queued and the turn has yet to read it.
+  steer: Schema.optional(Schema.Literals(["pending", "waiting"])),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with
@@ -1430,8 +1500,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; an agent
+     * extension's notice says its own level; absent is an ordinary notice.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1780,6 +1853,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   owedResults: Schema.optional(Schema.Boolean),
   /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
   goalWaits: Schema.optional(Schema.Boolean),
+  /** True while the thread's session shows an extension's status (its `extensionStatuses`); omitted otherwise. */
+  extensionStatuses: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   /** Start of the activity-owning run; request time while it is preparing. */
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2240,8 +2315,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; an agent
+     * extension's notice says its own level; absent is an ordinary notice.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2932,6 +3010,18 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+  }),
+  /**
+   * The user's Stop of one subagent the provider runs itself, or of a Claude workflow with
+   * all its agents. The run it works for goes on, and it ends as the provider says it did:
+   * a stop the provider does not confirm is refused and leaves it running.
+   */
+  Schema.Struct({
+    type: Schema.Literal("subagent.stop"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    subagentId: NodeId,
   }),
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),

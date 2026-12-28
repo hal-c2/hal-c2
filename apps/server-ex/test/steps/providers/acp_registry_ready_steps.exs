@@ -609,4 +609,25 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
 
   # Without the entry that stands for the agent's own choice.
   defp offered(entry), do: for(%{"slug" => slug} <- entry["models"], slug != "default", do: slug)
+
+  # --- an install that cannot be looked up -----------------------------------------------
+
+  # The scenario's reason stands for whatever the lookup said: here the registry answers
+  # with something that is no registry.
+  step "looking up how {string} is installed fails with the reason {string}",
+       %{args: [id, reason]} = context do
+    ctx = Acp.publish(context, [])
+    File.write!(Path.join(ctx.acp.served, "registry.json"), "<html>not a registry</html>")
+    Acp.add_registry_instance(id, id)
+    assert {:error, %{"message" => said}} = Catalog.search(%{"query" => id})
+    Map.put(ctx, :lookup_failed, {reason, said})
+  end
+
+  step "{string} is shown with {string}", %{args: [_, message]} = context do
+    {reason, said} = context.lookup_failed
+    assert said == "ACP Registry returned invalid JSON."
+    assert context.entry["message"] == String.replace(message, reason, said)
+    refute context.entry["status"] == "ready"
+    context
+  end
 end

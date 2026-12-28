@@ -407,4 +407,39 @@ defmodule HalC2.Steps.Providers.AcpClientPolicy do
     assert File.read!(Path.join(root(ctx), "built")) == "built"
     ctx
   end
+
+  # --- files through the client ------------------------------------------------------
+
+  # The other "the thread lets ..." steps are `acp_registry_quirks_steps.exs`'s.
+  step "the thread lets {string} edit files", %{args: [_]} = context do
+    acme(context, "full-access")
+  end
+
+  step "{string} writes a workspace file in a folder that does not exist yet",
+       %{args: [_]} = context do
+    file = Path.join(root(context), "new/deeper/notes.txt")
+    refute File.exists?(Path.join(root(context), "new"))
+    context |> run([write("asked", file)]) |> Map.put(:file, file)
+  end
+
+  step "the folder and the file are created", context do
+    assert result(context, "asked") == %{}
+    assert File.read!(context.file) == "written\n"
+    context
+  end
+
+  # The link to a folder outside is `antigravity_steps.exs`'s; the one that leads nowhere,
+  # and the write through it, are `acp_registry_quirks_steps.exs`'s.
+  step "{string} asks to edit a file through that link", %{args: [_]} = context do
+    through = Path.join(root(context), "link/notes.txt")
+    inside = Path.join(root(context), "notes.txt")
+    beyond = Path.join(Acp.dir(context), "notes.txt")
+    for file <- [inside, beyond], do: File.write!(file, "as it was\n")
+    before = %{inside: File.read!(inside), outside: File.read!(beyond)}
+    listing = File.ls(context.outside)
+
+    ctx = run(context, [write("asked", through)])
+    assert File.ls(context.outside) == listing
+    Map.merge(ctx, %{checked: {:write, through}, before: before, files: {inside, beyond}})
+  end
 end

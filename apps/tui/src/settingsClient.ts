@@ -56,6 +56,11 @@ export interface TuiSettingsClient {
     payload: unknown,
     environmentId?: string,
   ) => Promise<T>;
+  /**
+   * What a cluster member's server can do now (`capabilities` of its descriptor), which the
+   * cluster's status does not say. Rejects when that machine is out of reach.
+   */
+  readonly readCapabilities: (environmentId: string) => Promise<Readonly<Record<string, unknown>>>;
   /** Send a file to an upload address the MC signed (`attachments.createUploadUrl`). */
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
   /**
@@ -310,6 +315,21 @@ export function makeTuiSettingsClient(
         return listed.filter((scope): scope is string => typeof scope === "string");
       });
     },
+    // Its config comes with a session of its own, so each read is what the machine says now.
+    readCapabilities: (environmentId) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const supervisor = yield* EnvironmentSupervisor;
+          const home = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
+          if (!home?.forEnvironment) {
+            return yield* Effect.fail(new Error(`${supervisor.target.label} is not connected.`));
+          }
+          const member = yield* home
+            .forEnvironment(environmentId)
+            .pipe(Effect.raceFirst(home.closed));
+          return (yield* member.initialConfig).environment.capabilities;
+        }),
+      ),
     // The signed address is its own authorization, like the MC's other upload clients use it.
     uploadToMc: async (relativeUrl, bytes, mimeType) => {
       const response = await fetch(new URL(relativeUrl, origin || undefined), {

@@ -42,6 +42,8 @@ defmodule HalC2.SecretInputTest do
            }
          )},
         {"an approval's text", quote(do: %{"prompt" => "request_secret #{JSON.encode!(@args)}"})},
+        {"what a subagent runs now",
+         quote(do: %{"progress" => "codex exec 'request_secret #{JSON.encode!(@args)}'"})},
         {"a title", quote(do: %{"title" => "call(pastedSecret: #{inspect(@value)})"})}
       ] do
     test "a pasted secret is hidden from #{shape}" do

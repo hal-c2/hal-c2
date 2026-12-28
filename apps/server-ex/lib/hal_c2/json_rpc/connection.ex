@@ -57,6 +57,8 @@ defmodule HalC2.JsonRpc.Connection do
 
   use GenServer
 
+  require Logger
+
   alias HalC2.Acp.Generation
   alias HalC2.{JsonRpc, Subprocess}
   alias HalC2.Orchestration.UserFacingErrors
@@ -273,6 +275,9 @@ defmodule HalC2.JsonRpc.Connection do
            exit_status: nil,
            oom: false,
            stderr: "",
+           stderr_label: Keyword.get(opts, :stderr_label),
+           stderr_written: nil,
+           stop_ms: Keyword.get(opts, :stop_ms, 2_000),
            broken: nil,
            last_sent: nil,
            undelivered: false
@@ -546,7 +551,10 @@ defmodule HalC2.JsonRpc.Connection do
       is_map_key(state.pending, Map.get(state, :last_sent)) and
         Subprocess.undelivered?(state.sub)
 
-    # Before the stop, which removes a durable program's dir and its stderr with it.
+    # Before the stop, which removes a durable program's dir and its stderr with it, and
+    # before the tail, whose reader is done once it has handed that over.
+    written = if Map.get(state, :stderr_label), do: Subprocess.stderr_written(state.sub)
+
     stderr =
       case state.stderr_tail do
         :whole -> Subprocess.stderr_tail(state.sub, 1_000, :all)
@@ -561,7 +569,13 @@ defmodule HalC2.JsonRpc.Connection do
         _ -> nil
       end
 
-    Map.merge(state, %{exit_status: status, stderr: stderr, oom: oom, undelivered: undelivered})
+    Map.merge(state, %{
+      exit_status: status,
+      stderr: stderr,
+      stderr_written: written,
+      oom: oom,
+      undelivered: undelivered
+    })
   end
 
   # The calls still waiting fail with `:closed`, or with an error the program's end
@@ -570,11 +584,29 @@ defmodule HalC2.JsonRpc.Connection do
   def terminate(_reason, state) do
     error = end_error(state)
     for {id, from} <- state.pending, do: reply(state, from, {:error, unsent(error, id, state)})
+    written = Map.get(state, :stderr_written) || kept_stderr(state)
+
     # The subprocess may already be gone (its exit is why this connection stops).
     try do
-      Subprocess.stop(state.sub)
+      Subprocess.stop(state.sub, Map.get(state, :stop_ms, 2_000))
     catch
       :exit, _ -> :ok
+    end
+
+    log_stderr(state, written)
+  end
+
+  # What a program the MC keeps wrote so far, whose stop removes it.
+  defp kept_stderr(state) do
+    if Map.get(state, :stderr_label) && durable?(state),
+      do: Subprocess.stderr_written(state.sub)
+  end
+
+  # How much the program wrote to stderr, and none of it.
+  defp log_stderr(state, written) do
+    if label = Map.get(state, :stderr_label) do
+      written = written || Subprocess.stderr_written(state.sub)
+      if written > 0, do: Logger.info("#{label}: wrote #{written} bytes to its error output")
     end
   end
 
@@ -632,6 +664,9 @@ defmodule HalC2.JsonRpc.Connection do
       |> Map.put_new(:oom, false)
       |> Map.put_new(:stderr_tail, false)
       |> Map.put_new(:stderr, "")
+      |> Map.put_new(:stderr_label, nil)
+      |> Map.put_new(:stderr_written, nil)
+      |> Map.put_new(:stop_ms, 2_000)
       |> Map.put_new(:eof_grace, nil)
       |> Map.put_new(:strict, false)
       |> Map.put_new(:generation, nil)

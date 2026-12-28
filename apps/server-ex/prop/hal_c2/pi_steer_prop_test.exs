@@ -55,18 +55,25 @@ defmodule HalC2.PiSteerPropTest do
   their place in Pi's session past the branch it abandoned. Send a message whose turn
   Pi goes on with after an abort, and have the store refuse one of its writes (a full
   disk, hal-c2#1285): the MC aborts the turn, Pi goes on, and once the time Pi has to
-  end it runs out the turn ends, Pi with it, and its run fails.
+  end it runs out the turn ends, Pi with it, and its run fails. Have an extension set,
+  replace or clear a status, between turns and in them, and let an idle Pi go.
 
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
   answer is recorded in the thread, whichever way Pi ran it, that a steer Pi refused
   is an error for its sender that leaves the turn running, that a stopped turn names
-  in a notice each steer Pi never read (held, or in Pi's own queue), that no compaction
+  in a notice each steer Pi never read (held, or in Pi's own queue), that a steer in Pi's
+  queue is marked as waiting and none is once no turn runs, that no compaction
   shows in a turn except that turn's own, that an image a tool returned is stored
   with the thread and listed on that turn's tool item, and that each task a turn
   handed Pi's own subagents shows the way it ended, or, still working, ends with
   its turn, and that a wake the runtime keeps work for waits only on deliveries still
-  pending (none once a command has run; the wake commands also check as they go).
+  pending (none once a command has run; the wake commands also check as they go), and
+  that the statuses shown are those set in the Pi that still serves the thread, whatever
+  its turns came to and also once a new MC adopted it, and none once that Pi is gone, and
+  that each member of a run Pi's subagents work on in the background reads as last
+  reported for as long as that Pi serves the thread, and one still at work as
+  interrupted once it is gone.
   Messages resent on their own
   at once may run in either order, so runs and replies compare as sets. After each command the test
   waits on the thread's stream until the runs it ended have ended and a running turn
@@ -220,17 +227,21 @@ defmodule HalC2.PiSteerPropTest do
       "match" => "holds",
       "steps" => [%{"text" => "Working on it."}, %{"compactFor" => 20}, %{"waitAbort" => true}]
     },
-    # A turn after which Pi compacts for a while (its own threshold compaction).
+    # A turn after which Pi compacts until the test lets it end (its own threshold
+    # compaction): one that ended by the clock could be over before the next message
+    # on a busy machine.
     %{
       "match" => "aftercompact",
-      "compactAfter" => 3,
+      "compactAfter" => 0,
+      "compactUntil" => "compact-go",
       "steps" => [%{"text" => "Done."}]
     },
     # As "aftercompact", but Pi says it compacts only as the next prompt reaches it
     # (held until the test lets it), just before turning that prompt back.
     %{
       "match" => "unheard",
-      "compactAfter" => 3,
+      "compactAfter" => 0,
+      "compactUntil" => "compact-go",
       "compactUnheard" => true,
       "compactUnheardUntil" => "unheard-go",
       "steps" => [%{"text" => "Done."}]
@@ -385,6 +396,8 @@ defmodule HalC2.PiSteerPropTest do
                 elem(HalC2.Settings.get(), 1)
               )
 
+            Process.delete(:statuses)
+            Process.delete(:members)
             create(work)
             Application.put_env(:hal_c2, :pi_prop_fake_dir, Path.join(home, "fake-pi"))
             :ok = HalC2.Streams.subscribe(@tid, self(), nil)
@@ -460,6 +473,10 @@ defmodule HalC2.PiSteerPropTest do
 
   def command(%{turn: nil, next: next}) do
     frequency([
+      {4, show_status()},
+      {6, {:call, __MODULE__, :let_go, []}},
+      {4, report_members()},
+      {4, {:call, __MODULE__, :leave_members, [id(next)]}},
       {5,
        {:call, __MODULE__, :send,
         [id(next), oneof([:joins, :ends, :pair, :aborts, :shows, :delegates])]}},
@@ -533,6 +550,9 @@ defmodule HalC2.PiSteerPropTest do
 
   def command(%{next: next}) do
     frequency([
+      {3, show_status()},
+      {4, {:call, __MODULE__, :launch_members, []}},
+      {2, report_members()},
       {3, {:call, __MODULE__, :steer, [id(next), :taken]}},
       {1, {:call, __MODULE__, :steer, [id(next), :refused]}},
       {1, {:call, __MODULE__, :steer, [id(next), :declined]}},
@@ -550,8 +570,33 @@ defmodule HalC2.PiSteerPropTest do
     ])
   end
 
+  defp show_status do
+    {:call, __MODULE__, :show_status,
+     [oneof(["plan", "lint"]), oneof(["step 1", "step 2", "step 2 of 3", nil])]}
+  end
+
+  defp report_members do
+    states = oneof(~w(queued running paused complete failed stopped))
+    {:call, __MODULE__, :report_members, [states, states]}
+  end
+
   # Padded, so the fake takes two steers sent at once in the order they were made.
   defp id(n), do: "m" <> String.pad_leading(Integer.to_string(n), 3, "0")
+
+  def precondition(state, {:call, _, :show_status, _}),
+    do: state.how in [nil, :joins, :ends] and state.abandoned == :none
+
+  def precondition(state, {:call, _, :launch_members, _}),
+    do: state.how in [:joins, :ends] and state.abandoned == :none
+
+  def precondition(state, {:call, _, :report_members, _}),
+    do: state.how in [nil, :joins, :ends] and state.abandoned == :none
+
+  def precondition(state, {:call, _, :let_go, _}),
+    do: state.turn == nil and state.abandoned == :none
+
+  def precondition(state, {:call, _, :leave_members, _}),
+    do: state.turn == nil and state.abandoned == :none
 
   # Pi's compaction events are dropped while an abandoned one is out, so a
   # prompt it rejects would wait on that one's (never sent) answer.
@@ -639,6 +684,16 @@ defmodule HalC2.PiSteerPropTest do
 
   defp taken?({:steer, [_, :taken]}), do: true
   defp taken?(_call), do: false
+
+  # No turn comes of a status, and none ends by one: `statuses?/0` knows what shows.
+  def next_state(state, _result, {:call, _, call, _})
+      when call in [:show_status, :let_go, :launch_members, :report_members],
+      do: state
+
+  # Its turn is stopped, and then its Pi let go: `members?/0` knows what shows.
+  def next_state(state, _result, {:call, _, :leave_members, [msg]}) do
+    %{state | next: state.next + 1, runs: state.runs ++ [{msg, "interrupted"}]}
+  end
 
   # Pi aborts this turn itself: it ends interrupted at once.
   def next_state(state, _result, {:call, _, :send, [msg, :aborts]}) do
@@ -1005,14 +1060,28 @@ defmodule HalC2.PiSteerPropTest do
         _ -> reply == :ok
       end
 
-    replied? and wakes_ok?(model.pending) and
-      Enum.sort(projection.runs) == Enum.sort(model.runs) and
-      Enum.sort(projection.replies) == Enum.sort(model.replies) and
-      projection.compactions == model.compactions and
-      Enum.sort(projection.unread) == Enum.sort(model.unread) and
-      Enum.sort(projection.images) == Enum.sort(model.images) and
-      Enum.sort(projection.subagents) == Enum.sort(subagents(model)) and
-      Enum.sort(projection.died) == Enum.sort(model.died)
+    held? =
+      replied? and wakes_ok?(model.pending) and statuses?() and members?() and
+        Enum.sort(projection.runs) == Enum.sort(model.runs) and
+        Enum.sort(projection.replies) == Enum.sort(model.replies) and
+        projection.compactions == model.compactions and
+        Enum.sort(projection.unread) == Enum.sort(model.unread) and
+        (model.turn != nil or projection.waiting == []) and
+        Enum.sort(projection.images) == Enum.sort(model.images) and
+        Enum.sort(projection.subagents) == Enum.sort(subagents(model)) and
+        Enum.sort(projection.died) == Enum.sort(model.died)
+
+    if not held?, do: explain_failures()
+    held?
+  end
+
+  # Why each failed run did, which the report's projections leave out.
+  defp explain_failures do
+    for %{"status" => "failed"} = run <- runs(current()),
+        do: IO.puts("#{run["userMessageId"]} failed: #{inspect(run["failure"])}")
+
+    IO.puts("shown: #{inspect(shown_statuses())}, set: #{inspect(Process.get(:statuses))}")
+    IO.puts("members: #{inspect(shown_members())}, reported: #{inspect(Process.get(:members))}")
   end
 
   defp subagents(model) do
@@ -2051,9 +2120,11 @@ defmodule HalC2.PiSteerPropTest do
     first = Orchestration.dispatch(message(a, text, "queue_after_active", "auto"))
     done = settled(unfinished_runs(), deadline)
     second = Orchestration.dispatch(message(b, "joins #{b}", "queue_after_active", "auto"))
-    held = if heard == :unheard, do: unheard_mark(b), else: :ok
+    held = if heard == :unheard, do: unheard_mark(b), else: await_prompt_held(b)
+    end_compaction()
     projection = settled([], System.monotonic_time(:millisecond) + @wait_ms)
     taken = if heard == :unheard, do: handoff_mark(b), else: nil
+    File.rm(compact_go())
     fake_config(&Map.delete(&1, "rejectWhileCompacting"))
     log = fake_log()
     accepted = for {%{"accepted" => "joins " <> ^b}, i} <- log, do: i
@@ -2107,7 +2178,9 @@ defmodule HalC2.PiSteerPropTest do
 
     # Pi's compaction goes on past the stop; once it ended, the release lets Pi go.
     fake_config(&Map.delete(&1, "rejectWhileCompacting"))
+    end_compaction()
     over = await_until(fn -> call_release(pid) == :ok end, deadline + @wait_ms)
+    File.rm(compact_go())
     log = fake_log()
 
     reply =
@@ -2168,6 +2241,8 @@ defmodule HalC2.PiSteerPropTest do
     alive? = Process.alive?(pid)
     if heard == :unheard, do: File.touch!(Path.join(dir, "unheard-go"))
     second = Orchestration.dispatch(message(b, "plain #{b}", "queue_after_active", "auto"))
+    held = await_prompt_held(b)
+    end_compaction()
     ended = settled(unfinished_runs(), System.monotonic_time(:millisecond) + @wait_ms)
     log = fake_log()
     accepted = for {%{"accepted" => "plain " <> ^b}, i} <- log, do: i
@@ -2176,6 +2251,7 @@ defmodule HalC2.PiSteerPropTest do
       for {%{"compaction" => phase}, i} <- log, i < List.first(accepted, 0), do: phase
 
     if heard == :unheard, do: File.rm(Path.join(dir, "unheard-go"))
+    File.rm(compact_go())
     fake_config(&Map.delete(&1, "rejectWhileCompacting"))
     gone = call_release(pid)
     released? = Registry.lookup(HalC2.Pi.Registry, @tid) == []
@@ -2187,6 +2263,7 @@ defmodule HalC2.PiSteerPropTest do
         heard == :unheard and compacting -> {:error, "Pi announced its compaction before #{b}"}
         kept != :busy -> {:error, "the release took Pi while it compacted: #{inspect(kept)}"}
         not alive? -> {:error, "the release stopped Pi while it compacted"}
+        held != :ok -> held
         length(accepted) != 1 -> {:error, "Pi took #{b} #{length(accepted)} times"}
         List.last(compaction) != "end" -> {:error, "Pi took #{b} while it compacted"}
         match?({:timeout, _}, ended) -> {:error, "#{b} never ended"}
@@ -2197,6 +2274,23 @@ defmodule HalC2.PiSteerPropTest do
 
     {reply, projection(current())}
   end
+
+  # Whether the runtime holds `b`'s prompt for Pi's compaction, sent or not.
+  defp await_prompt_held(b) do
+    [{pid, _}] = Registry.lookup(HalC2.Pi.Registry, @tid)
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+
+    case await_until(fn -> :sys.get_state(pid).prompt_held != false end, deadline) do
+      :ok -> :ok
+      :timeout -> {:error, "#{b}'s prompt was never held"}
+    end
+  end
+
+  # Lets the compaction Pi runs after a turn end.
+  defp end_compaction, do: File.touch!(compact_go())
+
+  defp compact_go,
+    do: Path.join(Application.get_env(:hal_c2, :pi_prop_fake_dir), "compact-go")
 
   defp call_release(pid) do
     try do
@@ -2316,13 +2410,16 @@ defmodule HalC2.PiSteerPropTest do
     ending = active_runs()
     text = "steer #{msg}, queue it"
     steered = answer(Orchestration.dispatch(message(msg, text, "start_immediately", "steer")))
+    waiting = projection(current()).waiting
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
     projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
 
     reply =
-      if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
-        do: {:error, "Pi ran it"},
-        else: steered
+      cond do
+        waiting != [msg] -> {:error, "not marked as waiting: #{inspect(waiting)}"}
+        Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)) -> {:error, "Pi ran it"}
+        true -> steered
+      end
 
     {reply, projection}
   end
@@ -2523,6 +2620,184 @@ defmodule HalC2.PiSteerPropTest do
           20 -> await_held(deadline)
         end
     end
+  end
+
+  # Pi's extension sets a status, or clears it. Without a Pi there is none to do so.
+  def show_status(key, text) do
+    with {conn, runtime} <- serving() do
+      event = %{"method" => "setStatus", "statusKey" => key}
+      event = if text, do: Map.put(event, "statusText", text), else: event
+      Kernel.send(runtime, {:json_rpc, conn, {:notification, "extension_ui_request", event}})
+
+      kept = for {pi, kept} <- [Process.get(:statuses)], pi == pi_starts(), do: kept
+      kept = kept |> List.first([]) |> set(key, text)
+      Process.put(:statuses, {pi_starts(), kept})
+      await_statuses(kept, System.monotonic_time(:millisecond) + @wait_ms)
+    end
+
+    reply({:ok, %{}}, [])
+  end
+
+  # The idle release takes a Pi with nothing left to do, one that shows a status too;
+  # the next turn starts another.
+  def let_go do
+    show_status("plan", "going")
+    with {_conn, runtime} <- serving(), do: call_release(runtime)
+    reply({:ok, %{}}, [])
+  end
+
+  # The running turn's tool hands two members a run that works on in the background,
+  # reported before the tool ends. A Pi that already has one running reports on that.
+  def launch_members do
+    launched = Process.get(:members, [])
+
+    with {conn, runtime} <- serving() do
+      n = length(launched) + 1
+      call = %{"toolCallId" => "call-members-#{n}", "toolName" => "subagent", "args" => %{}}
+      details = %{"asyncId" => "run-#{n}", "results" => []}
+      ended = Map.put(call, "result", %{"content" => [], "details" => details})
+      run = {n, pi_starts(), ["running", "queued"]}
+
+      Kernel.send(runtime, {:json_rpc, conn, {:notification, "tool_execution_start", call}})
+      Kernel.send(runtime, {:json_rpc, conn, members_report([run])})
+      Kernel.send(runtime, {:json_rpc, conn, {:notification, "tool_execution_end", ended}})
+      Process.put(:members, launched ++ [run])
+      :sys.get_state(runtime)
+    end
+
+    reply({:ok, %{}}, [])
+  end
+
+  # A turn's members still work as it is stopped and its Pi, idle then, is let go: they
+  # end with the Pi that ran them.
+  def leave_members(msg) do
+    {sent, _} = __MODULE__.send(msg, :joins)
+    {:ok, _} = launch_members()
+    {stopped, _} = interrupt()
+    {let_go, projection} = let_go()
+    {sent |> both(stopped) |> both(let_go), projection}
+  end
+
+  # The last run launched is reported again, its members at work or ended, itself still
+  # going: one that ended may start again. Without that Pi nothing can report it.
+  def report_members(first, second) do
+    with {conn, runtime} <- serving(),
+         pi = pi_starts(),
+         [{n, ^pi, _} | launched] <- Enum.reverse(Process.get(:members, [])) do
+      run = {n, pi, [first, second]}
+      Kernel.send(runtime, {:json_rpc, conn, members_report([run])})
+      Process.put(:members, Enum.reverse(launched, [run]))
+      :sys.get_state(runtime)
+    end
+
+    reply({:ok, %{}}, [])
+  end
+
+  defp members_report(runs) do
+    runs =
+      for {n, _pi, states} <- runs do
+        children =
+          for {state, m} <- Enum.with_index(states, 1),
+              do: %{
+                "id" => "#{m}",
+                "kind" => "step",
+                "state" => state,
+                "agent" => "member-#{n}-#{m}"
+              }
+
+        %{"id" => "run-#{n}", "state" => "running", "children" => children}
+      end
+
+    {:notification, "extension_ui_request",
+     %{
+       "method" => "setWidget",
+       "widgetKey" => "subagent-async",
+       "widgetLines" => ["PI_SUBAGENT_ASYNC_JSON:" <> JSON.encode!(%{"runs" => runs})]
+     }}
+  end
+
+  @member_statuses %{
+    "queued" => "pending",
+    "running" => "running",
+    "paused" => "waiting",
+    "complete" => "completed",
+    "failed" => "failed",
+    "stopped" => "interrupted"
+  }
+
+  # Read again if the Pi ended in between, as `statuses?/0` is.
+  defp members? do
+    before = serving()
+    shown = shown_members()
+
+    if serving() != before do
+      members?()
+    else
+      live = if before, do: pi_starts()
+
+      reported =
+        for {n, pi, states} <- Process.get(:members, []),
+            {state, m} <- Enum.with_index(states, 1) do
+          status = @member_statuses[state]
+          open? = status in ~w(pending running waiting)
+          {"member-#{n}-#{m}", if(open? and pi != live, do: "interrupted", else: status)}
+        end
+
+      Enum.sort(shown) == Enum.sort(reported)
+    end
+  end
+
+  defp shown_members do
+    for %{"type" => "subagent", "title" => "member-" <> _ = title, "status" => status} <-
+          StreamState.list(current(), "turn-item"),
+        do: {title, status}
+  end
+
+  defp set(kept, key, nil), do: List.keydelete(kept, key, 0)
+  defp set(kept, key, text), do: List.keystore(kept, key, 0, {key, text})
+
+  # Written at once or with the next write, whichever it is (`postcondition/3` judges).
+  defp await_statuses(kept, deadline) do
+    if shown_statuses() != kept do
+      receive do
+        {:hal_c2_stream, @tid, _} -> await_statuses(kept, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
+      end
+    end
+  end
+
+  # The live Pi's statuses and no other's. Read again if the Pi ended in between.
+  defp statuses? do
+    before = serving()
+    shown = shown_statuses()
+
+    if serving() != before do
+      statuses?()
+    else
+      case Process.get(:statuses) do
+        {pi, kept} when before != nil -> shown == if(pi == pi_starts(), do: kept, else: [])
+        _ -> shown == []
+      end
+    end
+  end
+
+  defp serving do
+    with [{runtime, _}] <- Registry.lookup(HalC2.Pi.Registry, @tid),
+         %{conn: conn} when conn != nil <- :sys.get_state(runtime) do
+      {conn, runtime}
+    else
+      _ -> nil
+    end
+  end
+
+  # How many Pis have started, which tells the one serving from those before it.
+  defp pi_starts, do: Enum.count(fake_log(), &match?({%{"start" => _}, _}, &1))
+
+  defp shown_statuses do
+    for session <- StreamState.list(current(), "provider-session"),
+        %{"key" => key, "text" => text} <- session["extensionStatuses"] || [],
+        do: {key, text}
   end
 
   # The fake's log, each entry with its position. The fake appends while the
@@ -2775,6 +3050,7 @@ defmodule HalC2.PiSteerPropTest do
         for(
           item <- StreamState.list(state, "turn-item"),
           item["type"] == "subagent",
+          not String.starts_with?(item["title"], "member-"),
           run <- runs(state),
           run["id"] == item["runId"],
           do: {run["userMessageId"], item["status"]}
@@ -2792,6 +3068,12 @@ defmodule HalC2.PiSteerPropTest do
           item["type"] == "system_notice",
           [_, msg] <- Regex.scan(~r/"steer (m\d+)/, item["message"] || ""),
           do: msg
+        ),
+      # The steers marked as waiting for Pi to read them.
+      waiting:
+        for(
+          %{"steer" => "waiting"} = m <- StreamState.list(state, "message"),
+          do: m["id"]
         ),
       # Pi answers a steer it took in "steered: <text>", and one it ran on its own
       # "Reply to <text> after [...]".

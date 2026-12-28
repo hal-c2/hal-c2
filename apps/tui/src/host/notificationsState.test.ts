@@ -37,6 +37,17 @@ describe("thread alerts", () => {
     expect(alerts[0]!.actions).toEqual([{ id: "open", label: "Open", primary: true }]);
   });
 
+  it("name the thread that delegated, not the subagent that asks", () => {
+    const lineage = { rootThreadId: "a", parentThreadId: "a", relationshipToParent: "subagent" };
+    const asks = { hasPendingApprovals: true };
+    expect(
+      threadTransitions(
+        [thread("a"), thread("b", { lineage })],
+        [thread("a", asks), thread("b", { ...asks, lineage })],
+      ).map((event) => event.thread.id as string),
+    ).toEqual(["a"]);
+  });
+
   it("keep the newest alert per thread and drop none for room", () => {
     const failed = thread("a", { latestTurn: { turnId: "turn-2", state: "error" } });
     let alerts = nextThreadAlerts([], threadTransitions([thread("a")], [done("a")]), null, nextId);

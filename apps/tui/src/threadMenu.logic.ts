@@ -10,6 +10,8 @@ export type ThreadContextMenuAction =
   | "auto-settle"
   | "snooze"
   | "unsnooze"
+  | "woke-dismiss"
+  | "mark-unread"
   | "rename"
   | "copy-path"
   | "copy-branch"
@@ -30,6 +32,10 @@ export function buildThreadContextMenuItems(input: {
   readonly hasWorkspacePath: boolean;
   /** Whether the thread may be snoozed now; omitted by a host that cannot snooze. */
   readonly canSnooze?: boolean;
+  /** The thread woke from a snooze and still says so. */
+  readonly woke?: boolean;
+  /** The thread has a finished turn the user has seen (`thread.mark-unread`). */
+  readonly canMarkUnread?: boolean;
   /** The cluster has another machine the thread could move to. */
   readonly canMove?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
@@ -62,6 +68,8 @@ export function buildThreadContextMenuItems(input: {
       separatorBefore: input.settlementSupported || input.autoSettleOptOutSupported === true,
     },
     ...snooze,
+    ...(input.woke ? [{ id: "woke-dismiss" as const, label: "Dismiss woke" }] : []),
+    ...(input.canMarkUnread ? [{ id: "mark-unread" as const, label: "Mark unread" }] : []),
     {
       id: "copy-path",
       label: "Copy path",

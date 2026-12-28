@@ -1389,11 +1389,11 @@ defmodule HalC2.CodexTurnEndPropTest do
     observed()
   end
 
-  # The run is stopped, and Codex acknowledges the stop but goes on with the turn past
-  # its deadline.
+  # The run is stopped with no user waiting on it, as for a restart, and Codex acknowledges
+  # the stop but goes on with the turn past its deadline.
   def stop_ignored do
     File.write!(Process.get(:ignore_interrupt), "")
-    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    :ok = HalC2.Codex.ThreadRuntime.interrupt(@tid, Process.get(:run))
     await_until(fn -> observed().run == "interrupted" end, "the stop never landed")
     settle_runtime()
     observed()

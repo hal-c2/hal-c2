@@ -268,6 +268,19 @@ defmodule HalC2.ProviderEndingTest do
     assert ProviderEnding.opening("Acme", :closed) == nil
   end
 
+  test "a reason for the log keeps how the program ended and none of what it printed" do
+    said = "sk-live-4242 was refused"
+    error = %{"ended" => true, "message" => "Pi exited", "stderr" => said}
+
+    for reason <- [error, {:exited, 1, said}, {:exited, {:exited, 1, said}}, {:error, error}] do
+      logged = ProviderEnding.unprinted(reason)
+      refute inspect(logged) =~ said
+      assert inspect(logged) =~ "exited"
+    end
+
+    assert ProviderEnding.unprinted(:closed) == :closed
+  end
+
   test "an exit's own words leave out what the program said" do
     for {failure, words} <- [
           {"Codex exited with code 1: 429 rate limit", "Codex exited with code 1"},
