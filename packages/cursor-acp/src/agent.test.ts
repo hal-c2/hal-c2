@@ -437,27 +437,29 @@ describe("Cursor over ACP", () => {
     expect(await open(["hang"], {})).toMatchObject({ asked: 1, error: "timeout" });
   });
 
-  it("sends only a bounded tail of a running shell's output per delta", () => {
-    const texts: Array<string> = [];
-    const updates = makeUpdateTranslator((update) => {
-      const content = (update as { content?: Array<{ content?: { text?: string } }> }).content;
-      const text = content?.[0]?.content?.text;
-      if (text !== undefined) texts.push(text);
-    });
+  it("passes on what a running shell prints as it prints it, and nothing twice", () => {
+    const seen: Array<unknown> = [];
+    const updates = makeUpdateTranslator((update) => seen.push(update));
     const push = (update: unknown) => updates(update as InteractionUpdate);
-    push({
-      type: "tool-call-started",
-      callId: "s1",
-      toolCall: { type: "shell", args: { command: "yes" } },
-    });
-    const big = "x".repeat(300 * 1024);
-    push({ type: "shell-output-delta", event: { text: big } });
-    push({ type: "shell-output-delta", event: { text: "tail-end" } });
+    const shell = { type: "shell", args: { command: "npm test" } };
+    push({ type: "shell-output-delta", event: { case: "stdout", value: { data: "too early" } } });
+    push({ type: "tool-call-started", callId: "s1", toolCall: shell });
+    seen.length = 0;
+    // The shapes the SDK sends: an empty chunk has no `data`.
+    push({ type: "shell-output-delta", event: { case: "start", value: {} } });
+    push({ type: "shell-output-delta", event: { case: "stdout", value: { data: "one\n" } } });
+    push({ type: "shell-output-delta", event: { case: "stdout", value: {} } });
+    push({ type: "shell-output-delta", event: { case: "stderr", value: { data: "two\n" } } });
+    push({ type: "shell-output-delta", event: { case: "exit", value: { code: 1 } } });
+    push({ type: "shell-output-delta", event: {} });
 
-    expect(texts[0]?.length).toBe(256 * 1024);
-    // The second delta carries the bounded tail, not everything again.
-    expect(texts[1]?.length).toBe(256 * 1024);
-    expect(texts[1]?.endsWith("tail-end")).toBe(true);
+    const printed = (outputDelta: string) => ({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "s1",
+      status: "in_progress",
+      _meta: { outputDelta },
+    });
+    expect(seen).toEqual([printed("one\n"), printed("two\n")]);
   });
 
   it("forwards Cursor's error code, and only rewrites a model the account does not offer", async () => {

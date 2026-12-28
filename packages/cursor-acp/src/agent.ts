@@ -808,7 +808,6 @@ export function makeUpdateTranslator(
   let afterTurnEnded = false;
   const openTools = new Map<string, ToolCall>();
   const childTranslators = new Map<string, ReturnType<typeof makeUpdateTranslator>>();
-  const shellOutput = new Map<string, string>();
 
   // Compaction's own reply is classified like any other (a transport failure still fails
   // the turn) but never shown: only the presentation is suppressed.
@@ -975,16 +974,14 @@ export function makeUpdateTranslator(
           .toReversed()
           .find(([, toolCall]) => toolCall.type === "shell");
         if (shell === undefined) return;
-        const [callId, toolCall] = shell;
-        const appended = (shellOutput.get(callId) ?? "") + shellOutputText(update.event);
-        const soFar = shellTail(appended);
-        shellOutput.set(callId, soFar);
+        const text = shellOutputText(update.event);
+        if (text === "") return;
+        // Only what is new: the MC keeps the running command's tail (`CommandTail`).
         emit({
           sessionUpdate: "tool_call_update",
-          toolCallId: callId,
+          toolCallId: shell[0],
           status: "in_progress",
-          ...toolFields(toolCall),
-          content: [{ type: "content", content: { type: "text", text: soFar } }],
+          _meta: { outputDelta: text },
         });
         return;
       }
@@ -1314,23 +1311,18 @@ function toolRawOutput(toolCall: ToolCall): Record<string, unknown> | undefined 
 }
 
 /**
- * The tail of a running shell's output worth re-sending on each delta: the MC
- * keeps only this much of a command's output (`CommandTail.kept/0`), so more
- * only costs pipe traffic that grows with the output already sent.
+ * What a shell event printed: `{ case: "stdout" | "stderr", value: { data } }`. The SDK
+ * types it as an open record. Its other cases (the shell's start and exit) print nothing.
  */
-const shellTailBytes = 256 * 1024;
-
-function shellTail(text: string): string {
-  if (text.length <= shellTailBytes) return text;
-  const cut = text.slice(text.length - shellTailBytes);
-  // A cut can land inside a surrogate pair: its leftover half goes.
-  return cut.charCodeAt(0) >= 0xdc00 && cut.charCodeAt(0) <= 0xdfff ? cut.slice(1) : cut;
-}
-
 function shellOutputText(event: Record<string, unknown>): string {
-  return [event.text, event.output, event.data, event.stdout, event.stderr, event.chunk]
-    .filter((value): value is string => typeof value === "string")
-    .join("");
+  if (event.case !== "stdout" && event.case !== "stderr") return "";
+  const value = event.value;
+  return typeof value === "object" &&
+    value !== null &&
+    "data" in value &&
+    typeof value.data === "string"
+    ? value.data
+    : "";
 }
 
 // A standalone Cursor transport diagnostic, tracked line by line without

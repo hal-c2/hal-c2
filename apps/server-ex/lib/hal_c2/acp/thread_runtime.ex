@@ -4341,6 +4341,20 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # What a running command just printed, from Cursor's agent (`packages/cursor-acp`): the new
+  # text alone. It is gathered and kept off the thread's log as every running command's is
+  # (`HalC2.Orchestration.CommandTail`).
+  defp update(
+         %{"sessionUpdate" => "tool_call_update", "_meta" => %{"outputDelta" => text}} = call,
+         state
+       )
+       when is_binary(text) do
+    case state.items[call["toolCallId"]] do
+      %{kind: :command} -> buffer(state, call["toolCallId"], "output", text)
+      _ -> state
+    end
+  end
+
   defp update(%{"sessionUpdate" => "tool_call_update", "toolCallId" => id} = call, state) do
     state = plan_file(state, call)
     call = grok_call(call, state)
@@ -5380,6 +5394,14 @@ defmodule HalC2.Acp.ThreadRuntime do
             when is_binary(text) ->
               child_text(sub, update["messageId"], text)
 
+            %{"sessionUpdate" => "agent_thought_chunk", "content" => %{"text" => text}}
+            when is_binary(text) ->
+              child_thought(sub, update["messageId"], text)
+
+            # The child thread shows its command's output when the command ends.
+            %{"_meta" => %{"outputDelta" => _}} ->
+              sub
+
             %{"sessionUpdate" => kind, "toolCallId" => call_id}
             when kind in ["tool_call", "tool_call_update"] and is_binary(call_id) ->
               child_tool(sub, call_id, update, state)
@@ -5479,17 +5501,36 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp child_text(sub, _message_id, ""), do: sub
 
   defp child_text(sub, message_id, text) do
-    key = message_id || "segment-#{Map.get(sub, :segment, 0)}"
-    native = "cursor-task-message:#{key}"
-    chunks = Map.get(sub, :chunks, %{})
-    whole = Map.get(chunks, key, "") <> text
-    sub = Map.put(sub, :chunks, Map.put(chunks, key, whole))
+    {sub, native, whole, started?} = child_chunk(sub, "message", message_id, text)
 
     # A message shows as it starts. The rest is written on the flush timer, as the
     # parent's own text is: a write for every chunk sends each client that many.
-    if is_map_key(chunks, key),
+    if started?,
       do: NativeSubagent.hold(sub, native, whole),
       else: NativeSubagent.item(sub, native, "assistant_message", "completed", %{"text" => whole})
+  end
+
+  # What the child thinks, written as its messages are, but never its answer.
+  defp child_thought(sub, _message_id, ""), do: sub
+
+  defp child_thought(sub, message_id, text) do
+    {sub, native, whole, started?} = child_chunk(sub, "thought", message_id, text)
+
+    if started?,
+      do: NativeSubagent.hold_thought(sub, native, whole),
+      else: NativeSubagent.thought(sub, native, whole)
+  end
+
+  # The item a chunk of the child's text or thinking belongs to, that item's text so far
+  # with it, and whether the item was there before.
+  defp child_chunk(sub, kind, message_id, text) do
+    key = message_id || "segment-#{Map.get(sub, :segment, 0)}"
+    native = "cursor-task-#{kind}:#{key}"
+    # A message is kept under its plain key, as an MC from before thoughts kept it.
+    key = if kind == "message", do: key, else: native
+    chunks = Map.get(sub, :chunks, %{})
+    whole = Map.get(chunks, key, "") <> text
+    {Map.put(sub, :chunks, Map.put(chunks, key, whole)), native, whole, is_map_key(chunks, key)}
   end
 
   # Writes the turn's buffered text (`TurnWriter.flush/2`) and what the subagents said
@@ -6789,6 +6830,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp finish_tool(state, id, call) do
     %{kind: kind} = state.items[id]
+    # What it printed last is part of what it leaves, and must not follow its end.
+    state = if is_map_key(state.buffer, {id, "output"}), do: flush(state), else: state
 
     # A command's reported exit code is shown either way; whether it failed
     # the tool depends on who reported it. OpenCode reports a shell command's

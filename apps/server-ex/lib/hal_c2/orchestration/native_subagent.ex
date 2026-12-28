@@ -566,15 +566,29 @@ defmodule HalC2.Orchestration.NativeSubagent do
     Map.merge(sub, %{held: held, said: text})
   end
 
-  @doc "Writes the text `hold/3` held; the handle holds none after it."
+  @doc "Writes the subagent's thinking so far, `text`, as its item `native`."
+  def thought(sub, native, text),
+    do: item(sub, native, "reasoning", "completed", %{"text" => text, "streaming" => false})
+
+  @doc "`hold/3` for a thought `thought/3` has started, which is nothing the subagent said."
+  def hold_thought(sub, native, text) do
+    held = sub |> Map.get(:held, %{}) |> Map.put(native, {:thought, text})
+    Map.put(sub, :held, held)
+  end
+
+  @doc "Writes the text `hold/3` and `hold_thought/3` held; the handle holds none after it."
   def write_held(%{held: held} = sub) do
-    said = sub.said
+    said = Map.get(sub, :said)
 
     held
-    |> Enum.reduce(Map.delete(sub, :held), fn {native, text}, sub ->
-      item(sub, native, "assistant_message", "completed", %{"text" => text})
+    |> Enum.reduce(Map.delete(sub, :held), fn
+      {native, {:thought, text}}, sub ->
+        thought(sub, native, text)
+
+      {native, text}, sub ->
+        item(sub, native, "assistant_message", "completed", %{"text" => text})
     end)
-    |> Map.put(:said, said)
+    |> then(&if(said, do: Map.put(&1, :said, said), else: &1))
   end
 
   def write_held(sub), do: sub

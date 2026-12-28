@@ -100,6 +100,36 @@ defmodule HalC2.Acp.CursorChildThreadTest do
              |> Enum.map(&{&1["type"], &1["text"] || &1["input"]})
   end
 
+  test "the child's thinking is its own item, written on the flush, and never its answer",
+       %{state: state, sub: sub} do
+    thought = &%{said(&1, &2) | "sessionUpdate" => "agent_thought_chunk"}
+    state = update(state, thought.("t1", "Where to"))
+    :ok = HalC2.Streams.subscribe(sub.child, self(), nil)
+    state = state |> update(thought.("t1", " look")) |> update(thought.("t1", " first"))
+    assert writes(sub.child) == []
+
+    # What it says next leaves the thought whole before it.
+    state = update(state, said("m1", "Looking"))
+
+    assert [
+             %{"type" => "reasoning", "text" => "Where to look first", "streaming" => false},
+             %{"type" => "assistant_message", "text" => "Looking"}
+           ] = Enum.filter(items(state), &(&1["type"] != "user_message"))
+
+    assert NativeSubagent.said(state.subagents["task-1"].sub) == "Looking"
+  end
+
+  test "a child that only thought ends without an answer", %{state: state, sub: sub} do
+    chunk = %{said("t1", "Hm") | "sessionUpdate" => "agent_thought_chunk"}
+    state = state |> update(chunk) |> update(chunk)
+    NativeSubagent.finish(state.subagents["task-1"].sub, "completed", nil)
+
+    assert texts(state) == []
+    assert ["HmHm"] = for(%{"type" => "reasoning", "text" => text} <- items(state), do: text)
+    thread = HalC2.Streams.state(sub.thread)
+    assert StreamState.fetch(thread, "subagent", sub.id)["result"] == nil
+  end
+
   test "a sparse update keeps the command the child announced", %{state: state} do
     state =
       state
