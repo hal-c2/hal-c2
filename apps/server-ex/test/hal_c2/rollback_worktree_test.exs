@@ -53,6 +53,18 @@ defmodule HalC2.RollbackWorktreeTest do
     end
   end
 
+  test "a thread outside git whose first message was cancelled rewinds to its start",
+       %{context: context} do
+    folder = Path.join(context.mc.home, "plain")
+    File.mkdir_p!(folder)
+    context = World.create_thread(context, "t1", "demo", %{"worktreePath" => folder})
+    context = World.numbered_run(context, "t1", 1, "cancelled")
+    for n <- 2..3, do: write(context, n)
+
+    assert {:ok, _} = rewind(context, 1, false)
+    assert statuses(context) == ~w(cancelled rolled_back rolled_back)
+  end
+
   # The checkpoint a fork starts from has the place of the last run it was forked with.
   describe "a fork outside git" do
     setup %{context: context} do
