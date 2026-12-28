@@ -159,7 +159,7 @@ step("the agent's reply links to {string} in the workspace", async (ctx: TurnWor
   answer(ctx, `The totals are in [the file](${path}).`),
 );
 
-step("the user opens it", (ctx: TurnWorld) => clickText(ctx, "the file"));
+step("the user opens it", (ctx: TurnWorld) => clickText(ctx, ctx.toOpen ?? "the file"));
 
 step("{string} opens in the file viewer as a table", async (ctx: TurnWorld, path: string) => {
   expect(viewer(ctx)).toMatchObject({ path });

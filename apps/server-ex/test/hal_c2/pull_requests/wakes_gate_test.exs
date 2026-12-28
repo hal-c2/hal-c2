@@ -234,6 +234,45 @@ defmodule HalC2.PullRequests.WakesGateTest do
     assert Wakes.check("t1") == :quiet
   end
 
+  test "a host plugin turned on again sweeps on its own, any other plugin does not" do
+    start_host_plugins!()
+    assert {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "github"})
+    sync("failing")
+    # The sweeps read sidebar rows, which a stream puts after a debounce.
+    :ok = HalC2.Streams.flush_shell("t1")
+    :ok = GenServer.call(HalC2.Shell, :sync)
+
+    # The one at its start follows the plugin host first.
+    start_supervised!(Wakes)
+    drain = fn -> :sys.get_state(Wakes) end
+    assert %{hosts: hosts} = drain.()
+    assert MapSet.to_list(hosts) == ["forgejo"]
+    assert wakes() == []
+
+    assert {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "forgejo"})
+    assert {:ok, _} = enable("forgejo")
+    drain.()
+    assert wakes() == []
+    assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
+
+    assert {:ok, _} = enable("github")
+    drain.()
+    assert [wake] = wakes()
+    assert wake["text"] =~ "Checks are failing."
+
+    # A release that did not follow the plugin host does so once it is upgraded.
+    :ok = :sys.suspend(Wakes)
+    :sys.replace_state(Wakes, &Map.delete(&1, :hosts))
+    :ok = :sys.change_code(Wakes, Wakes, nil, nil)
+    :ok = :sys.resume(Wakes)
+    drain.()
+    assert %{hosts: hosts} = drain.()
+    assert Enum.sort(hosts) == ["forgejo", "github"]
+  end
+
+  defp enable(id),
+    do: HalC2.Plugins.handle("enable", %{"id" => id, "acceptPermissions" => []})
+
   # The real bundled host packages, as `host_plugin_gate_test.exs` starts them.
   defp start_host_plugins! do
     keys = [:bundled_plugins, :bundled_packages, :bundled_packages_dir]

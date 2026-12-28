@@ -2,6 +2,7 @@ defmodule HalC2.ProjectsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Projects
+  alias HalC2.Test.HeldCommand
 
   @moduletag :tmp_dir
 
@@ -534,6 +535,93 @@ defmodule HalC2.ProjectsTest do
     assert {:ok, _} = Projects.mutate(%{"type" => "project.delete", "projectId" => "p1"})
     assert :ok = Projects.identify_repository("p1")
     assert :ok = Projects.identify_repository("nobody")
+  end
+
+  # What `gh repo set-default` chose (Upstream #35005, #21574).
+  test "the remote gh was told to use is the project's repository", %{tmp_dir: dir} do
+    root = Path.join(dir, "shop")
+    git!(dir, ["init", "-q", root])
+
+    for {name, url} <- [
+          {"origin", "git@github.com:me/shop.git"},
+          {"upstream", "https://github.com/Acme/Shop.git"},
+          {"theirs", "https://github.com/Octocat/Shop.git"},
+          {"mirror", "https://git.example.com/octocat/tools.git"},
+          {"local", dir}
+        ],
+        do: git!(root, ["remote", "add", name, url])
+
+    mark = fn marks ->
+      for name <- ~w(origin upstream theirs mirror local),
+          do: System.cmd("git", ["config", "--unset-all", "remote.#{name}.gh-resolved"], cd: root)
+
+      for {name, value} <- marks, do: git!(root, ["config", "remote.#{name}.gh-resolved", value])
+      Projects.repository_identity(root)["locator"]["remoteName"]
+    end
+
+    assert mark.([]) == "upstream"
+    assert mark.([{"origin", "base"}]) == "origin"
+    assert mark.([{"origin", "octocat/shop"}]) == "theirs"
+    assert Projects.repository_identity(root)["displayName"] == "Octocat/Shop"
+
+    # One that says nothing: of no remote here, on another host, on a folder, or several.
+    assert mark.([{"origin", "octocat/other"}]) == "upstream"
+    assert mark.([{"origin", "octocat/tools"}]) == "upstream"
+    assert mark.([{"local", "base"}]) == "upstream"
+    assert mark.([{"origin", "base"}, {"theirs", "base"}]) == "upstream"
+  end
+
+  test "a remote whose address has spaces names its repository", %{tmp_dir: dir} do
+    for {url, n} <-
+          Enum.with_index([
+            "https://dev.azure.com/acme/My Web/_git/My Shop",
+            "https://me:token@dev.azure.com/acme/My Web/_git/My Shop",
+            "git@ssh.dev.azure.com:v3/acme/My Web/My Shop",
+            "https://dev.azure.com/acme/My%20Web/_git/My%20Shop"
+          ]) do
+      root = Path.join(dir, "shop-#{n}")
+      git!(dir, ["init", "-q", root])
+      git!(root, ["remote", "add", "origin", url])
+      identity = Projects.repository_identity(root)
+      assert identity["canonicalKey"] == "dev.azure.com/acme/my%20web/_git/my%20shop"
+      refute identity["locator"]["remoteUrl"] =~ "token"
+    end
+  end
+
+  test "adding or moving a project does not wait for a checkout that is slow to read", %{
+    tmp_dir: dir
+  } do
+    [shop, tools] =
+      for name <- ~w(shop tools) do
+        root = Path.join(dir, name)
+        git!(dir, ["init", "-q", root])
+        git!(root, ["remote", "add", "origin", "https://github.com/acme/#{name}.git"])
+        root
+      end
+
+    HalC2.Test.Mc.World.put_app_env(:repository_lookup_ms, 100)
+    gate = HeldCommand.hold(dir, :git_command, "git", "--get-regexp")
+    assert {:ok, project} = create("p1", shop)
+    refute Map.has_key?(project, "repositoryIdentity")
+    open(gate)
+    assert identity("p1")["canonicalKey"] == "github.com/acme/shop"
+
+    # Named its own folder again it keeps what it had; in another, that is not its own.
+    gate = HeldCommand.hold(dir, :git_command, "git", "--get-regexp")
+    update = %{"type" => "project.update", "projectId" => "p1"}
+    assert {:ok, project} = Projects.mutate(Map.put(update, "workspaceRoot", shop))
+    assert project["repositoryIdentity"]["canonicalKey"] == "github.com/acme/shop"
+    assert {:ok, project} = Projects.mutate(Map.put(update, "workspaceRoot", tools))
+    refute Map.has_key?(project, "repositoryIdentity")
+    open(gate)
+    assert identity("p1")["canonicalKey"] == "github.com/acme/tools"
+  end
+
+  # Lets the held gits go on and waits for the lookups they are of.
+  defp open(gate) do
+    lookups = for pid <- Task.Supervisor.children(HalC2.Streams.Tasks), do: Process.monitor(pid)
+    HeldCommand.release(gate)
+    for ref <- lookups, do: assert_receive({:DOWN, ^ref, _, _, _}, HalC2.Test.Wait.ms())
   end
 
   test "publishing a project gives it the identity of the remote it added", %{tmp_dir: dir} do

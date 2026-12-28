@@ -2721,7 +2721,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   # transcript is not where this instance looks) or no message to resume at where the
   # turn asks (a subagent's). Ending for any other reason, the prompt never reached
   # Claude and the session may well be there: the turn fails and the thread keeps it,
-  # for the next turn to resume (Upstream #34762).
+  # for the next turn to resume (Upstream #34762). A fork is opened from its source's
+  # session the same way, and once more when Claude ends for another reason: no later
+  # turn forks again.
   defp ensure_session(state, turn) do
     Process.flag(:trap_exit, true)
 
@@ -2733,18 +2735,25 @@ defmodule HalC2.Claude.ThreadRuntime do
         start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
-        with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
-          cond do
-            resume_gone?(reason) ->
-              start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
+        open_saved(state, turn, if(Map.get(turn, :fork), do: 1, else: 0))
+    end
+  end
 
-            HalC2.ProviderCli.failover(state.started, reason) == :next ->
-              ensure_session(state, turn)
+  defp open_saved(state, turn, retries) do
+    with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
+      cond do
+        resume_gone?(reason) ->
+          start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
-            true ->
-              {:error, reason}
-          end
-        end
+        HalC2.ProviderCli.failover(state.started, reason) == :next ->
+          ensure_session(state, turn)
+
+        retries > 0 and not HalC2.Subprocess.Priority.not_started?(reason) ->
+          open_saved(state, turn, retries - 1)
+
+        true ->
+          {:error, reason}
+      end
     end
   end
 
@@ -2911,11 +2920,13 @@ defmodule HalC2.Claude.ThreadRuntime do
       state
   end
 
-  # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
-  # A sandboxed review's transcripts are in its sandbox, so nothing here is read for it.
-  defp saved_session(%{fork: %{}}), do: :new
+  # A carried session is checked as it opens (`open_session/2`), and a fork's source by
+  # Claude. A sandboxed review's transcripts are in its sandbox, so nothing here is read
+  # for it.
+  defp saved_session(%{fork: %{carried: true}}), do: :new
   defp saved_session(%{sandbox: true}), do: :new
   defp saved_session(%{review_sandbox: true}), do: :new
+  defp saved_session(%{fork: %{}}), do: :resume
 
   defp saved_session(%{native_thread_id: id} = turn) when is_binary(id) do
     instance = Entities.instance(turn.ids)
@@ -2939,11 +2950,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     File.Error -> true
   end
 
-  # A fresh conversation resumes at nothing, but a run the provider never takes puts
-  # the head back (`unsent/2`), so it is kept aside for that.
+  # A fresh conversation resumes and forks nothing, but a run the provider never takes
+  # puts the head back (`unsent/2`), so it is kept aside for that.
   defp new_conversation(turn),
     do:
-      %{turn | native_thread_id: nil}
+      Map.merge(turn, %{native_thread_id: nil, fork: nil})
       |> Map.delete(:head)
       |> Map.put(:unsent_head, turn[:head])
 
@@ -2979,7 +2990,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       strict_mcp: strict_mcp(turn),
       title: title(state.thread_id),
       permission_mode: permission_mode(turn),
-      resume: fork_or(turn, :thread, turn.native_thread_id),
+      resume: moved_source(turn) || fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, resume_at(turn)),
       fork_session: Map.get(turn, :fork) != nil,
       partial_messages: true,
@@ -3261,6 +3272,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A fork's first turn resumes the source session at the fork point, as a new session.
   defp fork_or(%{fork: %{} = fork}, key, _default), do: Map.fetch!(fork, key)
   defp fork_or(_turn, _key, default), do: default
+
+  # The transcript of a fork's source that ran in another folder than the fork does, as
+  # when the project moved. Claude looks a session's id up among those of the folder it
+  # runs in, and takes a transcript's path from anywhere. Nil for any other turn; a
+  # sandboxed review keeps its transcripts to itself.
+  defp moved_source(%{fork: %{thread: id} = fork} = turn)
+       when is_binary(id) and not is_map_key(fork, :carried) do
+    if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true do
+      path = HalC2.PortableSessions.claude_transcript(Entities.instance(turn.ids), id, turn.cwd)
+      folder = HalC2.PortableSessions.claude_folder(turn.cwd)
+      if path && path |> Path.dirname() |> Path.basename() != folder, do: path
+    end
+  end
+
+  defp moved_source(_turn), do: nil
 
   # --- messages ------------------------------------------------------------------
 

@@ -1,5 +1,6 @@
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
@@ -24,6 +25,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { EnvironmentCacheStore } from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import { subscribeDynamic } from "../rpc/client.ts";
+import { endedOnMc } from "./finishedWork.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import {
   ThreadHistoryController,
@@ -694,11 +696,40 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       : ({ _tag: "noop" } satisfies ThreadHistoryLoadEarlierResult);
   });
 
+  // A copy can show work running that the MC ended: the end never reached it. Its cursor
+  // stays, since the MC's answer says nothing about which events the copy has.
+  const adoptEnded = (mc: OrchestrationV2ThreadProjection) =>
+    applyLock.withPermits(1)(
+      Effect.gen(function* () {
+        const { data, history } = yield* SubscriptionRef.get(state);
+        if (Option.isNone(data)) return;
+        const ended = endedOnMc(data.value, mc);
+        const events = [
+          ...ended.runs.map((payload) => ({ type: "run.updated", payload })),
+          ...ended.turnItems.map((payload) => ({ type: "turn-item.updated", payload })),
+          ...ended.providerThreads.map((payload) => ({ type: "provider-thread.updated", payload })),
+        ];
+        if (events.length === 0) return;
+        const next = events.reduce<OrchestrationV2ThreadProjection>(
+          (projection, event) =>
+            applyOrchestrationV2ProjectionEvent(projection, {
+              ...event,
+              threadId,
+              occurredAt: projection.updatedAt,
+            } as OrchestrationV2DomainEvent) ?? projection,
+          data.value,
+        );
+        yield* setThread(next, { history });
+        yield* remember;
+      }),
+    );
+
   if (Option.isSome(historyController)) {
     const scope = yield* Scope.Scope;
     const registration = yield* historyController.value.register(environmentId, threadId, {
       loadEarlier: (goal) =>
         loadEarlier(goal).pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
+      adoptEnded,
     });
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
