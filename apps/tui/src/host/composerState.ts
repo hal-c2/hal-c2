@@ -4354,8 +4354,10 @@ export function createComposer(options: ComposerOptions): Composer {
     direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
     const sent = () => {
       if (startsOver) fresh.delete(key);
-      // Clear only what was sent; text typed while sending stays.
+      // Clear only what was sent; text typed while sending stays, and goes on where it was.
       setDraft(key, (current) => withoutSent(current, draft));
+      const { text: rest } = draftFor(key);
+      if (rest && key === target()) options.onTextCompleted?.(rest);
     };
     const late = (taken: boolean) => {
       // Sent again since, which has an answer of its own.
