@@ -12,6 +12,7 @@
 // install would; set to "ready" it exits once it has answered /readyz. FAKE_HUB_NEVER_READY
 // leaves /readyz unanswered. FAKE_HUB_IGNORES_TERM makes the hub slow to stop: it runs
 // until it is killed. FAKE_HUB_SCREEN_WIDTH is how wide its screenshots are (390).
+// FAKE_HUB_STARTS names a file that gets a line for each hub that starts.
 // A simulator's MJPEG stream sends frames until the client goes away, and
 // `/fake/streams-closed` answers once no stream is open. `?fake=drop` drops the
 // connection and `?fake=hang` never answers.
@@ -20,8 +21,13 @@
 //   GET  /fake/requests        every request and socket upgrade the hub received
 //   POST /fake/config          shapes later answers: `rejectShutdown` ("off", "booted"
 //                              or "missing": what the list says after serve-sim
-//                              refuses a shutdown), `listFailsAfterShutdown` and
-//                              `rejectScreenshot` (the HTTP status it answers one with)
+//                              refuses a shutdown), `listFailsAfterShutdown`,
+//                              `rejectScreenshot` (the HTTP status it answers one with),
+//                              `screenshot` (what adb made of serve-emu's: "noisy" has
+//                              warnings around the PNG, "warnings" has nothing else and
+//                              "cut short" ends inside it), `listErrors` (what the list
+//                              says went wrong, without the simulators when one names
+//                              them) and `list` ("fails" or "hangs")
 //   GET  /fake/captures        serve-sim's capture per simulator: a number that grows
 //                              with each new capture; a shutdown releases it and ends
 //                              its streams
@@ -31,12 +37,15 @@
 //   POST /fake/exit            the hub exits, as a crashed one would
 // A socket closes from the hub's side when it gets the text frame {"fake":"close"}.
 import * as Crypto from "node:crypto";
+import * as Fs from "node:fs";
 import * as Http from "node:http";
+import * as Zlib from "node:zlib";
 
 // A second MC a test halts never stops its hub, which would then outlive the test run.
 const parent = process.ppid;
 setInterval(() => process.ppid !== parent && process.exit(0), 500).unref();
 
+if (process.env.FAKE_HUB_STARTS) Fs.appendFileSync(process.env.FAKE_HUB_STARTS, "started\n");
 if (process.env.FAKE_HUB_EXIT_AT_START === "listen") process.exit(1);
 if (process.env.FAKE_HUB_IGNORES_TERM) process.on("SIGTERM", () => {});
 
@@ -59,12 +68,32 @@ let listFails = false;
 let streamMode = { mode: "mjpeg" };
 let streamSettings = { fps: 30, quality: 80 };
 
-// A PNG header is all a screenshot reader looks at: 390x844 unless told otherwise.
-const png = Buffer.alloc(33);
-Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).copy(png, 0);
-png.write("IHDR", 12, "latin1");
-png.writeUInt32BE(Number(process.env.FAKE_HUB_SCREEN_WIDTH || 390), 16);
-png.writeUInt32BE(844, 20);
+// A whole PNG of a black screen, one bit a pixel: 390x844 unless told otherwise.
+const pngChunk = (type, data) => {
+  const tagged = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const chunk = Buffer.alloc(tagged.length + 8);
+  chunk.writeUInt32BE(data.length, 0);
+  tagged.copy(chunk, 4);
+  chunk.writeUInt32BE(Zlib.crc32(tagged), tagged.length + 4);
+  return chunk;
+};
+const width = Number(process.env.FAKE_HUB_SCREEN_WIDTH || 390);
+const header = Buffer.alloc(13);
+header.writeUInt32BE(width, 0);
+header.writeUInt32BE(844, 4);
+header[8] = 1;
+const png = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  pngChunk("IHDR", header),
+  pngChunk("IDAT", Zlib.deflateSync(Buffer.alloc((Math.ceil(width / 8) + 1) * 844))),
+  pngChunk("IEND", Buffer.alloc(0)),
+]);
+const warning = Buffer.from("WARNING: linker: libdvm.so has text relocations\n");
+const captured = {
+  noisy: Buffer.concat([warning, png, Buffer.from("\n"), warning]),
+  warnings: warning,
+  "cut short": Buffer.concat([warning, png.subarray(0, -6)]),
+};
 
 const readBody = (request) =>
   new Promise((resolve) => {
@@ -112,9 +141,15 @@ const server = Http.createServer(async (request, response) => {
     return json(fake);
   }
   if (url.pathname === "/api/devices") {
-    if (listFails) return json({ error: "adb is not responding" }, 500);
-    const listed = simulators.filter((device) => !device.hidden);
-    return json({ simulators: listed, emulators, errors: [] });
+    if (listFails || fake.list === "fails") return json({ error: "adb is not responding" }, 500);
+    if (fake.list === "hangs") return;
+    const errors = fake.listErrors ?? [];
+    const failed = (part) => errors.some((error) => error.message.startsWith(`[${part}]`));
+    return json({
+      simulators: failed("apple-utils") ? [] : simulators.filter((device) => !device.hidden),
+      emulators: failed("android-utils") ? [] : emulators,
+      errors,
+    });
   }
 
   if (url.pathname === "/fake/streams-closed") {
@@ -227,7 +262,8 @@ const server = Http.createServer(async (request, response) => {
   if (/^\/vendor\/serve-(sim|emu)\/api\/screenshot$/.test(url.pathname)) {
     if (fake.rejectScreenshot) return json({ error: "No such device" }, fake.rejectScreenshot);
     response.setHeader("content-type", "image/png");
-    return response.end(png);
+    const noise = url.pathname.includes("serve-emu") && captured[fake.screenshot];
+    return response.end(noise || png);
   }
 
   response.statusCode = 404;
