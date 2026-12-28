@@ -243,6 +243,10 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
 
   step "a project that pulls automatically", context do
     context = context |> auto_pull("shop", true) |> behind("shop")
+    # No timed fetch: it would read the checkout whether or not the pull asked.
+    context =
+      World.put_settings(context, %{"backgroundActivity" => %{"profile" => "battery-saver"}})
+
     # What a client's status subscription starts its watcher under.
     Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
     context

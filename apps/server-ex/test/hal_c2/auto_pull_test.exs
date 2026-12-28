@@ -110,9 +110,13 @@ defmodule HalC2.AutoPullTest do
     start_supervised!({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
     {_, version} = HalC2.Settings.get()
 
+    # No timed fetch: it would read the checkout whether or not the pull asked.
     {:ok, _} =
       HalC2.Settings.put(
-        %{"projectSettingsOverrides" => %{"p1" => %{"defaultAutoPull" => true}}},
+        %{
+          "projectSettingsOverrides" => %{"p1" => %{"defaultAutoPull" => true}},
+          "backgroundActivity" => %{"profile" => "battery-saver"}
+        },
         version
       )
 
@@ -130,8 +134,7 @@ defmodule HalC2.AutoPullTest do
     assert log =~ "automatic pull of #{repo} failed"
     assert head_message(repo) == "first"
 
-    # The reads the pull asked for, and no wait: the watcher's timed fetch would read the
-    # checkout in the end whether or not the pull asked.
+    # The reads the pull asked for end here.
     HalC2.Test.VcsWatch.settle(watch)
     assert_received {:hal_c2_vcs, ^repo, %{"local" => %{"hasWorkingTreeChanges" => true} = local}}
 
