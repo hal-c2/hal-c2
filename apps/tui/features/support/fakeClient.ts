@@ -743,6 +743,8 @@ export function fakeClient({
       for (const event of fakeGitProgress(input)) onProgress?.(event);
       return settleGit(gitOutcome.kind === "succeed" ? (gitOutcome.result ?? null) : null);
     },
+    // One machine: a scenario with several overrides it.
+    onMachine: () => undefined,
     runGitPull: (cwd: string) => (runGitPull ? runGitPull(cwd) : settleGit(undefined)),
   } as unknown as TuiClient;
   const calls: FakeClientCall[] = [];
