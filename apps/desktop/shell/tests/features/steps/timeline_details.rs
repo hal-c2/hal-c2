@@ -1395,6 +1395,21 @@ fn call_of(world: &World, id: &str) -> Outcome<Json> {
     fail!("no call {id} is shown; {}", describe(world))
 }
 
+/// What an open call draws under its line: everything in its delegate
+/// but the line itself, whose time shows while the pointer rests on it.
+fn details_of(world: &World, line: ObjectId) -> Vec<String> {
+    let mut texts = Vec::new();
+    let Some(call) = parent_of(world, line) else {
+        return texts;
+    };
+    for child in world.engine().children(call) {
+        if child != line {
+            texts_of(world, child, &mut texts);
+        }
+    }
+    texts
+}
+
 /// Opens the work groups holding back older calls, as the user clicks
 /// "+N previous tool calls": a group draws only its newest call.
 fn show_hidden_calls(world: &mut World) -> Outcome {
@@ -1468,23 +1483,22 @@ fn register_skills(steps: &mut Steps) {
         |world, _, _| {
             let brick = timeline_brick(world)?;
             let id = world.part::<Skills>().with_args.clone();
-            let before = shown(world, brick);
             let line = call_line(world, brick, &id)?;
             expect!(
                 world.engine().read_by_name(line, "interactive") == Value::Bool(true),
                 "the deploy call does not expand"
             );
+            let closed = details_of(world, line);
+            expect!(
+                closed.is_empty(),
+                "the closed deploy call already shows {closed:?}"
+            );
             click(world, brick, line)?;
             world.sync()?;
-            let mut after = shown(world, brick);
-            for was in &before {
-                if let Some(at) = after.iter().position(|now| now == was) {
-                    after.remove(at);
-                }
-            }
+            let open = details_of(world, line);
             expect!(
-                after == vec![SKILL_ARGS.to_owned()],
-                "expanding the deploy call added {after:?}, not just its arguments"
+                open == vec![SKILL_ARGS.to_owned()],
+                "the open deploy call shows {open:?}, not just its arguments"
             );
             // Plain text, so Markdown or HTML in the arguments reads as
             // itself: Text.PlainText is 0.
@@ -1510,14 +1524,10 @@ fn register_skills(steps: &mut Steps) {
             world.engine().read_by_name(line, "interactive") != Value::Bool(true),
             "the lint call still expands"
         );
-        let before = shown(world, brick);
         click(world, brick, line)?;
         world.sync()?;
-        let after = shown(world, brick);
-        expect!(
-            after == before,
-            "clicking the lint call showed {after:?}, not {before:?}"
-        );
+        let open = details_of(world, line);
+        expect!(open.is_empty(), "clicking the lint call showed {open:?}");
         Ok(())
     });
 }
