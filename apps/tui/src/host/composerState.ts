@@ -61,11 +61,14 @@ import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
+  projectLabel,
+  type TuiProjectShell,
   type TuiQueuedMessage,
   type TuiThreadExtras,
   type TuiThreadShell,
 } from "../orchestrationV2Adapter.ts";
 import {
+  checkoutsOf,
   machinesOf,
   organizeProjects,
   projectScopes,
@@ -2653,33 +2656,64 @@ export function createComposer(options: ComposerOptions): Composer {
     picker = { ...picker, options: listed, index: Math.max(0, kept) };
   };
 
+  const moveDraft = (draft: NewDraft, project: TuiProjectShell) => {
+    newDraft = {
+      ...draft,
+      projectId: project.id,
+      branch: null,
+      worktreePath: null,
+      contextWorktreePath: null,
+      refs: [],
+      refsStatus: "loading",
+      plainFolder: false,
+      modeBeforePlain: undefined,
+      cloning: false,
+      workspaceChosen: false,
+      checkout: undefined,
+      providersThere: project.machineId ? null : undefined,
+    };
+    stopFollowingClone();
+    client.viewProject(project.id);
+    askProviders(draft.draftId, project);
+    void loadRefs(draft.draftId, project.id, project.workspaceRoot);
+  };
+
   const setDraftProject = (projectId: string) => {
     const draft = newDraft;
     const project = projects().find((candidate) => candidate.id === projectId);
     if (!draft || !project || switchPending) return;
-    if (draft.projectId !== projectId) {
-      newDraft = {
-        ...draft,
-        projectId,
-        branch: null,
-        worktreePath: null,
-        contextWorktreePath: null,
-        refs: [],
-        refsStatus: "loading",
-        plainFolder: false,
-        modeBeforePlain: undefined,
-        cloning: false,
-        workspaceChosen: false,
-        checkout: undefined,
-        providersThere: project.machineId ? null : undefined,
-      };
-      stopFollowingClone();
-      client.viewProject(projectId);
-      askProviders(draft.draftId, project);
-      void loadRefs(draft.draftId, projectId, project.workspaceRoot);
-    }
+    if (draft.projectId !== projectId) moveDraft(draft, project);
     store.setStatus(`Project → ${project.title}`, "success");
     publish();
+    options.onDraftChange?.();
+  };
+
+  /** The projects as last listed: what tells which project a removed one was a checkout of. */
+  let listedProjects: ReadonlyArray<TuiProjectShell> = [];
+  /**
+   * The open draft's project was removed: the draft goes on in another checkout of it, one
+   * that is not archived if there is one, and closes when that was the last.
+   */
+  const leaveRemovedProject = () => {
+    const before = listedProjects;
+    const now = store.getState().shell ? projects() : before;
+    listedProjects = now;
+    const draft = newDraft;
+    if (!draft?.projectId || now.some((project) => project.id === draft.projectId)) return;
+    const gone = before.find((project) => project.id === draft.projectId);
+    const others = gone ? checkoutsOf(now, gone) : [];
+    const next = others.find((project) => !project.archivedAt) ?? others[0];
+    // One already sent has its project: the MC's answer says what became of it.
+    if (!next || draft.sending) return closeNewThread();
+    // A branch switch in the removed checkout has nothing left to answer.
+    switchToken += 1;
+    switchPending = false;
+    if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
+    moveDraft(draft, next);
+    store.setStatus(
+      `Draft moved to ${projectLabel(next)}: ${projectLabel(gone!)} is gone.`,
+      "info",
+    );
     options.onDraftChange?.();
   };
 
@@ -4763,14 +4797,7 @@ export function createComposer(options: ComposerOptions): Composer {
       if (current.movedByList) newDraft = { ...newDraft, originKey: key };
       else closeNewThread();
     }
-    // A draft's project was removed: the draft goes with it.
-    if (
-      newDraft?.projectId &&
-      current.shell &&
-      !current.shell.projects.some((project) => project.id === newDraft!.projectId)
-    ) {
-      closeNewThread();
-    }
+    leaveRemovedProject();
     const detail = selectedDetail();
     if (detail && interactionOverrides.get(detail.id) === detail.interactionMode) {
       interactionOverrides.delete(detail.id);
