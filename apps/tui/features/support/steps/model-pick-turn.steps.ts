@@ -13,7 +13,7 @@ import {
 
 import { step } from "../../steps.ts";
 import { PROVIDERS, thread } from "../fakeClient.ts";
-import { settle, type World } from "../world.ts";
+import { settle } from "../world.ts";
 import { callsTo, composer } from "./composer.steps.ts";
 import {
   chooseInPicker,
