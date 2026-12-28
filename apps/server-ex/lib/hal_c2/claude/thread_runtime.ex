@@ -1365,6 +1365,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     if not stopped?,
       do: ProviderEnding.log("claude", state.thread_id, state.turn != nil, reason)
 
+    session_ended(state, :failed)
+
     state =
       cond do
         # Stopped before the CLI took its prompt, which went with the CLI.
@@ -3957,7 +3959,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # An answer is under way from its first partial message: should the prompt end
   # unstarted first, its size is still never reported (`answerless?/1`).
   defp claude_message(%{"type" => "stream_event", "event" => event}, state),
-    do: stream_event(event, answered(state))
+    do: event |> stream_event(answered(state)) |> reply_ended(event)
 
   defp claude_message(
          %{"type" => "assistant", "message" => %{"id" => id, "content" => content}} = message,
@@ -4026,6 +4028,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     if(synthetic?, do: holding_retry(state, write), else: write.(state))
     |> Map.put(:blocks, %{})
+    |> reply_at(if(synthetic?, do: nil, else: List.last(blocks)), id)
   end
 
   defp claude_message(%{"type" => "user", "message" => %{"content" => content}} = message, state)
@@ -4161,7 +4164,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        )
        when reason in ["aborted_streaming", "aborted_tools"] and cuts > 0 and
               not state.interrupted,
-       do: %{spent_part(state, result) | steered: cuts - 1}
+       do: %{(state |> cut_reply(reason) |> spent_part(result)) | steered: cuts - 1}
 
   # Claude changed model rather than answer on the refused one: its own notice is
   # shown and the turn carries on.
@@ -5484,6 +5487,36 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp stream_event(_event, state), do: state
+
+  # The text Claude wrote last, which a steer may still cut off (`cut_reply/2`): Claude
+  # reports the text it was at as a complete message before the result that says it was
+  # aborted. Its next message replaces it, and a message that said why it stopped is whole.
+  defp reply_at(state, {%{"type" => "text"}, index}, id),
+    do: put_in(state.turn[:reply], block_key(id, index))
+
+  defp reply_at(state, _block, _id), do: update_in(state.turn, &Map.delete(&1, :reply))
+
+  defp reply_ended(state, %{"type" => "message_delta", "delta" => %{"stop_reason" => reason}})
+       when is_binary(reason),
+       do: reply_at(state, nil, nil)
+
+  defp reply_ended(state, %{"type" => "message_start"}), do: reply_at(state, nil, nil)
+  defp reply_ended(state, _event), do: state
+
+  # The reply a steer cut off mid-way, and any block still streaming, end interrupted:
+  # neither reads as a finished answer (Upstream #34597).
+  defp cut_reply(state, "aborted_streaming") do
+    cut = Enum.uniq(Map.values(state.blocks) ++ List.wrap(state.turn[:reply]))
+
+    cut
+    |> Enum.reduce(flush(state), fn key, state ->
+      finish_item(state, key, "interrupted", &Map.put(&1, "streaming", false))
+    end)
+    |> Map.put(:blocks, %{})
+    |> reply_at(nil, nil)
+  end
+
+  defp cut_reply(state, _reason), do: state
 
   # A complete assistant message: finishes streamed blocks with their final text,
   # and creates items for blocks that did not stream (tool calls, unstreamed text).
