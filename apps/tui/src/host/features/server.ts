@@ -220,6 +220,7 @@ export function createServerFeature(kit: FeatureKit): Feature {
             kit.ask({
               label: variable,
               placeholder: "The API key (stored as a secret on the server)",
+              secret: true,
               onSubmit: (key) => createInstance(driver, name, variable, key),
             });
           },

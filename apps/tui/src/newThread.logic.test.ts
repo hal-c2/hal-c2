@@ -143,6 +143,20 @@ describe("new-thread parity with the web UI", () => {
     });
   });
 
+  it("Given a project in a folder of its repository, when the branch its checkout is on is selected, then it stays in the folder", () => {
+    const pick = (projectCwd: string, worktreePath: string) =>
+      resolveNewThreadBranchSelection({
+        workspaceMode: "current",
+        projectCwd,
+        currentWorktreePath: null,
+        ref: { name: "main", current: true, isDefault: true, worktreePath } as never,
+      });
+    expect(pick("/repo/packages/app", "/repo")).toMatchObject({ worktreePath: null });
+    expect(pick("C:\\repo\\packages\\app", "C:\\repo")).toMatchObject({ worktreePath: null });
+    // A checkout beside it whose name only starts the same is another one.
+    expect(pick("/repo-app", "/repo")).toMatchObject({ worktreePath: "/repo" });
+  });
+
   it("Given an unchecked-out branch, when it is selected for the current workspace, then the active checkout is switched", () => {
     expect(
       resolveNewThreadBranchSelection({

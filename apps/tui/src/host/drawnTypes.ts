@@ -117,6 +117,32 @@ const pictureControls: Guard = (renderable) => {
   };
 };
 
+const MASK = "•";
+
+/**
+ * A field whose `masked` is true draws a dot for each cell of its text. The value stays in the
+ * field, so typing, pasting and undoing work as in any other, and nothing on the screen (which
+ * a screen reader reads out) says what it is.
+ */
+function maskWhen(field: TextareaRenderable, masked: () => boolean): void {
+  const drawn = field as unknown as { renderSelf(buffer: OptimizedBuffer): void };
+  const draw = drawn.renderSelf;
+  drawn.renderSelf = (buffer) => {
+    draw.call(field, buffer);
+    if (!masked() || field.plainText === "") return;
+    const { char, fg, bg } = buffer.buffers;
+    // The cells of its spaces too, and every cell drawn: OpenTUI measures some as nothing.
+    const measured = Bun.stringWidth(field.plainText) - field.editorView.getViewport().offsetX;
+    const right = Math.min(buffer.width, field.screenX + field.width);
+    for (let x = Math.max(0, field.screenX); x < right; x += 1) {
+      const at = field.screenY * buffer.width + x;
+      if (x >= field.screenX + measured && (char[at] === 0 || char[at] === 0x20)) continue;
+      const colour = (channel: Uint16Array) => RGBA.fromArray(channel.slice(at * 4, at * 4 + 4));
+      buffer.setCell(x, field.screenY, MASK, colour(fg), colour(bg));
+    }
+  };
+}
+
 const content = cleanSet<string | StyledText>("content", printableContent);
 const field = [
   cleanSet<string | StyledText | null>("placeholder", (text) => text && printableContent(text)),
@@ -147,6 +173,9 @@ const GUARDS: Readonly<Record<string, ReadonlyArray<Guard>>> = {
   TextArea: [...field, (renderable) => undoByAction(renderable as TextareaRenderable)],
 };
 
+/** The one-line fields, which can hold a secret: they take `masked`. */
+const MASKABLE: ReadonlySet<string> = new Set(["TextInput", "TextField"]);
+
 /**
  * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw
  * (and an editor that undoes by action), and the app's `KeyedRepeater` and `TimelineText`.
@@ -157,6 +186,16 @@ export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   const drawn = (name: string, guards: ReadonlyArray<Guard>): ItemType => {
     const Base = engine.getType(name) as unknown as ItemType;
     return class extends Base {
+      constructor(owner: QmlEngine, typeName: string) {
+        super(owner, typeName);
+        if (!MASKABLE.has(name)) return;
+        this.defineProperty("masked", {
+          type: "var",
+          onChange: () => this.renderable.requestRender(),
+        });
+        maskWhen(this.renderable as TextareaRenderable, () => this.peek("masked") === true);
+      }
+
       protected override createRenderable(owner: QmlEngine, typeName: string): Renderable {
         const renderable = super.createRenderable(owner, typeName);
         for (const guard of guards) guard(renderable);

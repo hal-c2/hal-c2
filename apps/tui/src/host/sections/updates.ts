@@ -12,6 +12,9 @@ import { DEFAULT_KEY_NAMES, type KeyNameOf } from "../../keymap.ts";
 // user is (the notice over the conversation) and on the Updates page, which
 // also updates every machine at once and each machine's providers.
 
+/** How long after the MC failed to describe the session an open page asks again. */
+export const SESSION_RETRY_MS = 30_000;
+
 const SERVER_UPDATE_SCOPES = ["access:write", "terminal:operate"] as const;
 
 /**
@@ -274,7 +277,12 @@ export function providerOutcome(provider: WireProvider | undefined): {
 
 export function updatesSection(
   host: SectionHost,
-  options: { readonly appVersion: string | null; readonly updated: () => void },
+  options: {
+    readonly appVersion: string | null;
+    readonly updated: () => void;
+    /** Runs something after a wait, until the returned function calls it off. */
+    readonly after: (ms: number, run: () => void) => () => void;
+  },
 ): SettingsSection {
   const { client } = host;
   const appVersion = options.appVersion;
@@ -300,7 +308,9 @@ export function updatesSection(
   const serverUpdateBlocked = (machine: Machine): string | null => {
     const path = updatePath(machine);
     if (path !== "update" && path !== "desktop") return null;
-    if (sessionFailure !== null) return `${sessionFailure} Open settings again to ask it again.`;
+    if (sessionFailure !== null) {
+      return `${sessionFailure} It is asked again every ${SESSION_RETRY_MS / 1000} seconds while this page is open.`;
+    }
     return serverUpdateScopeReason(sessionScopes);
   };
 
@@ -321,10 +331,14 @@ export function updatesSection(
    * What this session may do, unless this opening's read is already out. A slow
    * MC is not waited on: until it answers, an update goes to the MC, which
    * checks it. Not tracked, as the read can take minutes (`readSession`). A read
-   * of an earlier opening may still be out; its answer is dropped.
+   * of an earlier opening may still be out; its answer is dropped. After a failure
+   * the open page asks again by itself: the connection can stay up all the while.
    */
+  let callOffRetry: (() => void) | null = null;
   const readScopes = () => {
     if (readingIn === opening || !client.getSessionScopes) return;
+    callOffRetry?.();
+    callOffRetry = null;
     const mine = opening;
     readingIn = mine;
     client
@@ -338,6 +352,7 @@ export function updatesSection(
         (cause: unknown) => {
           if (mine !== opening) return;
           sessionFailure = errorText(cause);
+          callOffRetry = options.after(SESSION_RETRY_MS, readScopes);
         },
       )
       .finally(() => {
@@ -655,6 +670,8 @@ export function updatesSection(
     ],
     open: () => {
       opening += 1;
+      callOffRetry?.();
+      callOffRetry = null;
       machines = [];
       sessionScopes = null;
       sessionFailure = null;
@@ -667,6 +684,10 @@ export function updatesSection(
     },
     close: () => {
       generation += 1;
+      // An answer that is still out belongs to no opening, so it starts no retry.
+      opening += 1;
+      callOffRetry?.();
+      callOffRetry = null;
       stopFollowingConnection?.();
       stopFollowingConnection = null;
     },
