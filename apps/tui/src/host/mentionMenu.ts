@@ -1,5 +1,6 @@
 import type { ProjectEntry } from "@hal-c2/contracts";
 
+import { pathLine } from "../controlCharacters.ts";
 import type { PickRequest, PickUpdate } from "./composerState.ts";
 
 // The "@" menu: the workspace's files and folders as the MC finds them, under what else a
@@ -26,7 +27,7 @@ export interface MentionMenu {
 }
 
 const fileOption = ({ path, kind }: ProjectEntry): Option => ({
-  label: kind === "directory" ? `${path}/` : path,
+  label: pathLine(kind === "directory" ? `${path}/` : path),
   value: `@${path}`,
 });
 

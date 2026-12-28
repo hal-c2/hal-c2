@@ -59,7 +59,7 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
-import { printable } from "../controlCharacters.ts";
+import { pathLine, printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
@@ -1896,7 +1896,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const context = page ? pageContext(page) : composerContext(detail);
     const references = referencesIn(draft).map((path) => ({
       path,
-      label: clip(`@${path}`, 28),
+      label: clip(pathLine(`@${path}`), 28),
     }));
     const models = modelsIn(draft.text, namedModels()).map((model) => ({
       token: model.token,

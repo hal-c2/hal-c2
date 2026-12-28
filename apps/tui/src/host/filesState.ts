@@ -31,6 +31,7 @@ import {
   outsideWorkspace,
   unreadableFile,
 } from "./openedFile.ts";
+import { pathLine } from "../controlCharacters.ts";
 import { memoryPreferredEditor, type PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { chunk, markdownBlockLines, plainText, styled, type StyledText } from "./styledText.ts";
 import { reorderedRows, visualRows } from "./textDirection.ts";
@@ -213,7 +214,7 @@ function rowLine(row: FlatTreeRow, active: boolean, nameRoom: number, palette: P
         fg: active ? palette.accent : palette.dim,
         ...bg,
       }),
-      chunk(clip(`${row.name}/`, nameRoom), name),
+      chunk(clip(pathLine(`${row.name}/`), nameRoom), name),
     );
   }
   const typeColor = fileTypeColor(row.path);
@@ -222,7 +223,7 @@ function rowLine(row: FlatTreeRow, active: boolean, nameRoom: number, palette: P
       fg: typeColor ? ansi(typeColor) : active ? palette.bg : palette.faint,
       ...bg,
     }),
-    chunk(clip(row.name, nameRoom), name),
+    chunk(clip(pathLine(row.name), nameRoom), name),
   );
 }
 
@@ -436,7 +437,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       attach,
       cwd,
       title: viewer
-        ? `${project || "file"} · ${clip(viewer.path, 40)}`
+        ? `${project || "file"} · ${clip(pathLine(viewer.path), 40)}`
         : `files · ${clip(cwd, 40)}`,
       project,
       hint: viewer?.edit

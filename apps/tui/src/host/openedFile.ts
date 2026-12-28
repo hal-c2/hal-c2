@@ -2,6 +2,8 @@
 // cannot be edited here, and what to say when it cannot be read.
 import * as NodePath from "node:path";
 
+import { pathLine } from "../controlCharacters.ts";
+
 /** Why a file outside the project that a link led to cannot be edited here. */
 export const LINKED_READ_ONLY = "A file outside the project opens read-only from a link.";
 
@@ -28,7 +30,7 @@ export function linkFromDocument(cwd: string, path: string, link: string): strin
 export function missingFile(cwd: string, path: string, machine: string | null): string {
   const whole = cwd.startsWith("/") && !/^(?:~\/|[A-Za-z]:)/.test(path);
   const tried = whole ? NodePath.posix.resolve(cwd, path) : path;
-  return `there is no ${tried} ${machine ? `on ${machine}` : "here"} (looked up in ${cwd}).`;
+  return `there is no ${pathLine(tried)} ${machine ? `on ${machine}` : "here"} (looked up in ${cwd}).`;
 }
 
 /**
@@ -39,5 +41,5 @@ export function unreadableFile(cwd: string, path: string, error: unknown): strin
   const failed = error as { readonly failure?: unknown; readonly message?: unknown } | null;
   const judged = typeof failed?.failure === "string" && failed.failure !== "operation_failed";
   if (judged && typeof failed.message === "string") return failed.message;
-  return `${path} (looked up in ${cwd}).`;
+  return `${pathLine(path)} (looked up in ${cwd}).`;
 }

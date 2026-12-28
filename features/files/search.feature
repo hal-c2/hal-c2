@@ -35,14 +35,14 @@ Feature: Searching project files
     And "shop" holds "src/cart.ts", "src/lib/cart-total.ts", "docs/shopping-cart.md" and "assets/logo.png"
 
   # Upstream #36588: find files in newline-named nested worktrees.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Exact paths reach nested worktrees with newlines in their names
     Given an ignored nested worktree has a newline in its directory name
     When the user looks up a file by its exact project path
     Then the file can be attached or opened from a thread link
 
   # Upstream #24578: workspace search finds symbolic links by their own names.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Workspace search finds symbolic links by their own names
     Given the project has file and directory aliases matching "link" and an ignored alias
     When the user searches for "link" in Files or with @
