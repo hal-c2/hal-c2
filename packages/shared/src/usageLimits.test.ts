@@ -906,7 +906,7 @@ describe("an account whose weekly allowance is spent", () => {
     const row = pool(free, account("spent", [session, week]));
     // One account has all of its session left and the other none: half the pool.
     expect(row.remainingPercent).toBe(50);
-    const [spent] = row.members.filter((member) => member.account.key === "spent");
+    const spent = row.members.find((member) => member.account.key === "spent");
     expect(spent).toMatchObject({ weeklySpent: true, window: { usedPercent: 100 } });
     expect(formatResetsIn(spent!.window, now)).toBe("resets in 3d 0h");
     // Its session clock runs on, but it says nothing about a session that cannot be used.
