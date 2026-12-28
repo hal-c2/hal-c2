@@ -42,6 +42,8 @@
 #     hal_c2_thread_configuration, hal_c2_thread_organize, hal_c2_thread_transfers,
 #     hal_c2_thread_send_attachments, hal_c2_attachment_prepare_upload, hal_c2_attachment_discard,
 #     orchestrator_capabilities)
+#   apps/server-ex/lib/hal_c2/mcp/tools/cleanup.ex (hal_c2_worktree_cleanup_preview,
+#     hal_c2_worktree_cleanup_run)
 #   V2 commands issued: message.dispatch (start_immediately, steer_active, restart_active,
 #     queue_after_active), run.interrupt, thread.create, thread.fork, thread.merge_back,
 #     thread.metadata.update, thread.model-selection.set, provider.switch, thread.pin,
@@ -1162,3 +1164,38 @@ Feature: Agents working with threads through MCP tools
     When an agent launches a new thread with an initial message via hal_c2_thread_launch or create_threads
     Then the thread and its initial run are committed together so clients see it in Working immediately
     And if the initial message is refused, no empty thread is left behind
+
+  # The storage cleanup is the user's to set (features/settings/storage.feature); an agent reads
+  # and runs it as it is set.
+  @mc
+  Scenario: An agent reads what the storage cleanup would do with its project's worktrees
+    Given the user turned on deleting worktrees idle for 8 days
+    And "demo" has an idle worktree with nothing to lose and one with uncommitted changes
+    When the agent of "caller" reads what the storage cleanup would do
+    Then it reads that the first would be removed, why the second stays, and the rules in force
+    And both worktrees are still there
+
+  @mc @priority-high
+  Scenario: An agent runs the storage cleanup for its own project
+    Given the user turned on deleting worktrees idle for 8 days
+    And "demo" has an idle worktree with nothing to lose and one with uncommitted changes
+    And another project has an idle worktree with nothing to lose
+    When the agent of "caller" runs the storage cleanup
+    Then it is told that the first was removed, its size, and why the second stays
+    And the worktrees with uncommitted changes and of the other project are still there
+
+  @mc @priority-high
+  Scenario: An agent's cleanup removes nothing while the user's rules are off
+    Given "demo" has an idle worktree with nothing to lose and one with uncommitted changes
+    When the agent of "caller" runs the storage cleanup
+    Then it is told which settings are off and that only the user can turn one on
+    And both worktrees are still there
+
+  # Nothing settles a delegated worker's thread, so no rule may wait for that.
+  @mc @priority-high
+  Scenario: A delegated worker's worktree goes once its pull request is squash merged
+    Given the user turned on deleting merged worktrees
+    And the agent of "caller" delegated a task with a worktree of its own, which has finished
+    And the worker's pull request was squash merged
+    When the agent of "caller" runs the storage cleanup
+    Then the worker's worktree is removed although its thread was never settled

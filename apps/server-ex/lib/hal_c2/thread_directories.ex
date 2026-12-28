@@ -15,6 +15,9 @@ defmodule HalC2.ThreadDirectories do
   the one answer to whether it goes: the list an agent reads and the sweep both ask it, and
   the sweep asks again right before it deletes. A doubt keeps the directory. Nothing here
   deletes a directory no thread registered.
+
+  Known limit: only this thread's work and HAL-C2's terminals are seen, so a directory that
+  other threads or programs also use, such as a shared build cache, must not be registered.
   """
 
   require Logger

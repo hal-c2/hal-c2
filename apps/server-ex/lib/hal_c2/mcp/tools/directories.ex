@@ -6,7 +6,7 @@ defmodule HalC2.Mcp.Tools.Directories do
   (`HalC2.Drives`). No tool here deletes anything.
   """
 
-  import HalC2.Mcp.Tools, only: [live: 1, named_thread: 3, unrestricted: 2]
+  import HalC2.Mcp.Tools, only: [live: 1, named_thread: 3, reaches?: 3, unrestricted: 2]
 
   alias HalC2.{Drives, ThreadDirectories}
 
@@ -45,17 +45,24 @@ defmodule HalC2.Mcp.Tools.Directories do
     end
   end
 
-  def run("hal_c2_directory_list", %{"paths" => [_ | _] = paths}, _caller) do
+  # What a thread keeps on disk is read as its configuration is (`:read`), so an agent kept
+  # to its project sees no other project's: `:look` would let it.
+  def run("hal_c2_directory_list", %{"paths" => [_ | _] = paths}, %{row: me}) do
     if length(paths) <= @max_paths and Enum.all?(paths, &absolute?/1),
-      do: listed(for path <- paths, do: {:asked, path}),
+      do: listed(for path <- paths, do: asked(path, me)),
       else: refused("paths takes up to #{@max_paths} absolute paths.")
   end
 
-  def run("hal_c2_directory_list", %{"allThreads" => true}, _caller),
-    do: listed(for record <- ThreadDirectories.all(), do: {:registered, record})
+  def run("hal_c2_directory_list", %{"allThreads" => true}, %{row: me}) do
+    listed(
+      for record <- ThreadDirectories.all(),
+          reaches?(me, record.thread_id, :read),
+          do: {:registered, record}
+    )
+  end
 
   def run("hal_c2_directory_list", args, %{row: me}) do
-    with {:ok, row} <- named_thread(me, args["threadId"], :look) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :read) do
       own =
         for {kind, path} <- ThreadDirectories.own(row),
             File.dir?(path),
@@ -124,6 +131,19 @@ defmodule HalC2.Mcp.Tools.Directories do
       else: :ok
   end
 
+  # Whose directory `path` is in, as far as the caller may know.
+  defp asked(path, me) do
+    known = fn held, kind, id ->
+      if reaches?(me, id, :read), do: held, else: {:elsewhere, kind, path}
+    end
+
+    case ThreadDirectories.holder(path) do
+      nil -> {:unknown, path}
+      {:registered, record} = held -> known.(held, :registered, record.thread_id)
+      {kind, id, _dir} = held -> known.(held, kind, id)
+    end
+  end
+
   defp listed(items) do
     deadline = System.monotonic_time(:millisecond) + @measure_ms
     entries = Enum.map(items, &entry(&1, deadline))
@@ -144,11 +164,21 @@ defmodule HalC2.Mcp.Tools.Directories do
     }
   end
 
-  defp entry({:asked, path}, deadline) do
-    case ThreadDirectories.holder(path) do
-      nil -> unknown(path)
-      held -> entry(held, deadline)
-    end
+  defp entry({:elsewhere, kind, path}, _deadline) do
+    %{
+      "path" => path,
+      "kind" => Atom.to_string(kind),
+      "heldBy" => "a thread of another project, which this agent does not reach"
+    }
+  end
+
+  defp entry({:unknown, path}, _deadline) do
+    %{
+      "path" => path,
+      "kind" => "unknown",
+      "willGo" => false,
+      "keptBecause" => "no thread registered it"
+    }
   end
 
   defp entry({kind, id, path}, deadline) do
@@ -157,15 +187,6 @@ defmodule HalC2.Mcp.Tools.Directories do
       "kind" => Atom.to_string(kind),
       "threadId" => id,
       "sizeBytes" => ThreadDirectories.size(path, deadline)
-    }
-  end
-
-  defp unknown(path) do
-    %{
-      "path" => path,
-      "kind" => "unknown",
-      "willGo" => false,
-      "keptBecause" => "no thread registered it"
     }
   end
 end

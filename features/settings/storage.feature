@@ -27,7 +27,9 @@
 #   https://github.com/pingdotgg/t3code/pull/16231
 #   https://github.com/pingdotgg/t3code/pull/22575
 #   https://github.com/pingdotgg/t3code/pull/22713
-#   apps/server-ex/lib/hal_c2/storage_cleanup.ex (hourly sweep, worktree rules, browser artifacts)
+#   apps/server-ex/lib/hal_c2/storage_cleanup.ex (hourly sweep, worktree rules, merged branches, browser artifacts)
+#   apps/server-ex/lib/hal_c2/vcs.ex (delete_merged_branch, restore_worktree)
+#   https://github.com/hal-c2/hal-c2/issues/1183
 #   apps/server/src/storageCleanup.ts (deletion effects finished, symbolic links, numbered rotations, settings re-read, independent steps)
 #   apps/server/src/workspace/workspaceLease.ts (removal and terminal start share one lease per folder)
 #   apps/web/src/components/settings/StorageSettings.tsx (project worktree modes, retention limits and default)
@@ -407,6 +409,51 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the worktree is kept
       And its pull request was not read
+
+    # The host's proof of the merge is the one the rule for merged worktrees asks for.
+    @mc @priority-high
+    Scenario: A merged branch goes with its worktree, and both come back with the commits
+      Given the user turned on deleting merged worktrees and merged branches
+      And a thread's pull request was squash merged at its worktree's current head and its session has stopped
+      When the MC sweeps storage
+      Then the worktree is removed
+      And its branch is deleted on this machine but not on the remote
+      When the remote deletes the merged branch
+      And the user sends the thread a new message
+      Then its worktree is checked out again from the branch
+      And it has the commits the branch had
+
+    @mc
+    Scenario: The merged branch a removed worktree left behind is deleted
+      Given a thread's worktree is gone and its branch was squash merged at its last commit
+      And the user turned on deleting merged branches
+      When the MC sweeps storage
+      Then its branch is deleted on this machine but not on the remote
+
+    @mc @priority-high
+    Scenario Outline: A merged branch someone may still need is kept
+      Given a thread's worktree is gone and its branch was squash merged at its last commit
+      But <situation>
+      And the user turned on deleting merged branches
+      When the MC sweeps storage
+      Then the branch is kept as it is with the reason "<reason>"
+
+      Examples:
+        | situation                                        | reason                  |
+        | the branch got a later commit                    | Not merged              |
+        | the branch is checked out in a folder of the user | It is checked out      |
+        | another thread is on the branch                  | Another thread is on it |
+        | the branch is the project's default branch       | It is a default branch  |
+
+    # hal-c2#1183: the names of the ignored files alone, however harmless the files, ran into the
+    # limit on what the sweep reads from Git, on every sweep.
+    @mc
+    Scenario: A long list of ignored files does not keep a worktree
+      Given the user turned on deleting worktrees idle for 8 days
+      And "Keep worktrees with local changes" is set to "Uncommitted changes"
+      And an idle thread's worktree holds ignored files whose names take over 64 KB
+      When the MC sweeps storage
+      Then the worktree is removed
 
     # Upstream #17909: with no local record of the remote's default branch, cleanup asks the remote
     # for it once per sweep and never guesses "main" or "master".
@@ -933,6 +980,14 @@ Feature: Storage cleanup
       Given the selected machine supports storage cleanup but not per-project worktree cleanup
       When the user opens storage settings for project "api"
       Then the user is told to update the selected machines to configure project worktree cleanup
+
+    @desktop @backlog
+    Scenario: The user turns on deleting merged branches
+      When the user opens storage settings
+      Then deleting merged branches is off
+      And it says that a thread used again gets its branch and commits back
+      When the user turns on deleting merged branches
+      Then the machine deletes the local branch of a merged pull request and leaves the remote's
 
     @desktop
     Scenario Outline: A project chooses how its worktrees are cleaned up
