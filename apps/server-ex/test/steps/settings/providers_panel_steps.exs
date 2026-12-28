@@ -627,6 +627,120 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
     World.put_client(context, client)
   end
 
+  # --- what a running update says ---------------------------------------------------------
+
+  # The MC's half of a running update's progress is its `updateState.message`; the
+  # clients draw it behind "Updating · ", which these steps take off again.
+  @drawn "Updating · "
+
+  step ~r/^"Claude" is behind its latest release$/, context do
+    context = context |> Updates.install("Claude", "its own updater") |> Updates.check()
+    assert Updates.advisory(context, "Claude")["status"] == "behind_latest"
+
+    # Its installer prints the line a real one would, and every line it draws is handed
+    # on, so each step of the update shows.
+    World.put_app_env(:provider_update_progress_ms, 0)
+
+    context
+    |> Updates.updater_prints("printf 'Downloading 2.1.293... 66%%'\nprintf '\\n'\n")
+    |> watch_messages()
+  end
+
+  step ~r/^a provider updater redraws a coloured progress bar many times a second$/, context do
+    context = context |> Updates.install("Claude", "its own updater") |> Updates.check()
+
+    # Three seconds of frames, each coloured and longer than a message may be.
+    context
+    |> Map.put(:update_provider, "claudeAgent")
+    |> Updates.updater_prints("""
+    pad=$(printf 'x%.0s' $(seq 240))
+    i=0
+    while [ $i -lt 30 ]; do
+      printf '\\r\\033[32mDownloading 2.1.293... %s%% %s\\033[0m' "$i" "$pad"
+      i=$((i + 1))
+      sleep 0.1
+    done
+    printf '\\n'
+    """)
+    |> watch_messages()
+  end
+
+  step ~r/^a provider updater redraws "Upgrading" with a spinner by moving back to the start of the line$/,
+       context do
+    context = context |> Updates.install("Claude", "its own updater") |> Updates.check()
+    World.put_app_env(:provider_update_progress_ms, 0)
+
+    context
+    |> Map.put(:update_provider, "claudeAgent")
+    |> Updates.updater_prints("""
+    for frame in ⠋ ⠙ ⠹ ⠸ ⠼; do
+      printf '\\rUpgrading %s' "$frame"
+      sleep 0.05
+    done
+    printf '\\n'
+    """)
+    |> watch_messages()
+  end
+
+  step ~r/^"Claude" shows "(?<message>[^"]+)"$/, %{args: [shown]} = context do
+    assert {:ok, _reply} = context.reply
+    shows(context, shown)
+  end
+
+  step ~r/^then "(?<message>[^"]+)"$/, %{args: [shown]} = context do
+    shows(context, shown)
+  end
+
+  step ~r/^then the updater's latest line, such as "(?<line>[^"]+)"$/,
+       %{args: [shown]} = context do
+    shows(context, shown)
+  end
+
+  step "clients are sent its newest line at most once a second", context do
+    assert {:ok, _reply} = context.reply
+    context = read_messages(context)
+
+    drawn =
+      for {at, message} <- context.update_messages, message =~ "Downloading", do: {at, message}
+
+    # Far fewer lines than the 30 frames the installer drew, and a second between each.
+    assert length(drawn) in 2..10, "#{length(drawn)} of the installer's lines were handed on"
+
+    # All but the last: the line the installer finished on is always handed on, however
+    # recently the one before it went, so the user is left looking at where it got to.
+    for [{before, _}, {at, _}] <- drawn |> Enum.drop(-1) |> Enum.chunk_every(2, 1, :discard),
+        do: assert(at - before >= 1_000, "two lines went #{at - before}ms apart")
+
+    Map.put(context, :drawn_lines, for({_at, line} <- drawn, do: line))
+  end
+
+  step "the line has no colour codes and is cut to 200 characters", context do
+    for line <- context.drawn_lines do
+      # The installer's own text and nothing else: no part of what it coloured the line
+      # with is left at either end of it, and no character a terminal acts on.
+      assert line =~ ~r/^Downloading 2\.1\.293\.\.\. \d+% x+$/
+      refute line =~ ~r/[\x00-\x1f\x7f]/
+      assert String.length(line) <= 200
+    end
+
+    assert Enum.any?(context.drawn_lines, &(String.length(&1) == 200)),
+           "none of #{inspect(context.drawn_lines)} was cut"
+
+    context
+  end
+
+  step ~r/^the update shows only the latest frame, such as "(?<frame>[^"]+)"$/, context do
+    assert {:ok, _reply} = context.reply
+    context = read_messages(context)
+    frames = for {_at, message} <- context.update_messages, message =~ "Upgrading", do: message
+
+    # Upstream #26823: every frame joined into one long line. Each is one frame, or the
+    # beginning of one a read was cut in the middle of, and the last is where it got to.
+    for frame <- frames, do: assert(frame =~ ~r/^Upgrading( .)?$/u)
+    assert List.last(frames) == "Upgrading ⠼"
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   # The ACP Registry, served from the MC's home: "gemini-cli" with a binary for
@@ -768,6 +882,72 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
   defp codex_version(providers),
     do: Enum.find_value(providers, &(&1["instanceId"] == "codex" && &1["version"]))
+
+  # The next message the MC wrote, which the clients draw behind "Updating · ".
+  defp shows(context, shown) do
+    expected = String.replace_prefix(shown, @drawn, "")
+    {message, context} = next_message(read_messages(context), expected)
+    assert message == expected
+    context
+  end
+
+  # The messages of the update that ran, in the order the MC wrote them, each with when
+  # it was taken from the installer's output. They are read from the update's own
+  # receipts: the provider list clients are sent gathers changes 200ms at a time
+  # (`HalC2.Settings.notify_providers/0`), so it would miss the ones in between.
+  defp watch_messages(context) do
+    id = {__MODULE__, :update_messages, make_ref()}
+    events = for name <- [:state, :progress], do: [:hal_c2, :provider_updates, name]
+
+    :ok =
+      :telemetry.attach_many(
+        id,
+        events,
+        fn
+          [_, _, :progress], %{at: at}, %{message: message}, pid ->
+            send(pid, {:update_message, at, message})
+
+          _event, _measurements, %{status: "running", message: message}, pid ->
+            send(pid, {:update_message, System.monotonic_time(:millisecond), message})
+
+          _event, _measurements, _metadata, _pid ->
+            :ok
+        end,
+        self()
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(id) end)
+    context
+  end
+
+  defp read_messages(context), do: Map.put_new_lazy(context, :update_messages, fn -> read([]) end)
+
+  defp read(messages) do
+    receive do
+      {:update_message, at, message} -> read([{at, message} | messages])
+    after
+      0 -> Enum.reverse(messages)
+    end
+  end
+
+  # The next message, past the beginnings of `drawn` that a read cut in the middle of the
+  # installer's line leaves (`HalC2.ProviderUpdates.Progress`).
+  defp next_message(context, drawn) do
+    case context.update_messages do
+      [{_at, ^drawn} | rest] ->
+        {drawn, Map.put(context, :update_messages, rest)}
+
+      [{_at, message} | rest] ->
+        context = Map.put(context, :update_messages, rest)
+
+        if String.starts_with?(drawn, message),
+          do: next_message(context, drawn),
+          else: {message, context}
+
+      [] ->
+        flunk("the update wrote nothing more, expecting #{inspect(drawn)}")
+    end
+  end
 
   defp state(path), do: path |> File.read!() |> JSON.decode!()
   defp calls(path), do: if(File.exists?(path), do: state(path)["calls"], else: [])
