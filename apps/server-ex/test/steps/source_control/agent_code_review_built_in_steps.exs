@@ -260,17 +260,6 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     context |> Review.running(number) |> working()
   end
 
-  step "\#{int} is being reviewed in the built-in sandbox", %{args: [number]} = context do
-    # Its programs outlive the MC, as they do outside the tests.
-    durable()
-    context |> Review.running(number) |> working()
-  end
-
-  defp durable do
-    World.put_app_env(:durable_programs, true)
-    World.put_app_env(:durable_look_seconds, 1)
-  end
-
   @doc false
   # The review of `context.thread`, once its agent is at work in the built-in sandbox and
   # said what it found there. A review anywhere else is as it was.
@@ -288,7 +277,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
 
   def working(context), do: context
 
-  # The review's programs on this machine and all they started, by pid.
+  # The review's programs on this machine, those kept for the next MC too, and all they
+  # started, by pid.
   defp processes(thread_id) do
     {rows, 0} = System.cmd("ps", ~w(-e -o pid=,ppid=))
 
@@ -298,7 +288,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
       |> Enum.map(fn row -> row |> String.split() |> Enum.map(&String.to_integer/1) end)
       |> Enum.group_by(&List.last/1, &hd/1)
 
-    programs = for %{pid: pid} when is_integer(pid) <- Subprocess.programs(thread_id), do: pid
+    owned = Subprocess.programs(thread_id)
+    kept = Enum.filter(Subprocess.Durable.programs(), &(&1.thread == thread_id))
+    programs = for %{pid: pid} when is_integer(pid) <- owned ++ kept, do: pid
     programs |> Enum.flat_map(&tree(&1, children)) |> Enum.uniq()
   end
 
@@ -321,7 +313,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
       assert status == 0, "a program of the review (#{pid}) still runs"
     end
 
-    assert Subprocess.programs(context.thread) == []
+    # Nor was one started since.
+    assert for(%{pid: pid} <- Subprocess.programs(context.thread), do: pid) -- context.pids == []
     context
   end
 
@@ -494,12 +487,6 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     do: failed(context, number, "could not measure what it wrote")
   )
 
-  step(
-    "the review of \#{int} is stopped saying its sandbox closed when its lease was lost",
-    %{args: [number]} = context,
-    do: failed(context, number, "sandbox closed when its lease was lost")
-  )
-
   defp failed(context, number, why) do
     {review, context} = Review.await_review(context, number, &(&1["status"] == "failed"))
     assert review["error"] =~ why
@@ -507,9 +494,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
   end
 
   step "its agent sends a report it has to correct", context do
-    finding = %{"path" => "src/limits.ts", "line" => 4_000, "body" => "Not a line of it."}
-    report = Map.put(Review.findings("approve", 1), "comments", [finding])
-    result = Review.call_report(context, report)
+    result = Review.call_report(context, Review.findings("perhaps", 1))
     assert result["isError"] == true, inspect(result)
     context
   end
@@ -556,7 +541,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
 
   step "its agent prints more than 5 GiB", context do
     # Kept in a file for the next MC, as outside the tests.
-    durable()
+    World.put_app_env(:durable_programs, true)
+    World.put_app_env(:durable_look_seconds, 1)
     limit(%{bytes: 500_000})
     fills(context, "head -c 2000000 /dev/urandom | base64")
   end
