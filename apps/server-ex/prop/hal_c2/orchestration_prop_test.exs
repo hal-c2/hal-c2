@@ -1038,12 +1038,13 @@ defmodule HalC2.OrchestrationPropTest do
       seen = MapSet.new(Map.keys(thread.messages))
 
       # One no one could answer is dismissed as it is asked.
-      request =
+      status =
         if kind == :unanswerable or nobody_there?(tid, thread, run),
-          do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
-          else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
+          do: "cancelled",
+          else: "pending"
 
-      put_in(thread.requests[rid], request)
+      kind = if kind == :unanswerable, do: :live, else: kind
+      put_in(thread.requests[rid], %{kind: kind, status: status, run: run.msg, seen: seen})
     end)
   end
 

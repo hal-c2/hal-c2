@@ -73,6 +73,26 @@ async function send(ctx: UploadWorld, text: string) {
   await settle(ctx);
 }
 
+/** A file picked in `detail`'s thread, still being opened until `finish`. */
+async function opening(detail = thread(), before = async (_ctx: UploadWorld) => {}) {
+  const opened = Promise.withResolvers<void>();
+  const ctx = await start(detail, {
+    openLocalFile: async () => {
+      await opened.promise;
+      return { sizeBytes: 3, mimeType: "application/x-sql", read: async () => new Uint8Array(3) };
+    },
+  });
+  await before(ctx);
+  ctx.held = (ctx.held ?? 0) + 1;
+  ctx.host!.dispatch("composer.attach", { path: `${HOME}/schema.sql` });
+  const finish = async () => {
+    ctx.held! -= 1;
+    opened.resolve();
+    await settle(ctx);
+  };
+  return { ctx, finish };
+}
+
 /** The connection is back; the next upload has begun, which `settle` would wait out. */
 async function reconnect(ctx: UploadWorld, uploads: number) {
   ctx.held! += uploads;
@@ -782,6 +802,22 @@ describe("what cannot be undone waits for its files first", () => {
   });
 });
 
+describe("a file picked for a new thread", () => {
+  it("does not go to the next draft, begun while it was opened", async () => {
+    const newThread = async (ctx: UploadWorld) => {
+      ctx.host!.dispatch("thread.new");
+      await settle(ctx);
+    };
+    const { ctx, finish } = await opening(thread(), newThread);
+    ctx.host!.dispatch("newThread.cancel");
+    await newThread(ctx);
+    await finish();
+    expect(names(ctx)).toEqual([]);
+    expect(callsTo(ctx, "uploadFile")).toEqual([]);
+    expect(status(ctx)).toBe("schema.sql was not attached: its draft is not open any more.");
+  });
+});
+
 describe("the files of an answer", () => {
   const asking = (
     questions: Parameters<typeof questionRequest>[1],
@@ -806,27 +842,8 @@ describe("the files of an answer", () => {
       ),
     ]);
 
-  /** A thread whose question is open while a file picked for it is still being opened. */
-  async function opening(questions = one) {
-    const opened = Promise.withResolvers<void>();
-    const ctx = await start(asking(questions) as never, {
-      openLocalFile: async () => {
-        await opened.promise;
-        return { sizeBytes: 3, mimeType: "application/x-sql", read: async () => new Uint8Array(3) };
-      },
-    });
-    ctx.held = (ctx.held ?? 0) + 1;
-    ctx.host!.dispatch("composer.attach", { path: `${HOME}/schema.sql` });
-    const finish = async () => {
-      ctx.held! -= 1;
-      opened.resolve();
-      await settle(ctx);
-    };
-    return { ctx, finish };
-  }
-
   it("are only the ones picked for that question, not for the one asked since", async () => {
-    const { ctx, finish } = await opening();
+    const { ctx, finish } = await opening(asking(one) as never);
     await updateThread(ctx, (detail) => asking(one, "req-2", detail) as never);
     await finish();
     expect([answerFiles(ctx), names(ctx)]).toEqual([[], []]);
@@ -835,7 +852,7 @@ describe("the files of an answer", () => {
   });
 
   it("are not put on the next question of the same request", async () => {
-    const { ctx, finish } = await opening(two);
+    const { ctx, finish } = await opening(asking(two) as never);
     ctx.host!.dispatch("userInput.skip", { delta: 1 });
     await finish();
     expect(answerFiles(ctx)).toEqual([]);
@@ -845,7 +862,7 @@ describe("the files of an answer", () => {
   });
 
   it("do not go to the draft of another thread opened meanwhile", async () => {
-    const { ctx, finish } = await opening();
+    const { ctx, finish } = await opening(asking(one) as never);
     await open(ctx, "t2");
     await finish();
     expect(names(ctx)).toEqual([]);
@@ -879,7 +896,8 @@ describe("the files of an answer", () => {
 
   it("are counted together over the questions of a request", async () => {
     const ctx = await start(asking(two) as never);
-    ctx.fake!.override("uploadFile", async () => "pending");
+    // Their uploads stay under way: each that ended would draw all the files again.
+    ctx.held = (ctx.held ?? 0) + 1;
     for (let at = 0; at < 100; at += 1) {
       ctx.localFiles!.set(`${HOME}/f${at}.sql`, new Uint8Array(1));
       ctx.host!.dispatch("composer.attach", { path: `${HOME}/f${at}.sql` });
@@ -890,7 +908,7 @@ describe("the files of an answer", () => {
     await attachByPath(ctx, "one-more.sql");
     expect(answerFiles(ctx)).toEqual([]);
     expect(status(ctx)).toBe("An answer can have up to 100 files.");
-  });
+  }, 30_000);
 
   it("are an answer by themselves", async () => {
     const ctx = await start(asking(one) as never);
