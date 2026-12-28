@@ -9,7 +9,7 @@ import {
 } from "../../features/support/steps/composer.steps.ts";
 import { shell } from "../../features/support/fakeClient.ts";
 import { findObject, pressKey, settle } from "../../features/support/world.ts";
-import { mergeDrafts } from "./composerState.ts";
+import { mergeDrafts } from "./draft.ts";
 
 const worlds: ComposerWorld[] = [];
 
@@ -148,6 +148,8 @@ describe("merging two drafts", () => {
       references: [name, "shared.ts"],
       contexts: [{ contextId: name }] as never,
       citations: [{ id: name }] as never,
+      stored: [{ heldBy: name }] as never,
+      linked: [{ contextId: `in ${name}` }] as never,
     });
     expect(mergeDrafts(part("a"), part("b"))).toEqual({
       text: expect.stringMatching(/a[\s\S]*b/),
@@ -155,6 +157,8 @@ describe("merging two drafts", () => {
       references: ["a", "shared.ts", "b"],
       contexts: [{ contextId: "a" }, { contextId: "b" }] as never,
       citations: [{ id: "a" }, { id: "b" }] as never,
+      stored: [{ heldBy: "a" }, { heldBy: "b" }] as never,
+      linked: [{ contextId: "in a" }, { contextId: "in b" }] as never,
     });
   });
 });

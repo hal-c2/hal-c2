@@ -13,6 +13,7 @@ import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
 import {
   projectLabel,
   type TuiProjectShell,
+  type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
@@ -244,6 +245,8 @@ export interface HostOptions {
   readonly keymapOverrides?: Record<string, unknown> | undefined;
   /** Put the prompt's cursor after its text (see promptCursor.ts); runs once the text is set. */
   readonly promptCursorToEnd?: (text: string) => void;
+  /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
+  readonly pasteAtPromptCursor?: (text: string) => string | null;
   /** What the feature areas need from the entry (see features/index.ts). */
   readonly features?: FeatureOptions;
   /** Where this device keeps which plugins are turned off and where they came from. */
@@ -581,11 +584,13 @@ export function createHost(options: HostOptions): Host {
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
     size: () => ({ columns: layout.chatWidth, rows: layout.panesRows }),
+    offline: () => offline(),
     promptText: () => (state.get("composer") as { text?: string } | undefined)?.text ?? "",
     clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    agentName: (instanceId) => composer?.agentName(instanceId),
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
@@ -1434,6 +1439,7 @@ export function createHost(options: HostOptions): Host {
     runEditor: options.runEditor ?? (() => Promise.reject(new Error("no editor runner"))),
     readLocalImage: options.readLocalImage ?? readLocalImageFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
+    ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
     onDraftChange: () => {
       publishSidebar();
@@ -1483,6 +1489,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           detail.messages.some((m) => (m as { queued?: unknown }).queued !== undefined),
+        queueMustWait:
+          detail?.messages.some(
+            (m) => (m as { queued?: TuiQueuedMessage }).queued?.mustWait === true,
+          ) ?? false,
         forceStoppable:
           context.threadId !== null &&
           detail?.id === context.threadId &&
@@ -1731,7 +1741,9 @@ export function createHost(options: HostOptions): Host {
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
         setMode("compose");
-        store.select({ kind: "thread", id: idFromKey(key) });
+        // A thread a link found before the list has it stays open until the list does.
+        if (payloadField(payload, "unlisted") === true) store.openMade(idFromKey(key));
+        else store.select({ kind: "thread", id: idFromKey(key) });
         // A search is over once it found the thread; the list scrolls to it.
         if (store.getState().filter !== "") store.setFilter("");
         return true;
@@ -2199,6 +2211,7 @@ export function createHost(options: HostOptions): Host {
         return { threadId: workspace.threadId, projectId, home, worktree, cwd: workspace.cwd };
       },
       nowMs: () => Date.parse(now()),
+      after: (ms, run) => after(ms, run),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) =>
         threadView.addAnswerContext(record) ? "answer" : composer!.addContext(record) && "prompt",

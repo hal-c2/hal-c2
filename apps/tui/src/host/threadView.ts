@@ -22,7 +22,7 @@ import type { ReviewDiff } from "../featureClient.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
-import { clip } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
@@ -112,8 +112,12 @@ export interface ThreadViewOptions {
   ) => void;
   /** As the composer's `cannotResume`: a stopped turn of this provider needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
+  /** What the provider of this instance is called. */
+  readonly agentName?: (instanceId: string | null) => string | undefined;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
+  /** The connection to the environment is lost: nothing can be sent. */
+  readonly offline?: () => boolean;
   /** The composer's width (the question panel inside it clips to it). */
   readonly composerWidth?: () => number;
   /** What `answers` gave when the client last left this environment. */
@@ -214,6 +218,17 @@ type HeldAnswer = Pick<
   QuestionState,
   "questionIndex" | "selections" | "typed" | "comments" | "threadId" | "asked"
 >;
+
+/** Rows of a question shown above its options. */
+const QUESTION_ROWS = 8;
+
+/** A question as asked, its line breaks kept, wrapped to `width`. */
+function questionText(question: string, width: number): string {
+  const rows = wrapCells(question, width, QUESTION_ROWS);
+  if (rows.length <= QUESTION_ROWS) return rows.join("\n");
+  const last = rows[QUESTION_ROWS - 1]!;
+  return [...rows.slice(0, QUESTION_ROWS - 1), clip(`${last} …`, width)].join("\n");
+}
 
 const NO_QUESTION: QuestionState = {
   requestId: null,
@@ -537,6 +552,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       openTurns: interruptedTurns,
       copied,
       threadTitle,
+      agentName: options.agentName?.(detail?.session?.providerInstanceId ?? null),
       linkLabels: (url) => {
         const label = linkLabel(url);
         if (parseThreadLink(url)) linkedUrls.add(url);
@@ -1180,6 +1196,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       multiSelect: current.multiSelect,
       // The answer field is there only for a question that takes a typed answer.
       typedAnswer: current.allowCustomAnswer !== false,
+      answerPlaceholder:
+        current.options.length === 0
+          ? "Type your answer"
+          : current.multiSelect
+            ? "pick an option above, or type your own, then Enter"
+            : "Type your own answer, or leave blank to use the selected option",
       windowStart: start,
       options: current.options
         .slice(start, start + USER_INPUT_OPTION_WINDOW)
@@ -1218,7 +1240,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           ? chunk(`(${question.questionIndex + 1} of ${total})`, { fg: palette.dim })
           : null,
       ),
-      questionLine: clip(current.question, labelRoom),
+      questionLine: questionText(current.question, labelRoom),
       hint: current.multiSelect
         ? "↑/↓ move · Space toggle · Enter submit · Esc defer"
         : "↑/↓ select · Enter submit · Esc defer",
@@ -1527,6 +1549,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return;
     }
     if (answering.has(pending.requestId)) return;
+    // The answer stays as written: it is sent when the user asks again, once connected.
+    if (options.offline?.()) {
+      setQuestion({ selections });
+      store.setStatus("Not sent: not connected.", "error");
+      return;
+    }
     const requestId = pending.requestId;
     answering.set(requestId, "sending");
     store.setStatus("Sending answer…", "busy");

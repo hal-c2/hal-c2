@@ -73,6 +73,9 @@ export class ThreadShapeFold {
   // The sequence of the last item this fold gave the thread state: the state's own
   // offset when it applied all of them (`resumes`).
   private emitted = 0;
+  // Whether the thread state was given a thread since the last snapshot began. A thread
+  // read before the MC created it starts as an empty snapshot, which gives none.
+  private given = false;
   private pageRows: Array<ShapeRow> = [];
   private readonly threadId: ThreadId;
 
@@ -95,6 +98,7 @@ export class ThreadShapeFold {
       this.pageRows = [];
       this.updatedAt = input.at ?? 0;
       this.floor = input.floor;
+      this.given = false;
     }
     for (const [kind, id, entity] of input.rows) this.byKind(kind).set(id, entity);
     if (!input.done) return [];
@@ -146,6 +150,7 @@ export class ThreadShapeFold {
     const projection = this.projection();
     if (projection === null) return [];
     this.emitted = offset;
+    this.given = true;
     return [
       {
         kind: "snapshot",
@@ -163,7 +168,12 @@ export class ThreadShapeFold {
     ];
   }
 
+  /**
+   * The events as v2 upserts. A thread state without a thread has nothing to apply them
+   * to, so the ones that create the thread come as its first snapshot instead.
+   */
   events(events: ReadonlyArray<ShapeEvent>): ReadonlyArray<OrchestrationV2ThreadStreamItem> {
+    const given = this.given;
     const items: Array<OrchestrationV2ThreadStreamItem> = [];
     for (const [seq, kind, id, patch, at] of events) {
       // An event the fold already holds (a catch-up that overlaps what arrived before
@@ -180,12 +190,13 @@ export class ThreadShapeFold {
       if (entity === null || patch.d === true) byKind.delete(id);
       if (entity !== null) byKind.set(id, entity);
       this.updatedAt = Math.max(this.updatedAt, at);
+      if (!given) continue;
       const event = this.domainEvent(seq, kind, id, entity, patch, at);
       if (event === null) continue;
       items.push({ kind: "event", sequence: seq, event });
       this.emitted = seq;
     }
-    return items;
+    return given ? items : this.snapshotItem(this.offset);
   }
 
   private byKind(kind: string): Map<string, EntityJson> {

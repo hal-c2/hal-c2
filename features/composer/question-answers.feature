@@ -448,7 +448,7 @@ Feature: Answering the agent's questions from the composer
 
   # Upstream #22874: Submit on a question could be enabled and do nothing while a normal send was
   # blocked, such as with no provider chosen or a send in flight.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An answer is sent while the composer cannot send a message
     Given the agent asked "Which branch?" and the composer cannot send a message because no provider is chosen
     When the user answers "main" and submits
@@ -456,7 +456,7 @@ Feature: Answering the agent's questions from the composer
     But an answer still waits while the connection is lost
   # Upstream #34806: a pending question with no options still showed a placeholder mentioning a
   # selected option.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A pending question with no options asks the user to type an answer
     Given the agent asks a question with no preset options
     When the user looks at the answer input
@@ -502,7 +502,7 @@ Feature: Answering the agent's questions from the composer
     Then the agent receives the selected element and the complete comment alongside the answer
 
   # Upstream #33353: pending question text collapsed literal single newlines on both desktop and mobile.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Pending question text preserves literal line breaks
     Given an agent asks a pending question whose prompt contains literal single line breaks
     When the question card is shown on desktop or mobile

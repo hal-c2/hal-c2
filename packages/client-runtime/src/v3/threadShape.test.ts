@@ -69,6 +69,25 @@ describe("ThreadShapeFold", () => {
     expect(item.projection.visibleTurnItems).toHaveLength(1);
   });
 
+  it("gives the events that create a thread read too early as its first snapshot", () => {
+    const shape = new ThreadShapeFold(v2ThreadId);
+    expect(shape.snapshot({ rows: [], part: 0, done: true, offset: 9, at: 1 })).toEqual([]);
+
+    const [created, ...more] = shape.events([
+      [10, "thread", v2ThreadId, { s: thread }, 2],
+      [11, "turn-item", "item-1", { s: message("Hello") }, 2],
+    ]);
+    expect(more).toEqual([]);
+    expect(created?.kind).toBe("snapshot");
+    if (created?.kind !== "snapshot") return;
+    expect(created.snapshotSequence).toBe(11);
+    expect(created.projection.turnItems.map((item) => item.id)).toEqual(["item-1"]);
+
+    // From here on it streams like any other.
+    const next = shape.events([[12, "turn-item", "item-1", { s: message("Hello again") }, 3]]);
+    expect(next.map((item) => item.kind)).toEqual(["event"]);
+  });
+
   it("turns streamed text patches into upserts the existing reducer applies", () => {
     const shape = new ThreadShapeFold(v2ThreadId);
     const [snapshot] = shape.snapshot({
