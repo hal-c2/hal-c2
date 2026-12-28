@@ -16,6 +16,7 @@ import {
   clickText,
   contextMenu,
   findOnScreen,
+  fromMenu,
   listedTitles,
   rightClick,
   selectThread,
@@ -165,5 +166,30 @@ describe("threads in a folder per project", () => {
     change(ctx, ({ projects }) => mark(projects[1]!, "pinnedAt", true));
     await settle(ctx);
     expect(folders(ctx)).toEqual(["docs", "shop"]);
+  });
+
+  it("keeps a settled thread's place when the settle is undone, among pinned ones too", async () => {
+    const ctx = await twoProjects();
+    await chooseCommand(ctx, TURN_ON);
+    change(ctx, () => {
+      ["Write", "Tidy"].forEach((title, index) => {
+        Object.assign(threadNamed(ctx, title), {
+          pinnedAt: threadNamed(ctx, title).createdAt,
+          pinOrderKey: `a${index}`,
+        });
+      });
+      addThread(ctx, "Test cart", { project: "shop" });
+    });
+    await settle(ctx);
+    const listed = ["Write", "Tidy", "Test cart", "Fix cart"];
+    expect(listedTitles(ctx)).toEqual(listed);
+    for (const title of ["Write", "Test cart"]) {
+      await fromMenu(ctx, title, "Settle thread");
+      expect(listedTitles(ctx)).not.toEqual(listed);
+      await chooseCommand(ctx, `Undo settle: ${title}`);
+      await settle(ctx);
+      expect(listedTitles(ctx)).toEqual(listed);
+      expect(openThread(ctx)).toBe(title);
+    }
   });
 });

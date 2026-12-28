@@ -337,7 +337,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #29908: in a project that is a subfolder of its repository, picking the checkout's own
   # branch moved the thread to the repository root as a worktree.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Picking a branch in a subfolder project keeps the thread in the project folder
     Given the project "app" is the folder "packages/app" inside the repository "shop"
     And a thread of "app" works in the project folder, which is on "main"
@@ -518,7 +518,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #15255: picking a branch checked out in another worktree moved a running thread off
   # its turn without saying why.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A branch in another worktree cannot be picked while the thread's turn runs
     Given "feature/search" is checked out in another worktree of "shop"
     And the thread's turn is running

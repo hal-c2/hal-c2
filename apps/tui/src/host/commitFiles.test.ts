@@ -99,6 +99,27 @@ describe("choosing the files of a commit", () => {
     expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/tax.ts"] }]);
   });
 
+  for (const [phase, kept] of [
+    ["commit", "Add tax"],
+    // The commit was made, and only the push was refused.
+    ["push", ""],
+  ] as const) {
+    it(`starts the next prompt with "${kept}" after a failed ${phase}`, async () => {
+      const ctx = open(["src/cart.ts"]);
+      ctx.fake!.override("runGitStackedAction", async (input, onProgress) => {
+        const base = { actionId: "a1", cwd: input.cwd, action: input.action };
+        onProgress?.({ ...base, kind: "phase_started", phase, label: phase } as never);
+        throw new Error("refused");
+      });
+      await runFromPanel(ctx, "Commit, push & PR");
+      await typeText(ctx, "Add tax");
+      await pressKey(ctx, "Enter");
+      await settle(ctx);
+      await runFromPanel(ctx, "Commit, push & PR");
+      expect(gitState(ctx).commitPrompt?.message).toBe(kept);
+    });
+  }
+
   it("keeps the keys that commit and choose files at 40 columns", async () => {
     const ctx = open(["src/cart.ts", "src/tax.ts"], 40);
     await runFromPanel(ctx, "Commit");

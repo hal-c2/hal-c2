@@ -588,7 +588,7 @@ Feature: Committing with written or generated messages
     Then the merge commit records both parents
 
   # Upstream #35781: a failed commit keeps the commit message you typed.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A rejected commit keeps the typed message
     Given a hook rejects the user's commit
     When the user tries to commit again

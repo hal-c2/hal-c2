@@ -10,7 +10,8 @@ defmodule HalC2.Steps.Mobile.Notifications do
   registers over `hal-c2.registerPush` with the fields in `context.push`. "The phone
   shows" is what the endpoint accepted, decrypted, once the core has handed its
   alert event out and the plugin's deliveries have drained. Both read
-  `PushPhone.clock/0`, which quiet hours move; nothing waits.
+  `PushPhone.clock/0`, which quiet hours move and `PushPhone.stay_done/0` lets the
+  seconds pass on that a finished turn waits; nothing else waits.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -67,6 +68,12 @@ defmodule HalC2.Steps.Mobile.Notifications do
   # Presentation is the phone's; the MC pushes either way.
   step("the app is in the background", context, do: context)
 
+  step "device notifications are on and the app is in the background", context do
+    context
+    |> Map.put_new_lazy(:phone, fn -> PushPhone.start("/#{context.distributor}/up-phone") end)
+    |> register()
+  end
+
   step "the user mutes alerts for {string}", %{args: [title]} = context do
     context = ensure_thread(context, title)
     register(context, %{"mutedThreads" => [key(context, title)]})
@@ -98,6 +105,26 @@ defmodule HalC2.Steps.Mobile.Notifications do
 
   step "an agent in {string} finishes its turn", %{args: [title]} = context do
     context |> ensure_thread(title) |> World.add_run(title, "completed")
+  end
+
+  step "an agent in {string} finishes its turn and the next run starts within 5 seconds",
+       %{args: [title]} = context do
+    context |> almost_done(title) |> World.add_run(title, "running")
+  end
+
+  step "an agent in {string} finishes its turn and nothing more happens within 5 seconds",
+       %{args: [title]} = context do
+    almost_done(context, title)
+  end
+
+  step "an agent in {string} finishes its turn and the thread settles within 5 seconds",
+       %{args: [title]} = context do
+    context = almost_done(context, title)
+    id = World.thread_id(context, title)
+    context = World.command(context, %{"type" => "thread.settle", "threadId" => id})
+    assert {:ok, _} = context.reply
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    context
   end
 
   step "an agent in {string} fails", %{args: [title]} = context do
@@ -257,6 +284,27 @@ defmodule HalC2.Steps.Mobile.Notifications do
     context
   end
 
+  step "no alert says {string} completed", %{args: [title]} = context do
+    :ok = drain()
+    assert PushPhone.alerts(context.phone) == []
+
+    # Only the work's real end is told, and once.
+    run = World.row(context, title)["latestRunId"]
+    done = %{"status" => "completed", "completedAt" => World.iso_from_now(10_000)}
+    World.put_entity(context, title, "run", run, %{"s" => done})
+    one_alert(context, title)
+  end
+
+  step("one alert says {string} completed", %{args: [title]} = context,
+    do: one_alert(context, title)
+  )
+
+  step "the alert is pushed without waiting", context do
+    :ok = PushPhone.drain()
+    assert [%{"kind" => "failed", "title" => "Fix checkout"}] = PushPhone.alerts(context.phone)
+    context
+  end
+
   step "no alert is pushed for those threads", context do
     :ok = drain()
     assert PushPhone.requests(context.phone) == []
@@ -275,7 +323,7 @@ defmodule HalC2.Steps.Mobile.Notifications do
     distributor = @distributors[context.distributor]
     input = PushPhone.registration(context.phone, Map.put(push, "distributor", distributor))
     {{:ok, %{}}, context} = World.call(context, "hal-c2.registerPush", input, "phone")
-    :ok = drain()
+    :ok = PushPhone.drain()
     %{context | push: push}
   end
 
@@ -298,11 +346,29 @@ defmodule HalC2.Steps.Mobile.Notifications do
     Map.put(context, :web_push, true)
   end
 
-  # The core hands its alert event out, then the plugin's deliveries land.
-  defp drain do
-    :ok = Push.drain()
-    if Code.ensure_loaded?(HalC2Plugins.WebPush), do: apply(HalC2Plugins.WebPush, :drain, [])
-    :ok
+  # Finished turns are alerted once their threads have stayed done.
+  defp drain, do: PushPhone.stay_done()
+
+  # `title`'s turn finished four seconds ago, and the phone has heard nothing of it.
+  defp almost_done(context, title) do
+    # Only what the steps let pass passes, however slow the machine.
+    PushPhone.set_clock(PushPhone.clock())
+    context = context |> ensure_thread(title) |> World.add_run(title, "completed")
+    :ok = PushPhone.drain()
+    PushPhone.pass(4_000)
+    :ok = PushPhone.drain()
+    assert PushPhone.alerts(context.phone) == []
+    context
+  end
+
+  # One alert, however long the phone goes on waiting for another.
+  defp one_alert(context, title) do
+    :ok = drain()
+    assert [%{"kind" => "completed", "title" => ^title}] = PushPhone.alerts(context.phone)
+    PushPhone.pass(:timer.minutes(1))
+    :ok = drain()
+    assert [_] = PushPhone.alerts(context.phone)
+    context
   end
 
   defp quiet_hours(context, quiet) do

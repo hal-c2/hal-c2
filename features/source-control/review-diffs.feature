@@ -487,9 +487,8 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #29615: a listing of untracked files over the output cap, such as a "node_modules" from
   # before a ".gitignore", failed the whole review and hid the tracked changes. The MC shows them,
-  # marked incomplete; its change totals cannot yet say they leave untracked files out
-  # (hal-c2/hal-c2#3193).
-  @backlog @mc @desktop @priority-high
+  # marked incomplete, and says why their totals are missing (hal-c2/hal-c2#3193).
+  @mc @desktop @backlog-desktop @priority-high
   Scenario: Too many untracked files to list still shows the tracked changes
     Given "shop" has changes to tracked files and about 90,000 untracked files not ignored
     When the user opens the diff of the working tree

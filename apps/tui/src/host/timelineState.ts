@@ -508,6 +508,13 @@ const item = (
   ...(extra.marked === undefined ? {} : { marked: extra.marked }),
 });
 
+/** A title in the middle of a rule across the column. */
+const ruled = (title: string, width: number): string => {
+  const rule = Math.max(0, width - Bun.stringWidth(title) - 2);
+  const left = Math.floor(rule / 2);
+  return `${"─".repeat(left)} ${title} ${"─".repeat(rule - left)}`;
+};
+
 /** Timeline column width inside a pane of `paneWidth` (border + padding = 4). */
 export const timelineColumnWidth = (paneWidth: number): number =>
   Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
@@ -1521,6 +1528,17 @@ function pushFoldable(
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
+    // The agent was given nothing from above this line.
+    if ((message as { startsSession?: boolean }).startsSession)
+      items.push(
+        item(
+          `${row.id}:session`,
+          "notice",
+          width,
+          [line(styled(chunk(ruled("New session", width), { fg: palette.dim })))],
+          { marginTop: 1 },
+        ),
+      );
     items.push(
       item(
         row.id,

@@ -437,6 +437,7 @@ export function createHost(options: HostOptions): Host {
   let autoSettleOptOutSupported = false;
   let visitedTrackingSupported = false;
   let projectOrganizationSupported = false;
+  let freshSessionsSupported = false;
   let environmentId: string | null = null;
   let environmentOs: string | null = null;
   let scrollTop = 0;
@@ -1134,6 +1135,15 @@ export function createHost(options: HostOptions): Host {
       ? projectOrganizationSupported
       : others.find(({ id }) => id === project.machineId)?.projectOrganization === true;
   };
+  /** The MC that has the thread can start a fresh session in it: without that, no "/clear". */
+  const startsFresh = (threadId: string) => {
+    const { shell } = store.getState();
+    const [home, ...others] = shell?.machines ?? [];
+    const machine = shell?.threads.find(({ id }) => id === threadId)?.machine;
+    return machine === undefined || machine === home?.label
+      ? freshSessionsSupported
+      : others.find(({ label }) => label === machine)?.freshSessions === true;
+  };
   const pinning: ProjectPinning = (projectId) => {
     const all = store.getState().shell?.projects ?? [];
     const project = all.find(({ id }) => id === projectId);
@@ -1386,6 +1396,7 @@ export function createHost(options: HostOptions): Host {
         }
       : null,
     appVersion: options.appVersion ?? null,
+    after,
     usageView: options.usageView ?? memoryUsageView(),
     diagrams,
     serverUpdated: () => updateNotice.check(),
@@ -1497,6 +1508,7 @@ export function createHost(options: HostOptions): Host {
     },
     ask: (spec) => ask.ask(spec),
     onUploads: () => threadView.uploadsChanged(),
+    startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
     homeDir: home,
@@ -2363,6 +2375,7 @@ export function createHost(options: HostOptions): Host {
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       visitedTrackingSupported = config.environment?.capabilities?.threadVisitedTracking === true;
       projectOrganizationSupported = config.environment?.capabilities?.projectOrganization === true;
+      freshSessionsSupported = config.environment?.capabilities?.threadFreshSessions === true;
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
       threadView.sync(store.getState(), store.getState());
