@@ -46,7 +46,7 @@ export function registerSettingsSections(
     /** The version this app shipped as; null when it was not told. */
     readonly appVersion: string | null;
     readonly after: Parameters<typeof updatesSection>[1]["after"];
-    /** Where the usage page keeps the metric and window the user chose. */
+    /** Where the usage page keeps the metric, window and providers the user chose. */
     readonly usageView: UsageViewStore;
     /** A server was updated: whatever follows its version reads it again. */
     readonly serverUpdated: () => void;
@@ -109,7 +109,7 @@ export function registerSettingsSections(
   sections.register("providers", providersSection);
   sections.register("slack", slackSection);
   sections.register("usage", (host) => usageSection(host, options.usageView));
-  sections.register("usageLimits", usageLimitsSection);
+  sections.register("usageLimits", (host) => usageLimitsSection(host, options.usageView));
   sections.register("updates", (host) =>
     updatesSection(host, {
       appVersion: options.appVersion,
