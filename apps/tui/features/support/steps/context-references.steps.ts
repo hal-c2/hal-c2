@@ -52,6 +52,8 @@ interface ReferenceWorld extends ThreadWorld {
   aim?: { x: number; y: number };
   pullRequests?: PullRequestListEntry[];
   reference?: string;
+  /** The thread after each page that covered it closed. */
+  shown?: Array<{ below: number; screen: string }>;
 }
 
 const composer = (ctx: World) => ctx.host!.state.get("composer") as TuiComposerState;
@@ -418,19 +420,22 @@ const conversation = (id: string) => [
   ),
 ];
 
+/** A long conversation ends with a message that quotes its first reply. */
+async function sendQuote(ctx: World, comment: string) {
+  const reply = renderedReply(REPLY);
+  const part = replyParts(reply).find((entry) => entry.text === PASSAGE)!;
+  const where = { environmentId: ENVIRONMENT_ID, threadId: "t1", messageId: "m-reply" };
+  const link = formatAssistantCitationLink({ ...citationOf(where, reply, part), comment });
+  await append(
+    ctx,
+    ...conversation("m-reply"),
+    message("m-quote", "user", `Look here\n\n${link}`, 100),
+  );
+}
+
 step(
   "the user sent a message quoting a passage of the agent's reply with the comment {string}",
-  async (ctx: World, comment: string) => {
-    const reply = renderedReply(REPLY);
-    const part = replyParts(reply).find((entry) => entry.text === PASSAGE)!;
-    const where = { environmentId: ENVIRONMENT_ID, threadId: "t1", messageId: "m-reply" };
-    const link = formatAssistantCitationLink({ ...citationOf(where, reply, part), comment });
-    await append(
-      ctx,
-      ...conversation("m-reply"),
-      message("m-quote", "user", `Look here\n\n${link}`, 100),
-    );
-  },
+  sendQuote,
 );
 
 step("the user looks at the sent message", async (ctx: World) => {
@@ -464,6 +469,54 @@ step("choosing the quote goes to the passage in the agent's reply", async (ctx: 
   const rows = (await snapshot(ctx)).split("\n").filter((row) => row.includes(PASSAGE));
   expect(rows.some((row) => !row.includes("“"))).toBe(true);
 });
+
+/** Rows of the conversation below the screen. */
+const rowsBelow = (ctx: World) => {
+  const view = findObject(ctx, "timeline");
+  const read = (name: string) => Number(view.get(name));
+  return read("contentHeight") - read("layoutHeight") - read("contentY");
+};
+
+step("the user went to the source of a quote in a sent message", async (ctx: World) => {
+  await sendQuote(ctx, "why?");
+  await clickText(ctx, "❝ The cart was off by a cent.");
+  await settle(ctx);
+  expect(highlighted(ctx)).toBe(PASSAGE);
+  expect(rowsBelow(ctx)).toBeGreaterThan(20);
+});
+
+step("then scrolled to the end of the thread", async (ctx: World) => {
+  ctx.host!.dispatch("timeline.scroll", { to: "bottom" });
+  await settle(ctx);
+  expect(rowsBelow(ctx)).toBeLessThanOrEqual(1);
+});
+
+step("the user opens Settings or Usage and closes it again", async (ctx: ReferenceWorld) => {
+  ctx.shown = [];
+  for (const [command, place] of [
+    ["Open settings", "settings"],
+    ["Open usage", "usage"],
+  ] as const) {
+    await chooseCommand(ctx, command);
+    await settle(ctx);
+    expect(await snapshot(ctx), `${place} covers the thread`).not.toContain("Look here");
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+    ctx.shown.push({ below: rowsBelow(ctx), screen: await snapshot(ctx) });
+  }
+});
+
+step(
+  "the thread is still at its end and does not jump back to the quote's source",
+  (ctx: ReferenceWorld) => {
+    expect(ctx.shown).toHaveLength(2);
+    for (const { below, screen } of ctx.shown!) {
+      expect(below).toBeLessThanOrEqual(1);
+      expect(screen).toContain("Look here");
+      expect(screen).toContain("Later reply 39.");
+    }
+  },
+);
 
 step("copying the message copies each quote once, with its comment", async (ctx: World) => {
   await chooseCommand(ctx, "Copy a message…");
