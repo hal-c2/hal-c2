@@ -47,17 +47,20 @@ defmodule HalC2.Drives do
 
   @doc """
   The drives that hold HAL-C2's folders or the files of a thread `known?` answers true to,
-  and those `thread_id` watches, by mount, and the mounts among them that did not answer.
+  and those `thread_id` watches, by mount, the mounts among them that did not answer, and
+  the thread's limits (`limits/1`) as they were when it asked.
   """
-  @spec list(String.t(), (String.t() -> boolean)) :: {[drive], [String.t()]}
+  @spec list(String.t(), (String.t() -> boolean)) ::
+          {[drive], [String.t()], %{String.t() => pos_integer}}
   def list(thread_id, known? \\ fn _id -> true end) do
-    watched = Map.keys(limits(thread_id))
+    limits = limits(thread_id)
+    watched = Map.keys(limits)
     {drives, silent} = read(folders(known?) ++ watched)
 
     silent =
       for({mount, _paths} <- silent, do: mount) ++ (watched -- Enum.map(drives, & &1.mount))
 
-    {Enum.sort_by(drives, & &1.mount), silent |> Enum.uniq() |> Enum.sort()}
+    {Enum.sort_by(drives, & &1.mount), silent |> Enum.uniq() |> Enum.sort(), limits}
   end
 
   @doc "The limits of `thread_id` in bytes, by the drive's mount."

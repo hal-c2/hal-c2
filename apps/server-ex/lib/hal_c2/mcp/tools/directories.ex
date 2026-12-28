@@ -74,8 +74,7 @@ defmodule HalC2.Mcp.Tools.Directories do
 
   # As with directories, an agent kept to its project hears of no other project's drives.
   def run("hal_c2_drive_list", _args, %{row: me}) do
-    limits = Drives.limits(me["id"])
-    {drives, silent} = Drives.list(me["id"], &reaches?(me, &1, :read))
+    {drives, silent, limits} = Drives.list(me["id"], &reaches?(me, &1, :read))
 
     {:ok,
      %{

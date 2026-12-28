@@ -75,7 +75,7 @@ defmodule HalC2.DrivesTest do
 
     thread("t", %{"worktreePath" => Path.join(home, "not/there")})
     thread("u", %{"worktreePath" => home})
-    assert {[_ | _] = drives, []} = Drives.list("t")
+    assert {[_ | _] = drives, [], _} = Drives.list("t")
     assert Enum.any?(drives, &(&1.total == total))
   end
 
@@ -84,7 +84,7 @@ defmodule HalC2.DrivesTest do
     assert {:ok, _} = Drives.watch("t", "/build/app", @limit)
     FakeDf.put("/build", :hung)
 
-    assert {[%{mount: "/"}], ["/build"]} = Drives.list("t")
+    assert {[%{mount: "/"}], ["/build"], %{"/build" => @limit}} = Drives.list("t")
     assert {:error, "the drive did not answer"} = Drives.watch("t", "/build/app", 2 * @limit)
     assert {:ok, %{mount: "/"}} = Drives.watch("t", home, @limit)
 
@@ -128,6 +128,21 @@ defmodule HalC2.DrivesTest do
     assert {:ok, "/build"} = Drives.unwatch("t", "/build")
     send(df, :go)
     assert Task.await(looking) == :ok
+  end
+
+  test "a list keeps to the limits it began with" do
+    {:ok, _} = Drives.watch("t", "/build", @limit)
+    Application.put_env(:hal_c2, :drives_df, {__MODULE__, :hang, [self()]})
+    listing = Task.async(fn -> Tools.run("hal_c2_drive_list", %{}, caller("t")) end)
+    # One df for `/`, where HAL-C2's own folders are, and one for `/build`.
+    dfs = for _ <- 1..2, do: assert_receive({:hanging, _})
+
+    assert {:ok, "/build"} = Drives.unwatch("t", "/build")
+    for {:hanging, df} <- dfs, do: send(df, :go)
+    assert {:ok, %{"drives" => drives, "unread" => []}} = Task.await(listing)
+
+    assert [{"/", nil}, {"/build", @limit}] =
+             for(drive <- drives, do: {drive["mount"], drive["limitBytes"]})
   end
 
   @doc false
@@ -176,7 +191,7 @@ defmodule HalC2.DrivesTest do
     FakeDf.put("/", {10 * @gb, 100 * @gb})
     look()
     refute_received {:wake, _, _, _}
-    assert {_, ["/build"]} = Drives.list("t")
+    assert {_, ["/build"], _} = Drives.list("t")
   end
 
   test "the drives are read on a timer, and only while a thread watches one" do
