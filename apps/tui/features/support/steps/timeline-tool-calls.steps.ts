@@ -115,6 +115,43 @@ step("the user opens the row", async (ctx: TurnWorld) => {
   await clickText(ctx, "previous tool calls");
 });
 
+step(
+  "the latest tool call of a running turn failed and the live row reads {string}",
+  async (ctx: TurnWorld, label: string) => {
+    await startRun(ctx);
+    await addCommand(ctx, 1);
+    await addCommand(ctx, 2, "failed");
+    await addItem(ctx, "reasoning", { text: "", streaming: true, status: "running" });
+    const { lines } = lastOf(ctx, "work");
+    expect(lines).toHaveLength(1);
+    expect(plain(lines[0]!.text)).toContain(label);
+    expect(await snapshot(ctx)).not.toContain("bun test cart-");
+  },
+);
+
+// On the row's own words, not on the count beside them.
+step("the user opens that row", async (ctx: TurnWorld) => {
+  await clickText(ctx, "Thinking");
+});
+
+step(
+  "the run's tool calls show below it and close again when it is closed",
+  async (ctx: TurnWorld) => {
+    const rowOf = (screen: string, text: string) =>
+      screen.split("\n").findIndex((row) => row.includes(text));
+    const open = await snapshot(ctx);
+    const rows = ["Thinking", "bun test cart-1", "bun test cart-2"].map((text) =>
+      rowOf(open, text),
+    );
+    expect(rows[0]).toBeGreaterThanOrEqual(0);
+    expect(rows).toEqual([rows[0]!, rows[0]! + 1, rows[0]! + 2]);
+    await clickText(ctx, "Thinking");
+    const closed = await snapshot(ctx);
+    expect(closed).toContain("Thinking");
+    expect(closed).not.toContain("bun test cart-");
+  },
+);
+
 step("all six tool calls are shown", async (ctx: TurnWorld) => {
   expect(callRows(lastOf(ctx, "work"))).toHaveLength(6);
   const screen = await snapshot(ctx);

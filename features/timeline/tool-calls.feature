@@ -1243,7 +1243,7 @@ Feature: Tool calls and file changes
     Then the failure row stays open with its message
     And the row has nothing more to expand
 
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: The thinking row after a failed call still opens the run's tool calls
     Given the latest tool call of a running turn failed and the live row reads "Thinking"
     When the user opens that row

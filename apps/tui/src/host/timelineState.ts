@@ -1741,6 +1741,12 @@ function clipRows(lines: ReadonlyArray<TimelineLine>, innerWidth: number): Timel
   return kept;
 }
 
+const previousCalls = (count: number) => `+${count} previous tool call${count === 1 ? "" : "s"}`;
+
+/** Reasoning the agent is still writing, whose row reads "Thinking". */
+const isThinkingEntry = ({ item }: WorkLogEntry) =>
+  item?.type === "reasoning" && (item.streaming === true || item.status === "running");
+
 function workGroupLines(
   id: string,
   entries: ReadonlyArray<WorkLogEntry>,
@@ -1762,6 +1768,21 @@ function workGroupLines(
         )
       : entries;
   const hidden = entries.length - visible.length;
+  // Thinking has nothing of its own to open, so its live row opens the run's calls, and
+  // stays above them to close them.
+  const live = entries.at(-1);
+  if (hasOverflow && live && isThinkingEntry(live) && (expanded || hidden > 0)) {
+    const calls = (expanded ? entries : visible).slice(0, -1);
+    const below = calls.flatMap((entry) => callLines(entry, toolRow(entry, ctx), ctx));
+    const [head] = callLines(live, toolRow(live, ctx), ctx);
+    const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
+    const label = expanded ? "⌃ Show fewer tool calls" : previousCalls(hidden);
+    const row = line(head!.text, toggle.action, toggle.payload, {
+      text: styled(chunk(label, { fg: palette.dim })),
+      ...toggle,
+    });
+    return expanded ? [row, ...below] : [...below, row];
+  }
   const shown = visible.map((entry) => callLines(entry, toolRow(entry, ctx), ctx));
   const lines = shown.flat();
   if (hasOverflow && !expanded) {
@@ -1771,9 +1792,7 @@ function workGroupLines(
     return [
       ...shown.slice(0, -1).flat(),
       line(latest!.text, latest!.action, latest!.payload, {
-        text: styled(
-          chunk(`+${hidden} previous tool call${hidden === 1 ? "" : "s"}`, { fg: palette.dim }),
-        ),
+        text: styled(chunk(previousCalls(hidden), { fg: palette.dim })),
         action: "timeline.workGroup.toggle",
         payload: { id },
       }),
