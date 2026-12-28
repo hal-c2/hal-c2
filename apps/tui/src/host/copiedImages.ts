@@ -12,6 +12,18 @@ export interface CopiedImage {
   readonly read: () => Promise<Uint8Array>;
 }
 
+/** The images of a message that has nothing else, which are what copying it gives. */
+export const onlyImages = (
+  { attachments = [] }: { readonly attachments?: ReadonlyArray<ChatAttachment> | undefined },
+  text: string,
+): ReadonlyArray<ChatAttachment> => {
+  const images = attachments.filter(({ type }) => type === "image");
+  return images.length === attachments.length && text.trim() === "" ? images : [];
+};
+
+/** What the user is told once a message's images are on the clipboard. */
+export const IMAGES_COPIED = "Images copied: paste them in a prompt to attach them.";
+
 export interface CopiedImages {
   /** Put text on the clipboard: whatever images were copied before are let go. */
   readonly copyText: (text: string) => boolean;

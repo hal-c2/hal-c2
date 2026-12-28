@@ -341,10 +341,10 @@ step(
     expect((current.attachments as Array<{ name: string }>).map((a) => a.name)).toEqual([
       "shot.png",
     ]);
-    // It shows as the running request, with its image.
-    const rows = rowsOf(ctx, "start over with tests first");
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.flatMap(linesOf).some((row) => row.includes("shot.png"))).toBe(true);
+    // It shows as the running request, its image above it.
+    expect(rowsOf(ctx, "start over with tests first").length).toBeGreaterThan(0);
+    const image = itemsOf(ctx, "message").find(({ key }) => key === `media:${current.id}`)!;
+    expect(linesOf(image).some((row) => row.includes("shot.png"))).toBe(true);
   },
 );
 

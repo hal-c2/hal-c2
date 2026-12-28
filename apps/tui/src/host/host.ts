@@ -671,6 +671,7 @@ export function createHost(given: HostOptions): Host {
     outgoing: (threadId) => composer?.outgoing(threadId) ?? [],
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
+    copyImages: copiedImages.copyImages,
     mutedThreads: options.mutedThreads,
     answers: options.kept?.answers,
   });

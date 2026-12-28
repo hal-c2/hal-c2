@@ -153,13 +153,13 @@ step(
       .map((row) => row.slice(row.indexOf("│") + 2, row.lastIndexOf("│") - 1));
     const holding = (text: string) => rows.find((row) => row.includes(text))!;
     onTheRight(holding(backToFront(MESSAGE)));
-    expect(holding("shot.png")).toMatch(/\S$/);
     expect(holding("spec.pdf")).toMatch(/\S$/);
     const image = rectOf(ctx, "attachmentImage-shot");
     const bubble = rectOf(ctx, "timelineItem-m1");
-    // Inside the bubble's border and padding.
+    // Images stand right above the bubble, at the same edge.
     expect(image.width).toBeGreaterThan(0);
-    expect(image.x + image.width).toBe(bubble.x + bubble.width - 2);
+    expect(image.y + image.height).toBeLessThanOrEqual(bubble.y);
+    expect(image.x + image.width).toBe(bubble.x + bubble.width);
   },
 );
 

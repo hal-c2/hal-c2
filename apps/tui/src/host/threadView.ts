@@ -1,4 +1,5 @@
 import {
+  type ChatAttachment,
   type ChatFileAttachment,
   type MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -49,7 +50,8 @@ import { createUnlistedLinks } from "./unlistedLinks.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { createAutomationTitles } from "./automationTitles.ts";
 import { findAll } from "./findText.ts";
-import { openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
+import { type CopiedImages, IMAGES_COPIED } from "./copiedImages.ts";
+import { copyOfMessage, openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
 import { createCatchUp } from "./catchUp.ts";
 import { heldRow } from "./heldRow.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
@@ -167,6 +169,8 @@ export interface ThreadViewOptions {
   readonly mutedThreads?: MutedThreadsStore | undefined;
   /** Put text on the terminal's clipboard; false when the terminal refuses. */
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
+  /** Put a message's images there, to attach again when pasted; false as above. */
+  readonly copyImages?: CopiedImages["copyImages"] | undefined;
   /** The Mermaid diagrams the MC drew, shared with the other panes (default: its own). */
   readonly diagrams?: MermaidDiagrams | undefined;
   /** Code coloured by its language, shared with the other panes (default: its own). */
@@ -841,14 +845,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   // --- clipboard -------------------------------------------------------------
 
-  const copy = (text: string, label: string) => {
-    const copied = options.copyToClipboard?.(text) ?? false;
+  const tellCopied = (copied: boolean, said: string) => {
     store.setStatus(
-      copied ? `${label} copied.` : "Clipboard not supported by this terminal.",
+      copied ? said : "Clipboard not supported by this terminal.",
       copied ? "success" : "warning",
     );
     return copied;
   };
+  const copy = (text: string, label: string) =>
+    tellCopied(options.copyToClipboard?.(text) ?? false, `${label} copied.`);
 
   /** Mark a code block or table as just copied; the mark clears itself. */
   const showCopied = (key: string) => {
@@ -917,11 +922,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
               title: `Copy message: ${opened.title}`,
               keywords: "clipboard prompt",
               action: "timeline.copy",
-              payload: {
-                key: `${opened.message.id}:message`,
-                text: drawnMessageText(opened.message),
-                label: "Message",
-              },
+              payload: copyOfMessage(opened.message),
             },
           ]
         : []),
@@ -2988,7 +2989,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const text = field(payload, "text");
         const key = field(payload, "key");
         if (typeof text !== "string" || typeof key !== "string") return true;
-        if (copy(text, String(field(payload, "label") ?? "Text"))) showCopied(key);
+        const images = (field(payload, "images") ?? []) as ReadonlyArray<ChatAttachment>;
+        const threadId = store.getState().detail?.id;
+        const done =
+          images.length > 0 && threadId !== undefined
+            ? tellCopied(options.copyImages?.(threadId, images) ?? false, IMAGES_COPIED)
+            : copy(text, String(field(payload, "label") ?? "Text"));
+        if (done) showCopied(key);
         return true;
       }
       // Wrap on or off for a block (a click on its row, or Alt+W for the focused one); wrap on

@@ -13,6 +13,7 @@ import { clip, oneLine, plainLines } from "../../format.ts";
 import { withoutFileLinks } from "../../fileMentions.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
+import { IMAGES_COPIED, onlyImages } from "../copiedImages.ts";
 import { threadKey } from "../sidebarState.ts";
 import { fileLink, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
@@ -75,17 +76,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     return message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text;
   };
 
-  /** The images of a message that has nothing else, which are what copying it gives. */
-  const onlyImages = (message: ReturnType<typeof messages>[number]) => {
-    const { attachments = [] } = message;
-    const images = attachments.filter(({ type }) => type === "image");
-    return images.length === attachments.length && copied(message).trim() === "" ? images : [];
-  };
+  const imagesOf = (message: ReturnType<typeof messages>[number]) =>
+    onlyImages(message, copied(message));
 
   const copyMessage = () => {
     const threadId = kit.store.getState().detail?.id;
     const recent = messages()
-      .filter((message) => copied(message).trim() !== "" || onlyImages(message).length > 0)
+      .filter((message) => copied(message).trim() !== "" || imagesOf(message).length > 0)
       .toReversed();
     if (recent.length === 0) {
       kit.status("No message to copy.", "info");
@@ -97,7 +94,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       options: recent.map((message) => ({
         label: clip(
           copied(message).trim().split("\n")[0] ||
-            onlyImages(message)
+            imagesOf(message)
               .map(({ name }) => pathLine(name))
               .join(", "),
           120,
@@ -108,13 +105,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const images = onlyImages(message);
+        const images = imagesOf(message);
         const done =
           images.length > 0 ? kit.copyImages(threadId!, images) : kit.copy(copied(message));
         kit.status(
           done
             ? images.length > 0
-              ? "Images copied: paste them in a prompt to attach them."
+              ? IMAGES_COPIED
               : "Message copied."
             : "This terminal has no clipboard access.",
           done ? "success" : "warning",
