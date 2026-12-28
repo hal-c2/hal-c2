@@ -307,6 +307,8 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** What the thread's agent is called ("Claude"). */
+  readonly agentName?: string | undefined;
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
   /** The reply a citation was followed to, and where the quote is in it, if it still is. */
@@ -381,19 +383,23 @@ const SEND_NOW = "⏩ Send now";
 const SKIP_COMPACTION = "⏩ Skip compaction and send";
 const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
 const queuedControlsWidth = (queued: TuiQueuedMessage) =>
-  Bun.stringWidth(`  ${sendNowLabel(queued)} · ✎ Edit · ✕ Remove`);
+  Bun.stringWidth(`  ${queued.mustWait ? "" : `${sendNowLabel(queued)} · `}✎ Edit · ✕ Remove`);
 
 const queuedLine = (waiting: string, queued: TuiQueuedMessage, palette: Palette): TimelineLine => ({
   ...line(styled(chunk(waiting, { fg: palette.warning }))),
   parts: [
     { text: styled(chunk(waiting, { fg: palette.warning })), action: "", payload: null },
     { text: styled(chunk("  ")), action: "", payload: null },
-    {
-      text: styled(chunk(sendNowLabel(queued), { fg: palette.warning })),
-      action: "composer.queue.sendNow",
-      payload: { runId: queued.runId },
-    },
-    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    ...(queued.mustWait
+      ? []
+      : [
+          {
+            text: styled(chunk(sendNowLabel(queued), { fg: palette.warning })),
+            action: "composer.queue.sendNow",
+            payload: { runId: queued.runId },
+          },
+          { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+        ]),
     {
       text: styled(chunk("✎ Edit", { fg: palette.dim })),
       action: "composer.queue.edit",
@@ -511,6 +517,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    agentName: input.agentName ?? "the agent",
     cited: input.cited ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
@@ -950,6 +957,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly agentName: string;
   readonly cited: NonNullable<TimelineInput["cited"]> | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
@@ -1218,7 +1226,9 @@ function pushFoldable(
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
     const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
     // A message that has gone out says how it reached the agent.
-    const marker = intentMarker((message as { intent?: TuiMessageIntent }).intent);
+    const marker = (message as { steerPending?: boolean }).steerPending
+      ? `Waiting for ${ctx.agentName} to take this steer`
+      : intentMarker((message as { intent?: TuiMessageIntent }).intent);
     const canCollapse = shouldCollapseUserMessage(rawBody);
     const expanded = ctx.view.expandedMessages.has(message.id);
     const toggle = expanded ? "⌃ Show less" : "⌄ Show full message";

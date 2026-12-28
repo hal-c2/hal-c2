@@ -81,6 +81,8 @@ export interface PaletteContext {
   readonly editingQueued: boolean;
   /** A message waits in the selected thread's queue. */
   readonly hasQueued: boolean;
+  /** Its queued messages can only wait for the running turn to end. */
+  readonly queueMustWait?: boolean;
   /** The agent did not answer the selected thread's Stop, so Force stop is offered. */
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
@@ -246,14 +248,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
     });
   }
   if (context.threadId !== null && context.hasQueued) {
-    list.push(
-      {
+    if (!context.queueMustWait)
+      list.push({
         id: "queue-send-now",
         title: "Send a queued message now",
         keyOf: "composer.queue.sendNow",
         keywords: "queue steer promote",
         action: "composer.queue.sendNow",
-      },
+      });
+    list.push(
       {
         id: "queue-edit",
         title: "Edit a queued message",

@@ -13,6 +13,7 @@ import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
 import {
   projectLabel,
   type TuiProjectShell,
+  type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
@@ -574,11 +575,13 @@ export function createHost(options: HostOptions): Host {
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
     size: () => ({ columns: layout.chatWidth, rows: layout.panesRows }),
+    offline: () => offline(),
     promptText: () => (state.get("composer") as { text?: string } | undefined)?.text ?? "",
     clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    agentName: (instanceId) => composer?.agentName(instanceId),
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
@@ -1396,6 +1399,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           detail.messages.some((m) => (m as { queued?: unknown }).queued !== undefined),
+        queueMustWait:
+          detail?.messages.some(
+            (m) => (m as { queued?: TuiQueuedMessage }).queued?.mustWait === true,
+          ) ?? false,
         forceStoppable:
           context.threadId !== null &&
           detail?.id === context.threadId &&

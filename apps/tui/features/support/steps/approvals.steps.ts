@@ -1,5 +1,6 @@
 // Steps for what the agent needs from the user (features/tui/approvals.feature,
 // composer/question-answers.feature): approvals, questions and plans.
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { expect } from "bun:test";
 
 import { THEME } from "../../../src/theme.ts";
@@ -9,6 +10,7 @@ import { PROVIDERS } from "../fakeClient.ts";
 import { chooseCommand } from "../threadUi.ts";
 import { findObject, pressKey, settle as settleHost, snapshot, typeText } from "../world.ts";
 import { prepareHost, seedLocalFiles, type ComposerWorld } from "./composer.steps.ts";
+import { restartClient } from "./controls.steps.ts";
 import {
   activity,
   approvalRequest,
@@ -246,6 +248,113 @@ step("the agent asks two questions in one request", (ctx: ThreadWorld) =>
     { id: "q2", header: "Cache", question: "Which cache?", options: ["Redis", "None"] },
   ]),
 );
+
+// Upstream #33353: a question's own line breaks are kept.
+// Longer than one row in all: the lines after the first are cut when only one row is kept.
+const BROKEN_LINES = [
+  "Which plan do you want for the orders table?",
+  "",
+  "1. Migrate now, with the shop closed for ten minutes",
+  "2. Migrate after the release, behind a feature flag",
+];
+
+step(
+  "an agent asks a pending question whose prompt contains literal single line breaks",
+  (ctx: ThreadWorld) => ask(ctx, [{ ...DATABASE(), question: BROKEN_LINES.join("\n") }]),
+);
+
+step("the question card is shown on desktop or mobile", async (ctx: ThreadWorld) => {
+  await settleHost(ctx);
+  expect(findObject(ctx, "pendingUserInput").get("visible")).toBe(true);
+});
+
+step(
+  "the single line breaks are preserved instead of collapsing onto one line",
+  async (ctx: ThreadWorld) => {
+    const rows = (await snapshot(ctx)).split("\n");
+    const rowOf = (text: string) => rows.findIndex((row) => row.includes(text));
+    const first = rowOf(BROKEN_LINES[0]!);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(rowOf(BROKEN_LINES[2]!)).toBe(first + 2);
+    expect(rowOf(BROKEN_LINES[3]!)).toBe(first + 3);
+    // Its options and the answer field stay on screen below it.
+    expect(rowOf("( ) Postgres")).toBe(first + 4);
+    expect(rowOf("Type your own answer")).toBeGreaterThan(first + 5);
+  },
+);
+
+// Upstream #34806: with nothing to select, the answer field does not speak of a selection.
+step("the agent asks a question with no preset options", (ctx: ThreadWorld) =>
+  ask(ctx, [{ ...DATABASE(), options: [] }]),
+);
+
+step("the user looks at the answer input", async (ctx: ThreadWorld) => {
+  await settleHost(ctx);
+  expect(hostState(ctx, "mode")).toBe("userInput");
+});
+
+step(
+  "its placeholder reads {string} and does not mention a selected option",
+  async (ctx: ThreadWorld, placeholder: string) => {
+    const screen = await snapshot(ctx);
+    expect(screen).toMatch(new RegExp(`${placeholder}\\s*(│|┃|$)`, "m"));
+    expect(screen).not.toContain("selected option");
+    expect(screen).not.toContain("pick an option");
+  },
+);
+
+// Upstream #22874: what blocks a message (no provider to run it) does not block an answer.
+step(
+  "the agent asked {string} and the composer cannot send a message because no provider is chosen",
+  async (ctx: ThreadWorld, question: string) => {
+    await restartClient(ctx, {
+      detail: { ...ctx.thread!, activities: [] },
+      getServerConfig: async () =>
+        ({
+          settings: DEFAULT_SERVER_SETTINGS,
+          providers: PROVIDERS.map((provider) => ({ ...provider, status: "error" })),
+        }) as never,
+    });
+    ctx.host!.dispatch("composer.text.set", { text: "a message" });
+    await pressKey(ctx, "Enter");
+    await settleHost(ctx);
+    expect(hostState(ctx, "status").text).toStartWith("Not sent: Codex cannot run a turn now.");
+    expect(recorded(ctx, "sendReply")).toEqual([]);
+    ctx.host!.dispatch("composer.text.set", { text: "" });
+    await updateThread(ctx, () => ({
+      ...RUNNING(),
+      activities: [questionRequest("req-1", [{ id: "q1", question, options: [] }], 1)],
+    }));
+  },
+);
+
+step("the user answers {string} and submits", async (ctx: AnswerWorld, answer: string) => {
+  ctx.typedAnswer = answer;
+  await typeText(ctx, answer);
+  await pressKey(ctx, "Enter");
+  await settle();
+});
+
+step("the answer reaches the agent", (ctx: AnswerWorld) => {
+  expect(recorded(ctx, "respondUserInput")).toEqual([["t1", "req-1", { q1: ctx.typedAnswer }]]);
+});
+
+step("an answer still waits while the connection is lost", async (ctx: AnswerWorld) => {
+  const again = { id: "q2", question: "Which remote?", options: [] };
+  await updateThread(ctx, () => ({ activities: [questionRequest("req-2", [again], 2)] }));
+  ctx.fake!.emitConnection("reconnecting");
+  await typeText(ctx, "origin");
+  await pressKey(ctx, "Enter");
+  await settle();
+  expect(recorded(ctx, "respondUserInput")).toHaveLength(1);
+  expect(hostState(ctx, "status").text).toBe("Not sent: not connected.");
+  expect(hostState(ctx, "userInput").customAnswer).toBe("origin");
+  ctx.fake!.emitConnection("connected");
+  await settle();
+  await pressKey(ctx, "Enter");
+  await settle();
+  expect(recorded(ctx, "respondUserInput").slice(1)).toEqual([["t1", "req-2", { q2: "origin" }]]);
+});
 
 step("a question with thirty options", (ctx: ThreadWorld) =>
   ask(ctx, [

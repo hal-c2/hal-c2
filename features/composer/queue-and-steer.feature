@@ -534,7 +534,7 @@ Feature: Follow-ups while the agent is working
     Then "a" is shown once in the conversation and no longer in the queue
 
   # Upstream #25846: Send now is offered only when it can send.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Send now is not offered when the message cannot be sent now
     Given "a" is queued
     And the provider can neither take a steer nor be stopped for "a"
@@ -767,7 +767,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #24785: a Claude steer sent while a command ran in the foreground said "Steered the
   # active turn" before Claude had taken it.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A steer the provider has not taken yet says it is waiting
     Given Claude is running a command in the foreground of the turn
     When the user steers the turn

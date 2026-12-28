@@ -640,6 +640,8 @@ export interface Composer {
   ) => void;
   /** The MC refuses to resume a stopped turn this provider took, and asks for a message. */
   readonly cannotResume: (instanceId: string) => boolean;
+  /** What the provider of this instance is called; undefined for one this client does not know. */
+  readonly agentName: (instanceId: string | null) => string | undefined;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -3713,8 +3715,12 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     const queuedMessages = detail.messages.flatMap((m) => {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
-      return queued ? [{ text: m.text, runId: queued.runId, message: m }] : [];
+      return queued ? [{ text: m.text, runId: queued.runId, message: m, queued }] : [];
     });
+    if (kind === "now" && queuedMessages.some((m) => m.queued.mustWait)) {
+      store.setStatus("This agent can't take a message until its turn ends.", "info");
+      return;
+    }
     // Without a row to act on (the palette, the leader keys) more than one queued message asks
     // which; the row controls name theirs.
     if (given === undefined && queuedMessages.length > 1) {
@@ -4868,6 +4874,10 @@ export function createComposer(options: ComposerOptions): Composer {
         giveTo(draft, { text, images: [], contexts: records }),
       ),
     // An MC that does not say (`resumesStoppedTurns` absent) is asked, and answers itself.
+    agentName: (instanceId) => {
+      const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+      return provider && providerName(provider);
+    },
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,

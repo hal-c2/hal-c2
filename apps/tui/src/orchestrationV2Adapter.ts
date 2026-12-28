@@ -849,6 +849,8 @@ export interface TuiQueuedMessage {
    * runs this message next (the MC's `Compact.bare/1`; upstream #25837).
    */
   readonly compacting?: boolean;
+  /** The provider can neither take it into the running turn nor be stopped for it. */
+  readonly mustWait?: boolean;
 }
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
@@ -1024,6 +1026,22 @@ export function compactsRun(
   );
 }
 
+/**
+ * Whether a message can only wait for `run` to end: its provider's session says it takes no
+ * steer and cannot be stopped. A session not known yet reads as able, as on the desktop.
+ */
+function mustWaitFor(projection: OrchestrationV2ThreadProjection, runId: string | null): boolean {
+  const run = projection.runs.find((candidate) => candidate.id === runId);
+  const thread = projection.providerThreads.find((entry) => entry.id === run?.providerThreadId);
+  const turns = projection.providerSessions.find((entry) => entry.id === thread?.providerSessionId)
+    ?.capabilities.turns;
+  return (
+    turns?.supportsActiveSteering === false &&
+    !turns.supportsSteeringByInterruptRestart &&
+    !turns.supportsInterrupt
+  );
+}
+
 /** The provider instance that took a run's request, once it had started on it. */
 function takenBy(
   projection: OrchestrationV2ThreadProjection,
@@ -1116,6 +1134,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     projection.runs.find((run) => run.id === runtime?.activeRunId),
     projection.messages,
   );
+  const mustWait = mustWaitFor(projection, runtime?.activeRunId ?? null);
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
     const item = projection.turnItems.findLast(
@@ -1240,6 +1259,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       // HAL-C2 sent this itself (the /compact of an idle Claude thread).
       ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
+      // The provider has not taken this steer yet.
+      ...(message.steer === "pending" ? { steerPending: true } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       ...(message.role === "assistant" && message.runId !== null && served.has(message.runId)
         ? { servedModel: served.get(message.runId)! }
@@ -1252,6 +1273,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               position: queuedRuns.get(message.runId)!.queuePosition ?? null,
               held: queuedRuns.get(message.runId)!.queueHeld === true,
               ...(compacting ? { compacting } : {}),
+              ...(mustWait ? { mustWait } : {}),
             } satisfies TuiQueuedMessage,
           }
         : {}),
