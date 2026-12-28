@@ -322,8 +322,27 @@ defmodule HalC2.Orchestration.Rollback do
            :ok <- check_isolated(plan),
            :ok <- check_placed(others.unplaced),
            :ok <- check_unclaimed(plan, others.holds),
+           :ok <- check_out(plan),
            do: rewound(plan)
     end)
+  end
+
+  # The worktree may have lost its checkout, or be gone, and git restores nothing there
+  # until it has one again. Whoever shares it is asked about once more then: git could not
+  # tell of the folders inside one that was gone.
+  defp check_out(plan) do
+    case Orchestration.restore_checkout(plan.thread_id) do
+      :there ->
+        :ok
+
+      :made ->
+        check_isolated(plan)
+
+      {:error, %{"message" => message}} ->
+        {:error,
+         "The files were not restored: the worktree has no git checkout. #{message} Your " <>
+           "files are as they were. Rewind the conversation without restoring files instead."}
+    end
   end
 
   defp rewound(plan) do
@@ -392,7 +411,7 @@ defmodule HalC2.Orchestration.Rollback do
       Enum.any?(runs, &(&1["status"] in @active)) ->
         {:error, @own_turn}
 
-      checkpoint == nil or checkpoint["status"] != "ready" ->
+      not target?(checkpoint, runs, restores?(command)) ->
         {:error, "Checkpoint #{command["checkpointId"]} cannot be restored."}
 
       scope == nil or scope["id"] != command["scopeId"] ->
@@ -408,7 +427,7 @@ defmodule HalC2.Orchestration.Rollback do
         {:error, refusal}
 
       true ->
-        target = checkpoint["appRunOrdinal"] || 0
+        target = run_ordinal(checkpoint)
         later = Enum.filter(runs, &(&1["ordinal"] > target and &1["status"] in @finished))
         ordinals = MapSet.new(later, & &1["ordinal"])
 
@@ -475,6 +494,23 @@ defmodule HalC2.Orchestration.Rollback do
          }}
     end
   end
+
+  # Whether a rewind can go back to `checkpoint`: to the start, or to a run still standing.
+  # Restoring files needs the files it saved; the conversation alone does without, as
+  # outside git, where no checkpoint has any (upstream #18379).
+  defp target?(nil, _runs, _restore), do: false
+  defp target?(%{"status" => "stale"}, _runs, _restore), do: false
+  defp target?(%{"status" => status}, _runs, true) when status != "ready", do: false
+
+  defp target?(checkpoint, runs, _restore) do
+    ordinal = run_ordinal(checkpoint)
+    ordinal == 0 or Enum.any?(runs, &(&1["ordinal"] == ordinal and &1["status"] in @finished))
+  end
+
+  # The run a checkpoint was taken after. One without files is recorded over by the next
+  # run's baseline (`HalC2.Checkpoint.baselines/6`), which names no run but has its place.
+  defp run_ordinal(checkpoint),
+    do: checkpoint["appRunOrdinal"] || checkpoint["ordinalWithinScope"] || 0
 
   # The native thread a Codex rewind works in, the turns it drops there and, when that
   # is not the provider thread's current one, the first run held there (`since`). A

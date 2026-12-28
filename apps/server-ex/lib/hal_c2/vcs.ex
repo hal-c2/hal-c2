@@ -1461,6 +1461,7 @@ defmodule HalC2.Vcs do
   it made is told apart from what another process registered at the same path in the
   meantime. It is unlocked when the add ends, unless the caller passed `:lock`: then the
   worktree stays locked with that reason until the caller has it (`release_worktree/2`).
+  `checkout: false` leaves it without files.
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
@@ -1474,6 +1475,7 @@ defmodule HalC2.Vcs do
   defp add_worktree_at(cwd, ref, branch, path, input, opts) do
     lock = opts[:lock] || worktree_lock()
     add = @long_paths ++ ["worktree", "add", "--lock", "--reason", lock]
+    add = if opts[:checkout] == false, do: add ++ ["--no-checkout"], else: add
 
     args =
       if input["newRefName"],
@@ -1503,7 +1505,9 @@ defmodule HalC2.Vcs do
 
       # `git worktree add` leaves submodules empty; filling them is best effort.
       # `HalC2.WorktreeSetup` passes `"submodules" => false` and fills them as its own stage.
-      if input["submodules"] != false, do: init_submodules(cwd, path)
+      if input["submodules"] != false and opts[:checkout] != false,
+        do: init_submodules(cwd, path)
+
       changed(cwd)
       # A watch on a worktree that was at this path before starts afresh.
       changed(path)
@@ -1692,19 +1696,79 @@ defmodule HalC2.Vcs do
   on the primary remote (`Git.primary_remote/1`; it then tracks that), the checkout's
   current branch, the remote's default branch, or the checkout's commit, the first there is.
   """
-  def restore_worktree(cwd, branch, path) do
+  def restore_worktree(cwd, branch, path), do: restore_worktree(cwd, branch, path, [])
+
+  defp restore_worktree(cwd, branch, path, opts) do
     Git.run(cwd, ~w(worktree prune))
 
     if branch?(cwd, branch) do
-      create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path})
+      create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path}, opts)
     else
       pushed = pushed_copy(cwd, branch)
       start = pushed || restore_start(cwd)
       input = %{"cwd" => cwd, "refName" => start, "newRefName" => branch, "path" => path}
 
-      with {:ok, _} = created <- create_worktree(input) do
+      with {:ok, _} = created <- create_worktree(input, opts) do
         if pushed, do: Git.run(cwd, ["branch", "--set-upstream-to=#{pushed}", branch])
         created
+      end
+    end
+  end
+
+  @doc """
+  Whether the folder `path`, a thread's worktree on `branch`, is still there without its
+  checkout: it has no `.git`, and is in no checkout, or in one that has another branch and
+  none of the folder's files (the project's own, or a home folder under git). Git would
+  take that one for the thread's. A folder that is part of a checkout is no leftover.
+  """
+  def leftover?(path, branch) do
+    File.dir?(path) and not File.exists?(Path.join(path, ".git")) and
+      (HalC2.Checkpoint.no_checkout?(path) or in_another_checkout?(path, branch))
+  end
+
+  defp in_another_checkout?(path, branch) do
+    with {:ok, current} <- Git.ok(path, ~w(branch --show-current)),
+         {:ok, tracked} <- Git.ok(path, ~w(ls-files -- .)),
+         do: String.trim(current) != branch and tracked == "",
+         else: (_ -> false)
+  end
+
+  @doc """
+  `restore_worktree/3` for a folder that is still there without its checkout
+  (`leftover?/2`): the files in it stay as they are, and show as changes to the branch.
+  Git only adds a worktree in a folder that is empty, so it is added without files beside
+  this one, and its `.git` moved in here. Whatever fails leaves the folder as it was.
+  """
+  def reattach_worktree(cwd, branch, path) do
+    beside = path <> ".hal-c2-checkout"
+    [made, link] = for dir <- [beside, path], do: Path.join(dir, ".git")
+    lock = worktree_lock()
+
+    # What an MC stopped here left. It holds the branch, and no file of anyone's.
+    if File.exists?(made), do: clear_worktree(cwd, beside, nil)
+    branch_made = if branch?(cwd, branch), do: nil, else: branch
+
+    # Locked, so that no prune takes its record while `.git` is between the folders.
+    with {:ok, _} <- restore_worktree(cwd, branch, beside, lock: lock, checkout: false) do
+      attached =
+        with {:ok, _} <- Git.ok(beside, ~w(reset -q)),
+             :ok <- File.rename(made, link),
+             {:error, _} = error <- Git.ok(cwd, ["worktree", "repair", path]) do
+          File.rename(link, made)
+          error
+        end
+
+      case attached do
+        {:ok, _} ->
+          release_worktree(cwd, lock)
+          File.rmdir(beside)
+          changed(cwd)
+          changed(path)
+          {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
+
+        error ->
+          clear_worktree(cwd, beside, branch_made)
+          error
       end
     end
   end
