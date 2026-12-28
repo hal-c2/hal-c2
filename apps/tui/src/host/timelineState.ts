@@ -94,7 +94,7 @@ import type { OutgoingRow } from "./composerState.ts";
 import { otherActions, otherHeader, partsWidth, titleOfSender } from "./othersMessage.ts";
 import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
-import { agentTitle } from "./agentsState.ts";
+import { agentTitle, displayTitle } from "./agentsState.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
@@ -997,6 +997,13 @@ function workerRefreshInMs(detail: OrchestrationThread & TuiThreadExtras, nowMs:
   return worked === null ? 0 : 1000 - (worked % 1000);
 }
 
+const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
+const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+
+/** What a piece of background work is called: a command as it was written, a subagent by its name. */
+const workTitle = (task: PendingBackgroundWorkTask): string | undefined =>
+  isCommand(task) ? task.description : displayTitle(task.description ?? "") || undefined;
+
 /** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
 const listedWork = (
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
@@ -1008,17 +1015,16 @@ const listedWork = (
       chunk(`Background work · ${tasks.length} running`, { fg: palette.dim }),
     ),
   ),
-  ...tasks.map((task) =>
-    line(
+  ...tasks.map((task) => {
+    const title = workTitle(task);
+    return line(
       styled(
         chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
-        task.description !== undefined && chunk(` · ${task.description}`, { fg: palette.dim }),
+        title !== undefined && chunk(` · ${title}`, { fg: palette.dim }),
       ),
-    ),
-  ),
+    );
+  }),
 ];
-
-const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
 
 /**
  * What a finished turn left running, with the Stop that ends it: what the agent goes on from
@@ -1035,9 +1041,8 @@ function workLeftRunning(
   const awaited = holdingBackgroundWork(tasks);
   const workers = awaitedWorkers(awaited, subagents);
   const named = (task: PendingBackgroundWorkTask) =>
-    task.description ?? task.taskType ?? "background work";
+    workTitle(task) ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
-  const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
   const others = left.filter((task) => !isCommand(task));
   const rows = [
     ...(awaited.length === 0

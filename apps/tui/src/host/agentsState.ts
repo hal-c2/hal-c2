@@ -158,18 +158,23 @@ function ranWith(
     .join(" · ");
 }
 
-/** The title the user gave it, else its prompt's first line (formatSubagentDisplayTitle). */
-export function agentTitle(agent: Pick<TuiSubagent, "title" | "prompt">): string {
-  const given = agent.title?.trim().replace(/^Subagent:\s*/i, "") ?? "";
+/** A provider's name for a subagent as people say it: without its prefix, a Codex task path as words. */
+export function displayTitle(title: string): string {
+  const given = title.trim().replace(/^Subagent:\s*/i, "");
   const path = /^\/root\/(?:[^/]+\/)*([^/]+)\/?$/u.exec(given);
-  const named = path
+  return path
     ? path[1]!
         .replace(/[_\s]+/gu, " ")
         .trim()
         .replace(/(^|\s)\S/gu, (l) => l.toUpperCase())
     : given;
-  if (named) return named;
-  return agent.prompt.trim().split("\n")[0]?.trim() || "Subagent";
+}
+
+/** The title the user gave it, else its prompt's first line (formatSubagentDisplayTitle). */
+export function agentTitle(agent: Pick<TuiSubagent, "title" | "prompt">): string {
+  return (
+    displayTitle(agent.title ?? "") || agent.prompt.trim().split("\n")[0]?.trim() || "Subagent"
+  );
 }
 
 function agentState(agent: TuiSubagent, block: AgentBlock | undefined): AgentState {

@@ -1371,7 +1371,7 @@ Feature: Plans and subagents
     And it still links back to "Fix checkout" and can merge back
     And opening "Fix checkout" loads only its own thread, not its forks and subagents
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Subagent descriptions read as display names
     Given a subagent description containing a filesystem path or a "Subagent:" prefix
     When it is listed as pending background work

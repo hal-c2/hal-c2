@@ -14,6 +14,7 @@ import { clickText, hostState, openThread, recorded } from "../threadWorld.ts";
 import {
   addItem,
   itemsOf,
+  lastOf,
   linesOf,
   messageItem,
   putCommands,
@@ -333,4 +334,59 @@ step("its model appears with the effort chosen for that task", async (ctx: TurnW
   )!;
   expect(`${row.stateLabel}${row.meta}`).toContain("GPT-5.5 · High");
   expect(await snapshot(ctx)).toContain("GPT-5.5 · High");
+});
+
+// --- the names of background subagents -----------------------------------------------------
+
+/** What each description is and the name it reads; a command keeps its own words, path and all. */
+const DESCRIBED = [
+  ["local_agent", "/root/cart/review_tax_rules", "Review Tax Rules"],
+  ["local_agent", "Subagent: Check the docs", "Check the docs"],
+  ["local_bash", "/root/bin/watch_docs", "/root/bin/watch_docs"],
+] as const;
+
+step(
+  'a subagent description containing a filesystem path or a "Subagent:" prefix',
+  async (ctx: TurnWorld) => {
+    const fixture = await turns(ctx);
+    fixture.thread = { ...fixture.thread, activeProviderThreadId: "provider-thread-1" };
+    fixture.providerThreads = [
+      {
+        id: "provider-thread-1",
+        driver: "claude",
+        providerInstanceId: "claude",
+        providerSessionId: null,
+        nativeThreadRef: null,
+        status: "idle",
+        pendingBackgroundTasks: DESCRIBED.map(([taskType, description], index) => ({
+          taskId: `task-${index}`,
+          taskType,
+          description,
+        })),
+        createdAt: time(0),
+        updatedAt: time(0),
+      },
+    ];
+  },
+);
+
+step("it is listed as pending background work", async (ctx: TurnWorld) => {
+  await startRun(ctx, 30);
+});
+
+step("the label is a clean display name", async (ctx: TurnWorld) => {
+  // Beside the running turn, then as what the finished turn waits on.
+  expect(linesOf(lastOf(ctx, "background"))).toEqual([
+    "◌ Background work · 3 running",
+    ...DESCRIBED.map(([type, , name]) => `  ${type} · ${name}`),
+  ]);
+  await settleRun(ctx, "completed", 10);
+  expect(linesOf(lastOf(ctx, "background"))).toEqual([
+    "◌ Waiting on 2 background tasks · Review Tax Rules, Check the docs",
+    "● Running: /root/bin/watch_docs",
+  ]);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("· Review Tax Rules,");
+  expect(screen).toContain("│ Check the docs ");
+  expect(screen).not.toContain("Subagent:");
 });
