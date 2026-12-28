@@ -353,6 +353,8 @@ mobile/gestures.feature: A swiped row that the environment rejects comes back
 mobile/gestures.feature: An environment without settling offers archive in the long-press menu
 mobile/gestures.feature: An environment without settling offers archive instead
 mobile/gestures.feature: Archiving is refused while the agent is working
+mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the archived threads, the list of settings shows]
+mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the thread list, the phone leaves the app]
 mobile/gestures.feature: Backing out of the snooze choice leaves the thread alone
 mobile/gestures.feature: Deleting from the long-press menu asks first
 mobile/gestures.feature: Every thread's menu offers Archive
