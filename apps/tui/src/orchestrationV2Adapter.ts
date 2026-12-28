@@ -39,6 +39,7 @@ import {
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { servedModelName } from "./modelNames.ts";
+import { otherSenderOf } from "./sentByOthers.ts";
 import { withoutUltrathinkPrefix } from "./models.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
@@ -1032,6 +1033,14 @@ type ProjectedMessage = OrchestrationV2ThreadProjection["messages"][number];
 const ATTACHMENTS_ONLY_PROMPT =
   "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
 
+/** A message with who else sent it, less what an older MC wrote before an automation's prompt. */
+function withoutLegacyPrefix(message: ProjectedMessage) {
+  const sender = otherSenderOf(message);
+  return sender?.kind === "automation" && sender.prefix !== ""
+    ? { message: { ...message, text: message.text.slice(sender.prefix.length) }, sender }
+    : { message, sender };
+}
+
 /** A user's message as they sent it, and as it is drawn when that differs. */
 function sentText(message: ProjectedMessage): { readonly text: string } & DrawnMessage {
   const attached = message.attachments.length > 0;
@@ -1470,9 +1479,11 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: iso(thread.titleRegeneration.startedAt),
           },
     deletedAt: nullableIso(thread.deletedAt),
-    messages: conversation.map((message) => ({
+    messages: conversation.map(withoutLegacyPrefix).map(({ message, sender }) => ({
       id: message.id,
       role: message.role,
+      // An automation or another agent sent this, not the user.
+      ...(sender ? { sentByOther: sender } : {}),
       // The user's own words go back to the prompt as they were (a rewind, a queued edit).
       ...(message.role === "user"
         ? sentText(message)

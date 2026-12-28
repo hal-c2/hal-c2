@@ -906,7 +906,7 @@ Feature: Runs, interruptions and the queue
     Then the thread shows it is working
 
   # Upstream #22638: automation prompts are long runbooks repeated on every run; they fold to one line.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A message an automation sent is folded to one line
     Given <task> sent its prompt into the thread
     When the user looks at the thread
@@ -918,7 +918,7 @@ Feature: Runs, interruptions and the queue
       | a scheduled task since deleted, with "Triage new issues" first | "Triage new issues"       |
 
   # Upstream #22638: opening the fold shows the whole prompt and only then its actions.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening an automation message shows its prompt and actions
     Given the scheduled task "PR dispatcher" sent its prompt into the thread
     When the user opens the folded message
@@ -927,7 +927,7 @@ Feature: Runs, interruptions and the queue
     And opening it again folds it back to one line
 
   # Upstream #22638: find reaches into folded automation messages.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Finding text inside a folded automation message opens it
     Given a folded automation message whose prompt mentions "label events"
     When the user finds "label events" in the thread
@@ -935,7 +935,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #23135: a few messages from other agents pushed the user's own last message off the
   # screen; they fold like automation prompts.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A message another agent sent is folded to one line
     Given <sender> sent "Review notes:" and more lines into the thread
     When the user looks at the thread
@@ -947,7 +947,7 @@ Feature: Runs, interruptions and the queue
       | an agent whose thread is not known          | "Agent"                |
 
   # Upstream #23135: another agent's folded message opens whole and leads to its thread.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening another agent's message shows it whole and leads to its thread
     Given the agent of "Review the 2.4 notes" sent a message into the thread
     When the user opens the folded message
@@ -955,7 +955,7 @@ Feature: Runs, interruptions and the queue
     And "Open thread" opens "Review the 2.4 notes"
 
   # Upstream #23135: finding text inside a folded agent message opens it.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Finding text inside a folded agent message opens it
     Given a folded message from another agent mentions "release blocker"
     When the user finds "release blocker" in the thread
@@ -968,7 +968,7 @@ Feature: Runs, interruptions and the queue
     Then the message is shown whole, not folded
 
   # Upstream #22638: older messages carried the schedule as a text prefix.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An older automation message is shown without its trigger prefix
     Given a message from before automations were marked starts "[Triggered by schedule task: PR dispatcher]"
     When the user opens it

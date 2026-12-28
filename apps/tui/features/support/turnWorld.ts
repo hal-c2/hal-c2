@@ -38,6 +38,8 @@ interface Fixture {
 
 export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
+  /** What "the user opens it" clicks, when it is not the file the reply links to. */
+  toOpen?: string;
 }
 
 export const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));

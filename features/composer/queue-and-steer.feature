@@ -574,20 +574,26 @@ Feature: Follow-ups while the agent is working
     And "b" is sent once the compaction ends
 
   # Upstream #26159: queued messages say who sent them, as sent messages do.
-  @backlog @shared
+  @shared
   Scenario Outline: A queued message says who sent it
     Given <sender> queued "a"
     Then the queued "a" <presentation>
 
+    @backlog-desktop @backlog-mobile
     Examples:
       | sender                      | presentation                                                 |
       | an automation               | is folded to one line naming the automation, and can open it |
       | the agent of another thread | is folded to one line naming that thread, and can open it    |
       | HAL-C2 itself               | says "Sent by HAL-C2"                                        |
-      | a guest                     | shows the guest's name                                       |
+
+    # A guest's name is not on the message the MC sends yet.
+    @backlog
+    Examples:
+      | sender  | presentation            |
+      | a guest | shows the guest's name  |
 
   # Upstream #26159: every queued message shows when it was queued.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A queued message shows when it was queued
     Given "a" is queued
     When the user rests on "a" in the queue
