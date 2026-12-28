@@ -655,8 +655,10 @@ export function makeClusterClient(
       clientForCheckout(cwd, projectId ?? null).refreshVcsStatus(cwd),
     initRepository: (cwd) => clientForPath(cwd).initRepository(cwd),
     createRef: (cwd, refName) => clientForPath(cwd).createRef(cwd, refName),
-    createWorktree: (cwd, ...rest) => clientForPath(cwd).createWorktree(cwd, ...rest),
-    removeWorktree: (cwd, path) => clientForPath(cwd).removeWorktree(cwd, path),
+    createWorktree: (cwd, baseRef, newRef, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).createWorktree(cwd, baseRef, newRef),
+    removeWorktree: (cwd, path, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).removeWorktree(cwd, path),
     // Asked for a thread's project, whichever project a draft over it is in.
     resolvePullRequest: (cwd, reference, projectId) =>
       clientForCheckout(cwd, projectId).resolvePullRequest(cwd, reference, projectId),
@@ -693,8 +695,10 @@ export function makeClusterClient(
       };
     },
     runGitPull: (cwd, projectId) => clientForCheckout(cwd, projectId ?? null).runGitPull(cwd),
-    listRefs: (cwd, query) => clientForPath(cwd).listRefs(cwd, query),
-    followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
+    listRefs: (cwd, query, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).listRefs(cwd, query),
+    followRefs: (cwd, onListed, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
     searchFiles: (cwd, query) => clientForPath(cwd).searchFiles(cwd, query),

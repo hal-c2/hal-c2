@@ -27,15 +27,19 @@ export function withFreshRefs(client: TuiClient): TuiClient {
   return {
     ...client,
     ...Object.fromEntries(CHANGES.map((name) => [name, thenRead(client[name] as never)])),
-    followRefs: (cwd, onListed) => {
+    followRefs: (cwd, onListed, projectId) => {
       let newest = 0;
-      const unfollow = client.followRefs(cwd, (listed) => {
-        newest += 1;
-        onListed(listed);
-      });
+      const unfollow = client.followRefs(
+        cwd,
+        (listed) => {
+          newest += 1;
+          onListed(listed);
+        },
+        projectId,
+      );
       const readAgain = () => {
         const read = (newest += 1);
-        client.listRefs(cwd).then(
+        client.listRefs(cwd, undefined, projectId).then(
           (listed) => {
             // Not over a newer answer, nor to a list that has closed.
             if (read === newest && lists.has(readAgain)) onListed(listed);

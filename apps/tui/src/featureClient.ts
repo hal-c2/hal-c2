@@ -110,14 +110,18 @@ export interface TuiFeatureClient {
   readonly refreshVcsStatus: (cwd: string, projectId?: ProjectId) => Promise<VcsStatusResult>;
   /** Create a branch and, by default, switch the checkout to it (`vcs.createRef`). */
   readonly createRef: (cwd: string, refName: string) => Promise<string>;
-  /** A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`). */
+  /**
+   * A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`).
+   * In a cluster `projectId` says whose checkout `cwd` is, here and in `removeWorktree`.
+   */
   readonly createWorktree: (
     cwd: string,
     baseRef: string,
     newRef: string,
+    projectId?: string,
   ) => Promise<VcsCreateWorktreeResult["worktree"]>;
   /** Remove a worktree's folder; its branch stays (`vcs.removeWorktree`). */
-  readonly removeWorktree: (cwd: string, path: string) => Promise<void>;
+  readonly removeWorktree: (cwd: string, path: string, projectId?: string) => Promise<void>;
   readonly initRepository: (cwd: string) => Promise<void>;
   /**
    * A pull request from a URL, a `gh pr checkout` line or `#number` (`git.resolvePullRequest`).
