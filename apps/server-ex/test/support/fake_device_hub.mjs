@@ -12,6 +12,7 @@
 // install would; set to "ready" it exits once it has answered /readyz. FAKE_HUB_NEVER_READY
 // leaves /readyz unanswered. FAKE_HUB_IGNORES_TERM makes the hub slow to stop: it runs
 // until it is killed. FAKE_HUB_SCREEN_WIDTH is how wide its screenshots are (390).
+// FAKE_HUB_STARTS names a file that gets a line for each hub that starts.
 // A simulator's MJPEG stream sends frames until the client goes away, and
 // `/fake/streams-closed` answers once no stream is open. `?fake=drop` drops the
 // connection and `?fake=hang` never answers.
@@ -36,6 +37,7 @@
 //   POST /fake/exit            the hub exits, as a crashed one would
 // A socket closes from the hub's side when it gets the text frame {"fake":"close"}.
 import * as Crypto from "node:crypto";
+import * as Fs from "node:fs";
 import * as Http from "node:http";
 import * as Zlib from "node:zlib";
 
@@ -43,6 +45,7 @@ import * as Zlib from "node:zlib";
 const parent = process.ppid;
 setInterval(() => process.ppid !== parent && process.exit(0), 500).unref();
 
+if (process.env.FAKE_HUB_STARTS) Fs.appendFileSync(process.env.FAKE_HUB_STARTS, "started\n");
 if (process.env.FAKE_HUB_EXIT_AT_START === "listen") process.exit(1);
 if (process.env.FAKE_HUB_IGNORES_TERM) process.on("SIGTERM", () => {});
 

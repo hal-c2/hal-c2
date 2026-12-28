@@ -756,7 +756,8 @@ defmodule HalC2.Devices do
   end
 
   # simctl and adb can each take most of this on a busy machine; tests shorten it.
-  defp list_timeout, do: Application.get_env(:hal_c2, :device_list_timeout, 40_000)
+  @doc false
+  def list_timeout, do: Application.get_env(:hal_c2, :device_list_timeout, 40_000)
 
   # Three minutes; tests shorten it with `config :hal_c2, :device_boot_timeout`.
   defp boot_timeout, do: Application.get_env(:hal_c2, :device_boot_timeout, 180_000)
