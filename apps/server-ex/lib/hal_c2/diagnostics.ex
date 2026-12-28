@@ -1075,7 +1075,7 @@ defmodule HalC2.Diagnostics do
     _ -> 0
   end
 
-  # `ps` cumulative CPU time: `[[dd-]hh:]mm:ss[.cc]`.
+  @doc "`ps`'s cumulative CPU time, `[[dd-]hh:]mm:ss[.cc]`, in milliseconds; 0 when unreadable."
   def cpu_time_ms(time) do
     {days, clock} =
       case String.split(time, "-") do
