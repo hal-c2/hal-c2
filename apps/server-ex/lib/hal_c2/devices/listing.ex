@@ -119,7 +119,10 @@ defmodule HalC2.Devices.Listing do
     |> Enum.sort_by(&(&1["platform"] == "android"))
   end
 
-  # A virtual device that is not running goes by its name; the hub's have a serial.
-  defp part(%{"platform" => "android", "id" => same, "name" => same}), do: "avds"
+  # A virtual device that is not running goes by its name; the hub's have a serial, which
+  # can be the name of one that runs.
+  defp part(%{"platform" => "android", "id" => same, "name" => same} = device),
+    do: if(device["booted"] == true, do: "android", else: "avds")
+
   defp part(%{"platform" => platform}), do: platform
 end
