@@ -69,6 +69,8 @@ export interface TuiPaletteState {
 export interface PaletteContext {
   /** A new-thread draft is open (workspace and branch pickers apply). */
   readonly newDraft: boolean;
+  /** A new-thread draft that is not the open one waits in the thread list. */
+  readonly waitingDraft: boolean;
   /** A Space page has the prompt (the ask's project and block kind pickers apply). */
   readonly page: boolean;
   readonly workspaceMode: "current" | "new-worktree" | null;
@@ -122,6 +124,16 @@ export interface PaletteContext {
 export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] {
   const list: PaletteCommand[] = [
     { id: "new", title: "New thread", keyOf: "thread.new", action: "thread.new" },
+    ...(context.waitingDraft
+      ? [
+          {
+            id: "waiting-draft",
+            title: "Open the next unsent draft",
+            keywords: "new thread failed waiting",
+            action: "newThread.open",
+          },
+        ]
+      : []),
     ...(context.projects.length > 0
       ? [
           {

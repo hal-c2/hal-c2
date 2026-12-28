@@ -412,6 +412,7 @@ const payloadField = (payload: unknown, field: string): unknown =>
 const SHOWN_WITH_THE_THREADS = new Set([
   "thread.open",
   "thread.new",
+  "newThread.open",
   "section.open",
   "settings.open",
   "settings.importSessions",
@@ -812,6 +813,7 @@ export function createHost(options: HostOptions): Host {
       workNowMs: mcClock.homeNowMs(),
       settlementSupported,
       draft: sidebarDraft(),
+      waitingDrafts: composer?.waitingDrafts() ?? [],
       viewportRows: Math.max(1, resolveSidebarListViewport(box.rows) - sidebarReserved),
       scrollTop,
       followSelection: follow,
@@ -1871,6 +1873,14 @@ export function createHost(options: HostOptions): Host {
     if (action === "thread.new" && offline()) {
       store.setStatus("The environment is offline.", "error");
       return true;
+    }
+    // A draft is written where the conversation is: whatever has that place gives it up.
+    if (action === "thread.new" || action === "newThread.open") {
+      if (settingsOpen) dispatch("settings.close");
+      if (sections!.isOpen()) {
+        sections!.close();
+        setMode(restingMode());
+      }
     }
     // A paste the composer does not take (plain text) is inserted by the prompt.
     if (action === "composer.paste") return composer!.dispatch(action, payload);

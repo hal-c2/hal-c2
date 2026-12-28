@@ -654,6 +654,7 @@ export const KEYMAP_LAYERS = {
     "up, pageup": "settings.scrollUp",
     "down, pagedown": "settings.scrollDown",
     "escape, ctrl+p": "settings.close",
+    "ctrl+n": "thread.new",
     r: "keymap.rebind.open",
     i: "settings.importSessions",
     e: "settings.environments",
@@ -669,6 +670,7 @@ export const KEYMAP_LAYERS = {
     escape: "section.back",
     "ctrl+p": "section.close",
     "ctrl+k": "palette.open",
+    "ctrl+n": "thread.new",
   },
   /** Spaces and their pages (`spaceState.ts`). */
   // A plugin page is shown: Esc goes back to the threads, ^K is the palette.

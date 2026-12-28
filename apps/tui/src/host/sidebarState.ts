@@ -211,6 +211,12 @@ export interface TuiSidebarStateInput {
     readonly projectId: string;
     readonly listed?: boolean;
   } | null;
+  /** The new-thread drafts that are not the open one, each with a row under it. */
+  readonly waitingDrafts?: ReadonlyArray<{
+    readonly draftId: string;
+    readonly projectId: string | null;
+    readonly label: string;
+  }>;
   /** Lines the list can show at once; unbounded when omitted. */
   readonly viewportRows?: number;
   /** The previous scroll offset in lines, kept unless the selection left the view. */
@@ -506,26 +512,39 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     }
   });
 
-  const drafts: ShellSidebarDraft[] =
-    draft && draft.listed !== false && inScope(input.projectScopeIds, draft.projectId)
-      ? [{ draftId: draft.draftId, projectKey: projectKey(draft.projectId), label: "New thread" }]
-      : [];
+  const listedDrafts = [
+    ...(draft && draft.listed !== false ? [{ ...draft, label: "New thread" }] : []),
+    ...(input.waitingDrafts ?? []),
+  ].filter(({ projectId }) => projectId === null || inScope(input.projectScopeIds, projectId));
+  const drafts = listedDrafts.map(({ draftId, projectId, label }): ShellSidebarDraft => ({
+    draftId,
+    projectKey: projectId === null ? "" : projectKey(projectId),
+    label,
+  }));
   const projectTitle = (id: string) =>
     projectLabel(shell?.projects.find((project) => project.id === id) ?? { title: id });
   const unplaced: UnplacedRow[] = [
-    ...drafts.map((entry): UnplacedRow => {
-      const projectName = projectTitle(draft!.projectId);
+    ...drafts.map((entry, at): UnplacedRow => {
+      const { projectId, label } = listedDrafts[at]!;
+      const projectName = projectId === null ? "" : projectTitle(projectId);
+      const selected = entry.draftId === draft?.draftId;
+      const place = projectName && ` · ${projectName}`;
+      const room = Math.max(8, innerWidth - 3 - Bun.stringWidth(place));
       return {
         kind: "draft",
         key: `draft:${entry.draftId}`,
-        selected: true,
+        selected,
         draft: entry,
         projectName,
         lines: [
           styled(
-            chunk(padClip(`▌+ ${entry.label} · ${projectName}`, innerWidth), {
-              fg: palette.accent,
-            }),
+            chunk(
+              padClip(
+                `${selected ? "▌" : " "}+ ${padClip(label, room).trimEnd()}${place}`,
+                innerWidth,
+              ),
+              { fg: selected ? palette.accent : palette.dim },
+            ),
           ),
         ],
       };
