@@ -1827,7 +1827,7 @@ Feature: OpenCode
 
   # Upstream #35272: OpenCode threads did not support explicit hal_c2_background_wait markers on
   # running background shell processes.
-  @backlog @mc
+  @mc
   Scenario: OpenCode threads support explicit background waits
     Given an OpenCode thread has a background shell command running
     When the agent calls "hal_c2_background_wait" for that background process
