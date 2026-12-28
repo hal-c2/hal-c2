@@ -1491,6 +1491,12 @@ defmodule HalC2.Claude.Provider do
 
   defp bare(name), do: name |> String.downcase() |> unsuffixed()
 
+  # The catalog's slug for a model id that may carry a release date, else the id.
+  defp undated(id) do
+    id = id |> bare() |> String.replace(~r/-\d{8}$/, "")
+    (find(id) || %{})["slug"] || id
+  end
+
   defp served_models(id) do
     for %{"slug" => slug} = model <-
           (HalC2.Plugins.ProviderRoutes.models(id) || %{})["models"] || [] do
@@ -1506,12 +1512,25 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  # A short name (`opus`) covers the model Claude Code runs for it, not the one the
+  # manifest gives that name: it may run an older one, or one the user set.
   defp merge_models(from_cli, others) do
-    covered = MapSet.new(Enum.flat_map(from_cli, &names/1))
+    covered =
+      from_cli
+      |> Enum.flat_map(fn
+        %{"resolvedModel" => id} = row -> names(%{row | "slug" => undated(id)})
+        row -> names(row)
+      end)
+      |> MapSet.new()
+
     has_default? = Enum.any?(from_cli, &(&1["isDefault"] == true))
+
+    taken = MapSet.new(from_cli, &bare(&1["slug"]))
 
     extra =
       for model <- others, not Enum.any?(names(model), &MapSet.member?(covered, &1)) do
+        aliases = Enum.reject(model["aliases"] || [], &(bare(&1) in taken))
+        model = Map.put(model, "aliases", aliases)
         if has_default?, do: Map.put(model, "isDefault", false), else: model
       end
 
@@ -1744,17 +1763,27 @@ defmodule HalC2.Claude.Provider do
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
 
-  # The catalog's models the CLI at `version` can run, in manifest order.
+  # The catalog's models the CLI at `version` can run, in manifest order. The short name
+  # and the default of one it cannot go to the model `runnable/2` puts in its place.
   defp manifest_models(version) do
     catalog = catalog()
+    {models, gated} = Enum.split_with(catalog["models"], &runs?(&1, version))
+    default = runnable(find(get_in(catalog, ["defaults", "chat"])), version)["slug"]
 
-    for model <- catalog["models"], runs?(model, version) do
+    inherited =
+      for model <- gated, name = short_name(model), name in (model["aliases"] || []) do
+        {runnable(model, version)["slug"], name}
+      end
+
+    for model <- models do
       %{
         "slug" => model["slug"],
         "name" => model["name"],
-        "aliases" => model["aliases"] || [],
+        "aliases" =>
+          for({slug, name} <- inherited, slug == model["slug"], do: name) ++
+            (model["aliases"] || []),
         "isCustom" => false,
-        "isDefault" => model["slug"] == get_in(catalog, ["defaults", "chat"]),
+        "isDefault" => model["slug"] == default,
         "isLegacy" => model["status"] == "legacy",
         "capabilities" => manifest_profile(model)["capabilities"],
         "adapter" => get_in(manifest_profile(model), ["adapter", "claudeCode"])
@@ -2107,7 +2136,8 @@ defmodule HalC2.Claude.Provider do
         name = is_binary(model) && cli_name(model, instance)
 
         case match_manifest_entry(model) do
-          {:exact, entry} ->
+          {:exact, _entry} ->
+            entry = find(unsuffixed(String.trim(model)), instance)
             profile = manifest_profile(entry)
             adapter = get_in(profile, ["adapter", "claudeCode"]) || %{}
 
@@ -2225,7 +2255,7 @@ defmodule HalC2.Claude.Provider do
   def too_old(model, instance \\ "claudeAgent") do
     with false <- custom_alias?(model, instance),
          nil <- listed(model, instance),
-         %{} = entry <- find(model),
+         %{} = entry <- find(model, instance),
          nil <- cloud_name(entry, instance),
          min when is_binary(min) <- get_in(entry, ["adapter", "claudeCode", "minVersion"]),
          path when is_binary(path) <- executable(instance),
@@ -2265,6 +2295,37 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp find(_model), do: nil
+
+  # `find/1`, with a short name (`opus`) naming what instance `instance`'s Claude Code can
+  # run for it, as Claude Code's own short names do.
+  defp find(model, instance) do
+    entry = find(model)
+
+    if entry && bare(model) == short_name(entry),
+      do: runnable(entry, cli_version(instance)),
+      else: entry
+  end
+
+  # `entry`, or the newest model of its family the CLI at `version` can run (the catalog
+  # lists each family newest first) when it is too old for it. An unknown version is left
+  # to refuse the model itself.
+  defp runnable(entry, version) do
+    if entry == nil or runs?(entry, version) or Version.parse(version) == :error do
+      entry
+    else
+      family = short_name(entry)
+      older = &(short_name(&1) == family and runs?(&1, version))
+      Enum.find(catalog()["models"], entry, older)
+    end
+  end
+
+  # The name of a model's family, by which Claude Code takes its newest: `opus`.
+  defp short_name(%{"slug" => slug}) do
+    case Regex.run(~r/^claude-([a-z]+)-\d/, slug) do
+      [_, family] -> family
+      nil -> nil
+    end
+  end
 
   defp profile(model) do
     case catalog()["profiles"][model["profile"]] do

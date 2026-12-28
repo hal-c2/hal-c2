@@ -274,7 +274,6 @@ defmodule HalC2.ClaudeProviderTest do
     # Gated on a newer CLI than the fake's 2.1.0.
     refute "claude-opus-5-5" in manifest
     assert Provider.too_old("claude-opus-5-5") =~ "Claude Code v2.1.0 is too old"
-    assert %{model: "claude-opus-5[1m]"} = Provider.launch("opus", %{})
 
     # A CLI that answers without models (one too old to list them).
     :ok = Provider.load()
@@ -288,6 +287,62 @@ defmodule HalC2.ClaudeProviderTest do
     System.delete_env("FAKE_CLAUDE_MODELS")
     :ok = Provider.load()
     assert Enum.map(models(), & &1["slug"]) == manifest
+  end
+
+  test "without Claude Code's list, a short name runs the newest of its family the CLI can" do
+    on_exit(fn -> System.delete_env("FAKE_CLAUDE_VERSION") end)
+
+    for {version, runs} <- [
+          {"2.1.354", ~w(claude-opus-5-6 claude-sonnet-5-6 claude-fable-5-2 claude-haiku-5-5)},
+          {"2.1.353", ~w(claude-opus-5-5 claude-sonnet-5-5 claude-fable-5-2 claude-haiku-5-5)},
+          # What these versions ran before the short names moved on from 5.
+          {"2.1.257", ~w(claude-opus-5 claude-sonnet-5 claude-fable-5-1 claude-haiku-4-5)}
+        ] do
+      reset()
+      System.put_env("FAKE_CLAUDE_VERSION", version)
+      names = ~w(opus sonnet fable haiku)
+
+      for {name, slug} <- Enum.zip(names, runs) do
+        assert Provider.launch(name, %{}).model |> String.replace("[1m]", "") == slug
+        assert Provider.too_old(name) == nil
+        assert name in model(slug)["aliases"]
+      end
+
+      # Each short name is one model's, and a new thread has a default to start on.
+      aliases = Enum.flat_map(models(), & &1["aliases"])
+      assert Enum.sort(aliases -- (aliases -- names)) == Enum.sort(names)
+      assert [%{"slug" => slug}] = Enum.filter(models(), & &1["isDefault"])
+      assert slug == hd(runs)
+    end
+
+    # A model named in full is still refused, not swapped for an older one.
+    assert Provider.too_old("claude-opus-5-6") =~ "too old for Claude Opus 5.6"
+    assert Provider.launch("claude-opus-5-6", %{}).model == "claude-opus-5-6[1m]"
+  end
+
+  test "behind a custom endpoint, a short name hides only the model Claude Code runs for it" do
+    System.put_env("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317")
+    System.put_env("FAKE_CLAUDE_VERSION", "2.1.354")
+
+    on_exit(fn ->
+      System.delete_env("ANTHROPIC_BASE_URL")
+      System.delete_env("FAKE_CLAUDE_VERSION")
+    end)
+
+    for {resolved, hidden, shown} <- [
+          {"claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-6"},
+          {"claude-opus-5-5-20261107", "claude-opus-5-5", "claude-opus-5-6"},
+          {"claude-opus-5-6[1m]", "claude-opus-5-6", "claude-opus-5-5"},
+          {"my-opus", "my-opus", "claude-opus-5-6"}
+        ] do
+      reports([%{"value" => "opus", "displayName" => "Opus", "resolvedModel" => resolved}])
+      :ok = Provider.load()
+      refute model(hidden)
+      assert model(shown)
+      # The short name stays the listed row's.
+      assert [%{"slug" => "opus"}] =
+               Enum.filter(models(), &("opus" in [&1["slug"] | &1["aliases"]]))
+    end
   end
 
   test "a read that fails keeps the list read before", %{tmp_dir: dir} do
