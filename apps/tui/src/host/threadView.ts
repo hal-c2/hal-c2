@@ -58,6 +58,7 @@ import {
   buildTimelineState,
   checkpointDirPaths,
   EMPTY_TIMELINE_VIEW,
+  REST_OF_TURN_KEY,
   TIMELINE_WINDOW_SIZE,
   type CellPixels,
   type TimelineMark,
@@ -547,6 +548,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       detail,
       hasOlderTurns: page?.hasMore ?? false,
       loadingOlderTurns: page?.loadingOlder ?? false,
+      partialTurn: page?.partialTurn ?? null,
+      olderTurnsError: page?.error ?? null,
       unreachable: page?.unreachable ?? null,
       approvalCount: approvals.length,
       approvals,
@@ -847,6 +850,20 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     requestScroll("top");
   };
 
+  /** Loads the rest of the turn the loaded history starts inside. */
+  const loadRestOfTurn = () => {
+    if (detail && page?.partialTurn && !page.loadingOlder)
+      client.loadOlderThreadTurns(detail.id as never, "run");
+  };
+
+  /** Folds or opens a turn's work; opening one that is loaded in part loads the rest. */
+  const toggleFold = (id: string) => {
+    const showsRest = () => timeline?.items.some((row) => row.key === REST_OF_TURN_KEY) ?? false;
+    const before = showsRest();
+    setView({ expandedFolds: toggled(view.expandedFolds, id) });
+    if (!before && showsRest()) loadRestOfTurn();
+  };
+
   /** Back to the newest rows and the bottom, from wherever the window and scroll are. */
   const showEnd = () => {
     marked = null;
@@ -1026,9 +1043,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       detail.messages,
       detail.activities,
       detail.latestTurn ?? null,
+      page?.partialTurn ?? null,
     );
-    const inside = (row: TimelineRow) =>
-      row.kind === "turn-fold" ? row.hiddenRows : row.kind === "notice" ? [] : [row];
+    const inside = (row: TimelineRow): ReadonlyArray<FoldableRow> => {
+      if (row.kind === "turn-fold") return row.hiddenRows;
+      return row.kind === "message" || row.kind === "work" ? [row] : [];
+    };
     const index = rows.findLastIndex((row) => inside(row).some(holds));
     const row = rows[index];
     const held = row && inside(row).findLast(holds);
@@ -1068,7 +1088,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Once an older page lands, keep the window on the rows that arrived. */
   const settleOlderPage = () => {
-    if (!pendingOlder || !timeline) return;
+    // A request goes on for pages until a turn starts; the place is found once it is done.
+    if (!pendingOlder || !timeline || page?.loadingOlder) return;
     if (pendingOlder.detailId !== detail?.id) {
       pendingOlder = null;
     } else if (timeline.rowCount > pendingOlder.rowCount) {
@@ -1081,7 +1102,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       pendingOlder = null;
       setView({ windowEnd: end });
       requestScroll("top");
-    } else if (!page?.loadingOlder) {
+    } else {
       pendingOlder = null;
     }
   };
@@ -2228,7 +2249,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         toggleCommand(String(field(payload, "id")));
         return true;
       case "timeline.fold.toggle":
-        setView({ expandedFolds: toggled(view.expandedFolds, String(field(payload, "id"))) });
+        toggleFold(String(field(payload, "id")));
+        return true;
+      case "timeline.turn.load":
+        loadRestOfTurn();
         return true;
       case "timeline.error.dismiss":
       case "timeline.error.show": {

@@ -56,6 +56,7 @@ import {
   formatWorkingTimer,
   isWorking,
   MAX_VISIBLE_WORK_LOG_ENTRIES,
+  type PartialTurn,
   type TimelineRow,
   workingElapsedSeconds,
   workingStartedAt,
@@ -332,6 +333,9 @@ export interface TimelineInput {
   readonly detail: OrchestrationThread | null;
   readonly hasOlderTurns: boolean;
   readonly loadingOlderTurns: boolean;
+  /** The turn the loaded history starts inside, and why the rest of it last failed to load. */
+  readonly partialTurn?: PartialTurn | null;
+  readonly olderTurnsError?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
   readonly approvalCount: number;
@@ -554,6 +558,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       pending,
     ),
     detail.latestTurn ?? null,
+    input.partialTurn ?? null,
   );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
   const showingLatest = window.end === rows.length;
@@ -588,6 +593,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
     pendingApprovals: pending,
+    olderTurns: input.loadingOlderTurns ? "loading" : input.olderTurnsError ? "failed" : "idle",
   };
 
   const items: TimelineItem[] = [];
@@ -810,7 +816,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
       : null,
     items,
     showingLatest,
-    canLoadEarlier: window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns,
+    // The rest of a turn loads when its work is opened, not to fill the view.
+    canLoadEarlier:
+      window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns && !input.partialTurn,
     rowCount: rows.length,
     approvalRows: [...ctx.drawnApprovals],
     approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
@@ -1076,6 +1084,9 @@ function headerLine(
   );
 }
 
+/** The key of the row that stands for a turn's items that are not loaded. */
+export const REST_OF_TURN_KEY = "pager:turn";
+
 interface RowContext {
   readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
@@ -1085,6 +1096,8 @@ interface RowContext {
   readonly activeApprovalId: string | null;
   readonly answeringApprovals: ReadonlyMap<string, string>;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
+  /** Whether what comes before the loaded history is on its way, or did not arrive. */
+  readonly olderTurns: "idle" | "loading" | "failed";
   readonly palette: Palette;
   readonly width: number;
   readonly view: TimelineView;
@@ -1256,6 +1269,10 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
     return;
   }
+  if (row.kind === "missing") {
+    pushMissing(items, row.missing, ctx);
+    return;
+  }
   if (row.kind !== "turn-fold") {
     pushFoldable(items, row, ctx);
     return;
@@ -1278,7 +1295,25 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
   );
   // The work of a turn that starts open starts open too: it shows where the turn stopped.
   const settled = { startsOpen: ctx.openTurns.has(row.turnId) };
-  if (expanded) for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+  if (!expanded) return;
+  if (row.missing > 0) pushMissing(items, row.missing, ctx);
+  for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+}
+
+/** The items a turn ran before the loaded ones: how many, and the way to load them. */
+function pushMissing(items: TimelineItem[], missing: number, ctx: RowContext): void {
+  const what = `${missing} earlier item${missing === 1 ? "" : "s"} of this turn`;
+  const text =
+    ctx.olderTurns === "loading"
+      ? chunk(`▴ Loading ${what}…`, { fg: ctx.palette.dim })
+      : ctx.olderTurns === "failed"
+        ? chunk(`▴ Could not load ${what} · Retry`, { fg: ctx.palette.error })
+        : chunk(`▴ Load ${what}`, { fg: ctx.palette.dim });
+  items.push(
+    item(REST_OF_TURN_KEY, "pager", ctx.width, [line(styled(text), "timeline.turn.load")], {
+      marginBottom: 1,
+    }),
+  );
 }
 
 /** An extension's notification on its own: every line of it, wrapped under its mark. */

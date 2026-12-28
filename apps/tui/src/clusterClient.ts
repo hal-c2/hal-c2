@@ -389,7 +389,8 @@ export function makeClusterClient(
       if (found === "open" && members.has(environmentId)) foundOn.set(threadId, environmentId);
       return found;
     },
-    loadOlderThreadTurns: (threadId) => clientForThread(threadId).loadOlderThreadTurns(threadId),
+    loadOlderThreadTurns: (threadId, goal) =>
+      clientForThread(threadId).loadOlderThreadTurns(threadId, goal),
     peekThread: (threadId) => {
       const client = clientForThread(threadId);
       const thread = client.peekThread(threadId);
