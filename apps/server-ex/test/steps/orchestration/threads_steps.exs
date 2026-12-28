@@ -1579,7 +1579,7 @@ defmodule HalC2.Steps.Orchestration.Threads do
       |> World.client()
       |> Mc.rpc(context.mc.environment, rpc, "orchestration.dispatchCommand", user)
 
-    :ok = WsClient.await_mailbox(stream, 1)
+    :ok = WsClient.await_calls(stream, 1)
 
     # As `hal_c2_thread_send` dispatches it, without what the tool reads of the thread first:
     # one thing asked on the user's side then lets this one past.
@@ -1589,7 +1589,7 @@ defmodule HalC2.Steps.Orchestration.Threads do
       |> Map.merge(%{"createdBy" => "agent", "creationSource" => "mcp"})
 
     sending = Task.async(fn -> HalC2.Orchestration.dispatch(agent) end)
-    :ok = WsClient.await_mailbox(stream, 2)
+    :ok = WsClient.await_calls(stream, 2)
 
     context
     |> World.put_client(client)
