@@ -49,6 +49,24 @@ describe("fileSpaceDrafts", () => {
     expect(NodeFS.readdirSync(dir)).toHaveLength(1);
   });
 
+  test("a draft that does not say what was there before it is a draft still", () => {
+    const dir = folder();
+    const store = fileSpaceDrafts(dir);
+    const before = { text: "added", ids: ["b1"] };
+    const added = { ...draft("added"), before };
+    store.save(added);
+    const broken = [null, "b1", [], { text: "x" }, { text: "x", ids: "b1" }, { text: 1, ids: [] }];
+    for (const [index, odd] of [...broken, { text: "x", ids: [1] }].entries()) {
+      const id = spaceDraftId(20 + index);
+      const file = { ...draft(`broken ${index}`), id, before: odd };
+      NodeFS.writeFileSync(NodePath.join(dir, `${id}.json`), JSON.stringify(file));
+    }
+    const rest = store.list().filter((one) => one.text !== "added");
+    expect(store.list().find((one) => one.text === "added")!.before).toEqual(before);
+    expect(rest).toHaveLength(7);
+    expect(rest.map((one) => one.before)).toEqual(rest.map(() => undefined));
+  });
+
   test("a file that is no draft is passed over, and an id is never a path", () => {
     const dir = folder();
     const store = fileSpaceDrafts(dir);

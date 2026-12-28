@@ -1,6 +1,7 @@
 import {
   type SpaceBlock,
   type SpaceBlockKind,
+  type SpaceComment,
   type SpaceSlide,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -27,7 +28,8 @@ export type SpaceField =
   | { readonly type: "block"; readonly kind: SpaceBlockKind; readonly depth: number }
   | { readonly type: "title" | "body"; readonly was: string }
   /** A new slide's title, or the body of one that was deleted meanwhile. */
-  | { readonly type: "slide"; readonly part: "title" | "body" };
+  | { readonly type: "slide"; readonly part: "title" | "body" }
+  | { readonly type: "comment" };
 
 const FIELDS: ReadonlyArray<string> = [
   "text",
@@ -37,6 +39,7 @@ const FIELDS: ReadonlyArray<string> = [
   "title",
   "body",
   "slide",
+  "comment",
 ] satisfies ReadonlyArray<SpaceField["type"]>;
 
 export const isSpaceField = (field: unknown): field is SpaceField =>
@@ -93,6 +96,7 @@ export function fieldChange(
       return { method: WS_METHODS.spaceSlideUpdate, input: { [field.type]: text } };
     case "block":
     case "slide":
+    case "comment":
       return "This is added, not changed.";
   }
 }
@@ -118,4 +122,26 @@ export function hasLanded(
     default:
       return false;
   }
+}
+
+/**
+ * Whether `thing` is what adding `text`, typed in `field`, makes. The MC stores the words of a
+ * new block, slide or comment as they are sent, so they are compared as they are.
+ */
+export function looksAdded(
+  field: SpaceField,
+  text: string,
+  thing: SpaceBlock | SpaceSlide | SpaceComment,
+): boolean {
+  if ("deckId" in thing) {
+    const part = field.type === "slide" ? field.part : field.type;
+    return (
+      thing.title === (part === "title" ? text : "") && thing.body === (part === "body" ? text : "")
+    );
+  }
+  if ("kind" in thing) {
+    const kind = field.type === "text" || field.type === "block" ? field.kind : null;
+    return thing.kind === kind && thing.text === text;
+  }
+  return field.type === "comment" && thing.body === text;
 }

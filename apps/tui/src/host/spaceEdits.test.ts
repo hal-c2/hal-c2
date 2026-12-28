@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import type { SpaceBlock } from "@hal-c2/contracts";
+import type { SpaceBlock, SpaceComment, SpaceSlide } from "@hal-c2/contracts";
 
 import { MAX_SPACE_DRAFTS, type SpaceDraftStore } from "./spaceDraftStore.ts";
-import { createSpaceEdits, type SpaceDraft, type SpaceTyped } from "./spaceEdits.ts";
+import {
+  createSpaceEdits,
+  type SpaceDraft,
+  type SpaceSaving,
+  type SpaceTyped,
+} from "./spaceEdits.ts";
 
-const block = (fields: Partial<SpaceBlock> = {}) =>
+const block = (fields: Partial<Omit<SpaceBlock, "id">> & { readonly id?: string } = {}) =>
   ({
     id: "b1",
     pageId: "p1",
@@ -39,6 +44,9 @@ function setup(store?: SpaceDraftStore) {
     fail: (why: string) => void;
   }> = [];
   const said: string[] = [];
+  // What the page has, as far as this client knows, and the adds sent to it.
+  const page = { things: [] as Array<SpaceBlock | SpaceSlide | SpaceComment> | undefined };
+  const adds: Array<{ land: () => void; fail: (why: string) => void }> = [];
   const edits = createSpaceEdits({
     call: (_machine, _method, payload) => {
       const input = payload as Record<string, unknown>;
@@ -57,6 +65,7 @@ function setup(store?: SpaceDraftStore) {
       return reply.promise;
     },
     stored: (id) => stored.get(id),
+    things: () => page.things,
     space: () => ({ machineId: "m1", spaceId: "s1" }),
     store,
     nowMs: () => 1_000,
@@ -77,9 +86,15 @@ function setup(store?: SpaceDraftStore) {
     ...fields,
   });
   const write = (draft: SpaceTyped) => edits.save(draft, block());
+  const add = (draft: SpaceSaving) =>
+    edits.add(draft, () => {
+      const reply = Promise.withResolvers<void>();
+      adds.push({ land: reply.resolve, fail: (why) => reply.reject(new Error(why)) });
+      return reply.promise;
+    });
   const drafts = () => edits.drafts("m1", "s1");
   const kept = () => drafts().map((draft) => draft.text);
-  return { edits, stored, sent, said, deeper, typed, write, drafts, kept };
+  return { edits, stored, sent, said, page, adds, deeper, typed, write, add, drafts, kept };
 }
 const settle = async () => {
   for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
@@ -198,6 +213,168 @@ describe("typed text the MC refused", () => {
     await settle();
     stored.set("b1", block({ conflict: { text: "Yours" } } as unknown as Partial<SpaceBlock>));
     expect(kept()).toEqual([]);
+  });
+});
+
+const LOST = "The connection to the MC was lost.";
+const slide = (id: string, title: string, body = "") =>
+  ({ id, deckId: "p1", title, body }) as SpaceSlide;
+
+// What each way of adding text makes, and things close to it that it does not.
+const ADDS: ReadonlyArray<{
+  name: string;
+  field: SpaceTyped["field"];
+  made: (id: string) => SpaceBlock | SpaceSlide | SpaceComment;
+  others: ReadonlyArray<SpaceBlock | SpaceSlide | SpaceComment>;
+}> = [
+  {
+    name: "a new block",
+    field: { type: "block", kind: "bullet", depth: 0 },
+    made: (id) => block({ id, text: "Mine" }),
+    others: [
+      block({ id: "o1", text: "Mine", kind: "paragraph" }),
+      block({ id: "o2", text: "Mine " }),
+      { id: "o3", body: "Mine" } as SpaceComment,
+    ],
+  },
+  {
+    name: "the words of a block that is gone",
+    field: { type: "text", kind: "code", baseRevision: 1, baseText: "Ship" },
+    made: (id) => block({ id, text: "Mine", kind: "code" }),
+    others: [block({ id: "o1", text: "Mine" })],
+  },
+  {
+    name: "a new slide",
+    field: { type: "slide", part: "title" },
+    made: (id) => slide(id, "Mine"),
+    others: [slide("o1", "", "Mine"), slide("o2", "Mine", "More")],
+  },
+  {
+    name: "the body of a slide that is gone",
+    field: { type: "body", was: "Hello" },
+    made: (id) => slide(id, "", "Mine"),
+    others: [slide("o1", "Mine"), slide("o2", "Plan", "Mine")],
+  },
+  {
+    name: "a comment",
+    field: { type: "comment" },
+    made: (id) => ({ id, body: "Mine" }) as SpaceComment,
+    others: [block({ id: "o1", text: "Mine" }), { id: "o2", body: "Mine too" } as SpaceComment],
+  },
+];
+
+for (const { name, field, made, others } of ADDS) {
+  describe(`${name}, whose answer was lost`, () => {
+    const lost = async (store?: SpaceDraftStore, there: ReturnType<typeof made>[] = []) => {
+      const t = setup(store);
+      t.page.things = there;
+      t.add(t.typed("Mine", { blockId: null, field }));
+      t.adds[0]!.fail(LOST);
+      await settle();
+      return t;
+    };
+
+    test("is offered until it shows up on the page", async () => {
+      const t = await lost();
+      expect(t.kept()).toEqual(["Mine"]);
+      t.page.things = [...others];
+      expect(t.kept()).toEqual(["Mine"]);
+      t.page.things = [...others, made("new")];
+      expect(t.kept()).toEqual([]);
+    });
+
+    test("goes too when it shows up for the next client", async () => {
+      const { store } = device();
+      await lost(store);
+      const next = setup(store);
+      // The page is not read yet.
+      next.page.things = undefined;
+      expect(next.kept()).toEqual(["Mine"]);
+      next.page.things = [made("new")];
+      expect(next.kept()).toEqual([]);
+      expect(store.list()).toEqual([]);
+    });
+
+    test("goes when the client closed before any answer", async () => {
+      const { store } = device();
+      const t = setup(store);
+      t.add(t.typed("Mine", { blockId: null, field }));
+      const next = setup(store);
+      next.page.things = [made("new")];
+      expect(next.kept()).toEqual([]);
+    });
+
+    test("is not taken for one that was there before", async () => {
+      const { store } = device();
+      const t = await lost(store, [made("old")]);
+      expect(t.kept()).toEqual(["Mine"]);
+      const next = setup(store);
+      next.page.things = [made("old")];
+      expect(next.kept()).toEqual(["Mine"]);
+      next.page.things = [made("old"), made("new")];
+      expect(next.kept()).toEqual([]);
+    });
+
+    test("is not added again when it shows up while it is open", async () => {
+      const t = await lost();
+      const [draft] = t.drafts();
+      t.page.things = [made("new")];
+      t.add(draft!);
+      expect(t.adds).toHaveLength(1);
+      expect(t.kept()).toEqual([]);
+    });
+
+    test("tried again, is still told by what was there the first time", async () => {
+      const t = await lost();
+      t.add(t.drafts()[0]!);
+      // The first one shows up only now.
+      t.page.things = [made("new")];
+      t.adds[1]!.fail(LOST);
+      await settle();
+      expect(t.kept()).toEqual([]);
+    });
+
+    test("tried again with other words, is told by what is there then", async () => {
+      const t = setup();
+      t.add(t.typed("Yours", { blockId: null, field }));
+      t.adds[0]!.fail(LOST);
+      await settle();
+      t.page.things = [made("theirs")];
+      t.add({ ...t.drafts()[0]!, text: "Mine" });
+      t.adds[1]!.fail(LOST);
+      await settle();
+      expect(t.kept()).toEqual(["Mine"]);
+      t.page.things = [made("theirs"), made("new")];
+      expect(t.kept()).toEqual([]);
+    });
+  });
+}
+
+describe("text added", () => {
+  const field = { type: "block", kind: "bullet", depth: 0 } as const;
+
+  test("that the MC refused stays offered", async () => {
+    const { store } = device();
+    const t = setup(store);
+    t.page.things = [block()];
+    t.add(t.typed("Mine", { field }));
+    t.adds[0]!.fail("refused");
+    await settle();
+    expect(t.kept()).toEqual(["Mine"]);
+    expect(t.said).toEqual(["refused"]);
+    const next = setup(store);
+    next.page.things = [block()];
+    expect(next.kept()).toEqual(["Mine"]);
+  });
+
+  test("on a page this client can't see is offered, whatever turns up there", async () => {
+    const t = setup();
+    t.page.things = undefined;
+    t.add(t.typed("Mine", { field }));
+    t.adds[0]!.fail(LOST);
+    await settle();
+    t.page.things = [block({ id: "new", text: "Mine" })];
+    expect(t.kept()).toEqual(["Mine"]);
   });
 });
 

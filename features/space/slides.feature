@@ -162,6 +162,14 @@ Feature: Slide decks in a Space
       When the user saves the unsaved text "Up to ten" of "Pitch"
       Then the slide "One" shows the line "Up to ten"
 
+    Scenario: A slide the MC added though its answer was lost is not offered again
+      Given the MC's answer to a new slide is lost
+      When the user adds the slide "Two" to "Pitch"
+      Then the slides of "Pitch" are "One, Two"
+      And the deck "Pitch" offers no unsaved text
+      When the client starts again
+      Then the deck "Pitch" offers no unsaved text
+
   @desktop
   Rule: Writing a deck's title in place
 

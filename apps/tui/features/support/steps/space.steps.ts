@@ -2699,6 +2699,20 @@ step("the MC refuses changes to slides", async (ctx: SpaceWorld) => {
       : taken(method, ...rest)) as TuiClient["mcCall"]);
 });
 
+step("the MC's answer to a new slide is lost", async (ctx: SpaceWorld) => {
+  await start(ctx);
+  const taken = ctx.fake!.override("mcCall", ((method, ...rest) => {
+    const answer = taken(method, ...rest);
+    if (method !== "space.slide.insert") return answer;
+    return answer.then(() => Promise.reject(new Error("The connection to the MC was lost.")));
+  }) as TuiClient["mcCall"]);
+});
+
+step("the deck {string} offers no unsaved text", async (ctx: SpaceWorld, deck: string) => {
+  await openDeck(ctx, deck);
+  expect(pane(ctx).rows.filter((row) => row.kind === "draft")).toEqual([]);
+});
+
 const unsavedRow = async (ctx: SpaceWorld, deck: string, text: string) => {
   await openDeck(ctx, deck);
   const row = pane(ctx).rows.find((entry) => entry.kind === "draft" && entry.text.includes(text));

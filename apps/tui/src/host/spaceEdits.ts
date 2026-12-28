@@ -1,7 +1,7 @@
-import type { SpaceBlock, SpaceSlide } from "@hal-c2/contracts";
+import type { SpaceBlock, SpaceComment, SpaceSlide } from "@hal-c2/contracts";
 
 import { MAX_SPACE_DRAFTS, spaceDraftId, type SpaceDraftStore } from "./spaceDraftStore.ts";
-import { fieldChange, hasLanded, type SpaceField } from "./spaceFields.ts";
+import { fieldChange, hasLanded, looksAdded, type SpaceField } from "./spaceFields.ts";
 
 /** Text typed for a page or a deck: what is needed to save it, and to ask for it again. */
 export interface SpaceTyped {
@@ -19,10 +19,15 @@ export interface SpaceTyped {
 /** What the user typed that the MC did not take, kept until it is saved or dropped. */
 export interface SpaceDraft extends SpaceTyped {
   readonly id: string;
+  /**
+   * Once `text` was sent as something new: what the page or deck already had that looks the
+   * same. Anything else there that does is that text, landed.
+   */
+  readonly before?: { readonly text: string; readonly ids: ReadonlyArray<string> } | undefined;
 }
 
 /** Typed text on its way: with `id`, the draft that was opened again, which it replaces. */
-export type SpaceSaving = SpaceTyped & { readonly id?: string };
+export type SpaceSaving = SpaceTyped & Partial<Pick<SpaceDraft, "id" | "before">>;
 
 /** One change to a block or slide, or why there is none to make. */
 export type SpaceBlockChange = { readonly method: string; readonly input: object } | string;
@@ -46,7 +51,10 @@ export interface SpaceEdits {
   ) => Promise<boolean>;
   /** Saves typed text in the block or slide it was typed for, `shown` when it opened. */
   readonly save: (typed: SpaceSaving, shown: SpacePart | undefined) => void;
-  /** Saves typed text in a block or slide of its own: `add` rejects when there is none. */
+  /**
+   * Saves typed text as something new: `add` rejects when it was not made, and is not asked
+   * again for a text that turned out to have landed.
+   */
   readonly add: (typed: SpaceSaving, add: () => Promise<unknown>) => void;
   /** A block or slide as last stored or answered, whichever is newer. */
   readonly latest: <T extends SpacePart>(part: T) => T;
@@ -69,6 +77,8 @@ export function createSpaceEdits(options: {
   readonly call: (machineId: string | null, method: string, payload: unknown) => Promise<unknown>;
   /** The block or slide as the open Space's stream holds it; undefined when it has none. */
   readonly stored: (id: string) => SpacePart | undefined;
+  /** What is on the page or deck `typed` is for; undefined while this client can't tell. */
+  readonly things: (typed: SpaceTyped) => ReadonlyArray<SpacePart | SpaceComment> | undefined;
   /** The open Space, whose blocks `change` changes. */
   readonly space: () => { readonly machineId: string | null; readonly spaceId: string | null };
   /** Where typed text outlives the client; without it, it is kept in memory. */
@@ -131,6 +141,19 @@ export function createSpaceEdits(options: {
       options.refused([why, ...(unkept ? [`${LOST}: ${unkept}`] : []), ...makeRoom()].join(" "));
       options.changed();
     });
+  };
+
+  /** The ids of what is there that looks like `typed` added. */
+  const alike = (typed: SpaceTyped): string[] | undefined =>
+    options
+      .things(typed)
+      ?.filter((thing) => looksAdded(typed.field, typed.text, thing))
+      .map((thing) => thing.id);
+  /** Whether what was sent as something new is there, though its answer never came. */
+  const arrived = (draft: SpaceSaving): boolean => {
+    const { before } = draft;
+    if (before?.text !== draft.text) return false;
+    return alike(draft)?.some((id) => !before.ids.includes(id)) ?? false;
   };
 
   /** The stash's limit: the oldest drafts of this device make room. */
@@ -206,13 +229,23 @@ export function createSpaceEdits(options: {
         }),
       );
     },
-    add: (saving, add) =>
-      send(saving, () =>
+    add: (saving, add) => {
+      const { id, text } = saving;
+      if (id !== undefined && arrived(saving)) {
+        forget(id);
+        options.changed();
+        return;
+      }
+      // The same text again keeps what was there before it was first sent.
+      const ids = alike(saving);
+      const before = saving.before?.text === text ? saving.before : ids && { text, ids };
+      send({ ...saving, before }, () =>
         add().then(
           () => null,
           (error: unknown) => options.reason(error),
         ),
-      ),
+      );
+    },
     latest,
     drop: (id) => {
       forget(id);
@@ -226,7 +259,7 @@ export function createSpaceEdits(options: {
           continue;
         }
         const now = draft.blockId === null ? undefined : options.stored(draft.blockId);
-        if (hasLanded(draft.field, draft.text, now)) forget(draft.id);
+        if (hasLanded(draft.field, draft.text, now) || arrived(draft)) forget(draft.id);
         else here.push(draft);
       }
       return here.toSorted((a, b) => (a.id < b.id ? -1 : 1));

@@ -648,6 +648,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const edits = createSpaceEdits({
     call: (_machine, method, payload) => call(method, payload),
     stored: partById,
+    things: (typed) => {
+      if (spaceId !== typed.spaceId || !space.ready) return undefined;
+      const { pageId: at } = typed;
+      return [...blocksOf(at), ...slidesOf(at), ...commentsOf(at)];
+    },
     space: () => ({ machineId: machine(), spaceId }),
     store: options.drafts,
     nowMs: options.nowMs ?? Date.now,
@@ -2967,7 +2972,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /** How a field is asked for. */
-  const fieldSpec = (field: SpaceField): Pick<AskSpec, "label" | "placeholder"> => {
+  const fieldSpec = ({ field, blockId }: SpaceSaving): Pick<AskSpec, "label" | "placeholder"> => {
     switch (field.type) {
       case "text":
         return { label: escapesLines(field) ? "edit Markdown, \\n for a new line" : "edit block" };
@@ -2987,6 +2992,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         return { label: "slide body, \\n for a new line" };
       case "body":
         return { label: "slide body, \\n for a new line" };
+      case "comment":
+        return {
+          label: blockId === null ? "comment on the page" : "comment",
+          placeholder: "what to say",
+        };
     }
   };
 
@@ -2997,7 +3007,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const askField = (typed: SpaceSaving, shown?: SpacePart, then?: () => void) => {
     const escaped = escapesLines(typed.field);
     options.ask({
-      ...fieldSpec(typed.field),
+      ...fieldSpec(typed),
       value: escaped ? bodyToField(typed.text) : typed.text,
       // As written, spaces and all: a source line's indent is part of its Markdown.
       untrimmed: escaped,
@@ -3036,6 +3046,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       edits.add(typed, () => placeSlide(typed, field.part));
     } else if ((field.type === "title" || field.type === "body") && gone && id !== undefined) {
       edits.add(typed, () => placeSlide(typed, field.type));
+    } else if (field.type === "comment") {
+      const at = { spaceId: typed.spaceId, pageId: typed.pageId, blockId: gone ? null : blockId };
+      const add = () => call(WS_METHODS.spaceCommentAdd, { ...at, body: text });
+      // The MC refuses a blank one, which is nothing to keep.
+      if (text === "") add().catch((error) => options.status(refusalText(error), "error"));
+      else edits.add(typed, add);
     } else edits.save(typed, shown);
   };
 
@@ -3588,13 +3604,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const page = pageId;
     if (view !== "page" || page === null) return;
     const blockId = anchorBlock();
-    options.ask({
-      label: blockId === null ? "comment on the page" : "comment",
-      placeholder: "what to say",
-      onSubmit: (body) => {
-        void send(WS_METHODS.spaceCommentAdd, { spaceId, pageId: page, blockId, body });
-      },
-    });
+    askField({ ...typedIn(spaceId ?? "", page, blockId), field: { type: "comment" }, text: "" });
   };
 
   const moveEntry = () => {

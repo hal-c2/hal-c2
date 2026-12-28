@@ -2172,6 +2172,76 @@ describe("a page's blocks", () => {
     expect(t.texts("draft")).toEqual([]);
   });
 
+  test("a slide whose answer was lost goes from what is not saved once the deck has it", async () => {
+    const t = inDeck();
+    t.select("slide:b");
+    t.controller.dispatch("space.new", {});
+    t.asks.at(-1)!.onSubmit("Costs");
+    t.refuse("space.slide.insert", lost);
+    await settle();
+    expect(t.texts("draft")).toHaveLength(1);
+    const { key } = t.view().rows.find((row) => row.kind === "draft")!;
+    t.select(key);
+    t.controller.dispatch("space.activate", {});
+    t.send("space:s1", events([11, "slide", "c", { s: slide("c", "Costs", "c")[2] }]));
+    expect(t.texts("draft")).toEqual([]);
+    // The prompt was still open on it.
+    t.asks.at(-1)!.onSubmit("Costs");
+    expect(input(t, "space.slide.insert")).toHaveLength(1);
+  });
+
+  test("a block whose answer was lost goes from what is not saved once the page has it", async () => {
+    const t = inResearch([
+      page("p1", "Roadmap"),
+      kinded("one", "a", { kind: "bullet", text: "One" }),
+    ]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.select("block:one");
+    t.controller.dispatch("space.edit", {});
+    t.send("space:s1", events([11, "block", "one", { d: true }]));
+    t.asks.at(-1)!.onSubmit("Mine");
+    t.refuse("space.block.insert", lost);
+    await settle();
+    expect(t.texts("draft")).toHaveLength(1);
+    const [, , added] = kinded("two", "a", { kind: "bullet", text: "Mine" });
+    t.send("space:s1", events([12, "block", "two", { s: added }]));
+    expect(t.texts("draft")).toEqual([]);
+  });
+
+  test("a refused comment is offered under its block, and said about the page once that is gone", async () => {
+    const t = inResearch([page("p1", "Roadmap"), kinded("one", "a", { text: "One" })]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.select("block:one");
+    t.controller.dispatch("space.comment", {});
+    expect(t.asks.at(-1)!.label).toBe("comment");
+    t.asks.at(-1)!.onSubmit("Which week?");
+    t.refuse("space.comment.add", new Error("refused"));
+    await settle();
+    expect(t.texts("draft")[0]).toEndWith("Which week?");
+    t.send("space:s1", events([11, "block", "one", { d: true }]));
+    t.select(t.view().rows.find((row) => row.kind === "draft")!.key);
+    t.controller.dispatch("space.activate", {});
+    expect(t.asks.at(-1)!.value).toBe("Which week?");
+    t.asks.at(-1)!.onSubmit("Which week?");
+    const said = { spaceId: "s1", pageId: "p1", body: "Which week?" };
+    expect(input(t, "space.comment.add")).toEqual([
+      { ...said, blockId: "one" },
+      { ...said, blockId: null },
+    ]);
+    t.reply("space.comment.add", {});
+    await settle();
+    expect(t.texts("draft")).toEqual([]);
+    // Nothing was typed, so there is nothing to keep.
+    t.controller.dispatch("space.comment", {});
+    t.asks.at(-1)!.onSubmit("");
+    t.refuse("space.comment.add", new Error("A comment needs a body."));
+    await settle();
+    expect(t.statuses.at(-1)).toBe("A comment needs a body.");
+    expect(t.texts("draft")).toEqual([]);
+  });
+
   test("a new slide the MC refuses keeps its title", async () => {
     const t = inDeck();
     t.select("slide:a");

@@ -29,6 +29,15 @@ export function spaceDraftId(nowMs: number): string {
   return `${String(nowMs).padStart(15, "0")}-${order}-${apart}`;
 }
 
+/** What a draft says was there before it was sent, or nothing when that is not whole. */
+function beforeOf({ before }: SpaceDraft): SpaceDraft["before"] {
+  const whole =
+    typeof before?.text === "string" &&
+    Array.isArray(before.ids) &&
+    before.ids.every((id) => typeof id === "string");
+  return whole ? before : undefined;
+}
+
 /** A file for each draft, so what one client saves or drops leaves the others' alone. */
 export function fileSpaceDrafts(
   dir: string,
@@ -42,7 +51,7 @@ export function fileSpaceDrafts(
       const whole = [draft.text, draft.machineId, draft.spaceId, draft.pageId].every(
         (part) => typeof part === "string",
       );
-      return whole && isSpaceField(draft.field) ? [{ ...draft, id }] : [];
+      return whole && isSpaceField(draft.field) ? [{ ...draft, id, before: beforeOf(draft) }] : [];
     } catch {
       // Saved or dropped by another client since the folder was read.
       return [];
