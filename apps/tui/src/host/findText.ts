@@ -113,7 +113,7 @@ export function findMatch(
 let drawn: {
   readonly text: string;
   readonly width: number;
-  readonly rows: Pick<LineInfo, "lineSources" | "lineStartCols">;
+  readonly rows: LineInfo | null;
 } | null = null;
 
 /** The row a place in `lines` is on when they are drawn `width` cells wide, from 0. */
@@ -127,6 +127,7 @@ export function wrappedRow(
   if (drawn?.text !== text || drawn.width !== width) {
     drawn = { text, width, rows: wrap(text, width) };
   }
+  if (drawn.rows === null) return line;
   const { lineSources, lineStartCols } = drawn.rows;
   const column = Bun.stringWidth(lines[line]!.slice(0, at));
   const first = lineSources.indexOf(line);
@@ -136,16 +137,21 @@ export function wrappedRow(
   return Math.max(0, row);
 }
 
-function wrap(text: string, width: number): LineInfo {
-  const buffer = TextBuffer.create("unicode");
-  const view = TextBufferView.create(buffer);
+/** Null when a timeline of many thousand lines holds every native buffer there is. */
+function wrap(text: string, width: number): LineInfo | null {
+  let buffer: TextBuffer | null = null;
+  let view: TextBufferView | null = null;
   try {
+    buffer = TextBuffer.create("unicode");
+    view = TextBufferView.create(buffer);
     buffer.setText(text);
     view.setWrapMode("word");
     view.setWrapWidth(Math.max(1, width));
     return view.lineInfo;
+  } catch {
+    return null;
   } finally {
-    view.destroy();
-    buffer.destroy();
+    view?.destroy();
+    buffer?.destroy();
   }
 }

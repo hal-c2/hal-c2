@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
+import { TextBuffer } from "@opentui/core";
+
 import { findAll, findMatch, wrappedRow } from "./findText.ts";
 
 const found = (text: string, query: string) => {
@@ -74,5 +76,17 @@ describe("wrappedRow", () => {
     // A wide character is two cells.
     expect(wrappedRow(["日本 日本 x"], { line: 0, at: 6 }, 10)).toBe(1);
     expect(wrappedRow(["", "", "x"], { line: 2, at: 0 }, 8)).toBe(2);
+  });
+
+  it("counts unwrapped lines when a very long timeline holds every native buffer", () => {
+    const held: TextBuffer[] = [];
+    try {
+      expect(() => {
+        for (;;) held.push(TextBuffer.create("unicode"));
+      }).toThrow("Failed to create TextBuffer");
+      expect(wrappedRow(["one two three", "five"], { line: 1, at: 0 }, 8)).toBe(1);
+    } finally {
+      for (const buffer of held) buffer.destroy();
+    }
   });
 });
