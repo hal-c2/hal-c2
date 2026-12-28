@@ -7,6 +7,7 @@ import {
   replyParts,
   locateCitation,
   splitCitations,
+  writtenOut,
 } from "./citation.ts";
 import { findQuote, highlightSpan, markdownLines, plainText } from "./host/styledText.ts";
 import { THEME } from "./theme.ts";
@@ -118,5 +119,25 @@ describe("a sent message's quotes", () => {
     expect(marked("done\nopen")).toBe("done - [ ] open");
     expect(marked("a\nb\n1\n2")).toBe("a b 1 2");
     expect(marked("first item\none")).toBeNull();
+  });
+});
+
+describe("writtenOut", () => {
+  const reply = "Tax is per line.\nThen it is added.";
+  const where = { environmentId: "e", threadId: "t", messageId: "m" };
+  const link = (comment?: string) =>
+    formatAssistantCitationLink({
+      ...citationOf(where, reply, { text: reply, start: 0, end: reply.length } as never),
+      ...(comment ? { comment } : {}),
+    });
+
+  it("writes each quote once after the words, with its comment under it", () => {
+    expect(writtenOut(`Look\n\n${link("why?")}\n\n${link()}`)).toBe(
+      "Look\n\n> Tax is per line.\n> Then it is added.\n\nwhy?\n\n> Tax is per line.\n> Then it is added.",
+    );
+  });
+
+  it("leaves a message without quotes as it is", () => {
+    expect(writtenOut(" Look \n")).toBe(" Look \n");
   });
 });
