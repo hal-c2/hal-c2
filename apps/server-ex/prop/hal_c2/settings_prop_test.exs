@@ -1170,7 +1170,7 @@ defmodule HalC2.SettingsPropTest do
 
     if state.file == :garbage or locked_changed(state, call) != [],
       do: state,
-      else: accepted(state, own(state, doc))
+      else: accepted(state, own(state, doc, call))
   end
 
   # A file the user left unreadable is not written over: every save is refused until
@@ -1550,8 +1550,9 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # What the user has once `doc`, made from what the policy showed, is saved: whatever was
-  # locked is as they had it, and a default they left alone is still not their choice.
-  defp own(state, doc) do
+  # locked is as they had it, and a default they left alone is still not their choice. One
+  # they set to a retired value is, though what it is kept as may be the default.
+  defp own(state, doc, call) do
     for {key, {value, locked?}} <- state.policy, reduce: doc do
       doc when locked? ->
         entries =
@@ -1563,10 +1564,18 @@ defmodule HalC2.SettingsPropTest do
         if entries == %{}, do: doc, else: Map.put(doc, "projectSettingsOverrides", entries)
 
       doc ->
-        chosen? = doc[key] != value or Map.has_key?(state.doc, key)
+        chosen? = doc[key] != value or Map.has_key?(state.doc, key) or retired?(key, call)
         if chosen?, do: doc, else: Map.delete(doc, key)
     end
   end
+
+  defp retired?(
+         "responseStreamingMode",
+         {:call, _, _put, [%{"responseStreamingMode" => "token"}]}
+       ),
+       do: true
+
+  defp retired?(_key, _call), do: false
 
   defp restore(doc, from, key) do
     case from do
