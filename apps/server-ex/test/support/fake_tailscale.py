@@ -6,11 +6,13 @@ named by FAKE_TAILSCALE_STATE:
     {"self": {"DNSName": "box.tail.ts.net.", "TailscaleIPs": [...]},
      "peers": {"key": {"Online": true, "TailscaleIPs": [...]}},
      "serve": {"box.tail.ts.net:443": "http://127.0.0.1:3780"},
-     "tun": false, "summary_bytes": 0, "serve_hangs": false}
+     "tun": false, "summary_bytes": 0, "serve_hangs": false, "loopback_only": false}
 
 `tun` is what `status --json` says of the daemon's own network interface, which it leaves
-out without one here. Each call's arguments are added to the state file's `.calls`. `summary_bytes` more are written to standard output by a `serve` that
-worked; with `serve_hangs` it makes the mapping and never ends.
+out without one here. `summary_bytes` more are written to standard output by a `serve` that
+worked; with `serve_hangs` it makes the mapping and never ends. With `loopback_only` it
+refuses any other target, as the macOS apps do. Each call's arguments are a line of
+`<state file>.calls`.
 """
 import json, os, signal, sys
 
@@ -33,6 +35,11 @@ elif args == ["serve", "status", "--json"]:
 elif args[:1] == ["serve"]:
     port = next(a.split("=", 1)[1] for a in args if a.startswith("--https="))
     rest = [a for a in args[1:] if not a.startswith("--")]
+    if rest != ["off"] and state.get("loopback_only") and "//127.0.0.1:" not in rest[0]:
+        sys.stderr.write(
+            "Warning: the MacOS extension doesn't support connecting to remote destinations from non-default route\n"
+        )
+        sys.exit(1)
     serve = state.setdefault("serve", {})
     if rest == ["off"]:
         serve.pop(f"{name}:{port}", None)

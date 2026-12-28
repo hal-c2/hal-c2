@@ -48,7 +48,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.ModelOptions
   alias HalC2.Acp.OpenCode
-  alias HalC2.Acp.{OwnTools, Progress, PromptErrors, SessionOpening, SessionSignIn}
+  alias HalC2.Acp.{OwnTools, Progress, PromptErrors, PromptUsage, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
   @state_version 29
@@ -1887,16 +1887,21 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp prompt_usage(state, _result), do: state
 
-  # What an OpenCode turn used, with how much of the turn that counts. Subagents, this
-  # turn's and those still working from an earlier one, are named but not counted.
+  # What an OpenCode or a registry agent's turn used, with how much of the turn that
+  # counts. Subagents, this turn's and those still working from an earlier one, are named
+  # but not counted.
   defp turn_usage(%{turn: %{ids: ids}} = state, result, status) do
-    if HalC2.Acp.driver(state.agent) == "opencode" do
-      reported = with {:ok, %{"usage" => usage}} <- result, do: usage
+    reported = with {:ok, %{"usage" => usage}} <- result, do: usage
 
-      usage =
-        reported
-        |> OpenCode.turn_usage(Map.get(state, :opencode), status)
-        |> Map.put("hasSubagents", state.subagents != %{})
+    usage =
+      cond do
+        opencode?(state) -> OpenCode.turn_usage(reported, Map.get(state, :opencode), status)
+        registry?(state) -> PromptUsage.turn(state.agent_id, reported, status)
+        true -> nil
+      end
+
+    if usage do
+      usage = Map.put(usage, "hasSubagents", state.subagents != %{})
 
       commit(state, fn stream ->
         [

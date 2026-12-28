@@ -1218,6 +1218,47 @@ defmodule HalC2.PluginsTest do
     assert Plugins.threads_stay?("busy")
   end
 
+  # The upgrade holds the host suspended until every server has its new code, and other
+  # servers ask meanwhile. Here only the version loaded declares it: the update on disk
+  # failed to load and does not.
+  test "the version loaded keeps its threads while a release upgrade holds the host" do
+    code_package("busy", "1", [{"a.ex", busy_source("1")}])
+    manifest = Path.join(plugins_dir(), "busy/plugin.json")
+
+    File.write!(
+      manifest,
+      manifest |> File.read!() |> JSON.decode!() |> declare() |> JSON.encode!()
+    )
+
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "busy", "acceptPermissions" => []})
+
+    code_package("busy", "2", [
+      {"b.ex", "defmodule HalC2PluginsTest.Broken do\n  def b(, do: 1\n"}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "1", "reloadError" => "" <> _} = listed("busy")
+    refute HalC2.Plugins.Package.threads_stay?("busy")
+
+    :sys.replace_state(Plugins, fn state ->
+      :ets.delete(HalC2.Plugins.Stays)
+      state
+    end)
+
+    :ok = :sys.suspend(Plugins)
+
+    try do
+      :ok = :sys.change_code(Plugins, Plugins, "before", [])
+      assert Plugins.threads_stay?("busy")
+    after
+      :sys.resume(Plugins)
+    end
+
+    _ = :sys.get_state(Plugins)
+    assert Plugins.threads_stay?("busy")
+  end
+
   # A file of a package that cannot be read, as one an install removes under a scan, is
   # a package that does not load this time, not a host that crashes: the version that
   # ran keeps running, and a rescan once the file is back loads the new one.

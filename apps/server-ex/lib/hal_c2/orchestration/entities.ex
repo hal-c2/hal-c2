@@ -137,14 +137,16 @@ defmodule HalC2.Orchestration.Entities do
   @doc """
   Whether a built-in driver, at the `version` last seen of it, goes on with a turn it took
   and the user stopped without a new message (Upstream #36526): Claude, whose process
-  takes up its saved session where the turn was, and OpenCode 1, which runs its session on
-  for a prompt with nothing in it. Nothing shows that OpenCode 2 takes one. An OpenCode
-  of no known version counts: its runtime refuses the turn unless it proves to be a 1.
+  takes up its saved session where the turn was, and Codex and OpenCode 1, which run their
+  session on for a prompt with nothing in it. Codex does since 0.133, and the MC runs no
+  turn on one that old (`priv/model-manifest.json`). Nothing shows that OpenCode 2 takes
+  one. An OpenCode of no known version counts: its runtime refuses the turn unless it
+  proves to be a 1.
   """
   @spec resumes?(String.t(), String.t() | nil) :: boolean
   def resumes?(driver, version) do
     case HalC2.Acp.driver(driver) || driver do
-      "claudeAgent" -> true
+      driver when driver in ~w(claudeAgent codex) -> true
       "opencode" -> HalC2.Acp.OpenCode.major(version) in [nil, 1]
       _ -> false
     end

@@ -44,14 +44,24 @@ defmodule HalC2.Orchestration.IdleSessions do
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
-  Marks the thread's session, run by `pids`, to stop with `reason` once its turn ends
-  (`marked/1`). A thread holds one mark: marking it again replaces it. Returns the
-  mark, for `unmark/1`. Nothing is marked while this server is down.
+  Marks the thread's sessions that `pids` run to stop with `reason` once its turn ends
+  (`marked/1`). A thread holds one mark: marking it again replaces it with one that names
+  the runtimes still alive of the last too, another provider's say. Returns the mark, for
+  `unmark/1`. Nothing is marked while this server is down.
   """
   def mark(thread_id, pids, reason) do
-    mark = {thread_id, make_ref(), pids, reason}
-    :ets.insert(@marks, mark)
-    mark
+    old = :ets.lookup(@marks, thread_id)
+    left = for {_, _, pids, _} <- old, pid <- pids, Process.alive?(pid), do: pid
+    mark = {thread_id, make_ref(), Enum.uniq(pids ++ left), reason}
+
+    # Only over the mark read: one another caller put there meanwhile is read again.
+    marked? =
+      case old do
+        [] -> :ets.insert_new(@marks, mark)
+        [old] -> :ets.select_replace(@marks, [{old, [], [{:const, mark}]}]) == 1
+      end
+
+    if marked?, do: mark, else: mark(thread_id, pids, reason)
   rescue
     ArgumentError -> nil
   end
