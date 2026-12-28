@@ -295,7 +295,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsListRead do
     subagent_of.(context, "local task", World.thread_id(context, "caller"))
   end
 
-  step "an agent calls {string}", %{args: ["hal_c2_thread_list"]} = context do
+  step ~r/^an agent calls "hal_c2_thread_list"$/, context do
     Map.put(context, :listed, World.mcp_tool(context, "caller", "hal_c2_thread_list", %{}))
   end
 

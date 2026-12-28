@@ -140,6 +140,9 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
+      "HalC2.Orchestration.TurnWriter.close_requests/3" => @items,
+      "HalC2.Orchestration.TurnWriter.session_ended/2" => @items,
+      "HalC2.Orchestration.TurnWriter.session_stopped/2" => @items,
       "HalC2.Orchestration.TurnWriter.woken_by_request/3" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>

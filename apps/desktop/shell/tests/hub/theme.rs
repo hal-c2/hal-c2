@@ -728,6 +728,67 @@ fn a_new_theme_starts_from_the_one_drawn_and_saves_over_itself() {
     assert_eq!(themes(&hub, |t, e| t.save_custom(e, &again)), "grove-2");
 }
 
+/// The editor holds one appearance: saving it leaves the theme's other one and
+/// the family it was installed with alone.
+#[test]
+fn an_edited_theme_keeps_its_other_appearance_and_its_collection() {
+    let (hub, _dir) = hub();
+    let file = json!({"version": 1, "id": "dusk", "name": "Dusk", "appearance": "dark",
+                      "colors": {"canvas": "#101010"},
+                      "variants": {"light": {"canvas": "#fafafa"}},
+                      "collection": {"id": "acme.dusk", "label": "Acme"}});
+    assert!(themes(&hub, |t, e| t.import_text(e, &file.to_string())));
+    let edit = |dark: bool, canvas: &str| {
+        system_dark(&hub, dark);
+        let mut draft = themes(&hub, |t, e| t.draft(e, "dusk"));
+        assert_eq!(draft["appearance"], if dark { "dark" } else { "light" });
+        draft["colors"]["canvas"] = json!(canvas);
+        assert_eq!(themes(&hub, |t, e| t.save_custom(e, &draft)), "dusk");
+    };
+    let holds = |dark: &str, light: &str| {
+        let saved = &device(&hub)["customThemes"][0];
+        assert_eq!(saved["appearance"], "dark");
+        assert_eq!(saved["colors"]["canvas"], dark);
+        assert_eq!(saved["variants"]["light"]["canvas"], light);
+        assert_eq!(
+            saved["collection"],
+            json!({"id": "acme.dusk", "label": "Acme"})
+        );
+    };
+    // Its own appearance, then the other one.
+    edit(true, "#202020");
+    holds("#202020", "#fafafa");
+    edit(false, "#eeeeee");
+    holds("#202020", "#eeeeee");
+    system_dark(&hub, true);
+    assert_eq!(canvas(&hub), "#202020");
+}
+
+/// A theme of only colours that cannot be drawn would be saved and never
+/// offered, so the file is refused, saying which.
+#[test]
+fn a_file_with_colours_that_cannot_be_drawn_is_refused() {
+    let (hub, _dir) = hub();
+    let before = offered(&hub);
+    for (colors, why) in [
+        (
+            json!({"background": "#000000"}),
+            "\"background\" is not a supported theme color role.",
+        ),
+        (
+            json!({"canvas": "var(--x)"}),
+            "The color for \"canvas\" must be a literal CSS color such as oklch(0.62 0.2 280).",
+        ),
+    ] {
+        let file = json!({"version": 1, "name": "Dusk", "appearance": "dark", "colors": colors});
+        assert!(!themes(&hub, |t, e| t.import_text(e, &file.to_string())));
+        assert_eq!(themes(&hub, |t, _| t.import_error()), why);
+        assert!(!device(&hub).contains_key("customThemes"));
+        themes(&hub, |t, e| t.clear_import(e));
+    }
+    assert_eq!(offered(&hub), before);
+}
+
 #[test]
 fn a_duplicate_is_an_editable_copy() {
     let (hub, _dir) = hub();
@@ -847,7 +908,10 @@ fn removing_a_theme_asks_first_and_forgets_its_choices() {
     themes(&hub, |t, e| t.request_remove(e, "one"));
     let asked = hub.published("confirmation");
     assert_eq!(asked["title"], "Remove “one”?");
-    assert_eq!(asked["description"], "This device will no longer offer it.");
+    assert_eq!(
+        asked["description"],
+        "You can bring it back anytime by importing its JSON file."
+    );
     assert_eq!(asked["confirmLabel"], "Remove");
     assert_eq!(asked["destructive"], true);
     hub.dispatch(
@@ -1062,7 +1126,7 @@ fn a_file_that_is_not_a_theme_says_why() {
     assert!(!themes(&hub, |t, _| t.import_error()).is_empty());
     let huge = " ".repeat(300 * 1024);
     assert!(!themes(&hub, |t, e| t.import_text(e, &huge)));
-    assert!(themes(&hub, |t, _| t.import_error()).starts_with("That file is"));
+    assert!(themes(&hub, |t, _| t.import_error()).starts_with("That text is"));
     themes(&hub, |t, e| t.clear_import(e));
     assert_eq!(themes(&hub, |t, _| t.import_error()), "");
 }

@@ -12,8 +12,8 @@ defmodule HalC2.PreviewAutomationPropTest do
 
   Commands change what the two desktops report (focus, shown tabs, live tabs,
   snapshot-only), start a fresh agent session on a tab (or none), open again
-  in a session (reusing its current tab, or making a new one once its host
-  was dropped), click naming no tab, time out a session's action (its host is
+  in a session (reusing its current tab, which outlives its host's connection
+  when the session's own, or making a new one), click naming no tab, time out a session's action (its host is
   dropped only when it leaves the status check that follows unanswered too;
   one that answers keeps the session and its current tab), re-register a host,
   and ask whose a tab is or forget it. The test
@@ -89,8 +89,9 @@ defmodule HalC2.PreviewAutomationPropTest do
   # --- model ------------------------------------------------------------------
 
   # hosts: id => what it reports and when it last focused (or connected);
-  # sessions: slot => the host it is assigned to and its current tab, both nil
-  # once that host's connection went; owners: tab => the session whose open
+  # sessions: slot => the host it is assigned to, nil once that host's connection
+  # went (`last` is then the host), and its current tab, kept past that only when
+  # the session's own; owners: tab => the session whose open
   # created it; made: how many tabs opens have created, `{:made, n}` naming
   # the nth. Hosts connect in order, so desk-2 starts as the more recently focused.
   def initial_state do
@@ -128,7 +129,7 @@ defmodule HalC2.PreviewAutomationPropTest do
         {1, {:call, __MODULE__, :profiled, [state.next, state.made]}},
         {2, {:call, __MODULE__, :refused, [integer(0, state.next)]}},
         {1, {:call, __MODULE__, :race, [state.next, state.made]}},
-        {1, {:call, __MODULE__, :reconnect, [oneof(@hosts)]}},
+        {3, {:call, __MODULE__, :reconnect, [oneof(@hosts)]}},
         {2, {:call, __MODULE__, :ownership, [session_slot(state), any_tab(state)]}}
       ] ++
         if(state.next == 0,
@@ -247,15 +248,24 @@ defmodule HalC2.PreviewAutomationPropTest do
     end
   end
 
-  # With a live host, its current tab is reused; without one it routes afresh.
-  # (A current tab the session may not change gives way to a new one.)
+  # A click in a tab kept past its host's connection assigns the host it reached.
+  def next_state(state, _result, {:call, _, :blind, [slot]}) do
+    case expected_blind(state, slot) do
+      {id, tab} -> %{state | sessions: Map.put(state.sessions, slot, %{host: id, current: tab})}
+      _ -> state
+    end
+  end
+
+  # Its current tab is reused, on its live host or, for one kept past its host's
+  # connection, wherever it routes; with none it routes afresh. (A current tab the
+  # session may not change gives way to a new one.)
   def next_state(state, _result, {:call, _, :reopen, [slot, _made]}) do
     case state.sessions[slot] do
       %{host: id, current: current} when id != nil ->
         opened(state, slot, id, if(refusal(state, slot, current), do: nil, else: current))
 
-      _ ->
-        opened(state, slot, expected_host(state, nil), nil)
+      session ->
+        opened(state, slot, routed(state, slot), session[:current])
     end
   end
 
@@ -269,8 +279,14 @@ defmodule HalC2.PreviewAutomationPropTest do
         state
 
       _ ->
-        session = %{host: expected_host(state, nil), current: nil}
-        %{state | sessions: Map.put(state.sessions, slot, session)}
+        case routed(state, slot) do
+          nil ->
+            state
+
+          id ->
+            session = %{host: id, current: state.sessions[slot][:current]}
+            %{state | sessions: Map.put(state.sessions, slot, session)}
+        end
     end
   end
 
@@ -282,12 +298,12 @@ defmodule HalC2.PreviewAutomationPropTest do
 
   def next_state(state, _result, {:call, _, :reconnect, [id]}), do: reregistered(state, id)
 
-  # A forgotten tab is no session's current tab any more.
+  # A forgotten tab is no session's current tab any more, nor its last host's.
   def next_state(state, _result, {:call, _, :forget, [slot, tab]}) do
     if state.owners[tab] == slot do
       sessions =
         Map.new(state.sessions, fn
-          {s, %{current: ^tab} = session} -> {s, %{session | current: nil}}
+          {s, %{current: ^tab, host: host}} -> {s, %{host: host, current: nil}}
           other -> other
         end)
 
@@ -299,10 +315,13 @@ defmodule HalC2.PreviewAutomationPropTest do
 
   def next_state(state, _result, _call), do: state
 
-  # An open by `slot` reaching host `id` (or none): with no tab it makes one,
-  # the session's own; a tab it names is only reused.
+  # An open by `slot` reaching host `id` (or none, which changes nothing): with no
+  # tab it makes one, the session's own; a tab it names is only reused.
   defp opened(state, slot, nil, _tab),
-    do: %{state | sessions: Map.put(state.sessions, slot, %{host: nil, current: nil})}
+    do: %{
+      state
+      | sessions: Map.put_new(state.sessions, slot, %{host: nil, current: nil})
+    }
 
   defp opened(state, slot, id, nil) do
     tab = {:made, state.made}
@@ -318,31 +337,44 @@ defmodule HalC2.PreviewAutomationPropTest do
   defp opened(state, slot, id, tab),
     do: %{state | sessions: Map.put(state.sessions, slot, %{host: id, current: tab})}
 
-  # Where an open naming no tab goes: the session's live host, else it routes afresh.
-  defp refused_route(state, slot), do: state.sessions[slot][:host] || expected_host(state, nil)
+  # Where an open naming no tab goes: the session's live host, else where it routes.
+  defp refused_route(state, slot), do: state.sessions[slot][:host] || routed(state, slot)
+
+  # Where a session with no live host goes for `tab`, or else the current tab it
+  # kept: its last host, unless another serves that tab better.
+  defp routed(state, slot, tab \\ nil) do
+    session = state.sessions[slot]
+    expected_host(state, tab || session[:current], fn _ -> true end, session[:last])
+  end
 
   # A click by `slot` naming no tab: its host's id and the tab it acted on,
   # its current one, or the error it is refused with. With no current tab it
   # finds none, once there is a host to ask.
   defp expected_blind(state, slot) do
-    host = state.sessions[slot][:host]
+    host = refused_route(state, slot)
     current = state.sessions[slot][:current]
 
     cond do
-      host == nil and expected_host(state, nil) == nil -> "PreviewAutomationNoAvailableHostError"
-      host == nil or current == nil -> "PreviewAutomationTabNotFoundError"
+      host == nil -> "PreviewAutomationNoAvailableHostError"
+      current == nil -> "PreviewAutomationTabNotFoundError"
       refusal = refusal(state, slot, current) -> refusal
       true -> {host, current}
     end
   end
 
-  # A host's new connection: its sessions lose their assignment (never their
-  # tabs), and it starts unfocused, reporting nothing, as the latest to connect.
+  # A host's new connection: its sessions lose their assignment, but never their
+  # own tabs, the current one included; it starts unfocused, reporting nothing, as
+  # the latest to connect.
   defp reregistered(state, id) do
     sessions =
       Map.new(state.sessions, fn
-        {slot, %{host: ^id}} -> {slot, %{host: nil, current: nil}}
-        other -> other
+        {slot, %{host: ^id, current: tab}} ->
+          if tab != nil and state.owners[tab] == slot,
+            do: {slot, %{host: nil, current: tab, last: id}},
+            else: {slot, %{host: nil, current: nil}}
+
+        other ->
+          other
       end)
 
     order = state.order + 1
@@ -374,7 +406,7 @@ defmodule HalC2.PreviewAutomationPropTest do
 
   defp acting_host(state, slot, tab),
     do:
-      state.sessions[slot][:host] || expected_host(state, tab) ||
+      state.sessions[slot][:host] || routed(state, slot, tab) ||
         "PreviewAutomationNoAvailableHostError"
 
   # A fresh open in "Work": the host offering it and the id the request
@@ -391,11 +423,11 @@ defmodule HalC2.PreviewAutomationPropTest do
   end
 
   # The host a fresh session asking about `tab` should reach.
-  defp expected_host(state, tab, offers \\ fn _ -> true end) do
+  defp expected_host(state, tab, offers \\ fn _ -> true end, last \\ nil) do
     state.hosts
     |> Enum.reject(fn {_id, h} -> h.snapshot or not offers.(h) end)
     |> Enum.max_by(
-      fn {_id, h} -> {tier(h, tab), h.focused, h.order} end,
+      fn {id, h} -> {tier(h, tab), id == last, h.focused, h.order} end,
       fn -> nil end
     )
     |> case do
@@ -441,7 +473,7 @@ defmodule HalC2.PreviewAutomationPropTest do
   end
 
   def postcondition(state, {:call, _, :reopen, [slot, _made]}, result),
-    do: result == (state.sessions[slot][:host] || expected_host(state, nil))
+    do: result == refused_route(state, slot)
 
   def postcondition(state, {:call, _, :time_out, [slot, alive]}, result),
     do: result == {state.sessions[slot].host, alive}

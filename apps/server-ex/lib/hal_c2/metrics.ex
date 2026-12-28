@@ -77,14 +77,14 @@ defmodule HalC2.Metrics do
   end
 
   @doc """
-  A provider turn ended with `status` (`"completed"`, `"failed"`, `"interrupted"`),
+  A provider turn ended with `status` (`"completed"`, `"failed"`, `"interrupted"`, `"cancelled"`),
   started at `started_ms` (system time).
   """
   def turn(provider, model, status, started_ms) do
     outcome =
       case status do
         "completed" -> "success"
-        "interrupted" -> "interrupt"
+        status when status in ["interrupted", "cancelled"] -> "interrupt"
         _ -> "failure"
       end
 

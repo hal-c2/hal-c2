@@ -1292,6 +1292,86 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  step "an environment's host has SSH listening and Tailscale stopped with a stale MagicDNS name",
+       context do
+    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(socket)
+    World.put_app_env(:remote_open_ssh_port, port)
+    # The answers are what counts here, however long a busy machine takes to run the fake.
+    World.put_app_env(:remote_open_budget_ms, 60_000)
+    World.put_app_env(:tailscale_timeout_ms, 60_000)
+
+    tailscale = Path.join(Mc.tmp_dir(context.mc, "tailscale"), "tailscale")
+    World.put_app_env(:tailscale_command, [tailscale])
+
+    context
+    |> Map.merge(%{ssh_listener: socket, tailscale: tailscale})
+    |> tailscale("Stopped")
+  end
+
+  step "the MC resolves remote open targets for the environment", context do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.HostDiscovery)
+    context |> read_config(51) |> await_targets(51, [local_target()])
+  end
+
+  step "the unreachable tailnet hostname is omitted and only reachable targets such as \".local\" remain",
+       context do
+    assert HalC2.HostDiscovery.settled()["remoteOpenTargets"] == [local_target()]
+    context
+  end
+
+  step "once Tailscale returns to running the tailnet target is advertised again on the next refresh",
+       context do
+    # Another client's read is what looks again; the first client is told.
+    context
+    |> tailscale("Running")
+    |> read_config(52)
+    |> await_targets(51, [%{"kind" => "tailscale", "host" => "box.tail.ts.net"}, local_target()])
+  end
+
+  # `tailscale status --json` names this machine whether or not Tailscale runs.
+  defp tailscale(context, state) do
+    status = %{"BackendState" => state, "Self" => %{"DNSName" => "box.tail.ts.net."}}
+
+    script(context.tailscale, """
+    [ "$*" = "status --json" ] || exit 1
+    printf '%s\\n' #{sh(JSON.encode!(status))}
+    """)
+
+    context
+  end
+
+  defp local_target do
+    {:ok, hostname} = :inet.gethostname()
+    short = hostname |> List.to_string() |> String.split(".") |> hd()
+    %{"kind" => "mdns", "host" => short <> ".local"}
+  end
+
+  # Reading the config is what has the MC look for the targets again.
+  defp read_config(context, id) do
+    client =
+      World.client(context)
+      |> Mc.sub(id, %{"type" => "config", "environment" => context.mc.environment})
+
+    World.put_client(context, client)
+  end
+
+  # Waits for the config of subscription `id` that follows a look with any answer, and
+  # checks the targets in it.
+  defp await_targets(context, id, targets) do
+    HalC2.HostDiscovery.settled()
+
+    {frame, client} =
+      Mc.await(World.client(context), fn frame ->
+        frame["t"] == "config" and frame["id"] == id and
+          frame["config"]["remoteOpenTargets"] not in [[], context[:targets]]
+      end)
+
+    assert frame["config"]["remoteOpenTargets"] == targets
+    context |> World.put_client(client) |> Map.put(:targets, targets)
+  end
+
   defp project_file(context, file), do: Path.join(World.project(context, "shop").root, file)
 
   # A Linux host with a display, its own HOME and a PATH of the scenario's fake programs

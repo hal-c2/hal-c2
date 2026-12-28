@@ -11,6 +11,7 @@ defmodule HalC2.Acp.UpdateShape do
     "agent_thought_chunk" => {"content", :map},
     "tool_call" => {"toolCallId", :id},
     "tool_call_update" => {"toolCallId", :id},
+    "tool_call_content_chunk" => {"content", :map},
     "plan" => {"entries", :maps},
     "available_commands_update" => {"availableCommands", :list},
     "current_mode_update" => {"currentModeId", :text},
@@ -18,6 +19,21 @@ defmodule HalC2.Acp.UpdateShape do
     "usage_update" => {"used", :integer},
     "state_update" => {"state", :text}
   }
+
+  # The session update kinds of the ACP schema, and the ones HAL-C2's agents add.
+  @known ~w(user_message user_message_chunk agent_message_chunk agent_thought_chunk tool_call
+    tool_call_update plan plan_update plan_removed proposed_plan available_commands_update
+    current_mode_update config_option_update session_info_update usage_update state_update
+    compaction_update compaction_summary_chunk terminal_update terminal_output_chunk
+    turn_completed task_completed)
+
+  @doc """
+  Whether the thread runtime knows updates of this kind, though it may show nothing of one.
+  Any other a registry agent sends is shown as unsupported. The second generation's kinds
+  that are not here are the first's by then (`HalC2.Acp.Generation`).
+  """
+  @spec known?(String.t()) :: boolean
+  def known?(kind), do: kind in @known
 
   @doc """
   The first thing wrong with the `params` of a `session/update`, or nil. It names a field

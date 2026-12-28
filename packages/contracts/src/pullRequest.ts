@@ -772,6 +772,8 @@ export const PullRequestLinkedThreadsResult = Schema.Struct({
       projectId: ProjectId,
       title: Schema.String,
       archivedAt: Schema.NullOr(IsoDateTime),
+      /** Offered apart from the threads still being worked on. */
+      settled: Schema.optional(Schema.Boolean),
     }),
   ),
 });

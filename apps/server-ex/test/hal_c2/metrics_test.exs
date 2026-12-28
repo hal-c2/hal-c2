@@ -38,4 +38,31 @@ defmodule HalC2.MetricsTest do
       assert_received {:ended, %{kind: :subscription, method: unquote(type), outcome: "success"}}
     end
   end
+
+  test "a turn someone stopped, user or agent, is counted as an interrupt" do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :provider, :turn, :stop],
+        fn _event, _measurements, meta, _config -> send(test, {:turn, meta}) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    for {status, outcome} <- [
+          {"completed", "success"},
+          {"interrupted", "interrupt"},
+          {"cancelled", "interrupt"},
+          {"failed", "failure"}
+        ] do
+      # Other tests' turns end meanwhile; the provider marks this one's.
+      HalC2.Metrics.turn("metrics-#{status}", nil, status, 0)
+      provider = "metrics-#{status}"
+      assert_received {:turn, %{provider: ^provider, outcome: ^outcome}}
+    end
+  end
 end

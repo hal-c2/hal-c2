@@ -2942,7 +2942,9 @@ defmodule HalC2.Acp do
         contain: opts[:contain],
         # Antigravity asks for a sign-in there, which it would wait for forever.
         stderr_prefix: HalC2.Acp.Antigravity.Session.stderr_prefix(id),
-        dialect: :v2
+        dialect: :v2,
+        # A built-in agent speaks the first generation, whatever it could.
+        generations: driver(id) == @registry
       ]
 
       conn_opts =
