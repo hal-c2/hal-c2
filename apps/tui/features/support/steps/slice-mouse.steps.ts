@@ -105,6 +105,7 @@ const KEY: Record<string, string> = {
 const PALETTE: Record<string, string> = {
   "composer.fresh.dismiss": "composer.fresh.dismiss",
   "composer.attachment.remove": "composer.attachment.remove",
+  "composer.attachment.retry": "composer.attachment.retry",
   "composer.branchPicker.toggle": "composer.branchPicker.toggle",
   "composer.workspacePicker.toggle": "composer.workspacePicker.toggle",
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",

@@ -42,6 +42,7 @@ defmodule HalC2.Orchestration do
   ]
   # The input of a prepared run's workspace preparation item.
   @preparing_workspace "Preparing workspace"
+  @answered "This question has already been answered."
   @stopping "The running turn is being stopped and cannot be steered into. Queue the message instead."
 
   @thread_updates ~w(thread.archive thread.unarchive thread.delete thread.settle thread.unsettle
@@ -1357,14 +1358,14 @@ defmodule HalC2.Orchestration do
 
     with :not_secret <- answer_secret(thread_id, request, command),
          :ok <- HalC2.ComposerContext.check(command["context"]),
-         :ok <- answerable(thread_id, request, command) do
+         :ok <- answerable(thread_id, request, command),
+         :ok <- answer_within_limits(command) do
       command = plain_answers(command)
 
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
         answer_with_message(thread_id, request, command)
       else
         with :ok <- answer_given(request, command),
-             :ok <- answer_within_limits(command),
              {:ok, response} <- response(thread_id, command) do
           case respond(thread_id, command["requestId"], response) do
             # An answer nobody took (a retry of one already taken) gives its copies back.
@@ -1419,7 +1420,7 @@ defmodule HalC2.Orchestration do
         respond(thread_id, command["requestId"], %{"dismissed" => true})
 
       _ ->
-        {:error, "This question has already been answered."}
+        {:error, @answered}
     end
   end
 
@@ -1676,7 +1677,8 @@ defmodule HalC2.Orchestration do
 
   # Whether `command` can answer `request` (nil when the thread has none by its id;
   # the runtimes refuse that one). Files go only to a question still pending that
-  # takes more than its fixed choices.
+  # takes more than its fixed choices. An answer by message sent again finds its question
+  # closed, and says itself whether it was taken (`answer_with_message/3`).
   defp answerable(thread_id, request, command) do
     attached =
       for {question, [_ | _]} <- command["attachmentsByQuestionId"] || %{}, do: question
@@ -1694,7 +1696,9 @@ defmodule HalC2.Orchestration do
       attached == [] ->
         :ok
 
-      request == nil or request["status"] != "pending" ->
+      request == nil or
+          (request["status"] != "pending" and
+             not HalC2.Orchestration.TurnWriter.message_request?(request)) ->
         {:error, "This question is no longer pending."}
 
       Enum.any?(questions(thread_id, request), fn question ->
@@ -1789,19 +1793,27 @@ defmodule HalC2.Orchestration do
       []
   end
 
-  # The answer resolves the request and goes to the provider as a message: into the
-  # running turn when there is one to steer, else as the thread's next turn. Sending
-  # the same answer again changes nothing.
+  # The answer resolves the request and goes to the provider as a message, its files with
+  # it: into the running turn when there is one to steer, else as the thread's next turn.
+  # A message the thread cannot take, such as one with a file that was never uploaded,
+  # leaves the question waiting for an answer. Sending the same answer again changes
+  # nothing.
   defp answer_with_message(thread_id, request, command) do
     state = HalC2.Streams.state(thread_id)
     item = StreamState.get(state, "turn-item")[question_item(request)] || %{}
     answers = command["answers"] || %{}
+    questions = item["questions"] || []
+    attached = command["attachmentsByQuestionId"] || %{}
+
+    # In the order asked, as the message lists them.
+    files =
+      Enum.sort_by(attached, fn {id, _files} -> Enum.find_index(questions, &(&1["id"] == id)) end)
 
     # Each question with its answer, in the order asked; an optional question left
     # blank is left out.
     replies =
-      (item["questions"] || [])
-      |> Enum.map(&reply(&1, answers[&1["id"]]))
+      questions
+      |> Enum.map(&reply(&1, answers[&1["id"]], attached[&1["id"]] || []))
       |> Enum.reject(&(&1 == :skip))
 
     message_id = "async-answer:" <> request["id"]
@@ -1810,68 +1822,90 @@ defmodule HalC2.Orchestration do
       request["status"] != "pending" ->
         if StreamState.fetch(state, "message", message_id),
           do: {:ok, %{"sequence" => sequence(thread_id)}},
-          else: {:error, "This question has already been answered."}
+          else: {:error, @answered}
 
-      Enum.any?(replies, &is_nil/1) or (replies == [] and item["questions"] in [nil, []]) ->
+      Enum.any?(replies, &is_nil/1) or (replies == [] and questions == []) ->
         {:error, "Answer each question before sending."}
 
       replies == [] ->
         {:error, "Enter an answer before sending."}
 
-      # Refused before the question is resolved, so it still waits for an answer.
-      reason = answer_refusal(state, thread_id) ->
-        {:error, reason}
-
       true ->
         context = answer_context(command)
 
-        answer =
-          %{"requestId" => request["id"], "answers" => answers}
-          |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
-
-        HalC2.Streams.transact(thread_id, :thread, fn state ->
-          {resolve_message_request(state, request, "resolved", answer), :ok}
-        end)
-
-        # Into the running turn only when its provider takes messages mid-turn;
-        # otherwise behind it, never interrupting it.
-        running =
+        # Into the running turn only when its provider takes messages mid-turn, and
+        # behind it when the provider refuses this one; otherwise behind it, never
+        # interrupting it.
+        running? =
           state
           |> StreamState.list("run")
-          |> Enum.find(&(&1["status"] == "running" and steerable?(&1)))
+          |> Enum.any?(&(&1["status"] == "running" and steerable?(&1)))
 
-        %{
-          "type" => "message.dispatch",
-          "commandId" => command["commandId"],
-          "threadId" => thread_id,
-          "messageId" => message_id,
-          "text" => Enum.join(replies, "
+        # Before the message is decided, as for any message.
+        HalC2.Orchestration.Rollback.finish_left(thread_id)
 
-"),
-          "attachments" => [],
-          "createdBy" => "user",
-          "creationSource" => "server",
-          "dispatchMode" =>
-            if(running,
-              do: %{"type" => "steer_active", "targetRunId" => running["id"]},
-              else: %{"type" => "queue_after_active"}
-            ),
-          "contextChecked" => true
-        }
-        |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
-        |> dispatch()
+        message =
+          %{
+            "type" => "message.dispatch",
+            "commandId" => command["commandId"],
+            "threadId" => thread_id,
+            "messageId" => message_id,
+            "text" => Enum.join(replies, "\n\n"),
+            "attachments" => Enum.flat_map(files, fn {_question, files} -> files end),
+            "createdBy" => "user",
+            "creationSource" => "server",
+            "contextChecked" => true
+          }
+          |> Map.merge(
+            if(running?,
+              do: %{"deliveryIntent" => "auto"},
+              else: %{"dispatchMode" => %{"type" => "queue_after_active"}}
+            )
+          )
+          |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
+
+        send_claimed(thread_id, message, &answered(&1, &2, request, answers, files))
     end
   end
 
-  # The answer goes to the thread's own provider, as its message names none.
-  defp answer_refusal(state, thread_id) do
-    thread = StreamState.get(state, "thread")[thread_id] || %{}
-    provider_refusal(thread, %{})
+  # The changes that resolve `request` as `message`, claimed, answers it, for the
+  # transaction that writes the message. The question keeps the files it was given, by
+  # the names the message has them under.
+  defp answered(state, message, request, answers, files) do
+    current = StreamState.get(state, "runtime-request")[request["id"]]
+
+    cond do
+      # Sent before, with its question.
+      StreamState.fetch(state, "message", message["messageId"]) ->
+        {:ok, []}
+
+      current["status"] != "pending" ->
+        {:error, @answered}
+
+      true ->
+        {files, _folded} =
+          Enum.map_reduce(files, message["attachments"], fn {question, files}, claimed ->
+            {own, rest} = Enum.split(claimed, length(files))
+            {{question, own}, rest}
+          end)
+
+        answer =
+          %{"requestId" => request["id"], "answers" => answers}
+          |> then(
+            &if(files == [],
+              do: &1,
+              else: Map.put(&1, "attachmentsByQuestionId", Map.new(files))
+            )
+          )
+          |> then(&if(c = answer_context(message), do: Map.put(&1, "context", c), else: &1))
+
+        {:ok, resolve_message_request(state, current, "resolved", answer)}
+    end
   end
 
-  # The question and its answer, as the agent reads it; nil for a required question
-  # left unanswered, `:skip` for an optional one.
-  defp reply(question, answer) do
+  # The question and its answer, as the agent reads it, with the names of the answer's
+  # files; nil for a required question left unanswered, `:skip` for an optional one.
+  defp reply(question, answer, files) do
     text =
       case answer do
         list when is_list(list) -> Enum.join(list, ", ")
@@ -1880,10 +1914,19 @@ defmodule HalC2.Orchestration do
       end
       |> String.trim()
 
+    attached = if files != [], do: "Attached: " <> Enum.map_join(files, ", ", & &1["name"])
+
     cond do
-      text != "" -> question["question"] <> "\n" <> text
-      question["required"] == false -> :skip
-      true -> nil
+      text != "" or attached != nil ->
+        [question["question"], text, attached]
+        |> Enum.reject(&(&1 in [nil, ""]))
+        |> Enum.join("\n")
+
+      question["required"] == false ->
+        :skip
+
+      true ->
+        nil
     end
   end
 
@@ -5111,7 +5154,9 @@ defmodule HalC2.Orchestration do
   # be sent again, or those of a resend that names others than the message has. A send
   # that fails without saying whether the message was taken keeps its copies, which the
   # message finds when it is sent again (`HalC2.Attachments.claim/3`).
-  defp send_claimed(thread_id, command) do
+  # `closing` gives the changes written with the message when the thread takes it, from the
+  # state and the message with its claimed files, or refuses the message.
+  defp send_claimed(thread_id, command, closing \\ fn _state, _message -> {:ok, []} end) do
     uploads = command["attachments"] || []
 
     recorded =
@@ -5119,7 +5164,7 @@ defmodule HalC2.Orchestration do
         with {:ok, attachments} <-
                HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
              {:ok, command} <- claimed(thread_id, command, attachments) do
-          {decided, _moved, _titling} = recorded = record_message(thread_id, command)
+          {decided, _moved, _titling} = recorded = record_message(thread_id, command, closing)
           copies = copies(uploads, attachments)
           folded = command["attachments"] -- attachments
           kept? = match?({:ok, _}, decided) and decided != {:ok, :sent}
@@ -5157,9 +5202,18 @@ defmodule HalC2.Orchestration do
         do: copy
   end
 
-  defp record_message(thread_id, command) do
+  defp record_message(thread_id, command, closing) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
-      {changes, result} = decide_dispatch(state, thread_id, command)
+      {changes, result} =
+        with {:ok, closed} <- closing.(state, command),
+             {changes, {:ok, decided} = result} when decided != :sent <-
+               decide_dispatch(applied(state, closed), thread_id, command) do
+          {closed ++ changes, result}
+        else
+          {:error, _} = refused -> {[], refused}
+          decided -> decided
+        end
+
       titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
       changes = Enum.reject(changes ++ [titling], &is_nil/1)
       {changes, {result, Selection.moved(state, thread_id, changes), titling != nil}}

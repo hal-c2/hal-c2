@@ -206,7 +206,7 @@ Feature: Answering the agent's questions from the composer
       | the turn ends without an answer |
 
   # #3511: the files and review comments held with an answer were dropped with it.
-  @shared @backlog-tui
+  @shared
   Scenario Outline: A question that ends unanswered here returns its answer's files and review comments to the thread draft
     Given the user typed "Use Postgres" as a custom answer to "Which database?" without submitting
     And the user attached "schema.sql" and a review comment on "src/auth.ts" lines 10 to 14 to that answer
@@ -220,7 +220,7 @@ Feature: Answering the agent's questions from the composer
       | the turn ends without an answer |
 
   # #3659: during a queued-message edit an ended answer's review comments showed in the edit.
-  @shared @backlog-tui
+  @shared
   Scenario Outline: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends
     Given the thread's ordinary draft reads "also check caching"
     And the user is editing a queued message when the agent asks "Which database?" again

@@ -36,7 +36,7 @@ async function send(ctx: TurnWorld, text: string) {
 
 /** Whether each message sent so far asked for a fresh session. */
 const sentFresh = (ctx: TurnWorld) =>
-  callsTo(ctx, "sendReply").map(({ args }) => [args[1], args[7] === true]);
+  callsTo(ctx, "sendReply").map(({ args }) => [args[1], args[8] === true]);
 
 const saysFresh = async (ctx: TurnWorld) => {
   expect(composer(ctx).freshNotice).toBe(NOTICE);
@@ -61,7 +61,7 @@ step("the composer says the next message starts a fresh session", saysFresh);
 
 step("it starts a fresh session", async (ctx: TurnWorld) => {
   const sent = callsTo(ctx, "sendReply").at(-1)!;
-  expect(sent.args[7]).toBe(true);
+  expect(sent.args[8]).toBe(true);
   expect(statusText(ctx)).toBe("Reply sent.");
   // Only this message: the one after it goes on in the session it started.
   await saysNothing(ctx);

@@ -5,12 +5,13 @@
 import * as NodeFS from "node:fs";
 
 import {
+  AttachmentUploadSigningKeyError,
   type ChatAttachment,
-  CommandId,
   type ClusterInvite,
   type ClusterInviteInput,
   type ClusterStatus,
   type ClusterUpdateResult,
+  CommandId,
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
   type MessageId,
@@ -57,6 +58,7 @@ import {
   FolderPath,
   TrimmedNonEmptyString,
   type UploadChatImageAttachment,
+  type UserInputAttachments,
   type ServerConfig,
   type VcsListRefsResult,
   type VcsStatusResult,
@@ -170,7 +172,7 @@ import type { HttpClient } from "effect/unstable/http";
 import * as Socket from "effect/unstable/socket/Socket";
 
 import { createAttachmentImageCache } from "./attachmentImages.ts";
-import { makeTuiSettingsClient, type TuiSettingsClient } from "./settingsClient.ts";
+import { makeTuiSettingsClient, type TuiSettingsClient, uploadToMc } from "./settingsClient.ts";
 import { FILES_ELSEWHERE, hostedHere, type LocalPath, thisMachineId } from "./thisMachine.ts";
 import type { ImagePreview } from "@hal-c2/opentui-image";
 import {
@@ -244,6 +246,36 @@ const toNullableTrimmed = (value: string | null) => {
   return trimmed.length > 0 ? TrimmedNonEmptyString.make(trimmed) : null;
 };
 
+/** A message's own ids: sent again under them, the MC answers as it did the first time. */
+export interface TuiSendIds {
+  readonly messageId: string;
+  readonly commandId: string;
+}
+
+/** Whether a request failed because the connection went away, so the MC may have acted on it. */
+export function connectionWasLost(error: unknown): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause.name === "EnvironmentRpcUnavailableError") return true;
+    if (saysLost(cause.message)) return true;
+    // The request for an upload address keeps only the text of what went wrong.
+    if (isUploadAddressError(cause) && saysLost(cause.cause)) return true;
+  }
+  return false;
+}
+
+const isUploadAddressError = Schema.is(AttachmentUploadSigningKeyError);
+const saysLost = (said: unknown) => said === "disconnected" || said === "not connected";
+
+/**
+ * Why the MC gave no address for an upload, in its own words: the error itself always
+ * talks of a signing key, whatever the MC said (`cause`).
+ */
+function uploadAddressError(error: unknown): unknown {
+  if (!isUploadAddressError(error)) return error;
+  const said = error.cause instanceof Error ? error.cause.message : error.cause;
+  return typeof said === "string" && said ? new Error(said, { cause: error }) : error;
+}
+
 export interface TuiCreateThreadInput {
   /** The id a pull request was checked out for, so the MC links it to the thread; else a new one. */
   readonly threadId?: ThreadId | undefined;
@@ -252,7 +284,9 @@ export interface TuiCreateThreadInput {
   readonly title: string;
   readonly modelSelection: ModelSelection;
   readonly firstMessage: string;
-  readonly attachments: ReadonlyArray<UploadChatImageAttachment>;
+  readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
+  /** Set (with `threadId`) by a caller that asks again after a lost connection. */
+  readonly ids?: TuiSendIds | undefined;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
@@ -878,9 +912,22 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
     /** Wait behind the running turn, or join it, instead of the MC's own choice. */
     dispatchMode?: "queue" | "steer",
+    ids?: TuiSendIds,
     /** Start a new provider conversation with this message, with nothing handed over. */
     freshSession?: boolean,
   ) => Promise<number | undefined>;
+  /**
+   * Uploads a file for a message or an answer to name, to the MC of `machineId` (null is the
+   * one this terminal is paired with), and resolves to its attachment id. `read` is asked for
+   * the bytes only once that MC has taken the file's size.
+   */
+  readonly uploadFile: (
+    machineId: string | null,
+    file: { readonly name: string; readonly mimeType: string; readonly sizeBytes: number },
+    read: () => Promise<Uint8Array>,
+  ) => Promise<string>;
+  /** Discards an upload no message or answer took. */
+  readonly discardUpload: (machineId: string | null, attachmentId: string) => Promise<void>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   /** Start a project from just its name, in a new folder the MC makes. */
@@ -950,6 +997,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     answers: Record<string, string | string[]>,
     /** The records the answers' context links name. */
     context?: OrchestrationMessageContext,
+    /** The files on each question's answer, uploaded before. */
+    attachmentsByQuestionId?: UserInputAttachments,
   ) => Promise<void>;
   /** Resolves to the selectionRevision the change moved the thread to, when the MC names one. */
   readonly setRuntimeMode: (threadId: ThreadId, mode: RuntimeMode) => Promise<number | undefined>;
@@ -1527,13 +1576,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       context,
       selectionBase,
       dispatchMode,
+      ids,
       freshSession,
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
           // Both ids are the send's, not the attempt's: the MC takes a repeat as the same message.
-          const messageId = MessageIdSchema.make(yield* randomUuid);
-          const commandId = CommandId.make(yield* randomUuid);
+          const messageId = MessageIdSchema.make(ids?.messageId ?? (yield* randomUuid));
+          const commandId = CommandId.make(ids?.commandId ?? (yield* randomUuid));
           const result = yield* resendOnDrop(
             startThreadTurn({
               commandId,
@@ -1561,7 +1611,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         Effect.gen(function* () {
           const threadId = input.threadId ?? ThreadIdSchema.make(yield* randomUuid);
-          const messageId = MessageIdSchema.make(yield* randomUuid);
+          const messageId = MessageIdSchema.make(input.ids?.messageId ?? (yield* randomUuid));
           const createdAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
           const worktreeToken = input.createWorktree ? yield* randomUuid : null;
           const worktreeBranch = worktreeToken
@@ -1570,6 +1620,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               )
             : null;
           yield* startThreadTurn({
+            ...(input.ids ? { commandId: CommandId.make(input.ids.commandId) } : {}),
             threadId,
             message: {
               messageId,
@@ -1594,6 +1645,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           });
           return threadId;
         }),
+      ),
+
+    uploadFile: async (_machineId, file, read) => {
+      const { attachmentId, relativeUrl } = await runtime
+        .runPromise(request(WS_METHODS.attachmentsCreateUploadUrl, { type: "file", ...file }))
+        .catch((error: unknown) => {
+          throw uploadAddressError(error);
+        });
+      await uploadToMc(new URL(relativeUrl, origin || undefined), await read(), file.mimeType);
+      return attachmentId;
+    },
+
+    discardUpload: (_machineId, attachmentId) =>
+      runtime.runPromise(
+        request(WS_METHODS.attachmentsDelete, { attachmentId }).pipe(Effect.asVoid),
       ),
 
     createProject: (workspaceRoot) =>
@@ -1717,13 +1783,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }).pipe(Effect.asVoid),
       ),
 
-    respondUserInput: (threadId, requestId, answers, context) =>
+    respondUserInput: (threadId, requestId, answers, context, attachmentsByQuestionId) =>
       runtime.runPromise(
         respondToThreadUserInput({
           threadId,
           requestId: RuntimeRequestId.make(requestId),
           answers,
           ...(context === undefined ? {} : { context }),
+          ...(attachmentsByQuestionId === undefined ? {} : { attachmentsByQuestionId }),
         }).pipe(Effect.asVoid),
       ),
 

@@ -55,7 +55,7 @@ export const PNG = Uint8Array.from(
     "base64",
   ),
 );
-const HOME = "/home/tester";
+export const HOME = "/home/tester";
 
 export interface ComposerWorld extends World {
   /** Mutable: steps set `VISUAL` / `EDITOR` after boot. */
@@ -65,6 +65,8 @@ export interface ComposerWorld extends World {
   editorSaves?: string | null;
   localImages?: Map<string, Uint8Array>;
   localReads?: string[];
+  /** Any other file of this machine, by path. */
+  localFiles?: Map<string, Uint8Array>;
   /** Images whose reading a step holds open, oldest first: `finish` one, then wait for `read`. */
   heldImages?: Array<{ finish: () => void; read: Promise<unknown> }>;
   clipboardImage?: { bytes: Uint8Array; mimeType: string };
@@ -91,6 +93,7 @@ export function prepareHost(ctx: ComposerWorld): void {
   const runs = (ctx.editorRuns ??= []);
   const localImages = (ctx.localImages ??= new Map());
   const localReads = (ctx.localReads ??= []);
+  const localFiles = (ctx.localFiles ??= new Map());
   ctx.kittyKeyboard = true;
   ctx.hostOptions = {
     env,
@@ -105,6 +108,12 @@ export function prepareHost(ctx: ComposerWorld): void {
       const bytes = localImages.get(path);
       if (!bytes) throw new Error("The pasted image path is not a file.");
       return bytes;
+    },
+    openLocalFile: async (path) => {
+      const bytes = localFiles.get(path) ?? localImages.get(path);
+      if (!bytes) throw new Error("not a file");
+      const mimeType = Bun.file(path).type.split(";")[0]!;
+      return { sizeBytes: bytes.byteLength, mimeType, read: async () => bytes };
     },
     decodeImage: async (encoded) => {
       const decode = () => decodeImage(encoded, { maxWidth: 240, maxHeight: 160 });

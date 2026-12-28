@@ -10,7 +10,6 @@ import * as NodePath from "node:path";
 
 import { expect } from "bun:test";
 import { EnvironmentHttpUnauthorizedError } from "@hal-c2/contracts";
-import * as Effect from "effect/Effect";
 
 import {
   PING_INTERVAL_MS,
@@ -22,13 +21,12 @@ import {
   makeTuiClient,
   type TuiConnectionPhase,
   type TuiOptions,
-  type TuiRuntime,
 } from "../../../src/connection.ts";
 import { describeMc, pairWithEnvironment } from "../../../src/mcDiscovery.ts";
 import { makeHttpSocketTicketMinter } from "../../../src/socketTicket.ts";
 import { step } from "../../steps.ts";
 import { startFakeMc } from "../fakeMc.ts";
-import { manualClock, type ManualClock } from "../manualClock.ts";
+import { manualClock, onClock, type ManualClock } from "../manualClock.ts";
 import { manualInterval, type ManualInterval } from "../manualInterval.ts";
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
 import { startConnection, type ConnectionHarness, type ReconnectWorld } from "../reconnectWorld.ts";
@@ -407,21 +405,6 @@ step("the first value after a retry resets the delay", async (ctx: RecoveryWorld
 
 const LUCK = 0.2;
 const CACHE_WAITS = [500, 10 * SECOND];
-
-/** Runs what the client starts on `clock`; its connection keeps the real one. */
-const onClock = (runtime: TuiRuntime, clock: ManualClock): TuiRuntime =>
-  new Proxy(runtime, {
-    get: (target, key) => {
-      const value = Reflect.get(target, key) as unknown;
-      if (key !== "runFork" && key !== "runPromise") return value;
-      return (effect: Effect.Effect<unknown>, ...rest: unknown[]) =>
-        (value as (...args: unknown[]) => unknown).call(
-          target,
-          Effect.provideContext(effect, clock.services),
-          ...rest,
-        );
-    },
-  });
 
 step("the user is reading thread {string}", async (ctx: RecoveryWorld, id: string) => {
   expect(id).toBe("t1");
