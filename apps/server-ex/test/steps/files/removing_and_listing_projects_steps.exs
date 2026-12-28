@@ -327,6 +327,45 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     end
   end
 
+  step "the folder belongs to an archived project", context do
+    script = %{
+      "id" => "test",
+      "name" => "Test",
+      "command" => "make test",
+      "icon" => "test",
+      "runOnWorktreeCreate" => false
+    }
+
+    context =
+      context
+      |> World.create_project("shop", %{"scripts" => [script]})
+      |> World.create_thread("kept", "shop")
+
+    %{id: id} = World.project(context)
+    archive = %{"type" => "project.update", "projectId" => id, "archived" => true}
+    {:ok, before} = HalC2.Projects.mutate(archive)
+    assert is_binary(before["archivedAt"])
+    Map.put(context, :archived, before)
+  end
+
+  step "the user adds that folder again from the command line", context do
+    home = Host.path(context, "/home/sam")
+    argv = ["add", World.project(context).root]
+    Map.put(context, :command, HalC2.ProjectCommand.run(argv, home, home))
+  end
+
+  step "the same project becomes active and the command reports its restoration", context do
+    %{id: id, root: root} = World.project(context)
+    assert context.command == {:ok, ["Unarchived #{id}\tshop\t#{root}"]}
+    row = World.await_row(id, &(not Map.has_key?(&1, "archivedAt")))
+    kept = ~w(id title workspaceRoot scripts defaultModelSelection trusted)
+    assert Map.take(row, kept) == Map.take(context.archived, kept)
+    assert [_script] = row["scripts"]
+    assert [%{"id" => ^id}] = HalC2.Projects.stored()
+    assert World.await_row(World.thread_id(context, "kept"), & &1)["projectId"] == id
+    context
+  end
+
   # The MC answers its probe meanwhile, but writes nothing until the store goes on.
   defp hold_store(ms) do
     store = Process.whereis(HalC2.Store)
