@@ -93,7 +93,8 @@ defmodule HalC2.Orchestration.FileDiff do
   @doc """
   `text` when it is a patch itself: git's, or only a file's hunks, which take `file`'s
   header (`:path`, its `:old` path when renamed, and whether it is `:new` or `:deleted`).
-  Nil for any other text, and for a patch whose hunks do not hold the lines they say.
+  Nil for any other text, and for a patch whose hunks do not hold the lines they say, or
+  that has changed lines outside of them: a client would count and show those too.
   """
   @spec patch(term, map | nil) :: part | nil
   def patch(text, file) when is_binary(text) and byte_size(text) <= @max do
@@ -280,21 +281,21 @@ defmodule HalC2.Orchestration.FileDiff do
   end
 
   # How many lines a patch adds and removes, its lines outside of hunks and those in them;
-  # nil when a hunk does not hold the lines its header says.
+  # nil when a hunk does not hold the lines its header says, or a changed line is in none.
   defp read(text) do
     text
     |> lines()
-    |> Enum.reduce_while({0, 0, {0, 0}, [], []}, fn line, {added, removed, left, out, hunks} ->
+    |> Enum.reduce_while({0, 0, :file, [], []}, fn line, {added, removed, left, out, hunks} ->
       case step(line, left) do
         :error -> {:halt, nil}
-        :outside -> {:cont, {added, removed, left, [line | out], hunks}}
+        {:outside, left} -> {:cont, {added, removed, left, [line | out], hunks}}
         {:hunk, left} -> {:cont, {added, removed, left, out, [line | hunks]}}
         {:add, left} -> {:cont, {added + 1, removed, left, out, [line | hunks]}}
         {:del, left} -> {:cont, {added, removed + 1, left, out, [line | hunks]}}
       end
     end)
     |> case do
-      {added, removed, {0, 0}, out, hunks} ->
+      {added, removed, left, out, hunks} when left in [:file, :named, {0, 0}] ->
         {added, removed, Enum.reverse(out), Enum.reverse(hunks)}
 
       _ ->
@@ -302,17 +303,28 @@ defmodule HalC2.Orchestration.FileDiff do
     end
   end
 
-  # `left`: the lines the hunk still has of the old file and of the new one.
-  defp step("\\" <> _, left), do: {:hunk, left}
+  # `left`: the lines the hunk still has of the old file and of the new one. Before a
+  # file's first hunk it is `:file`, `:old` once `---` named the old file, which `+++` must
+  # follow, and `:named` after that.
+  defp step("+++ " <> _, :old), do: {:outside, :named}
+  defp step(_line, :old), do: :error
+  defp step("--- " <> _, :file), do: {:outside, :old}
+  defp step("\\" <> _, {_, _} = left), do: {:hunk, left}
 
-  defp step(line, {0, 0}) do
+  defp step(<<sign, _::binary>>, left) when sign in ~c"+-" and left in [:file, :named, {0, 0}],
+    do: :error
+
+  defp step("diff --git " <> _, left) when left in [:file, :named, {0, 0}],
+    do: {:outside, :file}
+
+  defp step(line, left) when left in [:file, :named, {0, 0}] do
     case Regex.run(@hunk, line) do
       [_ | numbers] ->
         [_old, olds, _new, news] = numbers ++ List.duplicate("", 4 - length(numbers))
         {:hunk, {size(olds), size(news)}}
 
       nil ->
-        :outside
+        {:outside, left}
     end
   end
 

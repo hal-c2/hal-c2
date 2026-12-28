@@ -105,6 +105,25 @@ defmodule HalC2.FileDiffPropTest do
     end
   end
 
+  # Clients count and show every changed line after a hunk's header, in it or not.
+  property "a text with one changed line too many is no patch, wherever that line is",
+    numtests: HalC2.Prop.numtests(500) do
+    forall {files, line, at} <-
+             {resize(3, non_empty(list({path(), text(), text()}))), oneof(["+x\n", "-x\n"]),
+              nat()} do
+      diff = Enum.map_join(files, fn {path, a, b} -> path |> FileDiff.change(a, b) |> elem(0) end)
+
+      implies diff != "" do
+        git = lines(diff)
+        [_, _, _ | hunks] = git
+        added = &(&1 |> List.insert_at(rem(at, length(&1) + 1), line) |> Enum.join())
+
+        FileDiff.patch(diff, nil) != nil and FileDiff.patch(added.(git), nil) == nil and
+          FileDiff.patch(added.(hunks), %{path: "f"}) == nil
+      end
+    end
+  end
+
   # --- the diff, applied by its line numbers --------------------------------------------
 
   defp patched(before, diff) do

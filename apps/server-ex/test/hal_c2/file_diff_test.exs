@@ -71,6 +71,42 @@ defmodule HalC2.FileDiffTest do
                "diff --git a/a.ts b/b.ts\n--- a/a.ts\n+++ b/b.ts\n"
     end
 
+    test "git's own words about a file are no lines of it" do
+      renamed = "diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n"
+
+      binary =
+        "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n"
+
+      mode = "diff --git a/x b/x\nold mode 100644\nnew mode 100755\n"
+
+      edited =
+        "diff --git a/c b/c\nindex 1..2 100644\n--- a/c\n+++ b/c\n@@ -1,2 +1,2 @@\n" <>
+          "--- a\n+++ b\n same\n\\ No newline at end of file\n"
+
+      for text <- [renamed, binary, mode], do: assert(FileDiff.patch(text, nil) == {text, 0, 0})
+
+      for text <- [renamed <> edited <> mode, edited <> binary <> renamed],
+          do: assert(FileDiff.patch(text, nil) == {text, 1, 1})
+    end
+
+    test "a changed line in no hunk makes a text no patch" do
+      hunk = "@@ -1 +1 @@\n-a\n+b\n"
+      git = "diff --git a/a b/a\n--- a/a\n+++ b/a\n"
+
+      for text <- [
+            hunk <> "+c\n",
+            hunk <> "-c\n" <> hunk,
+            git <> hunk <> "+c\n",
+            git <> hunk <> "\n-c\n",
+            git <> "+c\n" <> hunk,
+            git <> hunk <> "--- a/b\n+++ b/b\n" <> hunk,
+            "diff --git a/a b/a\n+++ b/a\n--- a/a\n" <> hunk,
+            "diff --git a/a b/a\n--- a/a\n" <> hunk,
+            "diff --git a/a b/a\n--- a/a\n"
+          ],
+          do: assert(FileDiff.patch(text, @file_a) == nil, inspect(text))
+    end
+
     test "any other text is none" do
       for text <- [
             "The file src/a.ts has been updated.",
