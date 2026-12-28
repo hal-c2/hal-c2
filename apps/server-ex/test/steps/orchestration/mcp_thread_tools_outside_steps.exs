@@ -366,8 +366,8 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
     {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
 
     # The MC is down, as it is when the file is stale; the file it left names a LAN bind.
-    ExUnit.Callbacks.stop_supervised!(HalC2.RuntimeRecord)
-    ExUnit.Callbacks.stop_supervised!(HalC2.Web)
+    context = World.providers(context)
+    Mc.stop(context.mc)
 
     File.write!(
       HalC2.RuntimeRecord.path(),
