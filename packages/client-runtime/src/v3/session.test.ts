@@ -3,6 +3,8 @@ import {
   OrchestrationV2AppThread,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2ShellStreamItem,
+  OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -13,7 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { refusedFolderOwner } from "../operations/projects.ts";
-import { v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
+import { v2Projection, v2ThreadId, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   ClusterDisconnectedError,
   ClusterRpcError,
@@ -642,6 +644,135 @@ describe("makeV3Session thread resumes", () => {
       yield* subscribe(socket, store, {});
       yield* subscribe(socket, store, { afterSequence: 9 });
       expect(resumes).toEqual([undefined, undefined]);
+    }),
+  );
+});
+
+const encodedShell = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell))(
+  v2ThreadShell,
+) as Record<string, unknown>;
+
+describe("the settled threads a shell leaves out", () => {
+  const MC = "hal_c2@here";
+  const shellRow = (id: string) => {
+    const at = `2026-01-0${id === "newest" ? 2 : 1}T00:00:00.000Z`;
+    return [MC, id, "thread", { ...encodedShell, id, settledOverride: "settled", settledAt: at }];
+  };
+  const projectId = v2ThreadShell.projectId;
+  const NONE = { settledLeftOut: {}, settledPluginLeftOut: {} };
+
+  /** An MC whose shell leaves three settled threads out; `whole` sends its rows again. */
+  const leavingOut = (
+    settledThreads: boolean,
+    answer: (payload: Record<string, unknown>, call: number) => unknown,
+  ) => {
+    let calls = 0;
+    const { socket, calls: asked } = socketAnswering(
+      async (_method, payload) => answer(payload as Record<string, unknown>, ++calls),
+      () => ({ settledThreads }),
+    );
+    const limits: Array<number | undefined> = [];
+    let listener: (frame: ShapeFrame) => void = () => {};
+    const whole = () =>
+      listener({
+        t: "shell",
+        mcs: [
+          {
+            mc: MC,
+            epoch: "e1",
+            rev: 1,
+            ...(settledThreads ? { ...NONE, settledLeftOut: { [projectId]: 3 } } : {}),
+          },
+        ],
+        rows: [shellRow("newest")],
+      } as unknown as ShapeFrame);
+    const shellSocket = {
+      ...socket,
+      subscribeShell: (onFrame: typeof listener, _have: unknown, limit?: number) => {
+        limits.push(limit);
+        listener = onFrame;
+        queueMicrotask(whole);
+        return () => {};
+      },
+    } as unknown as ClusterSocket;
+    return { socket: shellSocket, asked, limits, whole };
+  };
+  const shellOf = (session: Effect.Success<ReturnType<typeof makeV3Session>>) =>
+    (
+      session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell] as unknown as (
+        request: unknown,
+      ) => Stream.Stream<OrchestrationV2ShellStreamItem>
+    )({});
+  const said = (item: OrchestrationV2ShellStreamItem) =>
+    item.kind === "settled.leftOut"
+      ? item.leftOut.map(({ count }) => count)
+      : item.kind === "thread.updated"
+        ? item.thread.id
+        : item.kind;
+
+  it.effect("reach the open shell once read, with what is still left out", () =>
+    Effect.gen(function* () {
+      const { socket, asked, limits } = leavingOut(true, () => ({
+        ...NONE,
+        rows: [shellRow("older")],
+        settledLeftOut: { [projectId]: 2 },
+      }));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const ask = { projectIds: [projectId], plugin: false, limit: 1 };
+      const items = yield* shellOf(session).pipe(
+        Stream.tap((item) =>
+          item.kind === "settled.leftOut" && item.leftOut[0]?.count === 3
+            ? Effect.orDie(session.readSettled!(ask))
+            : Effect.void,
+        ),
+        Stream.take(5),
+        Stream.runCollect,
+      );
+      expect([...items].map(said)).toEqual(["snapshot", "synchronized", [3], "older", [2]]);
+      expect(limits).toEqual([25]);
+      expect(asked.map(({ method, payload }) => ({ method, payload }))).toEqual([
+        {
+          method: "hal-c2.settledThreads",
+          payload: {
+            shelves: [[projectId, false, "2026-01-02T00:00:00.000Z", "newest"]],
+            limit: 1,
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("are asked for again when the rows were sent whole while they were read", () =>
+    Effect.gen(function* () {
+      const mc = leavingOut(true, (_payload, call) => {
+        if (call === 1) mc.whole();
+        return { ...NONE, rows: [shellRow(`answer-${call}`)], settledLeftOut: { [projectId]: 2 } };
+      });
+      const session = yield* makeV3Session({ socket: mc.socket, environmentId: ENVIRONMENT });
+      const ask = { projectIds: [projectId], plugin: false, limit: 1 };
+      let reading = false;
+      const items = yield* shellOf(session).pipe(
+        Stream.tap((item) => {
+          if (item.kind !== "settled.leftOut" || reading) return Effect.void;
+          reading = true;
+          return Effect.orDie(session.readSettled!(ask));
+        }),
+        Stream.takeUntil((item) => item.kind === "thread.updated"),
+        Stream.runCollect,
+      );
+      expect([...items].map(said).at(-1)).toBe("answer-2");
+      expect(mc.asked).toHaveLength(2);
+    }),
+  );
+
+  it.effect("are never asked of an MC that leaves none out", () =>
+    Effect.gen(function* () {
+      const { socket, asked, limits } = leavingOut(false, () => null);
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      yield* shellOf(session).pipe(Stream.take(1), Stream.runDrain);
+      yield* session.readSettled!({ query: "bill" });
+      expect(limits).toEqual([undefined]);
+      expect(asked).toEqual([]);
     }),
   );
 });

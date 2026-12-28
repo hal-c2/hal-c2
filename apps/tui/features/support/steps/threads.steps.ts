@@ -57,6 +57,7 @@ import {
   rowPosition,
   runCommand,
   selectThread,
+  scrollListToEnd,
   sidebar,
   statusText,
   threadRows,
@@ -80,6 +81,8 @@ interface ThreadsWorld extends World {
   subject?: string;
   /** The list order a scenario captured to compare against. */
   order?: string[];
+  /** A scenario about a call that read the thread (timeline-tool-calls.steps.ts) archives or deletes it. */
+  threadBecomes?: (state: string) => Promise<void>;
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -309,8 +312,10 @@ step("the section shows how many threads it holds", async (ctx: World) => {
   expect(await snapshot(ctx)).toContain(`Settled (${count})`);
 });
 
-step("its threads are shown again", async (ctx: World) => {
-  expect(await snapshot(ctx)).toContain("Settled away");
+step("its threads are shown again", async (ctx: World & { hidden?: string[] }) => {
+  // The settled shelf's thread, or those a step says a closed folder hid.
+  const screen = await snapshot(ctx);
+  for (const title of ctx.hidden ?? ["Settled away"]) expect(screen).toContain(title);
 });
 
 step("the user has selected a settled thread", async (ctx: ThreadsWorld) => {
@@ -1076,8 +1081,9 @@ step(/^the user archives (?:the open thread )?"([^"]*)"$/, async (ctx: World, ti
 
 step(
   /^(?:the user archived the open thread "([^"]*)" and it is still open|"([^"]*)" is archived)$/,
-  async (ctx: World, a?: string, b?: string) => {
+  async (ctx: ThreadsWorld, a?: string, b?: string) => {
     const title = (a ?? b)!;
+    if (ctx.threadBecomes) return ctx.threadBecomes("archived");
     // Of a project (settings/projects.feature): no thread has the name.
     if (!env(ctx).threads.some((thread) => thread.title === title)) {
       listProjects(ctx, "shop", title);
@@ -1151,7 +1157,8 @@ step("the user cancels", async (ctx: World) => {
   await flush(ctx);
 });
 
-step(/^"([^"]*)" is deleted(?: and leaves the list)?$/, async (ctx: World, title) => {
+step(/^"([^"]*)" is deleted(?: and leaves the list)?$/, async (ctx: ThreadsWorld, title) => {
+  if (ctx.threadBecomes) return ctx.threadBecomes("deleted");
   expect(callsTo(ctx, "deleteThread")).toHaveLength(1);
   expect(env(ctx).threads.some((thread) => thread.title === title)).toBe(false);
   await expectListed(ctx, title, false);
@@ -1966,13 +1973,8 @@ step(
 step("the list ends with {string} in the dim colour", async (ctx: World, text: string) => {
   await ui(ctx);
   expect(sidebar(ctx).rows.at(-1)?.kind).toBe("more");
-  // Scroll the list to its end, as the user does with the wheel.
+  await scrollListToEnd(ctx);
   const list = rectOf(ctx, "sidebarList");
-  for (let i = 0; i < sidebar(ctx).rows.length * 4; i += 1) {
-    await ctx.app!.mockMouse.scroll(list.x + 2, list.y + 1, "down");
-    await flush(ctx);
-  }
-  await flush(ctx);
   const rows = await regionRows(ctx, list);
   const last = rows.map((row) => row.trim()).findLast((row) => row !== "");
   expect(last).toBe(text);

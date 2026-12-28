@@ -201,12 +201,47 @@ export const inScope = (projectScopeIds: ReadonlyArray<string>, projectId: strin
   projectScopeIds.length === 0 || projectScopeIds.includes(projectId);
 
 /**
+ * The settled threads the shell left out that belong in the settled section, by project: a
+ * plugin's only while those are shown, or a filter names their project. A filter's other
+ * threads have it in their title, and are read by searching for it (`store.ts`).
+ */
+export function settledToRead(
+  shell: OrchestrationShellSnapshot,
+  projectScopeIds: ReadonlyArray<string>,
+  showSettledPluginThreads: boolean,
+  filter: string,
+): NonNullable<OrchestrationShellSnapshot["settledLeftOut"]> {
+  const needle = filter.trim().toLowerCase();
+  const named = new Set<string>(
+    shell.projects.flatMap((project) =>
+      projectLabel(project).toLowerCase().includes(needle) ? [project.id] : [],
+    ),
+  );
+  return (shell.settledLeftOut ?? []).filter(
+    ({ projectId, plugin }) =>
+      inScope(projectScopeIds, projectId) &&
+      (needle.length > 0 ? named.has(projectId) : !plugin || showSettledPluginThreads),
+  );
+}
+
+/** How many settled threads the shell left out, of the projects `counted` picks. */
+export const settledLeftOut = (
+  shell: OrchestrationShellSnapshot | null,
+  counted: (projectId: string) => boolean,
+): number =>
+  (shell?.settledLeftOut ?? []).reduce(
+    (sum, { projectId, count }) => sum + (counted(projectId) ? count : 0),
+    0,
+  );
+
+/**
  * Flat Sidebar V2 model. Projects filter the list; they no longer own nested
  * thread rows.
  *
  * - `expanded` contains the snoozed/settled section ids.
  * - `settledShown` is how many settled threads are listed: the first page,
- *   and SIDEBAR_SETTLED_PAGE more per "show more".
+ *   and SIDEBAR_SETTLED_PAGE more per "show more". The section counts those the
+ *   shell left out too (`settledToRead`).
  *
  * Settled threads a plugin started (code reviews) are left out of the shelf
  * and its count unless `showSettledPluginThreads`; the filter and the
@@ -361,14 +396,16 @@ export function buildRows(
     rows.push(...shown.map((thread) => rowFor(thread, "snoozed")));
   }
 
-  if (settled.length > 0) {
+  const toRead = settledToRead(shell, projectScopeIds, showSettledPluginThreads, filter);
+  const settledCount = toRead.reduce((sum, { count }) => sum + count, settled.length);
+  if (settledCount > 0) {
     const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_SETTLED_SECTION_ID);
     rows.push({
       kind: "section",
       id: SIDEBAR_SETTLED_SECTION_ID,
       section: "settled",
       title: "Settled",
-      count: settled.length,
+      count: settledCount,
       expanded: sectionExpanded,
     });
     const preview = settled.slice(0, settledShown);
@@ -376,7 +413,7 @@ export function buildRows(
       ? keepSelectedVisible(preview, settled, selectedThreadId)
       : keepSelectedVisible([], settled, selectedThreadId);
     rows.push(...shown.map((thread) => rowFor(thread, "settled")));
-    const hidden = settled.length - shown.length;
+    const hidden = settledCount - shown.length;
     if (sectionExpanded && hidden > 0) {
       rows.push({
         kind: "more",

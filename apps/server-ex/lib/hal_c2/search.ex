@@ -231,8 +231,11 @@ defmodule HalC2.Search do
 
   defp entry(_id, _message, _thread), do: nil
 
-  defp text(%{"text" => text}) when is_binary(text),
-    do: HalC2.ComposerContext.plain_citations(text)
+  defp text(%{"text" => text} = message) when is_binary(text) do
+    text
+    |> HalC2.ComposerContext.as_sent(message["attachments"])
+    |> HalC2.ComposerContext.plain_citations()
+  end
 
   defp text(_message), do: ""
 

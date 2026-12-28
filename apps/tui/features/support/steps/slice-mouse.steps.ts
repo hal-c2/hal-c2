@@ -80,6 +80,7 @@ const KEY: Record<string, string> = {
   "contextMenu.select": "contextMenu.run",
   "contextMenu.hover": "contextMenu.next",
   "files.select": "files.activate",
+  "diff.toggleFile": "diff.toggleFile",
   "git.activate": "rightPanel.activate",
   "project.add.focusInput": "project.add.toggleFocus",
   "project.add.select": "project.add.activate",
@@ -103,6 +104,7 @@ const KEY: Record<string, string> = {
 const PALETTE: Record<string, string> = {
   "composer.fresh.dismiss": "composer.fresh.dismiss",
   "composer.attachment.remove": "composer.attachment.remove",
+  "composer.attachment.retry": "composer.attachment.retry",
   "composer.branchPicker.toggle": "composer.branchPicker.toggle",
   "composer.workspacePicker.toggle": "composer.workspacePicker.toggle",
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",

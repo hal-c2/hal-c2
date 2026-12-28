@@ -62,7 +62,7 @@ function limitsPage(first: ReadonlyArray<unknown>) {
       },
       getServerConfig: () => Promise.resolve({}),
     } as never,
-    machines: { follow: () => {} } as never,
+    machines: { read: () => Promise.resolve([]), follow: () => {} } as never,
     store: { setStatus: (text: string) => said.push(text) } as never,
     mode: () => mode as never,
     setMode: (next: string) => {

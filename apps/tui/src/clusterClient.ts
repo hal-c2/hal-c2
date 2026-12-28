@@ -95,6 +95,12 @@ export function makeClusterClient(
     const found = members.get(foundOn.get(threadId) ?? "")?.client;
     return (rows.find(({ thread }) => !thread.moving) ?? rows[0])?.client ?? found ?? home;
   };
+  /** The client of a machine by its id; one that left is not mistaken for this one. */
+  const clientOn = (machineId: string | null): TuiClient => {
+    const label = labels.get(machineId ?? "");
+    if (label === undefined) return home;
+    return members.get(machineId!)?.client ?? absentClient(`${label} has left the cluster.`);
+  };
   /** What the merged list calls a project of the machine `machineId`. */
   const projectKey = (machineId: string, projectId: string) =>
     (labels.has(machineId) ? `${machineId}:${projectId}` : projectId) as ProjectId;
@@ -230,6 +236,12 @@ export function makeClusterClient(
         })),
       ),
       threads: [...threads.values()],
+      settledLeftOut: parts.flatMap(({ id, shell }) =>
+        (shell.settledLeftOut ?? []).map((left) => ({
+          ...left,
+          projectId: projectKey(id, left.projectId),
+        })),
+      ),
       movedAway: movedAway(new Map(parts.map(({ id, shell }) => [id, shell]))),
       machines: [
         { id: status.id, label: status.label, online: true },
@@ -386,6 +398,27 @@ export function makeClusterClient(
         subscription.stop();
       };
     },
+    readSettledThreads: async (ask) => {
+      const asked: Array<Promise<void>> = [];
+      if ("projectIds" in ask) {
+        const owners = Map.groupBy(
+          ask.projectIds.map((id) => projectOwner(id)),
+          ({ client }) => client,
+        );
+        for (const [client, projects] of owners) {
+          const projectIds = projects.map(({ projectId }) => projectId);
+          asked.push(client.readSettledThreads({ ...ask, projectIds }));
+        }
+      } else {
+        // Which machine has a thread nobody lists is not known here: each answers with its own.
+        for (const { client, shell } of [{ client: home, shell: homeShell }, ...members.values()])
+          if (shell?.settledLeftOut?.length) asked.push(client.readSettledThreads(ask));
+      }
+      // One machine out of reach keeps no other's threads from the list.
+      const answers = await Promise.allSettled(asked);
+      const failed = answers.find((answer) => answer.status === "rejected");
+      if (failed) throw failed.reason;
+    },
     findThread: async (threadId, environmentId, signal) => {
       const found = await (members.get(environmentId)?.client ?? home).findThread(
         threadId,
@@ -422,6 +455,9 @@ export function makeClusterClient(
     subscribeTerminal: (input, onEvent) =>
       clientForThread(input.threadId).subscribeTerminal(input, onEvent),
     sendReply: (thread, ...rest) => clientForThread(thread.id).sendReply(thread, ...rest),
+    uploadFile: (machineId, ...rest) => clientOn(machineId).uploadFile(machineId, ...rest),
+    discardUpload: (machineId, attachmentId) =>
+      clientOn(machineId).discardUpload(machineId, attachmentId),
     implementPlan: (thread, planId) => clientForThread(thread.id).implementPlan(thread, planId),
     createThread: (input) => askOwner(input, (client, theirs) => client.createThread(theirs)),
     updateProject: (projectId, change) => {

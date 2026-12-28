@@ -25,5 +25,14 @@ Item {
         model: panel.input.comments
         delegate: Text { text: modelData; color: Theme.colors.dim }
     }
+    Repeater {
+        model: panel.input.files
+        delegate: Item {
+            objectName: "answerFile-" + modelData.id
+            height: 1
+            onMouseDown: modelData.failed ? Shell.dispatch("composer.attachment.retry", { id: modelData.id }) : Shell.dispatch("composer.attachment.remove", { id: modelData.id })
+            Text { text: modelData.text; color: modelData.failed ? Theme.colors.warning : Theme.colors.dim }
+        }
+    }
     Text { text: panel.input.hint ?? ""; color: Theme.colors.dim }
 }

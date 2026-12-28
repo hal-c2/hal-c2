@@ -145,6 +145,7 @@ describe("merging two drafts", () => {
     const part = (name: string) => ({
       text: name,
       images: [{ name }] as never,
+      files: [{ id: name }] as never,
       references: [name, "shared.ts"],
       contexts: [{ contextId: name }] as never,
       citations: [{ id: name }] as never,
@@ -154,6 +155,7 @@ describe("merging two drafts", () => {
     expect(mergeDrafts(part("a"), part("b"))).toEqual({
       text: expect.stringMatching(/a[\s\S]*b/),
       images: [{ name: "a" }, { name: "b" }] as never,
+      files: [{ id: "a" }, { id: "b" }] as never,
       references: ["a", "shared.ts", "b"],
       contexts: [{ contextId: "a" }, { contextId: "b" }] as never,
       citations: [{ id: "a" }, { id: "b" }] as never,

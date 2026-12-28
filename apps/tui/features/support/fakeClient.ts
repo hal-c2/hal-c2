@@ -365,6 +365,8 @@ export function fakeClient({
   /** The shell snapshot the client last delivered (or will deliver on connect). */
   readonly latestShell: () => OrchestrationShellSnapshot;
   readonly subscribedThreadIds: string[];
+  /** The threads something reads live right now. */
+  readonly followedThreadIds: () => string[];
   /** Every command the client was asked to run, in order (subscriptions and reads excluded). */
   readonly calls: FakeClientCall[];
   readonly emitTerminalMetadata: (event: TerminalMetadataStreamEvent) => void;
@@ -496,6 +498,7 @@ export function fakeClient({
       for (const subscriber of vcsSubscribers) subscriber(status);
     },
   });
+  let uploaded = 0;
   const client = {
     ...feature.client,
     ...settings.client,
@@ -586,6 +589,7 @@ export function fakeClient({
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
+    readSettledThreads: async () => {},
     findThread: async () => "missing",
     subscribeVcsStatus: (_cwd: string, onStatus: (status: VcsStatusResult) => void) => {
       vcsSubscribers.add(onStatus);
@@ -609,6 +613,9 @@ export function fakeClient({
       };
     },
     sendReply,
+    // Each upload is its own pending attachment, as the MC names them.
+    uploadFile: async () => `pending-${(uploaded += 1)}`,
+    discardUpload: async () => {},
     respondUserInput,
     implementPlan,
     revertCheckpoint,
@@ -756,6 +763,7 @@ export function fakeClient({
       shellSubscriber?.(snapshot);
     },
     subscribedThreadIds,
+    followedThreadIds: () => [...threadSubscribers.keys()],
     emitTerminalMetadata: (event) => terminalMetadataSubscriber?.(event),
     terminals,
     emitThread,

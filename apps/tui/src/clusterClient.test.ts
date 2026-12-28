@@ -68,6 +68,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       if (signal?.aborted) return Promise.reject(signal.reason);
       return Promise.resolve("open");
     },
+    readSettledThreads: (ask: unknown) => {
+      calls.push(`readSettled ${JSON.stringify(ask)}`);
+      return local.answers;
+    },
     interrupt: (threadId: string) => {
       calls.push(`interrupt ${threadId}`);
       return Promise.resolve();
@@ -131,6 +135,14 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     runPullRequestAction: (input: { readonly projectId: string; readonly action: string }) => {
       calls.push(`runPullRequestAction ${input.projectId} ${input.action}`);
+      return Promise.resolve();
+    },
+    uploadFile: (_machineId: string | null, file: { readonly name: string }) => {
+      calls.push(`uploadFile ${file.name}`);
+      return Promise.resolve(`pending on ${name}`);
+    },
+    discardUpload: (_machineId: string | null, attachmentId: string) => {
+      calls.push(`discardUpload ${attachmentId}`);
       return Promise.resolve();
     },
     snoozeThread: (threadId: string, until: string) => {
@@ -514,6 +526,41 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["interrupt beta", "searchThread beta cart"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
+  });
+
+  it("Given two machines that left settled threads out, when they are read, then each reads its own", async () => {
+    const { laptop, desktop, client, last } = await clustered();
+    type Ask = Parameters<TuiClient["readSettledThreads"]>[0];
+    const leaving = (count: number) => {
+      const settledLeftOut = count > 0 ? [{ projectId: "p1", plugin: false, count }] : [];
+      return Object.assign(shell([{ id: "p1" }], []), { settledLeftOut });
+    };
+    laptop.pushShell(leaving(3));
+    desktop.pushShell(leaving(4));
+    expect(last().settledLeftOut as unknown).toEqual([
+      { projectId: "p1", plugin: false, count: 3 },
+      { projectId: "env-desktop:p1", plugin: false, count: 4 },
+    ]);
+
+    const page = { plugin: false, limit: 25 };
+    await client.readSettledThreads({ projectIds: ["env-desktop:p1"], ...page });
+    expect(laptop.calls).toEqual([]);
+    expect(desktop.calls).toEqual([
+      `readSettled ${JSON.stringify({ projectIds: ["p1"], ...page })}`,
+    ]);
+
+    // A machine that holds all of its threads has nothing to look for.
+    laptop.pushShell(leaving(0));
+    const search: Ask = { query: "bill" };
+    await client.readSettledThreads(search);
+    expect(laptop.calls).toEqual([]);
+    expect(desktop.calls).toHaveLength(2);
+
+    // One that fails says so, once the others have answered.
+    laptop.pushShell(leaving(3));
+    laptop.local.answers = Promise.reject(new Error("no answer"));
+    await expect(client.readSettledThreads(search)).rejects.toThrow("no answer");
+    expect(desktop.calls).toHaveLength(3);
   });
 
   it("Given a link to a thread no machine lists yet, when it is found on the one the link names, then that machine is asked from then on", async () => {
@@ -1031,6 +1078,31 @@ describe("makeClusterClient", () => {
 
     expect(rows(last())).toEqual(["beta@workstation"]);
     expect(last().projects.map((project) => project.machine)).toEqual(["workstation"]);
+  });
+
+  it("Given a file for a machine of the cluster, when it is uploaded or discarded, then that machine's MC is asked", async () => {
+    const { laptop, desktop, client, setStatus } = await clustered();
+    const file = { name: "design.pdf", mimeType: "application/pdf", sizeBytes: 3 };
+    const read = () => Promise.resolve(new Uint8Array(3));
+    laptop.calls.splice(0);
+
+    expect(await client.uploadFile("env-desktop", file, read)).toBe("pending on desktop");
+    await client.discardUpload("env-desktop", "pending-1");
+    expect(desktop.calls).toEqual(["uploadFile design.pdf", "discardUpload pending-1"]);
+    expect(laptop.calls).toEqual([]);
+
+    expect(await client.uploadFile("env-laptop", file, read)).toBe("pending on laptop");
+    expect(await client.uploadFile(null, file, read)).toBe("pending on laptop");
+    expect(desktop.calls).toHaveLength(2);
+
+    // A machine that left gets nothing, and this one is not given its file instead.
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    laptop.calls.splice(0);
+    await expect(client.uploadFile("env-desktop", file, read)).rejects.toThrow(
+      "desktop has left the cluster.",
+    );
+    expect(laptop.calls).toEqual([]);
   });
 
   it("Given a thread moving between machines, when the one it leaves lets its terminal go last, then the terminal stays", async () => {

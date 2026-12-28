@@ -20,7 +20,8 @@ const SEQUENCE = new RegExp(
   [
     String.raw`${STRING_START}[^\u0007\u0018\u001a\u001b\u0080-\u009f]*(?:\u0007|\u001b\\|\u009c)`,
     String.raw`${STRING_START}[^\n\r\u0007\u0018\u001a\u001b\u0080-\u009f]*`,
-    String.raw`(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]?`,
+    // Parameters after an intermediate byte ("1.5") make it one a terminal ignores, still whole.
+    String.raw`(?:\u001b\[|\u009b)[ -?]*[@-~]?`,
     String.raw`\u001b[ -/]*[0-~]?`,
     String.raw`\r\n?`,
     String.raw`[\u0000-\u0008\u000b-\u001f\u007f-\u009f]`,

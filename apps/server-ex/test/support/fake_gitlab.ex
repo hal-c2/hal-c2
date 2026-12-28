@@ -27,8 +27,10 @@ defmodule HalC2.Test.FakeGitLab do
   (false: it takes one reviewer, and somebody else is it), `:mr` (fields of the merge
   request beside or over what it has), `:squash_option` (the project's, "default_off";
   nil: its settings cannot be read), `:pipeline` (`:running`, or `:passed`),
-  `:stated_head` (true: the project merges only at a stated head) and `:token` (the one
-  `glab` holds for the account; without one, what is read is not kept).
+  `:stated_head` (true: the project merges only at a stated head), `:token` (the one
+  `glab` holds for the account; without one, what is read is not kept) and `:branch` (the
+  source branch: `:name`, `:in`, its project's path, `:mine`, false when the viewer may not
+  remove it, and `:gone`).
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -62,6 +64,7 @@ defmodule HalC2.Test.FakeGitLab do
     * `:ok` - carried out and answered
     * `:refused` - GitLab answers 422 and does nothing
     * `:unsent` / `:lost` - the connection breaks, before or after GitLab carried it out
+    * `:pushed` - somebody pushes to the source branch just before it is carried out
     * `{:dies, pid, when}` - `pid` is killed `:before` or `:after` GitLab carries it out
   """
   def fail(faults), do: GenServer.call(__MODULE__, {:fail, faults})
@@ -71,6 +74,9 @@ defmodule HalC2.Test.FakeGitLab do
 
   @doc "Pushes a commit: the merge request's head becomes `head-<n>`."
   def push, do: GenServer.call(__MODULE__, :push)
+
+  @doc "Pushes a commit to the source branch of a merge request that is done, which keeps its head."
+  def push_branch, do: GenServer.call(__MODULE__, :push_branch)
 
   @doc "The pipeline passes, and GitLab merges what waited on it."
   def pass, do: GenServer.call(__MODULE__, :pass)
@@ -89,13 +95,34 @@ defmodule HalC2.Test.FakeGitLab do
   `author`), `approved` (the commit the user approved, or nil), `changes_requested` (how
   often they asked for changes), `standing` (nil, or "REQUESTED_CHANGES" while their
   request stands), `mr` (its own fields, as the API names them), `merged` (nil, or how it
-  was merged: `sha`, `squash`), `rebased` (how often) and `writes`, each request that
-  asked for a change, in order.
+  was merged: `sha`, `squash`), `rebased` (how often), `branch` (its source branch, or nil
+  once deleted) and `writes`, each request that asked for a change, in order.
   """
   def state, do: GenServer.call(__MODULE__, :state)
 
+  # https://docs.gitlab.com/api/branches/
+  @written ~U[2026-12-02 08:00:00Z]
+
+  @doc "The id of the project at `path`: the merge request's own, or a fork of it."
+  def project_id("acme/shop"), do: 11
+  def project_id(_fork), do: 12
+
+  defp branch(opts) do
+    Map.merge(
+      %{name: "feature/cart", in: "acme/shop", mine: true, at: "head-1", written: @written},
+      opts
+    )
+  end
+
+  defp branch_path(%{name: name, in: project}) do
+    name = URI.encode(name, &URI.char_unreserved?/1)
+    "projects/#{project_id(project)}/repository/branches/#{name}"
+  end
+
   @impl true
   def init(opts) do
+    branch = branch(opts[:branch] || %{})
+
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, backlog: 64])
 
@@ -124,6 +151,8 @@ defmodule HalC2.Test.FakeGitLab do
              "merge_when_pipeline_succeeds" => false,
              "squash_on_merge" => false,
              "diverged_commits_count" => 0,
+             "source_project_id" => project_id(branch.in),
+             "source_branch" => branch.name,
              "user" => %{"can_merge" => true}
            },
            opts[:mr] || %{}
@@ -132,6 +161,8 @@ defmodule HalC2.Test.FakeGitLab do
        pipeline: opts[:pipeline] || :passed,
        stated_head: opts[:stated_head] || false,
        token: opts[:token],
+       source: branch.in,
+       branch: if(not Map.get(branch, :gone, false), do: branch),
        merged: nil,
        rebased: 0,
        writes: [],
@@ -183,6 +214,8 @@ defmodule HalC2.Test.FakeGitLab do
   # GitLab keeps an approval through a push unless the project says otherwise.
   def handle_call(:push, _from, state), do: {:reply, :ok, %{state | head: state.head + 1}}
 
+  def handle_call(:push_branch, _from, state), do: {:reply, :ok, push_branch(state)}
+
   def handle_call(:pass, _from, state) do
     state = %{state | pipeline: :passed}
     armed? = state.mr["merge_when_pipeline_succeeds"] and state.mr["state"] == "opened"
@@ -207,6 +240,7 @@ defmodule HalC2.Test.FakeGitLab do
         :mr,
         :merged,
         :rebased,
+        :branch,
         :writes
       ])
 
@@ -214,7 +248,7 @@ defmodule HalC2.Test.FakeGitLab do
   end
 
   def handle_call({:glab, ["api", path | rest], input}, _from, state) do
-    body = if input == "", do: %{}, else: JSON.decode!(input)
+    body = if input == "", do: headers(rest), else: JSON.decode!(input)
     path = String.replace(path, ~r/^projects\/[^\/]+\/merge_requests\/\d+/, "mr")
 
     cond do
@@ -236,6 +270,17 @@ defmodule HalC2.Test.FakeGitLab do
   def handle_call({:glab, args, _input}, _from, state),
     do: {:reply, {1, "fake glab: #{Enum.join(args, " ")}"}, state}
 
+  defp headers(["--header", header | rest]) do
+    [name, value] = String.split(header, ": ", parts: 2)
+    Map.put(headers(rest), name, value)
+  end
+
+  defp headers([_ | rest]), do: headers(rest)
+  defp headers([]), do: %{}
+
+  defp push_branch(state),
+    do: %{state | branch: %{state.branch | at: "later", written: DateTime.add(@written, 1)}}
+
   defp write(path, body, state) do
     {fault, faults} = List.pop_at(state.faults, 0, :ok)
     state = %{state | faults: faults, writes: [{path, body} | state.writes]}
@@ -249,6 +294,10 @@ defmodule HalC2.Test.FakeGitLab do
 
       :lost ->
         {:reply, {1, broken(path)}, elem(carry_out(path, body, state), 1)}
+
+      :pushed ->
+        {answer, state} = carry_out(path, body, push_branch(state))
+        {:reply, answer, state}
 
       {:dies, pid, moment} ->
         state = if moment == :after, do: elem(carry_out(path, body, state), 1), else: state
@@ -373,6 +422,33 @@ defmodule HalC2.Test.FakeGitLab do
     end
   end
 
+  # GitLab compares when the branch's commit was written, to the second.
+  defp carry_out("projects/" <> _ = path, headers, state) do
+    cond do
+      state.branch == nil or path != branch_path(state.branch) ->
+        {{1, "glab: 404 Branch Not Found (HTTP 404)"}, state}
+
+      not state.branch.mine ->
+        {{1, "glab: 403 Forbidden (HTTP 403)"}, state}
+
+      DateTime.after?(state.branch.written, http_date(headers["If-Unmodified-Since"])) ->
+        {{1, "glab: 412 Precondition Failed (HTTP 412)"}, state}
+
+      true ->
+        {{0, ""}, %{state | branch: nil}}
+    end
+  end
+
+  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+  defp http_date(text) do
+    [_, day, month, year, time] =
+      Regex.run(~r/^[A-Z][a-z]{2}, (\d\d) (\w{3}) (\d{4}) (\S{8}) GMT$/, text)
+
+    month = String.pad_leading("#{Enum.find_index(@months, &(&1 == month)) + 1}", 2, "0")
+    {:ok, at, 0} = DateTime.from_iso8601("#{year}-#{month}-#{day}T#{time}Z")
+    at
+  end
+
   defp merged(state) do
     merged = %{sha: "head-#{state.head}", squash: state.mr["squash_on_merge"]}
     %{state | merged: merged, mr: Map.put(state.mr, "state", "merged")}
@@ -429,6 +505,20 @@ defmodule HalC2.Test.FakeGitLab do
     |> ok()
   end
 
+  defp read("projects/1" <> _ = path, _body, _rest, state) do
+    if state.branch != nil and path == branch_path(state.branch) do
+      # The commit's author wrote it an hour east of Greenwich.
+      written =
+        state.branch.written
+        |> DateTime.add(3600)
+        |> Calendar.strftime("%Y-%m-%dT%H:%M:%S.000+01:00")
+
+      ok(%{"commit" => %{"id" => state.branch.at, "authored_date" => written}})
+    else
+      {1, "glab: 404 Branch Not Found (HTTP 404)"}
+    end
+  end
+
   # https://docs.gitlab.com/api/projects/
   defp read("projects/" <> path, _body, _rest, state) do
     cond do
@@ -479,12 +569,20 @@ defmodule HalC2.Test.FakeGitLab do
     ])
   end
 
+  # https://docs.gitlab.com/api/graphql/reference/#mergerequestpermissions
   defp facts(state) do
+    branch = state.branch
+    removable? = branch != nil and branch.mine and branch.at == mr(state)["sha"]
+
     ok(%{
       "data" => %{
         "metadata" => %{"version" => state.version},
         "project" => %{
-          "mergeRequest" => %{"diffStatsSummary" => %{"additions" => 3, "deletions" => 1}}
+          "mergeRequest" => %{
+            "diffStatsSummary" => %{"additions" => 3, "deletions" => 1},
+            "sourceProject" => %{"fullPath" => state.source},
+            "userPermissions" => %{"removeSourceBranch" => removable?}
+          }
         }
       }
     })

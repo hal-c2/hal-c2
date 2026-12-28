@@ -32,6 +32,21 @@ describe("threadLinkLabels", () => {
     expect(label("hal-c2://thread/t3")).toBe(UNREACHABLE_LINK);
     expect(label("hal-c2://thread/gone")).toBeNull();
     expect(label("https://x.test/t2")).toBeNull();
+    // The list left settled threads of that environment out: it may be one of those.
+    const some = {
+      ...shell("Fix checkout"),
+      projects: [
+        { id: "shop", machineId: "env-local" },
+        { id: "server:site", machineId: "server" },
+      ],
+    };
+    const labelled = (projectId: string) => {
+      const settledLeftOut = [{ projectId, plugin: false, count: 3 }];
+      const list = { ...some, settledLeftOut } as unknown as TuiShellSnapshot;
+      return threadLinkLabels(list, "env-local")("hal-c2://thread/env-local/gone");
+    };
+    expect(labelled("shop")).toBeNull();
+    expect(labelled("server:site")).toBe(GONE_LINK);
     // Before the MC has said which environment it is.
     expect(threadLinkLabels(shell("Fix checkout"), null)("hal-c2://thread/server/gone")).toBeNull();
   });

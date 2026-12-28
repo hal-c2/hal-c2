@@ -317,11 +317,12 @@ function rowLines(
     const status = row.expanded || !row.status?.label ? null : row.status;
     const width = Math.max(1, innerWidth - 2);
     const count = row.expanded ? "" : ` (${row.count})`;
-    // The state gets what the title leaves, and half the line beside a long one.
-    const left = width - 5 - count.length - Bun.stringWidth(row.title);
-    const state = status
-      ? ` ${clip(`${status.glyph} ${status.label}`, Math.max(1, left, Math.floor(width / 2)))}`
-      : "";
+    // The state keeps its words: it drops its mark first, then a long title is cut, to 4 cells.
+    const space = width - 5 - count.length;
+    const titled = Bun.stringWidth(row.title);
+    const marked = status ? `${status.glyph} ${status.label}` : "";
+    const words = titled + Bun.stringWidth(marked) <= space ? marked : (status?.label ?? "");
+    const state = status ? ` ${clip(words, Math.max(1, space - Math.min(4, titled)))}` : "";
     const room = Math.max(1, width - 4 - count.length - Bun.stringWidth(state));
     const title = clip(row.title, room);
     return [

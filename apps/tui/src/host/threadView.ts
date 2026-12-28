@@ -1,8 +1,11 @@
-import type {
-  OrchestrationThread,
-  ProviderApprovalDecision,
-  TimestampFormat,
-  KnownComposerContextRecord,
+import {
+  type ChatFileAttachment,
+  type MessageId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  type OrchestrationThread,
+  type ProviderApprovalDecision,
+  type TimestampFormat,
+  type KnownComposerContextRecord,
 } from "@hal-c2/contracts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { effectiveSnoozed } from "@hal-c2/client-runtime/state/thread-settled";
@@ -24,7 +27,8 @@ import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
-import { clip, wrapCells } from "../format.ts";
+import { type CommandOutput, parseCommandOutput, parseToolResult } from "../commandOutput.ts";
+import { clip, oneLine, wrapCells } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
@@ -33,7 +37,9 @@ import {
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
-import type { Composer } from "./composerState.ts";
+import type { AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
+import type { DraftFile } from "./draft.ts";
+import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -111,7 +117,12 @@ export interface ThreadViewOptions {
     threadId: string,
     text: string,
     records: ReadonlyArray<KnownComposerContextRecord>,
+    files: ReadonlyArray<DraftFile>,
   ) => void;
+  /** The files on their way to the MC, an answer's among them. */
+  readonly uploads?: () => Pick<Uploads, "attachments" | "status" | "retry"> | undefined;
+  /** The messages sent to a thread that have not started there yet. */
+  readonly outgoing?: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** As the composer's `cannotResume`: a stopped turn of this provider needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
   /** What the provider of this instance is called. */
@@ -185,7 +196,20 @@ export interface ThreadView {
     readonly primary: string;
     /** Enter would answer the question shown. */
     readonly ready: boolean;
+    /** The files attached to its answer. */
+    readonly files: ReadonlyArray<DraftFile>;
   } | null;
+  /** The question a file attached now is for; null with none open, or one that takes no file. */
+  readonly openAnswer: () => AnswerOwner | null;
+  /** A file for the answer to `to`; false when that is not the open question any more. */
+  readonly attachToAnswer: (file: DraftFile, to: AnswerOwner) => boolean;
+  /** The files on the answers begun, each with the thread that asked. */
+  readonly answerFiles: () => ReadonlyArray<{
+    readonly file: DraftFile;
+    readonly threadId: string;
+  }>;
+  /** A file or a message on its way moved on. */
+  readonly uploadsChanged: () => void;
   /** A review comment for the open question's answer; false with no question open. */
   readonly addAnswerContext: (record: KnownComposerContextRecord) => boolean;
   /**
@@ -208,6 +232,8 @@ interface QuestionState {
   readonly typed: Readonly<Record<string, string>>;
   /** Review comments added to each question's answer. */
   readonly comments: Readonly<Record<string, ReadonlyArray<ReviewComment>>>;
+  /** Files attached to each question's answer. */
+  readonly files: Readonly<Record<string, ReadonlyArray<DraftFile>>>;
   /** The thread that asked, and its questions in the order it asked them. */
   readonly threadId: string | null;
   readonly asked: ReadonlyArray<UserInputQuestion>;
@@ -222,7 +248,7 @@ export type HeldAnswers = ReadonlyMap<string, HeldAnswer>;
 
 type HeldAnswer = Pick<
   QuestionState,
-  "questionIndex" | "selections" | "typed" | "comments" | "threadId" | "asked"
+  "questionIndex" | "selections" | "typed" | "comments" | "files" | "threadId" | "asked"
 >;
 
 /** Rows of a question shown above its options. */
@@ -245,6 +271,7 @@ const NO_QUESTION: QuestionState = {
   customAnswer: "",
   typed: {},
   comments: {},
+  files: {},
   threadId: null,
   asked: [],
   fromChild: false,
@@ -367,6 +394,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    */
   let child: {
     readonly threadId: string;
+    /** The open thread that waits for it. */
+    readonly parent: string;
     stop: () => void;
     detail: OrchestrationThread | null;
   } | null = null;
@@ -387,6 +416,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** An edit's rollback also puts the workspace's files back. */
   let editFiles = true;
   let diff: DiffState = CLOSED_DIFF;
+  /** The files the user folded in the thread's diffs, by path; kept while the viewer is closed. */
+  let foldedFiles: ReadonlySet<string> = new Set();
+  /** The file the diff's fold key acts on, by path; the first one shown until the user moves. */
+  let diffFile: string | null = null;
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
   let alertSeq = 0;
@@ -435,6 +468,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shellThread = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId) ?? null;
   const threadTitle = (threadId: string) => shellThread(threadId)?.title ?? null;
+  /** The threads the timeline names by title: a rename or archive of one of those redraws. */
+  const namedThreads = new Set<string>();
+  const openableTitle = (threadId: string) => {
+    const thread = shellThread(threadId);
+    return !thread || thread.archivedAt ? null : oneLine(thread.title).trim() || null;
+  };
   /** Thread links as they read now, looked up once per list the MC sends. */
   let labelled: {
     readonly shell: StoreState["shell"];
@@ -537,6 +576,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       childRequest(),
       woke(),
       [...linkedUrls].map(linkLabel),
+      [...namedThreads].map(openableTitle),
     ]);
   /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
@@ -555,12 +595,37 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return blocks.find((block) => block.key === view.codeFocus) ?? blocks.at(-1);
   };
 
+  /** The open thread, with the messages sent to it that wait for their files after its own. */
+  const withOutgoing = () => {
+    const there = new Set<string>(detail?.messages.map(({ id }) => id));
+    const waiting = (detail && options.outgoing?.(detail.id))?.filter(({ id }) => !there.has(id));
+    if (!detail || !waiting?.length) return detail;
+    const at = new Date((options.mcNowMs ?? options.nowMs)()).toISOString();
+    return {
+      ...detail,
+      messages: [
+        ...detail.messages,
+        ...waiting.map((outgoing) => ({
+          id: outgoing.id as MessageId,
+          role: "user" as const,
+          text: outgoing.text,
+          turnId: null,
+          streaming: false,
+          createdAt: at,
+          updatedAt: at,
+          outgoing,
+        })),
+      ],
+    };
+  };
+
   const publishTimeline = () => {
     linkedUrls.clear();
+    namedThreads.clear();
     const threadKeys = keyPair(keyName("thread.previous"), keyName("thread.next"));
     timeline = buildTimelineState({
       keyName,
-      detail,
+      detail: withOutgoing(),
       hasOlderTurns: page?.hasMore ?? false,
       loadingOlderTurns: page?.loadingOlder ?? false,
       unreachable: page?.unreachable ?? null,
@@ -577,6 +642,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       openTurns: interruptedTurns,
       copied,
       threadTitle,
+      openableTitle: (threadId) => {
+        namedThreads.add(threadId);
+        return openableTitle(threadId);
+      },
       agentName: options.agentName?.(detail?.session?.providerInstanceId ?? null),
       linkLabels: (url) => {
         const label = linkLabel(url);
@@ -601,7 +670,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       codeColours: codeColours.lines,
       commandOutput: (id) => {
         const held = commandOutputs.get(id);
-        return held?.failed ? { failed: true } : (held?.text ?? null);
+        return held?.failed ? { failed: true } : (held?.output ?? null);
       },
       workspaceRoot:
         detail?.worktreePath ??
@@ -747,7 +816,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const commandOutputs = new Map<
     string,
     {
-      text: string | null;
+      output: CommandOutput | null;
       failed: boolean;
       seq: number;
       key: string;
@@ -790,7 +859,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       const threadId = detail.id;
       const seq = ++commandSeq;
       commandOutputs.set(id, {
-        text: current?.text ?? null,
+        output: current?.output ?? null,
         failed: false,
         seq,
         key: latestKey,
@@ -801,7 +870,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ({ output }) => {
           const now = commandOutputs.get(id);
           if (!now || now.seq !== seq || detail?.id !== threadId) return;
-          now.text = printable(output);
+          const parse = latest?.type === "dynamic_tool" ? parseToolResult : parseCommandOutput;
+          now.output = parse(output);
           publishTimeline();
           syncCommand(id);
         },
@@ -1262,6 +1332,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       customAnswer: question.customAnswer,
       secret: current.secret === true,
       comments: (question.comments[current.id] ?? []).map((record) => `▪ ${record.label}`),
+      files: (question.files[current.id] ?? []).map(({ id, name }) => {
+        const upload = options.uploads?.()?.status(id);
+        const failed = upload?.phase === "failed";
+        const label = failed
+          ? `↻ ${upload.reason}`
+          : `× ${printable(name)}${upload?.phase === "done" ? "" : " · uploading"}`;
+        return { id, failed, text: clip(label, labelRoom) };
+      }),
       headerLine: styled(
         question.fromChild
           ? chunk(`${clip(childName(), Math.floor(labelRoom / 2))} asks · `, { fg: palette.dim })
@@ -1382,7 +1460,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /**
    * The highlighted option, which Enter takes. Until the user moves, it is the
    * one already picked, else the first; a request of several questions has none,
-   * so Enter alone never moves past a question with no answer.
+   * so Enter alone never moves past a question with no answer. Nor has one with a
+   * file attached: the file is an answer by itself.
    */
   const highlight = (): number => {
     if (question.optionIndex !== null) return question.optionIndex;
@@ -1393,7 +1472,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       question.selections[current.id]?.includes(option.label),
     );
     if (picked >= 0) return picked;
-    return current.multiSelect || pending.questions.length === 1 ? 0 : -1;
+    return current.multiSelect || (pending.questions.length === 1 && !hasFiles(current)) ? 0 : -1;
   };
 
   /** What the panel shows for one question: what was typed for it, and no move made yet. */
@@ -1412,13 +1491,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Keeps what the user did on the open question for when the thread is opened again. */
   const holdAnswer = () => {
-    const { requestId, questionIndex, selections, typed, comments, threadId, asked } = question;
+    const { requestId, questionIndex, selections, typed, comments, files, threadId, asked } =
+      question;
     if (!requestId) return;
-    heldAnswers.set(requestId, { questionIndex, selections, typed, comments, threadId, asked });
+    heldAnswers.set(requestId, {
+      questionIndex,
+      selections,
+      typed,
+      comments,
+      files,
+      threadId,
+      asked,
+    });
   };
 
   /** Puts what the user wrote for a question nobody answered back in its thread's draft. */
-  const giveBack = (threadId: string, { asked, typed, comments }: HeldAnswer) => {
+  const giveBack = (threadId: string, { asked, typed, comments, files }: HeldAnswer) => {
     const text = asked
       .flatMap((entry) => {
         if (entry.secret) return [];
@@ -1427,7 +1515,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       })
       .join("\n\n");
     const records = asked.flatMap((entry) => comments[entry.id] ?? []);
-    if (text || records.length > 0) options.giveBack?.(threadId, text, records);
+    const attached = asked.flatMap((entry) => files[entry.id] ?? []);
+    if (text || records.length > 0 || attached.length > 0)
+      options.giveBack?.(threadId, text, records, attached);
   };
 
   /**
@@ -1457,6 +1547,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /**
    * The question's answer, or null while it has none: typed text, else the
    * picks, and for the open single-choice question the highlighted option.
+   * One with files needs neither: it is then empty.
    */
   const answerOf = (entry: UserInputQuestion): string | string[] | null => {
     const open = entry.id === activeQuestion()?.questions[question.questionIndex]?.id;
@@ -1469,20 +1560,23 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     const custom = typed?.trim();
     if (custom) return entry.secret ? typed! : custom;
-    if (entry.multiSelect) return picked.length > 0 ? [...picked] : null;
-    return (open ? entry.options[highlight()]?.label : picked[0]) ?? null;
+    if (entry.multiSelect) return picked.length > 0 || hasFiles(entry) ? [...picked] : null;
+    const option = open ? entry.options[highlight()]?.label : picked[0];
+    return option ?? (hasFiles(entry) ? "" : null);
   };
 
   /** The question a comment made now belongs to: the one open in the composer. */
   const commentedQuestion = () =>
     question.deferred ? undefined : activeQuestion()?.questions[question.questionIndex];
 
+  // Its options, or a secret exactly as typed, are all some take: a comment or a file then
+  // goes to the thread's own draft.
+  const takesMore = (entry: UserInputQuestion) =>
+    entry.allowCustomAnswer !== false && !entry.secret;
+
   const addAnswerContext = (record: KnownComposerContextRecord): boolean => {
     const current = commentedQuestion();
-    if (!current || record.kind !== "review-comment") return false;
-    // Its options, or a secret exactly as typed, are all it takes: the comment goes to
-    // the thread's own draft.
-    if (current.allowCustomAnswer === false || current.secret) return false;
+    if (!current || record.kind !== "review-comment" || !takesMore(current)) return false;
     const held = question.comments[current.id] ?? [];
     setQuestion({ comments: { ...question.comments, [current.id]: [...held, record] } });
     return true;
@@ -1494,6 +1588,54 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!current || held.length === 0) return false;
     setQuestion({ comments: { ...question.comments, [current.id]: held.slice(0, -1) } });
     return true;
+  };
+
+  const hasFiles = (entry: UserInputQuestion) => (question.files[entry.id]?.length ?? 0) > 0;
+  const openFiles = () => question.files[commentedQuestion()?.id ?? ""] ?? [];
+
+  const setAnswerFiles = (files: ReadonlyArray<DraftFile>) =>
+    setQuestion({ files: { ...question.files, [commentedQuestion()!.id]: files } });
+
+  /** Whether the open question's answer is on its way with the files it had: they stay as they are. */
+  const answerIsSent = (): boolean => {
+    if (!answering.has(question.requestId ?? "")) return false;
+    store.setStatus("The answer is being sent. Its files stay as they are.", "info");
+    return true;
+  };
+
+  const openAnswer = (): AnswerOwner | null => {
+    const current = commentedQuestion();
+    const { threadId, requestId } = question;
+    if (!current || !takesMore(current) || !threadId || !requestId) return null;
+    return { threadId, requestId, questionId: current.id };
+  };
+
+  const attachToAnswer = (file: DraftFile, to: AnswerOwner): boolean => {
+    const now = openAnswer();
+    // Asked again, a question can have the id it had.
+    if (now?.requestId !== to.requestId || now.questionId !== to.questionId) return false;
+    if (now.threadId !== to.threadId) return false;
+    if (answerIsSent()) return true;
+    const held = openFiles();
+    // The limit is the message's, which carries the files of every question.
+    const count = Object.values(question.files).reduce((sum, files) => sum + files.length, 0);
+    if (held.some(({ path }) => path === file.path)) {
+      store.setStatus(`${file.name} is already attached.`, "info");
+    } else if (count >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+      store.setStatus(
+        `An answer can have up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files.`,
+        "warning",
+      );
+    } else setAnswerFiles([...held, file]);
+    return true;
+  };
+
+  /** Without an id, the last. */
+  const removeAnswerFile = (id: unknown): boolean => {
+    const held = openFiles();
+    const gone = id === undefined ? held.at(-1) : held.find((file) => file.id === id);
+    if (gone && !answerIsSent()) setAnswerFiles(held.filter((file) => file !== gone));
+    return gone !== undefined;
   };
 
   /** Each answer followed by its comments' links, and the records the links name. */
@@ -1556,7 +1698,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const picks =
       current.initialAnswer !== undefined
         ? [""]
-        : !current.multiSelect && !question.typed[current.id]?.trim()
+        : !current.multiSelect && answer !== "" && !question.typed[current.id]?.trim()
           ? [answer as string]
           : null;
     const selections = picks
@@ -1586,6 +1728,18 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       store.setStatus("Not sent: not connected.", "error");
       return;
     }
+    // An answer cannot be taken back, so it never waits for a file that may yet fail.
+    const attached: Record<string, ReadonlyArray<ChatFileAttachment>> = {};
+    for (const [id, files] of Object.entries(question.files)) {
+      if (files.length === 0) continue;
+      const uploaded = options.uploads?.()?.attachments(files);
+      if (!uploaded) {
+        setQuestion({ selections });
+        store.setStatus(WAIT_FOR_UPLOADS, "warning");
+        return;
+      }
+      attached[id] = uploaded;
+    }
     const requestId = pending.requestId;
     answering.set(requestId, "sending");
     store.setStatus("Sending answer…", "busy");
@@ -1593,15 +1747,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const { answers, context } = withComments(
       Object.fromEntries(pending.questions.map((entry) => [entry.id, answerOf(entry)!])),
     );
+    // Only what the answer carries is passed on.
+    const carried: [typeof context?, typeof attached?] =
+      Object.keys(attached).length > 0 ? [context, attached] : context ? [context] : [];
     // A model picked just before answering is saved first, so the answer runs on it.
     void (options.ownChangesSettled?.(threadId) ?? Promise.resolve())
       .then(() =>
-        client.respondUserInput(
-          threadId as never,
-          requestId as never,
-          answers,
-          ...(context ? [context] : []),
-        ),
+        client.respondUserInput(threadId as never, requestId as never, answers, ...carried),
       )
       .then(
         () => {
@@ -1868,6 +2020,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return additions + deletions > 0 ? `+${additions} -${deletions}` : "";
     };
     const count = files.length + unshown.length;
+    const current = files.some((file) => file.path === diffFile) ? diffFile : files[0]?.path;
     const status: DiffStatus =
       diff.status === "ready" && count === 0 && notice === "" ? "empty" : diff.status;
     state.set("diff", {
@@ -1879,7 +2032,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       title: `diff · ${scopeLabel}`,
       header: `  ${count} file${count === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
         diff.view === "unified" ? "split" : "stacked"
-      } · PgUp/PgDn scroll · Esc close`,
+      } · Tab file · Enter fold · PgUp/PgDn scroll · Esc close`,
       message:
         status === "loading"
           ? "loading…"
@@ -1902,8 +2055,31 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         filetype: file.filetype ?? "",
         label: fileLabel(file.change, file.filetype, lineCounts(file)),
         body: file.body,
+        folded: foldedFiles.has(file.path),
+        current: file.path === current,
       })),
     });
+  };
+
+  const shownDiffFiles = () =>
+    (state.get("diff") as { files: { path: string; current: boolean }[] }).files;
+
+  const moveDiffFile = (delta: number) => {
+    const files = shownDiffFiles();
+    if (files.length === 0) return;
+    const at = files.findIndex((file) => file.current);
+    diffFile = files[(at + delta + files.length) % files.length]!.path;
+    publishDiff();
+  };
+
+  /** Fold a file's changes away, or show them again. */
+  const toggleDiffFile = (path = shownDiffFiles().find((file) => file.current)?.path) => {
+    if (path === undefined) return;
+    const folded = new Set(foldedFiles);
+    if (!folded.delete(path)) folded.add(path);
+    foldedFiles = folded;
+    diffFile = path;
+    publishDiff();
   };
 
   /**
@@ -1952,6 +2128,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ? -1
         : checkpoints().findIndex((checkpoint) => checkpoint.checkpointTurnCount === turnCount);
     const wasOpen = diff.open;
+    // A file asked for by name is asked for to be read.
+    if (path !== null) foldedFiles = new Set([...foldedFiles].filter((file) => file !== path));
     diff = {
       ...diff,
       open: true,
@@ -2015,13 +2193,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const followChild = () => {
     const request = childRequest();
     const asking = request?.kind === "input" ? request.threadId : null;
-    if (child && (!detail || (asking !== null && asking !== child.threadId))) {
+    // The open thread can change without a moment of none: one in the client's cache opens at once.
+    if (child && (child.parent !== detail?.id || (asking !== null && asking !== child.threadId))) {
       child.stop();
       child = null;
     }
-    if (asking !== null && child === null) {
+    if (detail && asking !== null && child === null) {
       const next = {
         threadId: asking,
+        parent: detail.id,
         detail: client.peekThread(asking as never),
         stop: () => {},
       };
@@ -2056,6 +2236,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         selections: held.selections,
         typed: held.typed,
         comments: held.comments,
+        files: held.files,
         threadId: requestId === null ? null : ((fromChild ? child?.threadId : detail?.id) ?? null),
         asked: activeQuestion()?.questions ?? [],
         ...shownQuestion(activeQuestion(), held.questionIndex, held.typed),
@@ -2119,6 +2300,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       found = null;
       pendingOlder = null;
       approvalIndex = 0;
+      foldedFiles = new Set();
       if (diff.open) closeDiff();
       if (options.mode() === "revert") closeRevert();
       closeImage();
@@ -2235,6 +2417,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       // The palette's "Remove last context chip", while the question holds one.
       case "composer.context.remove":
         return removeAnswerContext();
+      case "composer.attachment.remove":
+        return removeAnswerFile(field(payload, "id"));
+      case "composer.attachment.retry": {
+        const id = field(payload, "id");
+        const again = openFiles().filter((file) => id === undefined || file.id === id);
+        for (const file of again) options.uploads?.()?.retry(file.id);
+        return again.length > 0;
+      }
       case "userInput.submit":
         submitAnswer();
         return true;
@@ -2463,6 +2653,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "diff.previous":
         moveDiff(-1);
         return true;
+      case "diff.nextFile":
+        moveDiffFile(1);
+        return true;
+      case "diff.previousFile":
+        moveDiffFile(-1);
+        return true;
+      case "diff.toggleFile": {
+        const path = field(payload, "path");
+        toggleDiffFile(typeof path === "string" ? path : undefined);
+        return true;
+      }
       case "diff.close":
         closeDiff();
         return true;
@@ -2586,6 +2787,18 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       await codeColours.settled();
     },
     addAnswerContext,
+    openAnswer,
+    attachToAnswer,
+    answerFiles: () =>
+      [question, ...heldAnswers.values()].flatMap(({ files, threadId }) =>
+        threadId === null
+          ? []
+          : Object.values(files).flatMap((held) => held.map((file) => ({ file, threadId }))),
+      ),
+    uploadsChanged: () => {
+      publishTimeline();
+      publishQuestion();
+    },
     declineApprovals,
     childQuestion: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
@@ -2597,12 +2810,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred
         ? {
-            // The rows the panel asks for: its options and the comments under them.
+            // The rows the panel asks for: its options, and the comments and files under them.
             visibleOptions:
               Math.min(current.options.length, USER_INPUT_OPTION_WINDOW) +
-              (question.comments[current.id]?.length ?? 0),
+              (question.comments[current.id]?.length ?? 0) +
+              (question.files[current.id]?.length ?? 0),
             primary: answerButton(),
             ready: answerOf(current) !== null,
+            files: question.files[current.id] ?? [],
           }
         : null;
     },

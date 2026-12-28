@@ -11,10 +11,10 @@ defmodule HalC2.PullRequests.Reads do
   asked as, so an answer is never another account's; host and repository lowercase;
   `number` nil for a listing; `what` an atom, or a tuple starting with one.
 
-  `forget/3` drops answers. `expire/3` does too, but leaves details and summaries to
-  `last_good/3`, for a refresh that then fails. A read under way when its key is
-  forgotten or expired still answers those already waiting, but is not kept, and a later
-  reader does not join it.
+  `forget/3` drops answers, and `follow/5` those a host's reply does not bring up to
+  date. `expire/3` does too, but leaves details and summaries to `last_good/3`, for a
+  refresh that then fails. A read under way when its key is forgotten or expired still
+  answers those already waiting, but is not kept, and a later reader does not join it.
 
   Of two answers the one read last stands, except that a summary gives way only to one
   updated since, and a merged one only to a merged one: hosts answer from replicas.
@@ -25,6 +25,8 @@ defmodule HalC2.PullRequests.Reads do
   """
 
   use GenServer
+
+  alias HalC2.PullRequests.Reply
 
   @max_entries 500
   @max_bytes 32 * 1024 * 1024
@@ -90,6 +92,13 @@ defmodule HalC2.PullRequests.Reads do
   """
   def forget(host, repository, number \\ nil),
     do: call({:drop, :forget, {lower(host), lower(repository), number}}, :ok)
+
+  @doc """
+  As `forget/3`, but what the host's `reply` to an action asked for at `asked_at` can
+  bring up to date is kept with it (`HalC2.PullRequests.Reply.kept/6`).
+  """
+  def follow(host, repository, number, reply, asked_at),
+    do: call({:follow, {lower(host), lower(repository), number}, reply, asked_at}, :ok)
 
   @doc "Drops what is kept of one pull request's `kinds` (`what`, or its first element)."
   def forget_kinds(host, repository, number, kinds),
@@ -204,7 +213,7 @@ defmodule HalC2.PullRequests.Reads do
         state = if current?, do: keep(state, key, entry), else: state
 
         case state.kept[key] do
-          {_, kept_at, kept} when current? and kept != body ->
+          {_, kept_at, kept} when current? and {kept_at, kept} != {at, body} ->
             answer(waiting, {:held, kept_at, kept})
             {:reply, {:held, kept_at, kept}, state}
 
@@ -236,6 +245,19 @@ defmodule HalC2.PullRequests.Reads do
     do: {:reply, aged(state, key, now, age), state}
 
   def handle_call({:drop, how, scope}, _from, state), do: {:reply, :ok, drop(state, how, scope)}
+
+  def handle_call({:follow, {_, _, number} = scope, reply, asked_at}, _from, state) do
+    state = prune(%{state | now: max(state.now, asked_at)})
+
+    followed =
+      for {{_, _, _, _, what} = key, {_, at, body}} <- state.kept,
+          within?(key, scope) and key not in state.expired,
+          {:ok, value, at} <- [Reply.kept(what, value(body), at, number, reply, asked_at)],
+          do: {key, entry(key, at, value)}
+
+    state = drop(state, :forget, scope)
+    {:reply, :ok, Enum.reduce(followed, state, fn {key, kept}, acc -> keep(acc, key, kept) end)}
+  end
 
   def handle_call(:holding?, _from, state),
     do: {:reply, state.kept != %{} or state.flights != %{}, state}

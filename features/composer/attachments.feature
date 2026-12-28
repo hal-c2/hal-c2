@@ -807,7 +807,7 @@ Feature: Attaching images and files to a message
     And it says once that the rest was left out
 
   # Upstream #33092: sending waited for every attachment to finish uploading.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A message can be sent while its attachments upload
     Given "design.pdf" is still uploading in the draft
     When the user sends "review this"
@@ -815,7 +815,7 @@ Feature: Attaching images and files to a message
     And the turn starts once "design.pdf" has uploaded
 
   # Upstream #33092: a failed upload puts the message back like any failed send.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A message whose attachment fails to upload goes back to the composer
     Given the user sent "review this" while "design.pdf" was uploading
     When the upload of "design.pdf" fails

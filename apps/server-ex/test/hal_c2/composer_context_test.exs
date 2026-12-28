@@ -279,6 +279,41 @@ defmodule HalC2.ComposerContextTest do
       end
     end
 
+    test "with only the prefix that asks for ultrathink keeps it before what it asks" do
+      for text <- [
+            "Ultrathink:",
+            " Ultrathink:\n",
+            "Ultrathink: ![shot.png](hal-c2-context://v1/image/ctx_i)"
+          ] do
+        read = ComposerContext.for_provider(text, @records, @attached)
+        assert read == "Ultrathink:\n" <> @attachments_only
+        assert ComposerContext.wordless?(read)
+      end
+
+      # Words after it, or asking for it in words, are read as they were written.
+      for text <- ["Ultrathink: why is it cut off?", "ultrathink"] do
+        read = ComposerContext.for_provider(text, @records, @attached)
+        assert read == text
+        refute ComposerContext.wordless?(read)
+      end
+    end
+
+    test "without words reads as its user sent it where the prompt was stored as its text" do
+      assert ComposerContext.as_sent(@attachments_only, @attached) == ""
+
+      assert ComposerContext.as_sent("Ultrathink:\n" <> @attachments_only, @attached) ==
+               "Ultrathink:\n"
+
+      # What the user wrote stays, the same words with nothing attached included.
+      assert ComposerContext.as_sent("see " <> @attachments_only, @attached) ==
+               "see " <> @attachments_only
+
+      assert ComposerContext.as_sent("Ultrathink: see", @attached) == "Ultrathink: see"
+
+      for none <- [nil, []],
+          do: assert(ComposerContext.as_sent(@attachments_only, none) == @attachments_only)
+    end
+
     test "with words or a link to anything else is read as it was written" do
       for text <- [
             "What is wrong here?",

@@ -86,7 +86,9 @@ export interface FakeSettingsMc {
   usageLimits: UsageLimitsSnapshot;
   /** Tell whoever follows limits what `usageLimits` holds now. */
   readonly emitUsageLimits: () => void;
-  /** How many clients follow limits right now. */
+  /** The other machines' providers and hubs, by environment; one with none sends nothing. */
+  readonly memberLimits: Map<string, UsageLimitsSnapshot>;
+  /** How many follow limits right now, on every machine. */
   readonly usageLimitWatchers: () => number;
   /** The themes this machine publishes; set them, then `emitEnvironmentThemes`. */
   environmentThemes: ReadonlyArray<EnvironmentTheme>;
@@ -175,7 +177,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     readonly onTasks: (tasks: ReadonlyArray<ScheduledTask>) => void;
   }>();
   const telemetryWatchers = new Set<(snapshot: ResourceTelemetrySnapshot) => void>();
-  const limitWatchers = new Set<(snapshot: UsageLimitsSnapshot) => void>();
+  const limitWatchers = new Map<(snapshot: UsageLimitsSnapshot) => void, string | undefined>();
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
   const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
@@ -240,8 +242,13 @@ export function fakeSettingsMc(): FakeSettingsMc {
     onAuthAccessSubscribe: null,
     authAccessWatchers: () => accessWatchers.size,
     usageLimits: { providers: [], sources: [] },
+    memberLimits: new Map(),
     emitUsageLimits: () => {
-      for (const watcher of limitWatchers) watcher(fake.usageLimits);
+      for (const [watcher, environmentId] of limitWatchers) {
+        const said =
+          environmentId === undefined ? fake.usageLimits : fake.memberLimits.get(environmentId);
+        if (said) watcher(said);
+      }
     },
     usageLimitWatchers: () => limitWatchers.size,
     calls,
@@ -368,9 +375,11 @@ export function fakeSettingsMc(): FakeSettingsMc {
         };
       },
       // Like the config stream, a subscriber gets the current state at once.
-      subscribeUsageLimits: (onSnapshot) => {
-        limitWatchers.add(onSnapshot);
-        onSnapshot(fake.usageLimits);
+      subscribeUsageLimits: (onSnapshot, environmentId) => {
+        limitWatchers.set(onSnapshot, environmentId);
+        const said =
+          environmentId === undefined ? fake.usageLimits : fake.memberLimits.get(environmentId);
+        if (said) onSnapshot(said);
         return () => {
           limitWatchers.delete(onSnapshot);
         };

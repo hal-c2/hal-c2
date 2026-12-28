@@ -281,7 +281,7 @@ step(
     expect(text).toContain("CLIProxyAPI (not in total)");
     expect(text).toContain(`${requests} requests`);
     // Codex first, the proxy after it though it cost less; the total is Codex's alone.
-    expect(text.indexOf("Codex")).toBeLessThan(text.indexOf("CLIProxyAPI"));
+    expect(text.indexOf("\nCodex")).toBeLessThan(text.indexOf("\nCLIProxyAPI (not in total)"));
     expect(text).toContain("Total $4.20 estimated");
   },
 );

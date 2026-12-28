@@ -208,7 +208,10 @@ step("the request is no longer pending in the terminal client", async (ctx: Thre
 // --- questions ----------------------------------------------------------------------
 
 async function ask(ctx: ThreadWorld, questions: ReadonlyArray<QuestionFixture>) {
-  if (!ctx.app) await openThread(ctx);
+  if (!ctx.app) {
+    prepareHost(ctx);
+    await openThread(ctx);
+  }
   await updateThread(ctx, () => ({
     ...RUNNING(),
     activities: [questionRequest("req-1", questions, 1)],
@@ -940,7 +943,7 @@ step("the agent is waiting on an answer to a pending question", async (ctx: Thre
   await expectQuestionShown(ctx, "Which database?");
 });
 
-async function noteOnAuth(ctx: ThreadWorld) {
+export async function noteOnAuth(ctx: ThreadWorld) {
   ctx.respond!.getFullThreadDiff = async () => AUTH_DIFF;
   await updateThread(ctx, () => ({ checkpoints: [checkpoint(1, ["src/auth.ts"], 5, null)] }));
   // ^K is the answer field's own while a question waits: the palette is behind ^X.
@@ -1066,8 +1069,10 @@ step("the typed XML remains and the provider's context envelope is hidden", (ctx
 
 // --- a question that closes unanswered ----------------------------------------------
 
-/** How req-2 ends: its activity carries the MC's request status. */
+/** How the question last asked ends: its activity carries the MC's request status. */
 async function closeQuestion(ctx: ThreadWorld, requestStatus: "cancelled" | "expired") {
+  const asked = ctx.thread!.activities.findLast(({ kind }) => kind === "user-input.requested")!;
+  const { requestId } = asked.payload as { requestId: string };
   await updateThread(ctx, (detail) => ({
     session: { status: "idle" } as never,
     activities: [
@@ -1076,7 +1081,7 @@ async function closeQuestion(ctx: ThreadWorld, requestStatus: "cancelled" | "exp
         tone: "info",
         kind: "user-input.resolved",
         summary: "User input resolved",
-        payload: { requestId: "req-2", requestStatus },
+        payload: { requestId, requestStatus },
       }),
     ],
   }));

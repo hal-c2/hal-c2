@@ -209,8 +209,8 @@ interface Spawned {
     text(): string;
     /** The screen's last non-blank row: where the client draws its status line. */
     statusLine(): string;
-    /** Resolves once the screen, or just its status line, shows `text`. */
-    until(text: string, where?: "screen" | "status"): Promise<void>;
+    /** Resolves once the screen, or just its status line, shows `text` or matches it. */
+    until(text: string | RegExp, where?: "screen" | "status"): Promise<void>;
   };
 }
 
@@ -284,7 +284,7 @@ function spawn(ctx: LaunchWorld, cmd: string[], env: Record<string, string>): Sp
   const screen = {
     text: screenText,
     statusLine,
-    until: (text: string, where = "screen") =>
+    until: (text: string | RegExp, where = "screen") =>
       new Promise<void>((resolve, reject) => {
         let settled = false;
         const settle = () => {
@@ -294,7 +294,8 @@ function spawn(ctx: LaunchWorld, cmd: string[], env: Record<string, string>): Sp
         };
         const waiter = () => {
           if (settled) return;
-          if (!(where === "status" ? statusLine() : screenText()).includes(text)) return;
+          const shown = where === "status" ? statusLine() : screenText();
+          if (!(typeof text === "string" ? shown.includes(text) : text.test(shown))) return;
           settle();
           resolve();
         };
@@ -303,7 +304,7 @@ function spawn(ctx: LaunchWorld, cmd: string[], env: Record<string, string>): Sp
           settle();
           reject(
             new Error(
-              `the ${where === "status" ? "status line" : "screen"} never showed ${JSON.stringify(text)}; the screen shows:\n${screenText()}\nstderr:\n${output.stderr}`,
+              `the ${where === "status" ? "status line" : "screen"} never showed ${typeof text === "string" ? JSON.stringify(text) : text}; the screen shows:\n${screenText()}\nstderr:\n${output.stderr}`,
             ),
           );
         }, SCREEN_TIMEOUT_MS);
