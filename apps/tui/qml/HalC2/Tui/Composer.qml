@@ -418,6 +418,7 @@ Item {
                 focusedBackgroundColor: Theme.colors.bg
                 // Typing breaks a `text` binding; follow the host's draft by hand
                 // (sent, cleared, restored from the editor).
+                document: dock.model.target
                 readonly property string hostText: dock.model.text
                 onHostTextChanged: if (text !== hostText) text = hostText
                 onTextEdited: Shell.dispatch("composer.text.set", { text: text })

@@ -1402,12 +1402,16 @@ export function createComposer(options: ComposerOptions): Composer {
     !draft.contexts?.length &&
     !draft.citations?.length &&
     !draft.editing;
+  /** What a draft's text named before it was erased: an undo brings the text back. */
+  const erased = new Map<string, Pick<Draft, "references" | "linked">>();
   const setDraft = (key: string | null, update: (draft: Draft) => Draft) => {
     if (!key) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
-    if (isBlank(next)) drafts.delete(key);
-    else drafts.set(key, next);
+    if (isBlank(next)) {
+      if (had) erased.set(key, { references: next.references ?? [], linked: next.linked ?? [] });
+      drafts.delete(key);
+    } else drafts.set(key, next);
     publish();
     // The new-thread draft's sidebar row follows whether it holds anything.
     if (key === NEW_TARGET && had !== drafts.has(key)) options.onDraftChange?.();
@@ -5454,8 +5458,10 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.text.set": {
         const text = field(payload, "text");
         if (typeof text !== "string") return true;
-        const before = draftFor(target()).text;
-        setDraft(target(), (draft) => ({ ...draft, text }));
+        const key = target();
+        const before = draftFor(key).text;
+        const named = key && !drafts.has(key) ? erased.get(key) : undefined;
+        setDraft(key, (draft) => ({ ...named, ...draft, text }));
         const trigger = typedTrigger(before, text);
         if (trigger) openTriggerPicker(trigger);
         return true;

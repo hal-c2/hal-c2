@@ -20,6 +20,11 @@ const kindOf = (key: KeyEvent): Kind => {
     : "typed";
 };
 
+const forgets = new WeakMap<TextareaRenderable, () => void>();
+
+/** Forget what `editor` could undo: it goes on with another text, which may read the same. */
+export const forgetUndo = (editor: TextareaRenderable): void => forgets.get(editor)?.();
+
 /**
  * Make undo and redo of `editor` go by action: a run of typing, a run of erasing, a paste or
  * a new line. Setting its text (a sent prompt, another thread's draft) forgets them all.
@@ -66,9 +71,13 @@ export function undoByAction(editor: TextareaRenderable): void {
   editor.redo = () => step(undone, done, "after");
   editor.handleKeyPress = (key) => edit(kindOf(key), () => handleKeyPress.call(editor, key));
   editor.handlePaste = (event) => edit("other", () => handlePaste.call(editor, event));
-  editor.setText = (text) => {
+  const forget = () => {
     done = [];
     undone = [];
+  };
+  forgets.set(editor, forget);
+  editor.setText = (text) => {
+    forget();
     setText.call(editor, text);
   };
 }
