@@ -227,6 +227,25 @@ defmodule HalC2.OrchestrationPropTest do
     ])
   end
 
+  # #4315: the mode switched while a message waits is not the one it runs in.
+  test "a queued message runs in the mode it was sent in" do
+    state =
+      replay([
+        {:create, ["t1"]},
+        {:send, ["t1", "m1", :auto, "codex"]},
+        {:send, ["t1", "m2", :queue, "codex"]},
+        {:switch_mode, ["t1", "plan"]},
+        {:send, ["t1", "m3", :queue, "codex"]},
+        {:interrupt, ["t1"]},
+        {:start_queued, ["t1", "m2"]},
+        {:interrupt, ["t1"]},
+        {:switch_mode, ["t1", "default"]},
+        {:start_queued, ["t1", "m3"]}
+      ])
+
+    assert state.threads["t1"].ran == %{"m1" => "default", "m2" => "default", "m3" => "plan"}
+  end
+
   defp replay(steps) do
     Process.flag(:trap_exit, true)
 
@@ -697,8 +716,8 @@ defmodule HalC2.OrchestrationPropTest do
     busy = for {t, %{status: :live} = th} <- threads, run = running(th), do: {t, run.instance}
     behind = for {t, _} <- busy, threads[t].queue != [], do: t
 
-    # The mode switched while a message waits, and that message started in the one it was
-    # sent in (#4315): too rare a run of commands to draw otherwise.
+    # The mode switched while a message waits on a stopped thread, and that message started
+    # (#4315): too rare a run of commands to draw otherwise.
     moded =
       for {t, %{status: :live} = thread} <- threads,
           %{status: :queued, mode: mode, msg: m} when mode != nil <- thread.runs,
@@ -706,10 +725,10 @@ defmodule HalC2.OrchestrationPropTest do
           do: {t, m, mode}
 
     on_moded =
-      for {t, m, mode} <- moded do
+      for {t, m, mode} <- moded, running(threads[t]) == nil do
         if threads[t].mode == mode,
-          do: {6, {:call, __MODULE__, :switch_mode, [t, hd(@modes -- [mode])]}},
-          else: {12, {:call, __MODULE__, :start_queued, [t, m]}}
+          do: {40, {:call, __MODULE__, :switch_mode, [t, hd(@modes -- [mode])]}},
+          else: {100, {:call, __MODULE__, :start_queued, [t, m]}}
       end
 
     on_held =
