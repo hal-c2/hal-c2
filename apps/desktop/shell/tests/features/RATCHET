@@ -4714,6 +4714,8 @@ timeline/runs-and-queue.feature: The thread shows how full the context window is
 timeline/runs-and-queue.feature: The user dismisses a thread's error
 timeline/runs-and-queue.feature: The user installs or signs in to the provider from the thread
 timeline/runs-and-queue.feature: Work started after a stop does not keep it pending
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user presses "Scroll to end" in "Fix checkout"]
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user switches to "Fix checkout"]
 timeline/scrolling-and-links.feature: A bare web address in a message can be opened
 timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-click [https://example.com/docs, holding Ctrl (Cmd on macOS), "https://example.com/docs" is opened]
 timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-click [https://example.com/docs, without holding Ctrl, nothing is opened]
@@ -4722,10 +4724,24 @@ timeline/scrolling-and-links.feature: A link in a reply opens only on a Ctrl-cli
 timeline/scrolling-and-links.feature: A link's menu in a reply opens or copies it [https://example.com/docs, Open link, Copy link, https://example.com/docs, "https://example.com/docs" opens in the system browser]
 timeline/scrolling-and-links.feature: A link's menu in a reply opens or copies it [src/cart.ts:12:3, Open file, Copy path, src/cart.ts, the Files tab shows "src/cart.ts" at line 12]
 timeline/scrolling-and-links.feature: A long thread opens as its newest turns
+timeline/scrolling-and-links.feature: A running thread opens at its latest output while its messages are still loading
+timeline/scrolling-and-links.feature: A thread following a fast reply still follows after the user <leaves> [opens Settings]
+timeline/scrolling-and-links.feature: A thread following a fast reply still follows after the user <leaves> [switches to another thread]
 timeline/scrolling-and-links.feature: A thread that does not fill the view loads earlier turns by itself
+timeline/scrolling-and-links.feature: A thread the user left at its end opens following new output
+timeline/scrolling-and-links.feature: Another scroll cancels a Home that is still loading
+timeline/scrolling-and-links.feature: Another thread opens at its end however far the last was scrolled
 timeline/scrolling-and-links.feature: Earlier turns load when the user reaches the top
+timeline/scrolling-and-links.feature: Home on a partly loaded thread brings the thread's first message into view
+timeline/scrolling-and-links.feature: Home stops asking for earlier turns the MC refuses
+timeline/scrolling-and-links.feature: Home while earlier turns are loading still goes to the thread's first message
+timeline/scrolling-and-links.feature: Page Up and Page Down from the composer scroll the conversation
+timeline/scrolling-and-links.feature: Scrolling across a wide table keeps following the reply
 timeline/scrolling-and-links.feature: Scrolling away stops the view from following
+timeline/scrolling-and-links.feature: Switching threads shows only the chosen thread's messages
 timeline/scrolling-and-links.feature: The end of the thread holds still while nothing new is written
+timeline/scrolling-and-links.feature: The keyboard pages through the conversation
+timeline/scrolling-and-links.feature: The scroll-to-end control is a button
 timeline/scrolling-and-links.feature: The user cites part of a reply in the next message
 timeline/scrolling-and-links.feature: The user returns to the end of the thread
 timeline/scrolling-and-links.feature: The view follows new output while the user is at the end
