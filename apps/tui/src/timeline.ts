@@ -145,7 +145,13 @@ function terminalAssistantMessageIds(ordered: ReadonlyArray<OrderedItem>): Set<s
   return new Set(lastByResponseKey.values());
 }
 
-/** Group a contiguous run of ordered items into rows, merging consecutive work entries. */
+const isCompaction = (entry: WorkLogEntry | null | undefined): boolean =>
+  entry?.item?.type === "compaction";
+
+/**
+ * Group a contiguous run of ordered items into rows, merging consecutive work entries.
+ * A context compaction is no tool call: it stands alone, where it happened.
+ */
 function groupRows(items: ReadonlyArray<OrderedItem>): FoldableRow[] {
   const rows: FoldableRow[] = [];
   let index = 0;
@@ -164,6 +170,7 @@ function groupRows(items: ReadonlyArray<OrderedItem>): FoldableRow[] {
     let cursor = index;
     while (cursor < items.length && items[cursor]?.entry) {
       const entry = items[cursor]?.entry;
+      if (group.length > 0 && (isCompaction(entry) || isCompaction(group[0]))) break;
       if (entry) group.push(entry);
       cursor += 1;
     }
@@ -277,8 +284,7 @@ function deriveTurnFolds(
             ? `Worked for ${duration}`
             : "Worked";
 
-    const compacted = hidden.findLast((item) => item.entry?.item?.type === "compaction")?.entry
-      ?.label;
+    const compacted = hidden.findLast((item) => isCompaction(item.entry))?.entry?.label;
     folds.set(first.id, {
       turnId,
       label,

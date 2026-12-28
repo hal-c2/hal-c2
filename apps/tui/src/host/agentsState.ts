@@ -43,7 +43,7 @@ export interface TuiAgentRow {
    * two-line row, " · " and the latest activity instead.
    */
   readonly meta: string;
-  /** Its latest word: progress while it works, its answer once it ended. */
+  /** Its latest word: progress while it works, its answer once it ended; a member's model. */
   readonly activity: string;
   /** Its own branch, when it works on another than the thread that started it. */
   readonly branch: string | null;
@@ -197,14 +197,17 @@ const stateLabel = (state: AgentState, block: AgentBlock | undefined) =>
 const isLive = (state: AgentState) =>
   state === "blocked" || state === "working" || state === "queued";
 
-/** A workflow member's phase and counts, from the workflow: its own words are in its thread. */
+/**
+ * A workflow member's wait for a slot, phase and counts. The wait leads: with the time beside
+ * the title it says when the member ended, and the workflow's row already counts the phases.
+ */
 function memberDetail(member: NonNullable<TuiSubagent["member"]>): string {
   const { phase, toolCalls, totalTokens, waitedMs } = member;
   return [
+    waitedMs !== null && waitedMs >= 1000 && `waited ${formatElapsed(waitedMs)}`,
     phase,
     toolCalls !== null && `${toolCalls} tool ${toolCalls === 1 ? "call" : "calls"}`,
     totalTokens !== null && `${formatTokens(totalTokens)} tokens`,
-    waitedMs !== null && waitedMs >= 1000 && `waited ${formatElapsed(waitedMs)}`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -214,9 +217,12 @@ function memberDetail(member: NonNullable<TuiSubagent["member"]>): string {
 export const listedAgents = (agents: ReadonlyArray<TuiSubagent>): ReadonlyArray<TuiSubagent> =>
   agents.flatMap((agent) => [agent, ...workflowMembers(agent)]);
 
-/** Its latest word: a live worker's progress, an ended one's answer, never the MC's placeholder. */
+/**
+ * Its latest word: a live worker's progress, an ended one's answer, never the MC's placeholder.
+ * A workflow's member has its words in its own thread, and says here what it runs with.
+ */
 function activity(agent: TuiSubagent, live: boolean): string {
-  if (agent.member) return memberDetail(agent.member);
+  if (agent.member) return ranWith(agent);
   const words = (text: string | null) => {
     const trimmed = text?.replace(/\s+/g, " ").trim() ?? "";
     return PLACEHOLDER.test(trimmed) ? "" : trimmed;
@@ -316,7 +322,7 @@ export function buildTuiAgentsState(input: {
     const worked = workedMs(agent, input.nowMs);
     const elapsed = worked === null ? "" : formatElapsed(worked);
     const label = stateLabel(state, block);
-    const meta = ranWith(agent);
+    const meta = agent.member ? memberDetail(agent.member) : ranWith(agent);
     const title = agent.member ? `└ ${agentTitle(agent)}` : agentTitle(agent);
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
     const labelText = clip(label, inner - 2);
