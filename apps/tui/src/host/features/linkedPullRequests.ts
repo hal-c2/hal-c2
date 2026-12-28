@@ -39,10 +39,15 @@ const underWay: Partial<Record<PullRequestAction, string>> = {
 };
 
 type Key = Pick<ThreadPullRequestLink, "host" | "repository" | "number">;
-const keyOf = ({ host, repository, number }: Key) =>
+export const linkKey = ({ host, repository, number }: Key) =>
   `${host}/${repository}#${number}`.toLowerCase();
 
-const stateOf = (snapshot: ThreadPullRequestLink["snapshot"]): string => {
+type State = Pick<
+  NonNullable<ThreadPullRequestLink["snapshot"]>,
+  "state" | "isDraft" | "autoMergeEnabled"
+>;
+/** Where a pull request stands, in the words every place that lists one uses. */
+export const stateOf = (snapshot: State | null): string => {
   if (snapshot === null) return "";
   if (snapshot.state !== "open") return snapshot.state;
   if (snapshot.isDraft) return "draft";
@@ -102,7 +107,7 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
         : {
             rows: links
               .slice(0, ROWS)
-              .map((link) => rowOf(link, pending.get(keyOf(link))?.at(-1)?.action)),
+              .map((link) => rowOf(link, pending.get(linkKey(link))?.at(-1)?.action)),
             more: links.length > ROWS ? `+${links.length - ROWS} more` : "",
           };
     const text = JSON.stringify(next);
@@ -114,7 +119,7 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
   return {
     sync,
     begin: (on, action) => {
-      const key = keyOf(on);
+      const key = linkKey(on);
       const mine = { action };
       pending.set(key, [...(pending.get(key) ?? []), mine]);
       sync();

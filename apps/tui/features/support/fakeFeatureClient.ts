@@ -237,15 +237,19 @@ export function fakeFeatureClient(shell: FakeShellPort): {
         isOnPullRequestHead: true,
       } as never;
     },
-    listPullRequests: async () => {
+    listPullRequests: async (_projectId, { state = "open" } = {}) => {
       const { entry, listErrors, repositories, remoteRepository } = server.pullRequestActions;
+      const entries =
+        remoteRepository !== null ? (repositories[remoteRepository] ?? []) : entry ? [entry] : [];
       return {
-        entries:
-          remoteRepository !== null ? (repositories[remoteRepository] ?? []) : entry ? [entry] : [],
+        entries: entries.filter((each) => state === "all" || each.state === state),
         errors: listErrors.map((error) => ({ projectId: "p1", ...error })) as never,
         providers: [],
       };
     },
+    linkedThreads: async () => ({ threads: [] }) as never,
+    linkPullRequest: async () => {},
+    watchPullRequest: async () => {},
     pullRequestDiff: async () => {
       const { diff } = server.pullRequestActions;
       if (!diff) throw hostRefusal("The changes could not be read.");

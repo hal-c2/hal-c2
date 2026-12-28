@@ -478,15 +478,22 @@ export function makeClusterClient(
       return owner.client.deleteProject(owner.projectId);
     },
     // Every later request about a row is made with the project id the row carries.
-    listPullRequests: async (projectId) => {
+    listPullRequests: async (projectId, options) => {
       const { client, projectId: theirs, named } = projectOwner(projectId);
-      const listing = await client.listPullRequests(theirs);
+      const listing = await client.listPullRequests(theirs, options);
       return {
         ...listing,
         entries: listing.entries.map(named),
         errors: listing.errors.map(named),
       };
     },
+    linkedThreads: async (ref) => {
+      const { client, projectId, named } = projectOwner(ref.projectId);
+      return { threads: (await client.linkedThreads({ ...ref, projectId })).threads.map(named) };
+    },
+    linkPullRequest: (threadId, link) => clientForThread(threadId).linkPullRequest(threadId, link),
+    watchPullRequest: (threadId, ...rest) =>
+      clientForThread(threadId).watchPullRequest(threadId, ...rest),
     pullRequestDetail: async (ref) => {
       const { client, projectId, named } = projectOwner(ref.projectId);
       return named(await client.pullRequestDetail({ ...ref, projectId }));

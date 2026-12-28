@@ -19,11 +19,14 @@ import { resolveBranchSelectionTarget } from "@hal-c2/shared/git";
 import * as Option from "effect/Option";
 
 import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
+import { printable } from "../../controlCharacters.ts";
 import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
 import type { DraftCheckout, PickRequest } from "../composerState.ts";
 import { projectKey } from "../sidebarState.ts";
-import { linkedPullRequests } from "./linkedPullRequests.ts";
+import { linkedPullRequests, stateOf } from "./linkedPullRequests.ts";
+import { pullRequestList, refOf } from "./pullRequestList.ts";
+import { pullRequestThreads } from "./pullRequestThreads.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
 const NEW = "__new__";
@@ -485,13 +488,6 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     );
   };
 
-  const refOf = (entry: PullRequestListEntry) => ({
-    projectId: entry.projectId,
-    host: entry.host,
-    repository: entry.repository,
-    number: entry.number,
-  });
-
   /**
    * One candidate per press, the menu read again and opened again after each so several are
    * chosen in turn and the marks always show what the host holds. `asked` is the one the last
@@ -665,7 +661,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
    * pull request is in now. Nothing is remembered: each open reads the pull request again,
    * so a change that failed shows as the choice it was.
    */
-  const actionMenu = (entry: PullRequestListEntry, detail: PullRequestDetail) => {
+  const actionMenu = (
+    entry: PullRequestListEntry,
+    detail: PullRequestDetail,
+    workspace: FeatureWorkspace,
+  ) => {
     const can = (action: PullRequestAction) =>
       detail.viewerPermissions.actions.includes(action) &&
       detail.capabilities.actions.includes(action);
@@ -743,18 +743,20 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         value: "labels",
       });
     }
-    if (options.length === 0) {
-      const why = detail.viewerPermissions.notice;
-      kit.status(
-        `Nothing to do with ${sigil(entry.url)}${entry.number} here.${why ? ` ${why}` : ""}`,
-        "info",
-      );
-      return;
-    }
+    options.push({
+      label: "Continue in a thread…",
+      description: "Open one that works on it, or start a new one.",
+      value: "threads-on-it",
+    });
+    const watch = open ? threads.watchOption(entry) : null;
+    if (watch) options.push(watch);
+    const state = stateOf(detail);
     kit.menu({
-      title: `${sigil(entry.url)}${entry.number} ${detail.title}`,
+      title: `${sigil(entry.url)}${entry.number} ${printable(detail.title)}${state === "open" ? "" : ` · ${state}`}`,
       options,
       onChoose: (value) => {
+        if (value === "watch") return watch?.run();
+        if (value === "threads-on-it") return threads.continueIn(entry, workspace);
         if (value === "code") {
           return kit.showDiff({
             label: [`${sigil(entry.url)}${entry.number}`, lines].filter(Boolean).join(" · "),
@@ -818,77 +820,26 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     });
   };
 
-  const pullRequestActions = () => {
-    const workspace = kit.workspace();
-    if (!workspace?.projectId) {
-      kit.status("Open a project to see its pull requests.", "info");
-      return;
-    }
-    kit.status("Reading the open pull requests…", "busy");
+  const openPullRequest = (entry: PullRequestListEntry, workspace: FeatureWorkspace) => {
+    const name = `${sigil(entry.url)}${entry.number}`;
+    kit.status(`Reading ${name}…`, "busy");
     void kit.track(
-      client.listPullRequests(workspace.projectId as ProjectId).then(
-        ({ entries, errors, providers }) => {
-          // What the MC could not read is said in its own words, so an unreadable host is
-          // never taken for a project with nothing open.
-          const unread = [
-            ...errors.map((error) => `${error.projectTitle} could not be read: ${error.message}`),
-            ...providers.map((provider) =>
-              provider.detail
-                ? `${provider.host} is not set up: ${provider.detail}`
-                : `${provider.host} is not set up.`,
-            ),
-          ].join(" ");
-          if (entries.length === 0) {
-            kit.status(unread || "No open pull requests.", unread ? "error" : "info");
-            return;
-          }
-          if (unread) kit.status(unread, "error");
-          kit.menu({
-            title: "pull requests",
-            searchable: true,
-            options: entries.map((entry) => ({
-              label: `${sigil(entry.url)}${entry.number} ${entry.title}`,
-              description: `${entry.headBranch} → ${entry.baseBranch}${entry.isDraft ? " · draft" : ""}`,
-              value: String(entry.number),
-            })),
-            onChoose: (value) => {
-              const entry = entries.find((candidate) => String(candidate.number) === value);
-              if (!entry) return;
-              kit.status(`Reading ${sigil(entry.url)}${entry.number}…`, "busy");
-              void kit.track(
-                client
-                  .pullRequestDetail({
-                    projectId: entry.projectId,
-                    host: entry.host,
-                    repository: entry.repository,
-                    number: entry.number,
-                  })
-                  .then(
-                    (detail) => {
-                      // What is missing for want of a known permission is explained, not just absent.
-                      const why = detail.viewerPermissions.notice;
-                      const name = `${sigil(entry.url)}${entry.number}`;
-                      kit.status(
-                        why ? `${name}: ${why}` : `${name} ${detail.title}`,
-                        why ? "warning" : "info",
-                      );
-                      actionMenu(entry, detail);
-                    },
-                    (error: unknown) =>
-                      kit.status(
-                        `Could not read ${sigil(entry.url)}${entry.number}: ${reasonText(error)}`,
-                        "error",
-                      ),
-                  ),
-              );
-            },
-          });
+      client.pullRequestDetail(refOf(entry)).then(
+        (detail) => {
+          // What is missing for want of a known permission is explained, not just absent.
+          const why = detail.viewerPermissions.notice;
+          kit.status(
+            why ? `${name}: ${why}` : `${name} ${printable(detail.title)}`,
+            why ? "warning" : "info",
+          );
+          actionMenu(entry, detail, workspace);
         },
-        (error: unknown) =>
-          kit.status(`Could not list pull requests: ${reasonText(error)}`, "error"),
+        (error: unknown) => kit.status(`Could not read ${name}: ${reasonText(error)}`, "error"),
       ),
     );
   };
+  const pullRequestActions = pullRequestList(kit, openPullRequest, reasonText);
+  const threads = pullRequestThreads(kit, startThreadOn, reasonText);
 
   // --- providers and publishing ------------------------------------------------
 
