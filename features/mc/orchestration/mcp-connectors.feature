@@ -196,7 +196,7 @@ Feature: MCP connectors configured once for every agent
     Then the Claude agent is given no connector "lint"
 
   # Upstream #35815: read MCP event streams whatever the case of the content type.
-  @backlog @mc
+  @mc
   Scenario: MCP event streams accept mixed case media types
     When a connector responds with "Text/Event-Stream; charset=utf-8"
     Then the MC reads the streamed messages
