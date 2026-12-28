@@ -12,7 +12,7 @@ defmodule HalC2.Steps.Settings.SourceControl do
 
   alias HalC2.SourceControl.HostTokens
   alias HalC2.Steps.SourceControl.Shared
-  alias HalC2.Test.{FakeHttp, FakeOp, Mc, TokenClis}
+  alias HalC2.Test.{CloneGate, FakeHttp, FakeOp, Mc, TokenClis}
   alias HalC2.Test.Mc.World
 
   @bitbucket_env ~w(HAL_C2_BITBUCKET_ACCESS_TOKEN HAL_C2_BITBUCKET_EMAIL HAL_C2_BITBUCKET_API_TOKEN HAL_C2_BITBUCKET_API_BASE_URL)
@@ -217,15 +217,14 @@ defmodule HalC2.Steps.Settings.SourceControl do
     {address, provider} =
       if host == "GitHub", do: {"github.com", "github"}, else: {"bitbucket.org", "bitbucket"}
 
-    save_hosts(context, %{address => host_entry(provider, %{"secret" => ref})}, %{
-      "secretProviders" => %{
-        "work" => %{
-          "kind" => "one_password",
-          "label" => label,
-          "config" => %{"account" => "team.1password.com"}
-        }
-      }
-    })
+    save_hosts(context, %{address => host_entry(provider, %{"secret" => ref})}, work(label))
+  end
+
+  # Settings with the 1Password account `label` as the secret provider "work".
+  defp work(label) do
+    account = %{"account" => "team.1password.com"}
+    provider = %{"kind" => "one_password", "label" => label, "config" => account}
+    %{"secretProviders" => %{"work" => provider}}
   end
 
   # Both: a token in the environment, and gh signed in as somebody else.
@@ -374,12 +373,15 @@ defmodule HalC2.Steps.Settings.SourceControl do
   # Through the client's own settings code, which sends the host it was given.
   step "a client saves a new token for {string} alone", %{args: [host]} = context do
     token = new_token("second")
-    update_settings(context, %{host => host_entry("github", %{"value" => token})})
+    update_hosts(context, %{host => host_entry("github", %{"value" => token})})
     assert {:ok, %{token: ^token}} = HostTokens.fetch("github", host)
     put_in(context, [:tokens, host], token)
   end
 
-  defp update_settings(context, hosts) do
+  defp update_hosts(context, hosts),
+    do: update_settings(context, %{"sourceControlHosts" => hosts})
+
+  defp update_settings(context, patch) do
     {:ok, %{"credential" => credential}} =
       HalC2.Auth.create_pairing_link(%{
         "label" => "Settings",
@@ -389,8 +391,7 @@ defmodule HalC2.Steps.Settings.SourceControl do
     {:ok, access, _expires, _scopes} = HalC2.Auth.exchange(credential, %{"label" => "Settings"})
     {:ok, ticket, _} = HalC2.Auth.issue_ticket(access)
     url = "ws://127.0.0.1:#{context.mc.port}/ws?wsTicket=#{ticket}"
-    patch = JSON.encode!(%{"sourceControlHosts" => hosts})
-    args = [@settings_script, url, context.mc.environment, patch]
+    args = [@settings_script, url, context.mc.environment, JSON.encode!(patch)]
     {out, status} = System.cmd("bun", args, stderr_to_stdout: true)
     assert status == 0, out
   end
@@ -404,10 +405,327 @@ defmodule HalC2.Steps.Settings.SourceControl do
 
   step "removing the token for {string} leaves {string} saved too",
        %{args: [removed, kept]} = context do
-    update_settings(context, %{removed => nil})
+    update_hosts(context, %{removed => nil})
     assert HostTokens.fetch("github", removed) == :none
     assert HostTokens.fetch("github", kept) == {:ok, %{token: context.tokens[kept], email: nil}}
     assert HostTokens.hosts("github") == [kept]
+    context
+  end
+
+  # --- tokens kept in a secret provider --------------------------------------------------------
+
+  # Bitbucket's two credentials are one saved token: with an account's email beside it, it
+  # is that account's API token.
+  step ~r/^the user sets the Bitbucket (?<credential>access token|API token) to the reference "(?<reference>[^"]+)"$/,
+       %{args: [credential, reference]} = context do
+    for name <- @bitbucket_env, do: unset_env(name)
+    value = new_token("in-the-vault")
+    FakeOp.hold(FakeOp.install(Mc.tmp_dir(context.mc, "op")), reference, value)
+
+    {base, log} =
+      FakeHttp.start(%{
+        "/2.0/repositories/acme/shop" =>
+          {200,
+           %{
+             "full_name" => "acme/shop",
+             "links" => %{
+               "html" => %{"href" => "https://bitbucket.org/acme/shop"},
+               "clone" => [
+                 %{"name" => "https", "href" => "https://bitbucket.org/acme/shop.git"},
+                 %{"name" => "ssh", "href" => "git@bitbucket.org:acme/shop.git"}
+               ]
+             }
+           }}
+      })
+
+    World.put_app_env(:bitbucket_cloud_api, base <> "/2.0")
+    Mc.ensure(HalC2.SourceControl.HostGate)
+    ref = %{"provider" => "work", "reference" => reference}
+    entry = host_entry("bitbucket", %{"secret" => ref})
+
+    {entry, authorization} =
+      case credential do
+        "access token" ->
+          {entry, "Bearer " <> value}
+
+        "API token" ->
+          {Map.put(entry, "email", "ada@example.com"),
+           "Basic " <> Base.encode64("ada@example.com:" <> value)}
+      end
+
+    context
+    |> save_hosts(%{"bitbucket.org" => entry}, work("Work"))
+    |> Map.merge(%{
+      bitbucket_log: log,
+      reference: {"bitbucket.org", entry, value},
+      authorization: authorization
+    })
+  end
+
+  step "the reference is saved and shown as written, not copied into the secret store",
+       context do
+    context = assert_reference_shown(context)
+    refute_copied(context)
+    context
+  end
+
+  step "the MC reads the secret through the reference when it talks to Bitbucket", context do
+    {_host, %{"token" => %{"secret" => %{"reference" => reference}}}, _value} = context.reference
+    assert Enum.any?(FakeOp.calls(System.get_env("FAKE_OP_DIR")), &(&1 =~ reference))
+
+    {found, context} =
+      World.call!(context, "sourceControl.lookupRepository", %{
+        "provider" => "bitbucket",
+        "repository" => "acme/shop"
+      })
+
+    assert found["nameWithOwner"] == "acme/shop"
+    assert [_ | _] = requests = FakeHttp.requests(context.bitbucket_log)
+    assert Enum.all?(requests, &(&1["authorization"] == context.authorization))
+    # Having used it, the MC keeps the reference and no copy of what it read.
+    refute_copied(context)
+    context
+  end
+
+  # Another host's token is saved already, and the client sends the one it changes.
+  step ~r/^the user points the token for "(?<host>[^"]+)" at "(?<reference>[^"]+)" in "(?<label>[^"]+)"$/,
+       %{args: [host, reference, label]} = context do
+    kept = new_token("other")
+    context = save_hosts(context, %{@other_host => host_entry("github", %{"value" => kept})})
+    value = new_token("in-the-vault")
+    FakeOp.hold(context.op, reference, value)
+    ref = %{"provider" => context.secret_providers[label], "reference" => reference}
+    entry = host_entry("github", %{"secret" => ref})
+    update_hosts(context, %{host => entry})
+    HalC2.SecretResolver.await_idle()
+    Map.merge(context, %{reference: {host, entry, value}, tokens: %{@other_host => kept}})
+  end
+
+  step ~r/^the MC reads the token from "(?<_label>[^"]+)" when it talks to GitHub$/, context do
+    {_host, %{"token" => %{"secret" => %{"reference" => reference}}}, value} = context.reference
+    assert Enum.any?(FakeOp.calls(context.op), &(&1 =~ reference))
+    context = signed_in_gh(context)
+    Shared.put_env("GH_TOKEN", "somebody-elses-token")
+    {found, context} = look_up_shop(context, "github.com")
+    assert found["nameWithOwner"] == "acme/shop"
+    assert [_ | _] = calls = World.cli_calls(context, "repo view")
+    assert Enum.all?(calls, &(&1["ghToken"] == value))
+    context
+  end
+
+  step "the settings show the reference as written", context do
+    context = assert_reference_shown(context)
+    refute_copied(context)
+    context
+  end
+
+  step "the token for {string} is still saved as it was", %{args: [host]} = context do
+    token = context.tokens[host]
+    assert HostTokens.fetch("github", host) == {:ok, %{token: token, email: nil}}
+    {found, context} = look_up_shop(context, host)
+    assert found["url"] == "https://#{host}/acme/shop"
+    assert [%{"ghEnterpriseToken" => ^token}] = World.cli_calls(context, "repo view #{host}")
+    context
+  end
+
+  defp look_up_shop(context, host) do
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["repo view", "acme/shop"],
+          "stdout" => %{
+            "nameWithOwner" => "acme/shop",
+            "url" => "https://#{host}/acme/shop",
+            "sshUrl" => "git@#{host}:acme/shop.git"
+          }
+        }
+      ])
+
+    World.call!(context, "sourceControl.lookupRepository", %{
+      "provider" => "github",
+      "repository" => "https://#{host}/acme/shop"
+    })
+  end
+
+  # The settings file holds the host as the user wrote it, and so does what a client is sent.
+  defp assert_reference_shown(context) do
+    {host, entry, value} = context.reference
+    assert JSON.decode!(File.read!(settings_file()))["sourceControlHosts"][host] == entry
+    {read, context} = World.call!(context, "hal-c2.readSettings", %{}, "reader")
+    {plain, context} = World.call!(context, "server.getSettings", %{}, "reader")
+
+    for shown <- [read, plain] do
+      assert [_ | _] = hosts = hosts_in(shown)
+      assert Enum.all?(hosts, &(&1[host] == entry))
+      refute inspect(shown, limit: :infinity, printable_limit: :infinity) =~ value
+    end
+
+    context
+  end
+
+  # None of the MC's own files holds what the reference stands for. The scenario's fake
+  # tools, one of them the vault itself, keep theirs in `tmp`.
+  defp refute_copied(context) do
+    {_host, _entry, value} = context.reference
+    fakes = Path.join(context.mc.home, "tmp") <> "/"
+
+    files =
+      for dir <- Enum.uniq([HalC2.Paths.data_dir(), HalC2.Paths.config_dir()]),
+          file <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
+          File.regular?(file) and not String.starts_with?(file, fakes),
+          do: file
+
+    assert settings_file() in files
+    for file <- files, do: refute(File.read!(file) =~ value, "#{file} holds the secret")
+  end
+
+  # --- which hosts are offered ------------------------------------------------------------------
+
+  @switches "offeredSourceControlProviders"
+
+  # Nor is any in use: no project is on one, and no login for one is set.
+  step "the user has not changed which source control hosts are offered on the environment",
+       context do
+    Mc.ensure(HalC2.Settings)
+    for name <- @bitbucket_env, do: unset_env(name)
+    assert HalC2.Settings.settings()[@switches] in [nil, %{}]
+    context
+  end
+
+  step("the user opens Settings > Source control", context, do: discover(context))
+
+  step "GitHub is switched on and every other hosting provider is switched off", context do
+    switches =
+      Map.new(context.discovery["sourceControlProviders"], &{&1["kind"], &1["offered"]})
+
+    assert switches == %{
+             "github" => true,
+             "gitlab" => false,
+             "forgejo" => false,
+             "azure-devops" => false,
+             "bitbucket" => false
+           }
+
+    context
+  end
+
+  # Each picker lists the hosts this answer offers, whichever client asks.
+  step "Add project, New project publish and the Publish Repository dialog list only GitHub",
+       context do
+    assert_offered(context, ["github"])
+  end
+
+  step ~r/^the user turns (?<host>GitLab) (?<state>on|off) in Settings > Source control$/,
+       %{args: [host, state]} = context do
+    switch(context, host, state == "on")
+  end
+
+  step "GitLab is saved for that environment and appears in Add project and publish pickers",
+       context do
+    assert JSON.decode!(File.read!(settings_file()))[@switches] == %{"gitlab" => true}
+    # The other environments keep their own.
+    refute @switches in HalC2.Settings.Shared.document_keys()
+    assert_offered(context, ["github", "gitlab"])
+  end
+
+  step "projects already added from a switched-off host keep their pull request features",
+       context do
+    context = gitlab_project(context, "infra")
+    switch(context, "GitLab", false)
+    context = assert_offered(context, ["github"])
+    context = World.fake_cli(context, ["glab"])
+    World.put_app_env(:glab_command, Path.join(context.cli.bin, "glab"))
+    created = "2026-12-01T10:00:00Z"
+
+    context =
+      World.cli_rules(context, [
+        %{"cmd" => "glab", "args" => ["api user"], "stdout" => %{"username" => "ada"}},
+        %{"cmd" => "glab", "args" => ["config get token"], "stdout" => "glpat-offered\n"},
+        %{
+          "cmd" => "glab",
+          "args" => ["api", "state=opened", "&page=1"],
+          "stdout" => [
+            %{
+              "iid" => 7,
+              "title" => "Rotate the keys",
+              "state" => "opened",
+              "web_url" => "https://gitlab.com/acme/infra/-/merge_requests/7",
+              "author" => %{"username" => "ada"},
+              "source_branch" => "rotate",
+              "target_branch" => "main",
+              "created_at" => created,
+              "updated_at" => created
+            }
+          ]
+        },
+        %{"cmd" => "glab", "args" => ["api", "merge_requests"], "stdout" => []}
+      ])
+
+    {listed, context} = World.call!(context, "pullRequests.list", %{"state" => "open"})
+    id = World.project(context, "infra").id
+
+    assert [%{"projectId" => ^id, "number" => 7, "title" => "Rotate the keys"}] =
+             listed["entries"]
+
+    context
+  end
+
+  # The hosts' addresses lead to a repository on disk.
+  step "cloning by Git URL still works for any host", context do
+    context = assert_offered(context, ["github"])
+    source = World.git_repo(context, "shop")
+    hosted = Mc.tmp_dir(context.mc, "hosted")
+    World.git!(source, ["clone", "-q", "--bare", source, Path.join(hosted, "acme/shop.git")])
+
+    for host <- ["gitlab.com", "codeberg.org", "git.example.com"], reduce: context do
+      context ->
+        url = "https://#{host}/"
+        ExUnit.Callbacks.on_exit(CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => url}))
+        into = Path.join(Mc.tmp_dir(context.mc, "cloned"), host)
+
+        {cloned, context} =
+          World.call!(context, "sourceControl.cloneRepository", %{
+            "remoteUrl" => url <> "acme/shop.git",
+            "destinationPath" => into
+          })
+
+        assert cloned["cwd"] == into
+        assert World.git!(into, ~w(rev-parse HEAD)) == World.git!(source, ~w(rev-parse HEAD))
+        context
+    end
+  end
+
+  step("a project of the environment is on GitLab", context, do: gitlab_project(context, "infra"))
+
+  step ~r/^GitLab is (?<state>offered|no longer offered) for adding and publishing projects$/,
+       %{args: [state]} = context do
+    offered = if state == "offered", do: ["github", "gitlab"], else: ["github"]
+    assert_offered(context, offered)
+  end
+
+  defp switch(context, host, on?) do
+    kind = %{"GitLab" => "gitlab"}[host]
+    update_settings(context, %{@switches => %{kind => on?}})
+    context
+  end
+
+  # As another client is told.
+  defp assert_offered(context, kinds) do
+    {found, context} = World.call!(context, "server.discoverSourceControl", %{}, "reader")
+
+    assert for(%{"offered" => true} = p <- found["sourceControlProviders"], do: p["kind"]) ==
+             kinds
+
+    context
+  end
+
+  defp gitlab_project(context, title) do
+    context = World.create_project(context, title)
+    project = World.project(context, title)
+    World.git!(project.root, ~w(remote add origin git@gitlab.com:acme/infra.git))
+    :ok = HalC2.Projects.identify_repository(project.id)
+    # Its row, where the MC reads which hosts its projects are on, is written after a moment.
+    :ok = HalC2.Streams.flush_shell(project.id)
     context
   end
 

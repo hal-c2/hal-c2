@@ -627,6 +627,75 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
     World.put_client(context, client)
   end
 
+  # npm holds Codex's update until the scenario lets it go on. The page asked for it, and
+  # what it saves next goes over the same socket.
+  step ~r/^"Codex" is currently running a provider update$/, context do
+    context = context |> Updates.install("Codex", "a global npm install") |> Updates.check()
+    npm = Path.join([context.mc.home, "npm", "bin", "npm"])
+    hold = Path.join(context.mc.home, "codex-update.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+    ExUnit.Callbacks.on_exit(fn -> System.cmd("sh", ["-c", "echo go 1<>#{sh(hold)}"]) end)
+    "#!/bin/sh\n" <> script = File.read!(npm)
+    File.write!(npm, "#!/bin/sh\nread -r _ < #{sh(hold)}\n" <> script)
+
+    id = System.unique_integer([:positive])
+    environment = context.mc.environment
+    update = %{"provider" => "codex"}
+    client = Mc.rpc(World.client(context), environment, id, "server.updateProvider", update)
+    context = World.put_client(context, client)
+    {_, context} = provider_list(context, &(codex_update(&1) == "running"))
+    Map.merge(context, %{codex_update: id, hold: hold})
+  end
+
+  step ~r/^the user disables "Claude" or saves a setting on "Claude"$/, context do
+    for {key, value} <- [{"enabled", false}, {"autoCompactWindow", "300000"}], reduce: context do
+      context ->
+        {read, context} = World.call!(context, "hal-c2.readSettings")
+        path = [Access.key("providers", %{}), Access.key("claudeAgent", %{}), key]
+        settings = put_in(read["settings"], path, value)
+        write = %{"settings" => settings, "version" => read["version"]}
+        {_, context} = World.call!(context, "hal-c2.writeSettings", write)
+        assert HalC2.Settings.settings()["providers"]["claudeAgent"][key] == value
+        assert codex_update(HalC2.Environment.providers()) == "running"
+        context
+    end
+  end
+
+  step ~r/^the change saves immediately without waiting for the "Codex" update to finish$/,
+       context do
+    # The other client has Claude switched off while Codex still updates.
+    {providers, context} = provider_list(context, &(claude(&1)["enabled"] == false))
+    assert codex_update(providers) == "running"
+
+    spawn(fn -> System.cmd("sh", ["-c", "echo go > #{sh(context.hold)}"]) end)
+    id = context.codex_update
+    {reply, client} = Mc.await(World.client(context), &(&1["id"] == id and &1["t"] =~ "rpc."))
+    assert %{"t" => "rpc.result", "result" => %{"providers" => providers}} = reply
+    assert codex_version(providers) == "9.9.9"
+
+    # The update's end took none of it back.
+    assert %{"enabled" => false, "autoCompactWindow" => "300000"} =
+             HalC2.Settings.settings()["providers"]["claudeAgent"]
+
+    assert claude(providers)["enabled"] == false
+    World.put_client(context, client)
+  end
+
+  # The first provider list the other client is sent that `fun` accepts.
+  defp provider_list(context, fun) do
+    {frame, client} =
+      Mc.await(World.client(context, "other"), &(providers_frame?(&1) and fun.(&1["providers"])))
+
+    {frame["providers"], World.put_client(context, "other", client)}
+  end
+
+  defp claude(providers), do: Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+
+  defp codex_update(providers) do
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+    codex["updateState"]["status"]
+  end
+
   # --- what a running update says ---------------------------------------------------------
 
   # The MC's half of a running update's progress is its `updateState.message`; the

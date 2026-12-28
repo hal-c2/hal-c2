@@ -466,6 +466,7 @@ defmodule HalC2.Settings do
              :ok <- validate_provider_settings(settings, stored),
              :ok <- validate_secret_providers(settings, stored),
              :ok <- validate_token_hosts(settings, stored),
+             :ok <- validate_offered_hosts(settings, stored),
              :ok <- validate_allowed_hosts(settings, stored),
              :ok <- validate_snooze_options(settings, stored),
              do: validate_temporary_files_folder(settings, stored)
@@ -533,14 +534,19 @@ defmodule HalC2.Settings do
   defp validate_token_hosts(settings, stored) do
     with :ok <- HostTokens.validate(settings, stored),
          {:error, message} <- DeviceHostTokens.validate(settings, stored) do
-      token_hosts_error(message)
+      hosts_error(message)
     else
       :ok -> :ok
-      {:error, message} -> token_hosts_error(message)
+      {:error, message} -> hosts_error(message)
     end
   end
 
-  defp token_hosts_error(message) do
+  defp validate_offered_hosts(settings, stored) do
+    with {:error, message} <- HalC2.SourceControl.Offered.validate(settings, stored),
+         do: hosts_error(message)
+  end
+
+  defp hosts_error(message) do
     {:error,
      %{
        "_tag" => "ServerSettingsError",

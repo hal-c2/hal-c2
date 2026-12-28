@@ -1415,7 +1415,7 @@ Feature: Providers settings panel
 
     # Upstream #34858: toggling a provider or saving provider settings waited behind an in-flight
     # update of another provider.
-    @mc @desktop @backlog-mc
+    @mc @desktop
     Scenario: Toggling a provider or saving its settings does not wait for another provider's update
       Given "Codex" is currently running a provider update
       When the user disables "Claude" or saves a setting on "Claude"
