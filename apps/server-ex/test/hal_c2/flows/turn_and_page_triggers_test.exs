@@ -29,7 +29,13 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     checkout = File.cwd!()
     repository = Path.join(dir, "checkout")
     File.mkdir_p!(repository)
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: repository)
+
+    {_, 0} =
+      System.cmd("git", ~w(init -q -b main),
+        cd: repository,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+      )
+
     File.cd!(repository)
     on_exit(fn -> File.cd!(checkout) end)
     :ok
