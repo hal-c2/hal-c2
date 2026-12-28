@@ -810,6 +810,12 @@ defmodule HalC2.PluginsTurnHooksTest do
     web = %{"type" => "web_search", "patterns" => ["elixir tasks"], "output" => nil}
 
     assert %{"output" => "+new", "path" => "a.ex"} = Orchestration.TurnWriter.observed_item(edit)
+
+    # Without a diff it hears what the tool said, and of a failed edit why it failed.
+    said = %{"type" => "file_change", "fileName" => "a.ex", "output" => "Updated."}
+    failed = %{"type" => "file_change", "diffStr" => "+new", "failure" => "No such file"}
+    assert %{"output" => "Updated."} = Orchestration.TurnWriter.observed_item(said)
+    assert %{"output" => "No such file"} = Orchestration.TurnWriter.observed_item(failed)
     assert %{"input" => ~s(["elixir tasks"])} = Orchestration.TurnWriter.observed_item(web)
     assert %{"input" => nil} = Orchestration.TurnWriter.observed_item(%{web | "patterns" => []})
   end

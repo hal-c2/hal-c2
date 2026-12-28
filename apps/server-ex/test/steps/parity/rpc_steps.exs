@@ -690,7 +690,7 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "orchestration.getFullThreadDiff" ->
         {%{"threadId" => f.thread, "toTurnCount" => 0}, context}
 
-      "orchestration.getCommandOutput" ->
+      method when method in ~w(orchestration.getCommandOutput orchestration.getFileChangeDiff) ->
         {%{"threadId" => f.thread, "itemId" => "turn-item:none"}, context}
 
       "orchestration.searchThread" ->

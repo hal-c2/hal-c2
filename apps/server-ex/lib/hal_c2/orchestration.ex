@@ -16,8 +16,8 @@ defmodule HalC2.Orchestration do
   `HalC2.Claude.ThreadRuntime`), which streams the turn back into the same log.
   """
 
-  alias HalC2.Orchestration.{ContinuationRetry, Entities, Handoff, IdleSessions, LiveSession}
-  alias HalC2.Orchestration.{NativeSubagent, Recovery, SecretRequests, Selection}
+  alias HalC2.Orchestration.{ContinuationRetry, Entities, FileDiff, Handoff, IdleSessions}
+  alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -192,6 +192,22 @@ defmodule HalC2.Orchestration do
            "_tag" => "OrchestrationGetTurnDiffError",
            "message" => "That command is not in this thread."
          }}
+    end
+  end
+
+  # The diff of what one tool call changed, which the thread's clients are told of with
+  # `hasDiff` and do not hold (`HalC2.Web.Wire`). The call may be of a run gone cold.
+  def handle("orchestration.getFileChangeDiff", %{"threadId" => thread_id, "itemId" => item_id}) do
+    item = StreamState.fetch(HalC2.Streams.state(thread_id), "turn-item", item_id)
+
+    if item["type"] == "file_change" and FileDiff.diff?(item["diffStr"]) do
+      {:ok, %{"diff" => item["diffStr"]}}
+    else
+      {:error,
+       %{
+         "_tag" => "OrchestrationGetTurnDiffError",
+         "message" => "That tool call has no diff in this thread."
+       }}
     end
   end
 

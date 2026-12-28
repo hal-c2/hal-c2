@@ -40,6 +40,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
+  alias HalC2.PullRequests.GitHub
   alias HalC2.Subprocess.Durable
 
   @state_version 4
@@ -3759,7 +3760,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           }
 
         {"item/completed",
-         %{"item" => %{"type" => "fileChange", "id" => native, "changes" => [change | _]}}} ->
+         %{"item" => %{"type" => "fileChange", "id" => native, "changes" => [_ | _] = changes}}} ->
           %{
             entry
             | sub:
@@ -3768,7 +3769,7 @@ defmodule HalC2.Codex.ThreadRuntime do
                   native,
                   "file_change",
                   "completed",
-                  %{"fileName" => change["path"] || "file", "diffStr" => change["diff"] || ""}
+                  file_fields(changes)
                 )
           }
 
@@ -6405,8 +6406,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # an add or delete has none of) and its content becomes a `+`/`-` hunk.
   defp file_diff(change, detail) do
     raw = if is_binary(change["diff"]), do: change["diff"], else: ""
-    path = detail["path"]
-    old = detail["oldPath"] || path
+    # Quoted as git quotes one, so that no path can start a header of its own.
+    new_path = GitHub.quote_path("b/" <> detail["path"])
+    old_path = GitHub.quote_path("a/" <> (detail["oldPath"] || detail["path"]))
 
     body =
       case detail["operation"] do
@@ -6419,9 +6421,9 @@ defmodule HalC2.Codex.ThreadRuntime do
       ""
     else
       """
-      diff --git a/#{old} b/#{path}
-      --- #{if detail["operation"] == "add", do: "/dev/null", else: "a/" <> old}
-      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: "b/" <> path}
+      diff --git #{old_path} #{new_path}
+      --- #{if detail["operation"] == "add", do: "/dev/null", else: old_path}
+      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: new_path}
       """ <> if(String.ends_with?(body, "\n"), do: body, else: body <> "\n")
     end
   end

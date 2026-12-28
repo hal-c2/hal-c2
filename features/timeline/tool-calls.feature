@@ -669,7 +669,7 @@ Feature: Tool calls and file changes
       | is a Git repository         |
       | is not a Git repository     |
   # Upstream #26529: Claude's edits recorded its raw JSON result, so "Open diff" showed JSON.
-  @backlog @mc @desktop @tui @plugin-claude
+  @mc @desktop @tui @backlog-desktop @backlog-tui @plugin-claude
   Scenario Outline: Opening a Claude edit's diff shows a diff
     Given Claude <edit> in a tool call
     When the user chooses "Open diff" on that tool call
@@ -684,7 +684,7 @@ Feature: Tool calls and file changes
 
   # Upstream #28631: only the first diff of an ACP tool call that changed several files reached
   # its patch, though every file was listed.
-  @backlog @mc @desktop @tui
+  @mc @desktop @tui @backlog-desktop @backlog-tui
   Scenario: Opening the diff of an ACP tool call that changed several files shows each change
     Given an ACP agent changed "src/a.ts" and "src/b.ts" in one tool call
     When the user chooses "Open diff" on that tool call

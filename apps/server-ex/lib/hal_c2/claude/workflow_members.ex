@@ -21,7 +21,7 @@ defmodule HalC2.Claude.WorkflowMembers do
   """
 
   alias HalC2.{AgentSandbox, AgentSessions}
-  alias HalC2.Claude.{FileTail, Provider}
+  alias HalC2.Claude.{FilePatch, FileTail, Provider}
   alias HalC2.Orchestration.NativeSubagent
 
   @id ~r/\A[A-Za-z0-9_-]{1,128}\z/
@@ -461,7 +461,7 @@ defmodule HalC2.Claude.WorkflowMembers do
     case JSON.decode(:binary.copy(line)) do
       {:ok, %{} = entry} ->
         sub =
-          for {block, key} <- blocks(entry), reduce: member.sub do
+          for {block, key} <- entry |> FilePatch.mark() |> blocks(), reduce: member.sub do
             sub -> writer.block.(block, key, sub)
           end
 

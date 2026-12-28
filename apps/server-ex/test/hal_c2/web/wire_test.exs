@@ -179,6 +179,52 @@ defmodule HalC2.Web.WireTest do
     assert Wire.replay_patch("turn-item", %{"s" => %{"output" => "x"}}, command) == nil
   end
 
+  describe "a file change" do
+    @diff "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"
+    defp change(fields),
+      do: Map.merge(%{"id" => "f", "type" => "file_change", "fileName" => "a"}, fields)
+
+    test "says it has a diff, and leaves out the diff and the tool's words" do
+      assert Wire.entity("turn-item", change(%{"diffStr" => @diff, "output" => "Updated."})) ==
+               change(%{"hasDiff" => true})
+
+      assert Wire.entity("turn-item", change(%{"failure" => "No such file"})) ==
+               change(%{"failure" => "No such file"})
+    end
+
+    # Regression: threads recorded before hold the tool's own words where the diff goes.
+    test "with only a tool's words where its diff goes has none" do
+      for text <- ["The file a has been updated.", "--- before\na\n+++ after\nb", ""],
+          do: assert(Wire.entity("turn-item", change(%{"diffStr" => text})) == change(%{}))
+    end
+
+    test "is the same from patches as from a snapshot" do
+      patches = [
+        %{"s" => change(%{"diffStr" => "", "status" => "running"})},
+        %{"a" => %{"diffStr" => @diff}},
+        %{"a" => %{"diffStr" => @diff}},
+        %{"s" => %{"status" => "completed", "output" => "Updated."}},
+        %{"s" => %{"diffStr" => "Updated."}},
+        %{"s" => %{"diffStr" => @diff}, "a" => %{"diffStr" => "more"}},
+        %{"u" => ["diffStr"]},
+        # Regression: cleared and written anew in one.
+        %{"u" => ["diffStr"], "a" => %{"diffStr" => @diff}},
+        %{"u" => ["diffStr"], "a" => %{"diffStr" => "Updated."}},
+        %{"d" => true, "s" => change(%{"diffStr" => @diff})},
+        %{"d" => true, "s" => change(%{"diffStr" => "Updated."})}
+      ]
+
+      Enum.reduce(patches, {%{}, %{}}, fn patch, {server, client} ->
+        server = Patch.apply(server, patch)
+        # A replay sends the patch without what the client held before it.
+        sent = Wire.patch("turn-item", patch, "file_change", nil)
+        client = if sent, do: Patch.apply(client, sent), else: client
+        assert client == Wire.entity("turn-item", server)
+        {server, client}
+      end)
+    end
+  end
+
   describe "an MCP app's tool result" do
     @big String.duplicate("x", 20_000)
     defp app_item(result),

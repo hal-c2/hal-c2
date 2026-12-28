@@ -201,6 +201,7 @@ Feature: RPC parity with the TypeScript server
       | orchestration.getTurnDiff                | orchestration     | rpc                                                                       |
       | orchestration.getFullThreadDiff          | orchestration     | rpc                                                                       |
       | orchestration.getCommandOutput         | orchestration     | rpc                                                                       |
+      | orchestration.getFileChangeDiff          | orchestration     | rpc                                                                       |
       | orchestration.searchThreads              | orchestration     | rpc                                                                       |
       | orchestration.searchThread               | orchestration     | rpc                                                                       |
       | orchestration.getArchivedShellSnapshot   | orchestration     | rpc                                                                       |
