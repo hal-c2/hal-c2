@@ -402,11 +402,8 @@ step("the subagent's result is shown", async (ctx: TurnWorld) => {
 
 step("its background work is still shown as running", async (ctx: TurnWorld) => {
   expect(ctx.thread!.latestTurn?.state).toBe("completed");
-  expect(linesOf(lastOf(ctx, "background"))).toEqual([
-    "◌ Background work · 1 running",
-    "  command_execution · npm run dev",
-  ]);
-  expect(await snapshot(ctx)).toContain("Background work · 1 running");
+  expect(linesOf(lastOf(ctx, "background"))).toEqual(["● Running: npm run dev"]);
+  expect(await snapshot(ctx)).toContain("Running: npm run dev");
 });
 
 step("a subagent asks for approval to run a command", async (ctx: TurnWorld) => {

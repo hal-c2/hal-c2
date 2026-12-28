@@ -10,6 +10,8 @@ import {
   resolveProjectStatus,
   resolveThreadStatus,
   statusGlyphColor,
+  threadStatusChangesAt,
+  threadStatusText,
 } from "./theme.ts";
 
 /** Minimal thread-shell fixture — only the fields the status resolvers read. */
@@ -21,6 +23,36 @@ const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShe
     session: null,
     ...over,
   }) as unknown as OrchestrationThreadShell;
+
+describe("how long a status has lasted", () => {
+  const start = "2026-07-15T12:00:00.000Z";
+  const working = resolveThreadStatus(
+    tshell({ session: { status: "running" } as never, workingSince: start }),
+  );
+  const after = (seconds: number) => Date.parse(start) + seconds * 1000;
+
+  it("counts seconds, then whole minutes, then hours", () => {
+    for (const [seconds, text] of [
+      [-5, "Working 0s"],
+      [26, "Working 26s"],
+      [60, "Working 1m"],
+      [119, "Working 1m"],
+      [3600, "Working 1h"],
+      [3900, "Working 1h 5m"],
+    ] as const) {
+      expect(threadStatusText(working, after(seconds))).toBe(text);
+    }
+  });
+
+  it("is due when its words next change, and never for a status with no time", () => {
+    expect(threadStatusChangesAt(working, after(26.4))).toBe(after(27));
+    expect(threadStatusChangesAt(working, after(59.5))).toBe(after(60));
+    expect(threadStatusChangesAt(working, after(90))).toBe(after(120));
+    const idle = resolveThreadStatus(tshell({ workingSince: start }));
+    expect(threadStatusText(idle, after(26))).toBe(idle.label);
+    expect(threadStatusChangesAt(idle, after(26))).toBeNull();
+  });
+});
 
 describe("resolveThreadStatus", () => {
   it("Given a pending approval, then it outranks a running session", () => {
