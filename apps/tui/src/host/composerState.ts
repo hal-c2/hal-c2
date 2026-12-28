@@ -196,6 +196,12 @@ const FRESH_COMMAND = {
   description: "Start a fresh session with the next message",
 };
 
+/** Do what the mode's key does. An agent's own commands of these names give way to them. */
+const MODE_COMMANDS = [
+  { name: "plan", description: "Switch the thread to planning", mode: "plan" },
+  { name: "default", description: "Switch the thread back to building", mode: "default" },
+] as const;
+
 export interface ComposerOptions {
   readonly client: TuiClient;
   readonly store: Store;
@@ -547,8 +553,17 @@ export interface TuiSelectState {
 /** The question an answer is for. */
 export interface AnswerOwner {
   readonly threadId: string;
-  readonly requestId: string;
+  /** The request by its key: asked again, one can have the id it had. */
+  readonly requestKey: string;
   readonly questionId: string;
+}
+
+/** The text of one question's answer. */
+export interface AnswerField {
+  /** Null once the question is no longer the open one. */
+  readonly text: () => string | null;
+  /** Does nothing once the question is no longer the open one. */
+  readonly set: (text: string) => void;
 }
 
 /** What a composer holds that is not in a thread yet: a later one on the same environment starts with it. */
@@ -772,6 +787,10 @@ export interface Composer {
   readonly agentName: (instanceId: string | null) => string | undefined;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
   readonly modelLabel: (reference: string) => string | null;
+  /** An answer reads other than `before`: a "$" just typed there offers the skills. */
+  readonly answerTyped: (before: string, answer: AnswerField) => void;
+  /** Whether the provider the next turn runs on has the skill, in the folder it works in. */
+  readonly offersSkill: (name: string) => boolean;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -1240,6 +1259,16 @@ export function createComposer(options: ComposerOptions): Composer {
     setDraft(key, (current) => ({ ...current, text: "" }));
     store.setStatus("The next message starts a fresh session.", "info");
     publish();
+  };
+  const modeCommand = (name: string) =>
+    MODE_COMMANDS.find((entry) => entry.name === name.toLowerCase());
+  /** Answers "/plan" and "/default": the mode switches, and nothing is sent. */
+  const switchMode = (name: string): boolean => {
+    const command = modeCommand(name);
+    if (!command) return false;
+    setDraft(target(), (current) => ({ ...current, text: "" }));
+    setInteractionMode(command.mode);
+    return true;
   };
   /** Whether there was one to dismiss: the next message goes on in the session as it is. */
   const dismissFresh = (): boolean => {
@@ -4618,6 +4647,7 @@ export function createComposer(options: ComposerOptions): Composer {
           returned: draft.editing?.returned,
         },
       }));
+      options.onTextCompleted?.(draftFor(target()).text);
       store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
       return;
     }
@@ -5229,11 +5259,14 @@ export function createComposer(options: ComposerOptions): Composer {
     return before === "" || /\s$/.test(before) ? typed : null;
   };
 
-  /** Put `token` where the trigger character was typed (the end of the prompt). */
+  /** `text` with `token` where the trigger character was typed (its end). */
+  const completed = (text: string, trigger: string, token: string) =>
+    `${text.endsWith(trigger) ? text.slice(0, -1) : text}${token} `;
+
   const completeTrigger = (trigger: string, token: string, reference?: string) => {
     setDraft(target(), (draft) => ({
       ...draft,
-      text: `${draft.text.endsWith(trigger) ? draft.text.slice(0, -1) : draft.text}${token} `,
+      text: completed(draft.text, trigger, token),
       ...(reference ? { references: [...new Set([...(draft.references ?? []), reference])] } : {}),
     }));
     options.onTextCompleted?.(draftFor(target()).text);
@@ -5243,8 +5276,9 @@ export function createComposer(options: ComposerOptions): Composer {
    * "/" lists the provider's commands, "$" its skills, "@" the workspace's files and
    * the models and "#" the project's open pull requests, each in a searchable picker.
    * Esc leaves the character as typed.
+   * With `answer`, a "$" typed there goes on there.
    */
-  const openTriggerPicker = (trigger: Trigger) => {
+  const openTriggerPicker = (trigger: Trigger, answer?: AnswerField) => {
     if (trigger === "#") {
       const projectId = promptProjectId();
       if (projectId === null) return;
@@ -5313,9 +5347,8 @@ export function createComposer(options: ComposerOptions): Composer {
       const key = target();
       const answered = (kept: boolean, after: number) => {
         foldersAsked.set(folder, { reading: false, kept, stands: Date.now() + after });
-        if (waits && target() === key && picker === null && draftFor(key).text.endsWith(trigger)) {
-          openTriggerPicker(trigger);
-        }
+        const text = answer ? answer.text() : target() === key ? draftFor(key).text : null;
+        if (waits && picker === null && text?.endsWith(trigger)) openTriggerPicker(trigger, answer);
       };
       void track(
         client
@@ -5367,7 +5400,11 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     if (trigger === "/") {
       // A provider whose limits the MC knows also answers "/usage-limits" (here, not in a turn).
-      const commands = [...providerCommands(provider), ...(canStartFresh() ? [FRESH_COMMAND] : [])];
+      const commands = [
+        ...providerCommands(provider).filter(({ name }) => !modeCommand(name)),
+        ...MODE_COMMANDS,
+        ...(canStartFresh() ? [FRESH_COMMAND] : []),
+      ];
       if (commands.length === 0) return;
       pick({
         title: "commands",
@@ -5380,6 +5417,7 @@ export function createComposer(options: ComposerOptions): Composer {
         onChoose: (name) => {
           // Answered here and takes no arguments: picking it is running it.
           const key = target();
+          if (switchMode(name)) return;
           if (name === FRESH_COMMAND.name && key !== null && canStartFresh()) {
             armFresh(key);
             return;
@@ -5410,7 +5448,10 @@ export function createComposer(options: ComposerOptions): Composer {
           description: skill.shortDescription ?? skill.description ?? "",
           value: skill.name,
         })),
-      onChoose: (name) => completeTrigger("$", `$${name}`),
+      onChoose: (name) =>
+        answer
+          ? answer.set(completed(answer.text() ?? "", "$", `$${name}`))
+          : completeTrigger("$", `$${name}`),
     });
   };
 
@@ -5643,6 +5684,10 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.submit": {
         const page = openPage();
         if (waitsForImage()) return true;
+        const draft = draftFor(target());
+        const typed = draft.text.trim();
+        const alone = !draft.editing && !holdsAnything({ ...draft, text: "" });
+        if (alone && typed.startsWith("/") && switchMode(typed.slice(1))) return true;
         if (newDraft) submitNewThread();
         else if (page) submitPage(page);
         else sendReply();
@@ -6078,6 +6123,18 @@ export function createComposer(options: ComposerOptions): Composer {
     modelLabel: (reference) => {
       const model = namedModels().get(reference);
       return model ? modelChip(model) : null;
+    },
+    answerTyped: (before, answer) => {
+      if (typedTrigger(before, answer.text() ?? "") === "$") openTriggerPicker("$", answer);
+    },
+    offersSkill: (name) => {
+      const entry = activeProvider();
+      return (
+        entry !== undefined &&
+        (providerInFolder(entry, composerCwd()).skills ?? []).some(
+          (skill) => skill.enabled && skill.name === name,
+        )
+      );
     },
     cannotResume: (instanceId) =>
       providers.some(

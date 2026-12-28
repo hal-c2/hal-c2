@@ -79,6 +79,10 @@ export interface PartialTurn {
 export const isStandaloneNotice = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "system_notice" && entry.item.origin === "extension";
 
+/** A question the user answered: what was settled, not work the turn did, so it stands on its own. */
+export const isAnsweredQuestion = (entry: WorkLogEntry | null | undefined): boolean =>
+  entry?.item?.type === "user_input_request" && Boolean(entry.item.questionAnswer);
+
 /** A subagent still at work, whose card stays in view until it ends. */
 const isWorkingSubagent = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "subagent" &&
@@ -254,13 +258,14 @@ function deriveTurnFolds(
   const folds = new Map<string, TurnFold>();
   for (const [turnId, group] of groups) {
     if (turnId === unsettled || group.hasStreaming) continue;
-    // Why a turn failed, and what an extension told the user, stay in view after it
-    // settles; the rest of its work folds.
+    // Why a turn failed, what an extension told the user and what the user answered stay in
+    // view after it settles; the rest of its work folds.
     const hidden = group.items.filter(
       (item) =>
         item.message?.id !== group.terminalId &&
         item.entry?.tone !== "error" &&
         !isStandaloneNotice(item.entry) &&
+        !isAnsweredQuestion(item.entry) &&
         !isWorkingSubagent(item.entry),
     );
     const missing = partial?.turnId === turnId ? partial : null;
@@ -427,6 +432,8 @@ export function deriveTimelineEntries(
       const next = ordered[cursor];
       if (!next?.entry || collapsed.has(next.id) || folds.has(next.id)) break;
       if (isStandaloneNotice(next.entry)) break;
+      const alone = isAnsweredQuestion(next.entry) || isAnsweredQuestion(group[0]);
+      if (group.length > 0 && alone) break;
       group.push(next.entry);
       cursor += 1;
     }

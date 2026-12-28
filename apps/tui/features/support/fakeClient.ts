@@ -451,9 +451,10 @@ export function fakeClient({
   let shellSubscriber: ((snapshot: OrchestrationShellSnapshot) => void) | null = null;
   let terminalMetadataSubscriber: ((event: TerminalMetadataStreamEvent) => void) | null = null;
   const subscribedThreadIds: string[] = [];
+  // As the real client's, a thread can have several readers at once.
   const threadSubscribers = new Map<
     string,
-    (thread: OrchestrationThread, page: TuiThreadPage) => void
+    Set<(thread: OrchestrationThread, page: TuiThreadPage) => void>
   >();
   const details = new Map<string, OrchestrationThread>();
   if (initialDetail) details.set(initialDetail.id, initialDetail);
@@ -464,7 +465,7 @@ export function fakeClient({
     page: TuiThreadPage = { hasMore: false, loadingOlder: false },
   ) => {
     details.set(next.id, next);
-    threadSubscribers.get(next.id)?.(next, page);
+    for (const tell of [...(threadSubscribers.get(next.id) ?? [])]) tell(next, page);
   };
   // The server echoes a thread setting back through the live detail, a step on in
   // its selection revision (an MC that keeps one), before it answers with that
@@ -585,9 +586,13 @@ export function fakeClient({
       onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
     ) => {
       subscribedThreadIds.push(threadId);
-      threadSubscribers.set(threadId, onThread);
+      const readers = threadSubscribers.get(threadId) ?? new Set();
+      threadSubscribers.set(threadId, readers.add(onThread));
       return () => {
-        if (threadSubscribers.get(threadId) === onThread) threadSubscribers.delete(threadId);
+        readers.delete(onThread);
+        if (readers.size === 0 && threadSubscribers.get(threadId) === readers) {
+          threadSubscribers.delete(threadId);
+        }
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,

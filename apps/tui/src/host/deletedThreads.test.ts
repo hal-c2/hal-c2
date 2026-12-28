@@ -1,5 +1,15 @@
 import { expect, it } from "bun:test";
 
+import {
+  hostState,
+  openThread,
+  questionRequest,
+  recorded,
+  settle,
+  updateThread,
+  type ThreadWorld,
+} from "../../features/support/threadWorld.ts";
+import { pressKey, typeText } from "../../features/support/world.ts";
 import type { TuiClient } from "../connection.ts";
 import type { TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { forgettingDeletedThreads } from "./deletedThreads.ts";
@@ -67,4 +77,27 @@ it("forgets a removed project's threads", async () => {
   answer.resolve();
   await client.deleteProject("shop" as never);
   expect(forgotten).toEqual(["t1", "aside", "fork"]);
+});
+
+it("drops the half-written answer of a deleted thread", async () => {
+  const ctx = { tags: [], cleanups: [] } as unknown as ThreadWorld;
+  try {
+    await openThread(ctx);
+    await updateThread(ctx, () => ({
+      activities: [questionRequest("one", [{ id: "q", question: "Go on?", options: [] }], 1)],
+    }));
+    await typeText(ctx, "half a thought");
+    expect(hostState(ctx, "userInput").customAnswer).toBe("half a thought");
+    expect(ctx.host!.kept().answers.size).toBe(1);
+    await pressKey(ctx, "Ctrl+X");
+    await typeText(ctx, "k");
+    await typeText(ctx, "Delete thread");
+    await pressKey(ctx, "Enter");
+    await pressKey(ctx, "y");
+    await settle();
+    expect(recorded(ctx, "deleteThread")).toHaveLength(1);
+    expect(ctx.host!.kept().answers.size).toBe(0);
+  } finally {
+    for (const cleanup of ctx.cleanups.toReversed()) await cleanup();
+  }
 });

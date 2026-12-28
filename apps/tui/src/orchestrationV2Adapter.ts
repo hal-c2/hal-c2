@@ -16,7 +16,7 @@ import {
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
-import { canSnooze } from "@hal-c2/client-runtime/state/thread-settled";
+import { canSnooze, userRequests } from "@hal-c2/client-runtime/state/thread-settled";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
@@ -38,6 +38,7 @@ import {
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { servedModelName } from "./modelNames.ts";
+import { requestKey } from "./requestKey.ts";
 import { otherSenderOf } from "./sentByOthers.ts";
 import { withoutUltrathinkPrefix } from "./models.ts";
 import {
@@ -83,6 +84,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly snoozedAt: string | null;
     /** When the question it waits on was asked: a snooze set since then holds over it. */
     readonly pendingUserInputAt?: string | null;
+    /** The `requestKey` of every question it waits on. */
+    readonly pendingQuestions?: ReadonlyArray<string>;
     /** Set while the user has turned automatic settlement off for the thread. */
     readonly autoSettleDisabledAt?: string | null;
     /** Why the latest run failed, its class, and when a usage limit resets. */
@@ -247,6 +250,8 @@ export function waitsOnBackground(
 
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   const startingAs = startingState(thread.activityRunStatus ?? thread.status);
+  const requests = userRequests(thread);
+  const questions = requests.filter((request) => request.kind === "user_input");
   return {
     id: thread.id,
     projectId: thread.projectId,
@@ -289,14 +294,16 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
-    hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
-    ...(thread.pendingRuntimeRequest?.secret ? { hasPendingSecret: true } : {}),
-    ...(thread.pendingRuntimeRequest?.kind === "user_input"
-      ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
+    hasPendingApprovals: requests.length > questions.length,
+    hasPendingUserInput: questions.length > 0,
+    ...(questions.some((request) => request.secret) ? { hasPendingSecret: true } : {}),
+    ...(questions[0]
+      ? {
+          pendingUserInputAt: iso(questions[0].createdAt),
+          pendingQuestions: questions.map(({ id, createdAt }) =>
+            requestKey({ requestId: id, createdAt: iso(createdAt) }),
+          ),
+        }
       : {}),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
@@ -384,9 +391,12 @@ export const isOwnThread = (thread: {
  * has one: `childRequest` offers it there. Only an approval or a secret marks that thread as
  * needing the user, since its agent can answer a question; one whose subagent ended is left to
  * the subagent's own thread. The thread's own request comes first, then an approval, a secret
- * and a question.
+ * and a question. The rows of several machines go through it again once they are together: a
+ * subagent can run on another machine than its parent.
  */
-function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArray<TuiThreadShell> {
+export function withChildRequests(
+  threads: ReadonlyArray<TuiThreadShell>,
+): ReadonlyArray<TuiThreadShell> {
   const asking = threads.filter(
     (thread) =>
       isSubagentThread(thread) &&
@@ -414,7 +424,8 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
   }
   return threads.map((thread) => {
     const child = requests.get(thread.id);
-    if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
+    const own = !thread.childRequest && (thread.hasPendingApprovals || thread.hasPendingUserInput);
+    if (!child || own || thread.childRequest?.threadId === child.id) return thread;
     const kind = kindOf(child);
     return {
       ...thread,
@@ -481,6 +492,11 @@ const isThinking = (item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }
 function reasoningLabel(item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>): string {
   return isThinking(item) ? "Thinking" : thoughtPreview(item.text ?? "", "Thought");
 }
+
+/** When it was asked, which tells it from an earlier request that had its id. */
+const askedAt = (
+  request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | undefined,
+): { askedAt?: string } => (request ? { askedAt: iso(request.createdAt) } : {});
 
 /** How an answered approval ended, as its row's status (a pending one carries none). */
 function approvalOutcome(
@@ -722,6 +738,7 @@ function itemPayload(
         requestId: item.requestId,
         requestKind: item.requestKind,
         detail: item.prompt,
+        ...askedAt(request),
         ...approvalOutcome(request),
         // What the user told the agent when declining (the request keeps it too).
         ...(item.feedback ? { feedback: item.feedback } : {}),
@@ -755,6 +772,7 @@ function itemPayload(
         requestId: item.requestId,
         // How it ended tells an answer from a stopped or expired question; the item's
         // own status may only be its run's.
+        ...askedAt(request),
         ...(request ? { requestStatus: request.status } : {}),
         questions: item.questions.map((question) => ({
           ...question,

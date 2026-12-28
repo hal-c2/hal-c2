@@ -151,6 +151,6 @@ step('the user types "/" in the composer', async (ctx: TurnWorld) => {
 step("{string} is not among the suggestions", async (ctx: TurnWorld, label: string) => {
   // The provider's other command is there, so the menu is what was read.
   expect(select(ctx)).toMatchObject({ open: true, title: "commands" });
-  expect(labels(ctx)).toEqual(["/review"]);
+  expect(labels(ctx)).toContain("/review");
   expect(labels(ctx)).not.toContain(label);
 });

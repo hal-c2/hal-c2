@@ -67,6 +67,12 @@ const LOOK_MS = 10_000;
  */
 export function createConversationFeature(kit: FeatureKit): Feature {
   const messages = () => kit.store.getState().detail?.messages ?? [];
+  /** What names files, the newest first: a question the agent waits on, then the messages. */
+  const texts = () => {
+    const { question } = kit.state.get("userInput") as { question?: string };
+    const asked = { text: question ?? "", createdAt: new Date(kit.nowMs()).toISOString() };
+    return [asked, ...messages().toReversed()];
+  };
 
   /** What copying gives: the user's own words as they wrote them, a reply as the agent did. */
   const copied = (message: ReturnType<typeof messages>[number]) => {
@@ -358,15 +364,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     const activities = kit.store.getState().detail?.activities ?? [];
     const cwd = kit.workspace()?.cwd;
     const entered = cwd ? enteredCheckouts(activities, cwd) : () => [];
-    const references = messages()
-      .toReversed()
-      .flatMap((message) =>
-        fileReferences(message.text).map((reference) => ({
-          ...reference,
-          // The agent names files as seen from the checkout it entered.
-          checkouts: entered(message.createdAt),
-        })),
-      );
+    const references = texts().flatMap((message) =>
+      fileReferences(message.text).map((reference) => ({
+        ...reference,
+        // The agent names files as seen from the checkout it entered.
+        checkouts: entered(message.createdAt),
+      })),
+    );
     type Reference = (typeof references)[number];
     const named = (one: Reference, other: Reference) =>
       one.path === other.path && one.line === other.line;
@@ -409,13 +413,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   /** A file the conversation names, opened as a page of a Space (the newest first). */
   const openInSpace = () => {
     const projectId = homeProject();
-    const paths = [
-      ...new Set(
-        messages()
-          .toReversed()
-          .flatMap((message) => filePaths(message.text)),
-      ),
-    ];
+    const paths = [...new Set(texts().flatMap((message) => filePaths(message.text)))];
     if (projectId === null) {
       kit.status(
         "This thread's project is on another machine: its files are edited as pages there.",

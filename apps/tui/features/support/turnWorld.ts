@@ -109,7 +109,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
     providerSessions: fixture.providerSessions ?? [],
     providerThreads: fixture.providerThreads ?? [],
     providerTurns: fixture.providerTurns ?? [],
-    runtimeRequests: fixture.requests,
+    runtimeRequests: fixture.requests.map((request) => ({ createdAt: created, ...request })),
     messages: fixture.messages,
     plans: fixture.plans,
     turnItems: fixture.items,

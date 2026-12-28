@@ -15,7 +15,10 @@ import {
 } from "../../features/support/threadWorld.ts";
 import { pressKey, settle, typeText } from "../../features/support/world.ts";
 import { createHost } from "./host.ts";
+import type { QuestionLines } from "./questionLines.ts";
 import { threadKey } from "./sidebarState.ts";
+import { plainText } from "./styledText.ts";
+import { runText, timelineRuns } from "./timelineRuns.ts";
 
 const twoQuestions = (): OrchestrationThread =>
   ({
@@ -50,7 +53,9 @@ describe("a question's text", () => {
       now: () => "2026-07-14T00:00:00.000Z",
     });
     fake.connect();
-    return (host.state.get("userInput") as { questionLine: string }).questionLine.split("\n");
+    const { lines, width } = (host.state.get("userInput") as { drawnQuestion: QuestionLines })
+      .drawnQuestion;
+    return plainText(runText(timelineRuns(lines, width)[0]!)).split("\n");
   };
 
   it("takes eight rows at most and says it was cut", () => {
@@ -62,7 +67,7 @@ describe("a question's text", () => {
 
   it("turns the right-to-left words of a question that reads left to right", () => {
     expect(rowsOf("Which label should the button have, שלום עולם or `Save`?")).toEqual([
-      "Which label should the button have, םלוע םולש or `Save`?",
+      "Which label should the button have, םלוע םולש or Save?",
     ]);
   });
 
