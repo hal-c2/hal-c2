@@ -84,7 +84,7 @@ defmodule HalC2.WakeTest do
   @doc false
   def tried_and_held(test, _command) do
     send(test, {:tried, self()})
-    Process.sleep(:infinity)
+    Process.sleep(60_000)
   end
 
   test "a wake sent while no Wake runs ends with the streams it writes to", %{thread_id: id} do
@@ -104,7 +104,7 @@ defmodule HalC2.WakeTest do
 
     HalC2.Git.within(60_000, fn ->
       send(test, {:tried, pid})
-      Process.sleep(:infinity)
+      Process.sleep(60_000)
     end)
   end
 
