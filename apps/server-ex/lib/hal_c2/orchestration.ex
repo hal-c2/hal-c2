@@ -4171,20 +4171,20 @@ defmodule HalC2.Orchestration do
   defp title_effect(%{"threadId" => thread_id, "args" => args}, will_retry) do
     previous = args["previous"]
 
-    {root, project_root, pull_requests} =
+    {root, project, pull_requests} =
       case HalC2.Shell.row(node(), thread_id) do
         {"thread", row} ->
           # The worktree may have been cleaned up since: the title writer is
           # started in a folder that is still there, or the system's temp one.
-          project_root = project_root(row["projectId"])
+          project = project_row(row["projectId"])
 
           root =
             Enum.find(
-              [row["worktreePath"], project_root],
+              [row["worktreePath"], project["workspaceRoot"]],
               &(is_binary(&1) and File.dir?(&1))
             )
 
-          {root, project_root, PullRequests.visible(row["pullRequests"] || [])}
+          {root, project, PullRequests.visible(row["pullRequests"] || [])}
 
         _ ->
           {nil, nil, []}
@@ -4195,7 +4195,8 @@ defmodule HalC2.Orchestration do
       previous_title: previous,
       pull_requests: pull_requests,
       fork_source: args["forkSource"],
-      project_root: project_root
+      project_root: project["workspaceRoot"],
+      project: project["title"]
     ]
 
     case HalC2.TextGeneration.thread_title(root || System.tmp_dir!(), args["text"] || "", opts) do
@@ -10236,11 +10237,13 @@ defmodule HalC2.Orchestration do
   defp recorded("turn-item", item, current), do: HalC2.SecretInput.hide(item, current)
   defp recorded(_kind, entity, _current), do: entity
 
-  defp project_root(nil), do: nil
+  defp project_root(project_id), do: project_row(project_id)["workspaceRoot"]
 
-  defp project_root(project_id) do
+  defp project_row(nil), do: nil
+
+  defp project_row(project_id) do
     case HalC2.Shell.row(node(), project_id) do
-      {"project", row} -> row["workspaceRoot"]
+      {"project", row} -> row
       _ -> nil
     end
   end
