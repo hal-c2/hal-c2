@@ -888,6 +888,19 @@ for line in sys.stdin:
             {"question": "Should I post the draft above?", "header": "Draft", "multiSelect": False,
              "options": [{"label": "Post it", "description": ""}, {"label": "Revise it", "description": ""}]}]}}})
         continue
+    # "think, then ask: TEXT": Claude thinks, writes TEXT for the user and asks a question.
+    # 5.1 and later send TEXT as a thinking block, earlier models as text (Upstream #18364).
+    if text.startswith("think, then ask: "):
+        said = text.removeprefix("think, then ask: ")
+        late = re.match(r"claude-[a-z]+-5-[1-9](?!\d)", running)
+        ask = {"questions": [{"question": "Which file?", "header": "File", "multiSelect": False,
+                              "options": [{"label": "a.txt", "description": ""}, {"label": "b.txt", "description": ""}]}]}
+        for block in [{"type": "thinking", "thinking": "Two files match."},
+                      {"type": "thinking", "thinking": said} if late else {"type": "text", "text": said},
+                      {"type": "tool_use", "id": f"ask-{turn}", "name": "AskUserQuestion", "input": ask}]:
+            send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}t", "model": running.split("[")[0], "role": "assistant", "content": [block]}})
+        send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": ask}})
+        continue
     # A mod's terminal pane (Upstream #24320): the call it gates waits on input only Claude
     # Code's own terminal takes, so nothing more comes.
     if text.startswith("mod pane"):
@@ -1013,8 +1026,10 @@ for line in sys.stdin:
         if resets != "unknown":
             limit["resetsAt"] = int(resets)
         send({"type": "rate_limit_event", "session_id": session, "rate_limit_info": limit})
-        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}l", "role": "assistant", "content": [{"type": "text", "text": "You've hit your limit"}]}})
-        send({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit", "session_id": session})
+        # Claude Code writes this answer itself, so the turn used nothing.
+        zero = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}l", "role": "assistant", "usage": zero, "content": [{"type": "text", "text": "You've hit your limit"}]}})
+        send({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit", "session_id": session, "usage": zero})
         continue
     if "long session" in text and "--resume" in sys.argv and "resume_return" in dialogs:
         send({"type": "control_request", "request_id": f"dialog-{turn}", "request": {"subtype": "request_user_dialog", "dialog_kind": "resume_return",

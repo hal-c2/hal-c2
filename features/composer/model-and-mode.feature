@@ -310,6 +310,18 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user removes it from the favourites
     Then it is no longer listed among the favourites
 
+  @desktop @mobile @backlog-mobile @priority-high
+  Scenario: Favourite, hidden and ordered models are remembered on the device
+    When the user favourites one model, hides another and moves a third up
+    Then the model picker on this device reflects those choices
+    And other devices keep their own choices
+
+  @desktop @mobile @backlog-mobile @priority-high
+  Scenario: A hidden model can be shown again
+    Given the user hid the model "Haiku"
+    When the user shows "Haiku" in the picker again
+    Then "Haiku" is offered in the model picker
+
   # Upstream #14961: the model picker offers every saved custom model, not just the first 32
   @shared
   Scenario: Every saved custom model is offered

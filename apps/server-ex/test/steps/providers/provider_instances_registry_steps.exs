@@ -729,9 +729,16 @@ defmodule HalC2.Steps.Providers.ProviderInstancesRegistry do
     context
   end
 
+  # `boot_check: true` in the context has the new MC's own check waiting, as it does at boot.
   step "the MC restarts and a client lists the providers", context do
     context = restarted(context)
     ExUnit.Callbacks.on_exit(fn -> File.rm(hold_file(context)) end)
+
+    context =
+      if context[:boot_check],
+        do: Map.put(context, :boot, Task.async(&HalC2.Codex.Provider.boot/0)),
+        else: context
+
     {_providers, context} = FakeAcp.open_config(context)
     context
   end
@@ -756,6 +763,219 @@ defmodule HalC2.Steps.Providers.ProviderInstancesRegistry do
              entry(context.providers, "codex")
 
     assert message == "Codex provider status has not been checked in this session yet."
+    context
+  end
+
+  # The files the last checks are kept in.
+  defp last_checks, do: Path.wildcard(Path.join(HalC2.Paths.cache_dir(), "codex-checks/*.json"))
+
+  step "the last known status of Codex cannot be read", context do
+    context = World.fake_providers(context)
+    Acp.put_provider("codex", %{"binaryPath" => holdable_codex(context, "kept", "0.142.0")})
+    HalC2.Codex.Provider.load()
+    assert %{"status" => "ready"} = HalC2.Codex.Provider.entry()
+    assert [file] = last_checks()
+    # Cut off halfway, as a full disk or a crash leaves a file.
+    text = File.read!(file)
+    File.write!(file, binary_part(text, 0, div(byte_size(text), 2)))
+
+    Map.merge(context, %{checked_by: HalC2.Orchestration.Entities.now(), boot_check: true})
+  end
+
+  step "Codex is listed as not checked yet", context do
+    assert %{"installed" => true, "status" => "warning", "message" => message} =
+             entry(context.providers, "codex")
+
+    assert message == "Codex provider status has not been checked in this session yet."
+    assert Task.yield(context.boot, 0) == nil
+    context
+  end
+
+  # --- the last model list, across a restart ---------------------------------------------
+
+  step "Codex's last known models included a custom model the user has since removed", context do
+    context = World.fake_providers(context)
+
+    World.put_env(
+      "FAKE_CODEX_MODELS",
+      JSON.encode!([%{"model" => "gpt-own-build", "displayName" => "GPT Own Build"}])
+    )
+
+    Acp.put_provider("codex", %{
+      "binaryPath" => holdable_codex(context, "kept", "0.142.0"),
+      "customModels" => ["gpt-removed"]
+    })
+
+    HalC2.Codex.Provider.load()
+    slugs = codex_slugs(HalC2.Environment.providers())
+    assert "gpt-removed" in slugs
+    Acp.put_provider("codex", %{"customModels" => []})
+    Map.merge(context, %{removed_model: "gpt-removed", listed_before: slugs -- ["gpt-removed"]})
+  end
+
+  # Codex lists it when it is checked, and the new MC's check has yet to end.
+  step "a built-in model it has not reported again", context do
+    assert "gpt-own-build" in context.listed_before
+    Map.merge(context, %{built_in_model: "gpt-own-build", boot_check: true})
+  end
+
+  step "the removed custom model is not listed", context do
+    refute context.removed_model in codex_slugs(context.providers)
+    context
+  end
+
+  step "the built-in model is still listed", context do
+    assert Task.yield(context.boot, 0) == nil
+    assert context.built_in_model in codex_slugs(context.providers)
+    assert codex_slugs(context.providers) == context.listed_before
+    File.rm!(hold_file(context))
+    Task.await(context.boot, 30_000)
+    context
+  end
+
+  defp codex_slugs(providers), do: for(m <- entry(providers, "codex")["models"], do: m["slug"])
+
+  # --- the first check of all ------------------------------------------------------------
+
+  step "a provider has no cached status yet on a fresh boot", context do
+    context = World.fake_providers(context)
+    Acp.put_provider("codex", %{"binaryPath" => holdable_codex(context, "kept", "0.142.0")})
+    assert last_checks() == []
+    assert %{"status" => "warning"} = HalC2.Codex.Provider.entry()
+    context
+  end
+
+  step "its first boot status check completes", context do
+    HalC2.Codex.Provider.boot()
+    assert %{"status" => "ready", "version" => "0.142.0"} = HalC2.Codex.Provider.entry()
+    context
+  end
+
+  step "that completed status is saved to the status cache", context do
+    assert [file] = last_checks()
+    assert %{"version" => "0.142.0", "checkedAt" => at} = file |> File.read!() |> JSON.decode!()
+    Map.put(context, :checked_by, at)
+  end
+
+  step "on the next boot, the saved status is shown until the new first check finishes",
+       context do
+    context = restarted(context)
+    ExUnit.Callbacks.on_exit(fn -> File.rm(hold_file(context)) end)
+    context = Map.put(context, :boot, Task.async(&HalC2.Codex.Provider.boot/0))
+    {providers, context} = FakeAcp.open_config(context)
+    assert Task.yield(context.boot, 0) == nil
+
+    assert %{"status" => "ready", "version" => "0.142.0", "message" => @last_checked} =
+             listed = entry(providers, "codex")
+
+    assert listed["checkedAt"] == context.checked_by
+
+    File.rm!(hold_file(context))
+
+    {providers, context} =
+      FakeAcp.await_providers(context, &(entry(&1, "codex")["message"] == nil))
+
+    assert %{"status" => "ready", "checkedAt" => at} = entry(providers, "codex")
+    assert at > context.checked_by
+    Task.await(context.boot, 30_000)
+    context
+  end
+
+  # --- the order of the list -------------------------------------------------------------
+
+  @order ["codex", "claudeAgent", "cursor", "grok", "opencode", "antigravity", "acme"]
+
+  step ~r/^Codex, Claude, Cursor, Grok, OpenCode, Antigravity and a custom "acme" instance are configured$/,
+       context do
+    context = context |> World.fake_providers() |> Acp.ready() |> Acp.publish()
+    agents = ["cursor", "grok", "opencode", "antigravity", "acme", "grok_home", "grok_work"]
+    context = Enum.reduce(agents, context, &Acp.run_as(&2, &1, &1))
+    Acp.add_registry_instance("acme", "acme")
+    context
+  end
+
+  step "they are listed in that order", context do
+    assert ids(context.providers) == @order
+    context
+  end
+
+  step "a second instance of one provider follows the first by name", context do
+    # Added last name first, and before the plugins that offer them run as well as after.
+    for {id, driver} <- [
+          {"grok_work", "grok"},
+          {"grok_home", "grok"},
+          {"codex_work", "codex"},
+          {"codex_home", "codex"},
+          {"claude_work", "claudeAgent"}
+        ],
+        do: Acp.put_instance(id, %{"driver" => driver})
+
+    order =
+      ~w(codex codex_home codex_work claudeAgent claude_work cursor grok grok_home grok_work) ++
+        ~w(opencode antigravity acme)
+
+    {providers, context} = World.provider_list(context)
+    assert ids(providers) == order
+    context = Fixtures.ensure(context)
+    {providers, context} = World.provider_list(context)
+    assert ids(providers) == order
+    context
+  end
+
+  # Pi and Muse Code are listed where this machine has them.
+  defp ids(providers),
+    do: for(%{"instanceId" => id} <- providers, id not in ["pi", "muse"], do: id)
+
+  # --- a disabled instance ---------------------------------------------------------------
+
+  step "the Codex instance {string} is disabled", %{args: [id]} = context do
+    context = World.fake_providers(context)
+    runs = Path.join(context.mc.home, "codex-off-runs")
+    path = Path.join(context.mc.home, "codex-off/codex")
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/bin/sh
+    echo "$@" >> #{sh(runs)}
+    if [ "$1" = "--version" ]; then echo "codex-cli 0.142.0"; exit 0; fi
+    exec #{sh(context.fakes.codex)} "$@"
+    """)
+
+    File.chmod!(path, 0o755)
+
+    Acp.put_instance(id, %{
+      "driver" => "codex",
+      "enabled" => false,
+      "config" => %{"binaryPath" => path}
+    })
+
+    Map.merge(context, %{disabled: id, disabled_runs: runs, disabled_binary: path})
+  end
+
+  step "the MC refreshes the providers' status", context do
+    {_, context} = World.call!(context, "server.refreshProviders", %{"refreshModels" => true})
+    {providers, context} = World.provider_list(context)
+    # The others are refreshed.
+    assert %{"status" => "ready"} = entry(providers, "codex")
+    Map.put(context, :providers, providers)
+  end
+
+  step "the MC does not look for the binary of {string} or check it for updates",
+       %{args: [id]} = context do
+    assert id == context.disabled
+    refute File.exists?(context.disabled_runs)
+
+    assert %{"enabled" => false, "status" => "disabled", "version" => nil} =
+             listed = entry(context.providers, id)
+
+    refute Map.has_key?(listed, "versionAdvisory")
+
+    # A binary that is gone is not missed.
+    File.rm!(context.disabled_binary)
+    {_, context} = World.call!(context, "server.refreshProviders", %{})
+    {providers, context} = World.provider_list(context)
+    assert %{"status" => "disabled", "message" => message} = entry(providers, id)
+    assert message == "Codex is disabled in HAL-C2 settings."
     context
   end
 

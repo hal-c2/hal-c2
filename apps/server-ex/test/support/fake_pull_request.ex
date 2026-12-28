@@ -106,6 +106,12 @@ defmodule HalC2.Test.FakePullRequest do
   def fail(fault), do: GenServer.call(__MODULE__, {:fail, fault})
 
   @doc """
+  Whether the base branch still waits for something, on GitHub: only then does it take
+  auto-merge, and `HalC2.PullRequests.GitHub.act/6` leave a merge to `gh`.
+  """
+  def waits(waits?), do: GenServer.call(__MODULE__, {:waits, waits?})
+
+  @doc """
   What there is: `head` (a commit's number), `merged` (nil, or `{commit number, :user |
   :other}`), `auto` (the commit auto-merge was arranged at, or nil), `files` (what each
   commit has, `%{number => %{path => version}}`), and `asked`, the requests so far as
@@ -148,6 +154,7 @@ defmodule HalC2.Test.FakePullRequest do
        viewed: %{},
        waiting: nil,
        fault: nil,
+       waits?: false,
        asked: []
      }}
   end
@@ -212,6 +219,7 @@ defmodule HalC2.Test.FakePullRequest do
   def handle_call(:api_port, _from, state), do: {:reply, state.api_port, state}
   def handle_call(:state, _from, state), do: {:reply, state, state}
   def handle_call({:fail, fault}, _from, state), do: {:reply, :ok, %{state | fault: fault}}
+  def handle_call({:waits, waits?}, _from, state), do: {:reply, :ok, %{state | waits?: waits?}}
   def handle_call({:push, changes}, _from, state), do: {:reply, :ok, pushed(state, changes)}
 
   def handle_call({:push_before, nth, changes}, _from, state),
@@ -258,28 +266,46 @@ defmodule HalC2.Test.FakePullRequest do
   # --- GitHub ---------------------------------------------------------------------
 
   defp answer("gh", _args, "pr merge 5 " <> flags, _body, state) do
-    auto? = flags =~ "--auto"
     named = Regex.run(~r/--match-head-commit[= ](\S+)/, flags)
 
-    cond do
-      state.merged != nil ->
-        {{0, ""}, state}
-
-      named != nil and Enum.at(named, 1) != commit(state.head) ->
-        {{1,
-          "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)"},
-         state}
-
-      auto? ->
-        {{0, ""}, %{state | auto: state.head}}
-
-      true ->
-        merge(state, {0, ""}, {1, "GraphQL: Pull Request is not mergeable (mergePullRequest)"})
-    end
+    if state.merged != nil,
+      do: {{0, ""}, state},
+      else: github_merge(state, flags =~ "--auto", named && Enum.at(named, 1))
   end
 
   defp answer("gh", _args, "pr view 5 " <> _, _body, state),
     do: {{0, %{"headRefOid" => commit(state.head), "state" => github_state(state)}}, state}
+
+  defp answer(
+         "gh",
+         _args,
+         "api graphql " <> _,
+         %{"query" => "mutation" <> _ = query, "variables" => %{"method" => _} = variables},
+         state
+       ) do
+    auto? = query =~ "enablePullRequestAutoMerge("
+    name = if auto?, do: "enablePullRequestAutoMerge", else: "mergePullRequest"
+
+    case github_merge(state, auto?, variables["head"]) do
+      {{0, _}, state} ->
+        merged_at = if state.merged, do: "2026-09-20T00:00:00Z"
+
+        pull = %{
+          "state" => github_state(state),
+          "isDraft" => false,
+          "updatedAt" => "2026-09-20T00:00:00Z",
+          "mergedAt" => merged_at,
+          "closedAt" => merged_at,
+          "headRefOid" => commit(state.head),
+          "autoMergeRequest" => if(auto?, do: %{"mergeMethod" => variables["method"]})
+        }
+
+        {{0, %{"data" => %{name => %{"pullRequest" => pull}}}}, state}
+
+      refused ->
+        refused
+    end
+  end
 
   defp answer(
          "gh",
@@ -338,7 +364,9 @@ defmodule HalC2.Test.FakePullRequest do
               "id" => "PR_5",
               "headRefOid" => commit(state.head),
               "state" => github_state(state),
-              "mergeStateStatus" => "BLOCKED",
+              "isDraft" => false,
+              "isMergeQueueEnabled" => false,
+              "mergeStateStatus" => if(state.waits?, do: "BLOCKED", else: "CLEAN"),
               "viewerCanUpdate" => true,
               "viewerDidAuthor" => false
             }
@@ -478,6 +506,24 @@ defmodule HalC2.Test.FakePullRequest do
     lost = {if(error == 409, do: 500, else: error), "the connection was reset"}
     answer = if state.fault == :lost, do: lost, else: done
     {answer, %{state | fault: nil, merged: {state.head, :user}}}
+  end
+
+  defp github_merge(state, auto?, named) do
+    cond do
+      state.merged != nil ->
+        {{1, "GraphQL: Pull Request is not mergeable (mergePullRequest)"}, state}
+
+      named not in [nil, commit(state.head)] ->
+        {{1,
+          "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)"},
+         state}
+
+      auto? ->
+        {{0, ""}, %{state | auto: state.head}}
+
+      true ->
+        merge(state, {0, ""}, {1, "GraphQL: Pull Request is not mergeable (mergePullRequest)"})
+    end
   end
 
   defp github_state(state), do: if(state.merged, do: "MERGED", else: "OPEN")

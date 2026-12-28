@@ -399,6 +399,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    */
   let child: {
     readonly threadId: string;
+    /** The open thread that waits for it. */
+    readonly parent: string;
     stop: () => void;
     detail: OrchestrationThread | null;
   } | null = null;
@@ -2197,13 +2199,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const followChild = () => {
     const request = childRequest();
     const asking = request?.kind === "input" ? request.threadId : null;
-    if (child && (!detail || (asking !== null && asking !== child.threadId))) {
+    // The open thread can change without a moment of none: one in the client's cache opens at once.
+    if (child && (child.parent !== detail?.id || (asking !== null && asking !== child.threadId))) {
       child.stop();
       child = null;
     }
-    if (asking !== null && child === null) {
+    if (detail && asking !== null && child === null) {
       const next = {
         threadId: asking,
+        parent: detail.id,
         detail: client.peekThread(asking as never),
         stop: () => {},
       };

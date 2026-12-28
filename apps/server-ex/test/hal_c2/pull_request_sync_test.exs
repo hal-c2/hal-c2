@@ -1577,6 +1577,72 @@ defmodule HalC2.PullRequestSyncTest do
     end
   end
 
+  test "a host's reply to an action shows on the links that are older, without a read", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    [id, unread, stacked] = for id <- ~w(t-follow t-unread t-stacked), do: thread!(id)
+    now = System.system_time(:millisecond)
+
+    shown = fn updated ->
+      %{
+        "state" => "open",
+        "title" => "PR",
+        "headSha" => "h1",
+        "mergeability" => "mergeable",
+        "updatedAt" => updated,
+        "syncedAt" => HalC2.Projection.JS.iso(now - 1_000)
+      }
+    end
+
+    for number <- [5, 6], do: {:ok, _} = link(id, number, "manual")
+    {:ok, _} = sync_link(id, 5, shown.("2026-01-01T10:00:00Z"), nil)
+    {:ok, _} = sync_link(id, 6, shown.("2026-01-01T10:06:00Z"), nil)
+    {:ok, _} = link(stacked, 7, "manual")
+    stack = %{"kind" => "native", "id" => "9", "layers" => [%{"number" => 7}]}
+    {:ok, _} = sync_link(stacked, 7, shown.("2026-01-01T10:00:00Z"), stack)
+
+    for {thread, count} <- [{id, 2}, {stacked, 1}],
+        do: await_row(thread, &(length(&1["pullRequests"] || []) == count))
+
+    answered!()
+    sync = start_supervised!({Sync, interval: nil})
+    handled!(sync)
+
+    reply = %{
+      "state" => "closed",
+      "isDraft" => false,
+      "headSha" => "h1",
+      "updatedAt" => "2026-01-01T10:05:00Z",
+      "closedAt" => "2026-01-01T10:05:00Z",
+      "autoMergeEnabled" => false
+    }
+
+    for number <- [5, 6], do: Sync.follow(ref(number), reply, now)
+    handled!(sync)
+    refute_received {:reading, _}
+
+    assert %{"state" => "closed", "title" => "PR", "closedAt" => _, "mergeability" => "unknown"} =
+             numbered(id, 5)["snapshot"]
+
+    assert %{"state" => "open", "closedAt" => nil} =
+             Map.put_new(numbered(id, 6)["snapshot"], "closedAt", nil)
+
+    # The reply says nothing of the stack, and nothing is known of a link never read.
+    Sync.follow(ref(7), reply, now)
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, late_answer({:ok, "closed"})})
+    assert %{"state" => "closed"} = numbered(stacked, 7)["snapshot"]
+    handled!(sync)
+
+    {:ok, _} = link(unread, 8, "manual")
+    await_row(unread, &match?([%{"number" => 8}], &1["pullRequests"]))
+    Sync.follow(ref(8), reply, now)
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, late_answer({:ok, "closed"})})
+    handled!(sync)
+  end
+
   # As above: the row still shows what the first of the two reads replaced.
   test "an answer asked for keeps the mergeability the thread shows, not the row's", %{dir: dir} do
     rules!(dir, [stack_rule(404)])

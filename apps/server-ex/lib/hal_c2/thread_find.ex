@@ -130,8 +130,17 @@ defmodule HalC2.ThreadFind do
   defp said(%{"type" => "proposed_plan"} = item, _messages), do: [drawn(item["markdown"])]
 
   defp said(item, messages) do
-    text = get(messages[{"message", item["messageId"]}], "text") || item["text"]
-    [if(is_binary(text), do: text |> ComposerContext.plain_citations() |> drawn())]
+    message = messages[{"message", item["messageId"]}]
+    text = get(message, "text") || item["text"]
+
+    [
+      if is_binary(text) do
+        text
+        |> ComposerContext.as_sent(get(message || item, "attachments"))
+        |> ComposerContext.plain_citations()
+        |> drawn()
+      end
+    ]
   end
 
   defp count(texts, query) do

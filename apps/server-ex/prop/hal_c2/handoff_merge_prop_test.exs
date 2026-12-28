@@ -18,7 +18,7 @@ defmodule HalC2.HandoffMergePropTest do
 
   # A plan reads each fork's own stream.
   setup_all do
-    home = HalC2.Prop.scratch_home("handoff-merge")
+    home = HalC2.Prop.scratch_home_for_module("handoff-merge")
     start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
     start_supervised!(Streams)
     on_exit(fn -> Application.delete_env(:hal_c2, :handoff_token_cap) end)

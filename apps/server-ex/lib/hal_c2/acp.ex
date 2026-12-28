@@ -60,7 +60,8 @@ defmodule HalC2.Acp do
   @doc "Instance ids of the ACP agents: the built-in agents and configured instances."
   def instances do
     configured =
-      for {id, %{"driver" => driver}} <- HalC2.Settings.settings()["providerInstances"] || %{},
+      for {id, %{"driver" => driver}} <-
+            Enum.sort(HalC2.Settings.settings()["providerInstances"] || %{}),
           driver == @registry or Map.has_key?(@agents, driver),
           do: id
 

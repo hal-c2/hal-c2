@@ -1,10 +1,10 @@
 defmodule HalC2.PullRequestReadsPropTest do
   @moduledoc """
   A state machine over `HalC2.PullRequests.Reads`: readers of a few keys (two accounts,
-  two repositories, two pull requests and a listing) opening while other reads are under
-  way, reads answered, failed and killed in any order, reads that share nothing, answers
-  forgotten and expired between any of them, and time passing. The model checks what a
-  reader is promised:
+  two repositories, two pull requests and three listings) opening while other reads are
+  under way, reads answered, failed and killed in any order, reads that share nothing,
+  answers forgotten, expired and brought up to date by a host's reply to an action between
+  any of them, and time passing. The model checks what a reader is promised:
 
   - it is answered from memory only by an answer to its own key, no older than it allows;
   - readers of one key share one read, a failure included, and a reader who dies hands
@@ -13,7 +13,9 @@ defmodule HalC2.PullRequestReadsPropTest do
     came after does not wait on it;
   - an expired detail or summary is still the last good one, a forgotten one is not;
   - a summary never gives way to one of an earlier update, nor a merged one to one that
-    is not.
+    is not;
+  - a reply to an action never puts an older state over a newer one read meanwhile: what
+    it cannot tell the order of is read again, and so is all it says nothing of.
   """
 
   use ExUnit.Case, async: false
@@ -28,6 +30,9 @@ defmodule HalC2.PullRequestReadsPropTest do
   @repositories ["acme/web", "acme/docs"]
   @last_good 600_000
   @kept 660_000
+  @open {:list, %{state: "open", query: nil, cursor: nil}}
+  @all {:list, %{state: "all", query: nil, cursor: nil}}
+  @search {:list, %{state: "all", query: "tax", cursor: nil}}
 
   property "a remembered read is never stale, foreign or lost",
     numtests: HalC2.Prop.numtests(300),
@@ -63,16 +68,20 @@ defmodule HalC2.PullRequestReadsPropTest do
     frequency(
       [
         {6, {:call, __MODULE__, :open, [state.count, key(), state.now, ttl()]}},
-        {2, {:call, __MODULE__, :fresh, [key(), state.now, answer(state), maybe_drop()]}},
+        {2,
+         let key <- key() do
+           {:call, __MODULE__, :fresh, [key, state.now, answer(state, key), maybe_drop()]}
+         end},
         {2, {:call, __MODULE__, :drop, [how(), scope()]}},
+        {3, {:call, __MODULE__, :follow, [oneof(@repositories), 1, pull(), asked(state)]}},
         {2, {:call, __MODULE__, :last_good, [key(), state.now]}},
         {2, {:call, __MODULE__, :pass, [oneof([1_000, 14_000, 16_000, 61_000, 601_000])]}}
       ] ++
-        for %{readers: readers} <- state.flights do
+        for %{readers: readers, key: key} <- state.flights do
           ids = Enum.map(readers, &elem(&1, 0))
 
           outcome =
-            frequency([{4, {:ok, answer(state)}}, {1, :failure}, {1, :crash}, {1, :killed}])
+            frequency([{4, {:ok, answer(state, key)}}, {1, :failure}, {1, :crash}, {1, :killed}])
 
           {3, {:call, __MODULE__, :finish, [ids, outcome]}}
         end
@@ -91,7 +100,7 @@ defmodule HalC2.PullRequestReadsPropTest do
              {1, :summary},
              {2, :summary},
              {1, {:diff, nil}},
-             {nil, {:list, 1}}
+             {nil, oneof([@open, @all, @search])}
            ])} do
       {account, @host, repository, number, what}
     end
@@ -106,13 +115,35 @@ defmodule HalC2.PullRequestReadsPropTest do
     ])
   end
 
+  # The action was asked for now, or up to a while ago, so that reads began meanwhile.
+  defp asked(state) do
+    let(ago <- oneof([0, 1_000, 15_000]), do: max(state.now - ago, 0))
+  end
+
+  @updates for minute <- ~w(00 05 10), do: "2026-01-01T10:#{minute}:00Z"
+
   # Every answer differs by `n`; only a summary's `state` and `updatedAt` rank it.
-  defp answer(state) do
-    let {merged, updated} <- {boolean(), oneof(["10:00", "10:05", "10:10"])} do
+  defp answer(state, {_, _, _, _, {:list, %{state: listed}}}) do
+    let {one, two, both} <- {pull(), pull(), boolean()} do
+      items =
+        for {pull, number} <- [{one, 1}, {two, 2}],
+            both or number == 2,
+            listed in ["all", pull["state"]],
+            do: Map.merge(pull, %{"n" => state.count, "number" => number})
+
+      %{items: items}
+    end
+  end
+
+  defp answer(state, _key), do: let(pull <- pull(), do: Map.put(pull, "n", state.count))
+
+  defp pull do
+    let {state, updated} <-
+          {oneof(~w(open closed merged)), oneof(@updates)} do
       %{
-        "n" => state.count,
-        "state" => if(merged, do: "merged", else: "open"),
-        "updatedAt" => updated
+        "state" => state,
+        "updatedAt" => updated,
+        "mergeability" => if(state == "open", do: "mergeable", else: "unknown")
       }
     end
   end
@@ -171,6 +202,22 @@ defmodule HalC2.PullRequestReadsPropTest do
   end
 
   def next_state(state, _result, {:call, _, :drop, [how, scope]}), do: drop_in(state, how, scope)
+
+  def next_state(state, _result, {:call, _, :follow, [repository, number, reply, asked]}) do
+    state = %{state | told: max(state.told, asked)}
+    state = %{state | kept: unpruned(state)}
+
+    followed =
+      for {{_, _, _, _, what} = key, %{expired: false} = kept} <- state.kept,
+          within?(key, {repository, number}),
+          followed = followed(what, kept, number, reply, asked),
+          into: %{},
+          do: {key, followed}
+
+    state = drop_in(state, :forget, {repository, number})
+    %{state | kept: Map.merge(state.kept, followed)}
+  end
+
   def next_state(state, _result, {:call, _, :pass, [ms]}), do: %{state | now: state.now + ms}
   def next_state(state, _result, _call), do: state
 
@@ -197,21 +244,66 @@ defmodule HalC2.PullRequestReadsPropTest do
       else: put_in(state.kept[key], %{at: at, value: value, expired: false})
   end
 
+  # What `kept` is after a host's reply, or nil when it is to be read again.
+  defp followed(what, kept, _number, reply, asked) when what in [:detail, :summary] do
+    case latest(kept.value, kept.at, reply, asked) do
+      :kept -> kept
+      :reply -> %{kept | value: onto(kept.value, reply), at: max(kept.at, asked)}
+      :unknown -> nil
+    end
+  end
+
+  defp followed({:list, %{query: nil, state: listed}}, kept, number, reply, asked) do
+    with %{} = row <- Enum.find(kept.value.items, &(&1["number"] == number)) do
+      case latest(row, kept.at, reply, asked) do
+        :kept ->
+          kept
+
+        :unknown ->
+          nil
+
+        :reply ->
+          items =
+            for item <- kept.value.items,
+                item = if(item == row, do: onto(row, reply), else: item),
+                listed in ["all", item["state"]],
+                do: item
+
+          %{kept | value: %{items: items}}
+      end
+    end
+  end
+
+  defp followed(_what, _kept, _number, _reply, _asked), do: nil
+
+  # Which of the two is how the pull request is now.
+  defp latest(pull, read_at, reply, asked) do
+    cond do
+      onto(pull, reply) == pull -> :kept
+      later?(pull, reply) -> :kept
+      later?(reply, pull) or read_at < asked -> :reply
+      true -> :unknown
+    end
+  end
+
+  # A reply says nothing of the mergeability, which only an open pull request has.
+  defp onto(pull, reply) do
+    pull = Map.merge(pull, Map.take(reply, ["state", "updatedAt"]))
+    if pull["state"] == "open", do: pull, else: %{pull | "mergeability" => "unknown"}
+  end
+
+  defp later?(one, other) do
+    case {one["state"] == "merged", other["state"] == "merged"} do
+      {same, same} -> one["updatedAt"] > other["updatedAt"]
+      {merged?, _} -> merged?
+    end
+  end
+
   # Whether what is kept stays when `value`, read at `at`, arrives.
   defp stands?(_key, nil, _at, _value), do: false
 
-  defp stands?({_, _, _, _, :summary}, kept, at, value) do
-    cond do
-      kept.value["state"] != value["state"] ->
-        kept.value["state"] == "merged"
-
-      kept.value["updatedAt"] != value["updatedAt"] ->
-        kept.value["updatedAt"] > value["updatedAt"]
-
-      true ->
-        kept.at > at
-    end
-  end
+  defp stands?({_, _, _, _, :summary}, kept, at, value),
+    do: later?(kept.value, value) or (not later?(value, kept.value) and kept.at > at)
 
   defp stands?(_key, kept, at, _value), do: kept.at > at
 
@@ -374,6 +466,9 @@ defmodule HalC2.PullRequestReadsPropTest do
   def drop(:forget, {repository, number}), do: Reads.forget(@host, repository, number)
   def drop(:expire, {repository, number}), do: Reads.expire(@host, repository, number)
   def drop(_how, {repository, n, kinds}), do: Reads.forget_kinds(@host, repository, n, kinds)
+
+  def follow(repository, number, reply, asked),
+    do: Reads.follow(@host, repository, number, reply, asked)
 
   def last_good(key, now), do: Reads.last_good(key, now, @last_good)
   def pass(_ms), do: :ok

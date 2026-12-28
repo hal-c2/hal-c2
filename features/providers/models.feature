@@ -124,23 +124,24 @@ Feature: Models
 
   # Upstream #16903: Haiku 5.5 joins the current Claude models; Opus 5 and Sonnet 5 move to legacy.
   # Upstream #33500: Fable 5.2 replaces Fable 5.1 among the current models.
-  @backlog @priority-high
-  Scenario: The Claude catalog's current models are the 5.5 family and Fable 5.2
+  # Ours: Opus 5.6 and Sonnet 5.6 (Claude Code 2.1.354) do the same to Opus 5.5 and Sonnet 5.5.
+  @priority-high
+  Scenario: The Claude catalog's current models are Fable 5.2, Opus 5.6, Sonnet 5.6 and Haiku 5.5
     Given the MC uses its bundled model manifest
     When the user opens the model picker for Claude
-    Then the current models are "Fable 5.2", "Opus 5.5", "Sonnet 5.5" and "Haiku 5.5"
-    And "Opus 5" and "Sonnet 5" are listed as legacy
-    And the aliases "opus", "sonnet" and "haiku" pick the 5.5 models
+    Then the current models are "Fable 5.2", "Opus 5.6", "Sonnet 5.6" and "Haiku 5.5"
+    And "Opus 5.5", "Opus 5", "Sonnet 5.5" and "Sonnet 5" are listed as legacy
+    And the aliases "opus", "sonnet" and "haiku" pick "Opus 5.6", "Sonnet 5.6" and "Haiku 5.5"
 
   # Upstream #26358: new Claude threads defaulted to Fable 5.1; the manifest is dated anew so
   # an MC holding a fetched copy picks the new default up.
-  @backlog @mc
-  Scenario: A new Claude thread starts on Opus 5.5
+  @mc
+  Scenario: A new Claude thread starts on Opus 5.6
     Given the user has not chosen a default Claude model
     When the user starts a new thread on Claude
-    Then the thread runs on "Opus 5.5"
+    Then the new Claude thread runs on "Opus 5.6"
 
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude Haiku 5.5 offers reasoning effort but not fast mode
     Given the installed Claude is version 2.1.293 or newer
     When the user opens the options for "Haiku 5.5"
@@ -302,20 +303,10 @@ Feature: Models
     When the user removes the custom model "my-model"
     Then it is no longer offered or listed as a favourite
 
-  @desktop @mobile @backlog-mobile @backlog-mc @priority-high
-  Scenario: Favourite, hidden and ordered models are remembered on the device
-    When the user favourites one model, hides another and moves a third up
-    Then the model picker on this device reflects those choices
-    And other devices keep their own choices
-
-  @desktop @mobile @backlog-mobile @backlog-mc @priority-high
-  Scenario: A hidden model can be shown again
-    Given the user hid the model "Haiku"
-    When the user shows "Haiku" in the picker again
-    Then "Haiku" is offered in the model picker
-
   # Upstream #16816 moves favourites and hidden models from each device onto the environment;
-  # the per-device scenario above stays true for the desktop until it reads the environment's.
+  # the desktop keeps them per device until it reads the environment's
+  # ("Favourite, hidden and ordered models are remembered on the device" in
+  # `composer/model-and-mode.feature`).
   @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Favourite and hidden models follow the environment to every client
     Given the desktop and the phone are connected to the same environment
@@ -392,7 +383,7 @@ Feature: Models
     Then the user is offered to start a new thread with that model
 
   # Upstream #33500: Claude Fable 5.2 joins the current models and takes the "fable" alias.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: The Claude catalog offers Fable 5.2 as its current Fable
     Given the MC uses its bundled model manifest
     When the user opens the model picker for Claude
