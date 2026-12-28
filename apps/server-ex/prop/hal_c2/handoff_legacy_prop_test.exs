@@ -65,7 +65,7 @@ defmodule HalC2.HandoffLegacyPropTest do
   # A fork's plan reads its source's stream. This one was never written to, so the plan
   # goes by what the transfer names.
   setup_all do
-    home = HalC2.Prop.scratch_home("handoff-legacy")
+    home = HalC2.Prop.scratch_home_for_module("handoff-legacy")
     start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     :ok

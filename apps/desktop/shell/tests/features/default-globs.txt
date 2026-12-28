@@ -227,6 +227,8 @@ composer/model-and-mode.feature:The user sets what the agent may do*
 composer/model-and-mode.feature:Permissions picked as the app quit*
 composer/model-and-mode.feature:Unavailable providers stay listed*
 composer/model-and-mode.feature:Favourite models are listed first*
+composer/model-and-mode.feature:Favourite, hidden and ordered models*
+composer/model-and-mode.feature:A hidden model can be shown again
 composer/model-and-mode.feature:A started thread can move*
 composer/model-and-mode.feature:A second instance with no draft model of its own*
 composer/model-and-mode.feature:The model button shows the name the user would say*
@@ -388,8 +390,6 @@ providers/usage-limits.feature:The /usage-limits answer*
 providers/usage-limits.feature:An account named by its email*
 providers/usage-limits.feature:A Grok account with no metered usage yet*
 providers/usage-limits.feature:Each kind of Claude reset*
-providers/models.feature:Favourite, hidden and ordered models*
-providers/models.feature:A hidden model can be shown again
 providers/usage.feature:A custom price is saved*
 providers/usage.feature:An offline environment is marked*
 providers/usage.feature:Environments with different prices*

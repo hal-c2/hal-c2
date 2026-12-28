@@ -480,7 +480,19 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
     binary = local(ctx, path)
     File.mkdir_p!(Path.dirname(binary))
 
-    File.write!(binary, """
+    # Claude's own installer leaves a link to the version it runs; only a Claude it put
+    # there is offered `claude update`.
+    program =
+      if provider == "Claude",
+        do: local(ctx, "/opt/share/claude/versions/#{@binary_version}"),
+        else: binary
+
+    if program != binary do
+      File.mkdir_p!(Path.dirname(program))
+      File.ln_s!(program, binary)
+    end
+
+    File.write!(program, """
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo #{sh(version)}; exit 0; fi
     printf '{"event":"launch","argv0":"%s","cwd":"%s"}\\n' "$0" "$(pwd -P)" >> #{sh(log)}

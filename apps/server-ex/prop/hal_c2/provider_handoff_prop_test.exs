@@ -55,9 +55,7 @@ defmodule HalC2.ProviderHandoffPropTest do
   @drivers ~w(claudeAgent codex cursor opencode grok antigravity #{@registry} pi muse)
 
   setup_all do
-    home = Application.fetch_env(:hal_c2, :home)
-    HalC2.Prop.scratch_home("provider-handoff")
-    on_exit(fn -> with {:ok, home} <- home, do: Application.put_env(:hal_c2, :home, home) end)
+    HalC2.Prop.scratch_home_for_module("provider-handoff")
     start_supervised!(HalC2.Settings)
 
     instances =
