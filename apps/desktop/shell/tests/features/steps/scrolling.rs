@@ -15,12 +15,13 @@ use hal_c2_shell::controllers::threads::ThreadStore;
 use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
+use super::composer_brick;
 use super::stream::{
-    FakeStreams, THREAD, change, change_quietly, describe, iso, look, now, read, role,
-    timeline_object,
+    FakeStreams, PROJECT, THREAD, answer_waiting, change, change_quietly, describe, followers, iso,
+    look, now, read, role, row_count, sent_since, status, timeline_object,
 };
 use crate::brick::{self, Brick};
-use crate::harness::{Outcome, Steps, text};
+use crate::harness::{Outcome, Q, Steps, text};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -28,15 +29,48 @@ use crate::{expect, fail};
 // a thread with (the timeline's window).
 const TURNS: i64 = 28;
 const CALLS: i64 = 8;
+/// The reply of the thread "the user is reading", which no other thread has.
+const OWN_WORDS: &str = "Tax totals are done";
+/// Why the MC refuses earlier turns.
+const REFUSED: &str = "the thread's log is locked";
+
+/// A thread as the window's centre shows it: its conversation over the
+/// composer, which rests while the user reads away from the end.
+/// "composerBrick" is the name the composer's steps look for.
+const CONVERSATION: &str = r#"import QtQuick
+import HalC2.Bricks
+Item {
+    objectName: "composerBrick"
+    anchors.fill: parent
+    readonly property bool composerReady: area.composer?.ready ?? false
+    readonly property bool composerResting: area.composer?.resting ?? false
+
+    ThreadArea {
+        id: area
+        anchors.fill: parent
+        routeKind: "thread"
+        bodies: null
+    }
+}
+"#;
 
 /// What a scenario watches across its steps.
 #[derive(Default)]
 struct Watch {
-    seeded: bool,
+    /// The threads given their long history by this scenario.
+    seeded: Vec<String>,
     content_y: f64,
     content_height: f64,
     reading: String,
     reading_y: f64,
+    /// The thread the user was reading before switching away.
+    left: String,
+    /// The frames sent to the MC before the step that is checked.
+    sent: usize,
+    /// How far each key moved the view, as "Page Up, Home, Page Down and
+    /// End" pressed them.
+    moves: Vec<f64>,
+    typed: String,
 }
 
 fn watch(world: &mut World) -> &mut Watch {
@@ -106,22 +140,131 @@ fn wait_still(world: &mut World) -> Outcome {
     })
 }
 
-/// The scenario's thread given `TURNS` settled turns, each a question,
-/// `CALLS` tool calls and "Answer <n>" (the last with a table), then a
-/// running turn whose reply "reply" is still being written; reopened
-/// from scratch and drawn by the Timeline brick at its end.
-fn seed_long(world: &mut World) -> Outcome {
-    if std::mem::replace(&mut watch(world).seeded, true) {
+/// What marks the seeded history of the thread `id` as its own.
+fn mark(id: &str) -> String {
+    format!("({id})")
+}
+
+fn key_of(world: &World, id: &str) -> String {
+    format!("{}:{id}", world.mc.environment_id)
+}
+
+/// The id of the thread titled `title`, which the MC has from now on.
+fn thread_titled(world: &mut World, title: &str) -> Outcome<String> {
+    if let Some((id, _)) = world
+        .mc
+        .threads
+        .iter()
+        .find(|(_, row)| row["title"] == json!(title))
+    {
+        return Ok(id.to_string());
+    }
+    let id = format!("thread-{}", title.to_lowercase().replace(' ', "-"));
+    let row = json!({"id": id, "title": title, "projectId": PROJECT,
+                     "createdAt": "2026-09-23T09:00:00Z", "updatedAt": "2026-09-23T09:00:00Z"});
+    world.mc.threads.insert(id.clone(), row.clone());
+    world.mc.send_row(&id, &row);
+    world.sync()?;
+    Ok(id)
+}
+
+/// Runs `then` with the thread `id` as the one stream.rs's changes go to.
+fn on_thread(world: &mut World, id: &str, then: impl FnOnce(&mut World) -> Outcome) -> Outcome {
+    let was = std::mem::replace(&mut world.mc.part::<FakeStreams>().thread, id.to_owned());
+    let done = then(world);
+    world.mc.part::<FakeStreams>().thread = was;
+    done
+}
+
+/// The thread `id` given its long history, on the MC only, once.
+fn seed(world: &mut World, id: &str) -> Outcome {
+    if watch(world).seeded.iter().any(|seeded| seeded == id) {
         return Ok(());
     }
-    let environment = world.mc.environment_id.clone();
-    let key = format!("{environment}:{THREAD}");
+    watch(world).seeded.push(id.to_owned());
+    on_thread(world, id, seed_turns)
+}
+
+/// The reply of the thread `id` (seeded) now reads `said`, on the MC only.
+fn rewrite_reply(world: &mut World, id: &str, said: &str) -> Outcome {
+    on_thread(world, id, |world| {
+        change_quietly(
+            world,
+            "turn-item",
+            "reply",
+            json!({"s": {"text": said}}),
+            true,
+        )
+    })
+}
+
+/// The client leaves the thread `id` and forgets what it held of it, so
+/// opening it again loads it from its MC.
+fn forget_thread(world: &mut World, id: &str) -> Outcome {
+    let key = key_of(world, id);
     world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
     world.with::<ThreadStore, _>(|s, engine| s.close(engine, &key))?;
     if let Some(cache) = hal_c2_shell::store::cache(world.engine()) {
         cache.forget_thread(&key);
     }
-    world.sync()?;
+    world.sync()
+}
+
+/// The thread `id` open, which the scenario is about from now on: its
+/// stream is the one stream.rs's changes go to.
+fn open_thread(world: &mut World, id: &str, live: bool) -> Outcome {
+    let environment = world.mc.environment_id.clone();
+    let fake = world.mc.part::<FakeStreams>();
+    fake.thread = id.to_owned();
+    fake.environment = environment;
+    let key = key_of(world, id);
+    look(world, &key, live)
+}
+
+/// The thread `id`, long, loaded afresh and shown as the window shows it.
+fn show_conversation(world: &mut World, id: &str) -> Outcome {
+    seed(world, id)?;
+    forget_thread(world, id)?;
+    open_thread(world, id, true)?;
+    let (width, height) = crate::surface::WINDOW;
+    Brick::show(world, CONVERSATION, width.min(900.0), height)?;
+    let brick = timeline_brick(world)?;
+    world.wait_for("the thread's composer", move |w| {
+        brick
+            .root(w)
+            .is_some_and(|root| brick.flag(w, root, "composerReady"))
+    })?;
+    wait_at_end(world)
+}
+
+/// The scenario's thread, long, reopened from scratch and drawn by the
+/// Timeline brick alone at its end.
+fn seed_long(world: &mut World) -> Outcome {
+    if watch(world).seeded.iter().any(|seeded| seeded == THREAD) {
+        return Ok(());
+    }
+    forget_thread(world, THREAD)?;
+    seed(world, THREAD)?;
+    open_thread(world, THREAD, true)?;
+    let brick = Brick::new(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nTimeline {}\n",
+        820.0,
+        600.0,
+    )?;
+    world.part::<brick::Shown>().0 = Some(brick);
+    let timeline = timeline_object(world)?;
+    let Some(root) = brick.root(world) else {
+        fail!("the timeline brick has no root");
+    };
+    brick.write(world, root, "model", Value::Object(timeline))?;
+    wait_at_end(world)
+}
+
+/// `TURNS` settled turns for the current thread, each a question,
+/// `CALLS` tool calls and "Answer <n>" (the last with a table), then a
+/// running turn whose reply "reply" is still being written; on the MC only.
+fn seed_turns(world: &mut World) -> Outcome {
     fn next(world: &mut World) -> i64 {
         let fake = world.mc.part::<FakeStreams>();
         fake.ordinal += 1;
@@ -131,6 +274,7 @@ fn seed_long(world: &mut World) -> Outcome {
         fields["id"] = json!(id);
         change_quietly(world, kind, id, json!({"s": fields}), true)
     }
+    let thread = world.mc.part::<FakeStreams>().thread.clone();
     for n in 1..=TURNS {
         let started = now() - Duration::seconds(3600 - n * 60);
         let run = format!("run-{}", world.mc.part::<FakeStreams>().ordinal + 1);
@@ -157,7 +301,7 @@ fn seed_long(world: &mut World) -> Outcome {
         item(
             world,
             "user_message",
-            json!({"text": format!("Question {n}")}),
+            json!({"text": format!("Question {n} {}", mark(&thread))}),
         )?;
         for call in 1..=CALLS {
             item(
@@ -166,7 +310,7 @@ fn seed_long(world: &mut World) -> Outcome {
                 json!({"input": format!("bun test {call}"), "exitCode": 0}),
             )?;
         }
-        let mut answer = format!("Answer {n}");
+        let mut answer = format!("Answer {n} {}", mark(&thread));
         if n == TURNS {
             answer += "\n\n| Item | Price |\n| --- | --- |\n| Cart | 3 |\n| Tax | 1 |";
         }
@@ -199,21 +343,7 @@ fn seed_long(world: &mut World) -> Outcome {
         json!({"type": "assistant_message", "runId": run, "ordinal": ordinal,
                "status": "running", "text": "The cart", "streaming": true,
                "updatedAt": iso(now())}),
-    )?;
-    look(world, &key, true)?;
-    let brick = Brick::new(
-        world,
-        "import QtQuick\nimport HalC2.Bricks\nTimeline {}\n",
-        820.0,
-        600.0,
-    )?;
-    world.part::<brick::Shown>().0 = Some(brick);
-    let timeline = timeline_object(world)?;
-    let Some(root) = brick.root(world) else {
-        fail!("the timeline brick has no root");
-    };
-    brick.write(world, root, "model", Value::Object(timeline))?;
-    wait_at_end(world)
+    )
 }
 
 /// The agent writes another paragraph of "reply".
@@ -322,6 +452,163 @@ fn wait_jump(world: &mut World) -> Outcome<ObjectId> {
         Some(jump) => Ok(jump),
         None => fail!("\"Scroll to end\" is not offered"),
     }
+}
+
+/// The keyboard on the conversation, as a click beside its messages
+/// leaves it.
+fn focus_conversation(world: &mut World) -> Outcome {
+    let list = rows(world)?;
+    let brick = timeline_brick(world)?;
+    let (x, y) = brick.at_px(world, list, 3.0, 40.0)?;
+    world.click_at(x, y)?;
+    world.pump()?;
+    expect!(
+        brick.focused_named(world, "timelineRows")?,
+        "a click on the conversation did not give it the keyboard"
+    );
+    Ok(())
+}
+
+/// Presses `key` on whatever has the keyboard, and lets the view stop.
+fn press(world: &mut World, key: &str) -> Outcome {
+    let brick = timeline_brick(world)?;
+    brick.press(world, key)?;
+    world.sync()?;
+    wait_still(world)
+}
+
+/// The row of the thread's first message, once it is loaded.
+fn first_message(world: &World) -> Option<usize> {
+    let first = format!("Question 1 {}", mark(&active_thread(world)?));
+    (0..row_count(world).ok()?).find(|&row| text(&role(world, row, "text")) == first)
+}
+
+/// The id of the thread on screen.
+fn active_thread(world: &World) -> Option<String> {
+    let key = hal_c2_shell::controllers::threads::active(world.engine());
+    key.split_once(':').map(|(_, id)| id.to_owned())
+}
+
+fn wait_first_message(world: &mut World) -> Outcome {
+    let list = rows(world)?;
+    let brick = timeline_brick(world)?;
+    let height = real(world, list, "height");
+    let seen = move |w: &World| {
+        let row = first_message(w)?;
+        let item = drawn_row(w, list, &text(&role(w, row, "rowId")))?;
+        let view = brick.at(w, list, 0.0, 0.0).ok()?.1;
+        let (top, bottom) = (
+            brick.at(w, item, 0.0, 0.0).ok()?.1 - view,
+            brick.at(w, item, 0.0, 1.0).ok()?.1 - view,
+        );
+        Some((top, bottom))
+    };
+    world.wait_for_with(
+        move |w| seen(w).is_some_and(|(top, bottom)| top >= -1.0 && bottom <= height),
+        move |w| {
+            format!(
+                "the thread's first message in view; its row is at {:?}; {}",
+                seen(w),
+                describe_list(w, list)
+            )
+        },
+    )
+}
+
+fn has_earlier(world: &World) -> bool {
+    read(world, |t| t.has_earlier()).unwrap_or(false)
+}
+
+fn wait_every_turn(world: &mut World) -> Outcome {
+    world.wait_for_with(
+        |w| !has_earlier(w) && first_message(w).is_some(),
+        |w| format!("every earlier turn; the thread is {}", status(w)),
+    )
+}
+
+/// How often the MC was asked for earlier turns since the step noted `sent`.
+fn asked_earlier(world: &mut World) -> usize {
+    let from = watch(world).sent;
+    sent_since(world, from, "more").len()
+}
+
+fn note_sent(world: &mut World) {
+    let sent = world.mc.part::<FakeStreams>().sent.len();
+    watch(world).sent = sent;
+}
+
+/// The MC answers the thread it held back, and the thread follows it.
+fn release(world: &mut World) -> Outcome {
+    world.mc.part::<FakeStreams>().slow = false;
+    answer_waiting(world)?;
+    world.wait_for_with(
+        |w| status(w) == "live",
+        |w| format!("the thread to follow its MC; {}", describe(w)),
+    )
+}
+
+/// Every text drawn under `item`.
+fn drawn_texts(world: &World, item: ObjectId, out: &mut Vec<String>) {
+    let engine = world.engine();
+    if !flag(world, item, "visible") {
+        return;
+    }
+    if let Value::String(said) = engine.read_by_name(item, "text") {
+        out.push(said.as_str().to_owned());
+    }
+    for child in engine.children(item) {
+        drawn_texts(world, child, out);
+    }
+}
+
+/// "the user switches to <title>" for a thread this scenario gave its
+/// history; any other name is a tab of the right panel (panel.rs).
+pub fn switch_to(world: &mut World, title: &str) -> Outcome<bool> {
+    let seeded = watch(world).seeded.clone();
+    let id = seeded.into_iter().find(|id| {
+        world
+            .mc
+            .threads
+            .get(id.as_str())
+            .is_some_and(|row| row["title"] == json!(title))
+    });
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    open_thread(world, &id, true)?;
+    Ok(true)
+}
+
+/// "the user is reading <title>": the long thread of that title on
+/// screen, its reply one no other thread has.
+pub fn read_titled(world: &mut World, title: &str) -> Outcome {
+    let id = thread_titled(world, title)?;
+    seed(world, &id)?;
+    rewrite_reply(world, &id, OWN_WORDS)?;
+    show_conversation(world, &id)?;
+    watch(world).left = id;
+    let (list, brick) = (rows(world)?, timeline_brick(world)?);
+    world.wait_for("the thread's own reply in view", move |w| {
+        reply_end_in_view(w, brick, list)
+    })
+}
+
+/// "the user presses Home" with a long thread on screen; any other
+/// scenario's Home is a shortcut's (keybinding.rs).
+pub fn home_scrolls(world: &mut World) -> Outcome<bool> {
+    if watch(world).seeded.is_empty() {
+        return Ok(false);
+    }
+    note_sent(world);
+    press(world, "home")?;
+    Ok(true)
+}
+
+/// The view held where it is by the scenario's Given.
+fn note_view(world: &mut World) -> Outcome {
+    let list = rows(world)?;
+    watch(world).content_y = real(world, list, "contentY");
+    Ok(())
 }
 
 pub fn register(steps: &mut Steps) {
@@ -481,4 +768,464 @@ pub fn register(steps: &mut Steps) {
             move |w| format!("the view to follow new output; {}", describe_list(w, list)),
         )
     });
+
+    // Another thread opens at its end.
+    steps.step(
+        "the user has scrolled away from the end of the thread",
+        |world, _, _| {
+            show_conversation(world, THREAD)?;
+            scroll_away(world)
+        },
+    );
+    steps.step("the user opens another thread", |world, _, _| {
+        let other = thread_titled(world, "Second thread")?;
+        seed(world, &other)?;
+        open_thread(world, &other, true)
+    });
+    steps.step("the other thread shows its latest output", |world, _, _| {
+        wait_at_end(world)?;
+        let (list, brick) = (rows(world)?, timeline_brick(world)?);
+        world.wait_for_with(
+            move |w| reply_end_in_view(w, brick, list),
+            move |w| format!("the reply's end in view; {}", describe_list(w, list)),
+        )
+    });
+    steps.step("the composer is not resting", |world, _, _| {
+        let brick = timeline_brick(world)?;
+        world.wait_for("the composer to leave its one-line rest", move |w| {
+            brick
+                .root(w)
+                .is_some_and(|root| !brick.flag(w, root, "composerResting"))
+        })
+    });
+
+    // A tall reply that arrived while the user was elsewhere: taller than
+    // the view, with a table in it.
+    steps.step(
+        &format!("{Q} got a long reply while the user was in another thread"),
+        |world, c, _| {
+            show_conversation(world, THREAD)?;
+            let id = thread_titled(world, &c[0])?;
+            seed(world, &id)?;
+            let words =
+                "words that run on long enough to wrap the column they are in onto a second line";
+            let mut said =
+                format!("A paragraph before the table, {words}.\n\nAnother one, {words}.\n\n");
+            said += "| Item | Finding | Now |\n|---|---|---|\n";
+            for i in 0..16 {
+                said += &format!(
+                    "| #{} | `code` and {words} | a worker fixing it, with {words} |\n",
+                    400 + i
+                );
+            }
+            said += "\nThese are still going:\n";
+            for i in 0..3 {
+                said += &format!("- **#{}:** {words}.\n", 470 + i);
+            }
+            said += &format!("\nA paragraph after the list, {words}.");
+            rewrite_reply(world, &id, &said)
+        },
+    );
+    steps.step(&format!("the user presses {Q} in {Q}"), |world, c, _| {
+        expect!(c[0] == "Scroll to end", "no such control as {}", c[0]);
+        let id = thread_titled(world, &c[1])?;
+        open_thread(world, &id, true)?;
+        wait_at_end(world)?;
+        scroll_away(world)?;
+        let jump = wait_jump(world)?;
+        let brick = timeline_brick(world)?;
+        let (x, y) = brick.at(world, jump, 0.5, 0.5)?;
+        world.click_at(x, y)
+    });
+    steps.step(
+        &format!("the end of the reply is in view, with no {Q} left to press"),
+        |world, _, _| {
+            wait_at_end(world)?;
+            wait_still(world)?;
+            let (list, brick) = (rows(world)?, timeline_brick(world)?);
+            let long = (0..row_count(world)?)
+                .any(|row| text(&role(world, row, "text")).contains("A paragraph after the list"));
+            expect!(long, "the long reply is not loaded; {}", describe(world));
+            world.wait_for_with(
+                move |w| reply_end_in_view(w, brick, list),
+                move |w| format!("the reply's end in view; {}", describe_list(w, list)),
+            )?;
+            expect!(
+                brick.find_visible(world, "jumpToLatest")?.is_none(),
+                "\"Scroll to end\" is still offered; {}",
+                describe_list(world, list)
+            );
+            Ok(())
+        },
+    );
+
+    // A thread still loading, and switching to one.
+    steps.step(
+        "the user opens a thread whose agent is still working",
+        |world, _, _| {
+            show_conversation(world, THREAD)?;
+            let id = thread_titled(world, "Fix checkout")?;
+            seed(world, &id)?;
+            world.mc.part::<FakeStreams>().slow = true;
+            open_thread(world, &id, false)?;
+            world.sync()?;
+            expect!(
+                status(world) != "live",
+                "the thread's messages arrived at once; {}",
+                describe(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step("the thread's messages arrive", |world, _, _| release(world));
+    steps.step(
+        "the view shows the latest output at the end, not the start of the thread",
+        |world, _, _| {
+            wait_at_end(world)?;
+            let (list, brick) = (rows(world)?, timeline_brick(world)?);
+            world.wait_for_with(
+                move |w| reply_end_in_view(w, brick, list),
+                move |w| format!("the reply's end in view; {}", describe_list(w, list)),
+            )
+        },
+    );
+    steps.step(
+        &format!("the user switches to {Q} while its messages are still loading"),
+        |world, c, _| {
+            let id = thread_titled(world, &c[0])?;
+            seed(world, &id)?;
+            world.mc.part::<FakeStreams>().slow = true;
+            open_thread(world, &id, false)?;
+            world.sync()?;
+            expect!(
+                status(world) != "live",
+                "the thread's messages arrived at once; {}",
+                describe(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("no message of {Q} is shown under {Q}"),
+        |world, c, _| {
+            let shown = active_thread(world).unwrap_or_default();
+            let wanted = thread_titled(world, &c[1])?;
+            expect!(shown == wanted, "the window shows {shown}");
+            let old = mark(&watch(world).left.clone());
+            let foreign = |said: &str| said.contains(OWN_WORDS) || said.contains(&old);
+            let list = rows(world)?;
+            let check = |world: &World| -> Outcome {
+                let mut drawn = Vec::new();
+                drawn_texts(world, list, &mut drawn);
+                expect!(
+                    !drawn.iter().any(|said| foreign(said)),
+                    "a message of {} is drawn under {}: {}",
+                    c[0],
+                    c[1],
+                    drawn.join(" | ")
+                );
+                let held =
+                    (0..row_count(world)?).any(|row| foreign(&text(&role(world, row, "text"))));
+                expect!(!held, "{} holds {}'s messages", c[1], c[0]);
+                Ok(())
+            };
+            check(world)?;
+            // Nor once its own arrive, which show that messages are read here.
+            release(world)?;
+            wait_at_end(world)?;
+            check(world)?;
+            let mut drawn = Vec::new();
+            drawn_texts(world, list, &mut drawn);
+            expect!(
+                drawn.iter().any(|said| said.contains(&mark(&wanted))),
+                "{} shows none of its own messages: {}",
+                c[1],
+                drawn.join(" | ")
+            );
+            Ok(())
+        },
+    );
+
+    // The keyboard in the conversation.
+    steps.step("a long thread with the keyboard on it", |world, _, _| {
+        show_conversation(world, THREAD)?;
+        focus_conversation(world)
+    });
+    steps.step(
+        "the user presses Page Up, Home, Page Down and End",
+        |world, _, _| {
+            let list = rows(world)?;
+            let mut moves = Vec::new();
+            for key in ["pageup", "home", "pagedown", "end"] {
+                let before = real(world, list, "contentY");
+                press(world, key)?;
+                if key == "home" {
+                    // Not all of it was loaded: Home lands once it is.
+                    wait_every_turn(world)?;
+                    wait_first_message(world)?;
+                    wait_still(world)?;
+                }
+                moves.push(real(world, list, "contentY") - before);
+            }
+            watch(world).moves = moves;
+            Ok(())
+        },
+    );
+    steps.step(
+        "the view scrolls a page up, to the start, a page down and to the end",
+        |world, _, _| {
+            let list = rows(world)?;
+            let height = real(world, list, "height");
+            let moves = watch(world).moves.clone();
+            // A page keeps a line or two of the last one, to read on from.
+            let page = |moved: f64| moved > height * 0.75 && moved < height;
+            expect!(page(-moves[0]), "Page Up moved the view by {}", moves[0]);
+            expect!(page(moves[2]), "Page Down moved the view by {}", moves[2]);
+            wait_at_end(world)
+        },
+    );
+    steps.step(
+        "the view follows new output again once it is at the end",
+        |world, _, _| {
+            let list = rows(world)?;
+            let brick = timeline_brick(world)?;
+            let before = real(world, list, "contentHeight");
+            grow(world)?;
+            world.wait_for_with(
+                move |w| {
+                    real(w, list, "contentHeight") > before
+                        && at_end(w, list)
+                        && reply_end_in_view(w, brick, list)
+                },
+                move |w| format!("the view to follow new output; {}", describe_list(w, list)),
+            )
+        },
+    );
+    steps.step(
+        "a long thread with earlier turns not loaded yet",
+        |world, _, _| {
+            show_conversation(world, THREAD)?;
+            expect!(has_earlier(world), "the whole thread is loaded");
+            focus_conversation(world)?;
+            note_view(world)?;
+            note_sent(world);
+            Ok(())
+        },
+    );
+    steps.step("the earlier turns are loaded", |world, _, _| {
+        if world.mc.holding("pages") {
+            let asked = asked_earlier(world);
+            expect!(
+                asked == 1,
+                "the turns on their way were asked for {asked} times"
+            );
+            world.mc.answer_held();
+            world.sync()?;
+        }
+        wait_every_turn(world)
+    });
+    steps.step("the thread's first message is in view", |world, _, _| {
+        wait_first_message(world)
+    });
+    steps.step("End still returns to the end", |world, _, _| {
+        press(world, "end")?;
+        wait_at_end(world)
+    });
+    steps.step(
+        "the user asks for earlier turns and presses Home before they arrive",
+        |world, _, _| {
+            world.mc.hold("pages");
+            // The user reads up to the top of what is loaded, which asks.
+            let list = rows(world)?;
+            let brick = timeline_brick(world)?;
+            let (x, y) = brick.at(world, list, 0.5, 0.5)?;
+            world.hover_at(x, y)?;
+            for _ in 0..400 {
+                if read(world, |t| t.loading_earlier())? {
+                    break;
+                }
+                world.wheel(x, y, 2.0)?;
+                world.advance(50)?;
+            }
+            expect!(
+                read(world, |t| t.loading_earlier())?,
+                "the top of what is loaded asked for nothing; {}",
+                describe_list(world, list)
+            );
+            press(world, "home")
+        },
+    );
+    steps.step(
+        "the user presses Home and the MC refuses the earlier turns",
+        |world, _, _| {
+            world.mc.hold("pages");
+            press(world, "home")?;
+            world.mc.drop_held();
+            for id in followers(&world.mc, THREAD) {
+                world
+                    .mc
+                    .send(&json!({"t": "error", "id": id, "reason": REFUSED}));
+                world.mc.forget(id);
+            }
+            world.sync()
+        },
+    );
+    steps.step("the earlier turns were asked for once", |world, _, _| {
+        world.sync()?;
+        let asked = asked_earlier(world);
+        expect!(asked == 1, "the earlier turns were asked for {asked} times");
+        Ok(())
+    });
+    steps.step(
+        "the user is told why they could not be loaded",
+        |world, _, _| {
+            let brick = timeline_brick(world)?;
+            let told = move |w: &World| {
+                let mut said = Vec::new();
+                if let Ok(Some(bar)) = brick.find_visible(w, "threadProblem") {
+                    drawn_texts(w, bar, &mut said);
+                }
+                said.join(" | ")
+            };
+            world.wait_for_with(
+                move |w| told(w).contains(REFUSED),
+                move |w| format!("why the turns did not load; the thread says {:?}", told(w)),
+            )
+        },
+    );
+    // The line saying why takes some height off the view, so what stays is
+    // the end the user was reading.
+    steps.step("the view has not moved", |world, _, _| {
+        wait_still(world)?;
+        wait_at_end(world)?;
+        let (list, brick) = (rows(world)?, timeline_brick(world)?);
+        expect!(
+            reply_end_in_view(world, brick, list),
+            "the reply being read left the view; {}",
+            describe_list(world, list)
+        );
+        Ok(())
+    });
+    steps.step(
+        "the user presses Home and then End before the earlier turns arrive",
+        |world, _, _| {
+            world.mc.hold("pages");
+            press(world, "home")?;
+            expect!(
+                read(world, |t| t.loading_earlier())?,
+                "Home asked for no earlier turns"
+            );
+            press(world, "end")
+        },
+    );
+    steps.step(
+        "the view stays at the end once the earlier turns arrive",
+        |world, _, _| {
+            let before = row_count(world)?;
+            world.mc.answer_held();
+            world.sync()?;
+            world.wait_for("the earlier turns", move |w| {
+                row_count(w).is_ok_and(|rows| rows > before)
+            })?;
+            world.pump()?;
+            wait_still(world)?;
+            wait_at_end(world)?;
+            let asked = asked_earlier(world);
+            expect!(asked == 1, "Home went on asking after End, {asked} times");
+            Ok(())
+        },
+    );
+
+    // The keys from the composer, and the control.
+    steps.step(
+        "the user is typing a short message in the composer",
+        |world, _, _| {
+            show_conversation(world, THREAD)?;
+            let (brick, editor) = composer_brick::editor(world)?;
+            let (x, y) = brick.at(world, editor, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            world.type_text("Please check the tax")?;
+            expect!(
+                brick.flag(world, editor, "activeFocus")
+                    && brick.text_of(world, editor, "text") == "Please check the tax",
+                "the composer holds {:?}",
+                brick.text_of(world, editor, "text")
+            );
+            watch(world).typed = "Please check the tax".into();
+            Ok(())
+        },
+    );
+    steps.step("the user presses Page Up", |world, _, _| {
+        note_view(world)?;
+        press(world, "pageup")
+    });
+    steps.step("the conversation scrolls a page up", |world, _, _| {
+        let list = rows(world)?;
+        let height = real(world, list, "height");
+        let moved = watch(world).content_y - real(world, list, "contentY");
+        expect!(
+            moved > height * 0.75 && moved < height,
+            "Page Up moved the view up by {moved} of {height}"
+        );
+        let (brick, editor) = composer_brick::editor(world)?;
+        let typed = watch(world).typed.clone();
+        expect!(
+            brick.text_of(world, editor, "text") == typed,
+            "the message being typed became {:?}",
+            brick.text_of(world, editor, "text")
+        );
+        Ok(())
+    });
+    steps.step("the user has scrolled away from the end", |world, _, _| {
+        show_conversation(world, THREAD)?;
+        scroll_away(world)
+    });
+    steps.step(
+        &format!("{Q} is a raised button the keyboard reaches"),
+        |world, c, _| {
+            let jump = wait_jump(world)?;
+            let brick = timeline_brick(world)?;
+            expect!(
+                brick.text_of(world, jump, "text") == c[0],
+                "the control says {:?}",
+                brick.text_of(world, jump, "text")
+            );
+            // Raised: a surface of its own, with an edge, over the messages.
+            let Value::Object(background) = brick.read(world, jump, "background") else {
+                fail!("\"{}\" is bare text", c[0]);
+            };
+            let canvas = match brick.find(world, "jumpToLatestBand")? {
+                Some(band) => brick.text_of(world, band, "color"),
+                None => fail!("nothing lies under \"{}\"", c[0]),
+            };
+            let engine = world.engine();
+            let raised = engine.children(background).into_iter().any(|face| {
+                let border = match engine.read_by_name(face, "border") {
+                    Value::Object(border) => real(world, border, "width"),
+                    _ => 0.0,
+                };
+                border > 0.0 && brick.text_of(world, face, "color") != canvas
+            });
+            expect!(raised, "\"{}\" does not stand out from the messages", c[0]);
+            focus_conversation(world)?;
+            for _ in 0..40 {
+                if brick.focused_named(world, "jumpToLatest")? {
+                    return Ok(());
+                }
+                brick.press(world, "tab")?;
+            }
+            fail!("Tab never reaches \"{}\"", c[0]);
+        },
+    );
+    steps.step(
+        "pressing it with the keyboard returns to the end",
+        |world, _, _| {
+            press(world, "space")?;
+            wait_at_end(world)?;
+            let brick = timeline_brick(world)?;
+            world.wait_for("\"Scroll to end\" to go", move |w| {
+                matches!(brick.find_visible(w, "jumpToLatest"), Ok(None))
+            })
+        },
+    );
 }

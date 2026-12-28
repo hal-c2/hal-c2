@@ -10,7 +10,7 @@ use ljos::prelude::{Engine, ObjectId, Value};
 use serde_json::{Value as Json, json};
 
 use super::fake_files::fake_files;
-use super::stream::{add_item, change, set, settle_run, start_run};
+use super::stream::{PROJECT, add_item, change, set, settle_run, start_run};
 use crate::brick::{self, Brick};
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::steps::composer_brick::text_menu_item;
@@ -35,6 +35,10 @@ struct Seen {
     // Where the table under a line of text was put: "at the top level",
     // "inside a list item" or "inside a quote".
     table_place: String,
+    // The destinations a reply links, as (words shown, address).
+    links: Vec<(String, String)>,
+    // What the reply showed after each paragraph the agent wrote.
+    drawn: Vec<(Vec<String>, String)>,
 }
 
 fn name_of(engine: &Engine, item: ObjectId) -> String {
@@ -107,17 +111,20 @@ fn messages(world: &World, brick: Brick, user: bool) -> Vec<ObjectId> {
 /// it); it records the links the user activates.
 fn timeline_brick(world: &mut World) -> Outcome<Brick> {
     if world.part::<brick::Shown>().0.is_none() {
-        let brick = Brick::new(
-            world,
+        // A phone's conversation is as wide as the phone, and shows its
+        // messages' actions without a pointer over them (HalC2.Mobile).
+        let phone = crate::surface::NAME == "mobile";
+        let source = format!(
             "import QtQuick\nimport HalC2.Bricks\n\
-             Timeline { property string activated: \"[]\"\n\
+             Timeline {{ property string activated: \"[]\"\n\
                property string quotes: \"[]\"\n\
+               alwaysShowMeta: {phone}\n\
                citable: true\n\
-               onCited: (messageId, selector) => quotes = JSON.stringify(JSON.parse(quotes).concat([Object.assign({ messageId: messageId }, selector)]))\n\
-               onLinkActivated: link => activated = JSON.stringify(JSON.parse(activated).concat([link])) }\n",
-            820.0,
-            1400.0,
-        )?;
+               onCited: (messageId, selector) => quotes = JSON.stringify(JSON.parse(quotes).concat([Object.assign({{ messageId: messageId }}, selector)]))\n\
+               onLinkActivated: link => activated = JSON.stringify(JSON.parse(activated).concat([link])) }}\n"
+        );
+        let width = crate::surface::WINDOW.0.min(820.0);
+        let brick = Brick::new(world, &source, width, 1400.0)?;
         world.part::<brick::Shown>().0 = Some(brick);
         let timeline = super::stream::timeline_object(world)?;
         let Some(root) = brick.root(world) else {
@@ -256,6 +263,147 @@ fn link_at(
     );
     let point = brick.at(world, edit, x / width, y / height)?;
     Ok((link, point))
+}
+
+/// A message's words as it draws them, its paragraphs a line apart.
+pub fn words_drawn(world: &World, message: ObjectId) -> Outcome<String> {
+    let mut words = Vec::new();
+    for prose in within(world, message, "markdownProse") {
+        words.push(readable(&plain(world, prose)?));
+    }
+    Ok(words.join("\n"))
+}
+
+/// Where the reader sees the first and the last character of `needle`.
+fn ends_of(
+    world: &World,
+    edit: ObjectId,
+    needle: &str,
+) -> Outcome<(ljos::prelude::Rect, ljos::prelude::Rect)> {
+    let all = plain(world, edit)?;
+    let Some((start, end)) = drawn_range(&all, needle) else {
+        fail!("\"{needle}\" is not shown in \"{}\"", readable(&all));
+    };
+    let at = |position: usize| -> Outcome<ljos::prelude::Rect> {
+        match world.engine().invoke_by_name(
+            edit,
+            "positionToRectangle",
+            &[Value::Int(position as i32)],
+        ) {
+            Ok(Value::Rect(rect)) => Ok(rect),
+            Ok(other) => fail!("positionToRectangle gave {other:?}"),
+            Err(error) => fail!("positionToRectangle: {error}"),
+        }
+    };
+    Ok((at(start)?, at(end - 1)?))
+}
+
+/// The newest reply's only prose links the words `needle`, whole and nothing
+/// beside them, to `address`.
+fn links_whole(world: &mut World, needle: &str, address: &str) -> Outcome {
+    let brick = timeline_brick(world)?;
+    let message = reply(world, 1)?;
+    let edit = one(world, message, "markdownProse")?;
+    let html = str_of(world, edit, "text");
+    let (link, _) = link_at(world, brick, edit, needle)?;
+    expect!(link == address, "\"{needle}\" links to \"{link}\"");
+    let wrote = |text: &str| text.replace('&', "&amp;");
+    let words: Vec<String> = html
+        .split("<a ")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>')?.1.split_once("</a>"))
+        .map(|(inside, _)| readable(&untagged(inside)))
+        .collect();
+    expect!(
+        words.contains(&wrote(needle)),
+        "the reply's links are drawn over {words:?}, not \"{needle}\" alone"
+    );
+    Ok(())
+}
+
+/// `html` without its tags.
+fn untagged(html: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in html.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The reply shows each link of the scenario to its address, exactly.
+fn links_as_written(world: &mut World) -> Outcome {
+    let links = world.part::<Seen>().links.clone();
+    expect!(!links.is_empty(), "the reply was to have links");
+    let brick = timeline_brick(world)?;
+    let message = reply(world, 1)?;
+    let edit = one(world, message, "markdownProse")?;
+    for (words, address) in links {
+        let (link, _) = link_at(world, brick, edit, &words)?;
+        expect!(link == address, "\"{words}\" links to \"{link}\"");
+    }
+    Ok(())
+}
+
+/// The calls the MC got that name `host`.
+fn asked_of(world: &World, host: &str) -> Vec<String> {
+    world
+        .mc
+        .calls
+        .iter()
+        .filter(|rpc| rpc.payload.to_string().contains(host))
+        .map(|rpc| rpc.method.clone())
+        .collect()
+}
+
+/// The reply's one link followed, as ThreadView follows it, and its menu
+/// read: it is no file, and nobody is asked for one.
+fn follow_no_file(world: &mut World, needle: &str) -> Outcome {
+    let brick = timeline_brick(world)?;
+    let message = reply(world, 1)?;
+    let edit = one(world, message, "markdownProse")?;
+    let (link, point) = link_at(world, brick, edit, needle)?;
+    let asked = world.mc.calls.len();
+    if !link.is_empty() {
+        click_link(world, point, MouseButtons::LEFT, primary())?;
+        let opened = activated(world)?;
+        expect!(
+            opened == [json!(link)],
+            "the click opened {}",
+            show(&json!(opened))
+        );
+        world.dispatch("thread.followLink", json!({"url": link}))?;
+        world.sync()?;
+        world.dispatch(
+            "link.menu",
+            json!({"url": link, "x": point.0, "y": point.1}),
+        )?;
+        world.wait_for("the link's menu to open", |w| {
+            at(&w.state("menu"), "items.0").is_object()
+        })?;
+        let first = text(at(&world.state("menu"), "items.0.label"));
+        expect!(first == "Open link", "\"{link}\"'s menu offers \"{first}\"");
+    }
+    world.sync()?;
+    let read: Vec<&str> = world.mc.calls[asked..]
+        .iter()
+        .map(|rpc| rpc.method.as_str())
+        .filter(|method| {
+            matches!(
+                *method,
+                "projects.readFile" | "assets.createUrl" | "filesystem.browse"
+            )
+        })
+        .collect();
+    expect!(read.is_empty(), "the MC was asked for {}", read.join(", "));
+    let shown = text(at(&world.state("panel"), "activeId"));
+    expect!(!shown.starts_with("files"), "the panel opened {shown}");
+    Ok(())
 }
 
 fn kinds_of(world: &World, message: ObjectId) -> Vec<String> {
@@ -1507,6 +1655,324 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+
+    // Characters, lists and addresses drawn as the reader means them.
+    steps.step(&format!("the agent's reply reads {Q}"), |world, c, _| {
+        answer(world, &c[0])
+    });
+    steps.step(&format!("the reply shows {Q}"), |world, c, _| {
+        let message = reply(world, 1)?;
+        let shown = words_drawn(world, message)?;
+        expect!(shown == c[0], "the reply reads \"{shown}\"");
+        Ok(())
+    });
+    steps.step(
+        r"the agent answers with an ordered list numbered (\d+) to (\d+)",
+        |world, c, _| {
+            let (from, to): (i32, i32) = (c[0].parse().unwrap_or(0), c[1].parse().unwrap_or(0));
+            // Each item says its own number, which is as wide as its marker.
+            let items: Vec<String> = (from..=to).map(|n| format!("{n}. Item {n}.")).collect();
+            answer(world, &items.join("\n"))
+        },
+    );
+    steps.step(
+        &format!("every item shows its whole number, from {Q} to {Q}"),
+        |world, c, _| {
+            let number = |marker: &str| marker.trim_end_matches('.').parse::<i32>().unwrap_or(0);
+            let (from, to) = (number(&c[0]), number(&c[1]));
+            let message = reply(world, 1)?;
+            let prose = one(world, message, "markdownProse")?;
+            let html = str_of(world, prose, "text");
+            // The markers are the list's own: it counts on from its first.
+            expect!(
+                html.contains(&format!("start=\"{from}\""))
+                    && html.matches("<ol").count() == 1
+                    && html.matches("<li").count() == (to - from + 1) as usize,
+                "the list is drawn from {html}"
+            );
+            for n in from..=to {
+                let (first, _) = ends_of(world, prose, &format!("Item {n}."))?;
+                // The marker is drawn left of the item, from the edge on: the
+                // item starts no nearer the edge than the number is wide.
+                let (from, to) = ends_of(world, prose, &format!("{n}."))?;
+                let wide = to.x - from.x;
+                expect!(
+                    wide > 0.0 && first.x >= wide,
+                    "\"{n}.\" is {wide} wide and has {} to be drawn in",
+                    first.x
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the reply contains the bare address {Q}"),
+        |world, c, _| answer(world, &format!("See {} for the rates.", c[0])),
+    );
+    steps.step(
+        &format!("the reply contains the bare address {Q} followed by {Q}"),
+        |world, c, _| answer(world, &format!("See {}{} Then carry on.", c[0], c[1])),
+    );
+    steps.step(&format!("the agent's reply contains {Q}"), |world, c, _| {
+        answer(world, &format!("Open {} in the browser.", c[0]))
+    });
+    steps.step(&format!("the link is {Q}( in full)?"), |world, c, _| {
+        world.part::<Seen>().link = c[0].clone();
+        links_whole(world, &c[0], &c[0])
+    });
+    steps.step(&format!("{Q} is shown after it"), |world, c, _| {
+        let link = world.part::<Seen>().link.clone();
+        let message = reply(world, 1)?;
+        let shown = words_drawn(world, message)?;
+        expect!(
+            shown.contains(&format!("{link}{} Then", c[0])),
+            "the reply reads \"{shown}\""
+        );
+        links_whole(world, &link, &link)
+    });
+    steps.step(&format!("{Q} is shown as one link"), |world, c, _| {
+        links_whole(world, &c[0], &c[0])?;
+        let message = reply(world, 1)?;
+        let prose = one(world, message, "markdownProse")?;
+        let links = str_of(world, prose, "text").matches("<a ").count();
+        expect!(links == 1, "the reply has {links} links");
+        Ok(())
+    });
+
+    // Images are drawn as links with their words; where they stand.
+    steps.step(
+        &format!("the agent's reply has a line {Q} with an image alone on the next line"),
+        |world, c, _| {
+            answer(
+                world,
+                &format!("{}\n![palette shot](https://example.com/palette.png)", c[0]),
+            )
+        },
+    );
+    steps.step(
+        &format!("the image is shown below {Q}, not beside it"),
+        |world, c, _| {
+            links_whole(world, "palette shot", "https://example.com/palette.png")?;
+            let message = reply(world, 1)?;
+            let prose = one(world, message, "markdownProse")?;
+            let (label, _) = ends_of(world, prose, &c[0])?;
+            let (image, _) = ends_of(world, prose, "palette shot")?;
+            expect!(
+                image.y >= label.y + label.height && image.x == label.x,
+                "the image is at {},{} and its label at {},{}, {} high",
+                image.x,
+                image.y,
+                label.x,
+                label.y,
+                label.height
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the agent's reply has a sentence with a badge image in the middle of it",
+        |world, _, _| {
+            answer(
+                world,
+                "CI is ![passing](https://example.com/badge.svg) on main.",
+            )
+        },
+    );
+    steps.step(
+        "the badge is shown inline within the sentence",
+        |world, _, _| {
+            links_whole(world, "passing", "https://example.com/badge.svg")?;
+            let message = reply(world, 1)?;
+            let shown = words_drawn(world, message)?;
+            expect!(
+                shown == "CI is passing on main.",
+                "the reply reads \"{shown}\""
+            );
+            let prose = one(world, message, "markdownProse")?;
+            let (first, last) = ends_of(world, prose, &shown)?;
+            expect!(first.y == last.y, "the sentence is broken over lines");
+            Ok(())
+        },
+    );
+
+    // Windows paths as destinations.
+    steps.step(
+        r"a message with an image destination like (C:\\Users\\me\\shot\.png)",
+        |world, c, _| {
+            answer(
+                world,
+                &format!("The shot: ![shot]({0}) and [the file]({0}).", c[0]),
+            )?;
+            world.part::<Seen>().links = vec![
+                ("The shot: shot".into(), String::new()),
+                ("the file".into(), c[0].clone()),
+            ];
+            Ok(())
+        },
+    );
+    steps.step("it is shown", |world, _, _| {
+        reply(world, 1)?;
+        Ok(())
+    });
+    steps.step(
+        "the path is used as written, not read as escapes",
+        |world, _, _| links_as_written(world),
+    );
+    steps.step(
+        &format!("an assistant reply contains a Markdown link or image pointing to {Q}"),
+        |world, c, _| {
+            // The path as written, with its "&" as a character reference, and
+            // one whose reference is itself escaped: it decodes once.
+            let once = c[0].replace('&', "&amp;");
+            let twice = c[0].replace('&', "&amp;amp;");
+            answer(
+                world,
+                &format!(
+                    "See ![picture](<{}>), [the shot](<{once}>) and [the name](<{twice}>).",
+                    c[0]
+                ),
+            )?;
+            world.part::<Seen>().links = vec![
+                ("picture".into(), c[0].clone()),
+                ("the shot".into(), c[0].clone()),
+                ("the name".into(), once),
+            ];
+            Ok(())
+        },
+    );
+    steps.step("the Markdown destination is parsed", |world, _, _| {
+        reply(world, 1)?;
+        Ok(())
+    });
+    steps.step(
+        "the Windows path separators are preserved intact while valid Markdown character references decode once",
+        |world, _, _| links_as_written(world),
+    );
+    steps.step(
+        "a Windows user reads a Markdown link to \"d:alert\\(1\\)\"",
+        |world, _, _| {
+            answer(
+                world,
+                "Run [this](d:alert(1)) or read [the file](d:\\work\\a.ts).",
+            )
+        },
+    );
+    steps.step(
+        "the link is not offered as a file on drive D",
+        |world, _, _| {
+            follow_no_file(world, "this")?;
+            // While a path on that drive is.
+            let brick = timeline_brick(world)?;
+            let message = reply(world, 1)?;
+            let edit = one(world, message, "markdownProse")?;
+            let (link, _) = link_at(world, brick, edit, "the file")?;
+            expect!(
+                hal_c2_shell::controllers::panel::file_link(&link)
+                    == Some((r"d:\work\a.ts".to_owned(), 0)),
+                "the file links to \"{link}\""
+            );
+            Ok(())
+        },
+    );
+
+    // Network paths: Windows signs in to the host of one that is looked up.
+    steps.step(
+        r#"the thread's project is "(C:\\work\\shop)""#,
+        |world, c, _| {
+            let mut row = world
+                .mc
+                .projects
+                .get(PROJECT)
+                .cloned()
+                .unwrap_or_else(|| json!({"id": PROJECT, "title": PROJECT, "scripts": []}));
+            row["workspaceRoot"] = json!(c[0]);
+            world.mc.projects.insert(PROJECT.into(), row.clone());
+            world.mc.send_row_of(PROJECT, &row, "project");
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the agent's reply embeds an image from {Q}"),
+        |world, c, _| answer(world, &format!("See ![attacker.test]({}).", c[0])),
+    );
+    steps.step("the image is blocked", |world, _, _| {
+        let message = reply(world, 1)?;
+        let edit = one(world, message, "markdownProse")?;
+        expect!(
+            !str_of(world, edit, "text").contains("<img"),
+            "the reply draws the image"
+        );
+        follow_no_file(world, "attacker.test")
+    });
+    steps.step(
+        "it is not a file link and nothing is read",
+        |world, _, _| follow_no_file(world, "attacker.test"),
+    );
+    steps.step(
+        &format!("the machine running the MC never opens a connection to {Q}"),
+        |world, c, _| {
+            // What the client asks for is all that machine could look up.
+            world.sync()?;
+            let asked = asked_of(world, &c[0]);
+            expect!(asked.is_empty(), "the MC was asked: {}", asked.join(", "));
+            Ok(())
+        },
+    );
+
+    // Paragraph mode: the MC sends the reply so far as each paragraph ends.
+    steps.step(
+        "response streaming is set to paragraph mode",
+        |world, _, _| {
+            // The MC's default, and what the client offers to change: it draws
+            // whatever the MC sends.
+            world.part::<Seen>().drawn.clear();
+            Ok(())
+        },
+    );
+    steps.step(
+        "an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs",
+        |world, _, _| {
+            start_writing(world, "```npm ci``` installs it.\n\n")?;
+            for (segments, more) in [(1, ""), (2, "Read **the notes**.\n\n"), (3, "Three.")] {
+                if !more.is_empty() {
+                    write(world, more)?;
+                }
+                let message = reply(world, segments)?;
+                let drawn = (kinds_of(world, message), words_drawn(world, message)?);
+                world.part::<Seen>().drawn.push(drawn);
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "that line is not treated as an opening code fence",
+        |world, _, _| {
+            let first = world.part::<Seen>().drawn.first().cloned();
+            expect!(
+                first == Some((vec!["prose".into()], "npm ci installs it.".into())),
+                "the first paragraph is drawn as {first:?}"
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "subsequent paragraphs continue streaming incrementally as they arrive",
+        |world, _, _| {
+            let drawn: Vec<String> = world
+                .part::<Seen>()
+                .drawn
+                .iter()
+                .map(|(_, words)| words.clone())
+                .collect();
+            let wanted = [
+                "npm ci installs it.",
+                "npm ci installs it.\nRead the notes.",
+                "npm ci installs it.\nRead the notes.\nThree.",
+            ];
+            expect!(drawn == wanted, "the reply read {drawn:?}");
+            Ok(())
+        },
+    );
 
     // The user's own message.
     steps.step("the user's message has two lines", |world, _, _| {

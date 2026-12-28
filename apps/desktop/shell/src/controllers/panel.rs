@@ -214,6 +214,32 @@ pub fn file_link(link: &str) -> Option<(String, i32)> {
     (!path.is_empty()).then_some((path, line))
 }
 
+/// Whether opening `path` from the project at `root` reaches no other
+/// machine: any path but a network one (`//host/share`, `\\host\share`,
+/// `/\host`), which Windows signs in to with the user's credentials as soon as
+/// anything looks it up. One of those only inside a project kept on that share
+/// (HalC2.Workspace.NetworkPath judges it the same).
+fn within_reach(path: &str, root: &str) -> bool {
+    fn network(path: &str) -> bool {
+        path.starts_with("//")
+            || path.starts_with(r"\\")
+            || path.starts_with(r"/\")
+            || path.starts_with(r"\/")
+    }
+    // Windows tells no case apart, nor one separator from two.
+    fn names(path: &str) -> Vec<String> {
+        path.split(['/', '\\'])
+            .filter(|name| !name.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let (inside, root_names) = (names(path), names(root));
+    !network(path)
+        || (network(root)
+            && inside.starts_with(&root_names)
+            && !inside.iter().any(|name| name == "." || name == ".."))
+}
+
 /// `path` under `root`, as the project's files name it: a relative path as
 /// it is, an absolute one only inside `root`.
 fn relative_to(path: &str, root: &str) -> String {
@@ -1997,6 +2023,11 @@ impl RightPanel {
         controller::with::<Navigation, _>(engine, |n, e| n.open(e, route));
     }
 
+    /// The file a conversation link names, one the thread's project reaches.
+    fn linked_file(&self, link: &str) -> Option<(String, i32)> {
+        file_link(link).filter(|(path, _)| within_reach(path, &self.files_root))
+    }
+
     /// A conversation link that is not a web address, read as its menu reads
     /// it: the app's own links and settings routes open in the app, a file in
     /// the files, and anything else (`file://host/...`, other schemes) not at
@@ -2010,7 +2041,7 @@ impl RightPanel {
             controller::with::<Navigation, _>(engine, |n, e| {
                 n.open_link(e, url);
             });
-        } else if let Some((path, line)) = file_link(url) {
+        } else if let Some((path, line)) = self.linked_file(url) {
             self.open(engine, "files", &json!({"path": path, "line": line}));
         }
     }
@@ -2040,7 +2071,7 @@ impl RightPanel {
             .and_then(Json::as_str)
             .unwrap_or("")
             .to_owned();
-        let file = file_link(&url);
+        let file = self.linked_file(&url);
         let item = |id: &str, label: &str, icon: &str| Item {
             icon: icon.into(),
             ..Item::new(id, label)
@@ -2780,6 +2811,33 @@ mod tests {
         );
         assert_eq!(settings_link("/settings"), Some("/settings"));
         assert_eq!(settings_link("/settings-extra/foo.ts"), None);
+    }
+
+    #[test]
+    fn a_network_path_is_within_reach_only_in_a_project_on_its_share() {
+        let shop = r"C:\work\shop";
+        for path in [
+            "//attacker.test/share/notes.md",
+            r"\\attacker.test\share\cat.jpg",
+            r"/\attacker.test\share\notes.md",
+            r"\/attacker.test/share/notes.md",
+            r"\\?\UNC\attacker.test\share",
+        ] {
+            assert!(!within_reach(path, shop), "{path}");
+            assert!(!within_reach(path, ""), "{path}");
+            assert!(!within_reach(path, r"\\nas\work\shop"), "{path}");
+        }
+        for path in ["src/cart.ts", "/etc/hosts", r"C:\work\shop\src\cart.ts"] {
+            assert!(within_reach(path, shop), "{path}");
+        }
+        let share = r"\\nas\work\shop";
+        assert!(within_reach(r"\\NAS\work\shop\src\cart.ts", share));
+        assert!(within_reach("//nas/work/shop/src/cart.ts", share));
+        assert!(!within_reach(r"\\nas\work\shop\..\..\other\cart.ts", share));
+        assert!(!within_reach(r"\\nas\work\shopping\cart.ts", share));
+        // An encoded one is judged as it would be opened.
+        let (path, _) = file_link("%5C%5Cattacker.test/share/cat.jpg").expect("a path");
+        assert!(!within_reach(&path, shop), "{path}");
     }
 
     #[test]

@@ -193,7 +193,11 @@ pub fn register(steps: &mut Steps) {
         world.dispatch("thread.open", json!({"key": c[0]}))
     });
     // The thread open and its stream live, so the shell knows its messages.
+    // Named by its key, or by the title of a thread the scenario makes.
     steps.step(&format!("the user is reading {Q}"), |world, c, _| {
+        if !c[0].contains(':') {
+            return super::scrolling::read_titled(world, &c[0]);
+        }
         stream::look(world, &c[0], true)
     });
     steps.step("the user stops the turn", |world, _, _| {
