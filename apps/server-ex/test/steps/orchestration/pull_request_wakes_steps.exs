@@ -2063,6 +2063,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
     context = pass_all(idle, context.three)
     busy = busy_pass(context, context.three, fn context -> context end)
+
+    # The host is quick again: the passes after these are not about how far apart it answers.
+    rules = context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["slow"])
+    File.write!(context.cli.rules, JSON.encode!(rules))
     Map.put(busy, :combined, [idle.wake, busy.wake])
   end
 
