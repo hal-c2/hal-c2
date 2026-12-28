@@ -129,5 +129,12 @@ say so when none is.
 On the phone, a page made from a thread opens once it has been written, even if you went to
 look at other Spaces meanwhile.
 
-The terminal client can't draw images, so a page shows each image as text. Its page prompt
-attaches images but no other files, and has no stash, vim keys or rich text.
+In the terminal client, `.` on a block opens its menu: a heading's level, an alert's kind, code's
+language, and a table's cells, rows and columns. `Tab` and `Shift+Tab` indent and outdent a list
+item, `w` copies a block, and `Enter` opens or closes a collapsed section. If a change to a block
+can't be saved, what you typed stays on the page: `e` tries again, `w` copies it and `d` drops it.
+It isn't kept once you close the terminal client.
+
+The terminal client shows an image on a page as text. Press `Enter` on it to see the image, if your
+terminal can draw images; an image from the web is fetched only then. Its page prompt attaches
+images but no other files, and has no stash, vim keys or rich text.
