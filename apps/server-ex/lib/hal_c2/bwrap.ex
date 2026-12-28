@@ -39,7 +39,7 @@ defmodule HalC2.Bwrap do
     case Application.get_env(:hal_c2, :bwrap_paths, %{}) do
       %{^name => false} -> nil
       %{^name => path} -> path
-      _ -> System.find_executable(name)
+      _ -> HalC2.Executable.find(name)
     end
   end
 

@@ -133,7 +133,7 @@ defmodule HalC2.Upgrade.Prune do
   end
 
   defp ps do
-    case System.cmd("ps", ["-A", "-ww", "-o", "args="], stderr_to_stdout: true) do
+    case HalC2.Executable.cmd("ps", ["-A", "-ww", "-o", "args="], stderr_to_stdout: true) do
       {out, 0} -> {:ok, String.split(out, "\n", trim: true)}
       {out, _} -> {:error, "the running processes cannot be listed: #{String.trim(out)}"}
     end

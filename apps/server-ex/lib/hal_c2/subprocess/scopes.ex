@@ -125,7 +125,7 @@ defmodule HalC2.Subprocess.Scopes do
   def wrap_argv(cmd, unit) do
     case runner() do
       :real ->
-        systemd_run = System.find_executable("systemd-run") || "systemd-run"
+        systemd_run = HalC2.Executable.find("systemd-run") || "systemd-run"
         argv(systemd_run, cmd, unit, slice(), cgroup_v2?(), expand_flag?(systemd_run))
 
       mod ->
@@ -253,10 +253,10 @@ defmodule HalC2.Subprocess.Scopes do
 
   defp probe_user_manager(home) do
     cond do
-      !System.find_executable("systemd-run") ->
+      !HalC2.Executable.find("systemd-run") ->
         {:inactive, "systemd-run is not installed"}
 
-      !System.find_executable("systemctl") ->
+      !HalC2.Executable.find("systemctl") ->
         {:inactive, "systemctl is not installed"}
 
       true ->
@@ -344,7 +344,7 @@ defmodule HalC2.Subprocess.Scopes do
   end
 
   # Asked once per systemd-run path and kept until `reset/0`. The path is
-  # `System.find_executable/1`'s, never a client's. Asked in a process of its own, as
+  # `HalC2.Executable.find/1`'s, never a client's. Asked in a process of its own, as
   # `run/2` does: the caller is a provider session's start.
   # sobelow_skip ["CI.System"]
   defp expand_flag?(systemd_run) do
@@ -368,7 +368,10 @@ defmodule HalC2.Subprocess.Scopes do
   end
 
   defp run(args, timeout) do
-    case isolated(fn -> System.cmd("systemctl", args, stderr_to_stdout: true) end, timeout) do
+    case isolated(
+           fn -> HalC2.Executable.cmd("systemctl", args, stderr_to_stdout: true) end,
+           timeout
+         ) do
       {:ok, {out, 0}} -> {:ok, out}
       {:ok, {out, status}} -> {:error, {status, out}}
       {:error, reason} -> {:error, reason}

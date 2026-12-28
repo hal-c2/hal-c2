@@ -408,7 +408,8 @@ defmodule HalC2.Acp.Antigravity.Installation do
   end
 
   defp kernel_page_size do
-    task = Task.async(fn -> System.cmd("getconf", ["PAGESIZE"], stderr_to_stdout: true) end)
+    task =
+      Task.async(fn -> HalC2.Executable.cmd("getconf", ["PAGESIZE"], stderr_to_stdout: true) end)
 
     with {:ok, {out, 0}} <- Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill),
          {bytes, _} <- Integer.parse(out),
@@ -433,7 +434,7 @@ defmodule HalC2.Acp.Antigravity.Installation do
 
   # `df` in kilobyte blocks; an unknown answer does not stop the install.
   defp available(dir) do
-    case System.cmd("df", ["-Pk", dir], stderr_to_stdout: true) do
+    case HalC2.Executable.cmd("df", ["-Pk", dir], stderr_to_stdout: true) do
       {out, 0} ->
         with [_header, line | _] <- String.split(out, "\n", trim: true),
              [_, _, _, avail | _] <- String.split(line),

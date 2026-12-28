@@ -91,7 +91,7 @@ defmodule HalC2.NewProjects do
 
   defp git_installed do
     git = Application.get_env(:hal_c2, :git_command, "git")
-    if System.find_executable(git), do: :ok, else: {:error, @no_git}
+    if HalC2.Executable.find(git), do: :ok, else: {:error, @no_git}
   end
 
   # A folder a project is registered at is taken, though the user has since deleted it.

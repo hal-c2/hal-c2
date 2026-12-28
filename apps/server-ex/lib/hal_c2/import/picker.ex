@@ -81,7 +81,7 @@ defmodule HalC2.Import.Picker do
 
   # `stty` on the VM's own terminal: a port without stdio keeps the VM's.
   defp stty(mode) do
-    with path when is_binary(path) <- System.find_executable("stty") do
+    with path when is_binary(path) <- HalC2.Executable.find("stty") do
       port = Port.open({:spawn_executable, path}, [:nouse_stdio, :exit_status, args: [mode]])
 
       receive do

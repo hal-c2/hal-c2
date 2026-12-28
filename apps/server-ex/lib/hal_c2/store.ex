@@ -1181,16 +1181,102 @@ defmodule HalC2.Store do
 
   @doc """
   Creates in `db` every table, index, trigger and column of this release's store that it
-  lacks. `HalC2.StoreGuard` asks it what that format is.
+  lacks, one migration at a time: each commits on its own, so one cut short leaves those
+  before it done and the next open goes on from there. `HalC2.StoreGuard` asks it what
+  that format is.
   """
   @spec ensure_schema(reference) :: :ok
   def ensure_schema(db) do
-    Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
-    add_typed(db)
-    add_folded(db)
-    add_hidden(db)
-    add_searched(db)
+    pending = pending(db)
+    # A new store has nobody waiting on it: only one with threads says how far it is.
+    log? = made?(db)
+
+    for {{name, _needs, run}, n} <- Enum.with_index(pending, 1) do
+      if log?, do: Logger.info("store migration #{n} of #{length(pending)}: #{name}")
+      run.(db)
+    end
+
+    if log? and pending != [], do: Logger.info("store migrations finished")
     :ok
+  end
+
+  @doc """
+  The migrations the store at `path` still needs, by name, in the order its next open runs
+  them: `[]` for one that is not there yet or cannot be read, which is left to that open.
+  Only reads it.
+  """
+  # The store's own path (`HalC2.Paths`), never client input.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec pending_migrations(Path.t()) :: [String.t()]
+  def pending_migrations(path) do
+    with {:ok, db} <- Sqlite3.open(path, mode: :readonly) do
+      try do
+        if made?(db), do: for({name, _, _} <- pending(db), do: name), else: []
+      rescue
+        _ -> []
+      after
+        Sqlite3.close(db)
+      end
+    else
+      _ -> []
+    end
+  end
+
+  # What brings a store to this release's format, in order: `{name, needs, run}`, with the
+  # tables, indexes, triggers (a name) and columns (`{table, column}`) it leaves behind.
+  # Whether one is still to run is read from the store, never remembered.
+  defp migrations do
+    made =
+      for sql <- @schema do
+        [_, kind, name] = Regex.run(~r/CREATE (TABLE|INDEX) IF NOT EXISTS (\w+)/, sql)
+        run = &(:ok = Sqlite3.execute(&1, sql))
+        {"adding the #{name} #{String.downcase(kind)}", [name], run}
+      end
+
+    made ++
+      [
+        {"marking the messages the user typed", [{"messages", "typed"}, "messages_typed"],
+         &add_typed/1},
+        {"preparing messages for search",
+         [{"messages", "folded"}, "messages_unfolded", "messages_refold"], &add_folded/1},
+        {"marking the messages the transcript hides", [{"messages", "hidden"}], &add_hidden/1},
+        {"noting how far search has read",
+         [{"streams", "searched"}, "searched_inserted", "searched_updated"], &add_searched/1}
+      ]
+  end
+
+  defp pending(db) do
+    has = has(db)
+    unfolded? = "messages_unfolded" in has and unfolded?(db)
+
+    for {_, needs, _} = migration <- migrations(),
+        Enum.any?(needs, &(&1 not in has)) or (unfolded? and "messages_unfolded" in needs),
+        do: migration
+  end
+
+  # The names of everything in the store, and its tables' columns as `{table, column}`.
+  defp has(db) do
+    rows =
+      all(db, """
+      SELECT made.name, field.name FROM sqlite_schema made
+      LEFT JOIN pragma_table_info(made.name) field ON made.type = 'table'
+      """)
+
+    for [name, column] <- rows, one <- [name, {name, column}], into: MapSet.new(), do: one
+  end
+
+  defp unfolded?(db), do: all(db, "SELECT 1 FROM messages WHERE folded IS NULL LIMIT 1") != []
+
+  # Whether an MC finished opening this store once.
+  defp made?(db) do
+    all(db, "SELECT 1 FROM sqlite_schema WHERE name = 'meta'") != [] and stored_version(db) > 0
+  end
+
+  defp all(db, sql) do
+    {:ok, stmt} = Sqlite3.prepare(db, sql)
+    {:ok, rows} = Sqlite3.fetch_all(db, stmt)
+    :ok = Sqlite3.release(db, stmt)
+    rows
   end
 
   defp open(path, db) do

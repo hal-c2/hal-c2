@@ -449,7 +449,7 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  defp executable?(command), do: System.find_executable(command) != nil
+  defp executable?(command), do: HalC2.Executable.find(command) != nil
 
   defp usable_selection(cwd, kind) do
     selection = model_selection(cwd, kind)
