@@ -2900,16 +2900,17 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the user sends the next message", context do
     title =
-      if context[:provider] in ["pi", "muse", "acme", "copilot"],
+      if context[:provider] in ["codex", "pi", "muse", "acme", "copilot"],
         do: context.thread,
         else: @thread
 
+    before = length(World.entities(context, title, "run"))
     context = World.post_message(context, title, "hello")
 
     World.await_value(context, title, fn state ->
       runs = StreamState.list(state, "run")
       last = Enum.max_by(runs, & &1["ordinal"])
-      length(runs) == 2 and last["status"] in ["completed", "failed"]
+      length(runs) == before + 1 and last["status"] in ["completed", "failed"]
     end)
 
     context

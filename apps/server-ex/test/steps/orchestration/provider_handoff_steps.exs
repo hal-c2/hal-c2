@@ -201,14 +201,42 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   # Codex lost the conversation: its app-server is gone, and the new one cannot find it.
   step "the next run of {string} cannot resume its provider conversation",
        %{args: [thread]} = context do
+    context = context |> lose_codex(thread) |> run(thread, "Carry on")
+    assert %{"status" => "completed"} = World.latest_run(context, thread)
+    context
+  end
+
+  step "the provider's conversation of the thread can no longer be resumed", context do
+    context |> lose_codex("t1") |> Map.merge(%{provider: "codex", thread: "t1"})
+  end
+
+  # Clients word a `handoff` item that stands as "Context handoff".
+  step "the thread marks \"Context handoff\" above it", context do
+    {items, context} = World.timeline(context, "t1")
+    # The order clients show them in.
+    items = Enum.sort_by(items, &{&1["ordinal"], &1["id"]})
+    run = World.latest_run(context, "t1")["id"]
+    assert [%{"runId" => ^run, "status" => "completed"}] = Enum.filter(items, &handoff?/1)
+    at = Enum.find_index(items, &handoff?/1)
+    assert %{"type" => "user_message", "text" => "hello"} = Enum.at(items, at + 1)
+    context
+  end
+
+  step "the agent continues from a summary of the thread", context do
+    # In a new conversation, which holds nothing but what it is handed.
+    assert %{"status" => "completed"} = World.latest_run(context, "t1")
+    assert_history_before(context, "hello")
+  end
+
+  defp handoff?(item), do: item["type"] == "handoff"
+
+  defp lose_codex(context, thread) do
     {_, runtime} = World.codex_runtime(context, thread)
     ref = Process.monitor(runtime.conn)
     os_pid = HalC2.Subprocess.os_pid(:sys.get_state(runtime.conn).sub)
     {_, 0} = System.cmd("kill", ["-9", Integer.to_string(os_pid)])
     assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
     World.put_os_env("FAKE_CODEX_RESUME_ERROR", "no rollout found for thread id")
-    context = run(context, thread, "Carry on")
-    assert %{"status" => "completed"} = World.latest_run(context, thread)
     context
   end
 
