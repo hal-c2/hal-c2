@@ -10,6 +10,7 @@ use hal_c2_shell::Launch;
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::{McError, SubId};
 use hal_c2_shell::provider::{drivers, instances};
+use hal_c2_shell::session::Session;
 use ljos::prelude::{Platform, RecordedUrls};
 use proptest::prelude::*;
 use serde_json::json;
@@ -1312,14 +1313,24 @@ fn a_saved_variable_stays_until_the_settings_with_it_come() {
 /// connection has yet to say what it has does.
 #[test]
 fn no_environment_reads_as_loading_only_while_one_may_come() {
-    let hub = Hub::with(Launch {
-        mc_origin: Some("http://127.0.0.1:3773".into()),
-        ..Launch::default()
-    });
+    let hub = Hub::new();
     open(&hub, SECTION);
     assert_eq!(page(&hub)["status"], "none");
+    // Paired since, its MC's snapshot on its way.
+    hal_c2_shell::open(
+        &hub.engine,
+        &Session {
+            origin: "http://127.0.0.1:1".into(),
+            token: "session".into(),
+            ..Session::default()
+        },
+    )
+    .expect("the MC opens");
+    hub.advance(0);
     hub.mc.set_ready(&hub.engine, true);
-    settle(&hub);
+    // The scripted MC tells no status of its own: the panel reads it as it opens.
+    open(&hub, "general");
+    open(&hub, SECTION);
     assert_eq!(page(&hub)["status"], "loading");
 }
 

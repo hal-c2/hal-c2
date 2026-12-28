@@ -442,7 +442,7 @@ pub fn register(steps: &mut Steps) {
         "the setting is (no longer stored|stored as off)",
         |world, c, _| {
             let (id, key) = subject(world);
-            let wanted = (c[0] == "stored as off").then(|| json!(false));
+            let wanted = (c[0] == "stored as off").then_some(json!(false));
             world.wait_for_with(
                 |w| {
                     saved_instance_peek(w, &id).is_some_and(|saved| {
