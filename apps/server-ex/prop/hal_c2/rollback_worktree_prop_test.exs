@@ -1,19 +1,20 @@
 defmodule HalC2.RollbackWorktreePropTest do
   @moduledoc """
   A state machine over rewinds (`checkpoint.rollback`, `HalC2.Orchestration.Rollback`) of a
-  thread whose worktree comes and goes: turns that write a file, edits of the user's, the
-  worktree's `.git` lost or its whole folder gone, its branch gone in a way git cannot make
-  it again and that put right, rewinds of the conversation with or without the files, and forks, which
-  the commands after go on in.
+  thread whose worktree comes and goes: turns that write a file, whose checkpoint git may
+  fail to take, edits of the user's, the worktree's `.git` lost or its whole folder gone, its
+  branch gone in a way git cannot make it again and that put right, rewinds of the
+  conversation with or without the files, and forks, which the commands after go on in.
 
   The promise (upstream #18379, #35194, #35291): the conversation rewinds to the start and to
   every run still standing, whatever git can say of the folder, and to no run rolled back;
   exactly the runs after it go. The files come back only from a checkpoint that has them. The
   worktree gets its checkout again for that, on its branch, and what git ignores stays. A
   rewind that is refused, as when git cannot make the checkout, changes no file and no run,
-  and leaves nothing of its own beside the folder. A fork's start is where it was forked,
-  and a rewind there drops the runs it was forked with too. It shares the worktree with its
-  source, so its files never come back.
+  and leaves nothing of its own beside the folder. The checkpoints after the run rewound to
+  go with their runs, one the next turn's baseline was recorded over too. A fork's start is
+  where it was forked, and a rewind there drops the runs it was forked with too. It shares
+  the worktree with its source, so its files never come back.
   """
 
   use ExUnit.Case, async: false
@@ -58,7 +59,8 @@ defmodule HalC2.RollbackWorktreePropTest do
 
   # n: the next run's ordinal; start: the place of the thread's start, which in a fork is
   #   the last run it was forked with; runs: the standing ones; files: what is in the worktree
-  #   besides the repository's own; saved: the files of each checkpoint that has any;
+  #   besides the repository's own; saved: the files of each checkpoint of the thread's own
+  #   that has any;
   #   checkout: :there, :lost (the folder is, its `.git` is not) or :gone;
   #   branch: whether git can check the worktree's branch out.
   def initial_state,
@@ -70,7 +72,7 @@ defmodule HalC2.RollbackWorktreePropTest do
     frequency(
       if(state.checkout == :gone and not state.branch,
         do: [],
-        else: [{5, {:call, __MODULE__, :turn, [state.n, name()]}}]
+        else: [{5, {:call, __MODULE__, :turn, [state.n, name(), saves()]}}]
       ) ++
         if(state.checkout == :gone,
           do: [],
@@ -91,9 +93,12 @@ defmodule HalC2.RollbackWorktreePropTest do
   # Whether a run of the thread's own ended, which records where the thread started.
   defp ran?(state), do: state.n > state.start + 1
 
+  # Whether git takes the checkpoint of a turn.
+  defp saves, do: weighted_union([{3, true}, {1, false}])
+
   defp name, do: oneof(~w(a.txt b.txt src/c.txt))
 
-  def precondition(state, {:call, _, :turn, [n, _]}),
+  def precondition(state, {:call, _, :turn, [n, _, _]}),
     do: n == state.n and (state.checkout != :gone or state.branch)
 
   def precondition(state, {:call, _, :edit, _}), do: state.checkout != :gone
@@ -110,11 +115,12 @@ defmodule HalC2.RollbackWorktreePropTest do
 
   # The baseline before a turn is the checkpoint of the run before it, when that has no files
   # yet. A turn makes a folder that is gone again, as the branch has it.
-  def next_state(state, _seen, {:call, _, :turn, [n, name]}) do
+  def next_state(state, _seen, {:call, _, :turn, [n, name, saves?]}) do
     state = if state.checkout == :gone, do: %{state | checkout: :there, files: %{}}, else: state
     state = if state.saved[n - 1] == nil, do: save(state, n - 1), else: state
     state = put_in(state.files[name], written(n, name))
-    save(%{state | n: n + 1, runs: state.runs ++ [n]}, n)
+    state = %{state | n: n + 1, runs: state.runs ++ [n]}
+    if saves?, do: save(state, n), else: state
   end
 
   def next_state(state, _seen, {:call, _, :edit, [name, n]}),
@@ -127,10 +133,11 @@ defmodule HalC2.RollbackWorktreePropTest do
 
   def next_state(state, _seen, {:call, _, :branch, [there]}), do: %{state | branch: there}
 
-  # The fork has the runs still standing, and numbers its own after the last of them.
+  # The fork has the runs still standing, and numbers its own after the last of them. It
+  # takes checkpoints of its own.
   def next_state(state, _seen, {:call, _, :fork, _}) do
     last = List.last(state.runs)
-    %{state | start: last, n: last + 1}
+    %{state | start: last, n: last + 1, saved: %{}}
   end
 
   def next_state(state, _seen, {:call, _, :rewind, [n, files?]}) do
@@ -155,7 +162,8 @@ defmodule HalC2.RollbackWorktreePropTest do
 
   defp rewound(state, n) do
     dropped = Enum.filter(state.runs, &(&1 > n))
-    %{state | runs: state.runs -- dropped, saved: Map.drop(state.saved, dropped)}
+    saved = Map.filter(state.saved, fn {place, _} -> place <= max(n, state.start) end)
+    %{state | runs: state.runs -- dropped, saved: saved}
   end
 
   defp rewinds?(state, n, files?) do
@@ -185,12 +193,25 @@ defmodule HalC2.RollbackWorktreePropTest do
       end
 
     answered? and
-      seen.now == %{runs: next.runs, files: next.files, checkout: next.checkout, beside: []}
+      seen.now == %{
+        runs: next.runs,
+        files: next.files,
+        checkout: next.checkout,
+        saved: next.saved |> Map.keys() |> Enum.sort(),
+        beside: []
+      }
   end
 
   # --- commands ------------------------------------------------------------------
 
-  def turn(n, name) do
+  def turn(n, name, saves?) do
+    lock = Path.join([Process.get(:root), ".git", ref(n) <> ".lock"])
+
+    unless saves? do
+      File.mkdir_p!(Path.dirname(lock))
+      File.write!(lock, "")
+    end
+
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
@@ -204,6 +225,7 @@ defmodule HalC2.RollbackWorktreePropTest do
     await_run("message:#{n}")
     # Its checkpoint is taken.
     :ok = Effects.drain(tid())
+    unless saves?, do: File.rm!(lock)
     seen(nil)
   end
 
@@ -266,6 +288,8 @@ defmodule HalC2.RollbackWorktreePropTest do
     )
   end
 
+  defp ref(n), do: Checkpoint.ref(Checkpoint.scope_id(tid()), n)
+
   # What the fake Codex writes for this text.
   defp written(n, name), do: "write #{name} in turn #{n}\n"
   defp edited(n), do: "the user's, before turn #{n}\n"
@@ -296,8 +320,15 @@ defmodule HalC2.RollbackWorktreePropTest do
         git(work, ~w(symbolic-ref --short HEAD)) == "work\n" -> :there
       end
 
+    saved =
+      for checkpoint <- StreamState.list(current_state(), "checkpoint"),
+          checkpoint["status"] == "ready",
+          checkpoint["scopeId"] == Checkpoint.scope_id(tid()),
+          do: checkpoint["ordinalWithinScope"]
+
     now = %{
       runs: Enum.sort(runs),
+      saved: Enum.sort(saved),
       files: files,
       checkout: checkout,
       beside: Path.wildcard(work <> ".*")

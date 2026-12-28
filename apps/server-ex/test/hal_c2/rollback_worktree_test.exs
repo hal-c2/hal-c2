@@ -154,6 +154,44 @@ defmodule HalC2.RollbackWorktreeTest do
     end
   end
 
+  # The next run's baseline is recorded over the checkpoint that failed, and names no run.
+  describe "a run whose own checkpoint failed, once the next run has completed" do
+    setup [:worktree, :failed_checkpoint]
+
+    test "is rewound to with the files the next run began with",
+         %{context: context, path: path} do
+      assert {:ok, _} = rewind(context, 3, true)
+      assert statuses(context) == ~w(completed completed completed rolled_back)
+      assert files(path) == ~w(README.md a.txt mine.txt run-1.txt run-2.txt run-3.txt)
+      assert File.read!(Path.join(path, "mine.txt")) == "the user's\n"
+
+      assert prompts(context) == for(n <- 1..3, do: "write run-#{n}.txt")
+      assert [%{"beforeTurnId" => "native-turn-4"}] = reverts(context)
+      write(context, 5)
+      assert %{"threadId" => native} = List.last(World.codex_requests(context, "turn/start"))
+      assert native == "native-thread-1-before-native-turn-4"
+    end
+
+    test "is rewound to without its files", %{context: context, path: path} do
+      before = files(path)
+      assert {:ok, _} = rewind(context, 3, false)
+      assert statuses(context) == ~w(completed completed completed rolled_back)
+      assert files(path) == before
+      assert [%{"beforeTurnId" => "native-turn-4"}] = reverts(context)
+    end
+
+    test "loses that checkpoint to a rewind to a run before it", %{context: context, path: path} do
+      assert {:ok, _} = rewind(context, 2, true)
+      assert statuses(context) == ~w(completed completed rolled_back rolled_back)
+      assert files(path) == ~w(README.md a.txt run-1.txt run-2.txt)
+      assert prompts(context) == for(n <- 1..2, do: "write run-#{n}.txt")
+      assert [%{"beforeTurnId" => "native-turn-3"}] = reverts(context)
+
+      places = for n <- 0..4, do: {checkpoint(context, n)["status"], ref?(context, path, n)}
+      assert places == List.duplicate({"ready", true}, 3) ++ List.duplicate({"stale", false}, 2)
+    end
+  end
+
   # Git answers for the project's checkout there, in which the checkpoint has nothing at that
   # path: the restore deleted every file in the folder, and said it had restored them.
   test "a worktree inside the project's checkout that lost its own is restored too",
@@ -178,6 +216,22 @@ defmodule HalC2.RollbackWorktreeTest do
     World.git!(path, ~w(commit -q -m a))
     context = rewindable(context, %{"worktreePath" => path, "branch" => "w"}, 2)
     {:ok, context: context, path: path}
+  end
+
+  # Run 3's checkpoint fails, as git finds its ref locked. Once it is not, the user adds a
+  # file and run 4 completes.
+  defp failed_checkpoint(%{context: context, path: path, root: root}) do
+    lock = Path.join([root, ".git", checkpoint_ref(context, 3) <> ".lock"])
+    File.write!(lock, "")
+    write(context, 3)
+    assert %{"status" => "error", "appRunOrdinal" => 3} = checkpoint(context, 3)
+    refute ref?(context, path, 3)
+    File.rm!(lock)
+    File.write!(Path.join(path, "mine.txt"), "the user's\n")
+    write(context, 4)
+    assert %{"status" => "ready", "appRunOrdinal" => nil, "runId" => nil} = checkpoint(context, 3)
+    assert ref?(context, path, 3)
+    :ok
   end
 
   # What a sweep cut short leaves: git's record of the worktree gone with its `.git`.
@@ -214,6 +268,25 @@ defmodule HalC2.RollbackWorktreeTest do
       "restoreFiles" => files?
     })
   end
+
+  defp checkpoint(context, n) do
+    id = Checkpoint.checkpoint_id(Checkpoint.scope_id(World.thread_id(context, "t1")), n)
+    StreamState.get(World.state(context, "t1"), "checkpoint")[id]
+  end
+
+  defp checkpoint_ref(context, n),
+    do: Checkpoint.ref(Checkpoint.scope_id(World.thread_id(context, "t1")), n)
+
+  defp ref?(context, path, n),
+    do: World.git!(path, ["for-each-ref", checkpoint_ref(context, n)]) != ""
+
+  # What the user sees of what they sent.
+  defp prompts(context) do
+    {items, _} = World.timeline(context, "t1")
+    for %{"type" => "user_message", "text" => text} <- items, do: text
+  end
+
+  defp reverts(context), do: World.codex_requests(context, "thread/revert")
 
   defp statuses(context, thread \\ "t1") do
     World.state(context, thread)

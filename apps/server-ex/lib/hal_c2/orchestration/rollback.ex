@@ -489,7 +489,7 @@ defmodule HalC2.Orchestration.Rollback do
              |> StreamState.list("checkpoint")
              |> Enum.filter(
                &(&1["scopeId"] == scope["id"] and &1["status"] == "ready" and
-                   (&1["appRunOrdinal"] || 0) > target)
+                   run_ordinal(state, &1, runs) > target)
              )
          }}
     end
