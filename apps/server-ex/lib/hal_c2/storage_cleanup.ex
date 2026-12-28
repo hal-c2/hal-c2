@@ -26,6 +26,11 @@ defmodule HalC2.StorageCleanup do
   terminals take while they start. The branch and path stay on the thread, so it
   can check the worktree out again.
 
+  `branchOnMerge` also deletes the thread's local branch, with its worktree or once that
+  is gone, when its pull request merged with the branch at that commit and no other
+  thread and no checkout is on it (`HalC2.Vcs.delete_merged_branch/3`, which keeps the
+  commit for the thread to come back to). The remote's branch is left alone.
+
   Each sweep's worktree results, removed, kept or failed and why, are its report
   (`report/0`).
   """
@@ -63,7 +68,8 @@ defmodule HalC2.StorageCleanup do
     "worktreeSettledAfterDays" => nil,
     "worktreeOnMerge" => false,
     "worktreeOnDelete" => false,
-    "worktreeUnchanged" => false
+    "worktreeUnchanged" => false,
+    "branchOnMerge" => false
   }
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -83,9 +89,100 @@ defmodule HalC2.StorageCleanup do
   end
 
   @doc """
+  Removes what the rules allow of one project's worktrees and merged branches, now, after
+  the sweep under way if any: its entries as `report/0` has them, without the unused
+  folders, failures and removals first. The report and the sweep's schedule stay as they
+  are. `timeout` bounds the wait, not the removal, which goes on past it.
+  """
+  def clean_project(project_id, timeout),
+    do: GenServer.call(__MODULE__, {:clean_project, project_id}, timeout)
+
+  @doc """
+  What `clean_project/2` would do, without doing it or changing a thread: `{entries,
+  total}`, `limit` of the project's `total` worktrees from `offset` on, by path. An entry
+  is as in `report/0`, but its `"outcome"` is `"remove"` or `"keep"`. The sweep's own
+  looks decide (`judge/3`), those it takes just before a removal included. Runs in the
+  caller and may ask the project's host about pull requests.
+  """
+  def preview(project_id, offset, limit) do
+    HalC2.CommandTurns.background(fn ->
+      {candidates, context} = project_candidates(project_id)
+      context = Map.put(context, :preview, true)
+
+      {present, memo} =
+        candidates
+        |> Enum.sort_by(fn {thread, _group} -> {path(thread), thread["id"]} end)
+        |> Enum.flat_map_reduce(%{}, fn {thread, group}, memo ->
+          {entry, look} = look(thread, group, context)
+          {left, memo} = if left?(look), do: left_branch(look, context, memo), else: {nil, memo}
+          {if(File.exists?(look.path) or left, do: [{entry, look}], else: []), memo}
+        end)
+
+      {entries, _memo} =
+        present
+        |> Enum.slice(offset, limit)
+        |> Enum.map_reduce(memo, fn {entry, look}, memo ->
+          foretell(entry, look, context, memo)
+        end)
+
+      {entries, length(present)}
+    end)
+  end
+
+  # Whether only a gone worktree's branch is left for the rules.
+  defp left?(look), do: look.rules["branchOnMerge"] and not File.exists?(look.path)
+
+  # `clean/4` without the removal.
+  defp foretell(entry, look, context, memo) do
+    kept = &Map.merge(entry, %{"outcome" => "keep", "reason" => &1})
+
+    try do
+      case judge(look, context, memo) do
+        {:remove, reason, head, memo} ->
+          case changed_since(look) || lost_with(look) do
+            nil ->
+              {branch_kept, memo} = branch_verdict(look, look.path, head, memo)
+              reason = reason <> branch_words(look, branch_kept)
+              {Map.merge(entry, %{"outcome" => "remove", "reason" => reason}), memo}
+
+            reason ->
+              {kept.(reason), memo}
+          end
+
+        {:branch, head, memo} ->
+          repo = Path.expand(look.project["workspaceRoot"])
+          {reason, memo} = idle_branch_verdict(look, repo, head, memo)
+          outcome = if reason, do: "keep", else: "remove"
+          {entry |> branch_entry(look, reason) |> Map.put("outcome", outcome), memo}
+
+        {:keep, reason, memo} ->
+          {kept.(reason), memo}
+
+        {nil, memo} ->
+          {kept.("No rules apply"), memo}
+      end
+    rescue
+      error -> {kept.(error |> Exception.message() |> String.split("\n") |> hd()), memo}
+    end
+  end
+
+  # What the last look finds besides the local changes `decide/3` has seen.
+  defp lost_with(look) do
+    with {:ok, _force, submodules} <- submodules(look.path, look.rules["worktreeKeepWhen"]),
+         nil <- unmentioned(look.path, submodules) do
+      nil
+    else
+      {:keep, reason} -> reason
+      {:error, _} -> "Worktree repository could not be inspected"
+      reason -> reason
+    end
+  end
+
+  @doc """
   The last sweep's worktree results, nil before the first: a list of
   `%{"kind" => "worktree", "outcome" => "removed" | "kept" | "failed", "reason",
-  "path", "projectPath", "threadId", "threadTitle", "bytes"}`, and folders no
+  "path", "projectPath", "threadId", "threadTitle", "bytes"}`, a merged branch whose
+  worktree was gone already as `"kind" => "branch"`, and folders no
   thread uses as `"kind" => "unused"`, kept: failures and removals first, then
   the unused folders, at most #{@report_limit}.
   """
@@ -158,6 +255,16 @@ defmodule HalC2.StorageCleanup do
   end
 
   def handle_call(:report, _from, state), do: {:reply, state.report, state}
+
+  def handle_call({:clean_project, project_id}, _from, state) do
+    entries =
+      HalC2.CommandTurns.background(fn ->
+        {candidates, context} = project_candidates(project_id)
+        candidates |> clean_each(context) |> Enum.sort_by(&order/1)
+      end)
+
+    {:reply, entries, state, :hibernate}
+  end
 
   @impl true
   def handle_cast({:session_stopped, thread_id}, state), do: stopped(thread_id, state)
@@ -278,6 +385,7 @@ defmodule HalC2.StorageCleanup do
     end)
 
     step("checkpoint ref", :ok, &prune_checkpoints/0)
+    step("registered directory", :ok, &HalC2.ThreadDirectories.sweep/0)
 
     for {name, dir, key} <- [
           {"browser capture", Path.join(HalC2.Paths.data_dir(), "browser-artifacts"),
@@ -352,17 +460,7 @@ defmodule HalC2.StorageCleanup do
   # the deleted threads' worktrees it kept (not for want of a rule).
   defp worktrees(settings, now, sizes) do
     {projects, threads} = local_rows()
-
-    # The default folder, the worktree location and the ones used before it: an
-    # unmounted drive only leaves out its own worktrees, and one reached through a
-    # link that turns out to be a filesystem root is no managed folder.
-    roots =
-      for root <- HalC2.WorktreeLocation.roots(),
-          File.dir?(root),
-          {:ok, real} <- [real(root)],
-          not HalC2.WorktreeLocation.filesystem_root?(real),
-          uniq: true,
-          do: real
+    roots = managed_roots()
 
     if roots != [] do
       hook(:sweeping, hd(roots))
@@ -377,7 +475,7 @@ defmodule HalC2.StorageCleanup do
       deleted = for thread <- threads, deleted?(thread), into: MapSet.new(), do: thread["id"]
 
       waiting =
-        for %{"outcome" => outcome, "reason" => reason} = entry <- entries,
+        for %{"kind" => "worktree", "outcome" => outcome, "reason" => reason} = entry <- entries,
             outcome != "removed" and reason != "No rules apply",
             MapSet.member?(deleted, entry["threadId"]),
             into: MapSet.new(),
@@ -401,6 +499,18 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
+  # The default folder, the worktree location and the ones used before it: an
+  # unmounted drive only leaves out its own worktrees, and one reached through a
+  # link that turns out to be a filesystem root is no managed folder.
+  defp managed_roots do
+    for root <- HalC2.WorktreeLocation.roots(),
+        File.dir?(root),
+        {:ok, real} <- [real(root)],
+        not HalC2.WorktreeLocation.filesystem_root?(real),
+        uniq: true,
+        do: real
+  end
+
   defp order(%{"kind" => "unused"}), do: 2
 
   defp order(entry),
@@ -408,33 +518,66 @@ defmodule HalC2.StorageCleanup do
 
   defp threads(settings, roots, projects, threads, now) do
     if any_policy?(settings, projects) do
-      {deleted, live} = Enum.split_with(threads, &(&1["deletedAt"] != nil))
-      groups = Enum.group_by(live, &key/1)
-      deleted_by_path = Enum.group_by(deleted, &key/1)
-
-      # A deleted thread still owns the worktree its remaining subagents share, but
-      # only its deletion rule acts on it; otherwise the live threads' owner does.
-      candidates =
-        for({key, group} <- groups) do
-          Enum.find(deleted_by_path[key] || [], fn thread ->
-            rules(settings, thread["projectId"])["worktreeOnDelete"] and
-              owner([thread | group]) == thread
-          end) || owner(group) || hd(group)
-        end ++ Enum.reject(deleted, &Map.has_key?(groups, key(&1)))
-
       context = %{settings: settings, projects: projects, roots: roots, now: now}
 
-      {entries, _memo} =
-        Enum.reduce(candidates, {[], %{}}, fn thread, {entries, memo} ->
-          group = groups[key(thread)] || []
-          {entry, memo} = clean(thread, group, context, memo)
-          {if(entry, do: [entry | entries], else: entries), memo}
-        end)
-
-      Enum.reverse(entries)
+      settings
+      |> candidates(threads)
+      |> clean_each(context)
     else
       []
     end
+  end
+
+  defp clean_each(candidates, context) do
+    {entries, _memo} =
+      Enum.flat_map_reduce(candidates, %{}, fn {thread, group}, memo ->
+        {entry, memo} = clean(thread, group, context, memo)
+        {List.wrap(entry), memo}
+      end)
+
+    entries
+  end
+
+  # Each worktree's `{thread, group}`: the thread that answers for it, and the live
+  # threads in it. A deleted thread still owns the worktree its remaining subagents
+  # share, but only its deletion rule acts on it; otherwise the live threads' owner does.
+  defp candidates(settings, threads) do
+    {deleted, live} = Enum.split_with(threads, &deleted?/1)
+    groups = Enum.group_by(live, &key/1)
+    deleted_by_path = Enum.group_by(deleted, &key/1)
+
+    shared =
+      for {key, group} <- groups do
+        owner =
+          Enum.find(deleted_by_path[key] || [], fn thread ->
+            rules(settings, thread["projectId"])["worktreeOnDelete"] and
+              owner([thread | group]) == thread
+          end)
+
+        {owner || owner(group) || hd(group), group}
+      end
+
+    shared ++ for thread <- deleted, not Map.has_key?(groups, key(thread)), do: {thread, []}
+  end
+
+  # The same for one project's worktrees, with what `clean/4` judges them by.
+  defp project_candidates(project_id) do
+    settings = HalC2.Settings.settings()
+    {projects, threads} = local_rows()
+
+    context = %{
+      settings: settings,
+      projects: projects,
+      roots: managed_roots(),
+      now: System.system_time(:millisecond)
+    }
+
+    candidates =
+      for {thread, _group} = candidate <- candidates(settings, threads),
+          thread["projectId"] == project_id,
+          do: candidate
+
+    {candidates, context}
   end
 
   # Folders under `<root>/<repository>/` for each of `roots` that no thread (archived,
@@ -601,9 +744,13 @@ defmodule HalC2.StorageCleanup do
 
   defp any_policy?(settings, projects) do
     ids = [nil | Map.keys(settings["projectSettingsOverrides"] || %{}) ++ Map.keys(projects)]
-    Enum.any?(ids, &enabled?(rules(settings, &1)))
+    Enum.any?(ids, &any_rule?(rules(settings, &1)))
   end
 
+  @doc "Whether any of a project's `rules/2` removes something, a worktree or a merged branch."
+  def any_rule?(rules), do: enabled?(rules) or rules["branchOnMerge"]
+
+  # Whether a rule removes worktrees; `branchOnMerge` alone never does.
   defp enabled?(rules) do
     rules["worktreeAfterDays"] != nil or rules["worktreeSettledAfterDays"] != nil or
       rules["worktreeOnMerge"] or rules["worktreeOnDelete"] or rules["worktreeUnchanged"]
@@ -642,9 +789,51 @@ defmodule HalC2.StorageCleanup do
   end
 
   # One worktree: `{entry | nil, memo}`, nil when there was nothing to look at. `memo`
-  # holds the default branches asked for and fetched this sweep, by repository.
+  # holds what was asked of each repository this sweep: its default branch, whether that
+  # was fetched, and its branches.
   defp clean(thread, group, context, memo) do
-    rules = rules(context.settings, thread["projectId"])
+    {entry, look} = look(thread, group, context)
+
+    try do
+      case judge(look, context, memo) do
+        {:remove, reason, head, memo} ->
+          {branch_kept, memo} = branch_verdict(look, look.path, head, memo)
+
+          case HalC2.WorkspaceLease.with_lease(look.path, fn ->
+                 with {:removed, bytes, repo} <- remove(look, head),
+                      do: {:removed, bytes, branch_kept || delete_branch(look, repo, head)}
+               end) do
+            {:removed, bytes, branch_kept} ->
+              Logger.info("storage cleanup removed the worktree of #{thread["id"]}")
+              reason = reason <> branch_words(look, branch_kept)
+
+              {Map.merge(entry, %{"outcome" => "removed", "bytes" => bytes, "reason" => reason}),
+               forget_heads(memo, look)}
+
+            {:keep, reason} ->
+              {Map.put(entry, "reason", reason), memo}
+          end
+
+        {:branch, head, memo} ->
+          clean_branch(entry, look, head, memo)
+
+        {:keep, reason, memo} ->
+          {Map.put(entry, "reason", reason), memo}
+
+        {nil, memo} ->
+          {nil, memo}
+      end
+    rescue
+      error ->
+        reason = error |> Exception.message() |> String.split("\n") |> hd()
+        Logger.warning("storage cleanup failed for #{thread["id"]}: #{reason}")
+        {Map.merge(entry, %{"outcome" => "failed", "reason" => reason}), memo}
+    end
+  end
+
+  # A worktree's entry in the report, kept until said otherwise, and what the looks at it
+  # share.
+  defp look(thread, group, context) do
     path = path(thread)
     project = context.projects[thread["projectId"]]
 
@@ -658,43 +847,36 @@ defmodule HalC2.StorageCleanup do
       "bytes" => nil
     }
 
-    # When the thread settled, or inherited settlement through its subagent lineage.
-    settled_at = if not deleted?(thread), do: settled_at(thread)
-
     look = %{
       thread: thread,
       group: group,
-      rules: rules,
+      rules: rules(context.settings, thread["projectId"]),
       path: path,
       project: project,
-      settled_at: settled_at
+      # When the thread settled, or inherited settlement through its subagent lineage.
+      settled_at: if(not deleted?(thread), do: settled_at(thread)),
+      # The rule a deleted thread's worktree or branch goes by.
+      deleted_rule: "worktreeOnDelete"
     }
 
-    try do
-      if enabled?(rules) and File.exists?(path) do
-        case decide(look, context, memo) do
-          {:keep, reason, memo} ->
-            {Map.put(entry, "reason", reason), memo}
+    {entry, look}
+  end
 
-          {:remove, reason, head, memo} ->
-            case HalC2.WorkspaceLease.with_lease(path, fn -> remove(look, head) end) do
-              {:removed, bytes} ->
-                Logger.info("storage cleanup removed the worktree of #{thread["id"]}")
-                removed = Map.merge(entry, %{"outcome" => "removed", "bytes" => bytes})
-                {Map.put(removed, "reason", reason), memo}
+  # What the rules say of the worktree: `decide/3`'s answer, `{:branch, head, memo}` when
+  # it is gone and only its merged branch is left to judge, or `{nil, memo}`.
+  defp judge(look, context, memo) do
+    cond do
+      File.exists?(look.path) ->
+        if enabled?(look.rules), do: decide(look, context, memo), else: {nil, memo}
 
-              {:keep, reason} ->
-                {Map.put(entry, "reason", reason), memo}
-            end
+      look.rules["branchOnMerge"] ->
+        case left_branch(look, context, memo) do
+          {nil, memo} -> {nil, memo}
+          {head, memo} -> {:branch, head, memo}
         end
-      else
+
+      true ->
         {nil, memo}
-      end
-    rescue
-      error ->
-        reason = error |> Exception.message() |> String.split("\n") |> hd()
-        Logger.warning("storage cleanup failed for #{thread["id"]}: #{reason}")
-        {Map.merge(entry, %{"outcome" => "failed", "reason" => reason}), memo}
     end
   end
 
@@ -729,8 +911,10 @@ defmodule HalC2.StorageCleanup do
           reason
 
         reason = checkout(path, context.roots, thread["branch"], Map.values(context.projects)) ->
-          if not deleted and reason == "Repository or branch changed",
-            do: follow_branch(path, members)
+          # A preview changes nothing, a thread's branch included.
+          if not deleted and reason == "Repository or branch changed" and
+               not Map.get(context, :preview, false),
+             do: follow_branch(path, members)
 
           reason
 
@@ -858,7 +1042,8 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  defp session?(thread_id) do
+  @doc "Whether a provider session of `thread_id` is open."
+  def session?(thread_id) do
     Enum.any?(
       @session_registries,
       fn registry ->
@@ -926,19 +1111,43 @@ defmodule HalC2.StorageCleanup do
     untracked = if keep_when == "tracked-changes", do: "no", else: "all"
     status = ~w(status --porcelain=v1 -z --ignore-submodules=none --untracked-files=#{untracked})
 
-    case Git.ok(path, status) do
-      {:ok, out} when byte_size(out) > 64 * 1024 ->
+    case listed(path, status, 64 * 1024) do
+      {:ok, _some, false} ->
         "Local changes exceed the inspection limit"
 
-      {:ok, out} ->
-        case changed_files(String.split(out, <<0>>, trim: true), 0) do
+      {:ok, changes, true} ->
+        case changed_files(changes, 0) do
           0 -> hidden_changes(path) || if keep_when == "any-local-files", do: ignored_files(path)
           1 -> "Has uncommitted changes (1 file)"
           count -> "Has uncommitted changes (#{count} files)"
         end
 
-      {:error, _} ->
+      :error ->
         "Local changes could not be read"
+    end
+  end
+
+  # What a git command lists, each entry ended by a NUL, read as it arrives:
+  # `{:ok, entries, all?}`, or `:error`. Git is stopped once it printed `max` bytes, and
+  # the entry cut short there is left out.
+  defp listed(path, args, max) do
+    caller = self()
+    ref = make_ref()
+    result = Git.run(path, args, max_bytes: max, on_stdout: &send(caller, {ref, &1}))
+    entries = ref |> received([]) |> String.split(<<0>>)
+
+    case result do
+      {:ok, %{truncated: true}} -> {:ok, Enum.drop(entries, -1), false}
+      {:ok, %{status: 0}} -> {:ok, Enum.reject(entries, &(&1 == "")), true}
+      _ -> :error
+    end
+  end
+
+  defp received(ref, chunks) do
+    receive do
+      {^ref, chunk} -> received(ref, [chunks, chunk])
+    after
+      0 -> IO.iodata_to_binary(chunks)
     end
   end
 
@@ -1019,20 +1228,19 @@ defmodule HalC2.StorageCleanup do
   end
 
   defp ignored_files(path) do
-    case Git.ok(path, ~w(ls-files --others --ignored --exclude-standard --directory -z)) do
-      {:ok, out} when byte_size(out) <= 64 * 1024 ->
-        out
-        |> String.split(<<0>>, trim: true)
-        |> Enum.find(&(not dependencies?(&1)))
-        |> case do
-          nil -> nil
+    ignored = ~w(ls-files --others --ignored --exclude-standard --directory -z)
+
+    # Only installed dependencies are passed over, so a list this long holds thousands
+    # of packages' own.
+    case listed(path, ignored, 1024 * 1024) do
+      {:ok, entries, all?} ->
+        case Enum.find(entries, &(not dependencies?(&1))) do
+          nil when all? -> nil
+          nil -> "Ignored files exceed the inspection limit"
           file -> "Has ignored files (#{file})"
         end
 
-      {:ok, _} ->
-        "Ignored files exceed the inspection limit"
-
-      {:error, _} ->
+      :error ->
         "Ignored files could not be read"
     end
   end
@@ -1234,10 +1442,187 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
+  # --- merged branches ---------------------------------------------------------------
+
+  # The commit of the branch a gone worktree left behind, or nil: `{head | nil, memo}`.
+  # Only a worktree that would have been judged counts, one in a managed folder whose
+  # threads are idle, and only the repository's own branches are read to tell.
+  defp left_branch(%{thread: thread, project: project} = look, context, memo) do
+    placed? = fn ->
+      real = canonical(look.path)
+      Enum.any?(context.roots, &(within?(real, &1) and not same?(real, &1)))
+    end
+
+    if project != nil and is_binary(thread["branch"]) and placed?.() and
+         Enum.all?(look.group, &(&1["branch"] == thread["branch"])) do
+      {heads, memo} = heads(Path.expand(project["workspaceRoot"]), memo)
+      {heads[thread["branch"]], memo}
+    else
+      {nil, memo}
+    end
+  end
+
+  # A repository's branches and their commits, read once a sweep.
+  defp heads(repo, memo) do
+    list = ["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads"]
+
+    memo =
+      Map.put_new_lazy(memo, {:heads, repo}, fn ->
+        out = with {:error, _} <- Git.ok(repo, list), do: {:ok, ""}
+
+        for line <- String.split(elem(out, 1), "\n", trim: true),
+            [head, branch] <- [String.split(line, " ", parts: 2)],
+            into: %{},
+            do: {branch, head}
+      end)
+
+    {memo[{:heads, repo}], memo}
+  end
+
+  # After a deletion, for another thread that was on the same branch.
+  defp forget_heads(memo, %{project: project}),
+    do: Map.delete(memo, {:heads, Path.expand(project["workspaceRoot"])})
+
+  # The branch a gone worktree left, judged from the project's checkout and deleted: its
+  # entry in the report. Holds the lease of the path the worktree would come back at.
+  defp clean_branch(entry, look, head, memo) do
+    repo = Path.expand(look.project["workspaceRoot"])
+
+    {kept, memo} = idle_branch_verdict(look, repo, head, memo)
+
+    kept =
+      kept ||
+        HalC2.WorkspaceLease.with_lease(look.path, fn ->
+          if File.exists?(look.path),
+            do: "Worktree was made again since check",
+            else: delete_branch(look, repo, head)
+        end)
+
+    {branch_entry(entry, look, kept), forget_heads(memo, look)}
+  end
+
+  defp branch_entry(entry, look, nil) do
+    Map.merge(entry, %{
+      "kind" => "branch",
+      "outcome" => "removed",
+      "reason" => "Pull request was merged" <> branch_words(look, nil)
+    })
+  end
+
+  defp branch_entry(entry, look, reason),
+    do:
+      Map.merge(entry, %{
+        "kind" => "branch",
+        "reason" => "Branch #{look.thread["branch"]} is kept: #{reason}"
+      })
+
+  # `branch_verdict/4` for a worktree already gone, whose threads nothing has looked at.
+  defp idle_branch_verdict(look, repo, head, memo) do
+    now = System.system_time(:millisecond)
+
+    cond do
+      reason = changed_since(%{look | deleted_rule: "branchOnMerge"}) -> {reason, memo}
+      settled_moments_ago?(look.group, look.settled_at, now) -> {"Settled moments ago", memo}
+      true -> branch_verdict(look, repo, head, memo)
+    end
+  end
+
+  # Why the thread's branch stays although its worktree goes, asked in `dir`, a checkout
+  # of its repository: `{nil | reason, memo}`, nil when its pull request merged with it at
+  # `head` (`merged?/4`). Nil too while the rule is off (`delete_branch/3` reads it again).
+  defp branch_verdict(%{rules: %{"branchOnMerge" => true}} = look, dir, head, memo) do
+    branch = look.thread["branch"]
+    repo = Path.expand(look.project["workspaceRoot"])
+
+    case default_branch(repo, memo) do
+      {:none, memo} ->
+        {"No remote is configured", memo}
+
+      {{_remote, nil}, memo} ->
+        {"Default branch is unavailable", memo}
+
+      {{remote, default}, memo} ->
+        memo = fetch_once(memo, repo, remote, default)
+
+        reason =
+          cond do
+            branch in [default, "main", "master"] ->
+              "It is a default branch"
+
+            shared_branch?(look) ->
+              "Another thread is on it"
+
+            not merged?(
+              %{look | path: dir},
+              default,
+              head,
+              ancestor?(dir, head, "refs/remotes/#{remote}/#{default}")
+            ) ->
+              "Not merged"
+
+            true ->
+              nil
+          end
+
+        {reason, memo}
+    end
+  end
+
+  defp branch_verdict(_look, _dir, _head, memo), do: {nil, memo}
+
+  # Whether a thread of this MC outside the worktree is on its branch, by name alone,
+  # whatever its project: two projects can be one repository.
+  defp shared_branch?(%{thread: thread, group: group}) do
+    own = [thread["id"] | Enum.map(group, & &1["id"])]
+    on_it = %{"branch" => thread["branch"]}
+
+    Enum.any?(
+      HalC2.Shell.query(mc: :local, kind: "thread", where: on_it),
+      fn {{_mc, id}, {"thread", row}} -> not deleted?(row) and id not in own end
+    )
+  end
+
+  # Inside the lease of the worktree's path, the worktree gone: deletes its branch when
+  # the rule and the threads are still as they were. Nil when it did, or the rule is off;
+  # else why the branch stays.
+  defp delete_branch(%{rules: %{"branchOnMerge" => true}} = look, repo, head) do
+    hook(:branch, look.path)
+    branch = look.thread["branch"]
+
+    cond do
+      reason = changed_since(%{look | deleted_rule: "branchOnMerge"}) ->
+        reason
+
+      rules(HalC2.Settings.settings(), look.thread["projectId"]) != look.rules ->
+        "Settings changed since check"
+
+      shared_branch?(look) ->
+        "Another thread is on it"
+
+      true ->
+        case HalC2.Vcs.delete_merged_branch(repo, branch, head) do
+          :ok -> nil
+          {:error, reason} -> reason
+        end
+    end
+  end
+
+  defp delete_branch(_look, _repo, _head), do: nil
+
+  defp branch_words(%{rules: %{"branchOnMerge" => true}} = look, nil),
+    do: ", and branch #{look.thread["branch"]} was deleted"
+
+  defp branch_words(%{rules: %{"branchOnMerge" => true}} = look, reason),
+    do: " (branch #{look.thread["branch"]} is kept: #{reason})"
+
+  defp branch_words(_look, _reason), do: ""
+
+  # --- removal -----------------------------------------------------------------------
+
   # Inside the worktree's lease: everything checked again against fresh rows and
   # settings, so a new turn, session, terminal, thread or rule change cancels the
-  # removal, measured, checked once more, then removed. `{:removed, bytes}` or
-  # `{:keep, reason}`.
+  # removal, measured, checked once more, then removed. `{:removed, bytes, repo}`, with
+  # the repository it belonged to, or `{:keep, reason}`.
   defp remove(%{thread: thread, path: path, rules: rules} = look, head) do
     with nil <- changed_since(look),
          _ = hook(:measuring, path),
@@ -1259,7 +1644,7 @@ defmodule HalC2.StorageCleanup do
 
       # Git requires force for submodules; the checks above are what keeps them safe.
       case HalC2.Vcs.remove_worktree(%{"cwd" => repo, "path" => path, "force" => force}) do
-        {:ok, _} -> {:removed, bytes}
+        {:ok, _} -> {:removed, bytes, repo}
         {:error, error} -> raise error["message"] || inspect(error)
       end
     else
@@ -1269,16 +1654,11 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  # Right before removal: a repository nested in the worktree, whose commits may be
-  # nowhere else, since Git deletes an ignored one with the worktree under a choice that
-  # lets ignored files go, then what Git does not mention under any choice
-  # (`unseen_by_git/3`), then the local changes `keep_when` counts, again, so that only
+  # Right before removal: what Git deletes with the worktree without a word
+  # (`unmentioned/2`), then the local changes `keep_when` counts, again, so that only
   # the removal itself is left to race. Nil when the worktree may go.
   defp last_look(path, keep_when, force, submodules) do
-    with nil <- if(keep_when != "any-local-files", do: nested_repository(path)),
-         # Links resolved, as in the submodules' paths.
-         {:ok, root} <- git_path(path, ["--show-toplevel"]),
-         nil <- unseen_by_git([root], root, [root | submodules]),
+    with nil <- unmentioned(path, submodules),
          nil <- local_changes(path, keep_when) do
       if keep_when == "tracked-changes" and not force, do: clean_untracked(path)
     end
@@ -1293,48 +1673,31 @@ defmodule HalC2.StorageCleanup do
     with {:ok, _} <- Git.ok(path, ~w(clean -fdxq)),
          _ = hook(:cleaned, path),
          nil <- local_changes(path, "tracked-changes"),
-         {:ok, left} <- Git.ok(path, ~w(ls-files --others --directory -z)) do
-      case Enum.reject(String.split(left, <<0>>, trim: true), &dependencies?/1) do
-        [] -> nil
-        [entry | _] -> "Has untracked files (#{entry})"
+         {:ok, left, all?} <-
+           listed(path, ~w(ls-files --others --directory -z), 1024 * 1024) do
+      case Enum.find(left, &(not dependencies?(&1))) do
+        nil when all? -> nil
+        nil -> "Untracked files exceed the inspection limit"
+        entry -> "Has untracked files (#{entry})"
       end
     else
-      {:error, _} -> "Untracked files could not be cleaned"
-      reason -> reason
+      reason when is_binary(reason) -> reason
+      _ -> "Untracked files could not be cleaned"
     end
   end
 
-  # What the clean would skip besides installed dependencies: the untracked and
-  # ignored entries it would not remove whole, which are nested repositories or
-  # folders holding one.
-  defp nested_repository(path) do
-    dry = ~w(-c core.quotePath=false clean -ndx)
-
-    with {:ok, others} <- Git.ok(path, ~w(ls-files --others --directory -z)),
-         {:ok, plan} <- Git.ok(path, dry, env: [{"LC_ALL", "C"}]),
-         true <- byte_size(others) <= 64 * 1024 and byte_size(plan) <= 64 * 1024 do
-      removed =
-        for "Would remove " <> entry <- String.split(plan, "\n", trim: true),
-            into: MapSet.new(),
-            do: String.trim_trailing(entry, "/")
-
-      others
-      |> String.split(<<0>>, trim: true)
-      |> Enum.find(&(String.trim_trailing(&1, "/") not in removed and not dependencies?(&1)))
-      |> case do
-        nil -> nil
-        entry -> "Has a nested repository (#{entry})"
-      end
-    else
-      false -> "Untracked files exceed the inspection limit"
-      {:error, _} -> "Untracked files could not be read"
-    end
+  # A repository nested in the worktree, whose commits may be nowhere else, or a folder
+  # that cannot be read; `submodules/2` has judged those in `submodules`.
+  defp unmentioned(path, submodules) do
+    # Links resolved, as in the submodules' paths.
+    with {:ok, root} <- git_path(path, ["--show-toplevel"]),
+         do: unseen_by_git([root], root, [root | submodules])
   end
 
-  # What Git takes for part of a clean worktree and would delete with it: a repository
-  # in a tracked folder, a bare one, and a folder that cannot be read. Looks through
-  # `dirs`, but not into installed dependencies; `submodules/2` has judged the
-  # repositories in `known`.
+  # Looks through `dirs`, but not into installed dependencies. The folders are walked
+  # rather than Git asked: it takes a repository in a tracked folder and a bare one for
+  # part of a clean worktree, and `clean -ndx` leaves out one at the worktree's top
+  # without a word (#1183).
   defp unseen_by_git([], _root, _known), do: nil
 
   defp unseen_by_git([dir | rest], root, known) do
@@ -1403,7 +1766,7 @@ defmodule HalC2.StorageCleanup do
       reason = busy(path) ->
         reason
 
-      deleted and not rules(HalC2.Settings.settings(), thread["projectId"])["worktreeOnDelete"] ->
+      deleted and not rules(HalC2.Settings.settings(), thread["projectId"])[look.deleted_rule] ->
         "Thread or cleanup settings changed since check"
 
       deleted and deletion_pending?(thread["id"]) ->
@@ -1621,8 +1984,9 @@ defmodule HalC2.StorageCleanup do
   end
 
   # Tests pause a sweep at a stage: `:sweeping` the worktrees root, `:measuring` or
-  # `:removing` a worktree, `:deleting` an old file (before its rule is read again):
-  # `{module, function, args}`, called with the stage and the path.
+  # `:removing` a worktree, `:branch` its branch (before the last look at who is on it),
+  # `:deleting` an old file (before its rule is read again): `{module, function, args}`,
+  # called with the stage and the path.
   defp hook(stage, path) do
     case Application.get_env(:hal_c2, :storage_cleanup_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, path])

@@ -145,6 +145,8 @@ export const PullRequestActor = Schema.Struct({
   isUser: Schema.optional(Schema.Boolean),
   /** On a review comment: its author's standing in the repository, such as MEMBER. */
   association: Schema.optional(Schema.String),
+  /** Their profile on the host, where it reports one, so a name can be followed back. */
+  url: Schema.optional(Schema.String),
 });
 export type PullRequestActor = typeof PullRequestActor.Type;
 

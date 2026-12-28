@@ -3,8 +3,9 @@ defmodule HalC2.Mcp.Tools do
   The tools of the `hal-c2` MCP server (`HalC2.Mcp`), each acting as the thread whose
   agent called it. Definitions come from `priv/mcp_tools.json` and, for moving threads
   between machines, `priv/mcp_mc_tools.json`; only the tools implemented here and in the
-  area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `PullRequests`, `Pages`
-  and `Secrets`), which share the access helpers below, are advertised.
+  area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `Cleanup`,
+  `PullRequests`, `Pages`, `Secrets` and `Directories`), which share the access helpers
+  below, are advertised.
 
   The access rules: a caller reaches the threads of every project of this MC, bar a
   few callers and threads kept to their project (`reach/3`); a list or search starts
@@ -25,9 +26,11 @@ defmodule HalC2.Mcp.Tools do
     HalC2.Mcp.Tools.Threads,
     HalC2.Mcp.Tools.Queue,
     HalC2.Mcp.Tools.Projects,
+    HalC2.Mcp.Tools.Cleanup,
     HalC2.Mcp.Tools.PullRequests,
     HalC2.Mcp.Tools.Pages,
-    HalC2.Mcp.Tools.Secrets
+    HalC2.Mcp.Tools.Secrets,
+    HalC2.Mcp.Tools.Directories
   ]
 
   @delegation ~w(delegate_task task_status task_cancel)
@@ -61,12 +64,14 @@ defmodule HalC2.Mcp.Tools do
   @read_only ~w(orchestrator_capabilities list_scheduled_tasks hal_c2_thread_list
                 hal_c2_thread_wait hal_c2_pending_request_list hal_c2_pending_request_read
                 hal_c2_thread_configuration hal_c2_thread_transfers hal_c2_worktree_status
-                hal_c2_worktree_list hal_c2_project_list hal_c2_project_read
+                hal_c2_worktree_list hal_c2_worktree_cleanup_preview
+                hal_c2_project_list hal_c2_project_read
                 hal_c2_thread_search hal_c2_preview_list hal_c2_environment_read
                 hal_c2_queue_list hal_c2_queue_read list_thread_pull_requests
                 list_pull_request_subscriptions
                 hal_c2_page_list hal_c2_page_read hal_c2_page_search
-                hal_c2_page_links hal_c2_space_dead_links send_to_user)
+                hal_c2_page_links hal_c2_space_dead_links send_to_user
+                hal_c2_directory_list)
 
   @doc "The read-only tools' Claude names, of those this MC advertises."
   @spec read_only_allowed() :: [String.t()]
@@ -140,6 +145,7 @@ defmodule HalC2.Mcp.Tools do
     "hal_c2_queue_list" => %{"limit" => 100},
     "hal_c2_preview_list" => %{"limit" => 50},
     "hal_c2_worktree_list" => %{"limit" => 200},
+    "hal_c2_worktree_cleanup_preview" => %{"limit" => 50},
     "hal_c2_page_search" => %{"limit" => 50}
   }
 
@@ -993,6 +999,20 @@ defmodule HalC2.Mcp.Tools do
       true ->
         :ok
     end
+  end
+
+  @doc """
+  Whether the caller may do `access` (`reach/3`) to the thread `id`, deleted or not. One
+  this MC has no row of is in no project.
+  """
+  def reaches?(me, id, access) do
+    row =
+      case HalC2.Shell.row(node(), id) do
+        {"thread", row} -> row
+        _ -> %{"id" => id}
+      end
+
+    reach(plugin_mark(me), plugin_mark(row), access) == :ok
   end
 
   defp kept?(%{"id" => nil}), do: true

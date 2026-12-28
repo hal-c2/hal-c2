@@ -14,10 +14,10 @@ ScrollView {
     onScrollSeqChanged: {
         // A jump the host asked for wins over keeping the row being read in place.
         heightBefore = -1
-        // It also ends a citation's jump that still waits for its row.
+        // It also ends a jump to a row that is still waited for.
         seeking = !!scrollRequest.reveal
         if (seeking) {
-            // A followed citation wins over the thread's own opening scroll.
+            // A followed citation or match wins over the thread's own opening scroll.
             opening = false
             Qt.callLater(seek)
         }
@@ -26,16 +26,20 @@ ScrollView {
         else scroller.scrollBy(scrollRequest.by + scrollRequest.page * Math.max(1, layoutHeight - 2))
     }
 
-    // A followed citation scrolls to its row once that row is laid out: one just mounted
-    // (an opened fold) sits at 0 until then, and its delegate calls back when it moves.
+    // A followed citation, or a match of find in thread, scrolls to its row once that row is
+    // laid out: an item just mounted (an opened fold) sits at 0 until then, and one just
+    // expanded is still too short; its delegate calls back when it moves or grows. A row in
+    // view already stays where it is.
     property bool seeking: false
     function seek() {
         if (!seeking) return
         const reveal = scrollRequest.reveal
-        const top = rowTop(reveal.key)
-        if (top === 0 && timeline.items[0]?.key !== reveal.key) return
+        const item = rowItem(reveal.key)
+        if (!item || item.layoutHeight <= reveal.line) return
+        if (item.y === 0 && timeline.items[0]?.key !== reveal.key) return
         seeking = false
-        scrollBy(top + reveal.line - 1 - contentY)
+        const row = item.y + reveal.line
+        if (row < contentY || row >= contentY + layoutHeight) scrollBy(row - 1 - contentY)
     }
 
     // Where the user is, for the "Scroll to end" offer under the timeline.
@@ -100,12 +104,15 @@ ScrollView {
         }
         return ""
     }
-    function rowTop(key) {
+    function rowItem(key) {
         const rows = column.children
         for (let i = 0; i < rows.length; i++) {
-            if (rows[i].objectName === "timelineItem-" + key) return rows[i].y
+            if (rows[i].objectName === "timelineItem-" + key) return rows[i]
         }
-        return 0
+        return null
+    }
+    function rowTop(key) {
+        return rowItem(key)?.y ?? 0
     }
     onHeadKeyChanged: {
         // Earlier rows arrived only if the old head is still in the list: when the
@@ -174,6 +181,7 @@ ScrollView {
                 readonly property var entryData: modelData
                 objectName: "timelineItem-" + entryData.key
                 onYChanged: if (scroller.seeking) Qt.callLater(scroller.seek)
+                onLayoutHeightChanged: if (scroller.seeking) Qt.callLater(scroller.seek)
                 flexDirection: "row"
                 flexShrink: 0
                 justifyContent: entryData.align === "right" ? "flex-end" : "flex-start"
@@ -308,6 +316,29 @@ ScrollView {
                 text: stopped.card ? stopped.card.hint : ""
                 color: Theme.colors.dim
                 onMouseDown: Shell.dispatch("composer.run.resume")
+            }
+        }
+
+        // The thread came back from its snooze: a click says it was seen (as does the palette).
+        Item {
+            id: woke
+            objectName: "woke"
+            readonly property var card: scroller.timeline.woke
+            visible: card !== null
+            flexDirection: "row"
+            flexShrink: 0
+            height: 1
+            marginBottom: 1
+            overflow: "hidden"
+
+            Text { flexShrink: 1; text: woke.card ? woke.card.text : "" }
+            Text { flexShrink: 0; text: "  " }
+            Text {
+                objectName: "wokeDismiss"
+                flexShrink: 0
+                text: woke.card ? woke.card.hint : ""
+                color: Theme.colors.dim
+                onMouseDown: Shell.dispatch("thread.wokeDismiss")
             }
         }
     }

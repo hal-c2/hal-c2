@@ -1,3 +1,4 @@
+import { threadWokeAt } from "@hal-c2/client-runtime/state/thread-settled";
 import { RGBA, SyntaxStyle } from "@opentui/core";
 import type { EnvironmentTheme } from "@hal-c2/contracts";
 
@@ -20,6 +21,8 @@ export interface ThreadStatus {
   readonly label: string;
   /** Lower = higher priority (used to aggregate a project's status). */
   readonly rank: number;
+  /** When it became so, for the states that say for how long (Working, Waiting). */
+  readonly since?: string;
 }
 
 const PENDING_APPROVAL: ThreadStatus = {
@@ -84,6 +87,15 @@ const LIMITED: ThreadStatus = {
   color: "yellow",
   label: AGENT_STATES.limited.word,
 };
+/** A finished snooze the user has not looked at yet. */
+export const WOKE: ThreadStatus = {
+  key: "woke",
+  glyph: "◔",
+  color: "yellow",
+  bold: false,
+  label: AGENT_STATES.woke.word,
+  rank: 7,
+};
 const READY: ThreadStatus = {
   key: "ready",
   glyph: "○",
@@ -91,7 +103,7 @@ const READY: ThreadStatus = {
   bold: false,
   // At rest: the dot alone, no word.
   label: "",
-  rank: 7,
+  rank: 9,
 };
 const COMPLETED: ThreadStatus = {
   key: "completed",
@@ -101,13 +113,21 @@ const COMPLETED: ThreadStatus = {
   label: AGENT_STATES.done.word,
   rank: 8,
 };
+/** A run the user or a crash stopped, which nobody has looked at since. */
+const STOPPED: ThreadStatus = {
+  ...COMPLETED,
+  key: "stopped",
+  glyph: "○",
+  color: "gray",
+  label: AGENT_STATES.stopped.word,
+};
 const IDLE: ThreadStatus = {
   key: "idle",
   glyph: "○",
   color: "gray",
   bold: false,
   label: AGENT_STATES.idle.word,
-  rank: 9,
+  rank: 10,
 };
 
 /** Every thread-status dot glyph, for the single-column width guard in tests. */
@@ -119,16 +139,57 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
   WAITING,
   CONNECTING,
   ERRORED,
+  WOKE,
   READY,
   COMPLETED,
   IDLE,
 ].map((status) => status.glyph);
 
+/** What a thread's status is read from; an open thread and its row in the list both have it. */
+export type ThreadStatusFacts = Partial<
+  Pick<
+    OrchestrationThreadShell,
+    | "moving"
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "hasActionableProposedPlan"
+    | "waitingOnBackground"
+    | "backgroundLiveness"
+    | "startingAs"
+    | "lastErrorClass"
+    | "latestTurn"
+    | "workingSince"
+    | "lastVisitedAt"
+    | "snoozedUntil"
+    | "snoozedAt"
+    | "settledOverride"
+  >
+> & { readonly session?: { readonly status: string } | null };
+
+/** Whether the latest run ended after the user last looked; false where the MC keeps no visits. */
+export function isUnseen(thread: ThreadStatusFacts): boolean {
+  const completedAt = thread.latestTurn?.completedAt;
+  if (!thread.lastVisitedAt || !completedAt) return false;
+  return Date.parse(completedAt) > Date.parse(thread.lastVisitedAt);
+}
+
+/** When a snooze ended that the user has not acknowledged by opening or dismissing it, else null. */
+export function visibleWokeAt(thread: ThreadStatusFacts, now: string): string | null {
+  if (thread.lastVisitedAt === undefined || !thread.snoozedUntil) return null;
+  if (thread.settledOverride === "settled") return null;
+  const wokeAt = threadWokeAt(thread as OrchestrationThreadShell, { now });
+  if (wokeAt === null) return null;
+  return thread.lastVisitedAt !== null && Date.parse(thread.lastVisitedAt) >= Date.parse(wokeAt)
+    ? null
+    : wokeAt;
+}
+
 /**
- * Resolve a thread's status to a dot, in the same priority order the web sidebar
- * uses. Always returns a status (idle is the fallback) so list rows show a dot.
+ * The one place a thread's state is decided: its row, its project, the open thread's header
+ * and its notices all read it here. Always returns a status (idle is the fallback) so list
+ * rows show a dot. `now` is needed to tell that a snooze has ended.
  */
-export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadStatus {
+export function resolveThreadStatus(thread: ThreadStatusFacts, now?: string): ThreadStatus {
   // On its way to another machine: nothing else can happen to it until it arrives.
   if (thread.moving) {
     return {
@@ -140,12 +201,27 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
   if (thread.hasPendingApprovals) return PENDING_APPROVAL;
   if (thread.hasPendingUserInput) return AWAITING_INPUT;
   if (thread.hasActionableProposedPlan) return PLAN_READY;
-  if (thread.waitingOnBackground) return WAITING;
+  if (thread.waitingOnBackground) return lasting(WAITING, thread.latestTurn?.completedAt);
   // Background work the agent waits on holds a finished thread Working; the MC decides which.
-  if (thread.backgroundLiveness != null && thread.session?.status !== "error") return WORKING;
-  switch (thread.session?.status) {
+  const working = lasting(WORKING, thread.workingSince);
+  if (thread.backgroundLiveness != null && thread.session?.status !== "error") return working;
+  const status = thread.session?.status;
+  const woke = now !== undefined && visibleWokeAt(thread, now) !== null;
+  const unseen = isUnseen(thread);
+  // A failure the user has opened is no news; a limit stays, for it still needs an answer.
+  const seenFailure =
+    status === "error" &&
+    thread.lastErrorClass !== "usage_limit" &&
+    thread.lastVisitedAt != null &&
+    thread.latestTurn?.completedAt != null &&
+    !unseen;
+  if (woke && (seenFailure || !["running", "starting", "error"].includes(status ?? ""))) {
+    return WOKE;
+  }
+  if (seenFailure) return READY;
+  switch (status) {
     case "running":
-      return WORKING;
+      return working;
     case "starting":
       return thread.startingAs
         ? { ...CONNECTING, label: AGENT_STATES[thread.startingAs].word }
@@ -153,12 +229,54 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
     case "error":
       return thread.lastErrorClass === "usage_limit" ? LIMITED : ERRORED;
     case "ready":
-      return READY;
+      return unseen ? COMPLETED : READY;
     case "stopped":
       return COMPLETED;
+    case "interrupted":
+      return unseen ? STOPPED : IDLE;
     default:
       return IDLE;
   }
+}
+
+const lasting = (status: ThreadStatus, since: string | null | undefined): ThreadStatus =>
+  since ? { ...status, since } : status;
+
+/**
+ * The status as a row words it: with how long it has lasted where that is known ("Working 26s").
+ * Seconds under a minute, then whole minutes, so a long run redraws the list once a minute; a
+ * pull request can be waited on for days, which read as days and hours.
+ */
+export function threadStatusText(status: ThreadStatus, nowMs: number): string {
+  const since = status.since === undefined ? Number.NaN : Date.parse(status.since);
+  if (!Number.isFinite(since) || !Number.isFinite(nowMs)) return status.label;
+  const seconds = Math.max(0, Math.floor((nowMs - since) / 1000));
+  if (seconds < 60) return `${status.label} ${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const units =
+    days > 0
+      ? ([
+          [days, "d"],
+          [hours % 24, "h"],
+        ] as const)
+      : ([
+          [hours, "h"],
+          [minutes % 60, "m"],
+        ] as const);
+  return [status.label, ...units.filter(([count]) => count > 0).map((unit) => unit.join(""))].join(
+    " ",
+  );
+}
+
+/** When `threadStatusText` next says something else, or null for a status with no time. */
+export function threadStatusChangesAt(status: ThreadStatus, nowMs: number): number | null {
+  const since = status.since === undefined ? Number.NaN : Date.parse(status.since);
+  if (!Number.isFinite(since) || !Number.isFinite(nowMs)) return null;
+  const elapsed = Math.max(0, nowMs - since);
+  const step = elapsed < 60_000 ? 1_000 : elapsed < 86_400_000 ? 60_000 : 3_600_000;
+  return nowMs - (elapsed % step) + step;
 }
 
 /**
@@ -167,10 +285,11 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
  */
 export function resolveProjectStatus(
   threads: ReadonlyArray<OrchestrationThreadShell>,
+  now?: string,
 ): ThreadStatus | null {
   let best: ThreadStatus | null = null;
   for (const thread of threads) {
-    const status = resolveThreadStatus(thread);
+    const status = resolveThreadStatus(thread, now);
     if (status.key === IDLE.key) continue;
     if (best === null || status.rank < best.rank) best = status;
   }

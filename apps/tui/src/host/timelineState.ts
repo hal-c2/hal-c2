@@ -20,6 +20,10 @@ import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkp
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
+import {
+  holdingBackgroundWork,
+  type PendingBackgroundWorkTask,
+} from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
@@ -30,7 +34,14 @@ import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts"
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
 import { approvalTitle, describeApproval, type PendingApproval } from "../approvals.ts";
-import { ansi, type Palette, relativeTime, sessionStatusColor } from "../theme.ts";
+import {
+  ansi,
+  type Palette,
+  relativeTime,
+  resolveThreadStatus,
+  sessionStatusColor,
+  WOKE,
+} from "../theme.ts";
 import {
   changedFilesByMessage,
   deriveTimelineEntries,
@@ -64,13 +75,15 @@ import {
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
-  highlightLines,
+  findQuote,
+  highlightSpan,
   withLinkLabels,
   type LinkLabels,
   plainText,
   styled,
   type StyledText,
 } from "./styledText.ts";
+import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The conversation as published under `timeline` (port of MessagesTimeline):
@@ -244,8 +257,21 @@ export interface TimelineItem {
    * clips them, soft-wrapped rows included.
    */
   readonly clip: { readonly from: number; readonly to: number; readonly rows: number } | null;
-  /** The reply a citation led to: the line of it the quote starts on. */
-  readonly cited?: number;
+  /** The message with the mark: the row of it, from its top, the marked text starts on. */
+  readonly marked?: number;
+}
+
+/** What led to a message, marked in it: a citation's quote, or a match of find in thread. */
+export interface TimelineMark {
+  readonly messageId: string;
+  /** Null when the quote is no longer in it. */
+  readonly place: CitedPlace | FoundPlace | null;
+}
+
+/** Match number `occurrence` (from 0) of `query` in the message. */
+export interface FoundPlace {
+  readonly query: string;
+  readonly occurrence: number;
 }
 
 export interface TimelineState {
@@ -282,6 +308,8 @@ export interface TimelineState {
   readonly queueHeld: { readonly text: StyledText; readonly hint: string } | null;
   /** The latest run was stopped and nothing runs: the way back in (`composer.run.resume`). */
   readonly stopped: { readonly text: StyledText; readonly hint: string } | null;
+  /** The thread woke from its snooze: the way to say it was seen (`thread.wokeDismiss`). */
+  readonly woke: { readonly text: StyledText; readonly hint: string } | null;
 }
 
 export interface TimelineInput {
@@ -300,6 +328,10 @@ export interface TimelineInput {
   readonly answeringApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
+  /** What a delegated subagent of this thread asks the user. */
+  readonly childRequest?: "approval" | "input" | null;
+  /** The thread came back from a snooze and nobody has said they saw it. */
+  readonly woke?: boolean;
   readonly view: TimelineView;
   /** Turns whose fold starts open: the ones the user stopped in this session. */
   readonly openTurns?: ReadonlySet<string>;
@@ -309,8 +341,7 @@ export interface TimelineInput {
   readonly threadTitle?: (threadId: string) => string | null;
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
-  /** The reply a citation was followed to, and where the quote is in it, if it still is. */
-  readonly cited?: { readonly messageId: string; readonly place: CitedPlace | null } | null;
+  readonly marked?: TimelineMark | null;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
@@ -414,7 +445,7 @@ const item = (
   width: number,
   lines: ReadonlyArray<TimelineLine>,
   extra: Partial<
-    Pick<TimelineItem, "align" | "boxed" | "marginTop" | "marginBottom" | "clip">
+    Pick<TimelineItem, "align" | "boxed" | "marginTop" | "marginBottom" | "clip" | "marked">
   > = {},
 ): TimelineItem => ({
   key,
@@ -426,6 +457,7 @@ const item = (
   marginBottom: extra.marginBottom ?? 0,
   lines,
   clip: extra.clip ?? null,
+  ...(extra.marked === undefined ? {} : { marked: extra.marked }),
 });
 
 /** Timeline column width inside a pane of `paneWidth` (border + padding = 4). */
@@ -487,6 +519,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       plan: null,
       queueHeld: null,
       stopped: null,
+      woke: null,
     };
   }
 
@@ -511,7 +544,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
-    cited: input.cited ?? null,
+    marked: input.marked ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
@@ -598,7 +631,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     );
   }
 
-  // Work the provider still runs once the turn settled: named, and never a command row.
+  // Work the provider still runs besides the turn: named, and never a command row.
   const background = (detail as OrchestrationThread & TuiThreadExtras).pendingBackgroundTasks ?? [];
   if (showingLatest && background.length > 0) {
     items.push(
@@ -606,23 +639,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         "background",
         "background",
         width,
-        [
-          line(
-            styled(
-              chunk("◌ ", { fg: palette.accent }),
-              chunk(`Background work · ${background.length} running`, { fg: palette.dim }),
-            ),
-          ),
-          ...background.map((task) =>
-            line(
-              styled(
-                chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
-                task.description !== undefined &&
-                  chunk(` · ${task.description}`, { fg: palette.dim }),
-              ),
-            ),
-          ),
-        ],
+        isWorking(detail) ? listedWork(background, palette) : workLeftRunning(background, palette),
         { marginTop: 1 },
       ),
     );
@@ -826,7 +843,88 @@ function drawTimeline(input: TimelineInput): TimelineState {
             hint: needsMessage ? "" : (keyed(keyName("composer.run.resume"), "resume")[0] ?? ""),
           }
         : null,
+    woke:
+      showingLatest && input.woke === true
+        ? {
+            text: styled(
+              chunk(`${WOKE.glyph} Woke`, { fg: palette.warning, bold: true }),
+              chunk("  Back from its snooze.", { fg: palette.dim }),
+            ),
+            hint: "✕ dismiss",
+          }
+        : null,
   };
+}
+
+/** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
+const listedWork = (
+  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
+  palette: Palette,
+): TimelineLine[] => [
+  line(
+    styled(
+      chunk("◌ ", { fg: palette.accent }),
+      chunk(`Background work · ${tasks.length} running`, { fg: palette.dim }),
+    ),
+  ),
+  ...tasks.map((task) =>
+    line(
+      styled(
+        chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
+        task.description !== undefined && chunk(` · ${task.description}`, { fg: palette.dim }),
+      ),
+    ),
+  ),
+];
+
+const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
+
+/**
+ * What a finished turn left running, with the Stop that ends it: what the agent goes on from
+ * reads "Waiting on", a command it left behind "Running: <command>", and anything else (a
+ * monitor) is listed as background work, for it is no command.
+ */
+function workLeftRunning(
+  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
+  palette: Palette,
+): TimelineLine[] {
+  const awaited = holdingBackgroundWork(tasks);
+  const named = (task: PendingBackgroundWorkTask) =>
+    task.description ?? task.taskType ?? "background work";
+  const left = tasks.filter((task) => !awaited.includes(task));
+  const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+  const others = left.filter((task) => !isCommand(task));
+  const rows = [
+    ...(awaited.length === 0
+      ? []
+      : [
+          line(
+            styled(
+              chunk("◌ ", { fg: palette.accent }),
+              chunk(
+                awaited.length === 1
+                  ? "Waiting on background task"
+                  : `Waiting on ${awaited.length} background tasks`,
+                { fg: palette.text },
+              ),
+              chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
+            ),
+          ),
+        ]),
+    ...left
+      .filter(isCommand)
+      .map((task) => line(styled(chunk(`● Running: ${named(task)}`, { fg: palette.dim })))),
+    ...(others.length === 0 ? [] : listedWork(others, palette)),
+  ];
+  return rows.map((row, index) =>
+    index > 0
+      ? row
+      : line(row.text, null, null, {
+          action: "composer.interrupt",
+          payload: null,
+          text: styled(chunk("■ Stop", { fg: palette.error })),
+        }),
+  );
 }
 
 /**
@@ -869,32 +967,37 @@ export interface HeaderWaits {
   readonly questionCount?: number;
   /** Only awaited background work is left, as the thread list reads it. */
   readonly waitingOnBackground?: boolean;
+  /** What a delegated subagent asks the user, which the thread list shows on this thread. */
+  readonly childRequest?: "approval" | "input" | null;
 }
 
-/** The header's word for the thread and its colour, in the thread list's order. */
+/** The header's word for the thread and its colour: the thread list's own state, or at rest. */
 export function headerState(
   detail: Pick<OrchestrationThread, "session"> & TuiThreadExtras,
   waits: HeaderWaits,
 ): { readonly word: string; readonly color: string } {
-  if (waits.approvalCount > 0) return { word: AGENT_STATES.approval.word, color: "red" };
-  if (waits.questionCount) return { word: AGENT_STATES.input.word, color: "yellow" };
-  if (waits.waitingOnBackground) return { word: AGENT_STATES.waiting.word, color: "green" };
-  const status = detail.session?.status;
-  const color = sessionStatusColor(status);
-  switch (status) {
-    case "running":
-      return { word: AGENT_STATES.working.word, color };
-    case "starting":
-      return { word: AGENT_STATES[detail.startingAs ?? "starting"].word, color };
-    case "error":
-      return detail.usageLimited
-        ? { word: AGENT_STATES.limited.word, color: "yellow" }
-        : { word: AGENT_STATES.failed.word, color };
-    case "interrupted":
-    case "stopped":
-      return { word: AGENT_STATES.stopped.word, color };
+  const session = detail.session;
+  const status = resolveThreadStatus({
+    session,
+    hasPendingApprovals: waits.approvalCount > 0 || waits.childRequest === "approval",
+    hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "input",
+    waitingOnBackground: waits.waitingOnBackground === true,
+    ...(detail.startingAs ? { startingAs: detail.startingAs } : {}),
+    ...(detail.usageLimited ? { lastErrorClass: "usage_limit" as const } : {}),
+  });
+  switch (status.key) {
+    case "ready":
+    case "completed":
+    case "idle":
+      return {
+        word:
+          session?.status === "interrupted" || session?.status === "stopped"
+            ? AGENT_STATES.stopped.word
+            : AGENT_STATES.idle.word,
+        color: sessionStatusColor(session?.status),
+      };
     default:
-      return { word: AGENT_STATES.idle.word, color };
+      return { word: status.label, color: status.color };
   }
 }
 
@@ -950,7 +1053,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
-  readonly cited: NonNullable<TimelineInput["cited"]> | null;
+  readonly marked: TimelineMark | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
@@ -1239,7 +1342,9 @@ function pushFoldable(
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
-    const bodyLines = body === "" ? [] : markdownLines(body, palette, innerWidth);
+    const drawBody = () => markdownLines(body, palette, innerWidth).map(textLine);
+    const { lines: bodyLines, row: markedRow } =
+      body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
     const quoteLines = quotes.map((quote, index) =>
       line(
         styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
@@ -1272,7 +1377,7 @@ function pushFoldable(
         bubbleWidth,
         [
           ...head,
-          ...shown.map(textLine),
+          ...shown,
           ...quoteLines,
           ...(canCollapse
             ? [
@@ -1286,6 +1391,10 @@ function pushFoldable(
           align: "right",
           boxed: true,
           marginTop: 1,
+          // Under the border and what stands above the text.
+          ...(markedRow === null
+            ? {}
+            : { marked: 1 + markedRow + head.reduce((n, l) => n + (l.image?.rows ?? 1), 0) }),
           clip: collapsed
             ? {
                 from: head.length,
@@ -1309,26 +1418,26 @@ function pushFoldable(
   const imageLines = images.flatMap((attachment) => attachmentLines(attachment, width, ctx));
   const meta = ctx.withMeta.has(message.id) && !message.streaming;
   const checkpoint = ctx.checkpointByMessage.get(message.id);
+  const { lines: reply, row: markedRow } = markedLines(message.id, width, ctx, () =>
+    replyLines(message.id, body, message.streaming, ctx),
+  );
   items.push(
     item(
       row.id,
       "message",
       width,
       [
-        ...citedReplyLines(message.id, body, message.streaming, ctx),
+        ...reply,
         ...(imageLines.length > 0 ? [line(styled(chunk(""))), ...imageLines] : []),
         ...(meta ? [replyMetaLine(message, ctx)] : []),
       ],
-      { marginTop: 1, marginBottom: checkpoint ? 0 : 1 },
+      {
+        marginTop: 1,
+        marginBottom: checkpoint ? 0 : 1,
+        ...(markedRow === null ? {} : { marked: markedRow }),
+      },
     ),
   );
-  if (ctx.cited?.messageId === message.id) {
-    const last = items.at(-1)!;
-    const at = last.lines.findIndex((entry) =>
-      entry.text.chunks.some((part) => part.bg === ctx.palette.selectedBg),
-    );
-    items[items.length - 1] = { ...last, cited: Math.max(0, at) };
-  }
   if (checkpoint) {
     items.push(
       item(`files:${message.id}`, "files", width, changedFilesLines(checkpoint, ctx), {
@@ -1410,27 +1519,33 @@ function replyMetaLine(
 }
 
 /**
- * A reply's lines, with the quote a citation led here marked. The reply a citation led to
- * keeps its links' written labels: they are what was quoted.
+ * The lines `draw` gives for a message `width` cells wide, with the mark on it drawn, and the
+ * row of them that is on (null when the mark is on another message). The message with the mark
+ * keeps its links' written labels: they are what was quoted, or found.
  */
-function citedReplyLines(
+function markedLines(
   messageId: string,
-  body: string,
-  streaming: boolean,
+  width: number,
   ctx: RowContext,
-): TimelineLine[] {
-  if (ctx.cited?.messageId !== messageId) return replyLines(messageId, body, streaming, ctx);
-  const lines = withLinkLabels(null, () => replyLines(messageId, body, streaming, ctx));
-  const place = ctx.cited.place;
-  const marked =
+  draw: () => TimelineLine[],
+): { readonly lines: ReadonlyArray<TimelineLine>; readonly row: number | null } {
+  if (ctx.marked?.messageId !== messageId) return { lines: draw(), row: null };
+  const lines = withLinkLabels(null, draw);
+  const { place } = ctx.marked;
+  const plain = lines.map((entry) => plainText(entry.text));
+  const span =
     place &&
-    highlightLines(
-      lines.map((entry) => entry.text),
-      place.needle,
-      place.nth,
-      ctx.palette.selectedBg,
-    );
-  return marked ? lines.map((entry, i) => ({ ...entry, text: marked.lines[i]! })) : lines;
+    ("query" in place
+      ? findMatch(plain, place.query, place.occurrence)
+      : findQuote(plain, place.needle, place.nth));
+  if (!span) return { lines, row: 0 };
+  return {
+    lines: lines.map((entry, index) => {
+      const text = highlightSpan(entry.text, index, span, ctx.palette.selectedBg);
+      return text === entry.text ? entry : { ...entry, text };
+    }),
+    row: wrappedRow(plain, span.from, width),
+  };
 }
 
 /**
@@ -1573,14 +1688,14 @@ function replyLines(
  * The lines a collapsed message mounts: enough to fill its clipped rows
  * (counting soft-wrapped rows), the last one possibly cut by the clip.
  */
-function clipRows(lines: ReadonlyArray<StyledText>, innerWidth: number): StyledText[] {
-  const kept: StyledText[] = [];
+function clipRows(lines: ReadonlyArray<TimelineLine>, innerWidth: number): TimelineLine[] {
+  const kept: TimelineLine[] = [];
   let rows = 0;
-  for (const text of lines) {
+  for (const entry of lines) {
     if (rows >= COLLAPSED_USER_MESSAGE_ROWS) break;
-    const plain = text.chunks.map((part) => part.text).join("");
-    kept.push(text);
-    rows += Math.max(1, Math.ceil(Bun.stringWidth(plain) / Math.max(1, innerWidth)));
+    kept.push(entry);
+    const cells = Bun.stringWidth(plainText(entry.text));
+    rows += Math.max(1, Math.ceil(cells / Math.max(1, innerWidth)));
   }
   return kept;
 }

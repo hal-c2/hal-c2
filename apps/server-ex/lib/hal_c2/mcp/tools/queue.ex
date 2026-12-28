@@ -9,7 +9,9 @@ defmodule HalC2.Mcp.Tools.Queue do
   that delegated the thread's work (its lineage parent) running at full access: the
   child can hold no more than its parent's modes, so that parent may already do what
   the child asks. It decides once (`accept`, `acceptForSession`, `decline`,
-  `cancel`); a standing rule (`acceptAlways`) stays the user's.
+  `cancel`), and its answer says it is an agent's (`"byAgent"`); a standing rule
+  (`acceptAlways`) stays the user's, as does a Codex session's allowance
+  (`HalC2.Codex.Allowances`).
   """
 
   import HalC2.Mcp.Tools,
@@ -260,7 +262,7 @@ defmodule HalC2.Mcp.Tools.Queue do
       decision = args["decision"]
 
       if decision in @agent_decisions and decision in offered,
-        do: {:ok, %{"decision" => decision}},
+        do: {:ok, %{"decision" => decision, "byAgent" => true}},
         else:
           {:error, "invalid_request",
            "An approval is answered with a decision, one of: " <>

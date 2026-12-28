@@ -184,6 +184,8 @@ const UNRECORDED = new Set([
   "clusterStatus",
   // The settings pages' calls are kept by `settings` (fakeSettingsMc.ts).
   "mcCall",
+  "mcRead",
+  "followRefs",
   "subscribeScheduledTasks",
   "subscribeResourceTelemetry",
   "subscribeUsageLimits",
@@ -234,6 +236,8 @@ export function fakeClient({
   setThreadAutoSettle = async () => {},
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
+  visitThread = async () => {},
+  markThreadUnread = async () => {},
   stopSession = async () => {},
   retryWorktreeSetup = async () => true,
   vcsStatus,
@@ -279,6 +283,12 @@ export function fakeClient({
   getTurnDiff = async () => "",
   getFullThreadDiff = async () => "",
   getCommandOutput = async () => ({ output: "", running: false }),
+  searchThread = async () => ({
+    snapshotSequence: 0 as never,
+    totalMatches: 0 as never,
+    activeIndex: 0 as never,
+    match: null,
+  }),
   listEntries = async () => [],
   readFile = async () => null,
   hostPlatform = "linux",
@@ -311,6 +321,8 @@ export function fakeClient({
   readonly setThreadAutoSettle?: TuiClient["setThreadAutoSettle"];
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
+  readonly visitThread?: TuiClient["visitThread"];
+  readonly markThreadUnread?: TuiClient["markThreadUnread"];
   readonly stopSession?: TuiClient["stopSession"];
   readonly retryWorktreeSetup?: TuiClient["retryWorktreeSetup"];
   readonly vcsStatus?: VcsStatusResult;
@@ -332,6 +344,7 @@ export function fakeClient({
   readonly getTurnDiff?: TuiClient["getTurnDiff"];
   readonly getFullThreadDiff?: TuiClient["getFullThreadDiff"];
   readonly getCommandOutput?: TuiClient["getCommandOutput"];
+  readonly searchThread?: TuiClient["searchThread"];
   readonly listEntries?: TuiClient["listEntries"];
   readonly readFile?: TuiClient["readFile"];
   readonly hostPlatform?: NodeJS.Platform;
@@ -370,7 +383,8 @@ export function fakeClient({
   /** The latest detail pushed or peeked for a thread. */
   readonly currentThread: (threadId: string) => OrchestrationThread | null;
   /** Move the connection to a phase (the client starts "connecting"). */
-  readonly emitConnection: (phase: TuiConnectionPhase) => void;
+  /** `refusal`: why the MC does not take this client. */
+  readonly emitConnection: (phase: TuiConnectionPhase, refusal?: string | null) => void;
   /** The MC's cluster: its members, the invite it hands out, why it refuses a join. */
   readonly cluster: FakeCluster;
   /** The MC behind the settings pages: its methods by wire name, and what was asked. */
@@ -401,8 +415,11 @@ export function fakeClient({
     members: cluster.members,
   });
   let connectionPhase: TuiConnectionPhase = "connecting";
+  let connectionRefusal: string | null = null;
   let latestShell = shellSnapshot;
-  const connectionSubscribers = new Set<(phase: TuiConnectionPhase) => void>();
+  const connectionSubscribers = new Set<
+    (phase: TuiConnectionPhase, refusal: string | null) => void
+  >();
   const clusterSubscribers = new Set<() => void>();
   const terminals = new Map<string, FakeTerminal>();
   const terminalFor = (threadId: string, terminalId: string): FakeTerminal => {
@@ -478,13 +495,14 @@ export function fakeClient({
     ...feature.client,
     ...settings.client,
     hostPlatform,
-    subscribeConnection: (onPhase: (phase: TuiConnectionPhase) => void) => {
+    subscribeConnection: (onPhase: (phase: TuiConnectionPhase, refusal: string | null) => void) => {
       connectionSubscribers.add(onPhase);
-      onPhase(connectionPhase);
+      onPhase(connectionPhase, connectionRefusal);
       return () => {
         connectionSubscribers.delete(onPhase);
       };
     },
+    retryNow: () => {},
     subscribeCluster: (onChange: () => void) => {
       clusterSubscribers.add(onChange);
       return () => {
@@ -592,6 +610,7 @@ export function fakeClient({
     getTurnDiff,
     getFullThreadDiff,
     getCommandOutput,
+    searchThread,
     createProject,
     createThread,
     listEntries,
@@ -661,6 +680,8 @@ export function fakeClient({
     setThreadAutoSettle,
     snoozeThread,
     unsnoozeThread,
+    visitThread,
+    markThreadUnread,
     stopSession,
     retryWorktreeSetup,
     terminalClose,
@@ -670,6 +691,7 @@ export function fakeClient({
     getServerConfig,
     localPathFor,
     listRefs,
+    followRefs: () => () => {},
     switchRef,
     getAttachmentUrl,
     getAttachmentImage,
@@ -713,7 +735,7 @@ export function fakeClient({
     connect: () => {
       connectionPhase = "connected";
       latestShell = shellSnapshot;
-      for (const onPhase of connectionSubscribers) onPhase(connectionPhase);
+      for (const onPhase of connectionSubscribers) onPhase(connectionPhase, connectionRefusal);
       shellSubscriber?.(shellSnapshot);
     },
     latestShell: () => latestShell,
@@ -767,9 +789,10 @@ export function fakeClient({
     emitCluster: () => {
       for (const subscriber of clusterSubscribers) subscriber();
     },
-    emitConnection: (phase) => {
+    emitConnection: (phase, refusal = null) => {
       connectionPhase = phase;
-      for (const onPhase of connectionSubscribers) onPhase(phase);
+      connectionRefusal = refusal;
+      for (const onPhase of connectionSubscribers) onPhase(phase, refusal);
     },
   };
 }
