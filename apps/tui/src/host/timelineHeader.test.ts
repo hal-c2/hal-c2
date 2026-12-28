@@ -29,6 +29,16 @@ describe("headerState", () => {
     expect(word({ ...all, approvalCount: 0, questionCount: 0 })).toBe("Waiting");
   });
 
+  it("says why the goal of a thread at rest stopped, and nothing of it while a turn runs", () => {
+    const word = (status: string) =>
+      headerState(detail(status), { approvalCount: 0, goalStatus: "blocked" }).word;
+    expect(["ready", "interrupted", "running"].map(word)).toEqual([
+      "Blocked",
+      "Blocked",
+      "Working",
+    ]);
+  });
+
   it("colours a usage limit apart from a failure", () => {
     const color = (extras: Partial<Detail>) =>
       headerState(detail("error", extras), { approvalCount: 0 }).color;

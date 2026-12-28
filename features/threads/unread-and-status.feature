@@ -508,9 +508,9 @@ Feature: Unread and status in the thread list
     Then the Failed badge clears and stays cleared across renames or branch changes
     And if a later run on that thread fails, the Failed badge appears again
 
-  # The contract carries a goal's status (`OrchestrationV2ProviderThreadGoal`), but no client
-  # shows it: a thread whose goal is paused, blocked or out of budget reads as if at rest.
-  @backlog @shared
+  # The thread's row carries why its goal stopped (`goalStatus`, HalC2.Projection.Shell). The
+  # desktop and phone do not read it: such a thread reads there as if at rest.
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A thread at rest says why its goal stopped
     Given no run is active and the thread's goal is <status>
     When the user looks at the thread's row and the thread itself

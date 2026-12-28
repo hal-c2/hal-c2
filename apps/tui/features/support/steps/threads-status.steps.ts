@@ -452,6 +452,51 @@ async function leaveRunning(ctx: StatusWorld, tasks: ReadonlyArray<Fields>) {
   await sync(ctx);
 }
 
+// --- A goal that stopped ---------------------------------------------------------------------------
+
+const headerWord = (ctx: StatusWorld) =>
+  plain(hostState(ctx, "timeline").header.right.text).split(" · ")[0];
+
+step(
+  /^no run is active and the thread's goal is (\w+)$/,
+  async (ctx: StatusWorld, status: string) => {
+    await startRun(ctx, 60);
+    await settleRun(ctx, "completed", 20);
+    const goal = async (now: string, row: Fields) => {
+      await leaveRunning(ctx, []);
+      const [provider] = ctx.turns!.providerThreads as unknown as [Fields];
+      provider!.goal = { objective: "Ship the fix", status: now };
+      await sync(ctx);
+      await syncRow(ctx, row);
+    };
+    // The MC's row says nothing of a goal that goes on.
+    await goal("active", {});
+    expect(listedRow(ctx, ctx.thread!.title)!.thread.statusLabel).toBeNull();
+    expect(headerWord(ctx)).toBe("Idle");
+    await goal(status, { goalStatus: status });
+  },
+);
+
+step("the user looks at the thread's row and the thread itself", (ctx: StatusWorld) => {
+  expect(listedRow(ctx, ctx.thread!.title)).toBeDefined();
+  expect(hostState(ctx, "page")).toMatchObject({ key: threadKey(ctx.thread!.id) });
+});
+
+step("both read {string}", async (ctx: StatusWorld, word: string) => {
+  await expectRowReads(ctx, ctx.thread!.title, word);
+  expect(headerWord(ctx)).toBe(word);
+});
+
+step("nothing about it moves", async (ctx: StatusWorld) => {
+  // No timer runs for it, and the next seconds draw what is there now.
+  expect(hostState(ctx, "timeline").working).toBeNull();
+  expect(listedRow(ctx, ctx.thread!.title)!.thread).not.toHaveProperty("changesInMs");
+  const drawn = await snapshot(ctx);
+  ctx.nowMs! += 3_000;
+  await advance(ctx, 3_000);
+  expect(await snapshot(ctx)).toBe(drawn);
+});
+
 const backgroundLines = (ctx: StatusWorld) => linesOf(lastOf(ctx, "background"));
 
 step("an agent ended its turn leaving a dev server running", async (ctx: StatusWorld) => {

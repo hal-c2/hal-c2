@@ -458,6 +458,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const waitingOnBackground = () =>
     detail ? shellThread(detail.id)?.waitingOnBackground === true : false;
+  const goalStatus = () => (detail ? shellThread(detail.id)?.goalStatus : undefined);
   /** What a delegated subagent of this thread asks the user, as its row says. */
   const childRequest = () => (detail ? (shellThread(detail.id)?.childRequest ?? null) : null);
   const woke = () => {
@@ -469,6 +470,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     JSON.stringify([
       threadError(),
       waitingOnBackground(),
+      goalStatus(),
       childRequest(),
       woke(),
       [...linkedUrls].map(linkLabel),
@@ -505,6 +507,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       answeringApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
+      goalStatus: goalStatus(),
       childRequest: childRequest()?.kind ?? null,
       woke: woke(),
       view,

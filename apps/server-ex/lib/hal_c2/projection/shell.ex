@@ -5,7 +5,7 @@ defmodule HalC2.Projection.Shell do
   `thread_shell/2` returns the row exactly as clients receive it: a JSON-shaped
   map with string keys and `nil` for null, dates as the ISO strings the entities
   carry, and `updatedAt` from the time of the stream's latest event other than an edit to
-  a transcript entry (`HalC2.StreamState`'s `row_updated_at`).
+  a transcript entry or a goal's progress (`HalC2.StreamState`'s `row_updated_at`).
 
   A thread forked from a run counts the source's history in `visibleItemCount`. Pass
   the source thread's state, or a function resolving any thread id to its state for
@@ -18,6 +18,7 @@ defmodule HalC2.Projection.Shell do
   alias HalC2.{Search, StreamState}
 
   @interruptible ~w(preparing starting running)
+  @stopped_goals ~w(paused blocked usage_limited budget_limited)
 
   # Absent from older payloads; the schema omits them rather than sending null.
   # `moving` and `movedTo` mark a thread leaving for, or gone to, another machine
@@ -103,6 +104,7 @@ defmodule HalC2.Projection.Shell do
     |> Map.merge(
       if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
     )
+    |> Map.merge(stopped_goal(thread, provider_threads))
     |> Map.merge(
       if HalC2.Orchestration.Delegation.goal_waits?(state), do: %{"goalWaits" => true}, else: %{}
     )
@@ -180,6 +182,24 @@ defmodule HalC2.Projection.Shell do
       "limitRecovery" => json(get(thread, "limitRecovery")),
       "deletedAt" => get(thread, "deletedAt")
     })
+  end
+
+  # Why the goal of the thread's conversation stopped, for a row at rest to say. The rest
+  # of the goal is read with the thread. A thread switched to another provider keeps its
+  # old conversation until the next run, and has left that one's goal behind.
+  defp stopped_goal(thread, provider_threads) do
+    active = get(thread, "activeProviderThreadId")
+
+    instance =
+      get(get(thread, "modelSelection"), "instanceId") || get(thread, "providerInstanceId")
+
+    with %{} = provider <- active && Enum.find(provider_threads, &(get(&1, "id") == active)),
+         true <- get(provider, "providerInstanceId") == instance,
+         status when status in @stopped_goals <- get(get(provider, "goal"), "status") do
+      %{"goalStatus" => status}
+    else
+      _ -> %{}
+    end
   end
 
   @doc """
