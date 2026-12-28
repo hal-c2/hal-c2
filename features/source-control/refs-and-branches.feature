@@ -178,7 +178,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #29161: checking out a pull request left the branch lists already open without its
   # branch, with the old branch still current.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Checking out a pull request refreshes the branch lists already open
     Given the user has the branch list and the base list of a new worktree open in "shop"
     When the user checks out pull request #42 on the branch "fix-tax" in a new worktree

@@ -15,7 +15,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
-  alias HalC2.Subprocess
+  alias HalC2.Test.BuiltInReview
   alias HalC2.Test.Dispatcher
   alias HalC2.Test.FakeMise
   alias HalC2.Test.Mc
@@ -38,10 +38,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # The proxy's sockets in a folder of the scenario's own, short enough for a socket path.
   defp proxy(context) do
     unless Map.has_key?(context, :proxy) do
-      dir = Path.join(System.tmp_dir!(), "e#{rem(System.unique_integer([:positive]), 100_000)}")
-      File.rm_rf!(dir)
-      ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(dir) end)
-      World.put_app_env(:agent_sandbox_socket_dir, dir)
+      BuiltInReview.proxy_sockets()
       Mc.ensure(HalC2.AgentSandbox.Proxy)
     end
 
@@ -454,29 +451,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # A host on the MC's machine that greets whoever connects.
   defp test_host(%{test_host: _} = context), do: context
 
-  defp test_host(context) do
-    {:ok, listener} =
-      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
-
-    {:ok, port} = :inet.port(listener)
-
-    serve = fn serve ->
-      case :gen_tcp.accept(listener) do
-        {:ok, socket} ->
-          :gen_tcp.send(socket, "hello from the test host\n")
-          :gen_tcp.close(socket)
-          serve.(serve)
-
-        _ ->
-          :ok
-      end
-    end
-
-    pid = spawn(fn -> serve.(serve) end)
-    :ok = :gen_tcp.controlling_process(listener, pid)
-    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
-    Map.put(context, :test_host, port)
-  end
+  defp test_host(context), do: Map.put(context, :test_host, BuiltInReview.host())
 
   # Runs `script` as the project's sandboxed agent would run, for `thread_id` (else a
   # thread of its own): what it printed is `context.output`, its sandbox `context.spec`.
@@ -492,23 +467,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
         extra_hosts: List.wrap(settings["agentSandboxAllowedHosts"])
       })
 
-    {:ok, sub} =
-      Subprocess.start(["/bin/sh", "-c", script], contain: spec, cd: root, stderr_tail: true)
-
-    Map.merge(context, %{output: collect(sub, []), spec: spec})
-  end
-
-  defp collect(%Subprocess{reader: reader} = sub, acc) do
-    receive do
-      {:subprocess_lines, ^reader, lines} ->
-        Subprocess.ack(sub)
-        collect(sub, acc ++ lines)
-
-      {:subprocess_eof, ^reader} ->
-        Enum.join(acc ++ [Subprocess.stderr_tail(sub)], "\n")
-    after
-      30_000 -> flunk("the sandboxed agent did not finish: #{Enum.join(acc, "\n")}")
-    end
+    Map.merge(context, %{output: BuiltInReview.run(spec, script), spec: spec})
   end
 
   # --- a code review ----------------------------------------------------------------
@@ -595,7 +554,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
 
   step "the user's Cargo keeps a sign-in beside its programs", context do
     # The interpreter of the fake Claude, found before the user's home is the scenario's.
-    context = Map.put(context, :python, python())
+    context = Map.put(context, :python, BuiltInReview.python())
     cargo = Path.join(Mc.Host.home(context), ".cargo")
     File.mkdir_p!(Path.join(cargo, "bin"))
     File.write!(Path.join(cargo, "bin/cargo"), "#!/bin/sh\n")
@@ -605,7 +564,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
 
   defp mise(context) do
     # The interpreter of the fake Claude, found before the user's home is the scenario's.
-    context = Map.put(context, :python, python())
+    context = Map.put(context, :python, BuiltInReview.python())
     home = Mc.Host.home(context)
 
     mise = %{
@@ -626,13 +585,6 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     File.ln_s!(FakeMise.write!(Path.join(home, ".local/bin/mise")), shim)
     World.put_app_env(:claude_command, [shim])
     Map.put(context, :mise, mise)
-  end
-
-  # The interpreter itself: a version manager's shim reads the user's configuration, which
-  # the sandbox hides.
-  defp python do
-    {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable, end='')"])
-    python
   end
 
   # A fake Claude in `dir` that says what it is started with: `REVIEWER` is the file that
@@ -671,7 +623,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     reads logs /var/log
     NODE_SAYS=$(node --version 2>&1)
     export SESSION_FOLDER MISE_FOLDERS REVIEWER READS PERMISSION_MODE NODE_SAYS
-    exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
+    exec #{sh(context[:python] || BuiltInReview.python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
     File.chmod!(claude, 0o755)
@@ -1048,7 +1000,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     note =
       ~S|printf '%s\t%s\t%s\n' "$(readlink /proc/self/ns/net)" "$OPENCODE_DISABLE_PROJECT_CONFIG" "$PWD" >> "$0"; exec "$@"|
 
-    agent = OpenCodeArchive.agent(store, "2.4.5", python())
+    agent = OpenCodeArchive.agent(store, "2.4.5", BuiltInReview.python())
     commands = Application.get_env(:hal_c2, :acp_commands, %{})
     commands = Map.put(commands, "opencode", ["sh", "-c", note, log | agent])
     World.put_app_env(:acp_commands, commands)

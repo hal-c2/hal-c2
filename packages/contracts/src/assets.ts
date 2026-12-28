@@ -35,6 +35,14 @@ export const AssetResource = Schema.Union([
     imageId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
     disposition: Schema.optionalKey(Schema.Literals(["inline", "attachment"])),
   }),
+  /** An image an address in a Space page leads to, when the page is a project's file:
+      `url` as the page writes it, relative to the file. Only an image inside the
+      project is served. An older MC refuses the tag. */
+  Schema.TaggedStruct("space-page-image", {
+    spaceId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    pageId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    url: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+  }),
   Schema.TaggedStruct("attachment", {
     attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
     /** Display name and mime from the `ChatAttachment` the caller holds. The

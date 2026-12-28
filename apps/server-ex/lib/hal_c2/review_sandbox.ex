@@ -252,10 +252,10 @@ defmodule HalC2.ReviewSandbox do
   def ended_text("time"), do: "The review reached its sandbox time limit."
   def ended_text("tokens"), do: "The review reached its sandbox token budget."
 
-  def ended_text("storage"),
-    do:
-      "The review filled the storage its sandbox may use, or this machine could not measure " <>
-        "what it wrote."
+  def ended_text("storage"), do: "The review filled the storage its sandbox may use."
+
+  def ended_text("unmeasured"),
+    do: "The review was stopped because this machine could not measure what it wrote."
 
   def ended_text("disk"),
     do: "The review was stopped because this machine's disk is almost full."
@@ -1176,8 +1176,8 @@ defmodule HalC2.ReviewSandbox do
     do: Process.send_after(self(), {:measure, thread_id, token}, Storage.pause(ms))
 
   # A measurement that fails says nothing of the review; the next one may, but a review
-  # nothing can measure is not left running. One that does not end in time counts as over
-  # at once: what the agent wrote may be why.
+  # nothing can measure is not left running. One that does not end in time is not tried
+  # again: what the agent wrote may be why.
   defp exceeded(spec, filled, tries \\ @measure_tries) do
     case measured(fn -> Storage.exceeded(spec, filled) end) do
       {:ok, exceeded} ->
@@ -1188,7 +1188,7 @@ defmodule HalC2.ReviewSandbox do
         exceeded(spec, filled, tries - 1)
 
       _unmeasured ->
-        "storage"
+        "unmeasured"
     end
   end
 
@@ -1276,7 +1276,7 @@ defmodule HalC2.ReviewSandbox do
       # The turn's stop is best effort (an MC still starting has no streams to ask), and
       # short: an agent that ignores it works on until the kill below, which ends its
       # programs either way, and only that keeps or frees the lease.
-      if is_binary(owner) and reason in ~w(reported time tokens storage disk restart) do
+      if is_binary(owner) and reason in ~w(reported time tokens storage unmeasured disk restart) do
         try do
           _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner, @stop_ms)
         rescue
@@ -1384,28 +1384,14 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
-  defp resolve_driver(id) when is_binary(id) do
-    cond do
-      id in @drivers ->
-        id
+  # What `id` runs is asked before whether it can (`supported?/1`): Cursor runs over ACP
+  # and is no agent of the ACP Registry's.
+  defp resolve_driver(id) when id in @drivers, do: id
 
-      HalC2.Acp.agent?(id) ->
-        driver = HalC2.Acp.driver(id)
-        if driver in @drivers, do: driver, else: "acpRegistry"
-
-      true ->
-        driver = HalC2.Orchestration.driver_for(id)
-        if driver in @drivers, do: driver, else: resolve_secondary_driver(driver)
-    end
-  end
+  defp resolve_driver(id) when is_binary(id),
+    do: HalC2.Acp.driver(id) || HalC2.Orchestration.driver_for(id)
 
   defp resolve_driver(_), do: nil
-
-  defp resolve_secondary_driver(driver) when is_binary(driver) do
-    if HalC2.Acp.agent?(driver), do: "acpRegistry", else: driver
-  end
-
-  defp resolve_secondary_driver(other), do: other
 
   defp driver_name("claudeAgent"), do: "Claude"
   defp driver_name("codex"), do: "Codex"

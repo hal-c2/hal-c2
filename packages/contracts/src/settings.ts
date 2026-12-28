@@ -1297,6 +1297,14 @@ export const ServerSettings = Schema.Struct({
   sourceControlHosts: Schema.Record(TrimmedNonEmptyString, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /**
+   * The hosting providers the user switched on or off for adding and publishing projects,
+   * by kind. What is offered is `SourceControlProviderDiscoveryItem.offered`: a kind that
+   * is not here follows the MC's default.
+   */
+  offeredSourceControlProviders: Schema.Record(TrimmedNonEmptyString, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   /** EAS Simulator hosts and Simlock pools, by device host id. Absent on older MCs. */
   easDeviceHosts: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, EasDeviceHostSettings)),
   simlockDeviceHosts: Schema.optionalKey(
@@ -1545,6 +1553,10 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Each entry changes one host and leaves the others alone; `null` removes the host. */
   sourceControlHosts: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(SourceControlHostPatch)),
+  ),
+  /** Each entry switches one kind of host and leaves the others alone. */
+  offeredSourceControlProviders: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.Boolean),
   ),
   /** Each entry replaces one model's rates; `null` restores automatic pricing. */
   usagePriceOverrides: Schema.optionalKey(

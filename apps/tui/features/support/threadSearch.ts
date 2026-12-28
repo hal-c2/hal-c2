@@ -13,6 +13,8 @@ export interface FindWorld extends ThreadWorld {
   asked?: unknown[];
   /** The host's waits (typing, counting again), which `pass` ends. */
   waits?: Set<() => void>;
+  /** How the scenario searches what it opened, when that is not the thread. */
+  search?: (ctx: World, text: string) => Promise<void>;
 }
 
 const LINK = /\[([^\]]*)\]\([^)]*\)/g;
