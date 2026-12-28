@@ -2922,6 +2922,13 @@ function toolMark(entry: WorkLogEntry): string {
   return [glyph, word].filter((part) => part !== null).join(" ");
 }
 
+/** The start of a text without its line breaks; no more of a long one is read than a row can show. */
+const onOneRow = (text: string, width: number) =>
+  text
+    .trimStart()
+    .slice(0, width * 4)
+    .replace(/\s*\n\s*/g, " ");
+
 /** icon · label · status glyph · muted preview (port of ToolRow). */
 function toolRow(
   entry: WorkLogEntry,
@@ -2950,9 +2957,12 @@ function toolRow(
               : palette.faint,
       }),
     preview !== null &&
-      chunk(`  ${clip(preview, Math.max(8, width - label.length - mark.length - 8))}`, {
-        fg: palette.dim,
-      }),
+      chunk(
+        `  ${clip(onOneRow(preview, width), Math.max(8, width - label.length - mark.length - 8))}`,
+        {
+          fg: palette.dim,
+        },
+      ),
   );
 }
 

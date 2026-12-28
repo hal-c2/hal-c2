@@ -1,4 +1,4 @@
-// What a click in the timeline, or a Stop from the prompt, leaves the user with.
+// What the timeline's rows say, and what a click on one or a Stop leaves the user with.
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { composer } from "../../features/support/steps/composer.steps.ts";
@@ -88,6 +88,16 @@ describe("a failed command's row", () => {
       expect(said).toContain(input.replaceAll(" ", ""));
     },
   );
+});
+
+describe("a live thought's row", () => {
+  it("says the start of the thought on one row, line breaks or not", async () => {
+    const ctx = world();
+    await startRun(ctx);
+    const text = "Read the cart.\n\nThen the tax.";
+    await addItem(ctx, "reasoning", { text, status: "running", streaming: true });
+    expect(await snapshot(ctx)).toContain("Read the cart. Then the tax.");
+  });
 });
 
 describe("Stop on work the turn left running", () => {
