@@ -2,6 +2,7 @@ defmodule HalC2.AgentSessionsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{AgentSessions, StreamState}
+  alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
   @claude_session "0b8f5c1e-4a7d-4c2b-9e1f-2d3c4b5a6f70"
@@ -164,6 +165,7 @@ defmodule HalC2.AgentSessionsTest do
     codex = thread("import:codex:codex-s1")
     assert texts(codex) == [{"user", "Add tests"}, {"assistant", "Added."}]
     assert %{"modelSelection" => %{"model" => "gpt-x"}} = thread_entity(codex)
+    assert %{"modelSelection" => %{"model" => "claude-x"}} = thread_entity(claude)
 
     # Importing again finds the threads already there, and creates none.
     assert {:ok, %{"importedCount" => 2, "createdCount" => 0, "skippedCount" => 0}} =
@@ -174,6 +176,61 @@ defmodule HalC2.AgentSessionsTest do
 
     assert {:error, %{"_tag" => "AgentSessionImportProjectNotFoundError"}} =
              AgentSessions.import_project(%{"projectId" => "p9"})
+  end
+
+  describe "a Claude session that names no model" do
+    setup %{app: app, tmp_dir: dir} do
+      claude = Path.join(dir, "fake-claude")
+      File.write!(claude, "#!/bin/sh\necho '2.1.353 (Claude Code)'\n")
+      File.chmod!(claude, 0o755)
+      World.put_app_env(:claude_command, [claude])
+      World.reset_provider_caches()
+      on_exit(&World.reset_provider_caches/0)
+      on_exit(&HalC2.ModelManifest.forget/0)
+      start_supervised!(HalC2.Settings)
+
+      # Claude Code's own local error is no model's answer.
+      jsonl(Path.join([dir, "claude", "projects", "-work-app", "#{@claude_session}.jsonl"]), [
+        %{
+          "type" => "user",
+          "cwd" => app,
+          "sessionId" => @claude_session,
+          "timestamp" => "2026-09-20T10:00:00.000Z",
+          "message" => %{"role" => "user", "content" => "Fix the login bug"}
+        },
+        %{
+          "type" => "assistant",
+          "timestamp" => "2026-09-20T10:01:00.000Z",
+          "message" => %{
+            "model" => "<synthetic>",
+            "content" => [%{"type" => "text", "text" => "API Error"}]
+          }
+        }
+      ])
+
+      :ok
+    end
+
+    for {what, change, model} <- [
+          {"is older than the default", quote(do: & &1), "claude-opus-5-5"},
+          {"has no catalog", quote(do: fn _claude -> nil end), "opus"},
+          {"has a catalog with no default", quote(do: &Map.delete(&1, "defaults")),
+           "claude-opus-5-5"}
+        ] do
+      test "is imported on one its Claude can run when that #{what}", %{app: app} do
+        bundled = HalC2.ModelManifest.bundled()
+        changed = update_in(bundled, ["providers", "claudeAgent"], unquote(change))
+        World.put_app_env(:model_manifest_bundled, changed)
+        HalC2.ModelManifest.forget()
+
+        create = %{"type" => "project.create", "projectId" => "p1", "workspaceRoot" => app}
+        {:ok, _} = HalC2.Projects.mutate(create)
+        {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+        assert %{"modelSelection" => %{"model" => unquote(model)}} =
+                 thread_entity(thread("import:claudeAgent:#{@claude_session}"))
+      end
+    end
   end
 
   test "a home and Downloads behind links are still left out of a scan", %{tmp_dir: dir, app: app} do

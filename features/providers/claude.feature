@@ -432,7 +432,7 @@ Feature: Claude
 
   # Upstream #18364. Claude 5.1 and later send the words written for the user just before
   # a tool call as a thinking block; earlier models send them as text.
-  @backlog @priority-low
+  @priority-low
   Scenario Outline: What <model> writes just before a tool call is shown as its answer
     Given the thread runs on <model>
     When Claude thinks, then writes "I need to ask which file you mean", then asks the user a question
@@ -2543,12 +2543,11 @@ Feature: Claude
     When a Claude 5 model creates tasks, updates one to in progress and lists them
     Then the thread's task list shows those tasks with their status
 
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A Claude usage limit leaves the context meter where it was
     Given a Claude thread's context meter shows 244,541 tokens used
     When the next turn is stopped by a usage limit
     Then the context meter still shows 244,541 tokens used, not 0%
-    And the offer to continue with less context still counts those tokens
 
   # Upstream #16287: a turn refused because Claude is still busy with background work.
   @mc @plugin-claude

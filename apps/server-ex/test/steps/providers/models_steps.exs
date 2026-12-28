@@ -298,8 +298,8 @@ defmodule HalC2.Steps.Providers.Models do
 
   step "the MC uses its bundled model manifest", context do
     assert HalC2.ModelManifest.current() == HalC2.ModelManifest.bundled()
-    # A Claude Code that lists no models, at the version that added Sonnet 5.5.
-    World.fake_providers(context, claude_version: "2.1.284")
+    # A Claude Code that lists no models, at the version that added Opus and Sonnet 5.6.
+    World.fake_providers(context, claude_version: "2.1.354")
   end
 
   step "the MC has read Claude's model list", context do

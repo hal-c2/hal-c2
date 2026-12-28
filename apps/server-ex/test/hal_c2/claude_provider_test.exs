@@ -274,7 +274,6 @@ defmodule HalC2.ClaudeProviderTest do
     # Gated on a newer CLI than the fake's 2.1.0.
     refute "claude-opus-5-5" in manifest
     assert Provider.too_old("claude-opus-5-5") =~ "Claude Code v2.1.0 is too old"
-    assert %{model: "claude-opus-5[1m]"} = Provider.launch("opus", %{})
 
     # A CLI that answers without models (one too old to list them).
     :ok = Provider.load()
@@ -288,6 +287,119 @@ defmodule HalC2.ClaudeProviderTest do
     System.delete_env("FAKE_CLAUDE_MODELS")
     :ok = Provider.load()
     assert Enum.map(models(), & &1["slug"]) == manifest
+  end
+
+  test "without Claude Code's list, a short name runs the newest of its family the CLI can" do
+    on_exit(fn -> System.delete_env("FAKE_CLAUDE_VERSION") end)
+
+    for {version, runs} <- [
+          {"2.1.354", ~w(claude-opus-5-6 claude-sonnet-5-6 claude-fable-5-2 claude-haiku-5-5)},
+          {"2.1.353", ~w(claude-opus-5-5 claude-sonnet-5-5 claude-fable-5-2 claude-haiku-5-5)},
+          # What these versions ran before the short names moved on from 5.
+          {"2.1.257", ~w(claude-opus-5 claude-sonnet-5 claude-fable-5-1 claude-haiku-4-5)}
+        ] do
+      reset()
+      System.put_env("FAKE_CLAUDE_VERSION", version)
+      names = ~w(opus sonnet fable haiku)
+
+      for {name, slug} <- Enum.zip(names, runs) do
+        assert Provider.launch(name, %{}).model |> String.replace("[1m]", "") == slug
+        assert Provider.too_old(name) == nil
+        assert name in model(slug)["aliases"]
+      end
+
+      # Each short name is one model's, and a new thread has a default to start on.
+      aliases = Enum.flat_map(models(), & &1["aliases"])
+      assert Enum.sort(aliases -- (aliases -- names)) == Enum.sort(names)
+      assert [%{"slug" => slug}] = Enum.filter(models(), & &1["isDefault"])
+      assert slug == hd(runs)
+    end
+
+    # A model named in full is still refused, not swapped for an older one.
+    assert Provider.too_old("claude-opus-5-6") =~ "too old for Claude Opus 5.6"
+    assert Provider.launch("claude-opus-5-6", %{}).model == "claude-opus-5-6[1m]"
+  end
+
+  describe "the model of a thread that names none" do
+    setup do
+      on_exit(fn -> System.delete_env("FAKE_CLAUDE_VERSION") end)
+    end
+
+    # The list marks the same model, so a new thread and an import start alike.
+    defp default_on(version) do
+      reset()
+      System.put_env("FAKE_CLAUDE_VERSION", version)
+      slug = Provider.default_model("claudeAgent")
+      assert [^slug] = for(%{"isDefault" => true} = m <- models(), do: m["slug"])
+      slug
+    end
+
+    test "is the catalog's default, or an older one the CLI can run" do
+      assert default_on("2.1.354") == "claude-opus-5-6"
+      assert default_on("2.1.353") == "claude-opus-5-5"
+      assert default_on("2.1.100") == "claude-opus-4-6"
+    end
+
+    test "is one the CLI can run when it is too old for all of the default's family" do
+      only_new = &(&1["slug"] =~ "opus" and &1["slug"] != "claude-opus-5-6")
+      manifest(&update_in(&1, ["models"], fn models -> Enum.reject(models, only_new) end))
+      assert default_on("2.1.293") == "claude-fable-5-1"
+      assert default_on("2.1.100") == "claude-sonnet-5"
+    end
+
+    test "is the first one the CLI can run when the catalog names no default" do
+      manifest(&Map.delete(&1, "defaults"))
+      assert default_on("2.1.354") == "claude-opus-5-6"
+      assert default_on("2.1.330") == "claude-opus-5-5"
+    end
+
+    test "is this release's when the fetched manifest leaves Claude out" do
+      without =
+        update_in(HalC2.ModelManifest.bundled()["providers"], &Map.delete(&1, "claudeAgent"))
+
+      HalC2.PersistentTerm.put({HalC2.ModelManifest, :manifest}, without)
+      on_exit(&HalC2.ModelManifest.forget/0)
+      assert default_on("2.1.353") == "claude-opus-5-5"
+    end
+
+    test "is a short name Claude Code knows when there is no catalog at all" do
+      manifest(fn _claude -> nil end)
+      assert models() == []
+      assert Provider.default_model("claudeAgent") == "opus"
+      assert Provider.launch("opus", %{}).model == "opus"
+    end
+
+    defp manifest(fun) do
+      bundled = update_in(HalC2.ModelManifest.bundled(), ["providers", "claudeAgent"], fun)
+      HalC2.Test.Mc.World.put_app_env(:model_manifest_bundled, bundled)
+      HalC2.ModelManifest.forget()
+      on_exit(&HalC2.ModelManifest.forget/0)
+    end
+  end
+
+  test "behind a custom endpoint, a short name hides only the model Claude Code runs for it" do
+    System.put_env("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317")
+    System.put_env("FAKE_CLAUDE_VERSION", "2.1.354")
+
+    on_exit(fn ->
+      System.delete_env("ANTHROPIC_BASE_URL")
+      System.delete_env("FAKE_CLAUDE_VERSION")
+    end)
+
+    for {resolved, hidden, shown} <- [
+          {"claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-6"},
+          {"claude-opus-5-5-20261107", "claude-opus-5-5", "claude-opus-5-6"},
+          {"claude-opus-5-6[1m]", "claude-opus-5-6", "claude-opus-5-5"},
+          {"my-opus", "my-opus", "claude-opus-5-6"}
+        ] do
+      reports([%{"value" => "opus", "displayName" => "Opus", "resolvedModel" => resolved}])
+      :ok = Provider.load()
+      refute model(hidden)
+      assert model(shown)
+      # The short name stays the listed row's.
+      assert [%{"slug" => "opus"}] =
+               Enum.filter(models(), &("opus" in [&1["slug"] | &1["aliases"]]))
+    end
   end
 
   test "a read that fails keeps the list read before", %{tmp_dir: dir} do
@@ -782,6 +894,27 @@ defmodule HalC2.ClaudeProviderTest do
              model("opus")
 
     assert "effort" in descriptor_ids(model("claude-opus-5-5-high"))
+  end
+
+  test "a date hides only the model the catalog knows it for" do
+    start_supervised!(HalC2.Plugins.ProviderRoutes)
+    :ok = HalC2.Plugins.ProviderRoutes.mark_active("proxy")
+    served = for slug <- ~w(relay-1 claude-opus-4-6), do: %{"slug" => slug, "name" => slug}
+
+    {:ok, _} =
+      HalC2.Plugins.ProviderRoutes.put_models("proxy", %{
+        "claudeAgent" => %{"models" => served, "env" => %{}}
+      })
+
+    for {resolved, shown} <- [
+          {"relay-1-20261228", ~w(relay relay-1 claude-opus-4-6)},
+          {"relay-1", ~w(relay claude-opus-4-6)},
+          {"claude-opus-4-6-20261228", ~w(relay relay-1)}
+        ] do
+      reports([%{"value" => "relay", "displayName" => "Relay", "resolvedModel" => resolved}])
+      :ok = Provider.load()
+      assert Enum.map(models(), & &1["slug"]) == shown
+    end
   end
 
   test "custom-endpoint instance merges missing manifest models and keeps effort/fastMode launch parity",

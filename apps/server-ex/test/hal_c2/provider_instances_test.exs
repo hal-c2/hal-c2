@@ -398,11 +398,17 @@ defmodule HalC2.ProviderInstancesTest do
            do: log |> String.split() |> Enum.uniq() |> Enum.sort()
     end
 
+    switch = fn on? ->
+      {:ok, _} = Settings.update(&put_in(&1, ["providerInstances", "work", "enabled"], on?))
+    end
+
+    switch.(true)
     Provider.load("work")
     File.rm!(starts)
+    switch.(false)
     assert check.() == {:error, :enoent}
 
-    # It was checked before the check passed it over, which says nothing by now.
+    # It was checked before it was turned off, which says nothing by now.
     on = %{
       "p" => %{
         "providerInstances" => %{"work" => %{"enabled" => true}, "home" => %{"enabled" => true}}
