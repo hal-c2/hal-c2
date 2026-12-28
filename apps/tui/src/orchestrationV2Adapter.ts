@@ -1359,7 +1359,6 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const runStop = runStopOf(projection);
   const awaitedSubagents = awaitedSubagentsOf(projection);
   const runtime = deriveThreadRuntime(settled);
-  // The run Send now names (the session's active turn), so the label and the skip agree.
   // The compaction's own row says it was stopped; the stop's rows would only repeat it.
   const stoppedCompactions = new Set<string>(
     projection.visibleTurnItems.flatMap(({ item }) =>
@@ -1374,6 +1373,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : [],
     ),
   );
+  // The run Send now names (the session's active turn), so the label and the skip agree.
   const compacting = compactsRun(
     projection.runs.find((run) => run.id === runtime?.activeRunId),
     projection.messages,
