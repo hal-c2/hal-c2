@@ -147,7 +147,7 @@ Feature: Updating the server, the desktop app and providers
       And the update ends as complete
 
     # Upstream #18980: a server update keeps running when the client that asked disconnects.
-    @backlog @mc
+    @mc
     Scenario: A server update keeps going when the client that started it disconnects
       Given the user started updating a remote server
       When the client disconnects while the update downloads
@@ -195,7 +195,7 @@ Feature: Updating the server, the desktop app and providers
 
     # Owner of "Update all"; settings/connections.feature holds the Connections entry point
     # and version line, connections/ cross-references here.
-    @shared @backlog-tui
+    @shared
     Scenario: Updating every machine confirms desktop hosts first
       Given "laptop" is hosted by the desktop app and "server" is a service
       When the user updates all machines
@@ -382,7 +382,9 @@ Feature: Updating the server, the desktop app and providers
 
     # A server another client serves is called over its own link, so that
     # link's session decides whether it can be updated, not only this one's.
-    @shared @backlog-tui
+    # Not the TUI: it reaches every machine over its one MC connection, so it never holds
+    # a second link, and its own session's missing scopes are the scenario above.
+    @desktop @mobile
     Scenario Outline: A server reached over a link missing <scope> says why it cannot update
       Given "server" is behind the app
       And another machine "workstation" is behind the app and its link's session is missing <scope>
@@ -419,7 +421,7 @@ Feature: Updating the server, the desktop app and providers
       Then "server" settles as up to date without sending another update command to it
 
     # Upstream #33896: a transient HTTP 504 while downloading server checksums or the runtime archive aborted the update immediately.
-    @backlog @mc
+    @mc
     Scenario: Server self-updates retry transient download failures
       Given the release host returns a transient gateway timeout once while fetching checksums or the runtime archive
       When a server self-update runs
@@ -1325,7 +1327,7 @@ Feature: Updating the server, the desktop app and providers
       When the MC would check provider versions
       Then no version check is made
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Provider update checks also gate the model catalog
       Given the user turned off provider update checks
       When the user refreshes provider status

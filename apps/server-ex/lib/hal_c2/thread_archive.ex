@@ -91,7 +91,9 @@ defmodule HalC2.ThreadArchive do
       # not at all, so the copy neither waits nor says that it is tried again.
       seq = state.seq
       {withdrawn, _run} = ContinuationRetry.withdrawn(state)
-      state = StreamState.with_changes(state, withdrawn)
+      # Nor does it show the statuses of the Pi here.
+      dropped = HalC2.Pi.ExtensionStatus.ended(state)
+      state = StreamState.with_changes(state, withdrawn ++ dropped)
 
       {:ok, state, thread,
        %{

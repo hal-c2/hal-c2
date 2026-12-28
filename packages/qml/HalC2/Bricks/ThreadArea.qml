@@ -167,7 +167,6 @@ Item {
             id: composerView
 
             Layout.fillWidth: true
-            implicitHeight: visible ? item.implicitHeight : 0
             visible: (item as Composer)?.ready ?? false
             active: threadArea.composerShown
 

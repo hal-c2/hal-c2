@@ -40,7 +40,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   require Logger
 
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Entities, NativeSubagent}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
@@ -227,8 +227,8 @@ defmodule HalC2.Orchestration.Recovery do
         do: thread_id
   end
 
-  # This MC's threads (of `rows`) whose sidebar row shows an active run, background work or
-  # a question or approval still open, but those in `except`. OpenCode asks between turns
+  # This MC's threads (of `rows`) whose sidebar row shows an active run, background work,
+  # a question or approval still open or a Pi extension's status, but those in `except`. OpenCode asks between turns
   # too, when its background work wakes it, and waits for the answer with no run active.
   defp active_threads(rows, except) do
     for {thread_id, row} <- rows,
@@ -237,7 +237,7 @@ defmodule HalC2.Orchestration.Recovery do
         # one behind it; `activityRunStatus` is the latest active run's. A row stored
         # before `runningBackgroundTasks` listed all background work as pending.
         row["status"] in @active_runs or row["activityRunStatus"] != nil or
-          is_map(row["pendingRuntimeRequest"]) or
+          is_map(row["pendingRuntimeRequest"]) or row["extensionStatuses"] == true or
           (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != [],
         do: thread_id
   end
@@ -443,7 +443,8 @@ defmodule HalC2.Orchestration.Recovery do
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         changes =
           changes(state, Entities.now(), trigger, capturing) ++
-            unsent(state) ++ note(state, thread_id, "The server")
+            unsent(state) ++
+            note(state, thread_id, "The server") ++ HalC2.Pi.ExtensionStatus.ended(state)
 
         requeued? =
           going_on(state) != [] or
@@ -580,7 +581,7 @@ defmodule HalC2.Orchestration.Recovery do
           into: MapSet.new(),
           do: id
 
-    driven = HalC2.Orchestration.NativeSubagent.driven(state)
+    driven = NativeSubagent.driven(state)
     hot = StreamState.get(state, "turn-item")
 
     resumed =
@@ -619,7 +620,7 @@ defmodule HalC2.Orchestration.Recovery do
                   state,
                   "turn-item",
                   item["id"],
-                  &Map.merge(&1, %{
+                  &Map.merge(NativeSubagent.drop_command(&1), %{
                     "status" => "interrupted",
                     "completedAt" => at,
                     "updatedAt" => at,
@@ -1079,7 +1080,7 @@ defmodule HalC2.Orchestration.Recovery do
     names =
       for %{"origin" => "provider_native", "nativeTaskId" => name} = subagent when is_binary(name) <-
             StreamState.list(state, "subagent"),
-          HalC2.Orchestration.NativeSubagent.run(subagent) == run["id"],
+          NativeSubagent.run(subagent) == run["id"],
           item = StreamState.fetch(state, "turn-item", "turn-item:subagent:#{subagent["id"]}"),
           is_map(item) and cut_off?(item),
           do: item |> work() |> Map.put("id", name) |> named()
@@ -1393,14 +1394,14 @@ defmodule HalC2.Orchestration.Recovery do
              end},
             {"subagent",
              &if(&1["origin"] == "provider_native" and &1["status"] in @active,
-               do: Map.merge(&1, Map.put(done, "updatedAt", at))
+               do: Map.merge(NativeSubagent.drop_command(&1), Map.put(done, "updatedAt", at))
              )},
             {"turn-item",
              &if(
                &1["status"] in @active and &1["nodeId"] not in delegated and
                  &1["requestId"] not in asked,
                do:
-                 Map.merge(&1, %{
+                 Map.merge(NativeSubagent.drop_command(&1), %{
                    "status" => "interrupted",
                    "completedAt" => at,
                    "updatedAt" => at,

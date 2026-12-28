@@ -65,6 +65,10 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
     context
   end
 
+  @doc "Publishes a newer catalog than this release's, for steps of other features."
+  def publish_newer(context),
+    do: context |> World.fake_providers() |> publish(JSON.encode!(newer()))
+
   defp serve(%{manifest_file: _} = context), do: context
 
   defp serve(context) do
@@ -112,6 +116,19 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
 
   step "the MC refreshes the manifest", context do
     refresh(context)
+  end
+
+  step "the MC does not fetch the newer model catalog", context do
+    refute File.exists?(context.manifest_file <> ".requests")
+    assert ModelManifest.current() == ModelManifest.bundled()
+    context
+  end
+
+  step "models that are only in the newer catalog are not offered", context do
+    {models, context} = claude_models(context)
+    assert [_ | _] = models
+    refute Enum.any?(models, &(&1["slug"] == @nova))
+    context
   end
 
   step "the newer models and defaults are offered", context do

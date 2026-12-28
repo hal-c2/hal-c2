@@ -14,6 +14,9 @@ defmodule HalC2.RedactPropTest do
   @credential_names ~w(wsTicket dpop token invite code state code_challenge code_verifier
                        client_secret password access_token refreshToken apiKey X-Signature)
 
+  @signed_paths ~w(/api/assets/ /api/upgrade/ /api/attachments/upload/ /sites/site-1/
+                   /hooks/scheduled-tasks/scheduled-task:1/ /review-proxy/)
+
   # A secret long enough that it cannot turn up in the rest of the address by chance.
   defp secret do
     let chars <-
@@ -23,15 +26,16 @@ defmodule HalC2.RedactPropTest do
   end
 
   defp address(secret) do
-    let {kind, name, host, path, sep} <-
+    let {kind, name, host, path, sep, signed} <-
           {oneof([:query, :fragment, :userinfo, :signed]), elements(@credential_names),
            elements(["127.0.0.1:3780", "mc.example", "[::1]:80"]),
-           elements(["/ws", "/pair", "/", "/oauth/callback", ""]), elements(["?", "?a=1&"])} do
+           elements(["/ws", "/pair", "/", "/oauth/callback", ""]), elements(["?", "?a=1&"]),
+           elements(@signed_paths)} do
       case kind do
         :query -> "http://#{host}#{path}#{sep}#{name}=#{secret}&keep=visible"
         :fragment -> "https://#{host}#{path}?keep=visible##{name}=#{secret}"
         :userinfo -> "wss://user:#{secret}@#{host}#{path}?keep=visible"
-        :signed -> "http://#{host}/api/assets/#{secret}?keep=visible"
+        :signed -> "http://#{host}#{signed}#{secret}?keep=visible"
       end
     end
   end

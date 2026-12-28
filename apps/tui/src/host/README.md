@@ -54,6 +54,10 @@ from `threadView.ts` (below).
 - `overlay` (null when closed): `rename` or `confirmDelete` for a thread.
 - `palette`: `open`, `query`, the filtered `commands`, highlighted `index`, and
   `submenu`, the command whose options are listed (`""` at the root).
+- `threadFind` (null when closed; `threadFind.ts`): the find bar's `count`
+  ("3/12"), its `error`, and `seq`, which empties the field when it changes.
+  The MC finds the text in the whole thread; `threadView.ts` loads and marks
+  the match it names (`findText.ts`).
 - `composer`: the prompt of the open thread or the new-thread draft (text,
   attachments, model, effort, modes, `rows`); `select` is its one open picker.
 - `newThread` (null when closed): the draft's project, workspace mode,
@@ -61,20 +65,27 @@ from `threadView.ts` (below).
   text; `composer.submit` starts the thread.
 - `paneScroll` (`{pane, seq, by}`): PgUp/PgDn for a pane that scrolls itself
   (`settings`, `diff`); the brick scrolls when `seq` changes.
-- `clock.refreshInMs`: when the list next needs a redraw (a minute, or the
-  next snooze wake); `ShellWindow` dispatches `clock.tick` then.
+- `clock.refreshInMs`: when the list next needs a redraw (a minute, the next
+  snooze wake, or a second while a row on screen counts seconds);
+  `ShellWindow` dispatches `clock.tick` then.
+
+A thread's state has one source, `resolveThreadStatus` in `src/theme.ts`: its
+row, its project and the open thread read it there. What the user has seen is
+the MC's `lastVisitedAt`, told by `visits.ts`, so Done, Failed and Woke clear
+on every device.
 
 Actions, by area (payloads use `key` / `projectKey` from `sidebarState.ts`):
 
-| Area        | Actions                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all; `{projectKeys}` for several), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project) |
-| Thread rows | `thread.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop`                                 |
-| Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`                                                                                                                                                                                                                              |
-| Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                                                                              |
-| New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                                                 |
-| Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                                                       |
-| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                                                                                   |
+| Area        | Actions                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all; `{projectKeys}` for several), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project)            |
+| Thread rows | `thread.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.wokeDismiss`, `thread.markUnread`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop` |
+| Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`                                                                                                                                                                                                                                         |
+| Find        | `thread.find.open`, `thread.find.type {text}`, `thread.find.next/previous`, `thread.find.close`, `thread.title.menu` (the open thread's menu, with Find in thread first)                                                                                                                                                                                                                              |
+| Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                                                                                         |
+| New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                                                            |
+| Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                                                                  |
+| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                                                                                              |
 
 The palette (`paletteState.ts`) lists the composer's commands (new thread,
 plan mode, workspace, model, effort, access, editor, "Implement plan"), then
@@ -145,6 +156,9 @@ user dismisses it for that version (`update.notice.dismiss`;
 `HostOptions.dismissedUpdates` keeps the dismissals). The host also tells the
 MC what is on screen (`clientActivity.ts`, `server.reportClientActivity` for
 the open thread and its checkout), renewed every 30 seconds.
+
+`composer.childRequest` (null when there is none) says that a subagent of the
+open thread waits on the user; its button opens that subagent (`thread.open`).
 
 `composer.fallback` (null when there is none) says that a new thread starts on
 its project's fallback model, as the project row's `newThreadFallback` tells it.

@@ -38,7 +38,7 @@ const AGENTS: [&str; 2] = ["agent-1", "agent-2"];
 const STAMP: &str = "2026-09-23T10:00:00Z";
 
 fn settled_status(status: &str) -> bool {
-    matches!(status, "completed" | "failed" | "interrupted")
+    matches!(status, "completed" | "failed" | "interrupted" | "cancelled")
 }
 
 /// One of `values`, by a generated index.
@@ -268,6 +268,8 @@ struct Run {
     /// A queued run held for the user, numbered above the run that passed
     /// it.
     held: bool,
+    /// Whether it has a start time.
+    started: bool,
     /// The model the provider reported running it on; every run is picked
     /// as `opus`.
     applied: String,
@@ -297,6 +299,8 @@ struct Item {
     /// The message that started its run: the user's, or one the MC sent
     /// the agent for itself, a notification.
     opener: bool,
+    /// A message that waited in the queue (`inputIntent == "queued_turn"`).
+    queued: bool,
     /// A user_message a thread stored before the MC recorded those as
     /// notifications: "envelope", a delegated task's result as the agent
     /// reads it (its text is the task's title), or "wake", the provider
@@ -408,6 +412,9 @@ fn run_json(run: &Run) -> Json {
     if run.held {
         entity["queueHeld"] = json!(true);
     }
+    if run.started {
+        entity["startedAt"] = json!(STAMP);
+    }
     if !run.applied.is_empty() {
         entity["appliedModel"] = json!(run.applied);
     }
@@ -438,6 +445,9 @@ fn item_json(item: &Item) -> Json {
         entity["text"] = json!(item.text);
     } else {
         entity[field(&item.kind)] = json!(item.text);
+    }
+    if item.queued {
+        entity["inputIntent"] = json!("queued_turn");
     }
     if item.preparing {
         entity["input"] = json!("Preparing workspace");
@@ -580,8 +590,13 @@ fn project(model: &Model) -> Vec<Row> {
         .items
         .values()
         .filter(|item| {
-            let status = &thread.run(&item.run).status;
+            let run = thread.run(&item.run);
+            let status = &run.status;
             if status == "rolled_back" {
+                return false;
+            }
+            // Cancelled before it started: its message never reached the agent.
+            if status == "cancelled" && !run.started && item.queued {
                 return false;
             }
             if model.phone {
@@ -1219,8 +1234,12 @@ enum Action {
     /// The user resumes the queue and a held run starts: it takes the
     /// ordinal after every run that left the queue (a renumber patch on a
     /// live run), its hold clears, the runs still waiting move up behind it,
-    /// and its message appears.
-    ResumeHeld(usize),
+    /// and its message appears. `stamped`: with its start time, which else
+    /// comes later, or never (its workspace was still being prepared).
+    ResumeHeld { run: usize, stamped: bool },
+    /// The start time of a run that left the queue without one, whatever
+    /// became of the run since.
+    Started(usize),
     /// The agent starts a reply, a call, a plan, a subagent or an error in
     /// a running turn.
     AddItem {
@@ -1289,7 +1308,9 @@ fn action() -> impl Strategy<Value = Action> {
         .prop_map(Action::StartRun),
         1 => Just(Action::Hold),
         1 => any::<usize>().prop_map(Action::CancelHeld),
-        1 => any::<usize>().prop_map(Action::ResumeHeld),
+        1 => (any::<usize>(), any::<bool>())
+            .prop_map(|(run, stamped)| Action::ResumeHeld { run, stamped }),
+        1 => any::<usize>().prop_map(Action::Started),
         2 => (
             any::<usize>(),
             prop_oneof![
@@ -1313,7 +1334,12 @@ fn action() -> impl Strategy<Value = Action> {
         1 => any::<usize>().prop_map(Action::DeleteItem),
         2 => (
             any::<usize>(),
-            prop_oneof![Just("completed"), Just("failed"), Just("interrupted")],
+            prop_oneof![
+                Just("completed"),
+                Just("failed"),
+                Just("interrupted"),
+                Just("cancelled"),
+            ],
             prop_oneof![4 => Just(true), 1 => Just(false)],
             any::<bool>(),
         )
@@ -1355,6 +1381,7 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
                 ordinal: start_ordinal(model),
                 status: "running".into(),
                 held: false,
+                started: true,
                 ..Run::default()
             };
             model.mc.runs.insert(run.id.clone(), run.clone());
@@ -1426,7 +1453,7 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             );
             commit(model, vec![e]);
         }
-        Action::ResumeHeld(run) => {
+        Action::ResumeHeld { run, stamped } => {
             let run = pick(&held_waiting(model), *run)?;
             if model.mc.items.len() >= MAX_ITEMS {
                 return None;
@@ -1436,13 +1463,12 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             started.ordinal = ordinal;
             started.status = "running".into();
             started.held = false;
-            let mut events = vec![event(
-                model,
-                "run",
-                &run,
-                json!({"s": {"ordinal": ordinal, "status": "running", "queueHeld": false}}),
-                "",
-            )];
+            started.started = *stamped;
+            let mut set = json!({"ordinal": ordinal, "status": "running", "queueHeld": false});
+            if *stamped {
+                set["startedAt"] = json!(STAMP);
+            }
+            let mut events = vec![event(model, "run", &run, json!({"s": set}), "")];
             events.extend(renumber_waiting(model, ordinal));
             model.ordinal += 1;
             let message = Item {
@@ -1453,6 +1479,7 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
                 text: "ask".into(),
                 status: "completed".into(),
                 opener: true,
+                queued: true,
                 ..Item::default()
             };
             model.mc.items.insert(message.id.clone(), message.clone());
@@ -1465,6 +1492,21 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             );
             events.push(e);
             commit(model, events);
+        }
+        Action::Started(run) => {
+            // A run still waiting in the queue, and one rewound before it
+            // ever ran, never gets one.
+            let late: Vec<String> = model
+                .mc
+                .runs
+                .values()
+                .filter(|r| !r.started && !r.held && r.status != "rolled_back")
+                .map(|r| r.id.clone())
+                .collect();
+            let run = pick(&late, *run)?;
+            model.mc.runs.get_mut(&run).unwrap().started = true;
+            let e = event(model, "run", &run, json!({"s": {"startedAt": STAMP}}), "");
+            commit(model, vec![e]);
         }
         Action::AddItem {
             run,
@@ -1607,11 +1649,13 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             commit(model, events);
         }
         Action::RollBack(run) => {
+            // A held message the user cancelled counts as settled, but it
+            // left no turn to rewind past.
             let settled: Vec<String> = model
                 .mc
                 .runs
                 .values()
-                .filter(|r| settled_status(&r.status))
+                .filter(|r| settled_status(&r.status) && !r.held)
                 .map(|r| r.id.clone())
                 .collect();
             let run = pick(&settled, *run)?;
@@ -1627,12 +1671,13 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
         }
         Action::Applied { run, model: name } => {
             // Claude reports at init and again on later messages, running or
-            // settled; a report of the model it already has is not sent.
+            // settled; a report of the model it already has is not sent. A
+            // held message the user cancelled never reached a provider.
             let runs: Vec<String> = model
                 .mc
                 .runs
                 .values()
-                .filter(|r| r.status == "running" || settled_status(&r.status))
+                .filter(|r| r.status == "running" || (settled_status(&r.status) && !r.held))
                 .map(|r| r.id.clone())
                 .collect();
             let run = pick(&runs, *run)?;
@@ -1670,7 +1715,8 @@ fn step(model: &mut Model, sut: &mut Sut, action: &Action) -> Result<bool, TestC
         Action::StartRun(_)
         | Action::Hold
         | Action::CancelHeld(_)
-        | Action::ResumeHeld(_)
+        | Action::ResumeHeld { .. }
+        | Action::Started(_)
         | Action::AddItem { .. }
         | Action::Delta { .. }
         | Action::Finish { .. }

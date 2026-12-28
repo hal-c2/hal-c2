@@ -77,6 +77,8 @@ export interface PaletteContext {
   readonly running: boolean;
   /** There is a turn to stop: what the footer's Stop button goes by. */
   readonly stoppable: boolean;
+  /** The subagent's thread that waits on the user, when one of the selected thread's does. */
+  readonly childRequestKey?: string | null | undefined;
   /** A queued message is open for editing in the prompt. */
   readonly editingQueued: boolean;
   /** A message waits in the selected thread's queue. */
@@ -85,6 +87,8 @@ export interface PaletteContext {
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** The connection was lost and is being retried. */
+  readonly reconnecting: boolean;
   /** The host a sandbox refusal notice offers to allow, if one does. */
   readonly allowableHost?: string | false | undefined;
   /** The default a fallback notice offers to use after all, by name, if one shows. */
@@ -218,6 +222,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "plan.implement",
     });
   }
+  if (context.childRequestKey) {
+    list.push({
+      id: "child-request",
+      title: "Open the subagent's request",
+      keywords: "approval question answer needs review",
+      action: "thread.open",
+      payload: { key: context.childRequestKey },
+    });
+  }
   // The one way to it from the keyboard that leaves a queued edit and the draft alone.
   if (context.stoppable) {
     list.push({
@@ -295,6 +308,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       keyOf: "composer.run.resume",
       keywords: "stopped turn continue run",
       action: "composer.run.resume",
+    });
+  }
+  if (context.reconnecting) {
+    list.push({
+      id: "connection-retry",
+      title: "Retry now",
+      keyOf: "connection.retry",
+      keywords: "reconnect connection offline server",
+      action: "connection.retry",
     });
   }
   if (context.fallbackFor) {

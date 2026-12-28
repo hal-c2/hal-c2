@@ -67,6 +67,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`interrupt ${threadId}`);
       return Promise.resolve();
     },
+    searchThread: (input: { readonly threadId: string; readonly query: string }) => {
+      calls.push(`searchThread ${input.threadId} ${input.query}`);
+      return Promise.resolve({ totalMatches: 0 });
+    },
     getServerConfig: () => {
       calls.push("getServerConfig");
       return Promise.resolve({ availableEditors: [], environment: { capabilities } });
@@ -74,6 +78,10 @@ function machine(name: string, status?: () => ClusterStatus) {
     listRefs: (cwd: string) => {
       calls.push(`listRefs ${cwd}`);
       return Promise.resolve([]);
+    },
+    followRefs: (cwd: string) => {
+      calls.push(`followRefs ${cwd}`);
+      return () => {};
     },
     subscribeProjectClones: (_cwd: string, onClones: (clones: ReadonlyArray<unknown>) => void) => {
       onClones([{ projectId: "p1", phase: "running" }]);
@@ -234,15 +242,18 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   uploadToMc: "goes to the address an MC signed",
   subscribeSpacePresence: "the MC this client is paired with serves the Spaces it shows",
   mcCall: NAMES_ITS_MACHINE,
+  mcRead: NAMES_ITS_MACHINE,
   subscribeScheduledTasks: NAMES_ITS_MACHINE,
   subscribeMcStream: NAMES_ITS_MACHINE,
   subscribeStoreSpace: NAMES_ITS_MACHINE,
+  readCapabilities: NAMES_ITS_MACHINE,
   subscribePlugins: NAMES_ITS_MACHINE,
   subscribePluginTopic: NAMES_ITS_MACHINE,
   lookupRepository: ADDS_HERE,
   cloneRepository: ADDS_HERE,
   createProject: ADDS_HERE,
   subscribeConnection: PAIRED_MC,
+  retryNow: PAIRED_MC,
   subscribeCluster: PAIRED_MC,
   clusterInvite: PAIRED_MC,
   clusterUpdate: PAIRED_MC,
@@ -473,8 +484,11 @@ describe("makeClusterClient", () => {
 
     await client.interrupt("beta" as Parameters<TuiClient["interrupt"]>[0]);
     await client.interrupt("alpha" as Parameters<TuiClient["interrupt"]>[0]);
+    await client.searchThread({ threadId: "beta", query: "cart" } as Parameters<
+      TuiClient["searchThread"]
+    >[0]);
 
-    expect(desktop.calls).toEqual(["interrupt beta"]);
+    expect(desktop.calls).toEqual(["interrupt beta", "searchThread beta cart"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
   });
 

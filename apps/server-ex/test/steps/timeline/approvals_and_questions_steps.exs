@@ -45,12 +45,26 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
     respond(context, "acceptAlways")
   end
 
-  step "Codex is told to allow it for the rest of the session", context do
-    assert [%{"result" => %{"decision" => "acceptForSession"}}] =
-             World.codex_requests(context, "response")
-             |> Enum.filter(&(&1["id"] == "approval-1"))
+  step "Codex is told to allow it once, and HAL-C2 allows the next one", context do
+    accept = %{"id" => "approval-1", "result" => %{"decision" => "accept"}}
+    assert [^accept] = codex_answers(context)
 
+    title = World.current(context)
+    {{:ok, _}, context} = World.send_message(context, title, "approve run: npm test")
+    run_id = World.run_for(context, title, "approve run: npm test")["id"]
+
+    World.await_thread(context, title, fn state ->
+      assert [_only_the_first] = StreamState.list(state, "runtime-request")
+      StreamState.get(state, "run")[run_id]["status"] == "completed"
+    end)
+
+    assert [^accept, ^accept] = codex_answers(context)
     context
+  end
+
+  defp codex_answers(context) do
+    for %{"id" => "approval-1"} = answer <- World.codex_requests(context, "response"),
+        do: Map.take(answer, ["id", "result"])
   end
 
   step "an ACP agent such as OpenCode or Cursor is told to allow it always, or once if always is not offered",
@@ -264,11 +278,9 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
 
   # One run waits on a question and an approval at once ("ask and approve"). Its Codex
   # takes a stop and never ends the turn (FAKE_CODEX_IGNORE_INTERRUPT, read as the
-  # thread's own app-server starts), so the runtime settles the turn as interrupted
-  # after `:codex_interrupt_deadline_ms`.
+  # thread's own app-server starts), so the run stays open for a Force stop.
   step "a stalled run is waiting for approval or an answer", context do
     World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
-    World.put_app_env(:codex_interrupt_deadline_ms, 200)
     title = "Stalled thread"
 
     context =
@@ -309,12 +321,13 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
                "stopDelegated" => true
              })
 
-    # Codex took the stop and never ended the turn: the runtime settled it.
-    World.await_thread(
-      context,
-      title,
-      &(StreamState.get(&1, "run")[context.running]["status"] == "interrupted")
-    )
+    # Codex took the stop and never ends the turn: its run goes on.
+    state =
+      World.await_thread(context, title, fn state ->
+        state |> StreamState.list("runtime-request") |> Enum.all?(&(&1["status"] == "cancelled"))
+      end)
+
+    assert StreamState.get(state, "run")[context.running]["completedAt"] == nil
 
     assert [_] = World.codex_requests(context, "turn/interrupt")
     context

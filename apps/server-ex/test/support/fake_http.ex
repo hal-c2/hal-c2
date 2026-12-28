@@ -10,13 +10,17 @@ defmodule HalC2.Test.FakeHttp do
 
   import Plug.Conn
 
-  @doc "Starts the service under the test supervisor; returns `{base_url, server}`."
-  def start(routes) do
+  @doc """
+  Starts the service under the test supervisor, on a free loopback port unless `listen`
+  gives an `:ip` and `:port`; returns `{base_url, server}`.
+  """
+  def start(routes, listen \\ []) do
     {:ok, log} = Agent.start_link(fn -> [] end)
 
     server =
       ExUnit.Callbacks.start_supervised!(
-        {Bandit, plug: {__MODULE__, {routes, log}}, port: 0, ip: :loopback},
+        {Bandit,
+         Keyword.merge([plug: {__MODULE__, {routes, log}}, port: 0, ip: :loopback], listen)},
         id: make_ref()
       )
 

@@ -55,13 +55,15 @@ export function serverIsBehind(appVersion: string | null, serverVersion: string 
 export const manualUpdateCommand = (targetVersion: string): string => `npx hal-c2@${targetVersion}`;
 
 /** How a server behind this app can be brought up to it. */
-export type UpdatePath = "update" | "desktop" | "desktop-manual" | "command";
+export type UpdatePath = "update" | "desktop" | "desktop-manual" | "command" | "unknown";
 
+/** `unknown` until another machine has said what its server can do. */
 export function updatePath(machine: Machine): UpdatePath {
-  const selfUpdate = machine.capabilities?.serverSelfUpdate ?? null;
+  if (machine.capabilities === null) return "unknown";
+  const selfUpdate = machine.capabilities.serverSelfUpdate ?? null;
   if (selfUpdate === null) return "command";
   if (selfUpdate !== "desktop-managed") return "update";
-  return machine.capabilities?.desktopAppUpdate === true ? "desktop" : "desktop-manual";
+  return machine.capabilities.desktopAppUpdate === true ? "desktop" : "desktop-manual";
 }
 
 const noticeUsesServerUpdate = (capabilities?: Machine["capabilities"]): boolean => {
@@ -247,6 +249,14 @@ interface ProviderUpdate {
 
 type Outcome =
   | { readonly kind: "running" }
+  /** The server took the update; `from` is the version it still tells until it is back. */
+  | {
+      readonly kind: "restarting";
+      readonly from: string | null;
+      readonly target: string;
+      /** It went away since, so it is back once it is online again. */
+      readonly left: boolean;
+    }
   | { readonly kind: "done"; readonly text: string; readonly ok: boolean };
 
 const providerName = (provider: WireProvider) => provider.displayName ?? provider.driver;
@@ -336,6 +346,81 @@ export function updatesSection(
       });
   };
 
+  /**
+   * Asks the other machines behind this app what their servers can do, on every read: how one
+   * updates can have changed since it last said. One that cannot say is left with the command,
+   * which needs nothing from it. Not waited on: a slow machine holds only its own row.
+   */
+  const readCapabilities = (asked: number) => {
+    for (const { id } of machines.filter(
+      (machine) => !machine.local && machine.online && behind(machine),
+    )) {
+      void host.track(
+        client
+          .readCapabilities(id)
+          .catch(() => ({}))
+          .then((said) => {
+            if (asked !== generation) return;
+            machines = machines.map((machine) =>
+              machine.id === id ? { ...machine, capabilities: said } : machine,
+            );
+            host.refresh();
+          }),
+      );
+    }
+  };
+
+  /** An update the machine took that is not over: it has yet to come back on its new version. */
+  const awaited = (machine: Machine) => {
+    const outcome = serverOutcomes.get(machine.id);
+    return outcome?.kind === "restarting" && !(outcome.left && machine.online) ? outcome : null;
+  };
+
+  /**
+   * Ends the update of every machine in `list` that tells another version than the one it
+   * left. One that came back on the version it left keeps its outcome, so a version told
+   * late still ends it, and is offered its update again meanwhile (`awaited`).
+   */
+  const settleUpdates = (list: ReadonlyArray<Machine>) => {
+    for (const machine of list) {
+      const outcome = serverOutcomes.get(machine.id);
+      if (outcome?.kind !== "restarting") continue;
+      if (!machine.online) serverOutcomes.set(machine.id, { ...outcome, left: true });
+      else if (machine.version !== null && machine.version !== outcome.from) {
+        const text = `${machine.label} was updated and reconnected on ${machine.version}.`;
+        serverOutcomes.set(machine.id, { kind: "done", ok: true, text });
+        machines = machines.map((known) => (known.id === machine.id ? machine : known));
+        host.status(text, "success");
+        options.updated();
+      }
+    }
+  };
+
+  /**
+   * This machine's restart is seen as the connection to it dropping: it is online in every
+   * list. The list is the same as before when it came back on the version it left, so
+   * `machinesChanged` would not say.
+   */
+  let stopFollowingConnection: (() => void) | null = null;
+  const followConnection = () => {
+    let dropped = false;
+    stopFollowingConnection = client.subscribeConnection((phase) => {
+      if (phase === "reconnecting") dropped = true;
+      if (phase !== "connected" || !dropped) return;
+      dropped = false;
+      void host.track(
+        host.machines().then((list) => {
+          const local = list.find((machine) => machine.local);
+          const outcome = local && serverOutcomes.get(local.id);
+          if (outcome?.kind !== "restarting") return;
+          serverOutcomes.set(local!.id, { ...outcome, left: true });
+          settleUpdates(list);
+          host.refresh();
+        }),
+      );
+    });
+  };
+
   const load = () => {
     const asked = ++generation;
     loading = true;
@@ -343,7 +428,9 @@ export function updatesSection(
     void host.track(
       host.machines().then(async (next) => {
         if (asked !== generation) return;
-        machines = next;
+        machines = [...next];
+        settleUpdates(next);
+        readCapabilities(asked);
         host.refresh();
         const lists = await Promise.all(
           next
@@ -372,6 +459,7 @@ export function updatesSection(
     if (
       appVersion === null ||
       serverOutcomes.get(machine.id)?.kind === "running" ||
+      awaited(machine) !== null ||
       serverUpdateBlocked(machine) !== null
     ) {
       return Promise.resolve();
@@ -384,16 +472,19 @@ export function updatesSection(
       }>("server.updateServer", { targetVersion: appVersion }, environmentOf(machine))
       .then(
         async (result) => {
-          // The version it answers with now is the one it came back on.
-          const now = (await host.machines().catch(() => machines)).find(
-            (candidate) => candidate.id === machine.id,
-          );
-          const version = now?.version ?? result.targetVersion ?? appVersion;
-          machines = machines.map((known) => (known.id === machine.id && now ? now : known));
-          const text = `${machine.label} was updated and reconnected on ${version}.`;
-          serverOutcomes.set(machine.id, { kind: "done", ok: true, text });
-          host.status(text, "success");
-          options.updated();
+          // The server answers before it restarts, so the update is over only once the machine
+          // tells its new version: now, or in a later read (`machinesChanged`).
+          const target = result.targetVersion ?? appVersion;
+          serverOutcomes.set(machine.id, {
+            kind: "restarting",
+            from: machine.version,
+            target,
+            left: false,
+          });
+          settleUpdates(await host.machines().catch(() => []));
+          if (serverOutcomes.get(machine.id)?.kind === "restarting") {
+            host.status(`${machine.label} took the update and is restarting on ${target}.`, "info");
+          }
           host.refresh();
         },
         (cause: unknown) => {
@@ -410,6 +501,7 @@ export function updatesSection(
       (machine) =>
         machine.online &&
         behind(machine) &&
+        awaited(machine) === null &&
         serverUpdateBlocked(machine) === null &&
         (updatePath(machine) === "update" || updatePath(machine) === "desktop"),
     );
@@ -484,6 +576,7 @@ export function updatesSection(
       const target = appVersion ?? "";
       const base = `${version} → ${target}`;
       const blocked = serverUpdateBlocked(machine);
+      const restarting = awaited(machine);
       items.push({
         kind: "row",
         id: `server-${machine.id}`,
@@ -491,38 +584,44 @@ export function updatesSection(
         tone: "warning",
         ...(outcome?.kind === "running"
           ? { value: `${base} · Updating…` }
-          : path === "command"
-            ? {
-                value: `${base} · Copy update command`,
-                run: () => {
-                  const command = manualUpdateCommand(target);
-                  if (host.copyToClipboard(command)) {
-                    host.status(
-                      `Update command copied. Run \`${command}\` on ${machine.label}.`,
-                      "success",
-                    );
-                  } else host.status(`Run \`${command}\` on ${machine.label}.`, "info");
-                },
-              }
-            : path === "desktop-manual"
-              ? { value: `${base} · Update the desktop app on that machine to update this server.` }
-              : blocked !== null
-                ? { value: `${base} · Update unavailable` }
-                : path === "desktop"
+          : restarting !== null
+            ? { value: `${version} → ${restarting.target} · Restarting…` }
+            : path === "unknown"
+              ? { value: `${base} · Checking how it updates…` }
+              : path === "command"
+                ? {
+                    value: `${base} · Copy update command`,
+                    run: () => {
+                      const command = manualUpdateCommand(target);
+                      if (host.copyToClipboard(command)) {
+                        host.status(
+                          `Update command copied. Run \`${command}\` on ${machine.label}.`,
+                          "success",
+                        );
+                      } else host.status(`Run \`${command}\` on ${machine.label}.`, "info");
+                    },
+                  }
+                : path === "desktop-manual"
                   ? {
-                      value: `${base} · Update the desktop app`,
-                      run: () =>
-                        host.confirm(
-                          `Update the HAL-C2 desktop app that runs ${machine.label}? It will close and relaunch on that machine.`,
-                          () => void host.track(updateServer(machine)),
-                        ),
+                      value: `${base} · Update the desktop app on that machine to update this server.`,
                     }
-                  : {
-                      value: `${base} · Update server`,
-                      run: () => void host.track(updateServer(machine)),
-                    }),
+                  : blocked !== null
+                    ? { value: `${base} · Update unavailable` }
+                    : path === "desktop"
+                      ? {
+                          value: `${base} · Update the desktop app`,
+                          run: () =>
+                            host.confirm(
+                              `Update the HAL-C2 desktop app that runs ${machine.label}? It will close and relaunch on that machine.`,
+                              () => void host.track(updateServer(machine)),
+                            ),
+                        }
+                      : {
+                          value: `${base} · Update server`,
+                          run: () => void host.track(updateServer(machine)),
+                        }),
       });
-      if (blocked !== null && outcome?.kind !== "running") {
+      if (blocked !== null && outcome?.kind !== "running" && restarting === null) {
         items.push({
           kind: "note",
           indent: 2,
@@ -562,10 +661,14 @@ export function updatesSection(
       providers = [];
       serverOutcomes.clear();
       providerOutcomes.clear();
+      stopFollowingConnection?.();
+      followConnection();
       load();
     },
     close: () => {
       generation += 1;
+      stopFollowingConnection?.();
+      stopFollowingConnection = null;
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -586,6 +689,7 @@ export function updatesSection(
         (machine) =>
           machine.online &&
           behind(machine) &&
+          awaited(machine) === null &&
           serverUpdateBlocked(machine) === null &&
           (updatePath(machine) === "update" || updatePath(machine) === "desktop"),
       );

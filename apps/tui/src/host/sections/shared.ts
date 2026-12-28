@@ -68,7 +68,7 @@ export interface Machine {
   readonly local: boolean;
   readonly online: boolean;
   readonly version: string | null;
-  /** What its server can do; null when this MC does not know (a cluster member). */
+  /** What its server can do; null for a cluster member, which is asked itself (`readCapabilities`). */
   readonly capabilities: Readonly<Record<string, unknown>> | null;
   /** How the desktop app or a service hosts it, when the MC says. */
   readonly host: string | null;

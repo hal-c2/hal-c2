@@ -17,6 +17,7 @@ import {
   type UsageLimitSourceSnapshots,
   type ThreadEnvMode,
   type ThreadId,
+  type VcsListRefsResult,
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
@@ -119,7 +120,7 @@ import { derivePendingUserInputs } from "../userInput.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
-import { idFromKey, projectKey } from "./sidebarState.ts";
+import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
 // The composer, its pickers and the new-thread flow. Owns the drafts (per
@@ -361,6 +362,12 @@ export interface TuiComposerState {
   readonly notice: string | null;
   /** The notice wrapped to the composer, one entry per row. */
   readonly noticeLines: ReadonlyArray<string>;
+  /** A subagent waits on the user: what for, and what opens its thread (`thread.open` of `key`). */
+  readonly childRequest: {
+    readonly text: string;
+    readonly open: string;
+    readonly key: string;
+  } | null;
   /**
    * The new thread starts on the fallback model because the default is out of usage: the
    * text wrapped to the composer, its last row (or "") the one that holds the actions.
@@ -578,6 +585,8 @@ export interface PickRequest {
   readonly verbs?: { readonly enter: string; readonly escape: string };
   /** The option the cursor starts on (the first that can be chosen unless given). */
   readonly index?: number;
+  /** Runs once it is off the screen: chosen from, left, or with another in its place. */
+  readonly onClose?: () => void;
   /** Runs with the chosen option's value after the picker closed. */
   readonly onChoose: (value: string) => void;
   /** The mode that has the keys while it is open ("select" unless given). */
@@ -1330,6 +1339,10 @@ export function createComposer(options: ComposerOptions): Composer {
       sandboxTier,
     };
   };
+  /** What a subagent of the thread asks the user, as the thread's row says. */
+  const childRequestOf = (threadId: string) =>
+    store.getState().shell?.threads.find((thread) => thread.id === threadId)?.childRequest;
+
   /** The open thread's project, from the sidebar's row while its detail loads. */
   const selectedProjectId = (): string | null => {
     const current = store.getState();
@@ -1601,6 +1614,16 @@ export function createComposer(options: ComposerOptions): Composer {
       noticeLines.push(line);
     }
     const fallback = fallbackRows(model, noticeRoom);
+    // A subagent of the open thread asks the user something, which only its own thread answers.
+    const asked = detail ? childRequestOf(detail.id) : undefined;
+    const childRequest = asked && {
+      text: clip(
+        asked.kind === "approval" ? "A subagent needs approval" : "A subagent needs an answer",
+        noticeRoom,
+      ),
+      open: asked.kind === "approval" ? "Review" : "Answer",
+      key: threadKey(asked.threadId),
+    };
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     chromeParts = {
@@ -1608,7 +1631,11 @@ export function createComposer(options: ComposerOptions): Composer {
       attachments: attachments.length === 0 ? 0 : options.inlineImages ? 4 : 1,
       compact: compact ? 1 : 0,
       context: context ? 1 : 0,
-      notice: noticeLines.length + (fallback ? fallback.lines.length + 1 : 0) + limitLines.length,
+      notice:
+        noticeLines.length +
+        (childRequest ? 1 : 0) +
+        (fallback ? fallback.lines.length + 1 : 0) +
+        limitLines.length,
       references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
@@ -1721,6 +1748,7 @@ export function createComposer(options: ComposerOptions): Composer {
       context,
       notice,
       noticeLines,
+      childRequest: childRequest ?? null,
       fallback,
       limitLines,
       chromeRows,
@@ -2162,7 +2190,9 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Pickers ──────────────────────────────────────────────────────────────
 
   const openPicker = (next: Picker) => {
+    const before = picker?.request;
     picker = next;
+    before?.onClose?.();
     options.setMode(next.request?.mode ?? "select");
     publish();
   };
@@ -2170,6 +2200,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!picker) return;
     const request = picker.request;
     picker = null;
+    request?.onClose?.();
     if (options.mode() === (request?.mode ?? "select")) {
       options.setMode(request?.returnMode ?? "compose");
     }
@@ -3099,70 +3130,74 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** The refs load whose answer the draft waits for; an earlier one's is out of date. */
   let refsLoad = 0;
+  /** Stops following the draft's refs over reconnections. */
+  let stopFollowingRefs = () => {};
 
   // A draft can move to another project (draftId stays), so a load belongs to a draft
   // only while the draft is still in the project it asked for.
   const loadRefs = (draftId: string, projectId: string, cwd: string) => {
     const load = ++refsLoad;
+    const take = (result: VcsListRefsResult) => {
+      if (load !== refsLoad || newDraft?.draftId !== draftId || newDraft.projectId !== projectId)
+        return;
+      newDraft = { ...newDraft, cloning: false };
+      // A clone writes its branches before it checks one out.
+      if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
+      if (newDraft.cloning) return;
+      if (!result.isRepo) {
+        // A plain folder has no branch to base a worktree on: the thread works in the folder,
+        // whatever the last thread or a saved draft asked for.
+        newDraft = {
+          ...newDraft,
+          plainFolder: true,
+          modeBeforePlain: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
+          workspaceMode: "current",
+          branch: null,
+          worktreePath: null,
+          contextWorktreePath: null,
+          refs: [],
+          refsStatus: "empty",
+        };
+        if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
+        publish();
+        return;
+      }
+      newDraft = { ...newDraft, ...asRepository(newDraft) };
+      newDraft = {
+        ...newDraft,
+        refs: result.refs,
+        refsStatus: result.refs.length > 0 ? "ready" : "empty",
+        branch:
+          newDraft.checkout && newDraft.branch === newDraft.checkout.branch
+            ? newDraft.branch
+            : resolveInitialBranch(
+                result.refs,
+                newDraft.branch,
+                newDraft.workspaceMode === "new-worktree" && settings.newWorktreesStartFromOrigin,
+              ),
+      };
+      updatePicker("branch", (current) => {
+        const chosen = current.options[current.index]?.value;
+        const options = branchOptions(result.refs);
+        const index = options.findIndex((option) => option.value === chosen);
+        return {
+          ...current,
+          status: options.length > 0 ? "ready" : "empty",
+          options,
+          index: Math.max(0, index),
+        };
+      });
+      publish();
+    };
+    stopFollowingRefs();
+    stopFollowingRefs = client.followRefs(cwd, take);
     return track(
-      client.listRefs(cwd).then(
-        (result) => {
-          if (
-            load !== refsLoad ||
-            newDraft?.draftId !== draftId ||
-            newDraft.projectId !== projectId
-          )
-            return;
-          newDraft = { ...newDraft, cloning: false };
-          // A clone writes its branches before it checks one out.
-          if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
-          if (newDraft.cloning) return;
-          if (!result.isRepo) {
-            // A plain folder has no branch to base a worktree on: the thread works in the folder,
-            // whatever the last thread or a saved draft asked for.
-            newDraft = {
-              ...newDraft,
-              plainFolder: true,
-              modeBeforePlain: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
-              workspaceMode: "current",
-              branch: null,
-              worktreePath: null,
-              contextWorktreePath: null,
-              refs: [],
-              refsStatus: "empty",
-            };
-            if (picker && ["workspace", "branch"].includes(picker.kind)) closePicker();
-            publish();
-            return;
-          }
-          newDraft = { ...newDraft, ...asRepository(newDraft) };
-          newDraft = {
-            ...newDraft,
-            refs: result.refs,
-            refsStatus: result.refs.length > 0 ? "ready" : "empty",
-            branch:
-              newDraft.checkout && newDraft.branch === newDraft.checkout.branch
-                ? newDraft.branch
-                : resolveInitialBranch(
-                    result.refs,
-                    newDraft.branch,
-                    newDraft.workspaceMode === "new-worktree" &&
-                      settings.newWorktreesStartFromOrigin,
-                  ),
-          };
-          publish();
-        },
-        () => {
-          if (
-            load !== refsLoad ||
-            newDraft?.draftId !== draftId ||
-            newDraft.projectId !== projectId
-          )
-            return;
-          newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
-          publish();
-        },
-      ),
+      client.listRefs(cwd).then(take, () => {
+        if (load !== refsLoad || newDraft?.draftId !== draftId || newDraft.projectId !== projectId)
+          return;
+        newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
+        publish();
+      }),
     );
   };
 
@@ -3286,6 +3321,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!newDraft) return;
     newDraft = null;
     stopFollowingClone();
+    stopFollowingRefs();
     client.viewProject(null);
     switchToken += 1;
     switchPending = false;
@@ -3675,10 +3711,28 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const detail = selectedDetail();
-    if (!detail || !isWorking(detail)) return;
+    if (!detail) return;
+    if (!isWorking(detail)) {
+      if (leftRunning(detail)) stopLeftRunning(detail.id);
+      return;
+    }
     void track(client.interrupt(detail.id).catch(() => {}));
     if (detail.latestTurn) options.onInterrupt?.(detail.latestTurn.turnId);
     store.setStatus("Interrupt sent.", "success");
+  };
+
+  /** The finished turn left work running (a dev server, a subagent), which Stop ends. */
+  const leftRunning = (detail: OrchestrationThread) =>
+    ((detail as TuiThreadExtras).pendingBackgroundTasks ?? []).length > 0;
+  const stopLeftRunning = (threadId: ThreadId) => {
+    store.setStatus("Stopping background work…");
+    void track(
+      client.interrupt(threadId).then(
+        () => store.setStatus("Asked the background work to stop.", "success"),
+        (error: unknown) =>
+          store.setStatus(`Failed to stop background work. ${errorText(error)}`, "error"),
+      ),
+    );
   };
 
   // Force stop is offered once the agent left the user's Stop unanswered (runStop.unresponsive).
@@ -4896,6 +4950,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const detail = selectedDetail();
       const page = openPage();
       const spent = fallbackNotice(activeModel());
+      const asked = detail && !newDraft && !page ? childRequestOf(detail.id) : undefined;
       return {
         fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
         newDraft: newDraft !== null,
@@ -4903,7 +4958,10 @@ export function createComposer(options: ComposerOptions): Composer {
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
         running: !newDraft && !page && !!detail && isWorking(detail),
-        stoppable: page ? page.agentActive : !!detail && isWorking(detail),
+        stoppable: page
+          ? page.agentActive
+          : !!detail && (isWorking(detail) || (!newDraft && leftRunning(detail))),
+        childRequestKey: asked ? threadKey(asked.threadId) : null,
         editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode

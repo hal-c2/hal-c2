@@ -19,7 +19,7 @@
 #   packages/contracts/src/providerRuntime.ts (ProviderApprovalOption, ProviderRequestKind)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime-request.respond, thread.user-input.dismiss)
 #   apps/server-ex/lib/hal_c2/orchestration/turn_writer.ex (approval_request, user_input_request items)
-#   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (acceptAlways becomes acceptForSession)
+#   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (acceptAlways is accepted once, and remembered by HAL-C2)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex (session approvals add session permission rules)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex (allow_once, allow_always, reject_once)
 #   apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
@@ -56,6 +56,8 @@ Feature: Approvals and agent questions
       | always allow it this session | the command runs and matching requests stop asking this session |
       | cancel the request           | the command is not run and the turn stops waiting               |
 
+  # Codex would keep an allowance for the session in every access mode, so HAL-C2 keeps it
+  # instead, until the mode changes (providers/permission-modes.feature).
   @mc
   Scenario Outline: Allowing always maps to what each provider supports
     Given the thread runs on <provider>
@@ -65,7 +67,7 @@ Feature: Approvals and agent questions
 
     Examples:
       | provider                                | native                                            |
-      | Codex                                   | allow it for the rest of the session              |
+      | Codex                                   | allow it once, and HAL-C2 allows the next one     |
       | an ACP agent such as OpenCode or Cursor | allow it always, or once if always is not offered |
 
   @plugin-claude @mc

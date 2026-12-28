@@ -32,6 +32,9 @@ Switching providers uses portable conversation context. Extension
 dialogs appear in the HAL-C2 composer, and the composer context meter follows Pi's own usage
 reporting while a response streams and after it settles.
 
+Pi can also write thread titles and commit messages. It does so without its extensions, so a model
+that only an extension provides is not used for them.
+
 Pi skills appear in the composer's `$` menu. This includes user skills and project skills that Pi
 loads for the current workspace; selecting one uses Pi's native skill expansion.
 

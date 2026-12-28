@@ -54,6 +54,22 @@ defmodule HalC2.DesktopUpdate do
     do: Application.get_env(:hal_c2, :desktop_install_timeout, @install_timeout)
 
   @doc """
+  Whether the desktop app is installing an update of the MC whose data directory is
+  `data_dir`, and so has it stopped: for a command that finds no MC there
+  (`HalC2.Pair`). What an install left behind when it never ended counts for
+  `install_timeout/0`.
+  """
+  def installing?(data_dir) do
+    case File.stat(install_path(data_dir), time: :posix) do
+      {:ok, %{mtime: committed}} ->
+        System.os_time(:millisecond) - committed * 1_000 < install_timeout()
+
+      {:error, _} ->
+        false
+    end
+  end
+
+  @doc """
   Asks the desktop app to update. `progress` gets the run's stages; the run is
   cancelled when `owner` (the caller when nil) exits or `abandon/1`s it.
   `{:ok, ServerSelfUpdateResult}` once the update is ready to install.
@@ -344,8 +360,8 @@ defmodule HalC2.DesktopUpdate do
     end
   end
 
-  defp install_path,
-    do: Path.join([HalC2.Paths.data_dir(), "upgrades", "desktop-install.json"])
+  defp install_path(data_dir \\ HalC2.Paths.data_dir()),
+    do: Path.join([data_dir, "upgrades", "desktop-install.json"])
 
   # --- helpers -----------------------------------------------------------------------
 

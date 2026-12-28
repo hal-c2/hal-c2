@@ -1609,16 +1609,16 @@ Feature: Reviewing a pull request
 
   # Upstream #30418: GitLab author names were plain text.
   # Upstream #30411: GitLab comments had no link back to their note.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: A GitLab merge request links <what> to GitLab
-    Given a merge request on the GitLab at "https://git.acme.dev:8443"
+    Given a merge request on the GitLab at "https://gitlab.acme.dev:8443"
     When the user reads it
     Then <what> links to <where>
 
     Examples:
-      | what                                   | where                                         |
-      | each author's name, a bot's included   | their profile on "https://git.acme.dev:8443"  |
-      | each comment's time                    | that comment on the merge request's own page  |
+      | what                                 | where                                           |
+      | each author's name, a bot's included | their profile on "https://gitlab.acme.dev:8443" |
+      | each comment's time                  | that comment on the merge request's own page    |
 
   # Upstream #30383: GitLab's bot accounts were never hidden by the filter.
   @mc @priority-low
@@ -1982,7 +1982,7 @@ Feature: Reviewing a pull request
     Then issue 12 is suggested first, then pull request 120, then issue 5
 
   # Upstream #30857: hosts that cannot search references suggest none.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A host that cannot search references suggests none
     Given a Forgejo project
     When the user types "#12" in a comment on one of its pull requests
@@ -3668,12 +3668,35 @@ Feature: Reviewing a pull request
       | the app "dependabot[bot]"   | no picture is made up, and the author is a bot    |
 
   # Legacy: apps/server/src/pullRequest/GitLabPullRequestCli.ts (setReaction)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Taking back a reaction that is already gone is not an error
     Given the user's heart on a comment of a GitLab merge request was already removed elsewhere
     When the user takes the heart back
     Then nothing fails
     And the comment shows no heart from the user
+
+  # The award was there when the list was read and gone by the time it was deleted: on
+  # the host, or from another client, between the two calls.
+  @mc @priority-low
+  Scenario: A reaction removed on the host while it is being taken back is not an error
+    Given the user's heart on a comment of a GitLab merge request is deleted between the read and the delete
+    When the user takes the heart back
+    Then nothing fails
+    And the MC asked GitLab to delete that award
+
+  # GitLab has no reactions of its own: a heart is an award emoji posted by GitLab's name
+  # for it, on the note's awards, or on the merge request's own for the description.
+  @mc @priority-low
+  Scenario: A heart on a GitLab comment is posted as an award emoji on that note
+    Given a GitLab merge request with one comment
+    When the user gives that comment a heart
+    Then GitLab is asked to award "heart" on that note
+
+  @mc @priority-low
+  Scenario: A heart on the GitLab merge request itself is posted on the merge request
+    Given a GitLab merge request with one comment
+    When the user gives the merge request a heart
+    Then GitLab is asked to award "heart" on the merge request
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (setReaction, reviewCommentId)
   @mc @priority-low
@@ -4164,11 +4187,20 @@ Feature: Reviewing a pull request
 
   # Upstream #30700: removing a GitLab reaction only checked the first page of award emojis and
   # reported success without deleting reactions on later pages.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Removing a GitLab reaction finds and deletes awards beyond the first page
     Given a GitLab merge request or note has more than one page of award emojis and the viewer's reaction is on a later page
     When the user removes that reaction
     Then the MC pages through the award list until it locates and deletes the viewer's award
+
+  # Upstream #30700, further out: past the pages the MC reads, saying the reaction is gone
+  # would leave it in place without a word.
+  @mc @priority-low
+  Scenario: A reaction past the awards the MC reads is not reported as gone
+    Given a GitLab note has more award emojis than the MC reads and the viewer's is past them
+    When the user removes that reaction
+    Then taking it back fails with "GitLab lists too many reactions to find yours."
+    And no award is deleted
 
   # Upstream #22189: a pull request's added and removed lines are split into what kind of file
   # they touch, so the size of the real change shows apart from tests and lockfile churn.

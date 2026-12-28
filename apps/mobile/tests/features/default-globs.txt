@@ -150,20 +150,7 @@ space/presence.feature
 space/markdown.feature
 space/project-files.feature
 timeline/streaming.feature
-timeline/scrolling-and-links.feature:The view follows new output*
-timeline/scrolling-and-links.feature:The end of the thread holds still*
-timeline/scrolling-and-links.feature:Scrolling away stops the view from following
-timeline/scrolling-and-links.feature:The user returns to the end of the thread
-timeline/scrolling-and-links.feature:Another thread opens at its end*
-timeline/scrolling-and-links.feature:A long thread opens as its newest turns
-timeline/scrolling-and-links.feature:Earlier turns load when the user reaches the top
-timeline/scrolling-and-links.feature:A thread that does not fill the view*
-timeline/scrolling-and-links.feature:Nothing is offered once every turn is loaded
-timeline/scrolling-and-links.feature:A running thread opens at its latest output*
-timeline/scrolling-and-links.feature:Switching threads shows only*
-timeline/scrolling-and-links.feature:*lands on the real end of a thread with a tall new reply*
-timeline/scrolling-and-links.feature:A bare web address in a message can be opened
-timeline/scrolling-and-links.feature:The user cites part of a reply*
+timeline/scrolling-and-links.feature
 timeline/runs-and-queue.feature
 threads/sidebar-list.feature:Very long settled*
 threads/sidebar-list.feature:*plugin*
@@ -231,7 +218,7 @@ providers/claude.feature:The Claude context meter names where Claude compacts fo
 providers/claude.feature:Claude's context meter follows its environment window
 providers/claude.feature:A reply to a Claude subagent's approval goes to the subagent
 providers/claude.feature:An approval reply that cannot be sent keeps the draft
-timeline/markdown.feature:A link in a reply is a file only when its destination looks like one*
+timeline/markdown.feature
 space/search-and-links.feature
 settings/licenses.feature:Each notice names its version*
 settings/licenses.feature:Opening an entry shows its full notice text

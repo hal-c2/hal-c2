@@ -18,7 +18,10 @@ import {
   deriveThreadRuntime,
   latestUnheldRun,
 } from "@hal-c2/client-runtime/state/thread-execution";
-import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
+import {
+  derivePendingBackgroundWork,
+  type PendingBackgroundWorkTask,
+} from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import {
   AGENT_STATES,
@@ -81,6 +84,12 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** Only awaited background work is left: the thread reads Waiting, not Working. */
     readonly waitingOnBackground?: boolean;
+    /** When the user last looked at it on any device; absent where the MC keeps no visits. */
+    readonly lastVisitedAt?: string | null;
+    /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
+    readonly workingSince?: string | null;
+    /** A delegated subagent, at any depth, that waits on the user: its thread has no row. */
+    readonly childRequest?: { readonly threadId: string; readonly kind: "approval" | "input" };
     /** Why a starting session has not started work yet. */
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
@@ -265,11 +274,109 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
+    ...(thread.lastVisitedAt === undefined
+      ? {}
+      : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
+    workingSince: nullableIso(thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null),
     ...(startingAs === null ? {} : { startingAs }),
     ...(thread.moving ? { moving: thread.moving } : {}),
     ...(thread.movedTo ? { movedTo: thread.movedTo } : {}),
     ...(thread.plugin ? { plugin: thread.plugin } : {}),
   };
+}
+
+const isBusy = (thread: TuiThreadShell): boolean =>
+  thread.session?.status === "running" ||
+  thread.session?.status === "starting" ||
+  thread.waitingOnBackground === true;
+
+/**
+ * `next` with the working time of a thread that never came to rest since `previous`, though
+ * another run took over: a background wake or a message the agent queued goes on with the same
+ * work, so only a message the user typed starts a fresh timer. The MC's rows carry the start of
+ * the current run alone. With nothing to carry it is `next` itself: a new object reads as a
+ * changed list to everything that draws from it.
+ */
+export function continueWorkingSince(
+  previous: TuiShellSnapshot | null,
+  next: TuiShellSnapshot,
+): TuiShellSnapshot {
+  if (previous === null) return next;
+  const before = new Map(previous.threads.map((thread) => [thread.id, thread]));
+  let carried = false;
+  const threads = next.threads.map((thread) => {
+    const known = before.get(thread.id);
+    if (
+      !known?.workingSince ||
+      !thread.workingSince ||
+      known.workingSince >= thread.workingSince ||
+      thread.latestUserAuthoredMessageAt === undefined ||
+      known.latestUserAuthoredMessageAt !== thread.latestUserAuthoredMessageAt ||
+      !isBusy(known)
+    ) {
+      return thread;
+    }
+    carried = true;
+    return { ...thread, workingSince: known.workingSince };
+  });
+  return carried ? { ...next, threads } : next;
+}
+
+/**
+ * Whether this is a delegated subagent's own thread: it lives in its parent's agents panel,
+ * so the list, the project rollups and the alerts leave it out.
+ */
+export const isSubagentThread = (thread: {
+  readonly lineage?: TuiThreadShell["lineage"] | undefined;
+}): boolean => thread.lineage?.relationshipToParent === "subagent";
+
+/** Whether the sidebar counts and lists this thread as one of the user's own. */
+export const isOwnThread = (thread: {
+  readonly archivedAt?: string | null | undefined;
+  readonly lineage?: TuiThreadShell["lineage"] | undefined;
+}): boolean => thread.archivedAt == null && !isSubagentThread(thread);
+
+/**
+ * A delegated subagent's thread has no row, so what it asks the user shows on the nearest
+ * thread that has one. The thread's own request comes first, and an approval before a question.
+ */
+function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArray<TuiThreadShell> {
+  const asking = threads.filter(
+    (thread) =>
+      isSubagentThread(thread) &&
+      thread.archivedAt === null &&
+      (thread.hasPendingApprovals || thread.hasPendingUserInput),
+  );
+  if (asking.length === 0) return threads;
+  const byId = new Map(threads.map((thread) => [thread.id as string, thread]));
+  const requests = new Map<string, TuiThreadShell>();
+  for (const child of asking) {
+    const seen = new Set<string>();
+    let owner: TuiThreadShell | undefined = child;
+    while (owner && isSubagentThread(owner) && !seen.has(owner.id)) {
+      seen.add(owner.id);
+      owner = byId.get(owner.lineage.parentThreadId ?? "");
+    }
+    if (!owner || isSubagentThread(owner)) continue;
+    const known = requests.get(owner.id);
+    if (!known || (child.hasPendingApprovals && !known.hasPendingApprovals)) {
+      requests.set(owner.id, child);
+    }
+  }
+  return threads.map((thread) => {
+    const child = requests.get(thread.id);
+    if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
+    return {
+      ...thread,
+      hasPendingApprovals: child.hasPendingApprovals,
+      hasPendingUserInput: !child.hasPendingApprovals,
+      ...(child.pendingUserInputAt ? { pendingUserInputAt: child.pendingUserInputAt } : {}),
+      childRequest: {
+        threadId: child.id,
+        kind: child.hasPendingApprovals ? "approval" : "input",
+      },
+    };
+  });
 }
 
 export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShellSnapshot {
@@ -287,7 +394,7 @@ export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShel
   return {
     snapshotSequence: snapshot.snapshotSequence,
     projects: snapshot.projects,
-    threads: sourceThreads.map(presentTuiThreadShell),
+    threads: withChildRequests(sourceThreads.map(presentTuiThreadShell)),
     updatedAt,
   };
 }
@@ -743,6 +850,8 @@ function presentActivity(
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
 export interface TuiThreadExtras {
+  /** When the work the latest run belongs to began: a wake or the agent's own message goes on with it. */
+  readonly workingSince?: string | null;
   /** The provider's own goal for the thread (`/goal`), as its provider thread keeps it. */
   readonly goal?: {
     readonly objective: string;
@@ -757,11 +866,7 @@ export interface TuiThreadExtras {
     readonly checks?: number;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
-  readonly pendingBackgroundTasks?: ReadonlyArray<{
-    readonly taskId: string;
-    readonly description?: string;
-    readonly taskType?: string;
-  }>;
+  readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundWorkTask>;
   /**
    * The MC holds the queue (a Stop, an MC restart, a usage limit) and something waits in
    * it, provider wakes included: it starts again on `queue.resume` or the user's next message.
@@ -1024,6 +1129,39 @@ export function compactsRun(
   );
 }
 
+/**
+ * When the work the latest run belongs to began. A run that goes on with what came before it
+ * keeps the earlier start: one the MC resumed after a restart, one background work or a
+ * delegated result woke, and one the agent queued behind a run still going. A run the user
+ * asked for, and news that woke a thread at rest (a pull request), start afresh.
+ */
+function workingSince(projection: OrchestrationV2ThreadProjection): string | null {
+  const runs = projection.runs
+    .filter((run) => run.status !== "queued")
+    .toSorted((left, right) => left.ordinal - right.ordinal);
+  const messages = new Map(projection.messages.map((message) => [message.id, message]));
+  let index = runs.length - 1;
+  while (index > 0) {
+    const run = runs[index]!;
+    const ended = runs[index - 1]!.completedAt;
+    const message = messages.get(run.userMessageId);
+    const reports =
+      message?.notification !== undefined && message.notification.source.kind !== "pull_request";
+    const goesOn =
+      run.restartContinuationOfRunId != null ||
+      message?.providerWake === true ||
+      message?.delegatedCompletion !== undefined ||
+      reports ||
+      (message?.createdBy === "agent" &&
+        ended !== null &&
+        DateTime.toEpochMillis(run.requestedAt) <= DateTime.toEpochMillis(ended));
+    if (!goesOn) break;
+    index -= 1;
+  }
+  const first = runs[index];
+  return first === undefined ? null : iso(first.startedAt ?? first.requestedAt);
+}
+
 /** The provider instance that took a run's request, once it had started on it. */
 function takenBy(
   projection: OrchestrationV2ThreadProjection,
@@ -1098,6 +1236,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     begun.length > 0 && begun.length < projection.runs.length
       ? { ...projection, runs: begun }
       : projection;
+  const workingFrom = workingSince(projection);
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun: latestUnheldRun(projection),
     providerThreads: projection.providerThreads,
@@ -1278,6 +1417,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
           ]
         : []),
     ],
+    ...(workingFrom ? { workingSince: workingFrom } : {}),
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
       ? {

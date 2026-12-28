@@ -23,6 +23,7 @@ import fake_codex_launch  # what the launch arguments set, and a thread opened u
 import fake_codex_history  # a thread's true history, while FAKE_CODEX_IN_PLACE is set
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
+import fake_codex_approvals  # the approvals Codex itself remembers for the session
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
 import fake_codex_tools  # a thread's configuration: its commands' environment, and calls of HAL-C2's tools
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
@@ -121,6 +122,23 @@ PROCESS_TOKEN = uuid.uuid4().hex[:8]
 # The command and question item ids get the same suffix, for the same reason; tests match them by prefix.
 CMD_ID = f"cmd-1-{PROCESS_TOKEN}"
 ASK_ID = f"ask-1-{PROCESS_TOKEN}"
+# The item the latest approval asks about, and the command it runs (`own_item`).
+asked_item, asked_command = CMD_ID, "touch x"
+
+
+# The approved command (or patch) ran, and so ends the turn.
+def approved(ctx, status="completed"):
+    if status == "completed":
+        open("x", "w").write("approved\n")
+    send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": status, "aggregatedOutput": "", "exitCode": 0}}})
+    send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+
+
+# "approve running `CMD`" and "approve file again" ask under an item id of their own, as Codex
+# does each time; the others share one, which tests match by its prefix.
+def own_item(text):
+    return f"cmd-{uuid.uuid4().hex}" if "approve running `" in text or "approve file again" in text else CMD_ID
+
 
 def trace(entry):
     if TRACE:
@@ -411,6 +429,7 @@ page_size = int(os.environ.get("FAKE_CODEX_PAGE_SIZE", "0"))
 turns = 0
 finishing = False  # "finishing": the turn ends as a steer for it arrives
 closing = False  # "closing": the turn takes a steer, answers it and ends before it replies
+stopped_last = False  # turn/interrupt ended the last turn
 overloading = False  # "overloaded": the turn, and the MC's retries of it, end overloaded
 for line in sys.stdin:
     msg = json.loads(line)
@@ -429,6 +448,12 @@ for line in sys.stdin:
     if method == "test/turn":
         waiting_ctx = {"threadId": params["threadId"], "turnId": params["turnId"]}
         send({"id": mid, "result": {}})
+        continue
+    # "test/ask" has Codex ask for the approval "method" with "params" (and the "paths" a
+    # patch changes) as request "id", and answers whether it did: not for what it remembers.
+    if method == "test/ask":
+        asks = fake_codex_approvals.ask(send, params["id"], params["method"], params["params"], params.get("paths", []))
+        send({"id": mid, "result": {"asked": asks}})
         continue
     if method == "test/garbage":
         sys.stdout.write("this is not a protocol message\n")
@@ -515,19 +540,18 @@ for line in sys.stdin:
             continue
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
+    if "result" in msg:
+        fake_codex_approvals.answered(mid, msg["result"])
     # A reply to our approval request: finish the command according to the decision.
     if "result" in msg and mid == "approval-1":
         decision = msg["result"]["decision"]
         ctx = pending_ctx
         status = "completed" if decision in ("accept", "acceptForSession") else "declined"
         if decision == "cancel":
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "interrupted"}}})
             continue
-        if status == "completed":
-            open("x", "w").write("approved\n")
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": status, "aggregatedOutput": "", "exitCode": 0}}})
-        send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+        approved(ctx, status)
         continue
     # An answer to a request a test delivered to the MC as if from Codex: while a turn
     # waits, say what was received (item "msg-received-<id>", text "received <json>").
@@ -645,6 +669,13 @@ for line in sys.stdin:
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
+        # FAKE_CODEX_MCP_FAILED="NAME: ERROR": the thread's MCP server NAME fails to start
+        # with ERROR, as Codex reports the startup of its MCP servers.
+        if os.environ.get("FAKE_CODEX_MCP_FAILED"):
+            name, _, error = os.environ["FAKE_CODEX_MCP_FAILED"].partition(": ")
+            for status, said in (("starting", None), ("failed", error)):
+                send({"method": "mcpServer/startupStatus/updated",
+                      "params": {"threadId": thread_id, "name": name, "status": status, "error": said}})
     elif method == "turn/start":
         # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each, and the file
         # beside it ending in ".whole" the same with the conversation given before the turn
@@ -713,6 +744,13 @@ for line in sys.stdin:
             error = {"message": "Selected model is at capacity. Please try a different model.", "codexErrorInfo": "serverOverloaded"}
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": error}}})
             continue
+        # With no input a stopped turn goes on, here as the first turn of a later app-server
+        # too, and says so.
+        resumed = not params["input"] and (stopped_last or turns == 1)
+        stopped_last = False
+        if resumed:
+            say(ctx, "say continued the stopped turn")
+            continue
         if not params["input"]:
             waiting_ctx = ctx
             continue
@@ -751,6 +789,12 @@ for line in sys.stdin:
         # and ends with the short output Codex reports for it.
         if text.startswith("print output "):
             print_output(ctx, turn_id, int(text.split()[2]))
+            continue
+        # "say the sign-in after gate NAME" waits for the gate file NAME, then says the
+        # ChatGPT account and access token this app-server runs on (fake_codex_chatgpt.held).
+        signin = re.match(r"say the sign-in after gate (\S+)$", text)
+        if signin:
+            threading.Thread(target=lambda ctx=ctx, name=signin.group(1): (gate(name), say(ctx, "say signed in as " + fake_codex_chatgpt.held())), daemon=True).start()
             continue
         # 'print writes ["A", "B"]' runs a command that prints A, then B when its gate opens.
         if text.startswith("print writes "):
@@ -1064,11 +1108,15 @@ for line in sys.stdin:
             send({"method": "error", "params": {**ctx, "willRetry": False, "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "You've hit your usage limit."}}}})
             continue
-        # "approve file" asks to change a file, "approve permissions" to widen the sandbox.
+        # "approve file" asks to change a file and says why, "approve file again" does not say
+        # why; "approve permissions" asks to widen the sandbox.
         if "approve file" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": CMD_ID, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/fileChange/requestApproval", "params": {**ctx, "itemId": CMD_ID, "reason": "write x"}})
+            asked_item, asked_command = own_item(text), "touch x"
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": asked_item, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
+            reason = {} if "approve file again" in text else {"reason": "write x"}
+            if not fake_codex_approvals.ask(send, "approval-1", "item/fileChange/requestApproval", {**ctx, "itemId": asked_item, **reason}, ["x"]):
+                approved(ctx)
             continue
         if "approve permissions" in text:
             pending_ctx = ctx
@@ -1086,8 +1134,10 @@ for line in sys.stdin:
             continue
         if "approve" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": CMD_ID, "command": "touch x"}})
+            asked_item, asked_command = own_item(text), (re.findall(r"approve running `([^`]+)`", text) or ["touch x"])[-1]
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": "inProgress"}}})
+            if not fake_codex_approvals.ask(send, "approval-1", "item/commandExecution/requestApproval", {**ctx, "itemId": asked_item, "command": asked_command}):
+                approved(ctx)
             continue
         send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "ls", "status": "inProgress"}}})
         send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": CMD_ID, "delta": "a.txt\n"}})
@@ -1222,8 +1272,13 @@ for line in sys.stdin:
     # fails once while the FAKE_CODEX_CONSUME_FAIL file exists.
     elif method == "account/read":
         kind = os.environ.get("FAKE_CODEX_ACCOUNT", "chatgpt")
-        # FAKE_CODEX_PLAN is the planType the account reports (default "pro").
-        account = None if kind == "none" else {"type": kind, "email": "me@example.com", "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
+        # "unnamed" is an account without its type, "unread" one Codex cannot read.
+        if kind == "unread":
+            send({"id": mid, "error": {"code": -32603, "message": "account is unavailable"}})
+            continue
+        # FAKE_CODEX_PLAN is the planType the account reports (default "pro"), and
+        # FAKE_CODEX_EMAIL its email.
+        account = None if kind == "none" else {"type": None if kind == "unnamed" else kind, "email": os.environ.get("FAKE_CODEX_EMAIL", "me@example.com"), "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").
@@ -1310,6 +1365,7 @@ for line in sys.stdin:
         )
         if not ignore:
             interrupted_turns.add(params["turnId"])
+            stopped_last = True
         # While the file FAKE_CODEX_HOLD_INTERRUPT names exists, a stop waits, bounded as a
         # held steer is.
         hold_deadline = time.time() + 120
