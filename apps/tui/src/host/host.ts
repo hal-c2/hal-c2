@@ -462,7 +462,8 @@ export function createHost(options: HostOptions): Host {
       const current = store.getState();
       if (current.statusKind !== "error" || current.status !== errorText) return;
       // The resting message: the shell's summary, or the store's own before it has one.
-      if (current.shell) store.setStatus(shellSummary(current.shell), "info");
+      if (current.shell)
+        store.setStatus(shellSummary(current.shell, current.projectScopeIds), "info");
       else store.setStatus("Connecting…", "busy");
     },
     pick: (request) => composer!.pick(request),

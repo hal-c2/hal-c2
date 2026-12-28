@@ -185,9 +185,20 @@ export interface StoreOptions {
 export const soleProjectScope = (state: Pick<StoreState, "projectScopeIds">): string | null =>
   state.projectScopeIds.length === 1 ? state.projectScopeIds[0]! : null;
 
-/** What the status row says after a shell snapshot, until something else is said. */
-export const shellSummary = (shell: OrchestrationShellSnapshot): string =>
-  `${shell.projects.length} project(s) · ${shell.threads.filter(isOwnThread).length} thread(s)`;
+/**
+ * What the status row says after a shell snapshot, until something else is said: the user's own
+ * projects and threads, of the projects the list is filtered to (none: every project).
+ */
+export const shellSummary = (
+  shell: OrchestrationShellSnapshot,
+  projectScopeIds: ReadonlyArray<string>,
+): string => {
+  const projects = shell.projects.filter((project) => inScope(projectScopeIds, project.id));
+  const threads = shell.threads.filter(
+    (thread) => isOwnThread(thread) && inScope(projectScopeIds, thread.projectId),
+  );
+  return `${projects.length} project(s) · ${threads.length} thread(s)`;
+};
 
 export function createStore(client: TuiClient, options: StoreOptions = {}): Store {
   const now = options.now ?? (() => new Date().toISOString());
@@ -346,7 +357,14 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   const setProjectScope = (projectIds: ReadonlyArray<string>) => {
     chosenScope = projectIds;
     projectFilter.save(projectIds);
-    state = { ...state, projectScopeIds: projectIds };
+    const { shell, status, projectScopeIds } = state;
+    // The summary follows the filter; anything else said since stays.
+    const summarized = shell !== null && status === shellSummary(shell, projectScopeIds);
+    state = {
+      ...state,
+      projectScopeIds: projectIds,
+      status: summarized ? shellSummary(shell, projectIds) : status,
+    };
     ensureValidSelection(rowsNow());
     emit();
   };
@@ -360,11 +378,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
         const nextShell = continueWorkingSince(state.shell, shell);
+        const projectScopeIds = listedScope(nextShell);
         state = {
           ...state,
           shell: nextShell,
-          projectScopeIds: listedScope(nextShell),
-          status: shellSummary(nextShell),
+          projectScopeIds,
+          status: shellSummary(nextShell, projectScopeIds),
           statusKind: "info",
         };
         ensureValidSelection(rowsNow(), true);
