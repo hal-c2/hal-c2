@@ -775,9 +775,12 @@ const LIST_END = /^(?:#{1,6}\s|>|`{3}|~{3}|\|)/;
 const PLAIN_CODE = /^(?:text|txt|plain|plaintext)?$/i;
 
 // Paragraphs as they were drawn in one set of colours. A reply being written is read again from
-// its start for each piece of it, and only its last paragraph differs.
-const PARAGRAPHS_KEPT = 4096;
+// its start for each piece of it, and only its last paragraph differs. Kept up to a size, each
+// one counted as its characters and what drawing it takes at the least.
+const PARAGRAPHS_SIZE = 1_000_000;
+const paragraphSize = (raw: string) => raw.length + 200;
 const paragraphs = new Map<string, StyledText>();
+let paragraphsSize = 0;
 let paragraphColours: ReadonlyArray<RGBA> = [];
 
 function paragraph(raw: string, palette: Palette): StyledText {
@@ -788,13 +791,26 @@ function paragraph(raw: string, palette: Palette): StyledText {
   const colours = [palette.text, palette.accent, palette.warning, palette.dim];
   if (colours.some((colour, at) => colour !== paragraphColours[at])) {
     paragraphs.clear();
+    paragraphsSize = 0;
     paragraphColours = colours;
   }
-  const drawn = paragraphs.get(raw) ?? { chunks: inlineMarkdown(raw, palette) };
-  // The one drawn longest ago goes first.
-  paragraphs.delete(raw);
-  paragraphs.set(raw, drawn);
-  if (paragraphs.size > PARAGRAPHS_KEPT) paragraphs.delete(paragraphs.keys().next().value!);
+  const kept = paragraphs.get(raw);
+  if (kept) {
+    // The one drawn longest ago goes first.
+    paragraphs.delete(raw);
+    paragraphs.set(raw, kept);
+    return kept;
+  }
+  // A copy: a part of a string keeps the whole of it in memory, here each version of the message.
+  const own = Buffer.from(raw, "utf16le").toString("utf16le");
+  const drawn = { chunks: inlineMarkdown(own, palette) };
+  paragraphs.set(own, drawn);
+  paragraphsSize += paragraphSize(own);
+  for (const oldest of paragraphs.keys()) {
+    if (paragraphsSize <= PARAGRAPHS_SIZE) break;
+    paragraphs.delete(oldest);
+    paragraphsSize -= paragraphSize(oldest);
+  }
   return drawn;
 }
 
