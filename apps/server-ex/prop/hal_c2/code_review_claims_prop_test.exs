@@ -330,8 +330,6 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
   end
 
-  # A peer whose answer stays unsure across two looks a poll interval apart spends
-  # only the one retry a single look would, however many looks come between.
   # #2579 (main check): withdrawn while it waited for #2's run, #1 lost the checkout of
   # its first run, and handing it here again brings none back.
   test "a review handed here again after it was withdrawn has no checkout until it runs" do
@@ -347,6 +345,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
+  # A peer whose answer stays unsure across two looks a poll interval apart spends
+  # only the one retry a single look would, however many looks come between.
   test "a peer restarting across two looks within a poll interval spends only one retry" do
     replay(
       [
