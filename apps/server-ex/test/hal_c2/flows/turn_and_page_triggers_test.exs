@@ -23,6 +23,25 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     # A wake still starting its turn when a test ends stops with it. Unsupervised it
     # lives on and starts a provider in the next test's MC.
     start_supervised!(HalC2.Orchestration.Wake)
+
+    # A thread whose project has no folder works in the MC's directory, and a turn starts
+    # with a checkpoint of it: a repository of the test's own here, not this checkout.
+    checkout = File.cwd!()
+    repository = Path.join(dir, "checkout")
+    File.mkdir_p!(repository)
+
+    # Nor does git take a repository the tests were started for (`GIT_DIR`, in a hook).
+    {_, 0} =
+      System.cmd("git", ~w(init -q -b main),
+        cd: repository,
+        env: [
+          {"GIT_CONFIG_GLOBAL", "/dev/null"}
+          | Enum.map(HalC2.Git.inherited_overrides(), &{&1, nil})
+        ]
+      )
+
+    File.cd!(repository)
+    on_exit(fn -> File.cd!(checkout) end)
     :ok
   end
 

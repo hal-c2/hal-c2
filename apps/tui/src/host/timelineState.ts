@@ -13,6 +13,7 @@ import {
   type TuiMessageIntent,
   type TuiQueuedMessage,
   type TuiThreadExtras,
+  type TuiThreadShell,
   NOTICE_HINTS,
   noticeHint,
 } from "../orchestrationV2Adapter.ts";
@@ -328,6 +329,8 @@ export interface TimelineInput {
   readonly answeringApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
+  /** The thread's row in the list. */
+  readonly row?: RowFacts | null;
   /** What a delegated subagent of this thread asks the user. */
   readonly childRequest?: "approval" | "input" | null;
   /** The thread came back from a snooze and nobody has said they saw it. */
@@ -961,27 +964,38 @@ function workingText(
   );
 }
 
+type RowFacts = Pick<TuiThreadShell, "goalStatus" | "latestTurn" | "lastVisitedAt">;
+
 /** What the open thread waits on, which its session does not say. */
 export interface HeaderWaits {
   readonly approvalCount: number;
   readonly questionCount?: number;
   /** Only awaited background work is left, as the thread list reads it. */
   readonly waitingOnBackground?: boolean;
+  /** Its row in the list: why its goal stopped, and whether the user saw its last run end. */
+  readonly row?: RowFacts | null;
   /** What a delegated subagent asks the user, which the thread list shows on this thread. */
   readonly childRequest?: "approval" | "input" | null;
 }
 
-/** The header's word for the thread and its colour: the thread list's own state, or at rest. */
+/**
+ * The header's word for the thread and its colour: the thread list's own state, or at rest how
+ * its last run ended.
+ */
 export function headerState(
   detail: Pick<OrchestrationThread, "session"> & TuiThreadExtras,
   waits: HeaderWaits,
 ): { readonly word: string; readonly color: string } {
   const session = detail.session;
+  const { goalStatus, latestTurn, lastVisitedAt } = waits.row ?? {};
   const status = resolveThreadStatus({
     session,
     hasPendingApprovals: waits.approvalCount > 0 || waits.childRequest === "approval",
     hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "input",
     waitingOnBackground: waits.waitingOnBackground === true,
+    ...(goalStatus ? { goalStatus } : {}),
+    ...(latestTurn ? { latestTurn } : {}),
+    ...(lastVisitedAt ? { lastVisitedAt } : {}),
     ...(detail.startingAs ? { startingAs: detail.startingAs } : {}),
     ...(detail.usageLimited ? { lastErrorClass: "usage_limit" as const } : {}),
   });
@@ -993,7 +1007,9 @@ export function headerState(
         word:
           session?.status === "interrupted" || session?.status === "stopped"
             ? AGENT_STATES.stopped.word
-            : AGENT_STATES.idle.word,
+            : session?.status === "error"
+              ? AGENT_STATES.failed.word
+              : AGENT_STATES.idle.word,
         color: sessionStatusColor(session?.status),
       };
     default:

@@ -477,6 +477,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
   said; the latest is its answer unless the provider reports another.
   """
   def item(sub, native, type, status, fields) do
+    # What was held is older than this: it goes first, or is what this replaces.
+    sub = sub |> drop_held(native) |> write_held()
     at = Entities.now()
     ids = child_ids(sub)
     item_id = "turn-item:#{sub.driver}:#{native}"
@@ -552,6 +554,32 @@ defmodule HalC2.Orchestration.NativeSubagent do
 
     if message_id, do: Map.put(sub, :said, fields["text"]), else: sub
   end
+
+  @doc """
+  Holds the `text` so far of a message `native` that `item/5` has started and that still
+  streams, for `write_held/1` to write once in place of every chunk. The runtime calls that
+  on its flush timer (`TurnWriter.flush_soon/1`); `item/5` and `finish/4` do so by themselves.
+  """
+  def hold(sub, native, text) do
+    held = sub |> Map.get(:held, %{}) |> Map.put(native, text)
+    Map.merge(sub, %{held: held, said: text})
+  end
+
+  @doc "Writes the text `hold/3` held; the handle holds none after it."
+  def write_held(%{held: held} = sub) do
+    said = sub.said
+
+    held
+    |> Enum.reduce(Map.delete(sub, :held), fn {native, text}, sub ->
+      item(sub, native, "assistant_message", "completed", %{"text" => text})
+    end)
+    |> Map.put(:said, said)
+  end
+
+  def write_held(sub), do: sub
+
+  defp drop_held(%{held: held} = sub, native), do: %{sub | held: Map.delete(held, native)}
+  defp drop_held(sub, _native), do: sub
 
   @doc """
   Plugins that hear turns hear `item`, a turn item of the subagent's work that ended,
@@ -647,6 +675,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
   """
   def finish(sub, status, result, opts \\ []) do
     status = if status in @terminal, do: status, else: "completed"
+    sub = write_held(sub)
     said = Map.get(sub, :said)
     result = if result in [nil, ""], do: nilify(said || sub.text), else: result
 

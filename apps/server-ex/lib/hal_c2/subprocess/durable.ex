@@ -1186,12 +1186,29 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
-  @doc "How many bytes the program of `dir` wrote to stderr so far, 0 when it was not kept."
-  @spec stderr_written(Path.t()) :: non_neg_integer
-  def stderr_written(dir) do
-    case File.stat(Path.join(dir, "err")) do
-      {:ok, %{size: size}} -> size
-      _none -> 0
+  @doc """
+  A function that tells, once, how many bytes the program of `dir` had written to stderr
+  when it is called, 0 when that was not kept. It also tells it of a program stopped since,
+  whose dir is gone (`stop/2`), and is for the process that asked for it.
+  """
+  # Reads only the size of the fixed `err` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec stderr_counter(Path.t()) :: (-> non_neg_integer)
+  def stderr_counter(dir) do
+    case File.open(Path.join(dir, "err"), [:read, :raw]) do
+      {:ok, file} ->
+        fn ->
+          written = :file.position(file, :eof)
+          File.close(file)
+
+          case written do
+            {:ok, size} -> size
+            _error -> 0
+          end
+        end
+
+      _none ->
+        fn -> 0 end
     end
   end
 

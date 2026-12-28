@@ -1521,13 +1521,13 @@ defmodule HalC2.Orchestration do
         input = steer_input(Map.merge(message, picked))
 
         case ask_steer(instance, thread_id, target["id"], input) do
-          answer when answer in [:ok, :held, :queued] ->
+          answer when answer in [:ok, :held] ->
             :ok =
               HalC2.Streams.transact(thread_id, :thread, &{written_over(&1, message), :ok})
 
             {:ok,
              Map.merge(
-               %{"sequence" => sequence(thread_id), "confirmed" => answer != :held},
+               %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok},
                revised(moved)
              )}
 
@@ -2063,7 +2063,11 @@ defmodule HalC2.Orchestration do
   defp response(_thread_id, %{"feedback" => feedback}),
     do: {:ok, %{"decision" => "decline", "feedback" => String.trim(feedback)}}
 
-  defp response(_thread_id, command), do: {:ok, %{"decision" => command["decision"] || "decline"}}
+  # An agent's decision (`"byAgent"`) says so: it is not the user's to allow more by.
+  defp response(_thread_id, command) do
+    decided = %{"decision" => command["decision"] || "decline"}
+    {:ok, if(command["byAgent"] == true, do: Map.put(decided, "byAgent", true), else: decided)}
+  end
 
   defp release_answers(by_question, claimed) do
     for {question, copies} <- claimed,
@@ -2274,13 +2278,11 @@ defmodule HalC2.Orchestration do
                     state,
                     "provider-session",
                     session["id"],
-                    &(&1
-                      |> HalC2.Pi.ExtensionStatus.dropped()
-                      |> Map.merge(%{
-                        "status" => "stopped",
-                        "updatedAt" => at,
-                        "stopReason" => reason
-                      }))
+                    &Map.merge(&1, %{
+                      "status" => "stopped",
+                      "updatedAt" => at,
+                      "stopReason" => reason
+                    })
                   )
 
           worked? =
@@ -2294,6 +2296,7 @@ defmodule HalC2.Orchestration do
       end)
 
     with {:ok, worked?} <- released, :ok <- stop.(thread_id) do
+      if HalC2.Pi.Registry in registries, do: drop_left_statuses(thread_id)
       end_left_work(thread_id)
       if worked?, do: HalC2.Orchestration.Delegation.work_ended(thread_id)
       :ok
@@ -2306,12 +2309,27 @@ defmodule HalC2.Orchestration do
   defp release_settled(thread_id) do
     close_settled_terminals(thread_id)
 
-    if runtime_pids(thread_id) != [],
-      do: release_session(thread_id, "Thread settled."),
-      else:
-        if(end_left_work(thread_id),
-          do: HalC2.Orchestration.Delegation.work_ended(thread_id)
-        )
+    if runtime_pids(thread_id) != [] do
+      release_session(thread_id, "Thread settled.")
+    else
+      drop_left_statuses(thread_id)
+      if end_left_work(thread_id), do: HalC2.Orchestration.Delegation.work_ended(thread_id)
+    end
+  end
+
+  # A Pi drops the statuses it shows as it lets the thread go, and one too busy to go
+  # keeps them; one that died could do neither, and nothing else would drop them until the
+  # next Pi. Whether a Pi is live is asked as the drop commits: one is registered before it
+  # writes its first status, so those of a Pi that took the thread since stay. While the MC
+  # stops they are the next boot's, as `end_left_work/1`'s work is.
+  defp drop_left_statuses(thread_id) do
+    if not HalC2.Orchestration.Recovery.stopping?() do
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        if session_running?(thread_id, [HalC2.Pi.Registry]),
+          do: {[], :ok},
+          else: {HalC2.Pi.ExtensionStatus.ended(state), :ok}
+      end)
+    end
   end
 
   # A runtime ends its session's background work as it stops, but one that died
@@ -3317,16 +3335,51 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  @doc """
+  `restore_worktree/1` for a rewind that restores files, which also gives a worktree folder
+  left without its checkout one again, around the files in it
+  (`HalC2.Vcs.reattach_worktree/3`): `:made`, or `:there` when there was nothing to make.
+  """
+  @spec restore_checkout(String.t()) :: :made | :there | {:error, map}
+  def restore_checkout(thread_id) do
+    case StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id] do
+      %{"worktreePath" => path, "branch" => branch} = thread
+      when is_binary(path) and is_binary(branch) ->
+        HalC2.WorkspaceLease.with_lease(path, fn ->
+          make =
+            cond do
+              not File.exists?(path) -> &HalC2.Vcs.restore_worktree/3
+              HalC2.Vcs.leftover?(path, branch) -> &HalC2.Vcs.reattach_worktree/3
+              true -> nil
+            end
+
+          if make,
+            do: with(:ok <- remake(thread_id, thread, make), do: :made),
+            else: :there
+        end)
+
+      _ ->
+        :there
+    end
+  end
+
   defp recreate(thread_id, thread, folder) do
     with %{"worktreePath" => path, "branch" => branch}
          when is_binary(path) and is_binary(branch) <- thread,
          true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
-         false <- File.exists?(path),
-         root when is_binary(root) <- project_root(thread["projectId"]) do
+         false <- File.exists?(path) do
+      remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp remake(thread_id, %{"worktreePath" => path, "branch" => branch} = thread, make) do
+    with root when is_binary(root) <- project_root(thread["projectId"]) do
       require Logger
       Logger.warning("recreating the missing worktree of #{thread_id} at #{path}")
 
-      case HalC2.Vcs.restore_worktree(root, branch, path) do
+      case make.(root, branch, path) do
         {:ok, _} ->
           :ok
 
@@ -4881,9 +4934,12 @@ defmodule HalC2.Orchestration do
   # The thread's access changed. The next turn starts with it from the thread record; a
   # runtime that can change a running turn's access (`set_runtime_mode/2`, which must
   # not block) is told now, so the user's switch is not ignored until the turn ends. So is
-  # an idle Muse, whose next turn may be one it starts by itself.
+  # an idle Muse, whose next turn may be one it starts by itself, and an idle Codex, whose
+  # session keeps what the user always allowed in the mode they leave.
   defp runtime_mode_changed(thread_id, mode) do
-    for runtime <- Enum.uniq([active_runtime(thread_id, nil), HalC2.Muse.ThreadRuntime]),
+    idle_too = [HalC2.Muse.ThreadRuntime, HalC2.Codex.ThreadRuntime]
+
+    for runtime <- Enum.uniq([active_runtime(thread_id, nil) | idle_too]),
         runtime && Code.ensure_loaded?(runtime) &&
           function_exported?(runtime, :set_runtime_mode, 2),
         do: runtime.set_runtime_mode(thread_id, mode)
@@ -6194,9 +6250,8 @@ defmodule HalC2.Orchestration do
   # `:held` (`HalC2.RuntimeSteer`): the message stays in the turn, and the receipt's
   # `"confirmed"` says nobody heard the provider take it.
   #
-  # One whose provider took it into a queue the turn has yet to read (Pi) answers
-  # `:queued`, having marked the message `"steer" => "waiting"` itself, and takes the
-  # mark off once the provider reads it or the turn ends.
+  # One whose provider took it into a queue the turn has yet to read (Pi) marks the message
+  # `steerWaiting` itself, until the provider reads it or the turn ends.
   #
   # A refusal takes the reserved message back out of the run. While the turn still
   # runs that is an error for the sender: the message was not delivered, so it is
@@ -6210,9 +6265,9 @@ defmodule HalC2.Orchestration do
     input = steer_input(Map.put(command, "id", message_id))
 
     case ask_steer(instance, thread_id, run["id"], input) do
-      answer when answer in [:ok, :held, :queued] ->
-        :ok = HalC2.Streams.transact(thread_id, :thread, &steer_taken(&1, message_id, answer))
-        {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer != :held}}
+      answer when answer in [:ok, :held] ->
+        :ok = HalC2.Streams.transact(thread_id, :thread, &steer_taken(&1, message_id))
+        {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok}}
 
       {:error, reason} ->
         resend = command |> Map.put("messageId", message_id) |> sent_as_queued()
@@ -6234,13 +6289,12 @@ defmodule HalC2.Orchestration do
 
   # The steer the provider took answers the questions asked in the background, as any
   # message the user writes does as its run starts (`new_run/5`).
-  defp steer_taken(state, message_id, answer) do
+  defp steer_taken(state, message_id) do
     message = StreamState.fetch(state, "message", message_id)
 
     taken =
       upsert(state, "message", message_id, fn
         nil -> nil
-        message when answer == :queued -> message
         message -> Map.delete(message, "steer")
       end)
 
@@ -6253,7 +6307,7 @@ defmodule HalC2.Orchestration do
   running: the agent gets a message when its provider takes the run, not while it waits
   in the queue, where the user can still take it back, nor when the run is refused
   before the provider has it. A steer closes them once its provider takes it
-  (`steer_taken/3`).
+  (`steer_taken/2`).
   """
   @spec run_taken(StreamState.t(), String.t()) :: [tuple]
   def run_taken(state, run_id) do
@@ -6296,7 +6350,7 @@ defmodule HalC2.Orchestration do
            {instance, thread_id, run_id, input}
          ) do
       {:ok, :ok} -> :ok
-      {:ok, held} when held in [:held, :queued] -> held
+      {:ok, :held} -> :held
       other -> other
     end
   end
@@ -6304,7 +6358,7 @@ defmodule HalC2.Orchestration do
   defp ask_steer_now(instance, thread_id, run_id, input) do
     case runtime(instance).steer(thread_id, run_id, input) do
       :ok -> :ok
-      held when held in [:held, :queued] -> {:ok, held}
+      :held -> {:ok, :held}
       {:error, reason} when is_binary(reason) -> {:error, String.slice(reason, 0, 200)}
       other -> {:error, "its runtime answered #{inspect(other, limit: 3, printable_limit: 80)}"}
     end

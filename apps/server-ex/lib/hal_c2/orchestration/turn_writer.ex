@@ -2684,8 +2684,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   @doc "Buffers streamed `delta` for an item's `field`; written as an append on flush."
   def buffer(state, native, field, delta) do
     buffer = Map.update(state.buffer, {native, field}, delta, &(&1 <> delta))
+    flush_soon(%{state | buffer: buffer})
+  end
+
+  @doc """
+  Has the runtime flush after the flush interval, or when it was going to if that is
+  sooner: for what `buffer/4` gathers, and for text a runtime gathers elsewhere.
+  """
+  def flush_soon(state) do
     timer = state.flush_timer || Process.send_after(self(), :flush, @flush_ms)
-    %{state | buffer: buffer, flush_timer: timer}
+    %{state | flush_timer: timer}
   end
 
   @doc """

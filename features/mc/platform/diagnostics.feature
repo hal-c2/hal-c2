@@ -480,12 +480,7 @@ Feature: MC diagnostics
       | url                      |
       | a signed asset URL       |
       | an attachment upload URL |
-
-    # The MC has no webhook route yet.
-    @backlog
-    Examples:
-      | url           |
-      | a webhook URL |
+      | a webhook URL            |
 
   # The triage command is run by an operator next to an installed HAL-C2, with or without an
   # MC running.

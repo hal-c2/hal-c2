@@ -121,10 +121,12 @@ defmodule HalC2.Orchestration.Wake do
     kind, reason -> {:exit, {kind, reason}}
   end
 
+  # Only a test runs without a `Wake`: what it starts then stops with its streams, so that
+  # none of it reaches the next test.
   defp start(run) do
     if Process.whereis(__MODULE__),
       do: Task.Supervisor.start_child(__MODULE__, run),
-      else: Task.start(run)
+      else: HalC2.Streams.Tasks.start(run)
   end
 
   @doc "How long to wait before try `attempt + 1`, for the `attempt`th failure (from 0)."
@@ -156,6 +158,7 @@ defmodule HalC2.Orchestration.Wake do
   catch
     # The wake matters more than its task, and a message that did go out is not sent twice.
     kind, reason ->
+      HalC2.Git.exit_if_stopped()
       Logger.warning("wake of #{wake.thread_id} is no task: #{inspect({kind, reason})}")
       send_wake(wake, 0)
   end
@@ -217,7 +220,9 @@ defmodule HalC2.Orchestration.Wake do
       end
     end
   catch
-    kind, reason -> retry(wake, attempt, {kind, reason})
+    kind, reason ->
+      HalC2.Git.exit_if_stopped()
+      retry(wake, attempt, {kind, reason})
   end
 
   # A wake steered into a run that would not take it (the user is stopping it) waits

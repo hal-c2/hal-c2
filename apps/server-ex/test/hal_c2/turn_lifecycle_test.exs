@@ -1177,6 +1177,55 @@ defmodule HalC2.TurnLifecycleTest do
     stop_durable(runtime)
   end
 
+  # The mode can change between the last save and the end of the MC, so a grant in the
+  # save may be one the user has taken back.
+  test "what the user always allowed Codex this session is asked again after a restart",
+       %{thread_id: thread_id} do
+    durable_programs()
+    {:ok, _} = send_message(thread_id, "m1", "wait")
+    await_statuses(thread_id, ["running"])
+    runtime = codex_asks(thread_id, "one")
+    id = "runtime-request:codex:one"
+
+    :ok =
+      HalC2.Codex.ThreadRuntime.respond(thread_id, id, %{"decision" => "acceptForSession"})
+
+    ^runtime = codex_asks(thread_id, "two")
+    assert ["resolved"] = codex_requests(thread_id)
+
+    conn = :sys.get_state(runtime).conn
+    ref = Process.monitor(conn)
+    HalC2.Orchestration.Recovery.leaving(true)
+    GenServer.stop(runtime, :shutdown)
+    assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    HalC2.Orchestration.Recovery.leaving(false)
+
+    survivor = HalC2.Subprocess.Durable.survivors_peek()[thread_id]
+    assert [_] = survivor.snapshot.state.allowances.kinds
+    assert :ok = HalC2.Codex.ThreadRuntime.adopt(thread_id, survivor)
+    runtime = codex_asks(thread_id, "three")
+    assert ["pending", "resolved"] = codex_requests(thread_id)
+    stop_durable(runtime)
+  end
+
+  # Codex asks to run a command, as the thread's runtime hears it.
+  defp codex_asks(thread_id, id) do
+    [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+    %{conn: conn, native_thread_id: native} = :sys.get_state(runtime)
+    params = %{"threadId" => native, "itemId" => id, "command" => "run #{id}"}
+    request = {:request, "ask-#{id}", "item/commandExecution/requestApproval", params}
+    send(runtime, {:json_rpc, conn, request})
+    :sys.get_state(runtime)
+    runtime
+  end
+
+  defp codex_requests(thread_id) do
+    HalC2.Streams.state(thread_id)
+    |> StreamState.list("runtime-request")
+    |> Enum.map(& &1["status"])
+    |> Enum.sort()
+  end
+
   # #3108, the other side: the wake's delivery had landed, its run queued behind the
   # user's turn, when the MC stopped. The next boot adopts Claude's program, so the
   # queued wake run stays (a settle would cancel it as a lost wake), and the adopted
@@ -1562,7 +1611,8 @@ defmodule HalC2.TurnLifecycleTest do
 
   # Stops a runtime, as the MC does when it is not leaving: its durable program goes too.
   defp stop_durable(runtime) do
-    session = Process.monitor(:sys.get_state(runtime).session)
+    state = :sys.get_state(runtime)
+    session = Process.monitor(Map.get(state, :session) || state.conn)
     GenServer.stop(runtime, :shutdown)
     assert_receive {:DOWN, ^session, _, _, _}, 5_000
   end

@@ -1274,17 +1274,50 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     {:post, url, [body: "hello"]}
   end
 
-  step ~r/^a client uses (?<url>a signed asset URL|an attachment upload URL)$/,
+  # A scheduled task's webhook. The delivery is one its filter leaves out, so nothing runs.
+  defp signed_request(context, "a webhook URL") do
+    context = context |> fake_codex() |> World.create_project("api")
+    Mc.ensure(HalC2.ScheduledTasks)
+
+    task = %{
+      "title" => "Triage",
+      "prompt" => "Look at the new issue.",
+      "enabled" => true,
+      "schedule" => %{
+        "type" => "webhook",
+        "filters" => [%{"path" => "body.action", "op" => "equals", "value" => "opened"}]
+      },
+      "projectId" => World.project(context, "api").id,
+      "threadId" => nil,
+      "workspaceStrategy" => %{"type" => "root"},
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "runtimeMode" => "full-access",
+      "interactionMode" => "default"
+    }
+
+    {%{"task" => %{"id" => id}}, context} = rpc!(context, "scheduledTasks.upsert", task)
+    {%{"path" => path}, _context} = rpc!(context, "scheduledTasks.webhookUrl", %{"id" => id})
+    {:post, path, [json: %{"action" => "closed"}]}
+  end
+
+  step ~r/^a client uses (?<url>a signed asset URL|an attachment upload URL|a webhook URL)$/,
        %{args: [url]} = context do
     {method, url, opts} = signed_request(context, url)
-    [_, token] = Regex.run(~r{^/api/(?:assets|attachments/upload)/([^/]+)}, url)
+
+    [_, token] =
+      Regex.run(
+        ~r{^/(?:api/assets|api/attachments/upload|hooks/scheduled-tasks/[^/]+)/([^/]+)},
+        url
+      )
+
     span = "http.server #{method |> Atom.to_string() |> String.upcase()}"
     :ok = HalC2.Traces.subscribe(span)
 
     {status, _, _} = Mc.request(context.mc, method, url, opts)
-    assert status in [200, 204], "the signed URL answered #{status}"
+    assert status in [200, 202, 204], "the signed URL answered #{status}"
     assert_receive {:hal_c2_span, ^span, _}, 5_000
-    Map.merge(context, %{signed_token: token, signed_span: span})
+    path = String.replace(URI.parse(url).path, token, "[REDACTED]")
+    Map.merge(context, %{signed_token: token, signed_span: span, signed_path: path})
   end
 
   step "no recorded trace holds that URL's token", context do
@@ -1299,7 +1332,7 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     assert Enum.any?(
              records,
              &(&1["name"] == context.signed_span and
-                 &1["attributes"]["url.path"] =~ ~r{^/api/[a-z/]+/\[REDACTED\]})
+                 &1["attributes"]["url.path"] == context.signed_path)
            )
 
     context

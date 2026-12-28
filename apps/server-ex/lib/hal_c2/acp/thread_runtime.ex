@@ -31,14 +31,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   import HalC2.Acp.ClientPolicy, only: [contained?: 1]
   import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
-  import HalC2.Orchestration.TurnWriter
+  import HalC2.Orchestration.TurnWriter, except: [flush: 1, flush: 2]
 
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
-  alias HalC2.Orchestration.ToolImages
+  alias HalC2.Orchestration.{ToolImages, TurnWriter}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
@@ -440,6 +440,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:#{driver}:#{turn.ids.run}")
     # Its messages start in segment 0; a tool starts the next (`next_segment/2`).
     turn = carried(%{turn | ids: ids}) |> Map.put(:segment, 0)
+    # One that ended can have said more since, and is let go here.
+    state = write_children(state)
     # Subagents still working in the background carry over; the rest were this turn's.
     subagents = Map.filter(state.subagents, fn {_, e} -> background?(e) and not e.done end)
 
@@ -2156,7 +2158,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   @impl true
   def terminate(reason, %{turn: turn} = state) when turn != nil do
     Registry.unregister(@registry, state.thread_id)
-    state = ClientAccess.stop(state)
+    state = state |> ClientAccess.stop() |> leave_children()
     Durable.leaving(state, &flush(&1, :timer))
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
@@ -2178,7 +2180,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def terminate(reason, state) do
     Registry.unregister(@registry, state.thread_id)
-    state = ClientAccess.stop(state)
+    state = state |> ClientAccess.stop() |> leave_children()
     Durable.leaving(state, &flush(&1, :timer))
     # A form can wait on the user after its turn ended.
     session_stopped(state, reason)
@@ -5357,7 +5359,8 @@ defmodule HalC2.Acp.ThreadRuntime do
               sub
           end
 
-        %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub})}
+        state = %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub})}
+        if is_map_key(sub, :held), do: flush_soon(state), else: state
 
       nil ->
         %{state | orphans: Map.update(state.orphans, session, [update], &(&1 ++ [update]))}
@@ -5447,13 +5450,38 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp child_text(sub, message_id, text) do
     key = message_id || "segment-#{Map.get(sub, :segment, 0)}"
-    chunks = Map.update(Map.get(sub, :chunks, %{}), key, text, &(&1 <> text))
+    native = "cursor-task-message:#{key}"
+    chunks = Map.get(sub, :chunks, %{})
+    whole = Map.get(chunks, key, "") <> text
+    sub = Map.put(sub, :chunks, Map.put(chunks, key, whole))
 
-    sub
-    |> Map.put(:chunks, chunks)
-    |> NativeSubagent.item("cursor-task-message:#{key}", "assistant_message", "completed", %{
-      "text" => chunks[key]
-    })
+    # A message shows as it starts. The rest is written on the flush timer, as the
+    # parent's own text is: a write for every chunk sends each client that many.
+    if is_map_key(chunks, key),
+      do: NativeSubagent.hold(sub, native, whole),
+      else: NativeSubagent.item(sub, native, "assistant_message", "completed", %{"text" => whole})
+  end
+
+  # Writes the turn's buffered text (`TurnWriter.flush/2`) and what the subagents said
+  # since the last write. They share the flush timer, which the first may cancel.
+  defp flush(state, how \\ :all), do: state |> write_children() |> TurnWriter.flush(how)
+
+  defp write_children(state) do
+    subagents =
+      Map.new(state.subagents, fn {id, entry} ->
+        {id, %{entry | sub: NativeSubagent.write_held(entry.sub)}}
+      end)
+
+    %{state | subagents: subagents}
+  end
+
+  # The same as the runtime stops, whatever stops it: nothing else has this text, and what
+  # ends its subagents then may be the thread's record alone (`settle_children/2`). A
+  # thread that takes no more writes does not keep the rest of the stop from happening.
+  defp leave_children(state) do
+    write_children(state)
+  catch
+    _, _ -> state
   end
 
   @doc false

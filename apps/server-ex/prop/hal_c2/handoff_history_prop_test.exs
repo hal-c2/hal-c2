@@ -1,7 +1,8 @@
 defmodule HalC2.HandoffHistoryPropTest do
   @moduledoc """
   The laws `HalC2.Orchestration.Handoff.history/2` promises over any runs of what the
-  user said, what other agents sent, the MC's notices, answers, commands and replies:
+  user said, what other agents sent, the MC's notices, answers, work merged back from a
+  fork, commands and replies:
   the history fits its budget; every run is shown, under its heading, or counted as
   left out; it is the whole history whenever that fits; the first and newest runs are
   shown whenever any is; the newest run's last step is shown whenever what the user said
@@ -164,9 +165,12 @@ defmodule HalC2.HandoffHistoryPropTest do
     |> String.length()
   end
 
-  defp step?({kind, _}), do: kind in [:command, :assistant]
+  defp step?({kind, _}), do: kind in [:merged, :command, :assistant]
 
   defp step_id({:command, %{input: input}}), do: "Command: #{input}\n"
+
+  defp step_id({:merged, text}),
+    do: text |> String.split(" ", parts: 2) |> hd() |> Kernel.<>(" ")
 
   defp step_id({:assistant, text}),
     do: text |> String.split(" ", parts: 3) |> Enum.take(2) |> Enum.join(" ") |> Kernel.<>(" ")
@@ -198,6 +202,7 @@ defmodule HalC2.HandoffHistoryPropTest do
        {2, :agent},
        {1, :notice},
        {1, :answer},
+       {1, :merged},
        {3, :command},
        {3, :assistant},
        {1, :repeat}
@@ -247,6 +252,8 @@ defmodule HalC2.HandoffHistoryPropTest do
 
   defp entry(:answer, body, _ordinal, _i, _said),
     do: {:answer, "Asked: what?\nAnswered: " <> body}
+
+  defp entry(:merged, body, _ordinal, _i, _said), do: {:merged, body}
 
   defp entry(:assistant, body, _ordinal, _i, _said), do: {:assistant, "Assistant: " <> body}
 

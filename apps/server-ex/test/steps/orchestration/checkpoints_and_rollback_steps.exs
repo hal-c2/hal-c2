@@ -3605,6 +3605,103 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- rewinds without a checkout ----------------------------------------------------
+
+  # A client offers to restore files where a checkpoint is ready, and the MC refuses it
+  # anywhere else.
+  step "restoring files is not offered", context do
+    thread = context.run_title
+    checkpoints = StreamState.list(World.state(context, thread), "checkpoint")
+    assert checkpoints != []
+    refute Enum.any?(checkpoints, &(&1["status"] == "ready"))
+    before = files(cwd(context, thread))
+    context = rewind(context, thread, 1, %{"restoreFiles" => true})
+    assert {:error, message, _} = context.reply
+    assert message =~ "cannot be restored."
+    assert files(cwd(context, thread)) == before
+    context
+  end
+
+  step ~r/^runs 1 and 2 of "(?<thread>[^"]+)" completed (?:with checkpoints )?in its isolated managed worktree$/,
+       %{args: [thread]} = context do
+    complete_through(context, thread, 2)
+  end
+
+  # Its runs come first, while the folder still has its checkout.
+  step "thread {string} shares the managed worktree path of {string}",
+       %{args: [other, thread]} = context do
+    path = World.thread(context, thread)["worktreePath"]
+
+    context
+    |> complete_through(thread, 2)
+    |> World.create_thread(other, "demo", %{"worktreePath" => path})
+  end
+
+  step "the worktree folder still exists on disk without its {string} checkout",
+       %{args: [".git"]} = context do
+    lose_checkout(context)
+  end
+
+  step ~r/^the worktree folder exists without "\.git" and holds an (?:unsaved|untracked) file$/,
+       context do
+    File.write!(Path.join(cwd(context, context.run_title), "mine.txt"), "unsaved\n")
+    lose_checkout(context)
+  end
+
+  # A branch that is only gone is made again, so another stands where git would make it.
+  step "recreating the worktree checkout fails because its branch is gone", context do
+    root = World.project(context).root
+    branch = World.thread(context, context.run_title)["branch"]
+    git(root, ~w(worktree prune))
+    git(root, ["branch", "-D", branch])
+    git(root, ["branch", branch <> "/next"])
+    context
+  end
+
+  step "the managed worktree checkout is recreated and restored to run {int}",
+       %{args: [n]} = context do
+    thread = World.thread(context, context.run_title)
+    cwd = thread["worktreePath"]
+    assert {:ok, _} = context.reply
+    assert String.trim(git(cwd, ~w(rev-parse --show-toplevel))) == cwd
+    assert String.trim(git(cwd, ~w(symbolic-ref --short HEAD))) == thread["branch"]
+    assert File.exists?(Path.join(cwd, "run-#{n}.txt"))
+    refute File.exists?(Path.join(cwd, "run-#{n + 1}.txt"))
+    assert_worktree(context, checkpoint(context, context.run_title, n)["ref"])
+  end
+
+  step "the unsaved file in the leftover folder is left untouched", context do
+    assert_left_as_it_was(context)
+  end
+
+  step "the rewind fails", context do
+    assert {:error, message, _} = context.reply
+    assert message =~ "The files were not restored: the worktree has no git checkout."
+    runs = World.runs(context, context.run_title)
+    assert Enum.map(runs, & &1["status"]) == ~w(completed completed)
+    context
+  end
+
+  step "the leftover worktree folder and its untracked file are put back in place", context do
+    assert_left_as_it_was(context)
+  end
+
+  # What a removal cut short leaves of a worktree.
+  defp lose_checkout(context) do
+    cwd = cwd(context, context.run_title)
+    File.rm!(Path.join(cwd, ".git"))
+    Map.put(context, :leftover, files(cwd))
+  end
+
+  defp assert_left_as_it_was(context) do
+    cwd = cwd(context, context.run_title)
+    assert %{"mine.txt" => "unsaved\n", "run-2.txt" => _} = context.leftover
+    assert files(cwd) == context.leftover
+    refute File.exists?(Path.join(cwd, ".git"))
+    assert Path.wildcard(cwd <> ".*", match_dot: true) == []
+    context
+  end
+
   defp checkpoint_refs(root, thread_id) do
     [key | _] =
       thread_id
@@ -3703,7 +3800,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
       context[:rewind_checkpoint] || Checkpoint.checkpoint_id(Checkpoint.scope_id(id), ordinal)
 
     watch(cwd)
-    before = if context[:unsaveable], do: nil, else: tree(cwd)
+    before = if context[:unsaveable] || !Checkpoint.repo?(cwd), do: nil, else: tree(cwd)
 
     {reply, context} =
       World.dispatch(
