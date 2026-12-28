@@ -7,7 +7,8 @@ use hal_c2_shell::commands::Commands;
 use serde_json::{Value, json};
 
 use super::stream::{
-    FakeStreams, add_item, describe, iso, now, role, row_count, set, settle_run, start_run,
+    FakeStreams, PROJECT, add_item, describe, iso, look_at_thread, now, role, row_count, set,
+    settle_run, start_run,
 };
 use super::thread_menu::update_row;
 use crate::harness::{Outcome, Q, Steps, show, text};
@@ -25,6 +26,7 @@ const DRAFT: &str = "Check the totals too";
 struct Resume {
     stopped: String,
     asked: usize,
+    markers: usize,
     commands_before: usize,
 }
 
@@ -97,10 +99,24 @@ fn stopped(world: &mut World) -> Outcome {
         "the palette and menu cannot resume the stopped turn"
     );
     let asked = user_messages(world);
+    let markers = interruption_markers(world);
     let resume = world.part::<Resume>();
     resume.stopped = run;
     resume.asked = asked;
+    resume.markers = markers;
     Ok(())
+}
+
+/// The rows that say a turn was cut off, which a native resume must not
+/// add to (providers/claude.feature, upstream #36526).
+fn interruption_markers(world: &World) -> usize {
+    rows_where(world, |row| {
+        let title = text(&role(world, row, "title")).to_lowercase();
+        let shown = text(&role(world, row, "text"));
+        title == "you stopped this response"
+            || title.contains("interrupted")
+            || shown.contains("[Request interrupted")
+    })
 }
 
 /// The Resume the client sent, once the MC has it.
@@ -288,6 +304,100 @@ pub fn register(steps: &mut Steps) {
                 draft(world) == DRAFT && turn(world)["resumable"] == "" && !resume_enabled(world),
                 "the draft reads \"{}\"; the turn is {}",
                 draft(world),
+                show(&turn(world))
+            );
+            Ok(())
+        },
+    );
+
+    // Claude's own resume, which continues the accepted request from the
+    // history it already has (providers/claude.feature, upstream #36526).
+    steps.step(
+        "the user resumes an interrupted Claude turn whose input was accepted",
+        |world, _, _| {
+            look_at_thread(world, PROJECT)?;
+            stopped(world)?;
+            world.part::<Resume>().commands_before = world.mc.commands.len();
+            expect!(
+                Commands::of(world.engine()).run(world.engine(), "thread.resume"),
+                "there is no thread.resume command"
+            );
+            world.sync()?;
+            sent_resume(world)?;
+            // Claude resumes the run it already accepted: the MC starts a
+            // replacement run and says so, and writes no user message.
+            let stopped = world.part::<Resume>().stopped.clone();
+            let ordinal = {
+                let fake = world.mc.part::<FakeStreams>();
+                fake.ordinal += 1;
+                fake.ordinal
+            };
+            let next = format!("run-{ordinal}");
+            set(
+                world,
+                "run",
+                &next,
+                json!({"id": next, "ordinal": ordinal, "status": "running",
+                       "requestedAt": iso(now()), "startedAt": iso(now()),
+                       "manualContinuationOfRunId": stopped}),
+            )?;
+            world.mc.part::<FakeStreams>().run = next.clone();
+            add_item(
+                world,
+                "notification",
+                json!({"summary": "Resumed thread", "source": {"kind": "system"},
+                       "outcome": "updated"}),
+            )?;
+            let id = thread(world);
+            update_row(world, &id, |row| {
+                row.insert("activeRunId".into(), json!(next));
+                row.insert("latestRunId".into(), json!(next));
+            })
+        },
+    );
+    steps.step(
+        "Claude continues from the last valid history entry without interruption markers or another user message",
+        |world, _, _| {
+            let stopped = world.part::<Resume>().stopped.clone();
+            let command = sent_resume(world)?;
+            expect!(
+                command["type"] == "message.dispatch"
+                    && command["manualContinuationOfRunId"] == json!(stopped)
+                    && command["text"] == "",
+                "the client sent {}",
+                show(&command)
+            );
+            world.wait_for_with(
+                |w| {
+                    turn(w)["running"] == json!(true)
+                        && rows_where(w, |row| text(&role(w, row, "title")) == "Resumed thread")
+                            == 1
+                },
+                |w| {
+                    format!(
+                        "the resumed run; the thread shows {}; the turn is {}",
+                        describe(w),
+                        show(&turn(w))
+                    )
+                },
+            )?;
+            let (asked, markers) = {
+                let resume = world.part::<Resume>();
+                (resume.asked, resume.markers)
+            };
+            expect!(
+                user_messages(world) == asked,
+                "the resume added a user message; the thread shows {}",
+                describe(world)
+            );
+            expect!(
+                interruption_markers(world) == markers,
+                "the resumed turn is marked interrupted; the thread shows {}",
+                describe(world)
+            );
+            expect!(
+                turn(world)["resumable"] == "" && !resume_enabled(world),
+                "the turn is {}",
                 show(&turn(world))
             );
             Ok(())
