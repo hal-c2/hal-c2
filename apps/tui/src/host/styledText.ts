@@ -175,7 +175,8 @@ export function fileLink(destination: string): FileLink | null {
   } catch {
     // A `%` that encodes nothing is the file's own.
   }
-  if (!isSafeLink(at.path) || !isSafeLink(path)) return null;
+  // A folder's name can hold a newline, which only asking the MC for the file needs.
+  if (!isSafeLink(at.path) || !isSafeLink(path.replaceAll("\n", ""))) return null;
   if (/^(?:[a-z][a-z0-9+.-]+:|www\.)/i.test(path)) return null;
   if (!/\.[\p{L}\p{N}_-]+$/u.test(path) || /^[^\\/]*@[^\\/]*$/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line: at.line };

@@ -28,8 +28,9 @@ import {
   sidebar,
   threadRows,
 } from "../threadUi.ts";
-import { pressKey, settle, snapshot, type World } from "../world.ts";
-import { addToFilter, openFilter } from "./project-filter.steps.ts";
+import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
+import { select } from "./controls.steps.ts";
+import { addToFilter, openFilter, restart } from "./project-filter.steps.ts";
 
 const settled = { settledOverride: "settled", settledAt: "2026-07-15T11:00:00.000Z" } as const;
 /** Later than every thread's creation, in minutes. */
@@ -397,3 +398,56 @@ step(
     await pressKey(ctx, "Esc");
   },
 );
+
+// files/project-identity.feature: the title a user chose, though it is the repository's own name.
+
+step("all checkouts of {string} are named {string}", async (ctx: World, repository, title) => {
+  change(ctx, (environment) => {
+    environment.threads = [];
+    environment.projects.length = 0;
+    for (const machine of ["laptop", "server"]) {
+      const project = addProject(ctx, title, machine);
+      project.repositoryIdentity = {
+        canonicalKey: `github.com/${repository}`,
+        displayName: repository,
+        name: title,
+      };
+      addThread(ctx, `Work on ${machine}`, { projectId: project.id });
+    }
+  });
+  await grouped(ctx);
+});
+
+step("the user renames the group to {string} and reopens it", async (ctx: World, title: string) => {
+  // Away and back, so that both names are ones the user typed.
+  for (const [from, name] of [
+    [title, "storefront"],
+    ["storefront", title],
+  ] as const) {
+    await chooseCommand(ctx, `Rename project ${from}…`);
+    for (let i = 0; i < from.length; i += 1) await pressKey(ctx, "Backspace");
+    await typeText(ctx, name);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(env(ctx).projects.map((project) => project.title)).toEqual([name, name]);
+    expect(folders(ctx)).toEqual([name]);
+  }
+  // A client that starts later knows only what the MCs kept.
+  await restart(ctx);
+  projectsMc(ctx);
+  await chooseCommand(ctx, "Turn on Boring sidebar (group by project)");
+  await settle(ctx);
+});
+
+step("the group is still called {string}", async (ctx: World, title: string) => {
+  expect(folders(ctx)).toEqual([title]);
+  expect(await snapshot(ctx)).toContain(`▾ ${title}`);
+  await openFilter(ctx);
+  expect(select(ctx).options.map(({ label }) => label)).toEqual([
+    "All projects",
+    title,
+    `${title} · laptop`,
+    `${title} · server`,
+  ]);
+  await pressKey(ctx, "Esc");
+});

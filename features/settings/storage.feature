@@ -864,7 +864,7 @@ Feature: Storage cleanup
       And the drive falls to 40 GB free
       Then "build" was not woken
 
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user turns the rule for registered directories on
       Given the rule deleting registered directories is off
       When the user turns it on in storage settings

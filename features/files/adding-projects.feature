@@ -239,7 +239,7 @@ Feature: Adding projects
 
     # Upstream #28064: a reopened folder browser showed the listing it had cached minutes before.
     # Upstream #23289: the same fix for the add-project folder picker on desktop and phone.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Reopening the folder browser shows folders added or removed since
       Given the user browsed "/home/sam/code" and closed the folder browser
       And the folder "/home/sam/code/delta" was created outside HAL-C2
@@ -309,7 +309,7 @@ Feature: Adding projects
 
     # Upstream #28460: a path copied from Finder or Explorer arrives quoted or escaped for a shell,
     # was read as a new folder under home, and could create a junk folder and project.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario Outline: A pasted folder path copied from a file manager names that folder
       Given "/Users/sam/Monarch Money" and "/Users/sam/Bob's Stuff" are folders
       When the user pastes <pasted> while adding a local folder
@@ -366,7 +366,7 @@ Feature: Adding projects
     # Upstream #29617: on macOS, Finder stores accented, Korean and Japanese folder names in NFD
     # while typed text is NFC, so the folder picker hid matching folders and offered Create instead
     # of Add or Create & Clone.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The folder picker matches decomposed Unicode folder names on macOS
       Given the folder "Développement" exists on disk in decomposed Unicode (NFD)
       When the user types "Dév" or "Développement" in the Add project or clone folder picker

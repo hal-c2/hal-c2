@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { fakeClient } from "../../../features/support/fakeClient.ts";
+import type { TuiClient } from "../../connection.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 import { manifestFields } from "./providers.ts";
@@ -20,6 +21,58 @@ describe("providers settings", () => {
       ["b", "secret"],
       ["c", "text"],
     ]);
+  });
+
+  it("keeps to the machines the latest read found, whichever answers last", async () => {
+    const fake = fakeClient({
+      getServerConfig: (async () => ({
+        settings: {},
+        providers: [],
+        environment: { environmentId: "here", label: "Here", capabilities: {} },
+      })) as never,
+    });
+    fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    const studio = { id: "env-studio", label: "Studio", addresses: [], connected: true };
+    fake.cluster.members = [studio];
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    const words = () => (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join();
+    fake.connect();
+    host.dispatch("section.open", { id: "providers" });
+    await host.settled();
+
+    // Studio leaves while a read that still saw it is out.
+    const asked = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof fake.client.clusterStatus>>>();
+    const before = await fake.client.clusterStatus();
+    const now = fake.override("clusterStatus", () => {
+      asked.resolve();
+      return late.promise;
+    });
+    host.dispatch("section.close");
+    host.dispatch("section.open", { id: "providers" });
+    await asked.promise;
+    host.dispatch("section.close");
+    fake.override("clusterStatus", now);
+    fake.cluster.members = [{ ...studio, connected: false }];
+    host.dispatch("section.open", { id: "providers" });
+    while (!words().includes("Studio is offline.")) await Promise.resolve();
+    const followed: Array<string | undefined> = [];
+    const follow: TuiClient["subscribeProviders"] = fake.override(
+      "subscribeProviders",
+      (listener, environmentId) => {
+        followed.push(environmentId);
+        return follow!(listener, environmentId);
+      },
+    );
+    late.resolve(before);
+    await host.settled();
+    expect(followed).toEqual([]);
+    expect(words()).toContain("Studio is offline.");
+    host.destroy();
   });
 
   it("saves a typed value under the instance's config, keeping other settings", async () => {
@@ -333,11 +386,11 @@ describe("providers settings", () => {
       models: [],
     };
     fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
-    (fake.client as { getServerConfig: unknown }).getServerConfig = async () => ({
+    fake.override("getServerConfig", (async () => ({
       settings: {},
       providers: [signedIn],
       environment: { environmentId: "here", label: "Here", capabilities: {} },
-    });
+    })) as never);
     streams[0]!.push(waiting);
     streams[0]!.push({ instanceId: "codex", phase: "succeeded", flowId: null, message: "Done." });
     await host.settled();
@@ -412,11 +465,11 @@ describe("providers settings", () => {
     await host.settled();
     streams[0]!.push(waiting);
     await host.settled();
-    (fake.client as { getServerConfig: unknown }).getServerConfig = async () => ({
+    fake.override("getServerConfig", (async () => ({
       settings: {},
       providers: [{ instanceId: "codex", driver: "codex", auth: { status: "authenticated" } }],
       environment: { environmentId: "here", label: "Here", capabilities: {} },
-    });
+    })) as never);
     host.dispatch("section.activate", { id: "use-codex-cli" });
     await host.settled();
     expect(JSON.stringify(document.settings)).not.toContain('"existing"');
@@ -597,9 +650,9 @@ describe("providers settings", () => {
           .then(() => act("section.input.submit", { text: "ENDPOINT" }))
           .then(() => act("section.input.submit", { text: "https://example.test" })),
         readBack.arrived.then(() => {
-          (fake.client as { getServerConfig: unknown }).getServerConfig = async () => {
+          fake.override("getServerConfig", async () => {
             throw new Error("connection lost");
-          };
+          });
           readBack.release();
         }),
       ]);

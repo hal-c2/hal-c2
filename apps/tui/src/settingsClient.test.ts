@@ -1,6 +1,44 @@
 import { describe, expect, it } from "bun:test";
 
+import { clusterOverSession } from "../features/support/clusterOverSession.ts";
+
 import { readBodyWithin, readRefusalText } from "./settingsClient.ts";
+
+describe("following another machine", () => {
+  it("tries one again that could not be reached, until it can", async () => {
+    let there = false;
+    const { client, pass, lookups, dispose } = clusterOverSession(["codex"], () => there);
+    const told = Promise.withResolvers<unknown>();
+    const stop = client.subscribeProviders!(told.resolve, "laptop");
+    await pass(0);
+    expect(lookups()).toBe(1);
+
+    there = true;
+    await pass(1);
+    expect(lookups()).toBe(2);
+    expect(await told.promise).toEqual(["codex"]);
+    // It is followed now: nothing asks for it any more.
+    await pass(60);
+    expect(lookups()).toBe(2);
+    stop();
+    await dispose();
+  });
+
+  it("asks ever less often while it stays away, and not at all once nobody follows it", async () => {
+    const { client, pass, lookups, dispose } = clusterOverSession([], () => false);
+    const stop = client.subscribeProviders!(() => {}, "laptop");
+    await pass(600);
+    // At least 15 seconds apart once the waits have grown (`retryDelayMs`).
+    expect(lookups()).toBeGreaterThan(20);
+    expect(lookups()).toBeLessThan(50);
+    stop();
+    await pass(0);
+    const asked = lookups();
+    await pass(120);
+    expect(lookups()).toBe(asked);
+    await dispose();
+  });
+});
 
 describe("readBodyWithin", () => {
   it("gives up on a body that never finishes, at once for the caller", async () => {

@@ -1625,7 +1625,7 @@ Feature: Providers settings panel
       When the user adds a custom option that is on or off
       Then the composer offers it as a switch
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Update all brings every machine's providers current
     Given several machines have outdated providers
     When the user presses Update all next to Refresh
