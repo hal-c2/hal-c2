@@ -27,6 +27,9 @@ import {
 } from "../../src/connection.ts";
 import type { World } from "./world.ts";
 
+/** The environment the harness's client is for: what its MC says it is. */
+export const RECONNECT_ENVIRONMENT = "reconnect-test";
+
 export interface ConnectionHarness {
   /** Socket URLs the supervisor connected with, in order. */
   readonly connects: string[];
@@ -38,6 +41,8 @@ export interface ConnectionHarness {
   readonly state: () => SupervisorConnectionState;
   /** Resolves once the supervisor has connected `count` times and is connected now. */
   readonly connected: (count: number) => Promise<void>;
+  /** Resolves once the supervisor's state is in `phase`. */
+  readonly reached: (phase: SupervisorConnectionState["phase"]) => Promise<void>;
   /** The server side of the socket goes away. */
   readonly drop: () => Promise<void>;
 }
@@ -155,7 +160,7 @@ export async function startConnection(
     makeTuiSupervisor({
       origin: "http://127.0.0.1:1",
       bearerToken: "reconnect-test",
-      environmentId: "reconnect-test",
+      environmentId: RECONNECT_ENVIRONMENT,
       mintSocketUrl,
       reconnectDelay: 0,
       ...setup,
@@ -190,6 +195,9 @@ export async function startConnection(
       await changed.until(() =>
         connects.length >= count && latest.phase === "connected" ? true : undefined,
       );
+    },
+    reached: async (phase) => {
+      await changed.until(() => (latest.phase === phase ? true : undefined));
     },
     drop: async () => {
       const current = drops.at(-1);
