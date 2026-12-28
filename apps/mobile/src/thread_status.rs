@@ -199,17 +199,23 @@ impl ThreadStatusLine {
         {
             let (me, queued) = (self.me.clone(), self.queued.clone());
             TimelineModel::observe(engine, timeline, move |engine, out| {
-                if matches!(out, Out::StatusChanged | Out::CountChanged) {
+                if matches!(
+                    out,
+                    Out::StatusChanged | Out::CountChanged | Out::WorkingChanged
+                ) {
                     later(engine, &me, &queued);
                 }
             });
         }
-        let conversation = timeline
+        let (conversation, compacting) = timeline
             .and_then(|model| {
-                TimelineModel::read(engine, model, |t| match (t.status(), t.row_count()) {
-                    ("loading", 0) => Conversation::Loading,
-                    ("loading", _) => Conversation::CatchingUp,
-                    _ => Conversation::Live,
+                TimelineModel::read(engine, model, |t| {
+                    let conversation = match (t.status(), t.row_count()) {
+                        ("loading", 0) => Conversation::Loading,
+                        ("loading", _) => Conversation::CatchingUp,
+                        _ => Conversation::Live,
+                    };
+                    (conversation, t.compacting())
                 })
             })
             .unwrap_or_default();
@@ -217,11 +223,9 @@ impl ThreadStatusLine {
             .bridge
             .published(engine, "connection")
             .unwrap_or_default();
-        let turn = self.bridge.published(engine, "turn").unwrap_or_default();
         let now = millis(engine);
         let seen = Seen {
-            compacting: turn["compacting"] == Json::Bool(true)
-                && turn["threadKey"].as_str() == Some(thread.as_str()),
+            compacting,
             link: link(&connection),
             environment: connection["label"].as_str().unwrap_or_default().to_owned(),
             thread,
@@ -281,7 +285,7 @@ impl Controller for ThreadStatusLine {
     }
 
     fn activate(&mut self, engine: &Engine) {
-        for key in ["route", "connection", "turn"] {
+        for key in ["route", "connection"] {
             let (me, queued) = (self.me.clone(), self.queued.clone());
             self.bridge
                 .watch(engine, key, move |engine, _| later(engine, &me, &queued));

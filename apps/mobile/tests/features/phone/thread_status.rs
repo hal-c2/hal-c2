@@ -104,7 +104,12 @@ fn lose_connection(world: &mut World) {
 fn wait_for_phase(world: &mut World, phase: Phase) -> Outcome {
     world.wait_for_with(
         |w| w.client().phase() == phase,
-        |w| format!("{phase:?}; the connection is {}", show(&w.state("connection"))),
+        |w| {
+            format!(
+                "{phase:?}; the connection is {}",
+                show(&w.state("connection"))
+            )
+        },
     )
 }
 
@@ -146,14 +151,11 @@ pub fn register(steps: &mut Steps) {
 }
 
 fn register_connection(steps: &mut Steps) {
-    steps.step(
-        &format!("an agent is working in {Q}"),
-        |world, c, _| {
-            be_in_thread(world, &c[0])?;
-            start_run(world, 30, "running")?;
-            world.sync()
-        },
-    );
+    steps.step(&format!("an agent is working in {Q}"), |world, c, _| {
+        be_in_thread(world, &c[0])?;
+        start_run(world, 30, "running")?;
+        world.sync()
+    });
     steps.step(&format!("the connection to {Q} is lost"), |world, c, _| {
         the_main(world, &c[0])?;
         drop_connection(world)
@@ -189,17 +191,14 @@ fn register_connection(steps: &mut Steps) {
         )?;
         past_grace(world)
     });
-    steps.step(
-        "the phone retries after a failed attempt",
-        |world, _, _| {
-            be_in(world, "Fix checkout")?;
-            go_down(world)?;
-            past_grace(world)?;
-            let label = world.mc.label.clone();
-            status_reads(world, &format!("Reconnecting to {label}..."))?;
-            world.advance(5_000)
-        },
-    );
+    steps.step("the phone retries after a failed attempt", |world, _, _| {
+        be_in(world, "Fix checkout")?;
+        go_down(world)?;
+        past_grace(world)?;
+        let label = world.mc.label.clone();
+        status_reads(world, &format!("Reconnecting to {label}..."))?;
+        world.advance(5_000)
+    });
     steps.step("the phone has no network", |world, _, _| {
         seed(world)?;
         world.client().set_online(false);
@@ -290,6 +289,8 @@ fn register_conversation(steps: &mut Steps) {
         "the phone shows cached messages while it catches up",
         |world, _, _| {
             seed(world)?;
+            // What came is cached half a second after it does.
+            world.advance(1_000)?;
             reopen_without_messages(world)
         },
     );
@@ -297,19 +298,7 @@ fn register_conversation(steps: &mut Steps) {
         &format!("the agent is compacting the conversation of {Q}"),
         |world, c, _| {
             be_in_thread(world, &c[0])?;
-            let run = start_run(world, 30, "running")?;
-            set(
-                world,
-                "message",
-                "message-compact",
-                json!({"id": "message-compact", "role": "user", "text": "/compact"}),
-            )?;
-            set(
-                world,
-                "run",
-                &run,
-                json!({"userMessageId": "message-compact"}),
-            )?;
+            start_run(world, 30, "running")?;
             add_item(world, "compaction", json!({"status": "running"}))?;
             world.sync()
         },
