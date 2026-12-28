@@ -308,6 +308,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   subscribeConfig: NAMES_ITS_MACHINE,
   subscribeProviders: PAIRED_MC,
   subscribeProviderAuth: PAIRED_MC,
+  subscribeProviderInstall: PAIRED_MC,
   subscribeAuthAccess: PAIRED_MC,
   subscribeOpenShellOperation: PAIRED_MC,
   subscribeResourceTelemetry: PAIRED_MC,

@@ -122,6 +122,7 @@ export function registerSettingsSections(
     updatesSection(host, {
       appVersion: options.appVersion,
       updated: options.serverUpdated,
+      facts: options.facts,
       after: options.after,
     }),
   );

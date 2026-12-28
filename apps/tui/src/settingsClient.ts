@@ -15,6 +15,7 @@ import {
   type PluginEntry,
   type ProviderInstanceId,
   type ProviderAuthState,
+  type ProviderInstallState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
   type ServerConfig,
@@ -262,6 +263,11 @@ export interface TuiSettingsClient {
   readonly subscribeProviderAuth: (
     instanceId: string,
     onState: (state: ProviderAuthState) => void,
+  ) => () => void;
+  /** Where the install of the runtime an instance's MC manages stands: at once, then on every change. */
+  readonly subscribeProviderInstall: (
+    instanceId: string,
+    onState: (state: ProviderInstallState) => void,
   ) => () => void;
 }
 
@@ -584,6 +590,14 @@ export function makeTuiSettingsClient(
       drain(
         subscribe(
           WS_METHODS.providerAuthSubscribe,
+          { instanceId: instanceId as ProviderInstanceId },
+          { onExpectedFailure: () => Effect.void },
+        ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),
+      ),
+    subscribeProviderInstall: (instanceId, onState) =>
+      drain(
+        subscribe(
+          WS_METHODS.providerInstallSubscribe,
           { instanceId: instanceId as ProviderInstanceId },
           { onExpectedFailure: () => Effect.void },
         ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),

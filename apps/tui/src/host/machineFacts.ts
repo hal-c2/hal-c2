@@ -12,6 +12,8 @@ export interface MachineFacts {
     readonly machine: Machine;
     readonly drives: ReadonlyArray<LowDrive>;
   }>;
+  /** How the machine describes itself; undefined while it has not said. */
+  readonly environment: (machine: Machine) => ServerConfig["environment"] | undefined;
   /** Whether a machine's server can do `capability`; false while it has not said. */
   readonly can: (machine: Machine, capability: string) => boolean;
   /** The machine by its environment id, this one for none; null for one not in reach. */
@@ -96,6 +98,7 @@ export function createMachineFacts(options: {
 
   return {
     lowDrives,
+    environment: (machine) => said.get(machine.id)?.environment,
     can: (machine, capability) =>
       (said.get(machine.id)?.environment?.capabilities as Record<string, unknown> | undefined)?.[
         capability

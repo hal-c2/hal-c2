@@ -198,6 +198,7 @@ const UNRECORDED = new Set([
   "subscribeMcStream",
   "subscribeSpacePresence",
   "subscribeProviderAuth",
+  "subscribeProviderInstall",
   "subscribePlugins",
   "readSettings",
 ]);

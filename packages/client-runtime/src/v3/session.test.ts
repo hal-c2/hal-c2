@@ -193,6 +193,45 @@ describe("makeV3Session", () => {
     );
   }
 
+  it.effect("follows the installation of an instance's runtime on its own MC", () =>
+    Effect.gen(function* () {
+      const state = {
+        driver: "antigravity",
+        operationId: "op-1",
+        phase: "downloading",
+        downloadedBytes: 5,
+        totalBytes: 10,
+        version: "1.2.0",
+        installedVersion: null,
+        canRemove: false,
+        message: null,
+      };
+      const { socket } = socketAnswering(async () => null);
+      const shapes: unknown[] = [];
+      const session = yield* makeV3Session({
+        environmentId: ENVIRONMENT,
+        socket: {
+          ...socket,
+          subscribe: (shape: { type: string }, listener: (frame: ShapeFrame) => void) => {
+            if (shape.type !== "providerInstall") return socket.subscribe(shape as never, listener);
+            shapes.push(shape);
+            queueMicrotask(() =>
+              listener({ t: "providerInstall", state } as unknown as ShapeFrame),
+            );
+            return () => {};
+          },
+        } as unknown as ClusterSocket,
+      });
+
+      const told = yield* session.client[WS_METHODS.providerInstallSubscribe]({
+        instanceId: "work",
+      } as never).pipe(Stream.take(1), Stream.runCollect);
+
+      expect([...told]).toEqual([state]);
+      expect(shapes).toEqual([{ type: "providerInstall", mc: "hal_c2@here", instanceId: "work" }]);
+    }),
+  );
+
   it.effect("asks its own MC where another machine's file is here", () =>
     Effect.gen(function* () {
       const { socket, calls } = socketAnswering(async () => ({

@@ -11,6 +11,7 @@ import type {
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
   ProviderAuthState,
+  ProviderInstallState,
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
@@ -154,6 +155,10 @@ export interface FakeSettingsMc {
   providerAuth:
     | ((instanceId: string, onState: (state: ProviderAuthState) => void) => () => void)
     | null;
+  /** Serves `subscribeProviderInstall`: returns the leaving of it. Unset, no state is ever told. */
+  providerInstall:
+    | ((instanceId: string, onState: (state: ProviderInstallState) => void) => () => void)
+    | null;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -178,7 +183,11 @@ export interface FakeSettingsMc {
 /** The part of a machine's config the client reads from its stream. */
 export interface FakeConfig {
   lowDrives?: ReadonlyArray<LowDrive>;
-  environment?: { capabilities?: Record<string, unknown>; installation?: string };
+  environment?: {
+    capabilities?: Record<string, unknown>;
+    installation?: string;
+    platform?: { os: string; arch: string };
+  };
 }
 
 export function fakeSettingsMc(): FakeSettingsMc {
@@ -328,6 +337,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     },
     presence: null,
     providerAuth: null,
+    providerInstall: null,
     streams: null,
     capabilitiesOf: () => null,
     client: {
@@ -487,6 +497,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
       },
       subscribeProviderAuth: (instanceId, onState) =>
         fake.providerAuth?.(instanceId, onState) ?? (() => {}),
+      subscribeProviderInstall: (instanceId, onState) =>
+        fake.providerInstall?.(instanceId, onState) ?? (() => {}),
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>
         fake.presence?.(pageId, onViewers) ?? (() => {}),
     },
