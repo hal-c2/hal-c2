@@ -847,7 +847,11 @@ export const ProjectSettingsOverrides = Schema.Struct({
   disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
   agentSandbox: Schema.optionalKey(AgentSandboxTierSetting),
   agentSandboxAllowedHosts: Schema.optionalKey(Schema.Array(TrimmedString)),
-} satisfies Record<ProjectScopedServerSettingKey, unknown>);
+  /** Provider instances switched on or off for this project; the rest of each is the environment's. */
+  providerInstances: ForwardCompatibleOptional(
+    Schema.Record(Schema.String, Schema.Struct({ enabled: Schema.optionalKey(Schema.Boolean) })),
+  ),
+} satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
 /**

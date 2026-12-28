@@ -7,7 +7,7 @@ import type {
   ProviderOptionSelection,
   ServerProvider,
 } from "@hal-c2/contracts";
-import { isProviderAvailable } from "@hal-c2/contracts";
+import { isProviderAvailable, PROVIDER_DISPLAY_NAMES } from "@hal-c2/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   createModelSelection,
@@ -49,6 +49,13 @@ export function modelSourceLabel(providerLabel: string, subProvider: string | un
   if (sub === "") return providerLabel;
   return sub.startsWith(providerLabel) ? sub : `${providerLabel} · ${sub}`;
 }
+
+/** The account as the user knows it. */
+export const providerName = (provider: ServerProvider): string =>
+  provider.displayName ??
+  PROVIDER_DISPLAY_NAMES[provider.driver] ??
+  provider.driver ??
+  provider.instanceId;
 
 export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): ModelOption[] {
   const options: ModelOption[] = [];

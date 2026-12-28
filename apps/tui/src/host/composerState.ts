@@ -13,7 +13,6 @@ import {
   type ModelSelection,
   type OrchestrationThread,
   ProjectId,
-  PROVIDER_DISPLAY_NAMES,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -101,6 +100,7 @@ import {
   ownChangeAhead,
   pickOn,
   promptEffort,
+  providerName,
   providerReady,
   reasoningChoicesForSelection,
   resolveModelSelection,
@@ -123,6 +123,13 @@ import {
   modelsIn,
   type ModelMention,
 } from "../modelMentions.ts";
+import {
+  idOnItsMachine,
+  modelsInProject,
+  providersInProject,
+  providerSwitches,
+  type ProviderSwitches,
+} from "../projectProviders.ts";
 import {
   newThreadValidationMessage,
   resolveInitialBranch,
@@ -910,7 +917,7 @@ type ThreadKey = OrchestrationThread["id"];
 /** What a thread runs on. */
 type RunsOn = Pick<
   OrchestrationThread,
-  "id" | "modelSelection" | "interactionMode" | "selectionRevision"
+  "id" | "projectId" | "modelSelection" | "interactionMode" | "selectionRevision"
 >;
 
 /** A message or a resume not taken by the MC yet, with what was shown when the user asked. */
@@ -1195,10 +1202,41 @@ export function createComposer(options: ComposerOptions): Composer {
     lastUsedModels.delete(selection.instanceId);
     lastUsedModels.set(selection.instanceId, selection);
   };
+  /** The models the environment's own providers offer. */
+  let listedModels: ReadonlyArray<ModelOption> = [];
+  /** Those, and the ones of a provider that only some project has on. */
   let modelOptions: ReadonlyArray<ModelOption> = [];
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  /** The provider switches of projects on other machines, as those last said (`askProviders`). */
+  const switchesThere = new Map<string, ProviderSwitches>();
+  const isElsewhere = (project: ProjectRow) =>
+    project.machineId !== undefined &&
+    project.machineId !== store.getState().shell?.machines?.[0]?.id;
+  const switchesIn = (projectId: string | null): ProviderSwitches => {
+    if (projectId === null) return {};
+    const project = projects().find((candidate) => candidate.id === projectId);
+    return project && isElsewhere(project)
+      ? (switchesThere.get(projectId) ?? {})
+      : providerSwitches(settings, projectId);
+  };
+  /** The providers as they stand for a project, its own switches applied. */
+  const providersIn = (projectId: string | null) =>
+    providersInProject(providers, switchesIn(projectId));
+  /** The models the prompt's project can be given. */
+  const offeredModels = () =>
+    modelsInProject(listedModels, providers, switchesIn(promptProjectId()));
+  /** Lists the models again after the providers or a project's switches changed. */
+  const relistModels = () => {
+    const own = Object.keys(settings.projectSettingsOverrides).map((id) =>
+      providerSwitches(settings, id),
+    );
+    const on = [...own, ...switchesThere.values()].flatMap((switches) =>
+      Object.entries(switches).filter(([, enabled]) => enabled),
+    );
+    modelOptions = modelsInProject(listedModels, providers, Object.fromEntries(on));
+  };
   let named = {
     options: modelOptions,
     providers,
@@ -1514,8 +1552,9 @@ export function createComposer(options: ComposerOptions): Composer {
    * A started thread never comes here: it shows what it runs (`threadModel`).
    */
   const runnable = (selection: ModelSelection | null): ModelSelection | null => {
+    const accounts = providersIn(promptProjectId());
     const chosen = selection
-      ? providers.find((provider) => provider.instanceId === selection.instanceId)
+      ? accounts.find((provider) => provider.instanceId === selection.instanceId)
       : undefined;
     // An account the config has not named (or not yet loaded) is taken at its word.
     if (selection && (!chosen || providerReady(chosen))) return selection;
@@ -1525,14 +1564,14 @@ export function createComposer(options: ComposerOptions): Composer {
         createModelSelection(instanceId, model, keptFor(instanceId, model) ?? picked?.options),
       );
     if (selection && chosen) {
-      for (const candidate of providers) {
+      for (const candidate of accounts) {
         if (!providerReady(candidate) || candidate.driver !== chosen.driver) continue;
         if (candidate.instanceId === chosen.instanceId) continue;
         const slug = fallbackModelSlug(candidate, selection.model);
         if (slug !== null) return on(candidate.instanceId, slug, selection);
       }
     }
-    for (const candidate of providers) {
+    for (const candidate of accounts) {
       const slug = providerReady(candidate) ? defaultModelSlug(candidate) : null;
       if (slug !== null) return on(candidate.instanceId, slug);
     }
@@ -1556,7 +1595,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const handsOff: Composer["handsOff"] = (detail) => {
     const next = threadModel(detail)?.instanceId;
     if (detail.ranOnInstance === undefined || next === detail.ranOnInstance) return false;
-    return providers.some((account) => account.instanceId === next && providerReady(account));
+    return providersIn(detail.projectId).some(
+      (account) => account.instanceId === next && providerReady(account),
+    );
   };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
@@ -1602,12 +1643,32 @@ export function createComposer(options: ComposerOptions): Composer {
       publish();
     };
     void track(
-      client.getServerConfig(project.workspaceRoot).then(
-        (config) => answered(config.providers),
+      client.getServerConfig(project.workspaceRoot, project.id).then(
+        (config) => {
+          const switches = providerSwitches(config.settings, idOnItsMachine(project));
+          switchesThere.set(project.id, switches);
+          relistModels();
+          answered(config.providers && providersInProject(config.providers, switches));
+        },
         // The MC refuses an account a machine lacks, but not a model: the thread
         // would be made and its run fail. A pick is not sent until this is known.
         () => answered("unasked"),
       ),
+    );
+  };
+  /** Reads what a project on another machine turned off there; nothing to ask for one here. */
+  const askSwitches = async (projectId: string | null): Promise<void> => {
+    const project = projects().find((candidate) => candidate.id === projectId);
+    if (!project || !isElsewhere(project)) return;
+    const machine = store.getState().shell?.machines?.find(({ id }) => id === project.machineId);
+    if (machine?.online === false) return;
+    await client.getServerConfig(project.workspaceRoot, project.id).then(
+      (config) => {
+        switchesThere.set(project.id, providerSwitches(config.settings, idOnItsMachine(project)));
+        relistModels();
+      },
+      // Unread, the last answer stands: the MC refuses a turn on one that is off.
+      () => {},
     );
   };
   // A page's ask runs where the user picked, else where the MC says; on the model a new
@@ -2123,11 +2184,6 @@ export function createComposer(options: ComposerOptions): Composer {
     return option?.buttonLabel ?? option?.label ?? model.model;
   };
 
-  const providerName = (provider: ServerProvider) =>
-    provider.displayName ??
-    PROVIDER_DISPLAY_NAMES[provider.driver] ??
-    provider.driver ??
-    provider.instanceId;
   /** The account a selection runs on, as the user knows it. */
   const providerLabel = (model: ModelSelection): string => {
     const provider = providers.find((candidate) => candidate.instanceId === model.instanceId);
@@ -2192,11 +2248,15 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Why the selected model's provider cannot run a turn right now, and how to fix it. */
   const providerNotice = (model: ModelSelection | null): string | null => {
+    const projectId = promptProjectId();
     const provider = model
-      ? providers.find((candidate) => candidate.instanceId === model.instanceId)
+      ? providersIn(projectId).find((candidate) => candidate.instanceId === model.instanceId)
       : undefined;
     if (!provider) return null;
     const name = providerName(provider);
+    if (switchesIn(projectId)[provider.instanceId] === false) {
+      return `${name} is turned off for this project: turn it on in Project settings, or pick another model.`;
+    }
     const palette = keyName("palette.open");
     const then = `then ${palette === null ? "" : `${palette} → `}Refresh providers`;
     if (provider.enabled === false) {
@@ -2651,9 +2711,10 @@ export function createComposer(options: ComposerOptions): Composer {
   const loadModels = () =>
     track(
       client.listModels().then((models) => {
-        modelOptions = models;
+        listedModels = models;
+        relistModels();
         publish();
-        return models;
+        return modelOptions;
       }),
     );
 
@@ -2720,7 +2781,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const searchModels = (query: string) => {
     modelQuery = query;
     updatePicker("model", (current) => {
-      const options = modelPickerOptions(modelOptions);
+      const options = modelPickerOptions(offeredModels());
       return {
         ...current,
         query,
@@ -2734,7 +2795,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const refreshModelPicker = (focus?: string) => {
     updatePicker("model", (current) => {
       const at = focus ?? current.options[current.index]?.value;
-      const options = modelPickerOptions(modelOptions);
+      const options = modelPickerOptions(offeredModels());
       const row = options.findIndex((option) => option.value === at);
       return {
         ...current,
@@ -2806,9 +2867,11 @@ export function createComposer(options: ComposerOptions): Composer {
       options: [],
       index: 0,
     });
-    // Reload on every open: the server's provider list may have changed.
-    void loadModels().then(
-      (models) => {
+    // Reload on every open: the server's provider list may have changed, and so may what a
+    // project on another machine has turned off there.
+    void Promise.all([loadModels(), askSwitches(promptProjectId())]).then(
+      () => {
+        const models = offeredModels();
         // An older model that is the selection opens with its provider's older models shown.
         const chosen = models.find(
           (model) => model.instanceId === selection?.instanceId && model.model === selection.model,
@@ -3182,7 +3245,7 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Controls ─────────────────────────────────────────────────────────────
 
   const setModel = (instanceId: string, model: string) => {
-    const option = modelOptions.find(
+    const option = offeredModels().find(
       (candidate) => candidate.instanceId === instanceId && candidate.model === model,
     );
     if (!option) return;
@@ -3984,8 +4047,14 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Replies ──────────────────────────────────────────────────────────────
 
   /** Why the account cannot run a turn now, and what to do about it; null while it can. */
-  const cannotRun = (selection: ModelSelection | null, to: "send" | "resume"): string | null => {
-    const account = providers.find((candidate) => candidate.instanceId === selection?.instanceId);
+  const cannotRun = (
+    selection: ModelSelection | null,
+    to: "send" | "resume",
+    projectId: string | null,
+  ): string | null => {
+    const account = providersIn(projectId).find(
+      (candidate) => candidate.instanceId === selection?.instanceId,
+    );
     if (!account || providerReady(account)) return null;
     const picker = keyName("composer.modelPicker.toggle");
     return `${providerName(account)} cannot run a turn now. Pick a model${picker ? ` (${picker})` : ""} to ${to}.`;
@@ -4376,7 +4445,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     closeLimits();
-    const reason = cannotRun(threadModel(detail), "send");
+    const reason = cannotRun(threadModel(detail), "send", detail.projectId);
     if (reason) {
       sendFailures.set(key, reason);
       store.setStatus(`Not sent: ${reason}`, "error");
@@ -4792,7 +4861,7 @@ export function createComposer(options: ComposerOptions): Composer {
       ? `it is moving to ${row.moving.label}. Resume it once it has arrived.`
       : options.offline?.()
         ? `${OFFLINE_REASON}.`
-        : cannotRun(pick?.selection ?? shown.modelSelection, "resume");
+        : cannotRun(pick?.selection ?? shown.modelSelection, "resume", row.projectId);
     if (reason) return failed(reason);
     resumedLimits.set(row.id, runId);
     const failedBefore = failedModes.get(row.id);
@@ -5230,8 +5299,10 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The models a message can name, those the user hid left out. */
   const mentionable = () =>
     modelMentions(
-      modelOptions.filter(({ instanceId, model }) => !isModelHidden(settings, instanceId, model)),
-      providers,
+      offeredModels().filter(
+        ({ instanceId, model }) => !isModelHidden(settings, instanceId, model),
+      ),
+      providersIn(promptProjectId()),
     );
 
   /** The trigger just typed: "/" opening the prompt, "$", "@" or "#" opening a word. */
@@ -5842,6 +5913,7 @@ export function createComposer(options: ComposerOptions): Composer {
               settings = config.settings;
               providers = config.providers ?? [];
               usageSources = config.usageLimitSources ?? [];
+              relistModels();
               refreshModelPicker();
               publish();
             },
@@ -5853,6 +5925,7 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.settings.changed":
         if (payload && typeof payload === "object") {
           settings = payload as ServerSettings;
+          relistModels();
           refreshModelPicker();
           publish();
         }
@@ -5954,6 +6027,7 @@ export function createComposer(options: ComposerOptions): Composer {
         settings = config.settings;
         providers = config.providers ?? [];
         usageSources = config.usageLimitSources ?? [];
+        relistModels();
         publish();
       },
       () => {},

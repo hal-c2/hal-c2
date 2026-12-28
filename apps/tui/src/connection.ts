@@ -1153,9 +1153,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly listModels: () => Promise<ModelOption[]>;
   /**
    * Current server settings, including new-thread workspace defaults. With `cwd`, those
-   * of the cluster member whose workspace it is (clusterClient.ts), this MC's otherwise.
+   * of the cluster member whose workspace it is (clusterClient.ts), this MC's otherwise;
+   * `projectId` says which when two machines have the same folder.
    */
-  readonly getServerConfig: (cwd?: string) => Promise<ServerConfig>;
+  readonly getServerConfig: (cwd?: string, projectId?: string) => Promise<ServerConfig>;
   /**
    * `path` of the MC that has it as a path on this machine, or why its files
    * cannot be reached from here. An editor starts only on a path it gives
