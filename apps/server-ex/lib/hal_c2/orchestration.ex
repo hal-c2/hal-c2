@@ -195,8 +195,9 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # The diff of what one tool call changed, which the thread's clients are told of with
-  # `hasDiff` and do not hold (`HalC2.Web.Wire`). The call may be of a run gone cold.
+  # The diff of one tool call, made or only proposed as the item's status says, which the
+  # thread's clients are told of with `hasDiff` and do not hold (`HalC2.Web.Wire`). The call
+  # may be of a run gone cold.
   def handle("orchestration.getFileChangeDiff", %{"threadId" => thread_id, "itemId" => item_id}) do
     item = StreamState.fetch(HalC2.Streams.state(thread_id), "turn-item", item_id)
 

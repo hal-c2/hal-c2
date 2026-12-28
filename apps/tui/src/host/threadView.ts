@@ -278,9 +278,29 @@ export interface DiffReview {
   readonly load: () => Promise<ReviewDiff>;
   /** What the viewer says when there is nothing to show (default: "no changes"). */
   readonly empty?: string;
-  /** The workspace whose files the diff names: a file inside it opens from its name. */
-  readonly workspaceRoot?: string | null;
+  /** The tool call whose diff it is. */
+  readonly call?: {
+    readonly id: string;
+    /** Where the call worked: its files open from their names while the thread is still there. */
+    readonly workspace: Workspace;
+  };
 }
+
+/** A folder and its project, which says the machine: two can have the same path. */
+interface Workspace {
+  readonly projectId: string | null;
+  readonly root: string | null;
+}
+
+/** What the viewer says of a call's diff that is not known to be in the files. */
+const UNAPPLIED: Readonly<Record<string, string>> = {
+  failed: "This edit failed and was not applied.",
+  cancelled: "This edit was stopped and may not have been applied.",
+  interrupted: "This edit was stopped and may not have been applied.",
+  pending: "This edit has not finished.",
+  running: "This edit has not finished.",
+  waiting: "This edit has not finished.",
+};
 
 /** The files a cut diff names without their lines; the rest are counted. */
 const UNSHOWN_FILES_CAP = 12;
@@ -787,6 +807,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     store.getState().shell?.projects.find((project) => project.id === detail?.projectId)
       ?.workspaceRoot ??
     null;
+
+  const workspace = (): Workspace => ({
+    projectId: detail?.projectId ?? null,
+    root: workspaceRoot(),
+  });
 
   /** The call's turn item as the thread holds it now. */
   const callItem = (id: string): Record<string, unknown> | null => {
@@ -1866,15 +1891,34 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   // --- diff viewer -------------------------------------------------------
 
+  /** The workspace the shown call's files are in; null once the thread works in another. */
+  const callRoot = (): string | null => {
+    const then = diff.review?.call?.workspace;
+    const now = workspace();
+    return then && then.projectId === now.projectId && then.root === now.root ? now.root : null;
+  };
+
+  /** What the shown call's own state says of its diff. */
+  const callNote = (): string => {
+    const call = diff.review?.call;
+    return UNAPPLIED[String(call && callItem(call.id)?.status)] ?? "";
+  };
+
+  /** What the open viewer took from the thread for the call it shows, to know when that changed. */
+  let shownCall: string | null = null;
+  const callFacts = () => (diff.review?.call ? `${callRoot()}\n${callNote()}` : null);
+
   /**
    * Where a file the diff names is in the thread's workspace, for a diff whose names open files
-   * (an agent may name them by absolute path); null for one outside it, or one it deleted.
+   * (an agent may name them by absolute path); null for one outside it, or one it deleted. The MC
+   * reads a path that starts with `~` from the home folder.
    */
   const openPath = (file: { path: string; change: DiffChange | null }): string | null => {
-    const root = diff.review?.workspaceRoot;
+    const root = callRoot();
     if (!root || file.change === "deleted") return null;
     const path = workspaceRelative(file.path, root);
-    return /^(?:[A-Za-z]:)?[\\/]|^\.\.[\\/]/.test(path) ? null : path;
+    const outside = /^(?:[A-Za-z]:)?[\\/]|^~(?:[\\/]|$)|(?:^|[\\/])\.\.(?:[\\/]|$)/;
+    return outside.test(path) ? null : path;
   };
 
   const publishDiff = () => {
@@ -1894,7 +1938,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     // The files past the cut: what happened to them is known before their lines are.
     const unshown = cut ? (diff.preview?.files ?? []).filter((file) => !listed.has(file.path)) : [];
     const omitted = shown && diff.preview?.truncated === true && diff.preview.files === null;
+    shownCall = callFacts();
     const notice = [
+      shown ? callNote() : "",
       shown ? (diff.preview?.notice ?? "") : "",
       cut ? "Too large to show whole: the last changes have no lines." : "",
       omitted ? "Some untracked files are left out (too large, or too many)." : "",
@@ -2052,13 +2098,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const item = callItem(id);
     if (!detail || item?.type !== "file_change") return;
     const threadId = detail.id;
-    const root = workspaceRoot();
     const changes = Array.isArray(item.changes) ? item.changes.length : 1;
-    const name = workspaceRelative(String(item.fileName), root);
+    const name = workspaceRelative(String(item.fileName), workspaceRoot());
     showReview({
       label: `one tool call · ${changes > 1 ? `${changes} files` : name}`,
       empty: "no patch available for this selection",
-      workspaceRoot: root,
+      call: { id, workspace: workspace() },
       load: async () => ({
         diff: item.hasDiff ? await client.getFileChangeDiff(threadId as never, id) : "",
         truncated: false,
@@ -2195,6 +2240,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
 
     if (prev && prev.detail === next.detail && prev.threadPage === next.threadPage) {
+      if (diff.open && callFacts() !== shownCall) publishDiff();
       // The error and Waiting come from the shell row, which changes without the thread.
       const facts = rowFacts();
       if (facts !== shownRow) {
@@ -2240,6 +2286,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     settleFollowing();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
+    if (diff.open && callFacts() !== shownCall) publishDiff();
     reconcileMode();
   };
 

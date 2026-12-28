@@ -1407,7 +1407,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
     diffStr: Schema.optional(Schema.String),
-    /** Whether `getFileChangeDiff` has the diff of this change. */
+    /** Whether `getFileChangeDiff` has this change's diff; `status` says if it was made. */
     hasDiff: Schema.optional(Schema.Boolean),
     /** What the tool said of a change that failed. */
     failure: Schema.optional(Schema.String),
@@ -2260,7 +2260,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
     diffStr: Schema.optional(Schema.String),
-    /** Whether `getFileChangeDiff` has the diff of this change. */
+    /** Whether `getFileChangeDiff` has this change's diff; `status` says if it was made. */
     hasDiff: Schema.optional(Schema.Boolean),
     /** What the tool said of a change that failed. */
     failure: Schema.optional(Schema.String),
@@ -3518,9 +3518,10 @@ export type OrchestrationV2GetCommandOutputResult =
   typeof OrchestrationV2GetCommandOutputResult.Type;
 
 /**
- * The unified diff of what one tool call changed, for a `file_change` item with `hasDiff`:
- * every file of the call, each under its own `diff --git` header. An item without it is
- * answered with an error.
+ * The unified diff of one tool call, for a `file_change` item with `hasDiff`: every file of the
+ * call, each under its own `diff --git` header. It is what the call changed only once the item is
+ * `completed`; until then, and for one that failed or was stopped, it is what the call set out to
+ * change, and a client says so. An item without `hasDiff` is answered with an error.
  */
 export const OrchestrationV2GetFileChangeDiffInput = Schema.Struct({
   threadId: ThreadId,

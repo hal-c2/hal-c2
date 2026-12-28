@@ -606,7 +606,7 @@ export function createHost(options: HostOptions): Host {
     clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
-    openFile: (path) => void files.dispatch("files.view", { path }),
+    openFile: (path) => void files.dispatch("files.view", { path, alone: true }),
     onQuestionChange: () => composer?.sync(),
     agentName: (instanceId) => composer?.agentName(instanceId),
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,

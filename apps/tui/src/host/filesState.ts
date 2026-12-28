@@ -273,6 +273,8 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     }
     return viewer.rendered;
   };
+  /** Whether only one file was asked for (from a diff): leaving it closes the browser too. */
+  let alone = false;
   // Answers to an earlier open (or file) are dropped.
   let generation = 0;
   // The same for the open file, so opening one never drops the listing under it.
@@ -370,6 +372,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     if (workspace === null) return;
     const token = ++generation;
     open = true;
+    alone = false;
     attach = forAttach;
     cwd = workspace;
     status = "loading";
@@ -475,11 +478,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
 
   /** Left / Backspace: leave the folder the selection is in (the tree's ".."). */
   const up = () => {
-    if (viewer) {
-      viewer = null;
-      publish();
-      return;
-    }
+    if (viewer) return back();
     const rows = flat();
     const index = selectedIndex(rows);
     const row = rows[index];
@@ -684,7 +683,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   };
 
   const back = () => {
-    if (viewer) {
+    if (viewer && !alone) {
       viewGeneration += 1;
       viewer = null;
       publish();
@@ -743,12 +742,15 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           if (open) back();
           return true;
         case "files.view": {
-          // A file named from elsewhere (a search match): the browser opens on it.
+          // A file named from elsewhere (a search match): the browser opens on it, unless the
+          // file is asked for `alone`.
           const path = field(payload, "path");
           const line = field(payload, "line");
           if (typeof path !== "string") return true;
+          const only = field(payload, "alone") === true && (alone || !open);
           if (!open) openBrowser();
           if (!open) return false;
+          alone = only;
           selectedPath = path;
           openFile(path, typeof line === "number" ? line : undefined);
           return true;

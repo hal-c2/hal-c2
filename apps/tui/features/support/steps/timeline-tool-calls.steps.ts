@@ -2068,6 +2068,14 @@ step("the agent changed {string} in a tool call", async (ctx: CallDiffWorld, pat
   });
 });
 
+step(
+  "the agent's edit of {string} failed after it proposed a patch",
+  async (ctx: TurnWorld, fileName: string) => {
+    await startRun(ctx);
+    await addFileChange(ctx, CART_DIFF, { id: "call", fileName, status: "failed" });
+  },
+);
+
 const CLAUDE_EDITS: Record<string, (ctx: TurnWorld, path: string) => Promise<unknown>> = {
   edited: (ctx, fileName) => addFileChange(ctx, CART_DIFF, { id: "call", fileName }),
   "wrote the new file": (ctx, fileName) =>
@@ -2149,6 +2157,10 @@ step("the diff view says it shows one tool call", async (ctx: TurnWorld) => {
   expect(await snapshot(ctx)).toContain("one tool call");
 });
 
+step("the diff view says the edit failed and was not applied", async (ctx: TurnWorld) => {
+  expect(await snapshot(ctx)).toContain("This edit failed and was not applied.");
+});
+
 step("the diff view shows the lines Claude changed", async (ctx: TurnWorld) => {
   const screen = await drawnDiff(ctx, [CART]);
   expect(screen).toContain("- const total = net;");
@@ -2196,9 +2208,10 @@ step("{string} opens in a file tab", async (ctx: CallDiffWorld, path: string) =>
   expect(hostState(ctx, "files")).toMatchObject({ open: true });
   expect(await snapshot(ctx)).toContain("const total = net * 1.25;");
   // Closed, the viewer gives the pane and the keys back to the diff.
-  ctx.host!.dispatch("files.close");
+  await pressKey(ctx, "escape");
   await settle();
   expect(hostState(ctx, "mode")).toBe("diff");
+  expect(hostState(ctx, "files").open).toBe(false);
   // The keyboard's way there.
   await pressKey(ctx, "o");
   await settle();

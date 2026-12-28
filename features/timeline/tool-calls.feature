@@ -682,6 +682,14 @@ Feature: Tool calls and file changes
       | wrote an empty new file "src/empty.ts"    | the diff view says there is no patch for this selection    |
       | failed to edit "src/cart.ts"              | the tool call shows Claude's error                         |
 
+  # A failed edit keeps the patch it proposed, which looks like any other (review of #4346).
+  @desktop @tui @backlog-desktop
+  Scenario: The diff of an edit that failed says it was not applied
+    Given the agent's edit of "src/cart.ts" failed after it proposed a patch
+    When the user chooses "Open diff" on that tool call
+    Then the diff view shows the change that tool call made to "src/cart.ts"
+    And the diff view says the edit failed and was not applied
+
   # Upstream #28631: only the first diff of an ACP tool call that changed several files reached
   # its patch, though every file was listed.
   @mc @desktop @tui @backlog-desktop
@@ -703,6 +711,7 @@ Feature: Tool calls and file changes
       | path                       | opens                                       |
       | /home/me/shop/src/cart.ts  | "src/cart.ts" opens in a file tab           |
       | /home/me/other/notes.md    | nothing opens, as for a file outside "shop" |
+      | ~/notes.md                 | nothing opens, as for a file outside "shop" |
 
   # Upstream #29878: the phone read only the first path of a patch that changed several files, so
   # it said "Changed 1 file" and left a renamed file off the list.

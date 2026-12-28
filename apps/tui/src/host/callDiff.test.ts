@@ -1,10 +1,13 @@
 import { expect, it } from "bun:test";
 
-import { hostState, plain, settle } from "../../features/support/threadWorld.ts";
+import { project, shell } from "../../features/support/fakeClient.ts";
+import { hostState, plain, recorded, settle } from "../../features/support/threadWorld.ts";
 import {
   addFileChange,
   addItem,
   lastOf,
+  setItem,
+  setThread,
   startRun,
   type TurnWorld,
 } from "../../features/support/turnWorld.ts";
@@ -145,4 +148,112 @@ it("shows a failed change's reason whole, and still opens what it meant to chang
 
     await addFileChange(ctx, DIFF, { id: "call", ...fields });
     expect(callRows(ctx).filter((row) => row.action === "diff.item")).toHaveLength(1);
+  }));
+
+/** The project's folder, as another MC or a move to one names it. */
+const workAt = async (ctx: TurnWorld, workspaceRoot: string) => {
+  ctx.fake!.emitShell(shell(undefined, [{ ...project, workspaceRoot }] as never));
+  await settle();
+};
+/** The patch of an agent that names its file `path`, quoted as git does. */
+const diffOf = (path: string) => {
+  const [a, b] = [JSON.stringify(`a/${path}`), JSON.stringify(`b/${path}`)];
+  return `diff --git ${a} ${b}\n--- ${a}\n+++ ${b}\n@@ -1 +1 @@\n-net\n+net + tax`;
+};
+const key = async (ctx: TurnWorld, action: string) => {
+  ctx.host!.dispatch(action);
+  await settle();
+};
+
+it.each([
+  ["/repo", "/repo/src/a.ts", "src/a.ts"],
+  ["/repo", "/repo/~notes.md", "~notes.md"],
+  ["/repo", "/repo/src/..a.ts", "src/..a.ts"],
+  // The MC reads these from the home folder.
+  ["/repo", "~/notes.md", null],
+  ["/repo", "/repo/~/notes.md", null],
+  ["C:\\repo", "~\\notes.md", null],
+  ["/repo", "/repo/../other/a.ts", null],
+  ["/repo", "src/../../other/a.ts", null],
+  ["C:\\repo", "C:\\repo\\src\\a.ts", "src/a.ts"],
+  ["C:\\repo", "c:/Repo/src/a.ts", "src/a.ts"],
+  ["C:\\repo", "C:\\repository\\a.ts", null],
+  ["C:\\repo", "C:\\repo\\..\\other\\a.ts", null],
+  ["C:\\repo", "D:\\repo\\a.ts", null],
+])("in %s, the name %s opens %p", (root, path, opened) =>
+  inTurn(async (ctx) => {
+    await workAt(ctx, root);
+    await addFileChange(ctx, diffOf(path), { id: "call", fileName: path });
+    open(ctx, "call");
+    await settle();
+    expect(diff(ctx)).toMatchObject({ status: "ready", files: [path] });
+    await key(ctx, "diff.openFile");
+    expect(recorded(ctx, "readFile")).toEqual(opened === null ? [] : [[root, opened]]);
+  }),
+);
+
+it("goes back to the diff from a file opened there, and to the files from one opened in them", () =>
+  inTurn(async (ctx) => {
+    await addFileChange(ctx, DIFF, { id: "call", fileName: "src/cart.ts" });
+    open(ctx, "call");
+    await settle();
+    for (const leave of ["files.back", "files.up"]) {
+      await key(ctx, "diff.openFile");
+      expect(hostState(ctx, "files")).toMatchObject({
+        open: true,
+        viewer: { path: "src/cart.ts" },
+      });
+      await key(ctx, leave);
+      expect(hostState(ctx, "files").open).toBe(false);
+      expect(hostState(ctx, "mode")).toBe("diff");
+      expect(diff(ctx)).toMatchObject({ open: true, files: ["src/cart.ts"] });
+    }
+
+    await key(ctx, "diff.close");
+    ctx.host!.dispatch("files.view", { path: "src/cart.ts" });
+    await settle();
+    await key(ctx, "files.back");
+    expect(hostState(ctx, "files")).toMatchObject({ open: true, viewer: null });
+  }));
+
+it("opens no file once the thread works in another folder, and does again when it is back", () =>
+  inTurn(async (ctx) => {
+    await addFileChange(ctx, DIFF, { id: "call", fileName: "src/cart.ts" });
+    open(ctx, "call");
+    await settle();
+    expect(hostState(ctx, "diff").header).toContain("o open");
+
+    await setThread(ctx, { worktreePath: "/elsewhere/shop" });
+    expect(hostState(ctx, "diff").header).not.toContain("o open");
+    await key(ctx, "diff.openFile");
+    expect(recorded(ctx, "readFile")).toEqual([]);
+
+    await setThread(ctx, { worktreePath: null });
+    await key(ctx, "diff.openFile");
+    expect(recorded(ctx, "readFile")).toHaveLength(1);
+  }));
+
+it.each([
+  ["failed", "This edit failed and was not applied."],
+  ["cancelled", "This edit was stopped and may not have been applied."],
+  ["interrupted", "This edit was stopped and may not have been applied."],
+  ["running", "This edit has not finished."],
+  ["completed", ""],
+])("says of a %s edit's diff: %p", (status, notice) =>
+  inTurn(async (ctx) => {
+    await addFileChange(ctx, DIFF, { id: "call", fileName: "src/cart.ts", status });
+    open(ctx, "call");
+    await settle();
+    expect(diff(ctx)).toMatchObject({ status: "ready", files: ["src/cart.ts"] });
+    expect(hostState(ctx, "diff").notice).toBe(notice);
+  }),
+);
+
+it("says an edit failed when it does with its diff open", () =>
+  inTurn(async (ctx) => {
+    await addFileChange(ctx, DIFF, { id: "call", fileName: "src/cart.ts", status: "running" });
+    open(ctx, "call");
+    await settle();
+    await setItem(ctx, "call", { status: "failed" });
+    expect(hostState(ctx, "diff").notice).toBe("This edit failed and was not applied.");
   }));
