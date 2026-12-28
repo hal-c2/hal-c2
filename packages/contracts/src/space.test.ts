@@ -7,6 +7,7 @@ import {
   SpaceBlockMoveInput,
   SpaceCreateInput,
   SpaceDeckCreateInput,
+  SpaceFilesListResult,
   SpacePageAskAgentInput,
   SpacePageScheduleSetInput,
   SpaceSlideMoveInput,
@@ -19,6 +20,7 @@ const decodeDeck = Schema.decodeUnknownSync(SpaceDeckCreateInput);
 const decodeSlideMove = Schema.decodeUnknownSync(SpaceSlideMoveInput);
 const decodeAsk = Schema.decodeUnknownSync(SpacePageAskAgentInput);
 const decodeInsert = Schema.decodeUnknownSync(SpaceBlockInsertInput);
+const decodeFiles = Schema.decodeUnknownSync(SpaceFilesListResult);
 const decodeScheduleSet = Schema.decodeUnknownSync(SpacePageScheduleSetInput);
 
 describe("Space contracts", () => {
@@ -102,5 +104,18 @@ describe("Space contracts", () => {
     expect(chosen.interactionMode).toBe("plan");
     expect(chosen.attachments).toHaveLength(1);
     expect(() => decodeAsk({ ...ask, interactionMode: "steer" })).toThrow();
+  });
+
+  it("keeps the files that are gone apart from those to open, and does without them", () => {
+    const open = { relativePath: "a.md", kind: "page", page: null };
+    const older = { config: "default", files: [open], spaceId: "s" };
+    expect(decodeFiles(older).missing).toBeUndefined();
+
+    const page = { spaceId: "s", pageId: "p", title: "Guide" };
+    const gone = { relativePath: "b.md", kind: "page", page };
+    const list = decodeFiles({ ...older, missing: [gone] });
+    expect(list.files.map((file) => file.relativePath)).toEqual(["a.md"]);
+    expect(list.missing?.map((file) => file.page.title)).toEqual(["Guide"]);
+    expect(() => decodeFiles({ ...older, missing: [{ ...gone, page: null }] })).toThrow();
   });
 });

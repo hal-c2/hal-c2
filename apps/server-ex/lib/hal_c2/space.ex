@@ -785,6 +785,10 @@ defmodule HalC2.Space do
 
   def import_markdown(_, _, _, _, _, _), do: {:error, :invalid, "markdown is a string."}
 
+  @doc "Copies a page into the Space `to` as an ordinary page (`HalC2.Space.Copy`)."
+  def copy_page(space_id, page_id, to, author \\ @user),
+    do: HalC2.Space.Copy.page(space_id, page_id, to, author)
+
   @doc "`state` as if `changes` were committed, to decide what follows them in one step."
   def with_changes(state, changes), do: StreamState.with_changes(state, changes)
 

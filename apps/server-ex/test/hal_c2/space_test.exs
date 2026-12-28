@@ -1102,6 +1102,124 @@ defmodule HalC2.SpaceTest do
     end
   end
 
+  describe "a page copied into another Space" do
+    setup do
+      {:ok, other} = Space.create("Shared")
+      %{other: other["id"]}
+    end
+
+    defp shapes(space, page) do
+      {:ok, %{blocks: blocks}} = Space.page(space, page)
+      Enum.map(blocks, &Map.drop(&1, ~w(id pageId order revision createdAt updatedAt)))
+    end
+
+    test "says what the page says, and has none of its comments", %{space: space, other: other} do
+      markdown = "# Plan\nRight under\n\n\n| a |\n|---|\n\n- [x] done\n\n```elixir\ncode\n```\n"
+      {:ok, page} = Space.import_markdown(space, markdown)
+      {:ok, %{blocks: [block | _]}} = Space.page(space, page["id"])
+      {:ok, _} = Space.add_comment(space, page["id"], block["id"], "Why?")
+
+      assert {:ok, copy} = Space.copy_page(space, page["id"], other)
+      assert copy["title"] == page["title"]
+      refute copy["id"] == page["id"]
+      assert Space.export_markdown(other, copy["id"]) == {:ok, markdown}
+      assert shapes(other, copy["id"]) == shapes(space, page["id"])
+
+      assert {:ok, %{comments: []}} = Space.page(other, copy["id"])
+      assert {:ok, %{comments: [%{"body" => "Why?"}]}} = Space.page(space, page["id"])
+    end
+
+    test "neither page follows the other afterwards", %{space: space, other: other} do
+      page = page!(space, "Roadmap")
+      block!(space, page, "Goals")
+      {:ok, copy} = Space.copy_page(space, page, other)
+      {:ok, %{blocks: [block]}} = Space.page(other, copy["id"])
+      {:ok, _} = Space.update_block(other, block["id"], "Theirs")
+      block!(space, page, "Mine")
+      assert texts(other, copy["id"]) == ["Theirs"]
+      assert texts(space, page) == ["Goals", "Mine"]
+    end
+
+    test "a link to a page left behind reads as its name", %{space: space, other: other} do
+      page = page!(space, "Roadmap")
+      sub = page!(space, "Q3", page)
+
+      {:ok, _} =
+        Space.insert_block(space, page, %{"kind" => "subpage_link", "linkedPageId" => sub})
+
+      {:ok, copy} = Space.copy_page(space, page, other)
+      assert [%{"kind" => "paragraph", "text" => text}] = shapes(other, copy["id"])
+      assert text == "[Q3](##{sub})"
+
+      {:ok, here} = Space.copy_page(space, page, space)
+      assert [%{"kind" => "subpage_link", "linkedPageId" => ^sub}] = shapes(space, here["id"])
+    end
+
+    test "its images are files of their own; one in the trash is left behind", ctx do
+      %{space: space, other: other} = ctx
+      page = page!(space, "Roadmap")
+
+      [cat, dog] =
+        for name <- ["cat.png", "dog.png"] do
+          {:ok, image} = Space.add_image(space, upload(), name)
+          spec = %{"kind" => "image", "imageId" => image["id"]}
+          {:ok, _} = Space.insert_block(space, page, spec)
+          image["id"]
+        end
+
+      {:ok, _} = Space.trash_image(space, dog)
+      {:ok, copy} = Space.copy_page(space, page, other)
+
+      assert [%{"kind" => "image", "imageId" => own, "text" => "cat.png"}, left] =
+               shapes(other, copy["id"])
+
+      assert %{"kind" => "paragraph", "text" => "![dog.png](space-image:" <> _} = left
+
+      {:ok, _} = Space.trash_image(space, cat)
+      {:ok, _} = Space.delete_image(space, cat)
+      assert File.read!(ImageFile.existing(own)) == @png
+      {:ok, state} = Space.state(other)
+      assert %{"name" => "cat.png", "width" => 3} = Images.get(state, own)
+    end
+
+    test "a chart and what a run wrote are copied as the Markdown they read as", ctx do
+      %{space: space, other: other} = ctx
+      page = page!(space, "Roadmap")
+
+      chart = %{
+        "type" => "bar",
+        "title" => "Turns",
+        "request" => "turns",
+        "source" => "Numbers from this page",
+        "labels" => ["a"],
+        "series" => [%{"name" => "s", "values" => [1]}]
+      }
+
+      {:ok, _} = Space.put_chart(space, page, chart, nil)
+      {:ok, markdown} = Space.export_markdown(space, page)
+      {:ok, copy} = Space.copy_page(space, page, other)
+      assert Space.export_markdown(other, copy["id"]) == {:ok, markdown}
+      refute Enum.any?(shapes(other, copy["id"]), &(&1["kind"] == "chart"))
+    end
+
+    test "is refused for a page or a Space that is not there, and leaves no image", ctx do
+      %{space: space, other: other} = ctx
+      page = page!(space, "Roadmap")
+      {:ok, image} = Space.add_image(space, upload(), "cat.png")
+
+      {:ok, _} =
+        Space.insert_block(space, page, %{"kind" => "image", "imageId" => image["id"]})
+
+      files = fn -> Enum.sort(File.ls!(HalC2.Attachments.dir())) end
+      before = files.()
+      assert {:error, _, _} = Space.copy_page(space, page, "nowhere")
+      assert {:error, :not_found, _} = Space.copy_page(space, "nothing", other)
+      {:ok, _} = Space.trash_page(space, page)
+      assert {:error, :trashed, _} = Space.copy_page(space, page, other)
+      assert files.() == before
+    end
+  end
+
   describe "order keys" do
     test "keys between neighbours sort between them, at either end and in the middle" do
       first = Order.between(nil, nil)

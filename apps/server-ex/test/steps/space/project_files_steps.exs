@@ -199,6 +199,17 @@ defmodule HalC2.Steps.Space.ProjectFiles do
     context
   end
 
+  step "{string} is listed as gone, with the page {string} in the Space of {string}",
+       %{args: [path, title, project]} = context do
+    space = project_space!(context, project)
+
+    assert [%{"relativePath" => ^path, "page" => %{"title" => ^title, "spaceId" => ^space}}] =
+             context.space_files["missing"]
+
+    refute Enum.any?(context.space_files["files"], &(&1["relativePath"] == path))
+    context
+  end
+
   step "the list names the Space of {string}", %{args: [project]} = context do
     assert context.space_files["spaceId"] == project_space!(context, project)
     context
@@ -333,6 +344,30 @@ defmodule HalC2.Steps.Space.ProjectFiles do
 
   step "the page {string} is not backed by a file", %{args: [title]} = context do
     assert page!(context, title)["file"] == nil
+    context
+  end
+
+  # Commented on first, so a comment that came along would show.
+  step "the user makes an ordinary page of {string} in {string}",
+       %{args: [title, space]} = context do
+    from = page_ref(context, title)
+    comment = Map.put(from, "body", "Only here")
+    {_, context} = World.call!(context, "space.comment.add", comment)
+    payload = Map.put(from, "toSpaceId", context.spaces[space])
+    {%{"page" => page}, context} = World.call!(context, "space.page.copy", payload)
+
+    {:ok, copied} = HalC2.Space.state(context.spaces[space])
+    says = fn state, id -> Enum.map(Blocks.of_page(state, id), &{&1["kind"], &1["text"]}) end
+    assert says.(copied, page["id"]) == says.(state(context), from["pageId"])
+    assert StreamState.list(copied, "comment") == []
+    context
+  end
+
+  step "the page {string} of {string} is not backed by a file",
+       %{args: [title, space]} = context do
+    {:ok, state} = HalC2.Space.state(context.spaces[space])
+    page = Enum.find(StreamState.list(state, "page"), &(&1["title"] == title))
+    assert page != nil and page["file"] == nil
     context
   end
 

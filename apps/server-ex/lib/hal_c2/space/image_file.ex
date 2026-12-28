@@ -53,6 +53,22 @@ defmodule HalC2.Space.ImageFile do
     end
   end
 
+  @doc "The file of the image `id` again, as a new image's: `{:ok, id, file}`, or a refusal."
+  # Both names are a uuid the MC made: `id` is an image's in a stream, `new` is made here.
+  # sobelow_skip ["Traversal.FileModule"]
+  def copy(id) do
+    new = HalC2.Environment.uuid4()
+
+    with :ok <- File.cp(path(id), path(new)),
+         {:ok, file} <- check(path(new)) do
+      {:ok, new, file}
+    else
+      _ ->
+        remove(new)
+        {:error, :invalid, @not_an_image}
+    end
+  end
+
   # A `.part` is an upload still being written: `HalC2.Attachments.store/2` renames it.
   defp pending("pending-" <> _ = id) do
     with true <- Attachments.valid_id?(id),

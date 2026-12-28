@@ -65,6 +65,28 @@ defmodule HalC2.Space.FilesTest do
     assert File.read!(Path.join(home, "access-token")) == "master-token\n"
   end
 
+  test "the list names a page whose file is gone, apart from the files", %{root: root} do
+    a = open!(root, "a.md", "# A\n\nalpha\n")
+    b = open!(root, "b.md", "# B\n\nbeta\n")
+    c = open!(root, "c.md", "# C\n\ngamma\n")
+    space = space()
+    {:ok, _} = Space.trash_page(space, c)
+    for path <- ~w(a.md c.md), do: File.rm!(Path.join(root, path))
+    # A link that leads nowhere is no file to open either.
+    File.ln_s!("nowhere.md", Path.join(root, "a.md"))
+
+    page = %{"spaceId" => space, "pageId" => a, "title" => "A"}
+    {:ok, list} = Files.list("demo")
+    assert list["missing"] == [%{"relativePath" => "a.md", "kind" => "page", "page" => page}]
+    assert [%{"relativePath" => "b.md", "page" => %{"pageId" => ^b}}] = list["files"]
+
+    File.rm!(Path.join(root, "a.md"))
+    File.write!(Path.join(root, "a.md"), "# A\n\nback\n")
+    {:ok, list} = Files.list("demo")
+    assert list["missing"] == []
+    assert Enum.map(list["files"], & &1["relativePath"]) == ~w(a.md b.md)
+  end
+
   test "an open sent in the shape before authors still opens the file", %{root: root} do
     File.write!(Path.join(root, "old.md"), "# Old\n\nqueued\n")
     files = Process.whereis(Files)

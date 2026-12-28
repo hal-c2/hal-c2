@@ -49,6 +49,9 @@ defmodule HalC2.Space.Rpc do
   defp call("page.importMarkdown", %{"spaceId" => s, "markdown" => markdown} = i),
     do: page(Space.import_markdown(s, markdown, i["title"], i["parentPageId"]))
 
+  defp call("page.copy", %{"spaceId" => s, "pageId" => p, "toSpaceId" => to}),
+    do: page(Space.copy_page(s, p, to))
+
   defp call("page.createFromThread", %{"spaceId" => s, "threadId" => t} = i),
     do: page(Space.create_page_from_thread(s, t, i["parentPageId"]))
 
@@ -230,7 +233,7 @@ defmodule HalC2.Space.Rpc do
 
   @methods ~w(list create rename delete page.create page.rename page.move page.trash
     page.restore page.delete page.publish page.unpublish page.exportMarkdown page.importMarkdown
-    page.createFromThread page.openFile page.syncFile files.list files.scan
+    page.copy page.createFromThread page.openFile page.syncFile files.list files.scan
     page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked

@@ -580,6 +580,18 @@ export const SpacePageImportMarkdownInput = Schema.Struct({
 });
 export type SpacePageImportMarkdownInput = typeof SpacePageImportMarkdownInput.Type;
 
+/**
+ * Copies a live page into a Space, its own or another, as an ordinary page: its words and
+ * the Space images it shows, not its comments. The copy of a page that is a file is not
+ * one, and the file stays as it is.
+ */
+export const SpacePageCopyInput = Schema.Struct({
+  spaceId: SpaceId,
+  pageId: SpacePageId,
+  toSpaceId: SpaceId,
+});
+export type SpacePageCopyInput = typeof SpacePageCopyInput.Type;
+
 // Project files as pages
 
 /**
@@ -628,6 +640,19 @@ export const SpaceFilesListResult = Schema.Struct({
         Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId, title: Schema.String }),
       ),
     }),
+  ),
+  /**
+   * The project's pages whose file is gone, apart from `files`, where every row is a file
+   * a client may open. Left out by an older MC.
+   */
+  missing: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        relativePath: Schema.String,
+        kind: SpaceFileKind,
+        page: Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId, title: Schema.String }),
+      }),
+    ),
   ),
   /** The project's Space, where its files' pages are; null before one was opened. */
   spaceId: Schema.NullOr(SpaceId),

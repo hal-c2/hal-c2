@@ -411,6 +411,7 @@ import {
   SpacePagePublishResult,
   SpacePageUnpublishResult,
   SpacePageImportMarkdownInput,
+  SpacePageCopyInput,
   SpacePageOpenFileInput,
   SpacePageOpenFileResult,
   SpaceFilesListResult,
@@ -685,6 +686,7 @@ export const WS_METHODS = {
   spacePageUnpublish: "space.page.unpublish",
   spacePageExportMarkdown: "space.page.exportMarkdown",
   spacePageImportMarkdown: "space.page.importMarkdown",
+  spacePageCopy: "space.page.copy",
   spacePageOpenFile: "space.page.openFile",
   spacePageSyncFile: "space.page.syncFile",
   spaceFilesList: "space.files.list",
@@ -2287,6 +2289,12 @@ const WsSpacePageImportMarkdownRpc = Rpc.make(WS_METHODS.spacePageImportMarkdown
   error: SpaceRpcError,
 });
 
+const WsSpacePageCopyRpc = Rpc.make(WS_METHODS.spacePageCopy, {
+  payload: SpacePageCopyInput,
+  success: SpacePageResult,
+  error: SpaceRpcError,
+});
+
 const WsSpacePageOpenFileRpc = Rpc.make(WS_METHODS.spacePageOpenFile, {
   payload: SpacePageOpenFileInput,
   success: SpacePageOpenFileResult,
@@ -2812,6 +2820,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpacePageUnpublishRpc,
   WsSpacePageExportMarkdownRpc,
   WsSpacePageImportMarkdownRpc,
+  WsSpacePageCopyRpc,
   WsSpacePageOpenFileRpc,
   WsSpacePageSyncFileRpc,
   WsSpaceFilesListRpc,
