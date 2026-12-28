@@ -67,9 +67,53 @@ describe("storage settings", () => {
     expect(document.settings.storageCleanup).toEqual({ logsAfterDays: null });
     host.destroy();
   });
+
+  it("two quick changes of a rule end on the last one", async () => {
+    const { fake, host, document } = boot();
+    fake.connect();
+    host.dispatch("section.open", { id: "storage" });
+    await host.settled();
+    // The first save is still reading the settings when the second is entered.
+    const first = fake.settings.hold("hal-c2.readSettings");
+    for (const text of ["30", "60"]) {
+      host.dispatch("section.activate", { id: "rule-logsAfterDays" });
+      host.dispatch("section.input.submit", { text });
+    }
+    await first.arrived;
+    // Time for the second to overtake the first, if it did not wait.
+    await new Promise((done) => setTimeout(done, 0));
+    first.release();
+    await host.settled();
+    expect(document.settings.storageCleanup).toEqual({ logsAfterDays: 60 });
+    host.destroy();
+  });
 });
 
 describe("storage settings across a cluster", () => {
+  it("does not turn the registered directories rule on here for a machine that left", async () => {
+    const { fake, host, page } = boot();
+    fake.cluster.members = [
+      { id: "env-studio", label: "Studio", addresses: ["studio:47730"], connected: true },
+    ];
+    fake.connect();
+    host.dispatch("section.open", { id: "storage" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "scope" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "rule-threadDirectoriesOnMerge" });
+    expect(page().confirm!.lines.join(" ")).toContain("on Studio?");
+    // Studio leaves before the user says yes, and the page falls back to this machine.
+    fake.cluster.members = [];
+    fake.emitCluster();
+    await host.settled();
+    host.dispatch("section.confirm.yes");
+    await host.settled();
+    const writes = fake.settings.callsTo("hal-c2.writeSettings");
+    expect(writes.length).toBeGreaterThan(0);
+    expect(new Set(writes.map((call) => call.environmentId))).toEqual(new Set(["env-studio"]));
+    host.destroy();
+  });
+
   it("falls back to this machine when the picked one leaves, and shows one that joins", async () => {
     const { fake, host, document, page } = boot();
     document.settings.storageCleanup = { worktreeOnMerge: true };

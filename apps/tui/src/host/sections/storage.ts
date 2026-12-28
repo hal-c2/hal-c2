@@ -21,6 +21,8 @@ interface Rule {
   readonly unset?: number;
   /** The fewest days it takes (1 unless said). */
   readonly min?: number;
+  /** What turning it on deletes, asked first: it takes folders HAL-C2 did not make. */
+  readonly warning?: string;
 }
 
 /** The most days a rule takes: ten years. */
@@ -32,6 +34,13 @@ export const STORAGE_RULES: ReadonlyArray<Rule> = [
   { key: "worktreeAfterDays", label: "Delete inactive worktrees", days: true },
   { key: "worktreeOnMerge", label: "Delete merged worktrees", days: false },
   { key: "worktreeUnchanged", label: "Delete unchanged worktrees", days: false },
+  {
+    key: "threadDirectoriesOnMerge",
+    label: "Delete registered directories of merged threads",
+    days: false,
+    warning:
+      "Each directory an agent registered to its thread is deleted with everything in it once all the thread's pull requests are merged or closed. Those of threads already done go at the next cleanup.",
+  },
   {
     key: "worktreeSettledAfterDays",
     label: "Delete worktrees of settled threads",
@@ -193,6 +202,8 @@ export function storageSection(host: SectionHost): SettingsSection {
   let failed: string[] = [];
   let loading = true;
   let generation = 0;
+  /** Each machine's last save, by its id: the next one waits for it. */
+  const saves = new Map<string, Promise<string | null>>();
   /** Delete now's run, one per machine in scope when it was chosen; null before. */
   let lastRun: LastRun[] | null = null;
   const running = () => lastRun?.some((run) => run.entries === null && run.error === null) ?? false;
@@ -336,25 +347,44 @@ export function storageSection(host: SectionHost): SettingsSection {
     host.refresh();
   };
 
-  const set = (rule: Pick<Rule, "key">, value: StorageValue | string) =>
-    change((settings) => ({
-      ...settings,
-      storageCleanup: {
-        ...(settings.storageCleanup as object | undefined),
-        [rule.key]: value,
-      },
-    }));
+  const set = (rule: Pick<Rule, "key">, value: StorageValue | string, on = targets()) =>
+    change(
+      (settings) => ({
+        ...settings,
+        storageCleanup: {
+          ...(settings.storageCleanup as object | undefined),
+          [rule.key]: value,
+        },
+      }),
+      on,
+    );
 
-  const change = (update: (settings: SettingsDocument["settings"]) => Record<string, unknown>) => {
+  /** Turn a rule on or off; one with a warning asks before it goes on, for the machines it names. */
+  const toggle = (rule: Rule, on: boolean) => {
+    const asked = targets();
+    if (!on || rule.warning === undefined) return set(rule, on, asked);
+    const names = asked.map((machine) => machine.label).join(", ");
+    host.confirm(`${rule.label} on ${names}? ${rule.warning}`, () => set(rule, true, asked));
+  };
+
+  const change = (
+    update: (settings: SettingsDocument["settings"]) => Record<string, unknown>,
+    on = targets(),
+  ) => {
     const asked = generation;
     void host.track(
       Promise.all(
-        targets().map((machine) =>
-          changeSettings(client, machine, update).then(
-            () => null,
-            () => machine.label,
-          ),
-        ),
+        on.map((machine) => {
+          // One behind the other, so a machine ends up on what the user chose last.
+          const saved = (saves.get(machine.id) ?? Promise.resolve(null)).then(() =>
+            changeSettings(client, machine, update).then(
+              () => null,
+              () => machine.label,
+            ),
+          );
+          saves.set(machine.id, saved);
+          return saved;
+        }),
       ).then((results) => {
         if (asked !== generation) return;
         failed = results.filter((label): label is string => label !== null);
@@ -554,7 +584,7 @@ export function storageSection(host: SectionHost): SettingsSection {
                     else host.status("Enter a whole number of days", "warning");
                   },
                 )
-            : () => set(rule, mixed ? true : value !== true),
+            : () => toggle(rule, mixed || value !== true),
         });
       }
       const folder = read[0] === undefined ? "" : folderOf(read[0]);

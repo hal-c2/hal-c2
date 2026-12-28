@@ -546,3 +546,45 @@ step(
 step("it is hidden at project scope", (ctx: SettingsWorld) => {
   expect(words(pageText(ctx))).not.toMatch(/Applies to .*api/);
 });
+
+// --- Directories agents registered to their threads (the MC's own steps prove the sweep) ------
+
+const REGISTERED = "Delete registered directories of merged threads";
+
+step("the rule deleting registered directories is off", async (ctx: SettingsWorld) => {
+  documentOf(ctx).settings = { theme: "kept", storageCleanup: { worktreeOnMerge: true } };
+  await openStorage(ctx);
+  expect(words(pageText(ctx))).toContain(`${REGISTERED} off`);
+});
+
+step("the user turns it on in storage settings", async (ctx: SettingsWorld) => {
+  // It asks first, saying what goes; no leaves it off.
+  await chooseRow(ctx, REGISTERED);
+  const question = words(sectionState(ctx).confirm!.lines.join(" "));
+  expect(question).toContain(`${REGISTERED} on This machine?`);
+  expect(question).toContain(
+    "deleted with everything in it once all the thread's pull requests are merged or closed",
+  );
+  await pressKey(ctx, "n");
+  await settle(ctx);
+  expect(documentOf(ctx).writes).toEqual([]);
+  await chooseRow(ctx, REGISTERED);
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
+
+step(
+  "the machine deletes a thread's registered directories once its pull requests are merged or closed",
+  async (ctx: SettingsWorld) => {
+    // The MC reads this key before each sweep; the rest of its settings are as they were.
+    expect(documentOf(ctx).settings).toEqual({
+      theme: "kept",
+      storageCleanup: { worktreeOnMerge: true, threadDirectoriesOnMerge: true },
+    });
+    expect(await paneWords(ctx)).toContain(`${REGISTERED} on`);
+    // Turning it off again asks nothing.
+    await chooseRow(ctx, REGISTERED);
+    expect(sectionState(ctx).confirm).toBeNull();
+    expect(cleanupOf(ctx).threadDirectoriesOnMerge).toBe(false);
+  },
+);

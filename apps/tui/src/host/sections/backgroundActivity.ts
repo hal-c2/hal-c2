@@ -74,13 +74,16 @@ export const effectivePolicy = (activity: Activity): BackgroundPolicy => ({
   ...activity.overrides,
 });
 
-/** "30s", "2m", "1h" or a bare number of seconds, in milliseconds; null when it is none of them. */
+/**
+ * "30s", "2m", "1h" or a bare number of seconds, as milliseconds of whole seconds and never
+ * below 0; null when it is none of them.
+ */
 export function parseInterval(text: string): number | null {
-  const match = /^(\d+(?:\.\d+)?)\s*(s|sec|m|min|h)?$/i.exec(text.trim());
+  const match = /^(-?\d+(?:\.\d+)?)\s*(s|sec|m|min|h)?$/i.exec(text.trim());
   if (!match) return null;
   const unit = (match[2] ?? "s").toLowerCase();
-  const scale = unit.startsWith("h") ? 3_600_000 : unit.startsWith("m") ? 60_000 : 1000;
-  return Math.round(Number(match[1]) * scale);
+  const scale = unit.startsWith("h") ? 3600 : unit.startsWith("m") ? 60 : 1;
+  return Math.max(0, Math.round(Number(match[1]) * scale)) * 1000;
 }
 
 export function intervalLabel(ms: number): string {
@@ -102,6 +105,13 @@ const INTERVALS = [
   { key: "automaticGitFetchInterval", label: "Fetch git" },
   { key: "providerHealthRefreshInterval", label: "Check providers" },
 ] as const;
+
+/** The intervals the user set themselves, over the profile's. */
+const ownIntervals = ({ overrides }: Activity): Partial<BackgroundPolicy> =>
+  Object.fromEntries(
+    INTERVALS.flatMap(({ key }) => (overrides[key] === undefined ? [] : [[key, overrides[key]]])),
+  );
+
 const PAUSES = [
   { key: "pauseWhenHostLocked", label: "Pause when the host is locked" },
   { key: "pauseWhenHostLowPower", label: "Pause when the host is on low power" },
@@ -278,6 +288,9 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
         return { title: "background activity", items };
       }
       if (choosing) {
+        const own = Object.keys(ownIntervals(current)).length > 0;
+        /** Another profile leaves the user's own intervals; the one they are based on resets them. */
+        const resets = (profile: Selection) => profile === current.baseProfile;
         return {
           title: "background activity · Profile",
           items: PROFILE_ORDER.map((profile) => ({
@@ -287,15 +300,17 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
             value:
               profile === "custom"
                 ? "set each value yourself (advanced)"
-                : `git ${intervalLabel(BACKGROUND_PRESETS[profile].automaticGitFetchInterval)} · providers ${intervalLabel(BACKGROUND_PRESETS[profile].providerHealthRefreshInterval)}`,
+                : `git ${intervalLabel(BACKGROUND_PRESETS[profile].automaticGitFetchInterval)} · providers ${intervalLabel(BACKGROUND_PRESETS[profile].providerHealthRefreshInterval)}${own ? (resets(profile) ? " · resets your intervals" : " · keeps your intervals") : ""}`,
             run: () => {
               choosing = false;
               if (profile !== current.profile) {
-                write((stored) =>
-                  profile === "custom"
-                    ? { ...stored, profile: "custom" }
-                    : { profile, baseProfile: profile, overrides: {} },
-                );
+                const reset = resets(profile);
+                write((stored) => {
+                  if (profile === "custom") return { ...stored, profile: "custom" };
+                  const overrides = reset ? {} : ownIntervals(stored);
+                  const plain = Object.keys(overrides).length === 0;
+                  return { profile: plain ? profile : "custom", baseProfile: profile, overrides };
+                });
               }
               host.refresh();
               host.select("profile");
