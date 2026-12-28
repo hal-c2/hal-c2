@@ -683,6 +683,34 @@ defmodule HalC2.PullRequestsTest do
       assert pages == [28, 27, 26, 25, 24]
     end
 
+    # The search property: a row dropped from a page as sent before, for having the
+    # boundary's instant, was forgotten once the boundary moved on.
+    test "a row at the instant a page ended is not listed again two pages later",
+         %{dir: dir} do
+      day = fn n -> "2026-03-#{String.pad_leading("#{n}", 2, "0")}T00:00:00Z" end
+      toast = fn n, at -> pr(n, day.(at), %{"title" => "toa #{n}"}) end
+
+      # #7 is remembered as it was before its last update, which only the search tells of.
+      partial_rules!(dir, [toast.(7, 2)], [])
+      assert {[7], _} = numbers(%{"limit" => 1})
+      partial_rules!(dir, [], [toast.(7, 20), toast.(6, 19), toast.(5, 18), toast.(4, 17)])
+      clock(31_000)
+
+      pages =
+        Stream.unfold(%{}, fn
+          nil ->
+            nil
+
+          input ->
+            {page, listing} = numbers(Map.merge(%{"query" => "toa", "limit" => 1}, input))
+            next = listing["nextCursors"]
+            {page, if(next != %{}, do: %{"cursors" => next})}
+        end)
+        |> Enum.take(8)
+
+      assert List.flatten(pages) == [7, 6, 5, 4]
+    end
+
     test "carries what a full page left out on to the next, though GitHub has no more",
          %{dir: dir} do
       # All of one instant but the last: a boundary the pages share.
