@@ -976,7 +976,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #34501: steering while the agent wrote its final reply folded that reply away with
   # the run's other superseded work.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A final reply cut short by a steer stays visible
     Given the agent is writing its final reply
     When the user steers the run

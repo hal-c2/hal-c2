@@ -4,6 +4,7 @@ import type {
   OrchestrationThread,
 } from "@hal-c2/contracts";
 import type { TuiThreadExtras } from "./orchestrationV2Adapter.ts";
+import { splitTurns, type TurnItem } from "./turnFolds.ts";
 import { deriveWorkLogEntries, type WorkLogEntry } from "./worklog.ts";
 
 // Build the conversation timeline the way the web UI does: messages interleaved
@@ -12,8 +13,8 @@ import { deriveWorkLogEntries, type WorkLogEntry } from "./worklog.ts";
 //      recent entry plus a "+N previous tool calls" expander (per-group).
 //   2. Every SETTLED turn folds its commentary + tool work behind a single
 //      "Worked for <duration>" row, leaving only the final assistant message
-//      visible; the latest unsettled (running) turn stays fully expanded so its
-//      work streams live.
+//      visible (turnFolds.ts: a steer splits the work); the latest unsettled
+//      (running) turn stays fully expanded so its work streams live.
 // Plus the changed-files + working-indicator helpers. All pure, so the ordering
 // and folding are unit-tested without a renderer.
 
@@ -90,10 +91,14 @@ const isWorkingSubagent = (entry: WorkLogEntry | null): boolean =>
 const isCutOff = (message: OrchestrationMessage | null): boolean =>
   message !== null && (message as { cutOff?: boolean }).cutOff === true;
 
-interface OrderedItem {
-  readonly id: string;
+const writtenBy = (message: OrchestrationMessage): TurnItem["by"] => {
+  if (message.role !== "user") return message.role === "assistant" ? "agent" : "work";
+  const intent = (message as { intent?: string }).intent;
+  return intent === "steer" || intent === "promoted_queued_to_steer" ? "steer" : "user";
+};
+
+interface OrderedItem extends TurnItem {
   readonly createdAt: string;
-  readonly turnId: string | null;
   readonly message: OrchestrationMessage | null;
   readonly entry: WorkLogEntry | null;
 }
@@ -144,23 +149,6 @@ function unsettledTurnId(latestTurn: LatestTurn): string | null {
   return settled ? null : latestTurn.turnId;
 }
 
-/** The last assistant message of each turn (keyed by turnId, or by position for null-turn replies). */
-function terminalAssistantMessageIds(ordered: ReadonlyArray<OrderedItem>): Set<string> {
-  const lastByResponseKey = new Map<string, string>();
-  let nullTurnIndex = 0;
-  for (const item of ordered) {
-    if (!item.message) continue;
-    if (item.message.role === "user") {
-      nullTurnIndex += 1;
-      continue;
-    }
-    if (item.message.role !== "assistant") continue;
-    const key = item.turnId ? `turn:${item.turnId}` : `unkeyed:${nullTurnIndex}`;
-    lastByResponseKey.set(key, item.message.id);
-  }
-  return new Set(lastByResponseKey.values());
-}
-
 const isCompaction = (entry: WorkLogEntry | null | undefined): boolean =>
   entry?.item?.type === "compaction";
 
@@ -199,6 +187,8 @@ function groupRows(items: ReadonlyArray<OrderedItem>): FoldableRow[] {
 }
 
 interface TurnFold {
+  /** The row's id: the turn's, and for the work after a steer the steer's as well. */
+  readonly id: string;
   readonly turnId: string;
   readonly label: string;
   readonly hiddenIds: ReadonlySet<string>;
@@ -208,120 +198,93 @@ interface TurnFold {
 }
 
 /**
- * For each settled turn, fold everything but its terminal assistant message
- * behind a "Worked for <duration>" row anchored at the turn's first entry.
+ * The folds of the settled turns, by the item each stands before. A turn's first fold says
+ * how the turn ended and how long all of it took; one after a steer, how long the work went
+ * on for from there.
  */
 function deriveTurnFolds(
   ordered: ReadonlyArray<OrderedItem>,
   latestTurn: LatestTurn,
   partial: PartialTurn | null,
 ): Map<string, TurnFold> {
-  const terminalIds = terminalAssistantMessageIds(ordered);
   const unsettled = unsettledTurnId(latestTurn);
-
-  interface Group {
-    items: OrderedItem[];
-    startBoundary: string | null;
-    terminalId: string | null;
-    hasStreaming: boolean;
-  }
-  const groups = new Map<string, Group>();
-  let pendingUserBoundary: string | null = null;
-  for (const item of ordered) {
-    if (item.message?.role === "user") {
-      pendingUserBoundary = item.createdAt;
-      continue;
-    }
-    if (!item.turnId) continue;
-    let group = groups.get(item.turnId);
-    if (!group) {
-      group = {
-        items: [],
-        startBoundary: pendingUserBoundary,
-        terminalId: null,
-        hasStreaming: false,
-      };
-      pendingUserBoundary = null;
-      groups.set(item.turnId, group);
-    }
-    group.items.push(item);
-    if (item.message) {
-      if (terminalIds.has(item.message.id)) group.terminalId = item.message.id;
-      if (item.message.streaming) group.hasStreaming = true;
-    }
-  }
-
   const folds = new Map<string, TurnFold>();
-  for (const [turnId, group] of groups) {
-    if (turnId === unsettled || group.hasStreaming) continue;
-    // Why a turn failed, and what an extension told the user, stay in view after it
-    // settles; the rest of its work folds.
-    const hidden = group.items.filter(
-      (item) =>
-        item.message?.id !== group.terminalId &&
-        item.entry?.tone !== "error" &&
-        !isStandaloneNotice(item.entry) &&
-        !isWorkingSubagent(item.entry),
-    );
+  for (const turn of splitTurns(ordered, partial?.turnId ?? null).values()) {
+    const { turnId, segments } = turn;
+    if (turnId === unsettled) continue;
+    if (segments.some(({ items }) => items.some((item) => item.message?.streaming))) continue;
     const missing = partial?.turnId === turnId ? partial : null;
-    if (hidden.length === 0 && !missing) continue;
-    const first = group.items[0];
-    const last = group.items.at(-1);
-    if (!first || !last) continue;
+    const latest = latestTurn?.turnId === turnId ? latestTurn : null;
+    const last = segments.findLast(({ items }) => items.length > 0)?.items.at(-1);
+    // Where the last item loaded ended; the answer can go on being written after it.
+    const lastEnd = last ? (last.message ? last.message.updatedAt : last.createdAt) : null;
+    const answerEnd = turn.answer?.message?.updatedAt ?? null;
+    const workedUntil = lastEnd === null ? answerEnd : maxIso(answerEnd, lastEnd);
 
-    const lastEnd = last.message ? last.message.updatedAt : last.createdAt;
-    const terminalUpdatedAt =
-      group.items.find((item) => item.message?.id === group.terminalId)?.message?.updatedAt ?? null;
-    const interrupted = latestTurn?.turnId === turnId && latestTurn.state === "interrupted";
-    const failed = latestTurn?.turnId === turnId && latestTurn.state === "error";
-    const elapsedMs =
-      latestTurn?.turnId === turnId && latestTurn.startedAt && latestTurn.completedAt
-        ? computeElapsedMs(latestTurn.startedAt, latestTurn.completedAt)
-        : interrupted
-          ? // A turn stopped before it started has no duration.
-            null
-          : computeElapsedMs(
-              // The first item loaded of a turn is not always the first one it ran.
-              missing?.startedAt ?? group.startBoundary ?? first.createdAt,
-              maxIso(terminalUpdatedAt, lastEnd),
-            );
-    const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
-    // A run the MC cut off at a restart or shutdown was not stopped by the user.
-    const cutOffBy = interrupted ? (latestTurn as { cutOffBy?: string }).cutOffBy : undefined;
-    const label = cutOffBy
-      ? cutOffBy === "shutdown"
-        ? "Server shut down"
-        : "Server restarted"
-      : interrupted
-        ? duration
-          ? `You stopped after ${duration}`
-          : "You stopped this response"
-        : failed
-          ? duration
-            ? `Failed after ${duration}`
-            : "Failed"
-          : duration
-            ? `Worked for ${duration}`
-            : "Worked";
-
-    const compacted = hidden.findLast((item) => isCompaction(item.entry))?.entry?.label;
-    folds.set(first.id, {
-      turnId,
-      label,
-      hiddenIds: new Set(hidden.map((item) => item.id)),
-      hiddenRows: groupRows(hidden),
-      ...(compacted ? { compacted } : {}),
-      missing: missing?.missing ?? 0,
+    let labelled = false;
+    segments.forEach((segment, index) => {
+      const unloaded = index === 0 ? (missing?.missing ?? 0) : 0;
+      if (segment.hidden.length === 0 && !(index === 0 && missing)) return;
+      let label: string;
+      if (labelled && segment.steer) {
+        const until =
+          segments[index + 1]?.steer?.createdAt ?? latest?.completedAt ?? workedUntil ?? null;
+        const elapsed = until && computeElapsedMs(segment.steer.createdAt, until);
+        label =
+          typeof elapsed === "number" ? `Continued for ${formatDuration(elapsed)}` : "Continued";
+      } else {
+        label = settledLabel(
+          latest,
+          // The first item loaded of a turn is not always the first one it ran.
+          missing?.startedAt ??
+            turn.startedBy?.createdAt ??
+            segments[0]!.items[0]?.createdAt ??
+            null,
+          workedUntil,
+        );
+      }
+      labelled = true;
+      const compacted = segment.hidden.findLast((item) => isCompaction(item.entry))?.entry?.label;
+      folds.set(segment.anchorId, {
+        id: index === 0 ? `turn-fold:${turnId}` : `turn-fold:${turnId}:${segment.steer?.id}`,
+        turnId,
+        label,
+        hiddenIds: new Set(segment.hidden.map((item) => item.id)),
+        hiddenRows: groupRows(segment.hidden),
+        ...(compacted ? { compacted } : {}),
+        missing: unloaded,
+      });
     });
   }
   return folds;
 }
 
+/** How a settled turn ended and how long it took; `latest` is it when it is the last one. */
+function settledLabel(latest: LatestTurn, from: string | null, until: string | null): string {
+  const interrupted = latest?.state === "interrupted";
+  const elapsedMs =
+    latest?.startedAt && latest.completedAt
+      ? computeElapsedMs(latest.startedAt, latest.completedAt)
+      : // A turn stopped before it started has no duration.
+        interrupted || from === null || until === null
+        ? null
+        : computeElapsedMs(from, until);
+  const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
+  if (interrupted) {
+    // A run the MC cut off at a restart or shutdown was not stopped by the user.
+    const cutOffBy = (latest as { cutOffBy?: string }).cutOffBy;
+    if (cutOffBy) return cutOffBy === "shutdown" ? "Server shut down" : "Server restarted";
+    return duration ? `You stopped after ${duration}` : "You stopped this response";
+  }
+  if (latest?.state === "error") return duration ? `Failed after ${duration}` : "Failed";
+  return duration ? `Worked for ${duration}` : "Worked";
+}
+
 /**
  * Interleave messages and work-log entries by createdAt (a queued message by when it
  * went out: what ran while it waited stands before it), group consecutive tool
- * calls, and fold settled turns behind a "Worked for <duration>" row. Stable: on
- * a timestamp tie, messages sort before work entries.
+ * calls, and fold settled turns behind a "Worked for <duration>" row, split at each
+ * steer. Stable: on a timestamp tie, messages sort before work entries.
  */
 export function deriveTimelineEntries(
   messages: ReadonlyArray<OrchestrationMessage>,
@@ -334,6 +297,8 @@ export function deriveTimelineEntries(
       id: message.id,
       createdAt: (message as { readonly wentOutAt?: string }).wentOutAt ?? message.createdAt,
       turnId: message.turnId,
+      by: writtenBy(message),
+      stays: false,
       message,
       entry: null,
     })),
@@ -341,6 +306,10 @@ export function deriveTimelineEntries(
       id: entry.id,
       createdAt: entry.createdAt,
       turnId: entry.turnId,
+      by: "work",
+      // Why a turn failed, and what an extension told the user, stay in view after it
+      // settles; the rest of its work folds.
+      stays: entry.tone === "error" || isStandaloneNotice(entry) || isWorkingSubagent(entry),
       message: null,
       entry,
     })),
@@ -382,7 +351,7 @@ export function deriveTimelineEntries(
     if (fold) {
       rows.push({
         kind: "turn-fold",
-        id: `turn-fold:${fold.turnId}`,
+        id: fold.id,
         turnId: fold.turnId,
         createdAt: item.createdAt,
         label: fold.label,
@@ -425,7 +394,9 @@ export function deriveTimelineEntries(
     let cursor = index;
     while (cursor < ordered.length) {
       const next = ordered[cursor];
-      if (!next?.entry || collapsed.has(next.id) || folds.has(next.id)) break;
+      if (!next?.entry || collapsed.has(next.id)) break;
+      // The next fold's row stands before its item; this item's own is drawn already.
+      if (cursor > index && folds.has(next.id)) break;
       if (isStandaloneNotice(next.entry)) break;
       group.push(next.entry);
       cursor += 1;

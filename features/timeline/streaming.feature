@@ -181,7 +181,7 @@ Feature: Streaming the agent's reply
     And the work opens below it
 
   # Upstream #21393: the phone left the agent's progress notes beside the final answer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Progress notes fold with the work and the final answer stays
     Given the agent wrote two progress notes between its tool calls and then answered
     When the turn completes
@@ -220,7 +220,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #22783: each steer splits a finished turn's folded work; the first fold says how
   # long the whole turn took and opens only the work before the first steer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The work before the first steer folds behind the whole turn's time
     Given the agent ran two tool calls, the user steered, and the agent ran three more and answered
     When the turn completes after 2 minutes
@@ -228,7 +228,7 @@ Feature: Streaming the agent's reply
     And the three later tool calls fold behind a "Continued for" row below the steer
 
   # Upstream #22783: a steer's "Continued for" row opens only the work done after that steer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a steer's fold shows only the work after that steer
     Given a finished turn with two steers, each followed by its own "Continued for" row
     When the user opens the second steer's "Continued for" row
@@ -551,7 +551,7 @@ Feature: Streaming the agent's reply
     And the failure is shown after them
     And no "Worked for" row hides them
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A subagent resumed by a later turn leaves each turn its own fold
     Given the first turn started a subagent and answered
     When the second turn resumes that subagent and answers
