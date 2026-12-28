@@ -24,7 +24,7 @@ use crate::steps::context_references::{
 use crate::steps::fake_files::fake_files;
 use crate::steps::settings::publish_providers;
 use crate::steps::workspace::seed_branches;
-use crate::steps::{move_, review_diff, theme, usage_limits_command};
+use crate::steps::{move_, provider_models, review_diff, theme, usage_limits_command};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -175,7 +175,10 @@ fn register_offers(steps: &mut Steps) {
         }
         move_::expect_offered(world, &c[0])
     });
-    steps.step(&format!("{Q} is still offered"), |world, c, _| {
+    steps.surface_step(&format!("{Q} is still offered"), |world, c, _| {
+        if !ours(world) {
+            return provider_models::expect_only_offered(world, &c[0]);
+        }
         wait_offered(world, &c[0])
     });
     steps.surface_step(&format!("{Q} is offered once"), |world, c, _| {

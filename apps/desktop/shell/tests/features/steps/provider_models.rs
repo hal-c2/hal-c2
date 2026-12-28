@@ -367,6 +367,13 @@ fn question(world: &World) -> String {
     text(&world.state("confirmation")["description"])
 }
 
+/// The Codex picker offers `name` and nothing else.
+pub fn expect_only_offered(world: &mut World, name: &str) -> Outcome {
+    let found = offered(world, "codex");
+    expect!(found == [name], "the picker offers {}", found.join(", "));
+    Ok(())
+}
+
 pub fn register(steps: &mut Steps) {
     // The models list.
     steps.step("the provider has not reported any models", |world, _, _| {
@@ -503,13 +510,7 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| wait_offered(world, "codex", &["mine"]),
     );
     steps.step(&format!("{Q} is still offered"), |world, c, _| {
-        let found = offered(world, "codex");
-        expect!(
-            found == [c[0].clone()],
-            "the picker offers {}",
-            found.join(", ")
-        );
-        Ok(())
+        expect_only_offered(world, &c[0])
     });
     steps.step(&format!("{Q} and {Q} are offered again"), |world, c, _| {
         wait_offered(world, "codex", &[&c[0], &c[1], "mine"])
