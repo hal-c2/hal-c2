@@ -1793,10 +1793,11 @@ export function makeV3Session(input: {
       callEnvironment: (environmentId, method, payload) =>
         Effect.tryPromise({
           try: () => socket.call(environmentId, method, payload),
+          // The cause tells a caller a lost connection from the MC's own answer.
           catch: (cause) =>
             cause instanceof ClusterRpcError
               ? cause
-              : new ClusterRpcError(String(cause), undefined),
+              : new ClusterRpcError(String(cause), undefined, { cause }),
         }),
       mcMembers,
       subscribeStream,

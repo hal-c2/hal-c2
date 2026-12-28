@@ -144,8 +144,8 @@ export type Shape =
 /** A failed RPC or subscription; `detail` is the contract error as `{_tag, ...fields}`. */
 export class ClusterRpcError extends Error {
   readonly detail: unknown;
-  constructor(message: string, detail: unknown) {
-    super(message);
+  constructor(message: string, detail: unknown, options?: ErrorOptions) {
+    super(message, options);
     this.detail = detail;
   }
 }
