@@ -40,9 +40,9 @@ defmodule HalC2.CodexFileChangeTest do
   defp change(kind, path, diff),
     do: %{"path" => path, "kind" => %{"type" => kind}, "diff" => diff}
 
-  defp report(%{world: world, native: native}, event, changes) do
+  defp report(%{world: world, native: native}, event, changes, status \\ "completed") do
     item = %{"type" => "fileChange", "id" => "patch", "changes" => changes}
-    item = if event == "completed", do: Map.put(item, "status", "completed"), else: item
+    item = if event == "completed", do: Map.put(item, "status", status), else: item
     World.codex_notify(world, @thread, "item/#{event}", Map.put(native, "item", item))
     {pid, runtime} = World.codex_runtime(world, @thread)
     :ok = GenServer.call(pid, :settle)
@@ -118,6 +118,33 @@ defmodule HalC2.CodexFileChangeTest do
 
   test "a subagent's change is counted, and told again it has the counts of its last diff",
        context do
+    child = subagent(context)
+
+    for {diff, counts} <- [
+          {"@@ -1 +1,2 @@\n-a\n+b\n+c\n", %{"additions" => 2, "deletions" => 1}},
+          {"@@ -1,9 +1,9 @@\n-a\n+b\n", %{}}
+        ] do
+      %{subagents: %{@child => %{sub: sub}}} = report(child, "completed", [edit("a.ts", diff)])
+      item = sub.child |> HalC2.Streams.state() |> kept()
+      assert item["diffStr"] =~ diff
+      assert counts(item) == counts
+    end
+  end
+
+  test "a subagent's change that was not made does not show as made", context do
+    child = subagent(context)
+
+    for {told, shown} <- [{"failed", "failed"}, {"declined", "cancelled"}] do
+      change = edit("a.ts", "@@ -1 +1 @@\n-a\n+b\n")
+
+      %{subagents: %{@child => %{sub: sub}}} = report(child, "completed", [change], told)
+
+      assert %{"status" => ^shown} = sub.child |> HalC2.Streams.state() |> kept()
+    end
+  end
+
+  # The turn starts a subagent, whose reports then come from its own thread.
+  defp subagent(context) do
     World.codex_notify(
       context.world,
       @thread,
@@ -133,16 +160,6 @@ defmodule HalC2.CodexFileChangeTest do
       })
     )
 
-    child = %{context | native: %{"threadId" => @child, "turnId" => "native-child-turn-1"}}
-
-    for {diff, counts} <- [
-          {"@@ -1 +1,2 @@\n-a\n+b\n+c\n", %{"additions" => 2, "deletions" => 1}},
-          {"@@ -1,9 +1,9 @@\n-a\n+b\n", %{}}
-        ] do
-      %{subagents: %{@child => %{sub: sub}}} = report(child, "completed", [edit("a.ts", diff)])
-      item = sub.child |> HalC2.Streams.state() |> kept()
-      assert item["diffStr"] =~ diff
-      assert counts(item) == counts
-    end
+    %{context | native: %{"threadId" => @child, "turnId" => "native-child-turn-1"}}
   end
 end

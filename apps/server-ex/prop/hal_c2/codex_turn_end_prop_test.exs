@@ -55,6 +55,12 @@ defmodule HalC2.CodexTurnEndPropTest do
   finished one stays as Codex reported it (upstream #32177). Searches are not followed
   past a store refusing the thread's writes or a run ended outside the runtime.
 
+  The turn and its subagents change files. A change shows its files as Codex told of them
+  last: their diff, with how many lines it adds and removes unless its hunks do not hold
+  the lines they say, and how the change ended. One the turn starts keeps what its start
+  told when its end names no files, and ends with the turn when Codex never reports its
+  end. A subagent's shows in its own thread once it ended, also after the turn did.
+
   Codex may also write the turn a plan and send it anew as it goes, but no last update as
   the turn ends. A plan whose steps are all completed is complete. A completed turn
   completes the plan and the step it was on; any other end leaves the plan open and that
@@ -116,6 +122,11 @@ defmodule HalC2.CodexTurnEndPropTest do
   @tid "codex-thread"
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @wait_ms HalC2.Test.Wait.ms()
+  # What a file change does to its files: one line for another, two lines added, one
+  # deleted, a line changed in a file that also moves, two files changed, a hunk short of a
+  # line, or no files named.
+  @changes [:update, :add, :delete, :move, :two, :short, :none]
+  @change_ends ~w(completed failed declined)
   @hook_reason "Save a checkpoint first"
 
   # What the thread shows for how a subagent's own turn ended.
@@ -153,6 +164,16 @@ defmodule HalC2.CodexTurnEndPropTest do
     numtests: HalC2.Prop.numtests(25),
     max_size: 10 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :search)) do
+      run(cmds)
+    end
+  end
+
+  # The same model, playing only file changes, of the turn and of its subagents, across
+  # turns and the ways a turn ends.
+  property "a file change shows the files and line counts Codex told of last",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 14 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :file)) do
       run(cmds)
     end
   end
@@ -371,7 +392,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   # app-server got them (nil: not compared). refusing: the app-server refuses the next
   # context put back. A phase of :late is a turn Codex started for a goal no run waits
   # on, between runs. usage: the last total Codex reported, `{input, output}`, and what each
-  # turn used of it, in order (nil: not compared).
+  # turn used of it, in order (nil: not compared). files: what each file change shows
+  # (`shown_change/4`), by number.
   def initial_state,
     do: %{
       phase: :running,
@@ -395,7 +417,8 @@ defmodule HalC2.CodexTurnEndPropTest do
       injects: 0,
       log: nil,
       refusing: false,
-      usage: nil
+      usage: nil,
+      files: %{}
     }
 
   # The state a compaction case starts from: the order of turns and context is compared.
@@ -449,6 +472,34 @@ defmodule HalC2.CodexTurnEndPropTest do
 
       :reported ->
         {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}
+
+      _ ->
+        {:call, __MODULE__, :observe, []}
+    end
+  end
+
+  def command(%{focus: :file} = state) do
+    next = map_size(state.files) + 1
+    subs = for {"running", n} <- Enum.with_index(state.subs, 1), do: n
+    running = for {n, %{status: "running"}} <- state.files, do: {:parent, n}
+    ended = &{:call, __MODULE__, :end_change, [&1, oneof(@changes), oneof(@change_ends)]}
+
+    case state.phase do
+      :running ->
+        frequency([
+          {if(state.subs == [], do: 3, else: 1),
+           {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
+          {4, {:call, __MODULE__, :start_change, [next, oneof(@changes)]}},
+          {5, ended.(oneof(running ++ for(who <- [:parent | subs], do: {who, next})))},
+          {1, {:call, __MODULE__, :end_turn, [:completed]}},
+          {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream])]}}
+        ])
+
+      :reported ->
+        frequency([
+          {1, {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}}
+          | for(n <- subs, do: {2, ended.({n, next})})
+        ])
 
       _ ->
         {:call, __MODULE__, :observe, []}
@@ -697,6 +748,17 @@ defmodule HalC2.CodexTurnEndPropTest do
   def precondition(state, {:call, _, :search, [n, _finished]}),
     do: state.phase == :running and state.searches != nil and n == length(state.searches) + 1
 
+  def precondition(state, {:call, _, :start_change, [n, _change]}),
+    do: state.phase == :running and not Map.has_key?(state.files, n)
+
+  def precondition(state, {:call, _, :end_change, [{:parent, n}, _change, _status]}),
+    do: state.phase == :running and state.files[n][:status] in [nil, "running"]
+
+  def precondition(state, {:call, _, :end_change, [{sub, n}, _change, _status]}),
+    do:
+      state.phase in [:running, :reported] and Enum.at(state.subs, sub - 1) == "running" and
+        not Map.has_key?(state.files, n)
+
   def precondition(state, {:call, _, :plan, [_steps]}),
     do: state.phase == :running and state.plans != nil
 
@@ -788,6 +850,21 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def next_state(state, _result, {:call, _, :search, [_n, finished]}),
     do: %{state | searches: state.searches ++ [if(finished, do: "completed", else: "running")]}
+
+  def next_state(state, _result, {:call, _, :start_change, [n, change]}),
+    do: put_in(state.files[n], shown_change(:parent, n, change, "running"))
+
+  # An end that names no files leaves those its start named; of a change never heard of
+  # there is then nothing to show.
+  def next_state(state, _result, {:call, _, :end_change, [{who, n}, change, status]}) do
+    status = if status == "declined", do: "cancelled", else: status
+
+    case {change, state.files} do
+      {:none, %{^n => file}} -> put_in(state.files[n], %{file | status: status})
+      {:none, _files} -> state
+      _ -> put_in(state.files[n], shown_change(who, n, change, status))
+    end
+  end
 
   def next_state(state, _result, {:call, _, :plan, [steps]}) do
     done = if Enum.all?(steps, &(&1 == "completed")), do: "completed", else: "active"
@@ -1030,7 +1107,21 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   # The rest of the model's state as the running turn ends `kind` way.
   defp turn_ended(state, kind) do
-    state = %{state | plans: planned(state, if(kind == :completed, do: "completed"))}
+    ended =
+      case kind do
+        :completed -> "completed"
+        :interrupted -> "interrupted"
+        _ -> "failed"
+      end
+
+    files =
+      Map.new(state.files, fn
+        {n, %{status: "running"} = file} -> {n, %{file | status: ended}}
+        file -> file
+      end)
+
+    plans = planned(state, if(kind == :completed, do: "completed"))
+    state = %{state | plans: plans, files: files}
 
     case kind do
       :completed ->
@@ -1085,6 +1176,43 @@ defmodule HalC2.CodexTurnEndPropTest do
   defp origin(_state, %{who: :parent, turn: t}), do: t
   defp origin(state, %{who: n}), do: Enum.at(state.sub_turns, n - 1)
 
+  # What file change `n` of `who` shows: whose thread it is in, how it ended, the file it
+  # is named after, the changed lines of its diff and how many it says there are.
+  defp shown_change(who, n, change, status) do
+    {name, lines, counts} =
+      case change do
+        :update -> {"f#{n}", ["-old", "+new"], {1, 1}}
+        :add -> {"f#{n}", ["+one", "+two"], {2, 0}}
+        :delete -> {"f#{n}", ["-gone"], {0, 1}}
+        :move -> {"moved#{n}", ["-old", "+new"], {1, 1}}
+        :two -> {"f#{n}", ["-old", "+new", "+one", "+two"], {3, 1}}
+        :short -> {"f#{n}", ["-old", "+new"], {nil, nil}}
+        :none -> {nil, [], {nil, nil}}
+      end
+
+    %{who: who, status: status, name: name, lines: lines, counts: counts}
+  end
+
+  # The same change as Codex tells of it.
+  defp told_change(_n, :none), do: []
+
+  defp told_change(n, :two),
+    do: told_change(n, :update) ++ [codex_change("g#{n}", "add", "one\ntwo\n")]
+
+  defp told_change(n, :add), do: [codex_change("f#{n}", "add", "one\ntwo\n")]
+  defp told_change(n, :delete), do: [codex_change("f#{n}", "delete", "gone\n")]
+
+  defp told_change(n, :short),
+    do: [codex_change("f#{n}", "update", "@@ -7,2 +7,2 @@\n-old\n+new\n")]
+
+  defp told_change(n, change) do
+    told = codex_change("f#{n}", "update", "@@ -7 +7 @@\n-old\n+new\n")
+    [if(change == :move, do: put_in(told["kind"]["move_path"], "moved#{n}"), else: told)]
+  end
+
+  defp codex_change(path, kind, diff),
+    do: %{"path" => path, "kind" => %{"type" => kind}, "diff" => diff}
+
   # The searches still running end `status` with their turn.
   defp searched(%{searches: nil}, _status), do: nil
 
@@ -1137,6 +1265,7 @@ defmodule HalC2.CodexTurnEndPropTest do
       seen.open_children == 0 and
       (expected.searches == nil or seen.searches == expected.searches) and
       (expected.plans == nil or seen.plans == expected.plans) and
+      seen.files == expected.files and
       seen.compactions == expected.compactions and seen.injects == expected.injects and
       (expected.log == nil or seen.log == expected.log) and
       (expected.pt == nil or seen.pt == expected.pt) and
@@ -1262,6 +1391,34 @@ defmodule HalC2.CodexTurnEndPropTest do
     params = %{"threadId" => Process.get(:native_thread), "turnId" => Process.get(:native_turn)}
     notify("item/started", Map.put(params, "item", item))
     if finished, do: notify("item/completed", Map.put(params, "item", item))
+    settle_runtime()
+    observed()
+  end
+
+  # Codex starts file change `n` in the turn.
+  def start_change(n, change), do: change("item/started", :parent, n, change, "inProgress")
+
+  # Codex reports file change `n` ended, in the turn or in a subagent's.
+  def end_change({who, n}, change, status),
+    do: change("item/completed", who, n, change, status)
+
+  defp change(event, who, n, change, status) do
+    {thread, turn} =
+      if who == :parent,
+        do: {Process.get(:native_thread), Process.get(:native_turn)},
+        else: {"native-child-#{who}", "native-child-turn-#{who}"}
+
+    notify(event, %{
+      "threadId" => thread,
+      "turnId" => turn,
+      "item" => %{
+        "type" => "fileChange",
+        "id" => "change-#{n}",
+        "changes" => told_change(n, change),
+        "status" => status
+      }
+    })
+
     settle_runtime()
     observed()
   end
@@ -1866,6 +2023,7 @@ defmodule HalC2.CodexTurnEndPropTest do
         |> Enum.filter(&match?(%{"nativeItemRef" => %{"nativeId" => "search-" <> _}}, &1))
         |> Enum.sort_by(& &1["ordinal"])
         |> Enum.map(& &1["status"]),
+      files: shown_files(state, subagents),
       apps:
         state
         |> StreamState.list("turn-item")
@@ -1873,6 +2031,34 @@ defmodule HalC2.CodexTurnEndPropTest do
         |> Enum.sort_by(& &1["ordinal"])
         |> Enum.map(&Map.has_key?(&1, "mcpApp"))
     }
+  end
+
+  # What each file change shows, by number, in the thread's stream and its subagents'.
+  defp shown_files(state, subagents) do
+    children =
+      for sub <- subagents do
+        [_, n] = String.split(sub["nativeTaskRef"]["nativeId"], ":native-child-")
+        {String.to_integer(n), current(sub["childThreadId"])}
+      end
+
+    for {who, stream} <- [{:parent, state} | children],
+        %{"nativeItemRef" => %{"nativeId" => "change-" <> n}} = item <-
+          StreamState.list(stream, "turn-item"),
+        into: %{} do
+      {String.to_integer(n),
+       %{
+         who: who,
+         status: item["status"],
+         name: item["fileName"],
+         lines:
+           for(
+             line <- String.split(item["diffStr"] || "", "\n"),
+             line =~ ~r/\A[-+](?![-+]{2} )/,
+             do: line
+           ),
+         counts: {item["additions"], item["deletions"]}
+       }}
+    end
   end
 
   # Wakes on the stream's own commits; what it waited for never happening is

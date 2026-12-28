@@ -3761,7 +3761,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           }
 
         {"item/completed",
-         %{"item" => %{"type" => "fileChange", "id" => native, "changes" => [_ | _] = changes}}} ->
+         %{
+           "item" =>
+             %{"type" => "fileChange", "id" => native, "changes" => [_ | _] = changes} = item
+         }} ->
           %{
             entry
             | sub:
@@ -3769,7 +3772,7 @@ defmodule HalC2.Codex.ThreadRuntime do
                   entry.sub,
                   native,
                   "file_change",
-                  "completed",
+                  command_status(item),
                   file_fields(changes)
                 )
           }
