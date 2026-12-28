@@ -106,6 +106,11 @@ defmodule HalC2.CodexTurnEndPropTest do
   it, and unavailable with no count at all. A lower total that names the turn before,
   once the running one is counted, is an old one and changes nothing.
 
+  Codex names the model and effort a subagent runs on as it starts it, or the model only in
+  a later report, or never. A subagent and its thread show the first model named, the
+  thread its parent's until then, with the effort its start named: also when the MC was
+  updated meanwhile from one that did not keep whether a model was still to come.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -230,6 +235,15 @@ defmodule HalC2.CodexTurnEndPropTest do
     numtests: HalC2.Prop.numtests(25),
     max_size: 16 do
     forall cmds <- commands(__MODULE__, counting()) do
+      run(cmds)
+    end
+  end
+
+  # The same model, playing only what Codex says of the models its subagents run on.
+  property "a subagent shows the first model Codex names for it, and its start's effort",
+    numtests: HalC2.Prop.numtests(12),
+    max_size: 12 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :model)) do
       run(cmds)
     end
   end
@@ -393,7 +407,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   # context put back. A phase of :late is a turn Codex started for a goal no run waits
   # on, between runs. usage: the last total Codex reported, `{input, output}`, and what each
   # turn used of it, in order (nil: not compared). files: what each file change shows
-  # (`shown_change/4`), by number.
+  # (`shown_change/4`), by number. models: the model and effort each subagent and its thread
+  # show (`shown_model/2`), in spawn order.
   def initial_state,
     do: %{
       phase: :running,
@@ -418,7 +433,8 @@ defmodule HalC2.CodexTurnEndPropTest do
       log: nil,
       refusing: false,
       usage: nil,
-      files: %{}
+      files: %{},
+      models: []
     }
 
   # The state a compaction case starts from: the order of turns and context is compared.
@@ -571,6 +587,31 @@ defmodule HalC2.CodexTurnEndPropTest do
 
       _ ->
         {:call, __MODULE__, :observe, []}
+    end
+  end
+
+  def command(%{focus: :model} = state) do
+    model = oneof([nil, "gpt-5.5", "gpt-5.6"])
+    spawn = [length(state.subs) + 1, model, oneof([nil, "low"])]
+    of_sub = fn args -> [oneof(Enum.to_list(1..length(state.subs))) | args] end
+
+    case {state.phase, state.subs} do
+      {:running, []} ->
+        {:call, __MODULE__, :spawn, spawn}
+
+      {:running, _} ->
+        frequency([
+          {2, {:call, __MODULE__, :spawn, spawn}},
+          {6, {:call, __MODULE__, :name_model, of_sub.([model])}},
+          {3, {:call, __MODULE__, :older_mc, of_sub.([])}},
+          {1, {:call, __MODULE__, :end_turn, [:completed]}}
+        ])
+
+      _ ->
+        frequency([
+          {2, {:call, __MODULE__, :name_model, of_sub.([model])}},
+          {1, {:call, __MODULE__, :older_mc, of_sub.([])}}
+        ])
     end
   end
 
@@ -738,7 +779,10 @@ defmodule HalC2.CodexTurnEndPropTest do
   # threads too.
   defp scope, do: oneof([:thread, :all])
 
-  def precondition(state, {:call, _, :spawn, [n]}),
+  def precondition(state, {:call, _, name, [n | _]}) when name in [:name_model, :older_mc],
+    do: n in 1..length(state.subs)//1
+
+  def precondition(state, {:call, _, :spawn, [n | _]}),
     do: state.phase == :running and n == length(state.subs) + 1
 
   def precondition(state, {:call, _, :report, [n, reported]}),
@@ -819,8 +863,25 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :spawn, _}),
-    do: %{state | subs: state.subs ++ ["running"], sub_turns: state.sub_turns ++ [turn(state)]}
+  def next_state(state, _result, {:call, _, :spawn, [_n | named]}) do
+    [model, effort] = if named == [], do: [nil, nil], else: named
+
+    %{
+      state
+      | subs: state.subs ++ ["running"],
+        sub_turns: state.sub_turns ++ [turn(state)],
+        models: state.models ++ [shown_model(model, effort)]
+    }
+  end
+
+  def next_state(state, _result, {:call, _, :name_model, [n, model]}) do
+    named = fn
+      %{model: nil, effort: effort} when model != nil -> shown_model(model, effort)
+      shown -> shown
+    end
+
+    %{state | models: List.update_at(state.models, n - 1, named)}
+  end
 
   def next_state(state, _result, {:call, _, :mcp_start, [who, a]}),
     do: %{state | calls: state.calls ++ [%{who: who, turn: turn(state), args: a}]}
@@ -1093,6 +1154,10 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def next_state(state, _result, _call), do: state
 
+  # What a subagent of `model` (nil: none named yet) and its thread show.
+  defp shown_model(model, effort),
+    do: %{model: model, thread: model || "gpt-5.4", effort: effort}
+
   defp plus(nil, rise), do: rise
   defp plus({input, output}, {i, o}), do: {input + i, output + o}
 
@@ -1270,7 +1335,7 @@ defmodule HalC2.CodexTurnEndPropTest do
       seen.open_children == 0 and
       (expected.searches == nil or seen.searches == expected.searches) and
       (expected.plans == nil or seen.plans == expected.plans) and
-      seen.files == expected.files and
+      seen.files == expected.files and seen.models == expected.models and
       seen.compactions == expected.compactions and seen.injects == expected.injects and
       (expected.log == nil or seen.log == expected.log) and
       (expected.pt == nil or seen.pt == expected.pt) and
@@ -1298,9 +1363,15 @@ defmodule HalC2.CodexTurnEndPropTest do
   # --- commands ------------------------------------------------------------------
 
   # Codex starts subagent `n`, still working on its task: a command running in its
-  # own thread.
-  def spawn(n) do
-    notify("item/started", collab(n, "inProgress", %{"status" => "running"}))
+  # own thread. Its start names its `model` and `effort`, or nil.
+  def spawn(n, model \\ nil, effort \\ nil) do
+    started =
+      n
+      |> collab("inProgress", %{"status" => "running"})
+      |> put_in(["item", "model"], model)
+      |> put_in(["item", "reasoningEffort"], effort)
+
+    notify("item/started", started)
     await_until(fn -> length(observed().subs) >= n end, "subagent #{n} never showed")
 
     notify("item/started", %{
@@ -1310,6 +1381,25 @@ defmodule HalC2.CodexTurnEndPropTest do
     })
 
     settle_runtime()
+    observed()
+  end
+
+  # Codex tells of the spawn of subagent `n` again, now with its `model`, or nil.
+  def name_model(n, model) do
+    told = collab(n, "completed", %{"status" => "running"})
+    notify("item/completed", put_in(told, ["item", "model"], model))
+    settle_runtime()
+    observed()
+  end
+
+  # The MC was updated while subagent `n` ran: what the runtime has of it is an older MC's.
+  def older_mc(n) do
+    {pid, _} = runtime()
+
+    :sys.replace_state(pid, fn runtime ->
+      update_in(runtime.subagents["native-child-#{n}"], &Map.delete(&1, :model_unknown))
+    end)
+
     observed()
   end
 
@@ -1983,6 +2073,12 @@ defmodule HalC2.CodexTurnEndPropTest do
       stopped_by: turn_items["turn-item:run:#{run["id"]}:signal:interrupt-result"]["message"],
       earlier: earlier,
       subs: Enum.map(subagents, & &1["status"]),
+      models:
+        for %{"childThreadId" => child} = sub <- subagents do
+          selection = StreamState.get(current(child), "thread")[child]["modelSelection"]
+          effort = Enum.find(selection["options"] || [], &(&1["id"] == "reasoningEffort"))
+          %{model: sub["model"], thread: selection["model"], effort: effort["value"]}
+        end,
       # Subagents shown as ended whose own thread still has work running.
       open_children:
         Enum.count(subagents, fn sub ->

@@ -149,7 +149,7 @@ Feature: Adding terminal output to a message
 
   # Upstream #36117: using "Add to chat" from the terminal while editing a queued message
   # dropped the excerpt into the main composer instead of the queued message being edited.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Terminal Add to chat inserts into a queued message currently being edited
     Given the user is editing a queued message in the thread composer
     When the user selects output in the terminal and chooses "Add to chat"

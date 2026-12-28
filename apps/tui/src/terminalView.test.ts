@@ -80,6 +80,37 @@ describe("readTerminalFrame links", () => {
   });
 });
 
+describe("readTerminalFrame of a very long line", () => {
+  it("stops at the end of a buffer that one line fills", async () => {
+    const term = new Terminal({ cols: 10, rows: 2, allowProposedApi: true, scrollback: 5 });
+    await new Promise<void>((resolve) => term.write("no end ".repeat(40), resolve));
+    // xterm starts over past the end: reading there never finishes.
+    const buffer = term.buffer.active;
+    const read = buffer.getLine.bind(buffer);
+    buffer.getLine = (index) => {
+      if (index >= buffer.length) throw new Error(`read line ${index} of ${buffer.length}`);
+      return read(index);
+    };
+    expect(term.buffer.active).toBe(buffer);
+
+    expect(readTerminalFrame(term).rows).toHaveLength(2);
+  });
+
+  it("finds the addresses around a blob without spaces", async () => {
+    const line = `https://a.example/1 ${"x".repeat(60_000)} (https://a.example/2).`;
+    const term = new Terminal({ cols: 80, rows: 1000, allowProposedApi: true });
+    await new Promise<void>((resolve) => term.write(line, resolve));
+
+    const linked = readTerminalFrame(term)
+      .rows.flat()
+      .filter((segment) => segment.href !== undefined);
+    expect(linked.map(({ text, href }) => [text, href])).toEqual([
+      ["https://a.example/1", "https://a.example/1"],
+      ["https://a.example/2", "https://a.example/2"],
+    ]);
+  });
+});
+
 describe("readTerminalFrame cursor", () => {
   it("Given the cursor is at the live prompt, then its blank cell is emitted separately", async () => {
     const term = new Terminal({ cols: 20, rows: 2, allowProposedApi: true });

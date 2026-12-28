@@ -11,6 +11,7 @@ import type { DraftCitation } from "../draft.ts";
 import type { TuiMode } from "../layoutState.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
+import type { ActionRun } from "../terminalState.ts";
 import type { DiffReview } from "../threadView.ts";
 import { type KeyNameOf } from "../../keymap.ts";
 
@@ -56,6 +57,8 @@ export interface FeatureKit {
   readonly workspace: () => FeatureWorkspace | null;
   /** The open terminal's screen as text, or null with none open. */
   readonly terminalText: () => string | null;
+  /** Follow the project actions run in a terminal, however the user ran them. */
+  readonly onActionRun: (listener: (run: ActionRun) => void) => void;
   /** Attach a context record (terminal output, a diff note) to the open thread's prompt. */
   readonly addContext: (record: KnownComposerContextRecord) => "answer" | "prompt" | false;
   /** Quote a part of a reply in the open thread's prompt; false without a thread. */

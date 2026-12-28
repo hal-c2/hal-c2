@@ -73,6 +73,36 @@ defmodule HalC2.Push.AlertsTest do
       assert {_, [%{kind: "input"}]} = observe(seen, [question])
     end
 
+    # A row waiting on `requests`, newest first, as `{id, kind, at}`.
+    defp waits(id, requests) do
+      [newest | _] =
+        requests =
+        for {id, kind, at} <- requests, do: %{"id" => id, "kind" => kind, "createdAt" => iso(at)}
+
+      row(id, %{"pendingRuntimeRequest" => newest, "pendingRuntimeRequests" => requests})
+    end
+
+    test "each request alerts once, whichever is answered first" do
+      a = {"rq-a", "command", @t0 + 1}
+      b = {"rq-b", "user_input", @t0 + 2}
+      {seen, []} = observe(%{}, [row("a")])
+      {seen, [%{kind: "approval"}]} = observe(seen, [waits("a", [a])])
+      {seen, [%{kind: "input"}]} = observe(seen, [waits("a", [b, a])])
+      assert {seen, []} = observe(seen, [waits("a", [a])])
+      assert {_, []} = observe(seen, [waits("a", [b, a])])
+
+      # Both seen at once: the newer hides the older, which is told once it shows.
+      {seen, []} = observe(%{}, [row("a")])
+      {seen, [%{kind: "input"}]} = observe(seen, [waits("a", [b, a])])
+      assert {_, [%{kind: "approval"}]} = observe(seen, [waits("a", [a])])
+    end
+
+    test "a token refresh hides no request" do
+      requests = [{"rq-b", "auth_refresh", @t0 + 2}, {"rq-a", "command", @t0 + 1}]
+      {seen, []} = observe(%{}, [row("a")])
+      assert {_, [%{kind: "approval"}]} = observe(seen, [waits("a", requests)])
+    end
+
     test "archived, deleted and subagent threads do not alert" do
       {seen, []} = observe(%{}, [row("a"), row("b"), row("c")])
 
@@ -84,6 +114,89 @@ defmodule HalC2.Push.AlertsTest do
 
       assert Enum.map(rows, &thread/1) |> Enum.map(&(&1 && &1.archived)) == [true, nil, nil]
       assert {_, []} = observe(seen, rows)
+    end
+  end
+
+  describe "a subagent that asks" do
+    # A subagent of thread `a` with `request` pending, at work.
+    defp child(request, fields \\ %{}) do
+      lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "a"}
+
+      row("c", %{
+        "lineage" => lineage,
+        "latestRunId" => "rc",
+        "status" => "running",
+        "pendingRuntimeRequest" =>
+          Map.merge(%{"id" => "rq", "kind" => "command", "createdAt" => iso(@t0 + 1)}, request)
+      })
+      |> Map.merge(fields)
+    end
+
+    test "needs the user for an approval or a secret, not for a question" do
+      assert Alerts.asks_user?(child(%{}))
+      assert Alerts.asks_user?(child(%{"kind" => "user_input", "secret" => true}))
+      refute Alerts.asks_user?(child(%{"kind" => "user_input"}))
+      refute Alerts.asks_user?(child(%{"kind" => "auth_refresh"}))
+      refute Alerts.asks_user?(child(%{}, %{"pendingRuntimeRequest" => nil}))
+    end
+
+    test "is left alone once it is gone, and for a secret once its work ended" do
+      for gone <- ~w(archivedAt deletedAt movedTo),
+          do: refute(Alerts.asks_user?(child(%{}, %{gone => iso(@t0)})))
+
+      ended = %{"status" => "completed"}
+      refute Alerts.asks_user?(child(%{"kind" => "user_input", "secret" => true}, ended))
+      # A provider still waits on an approval.
+      assert Alerts.asks_user?(child(%{}, ended))
+    end
+
+    test "is told once for each request, as the thread that started it" do
+      starter = thread(completed("a", @t0 + 1))
+      {seen, [_done]} = Alerts.observe(%{}, [starter], @t0)
+      asking = Alerts.asking(starter, child(%{}))
+
+      assert {seen, [due]} = Alerts.observe(seen, [asking], @t0)
+      assert %{kind: "approval", key: "env:a", title: "Thread a", thread_id: "a"} = due
+      # Neither that request again nor its starter's row says more.
+      assert {seen, []} = Alerts.observe(seen, [asking, starter], @t0)
+
+      again = Alerts.asking(starter, child(%{"id" => "rq2"}))
+      assert {_, [%{id: id}]} = Alerts.observe(seen, [again], @t0)
+      assert id != due.id
+    end
+
+    test "still needs the user for an approval while a later question waits" do
+      a = %{"id" => "rq", "kind" => "command", "createdAt" => iso(@t0 + 1)}
+      b = %{"id" => "rq2", "kind" => "user_input", "createdAt" => iso(@t0 + 2)}
+      both = child(b, %{"pendingRuntimeRequests" => [b, a]})
+      starter = thread(row("a"))
+      {seen, [due]} = Alerts.observe(%{}, [Alerts.asking(starter, child(a))], @t0)
+
+      assert Alerts.asks_user?(both)
+      asking = Alerts.asking(starter, both)
+      assert %{"phase" => "waiting_for_approval"} = Alerts.activity([asking], @t0 + 3)
+      assert {seen, []} = Alerts.observe(seen, [asking], @t0)
+      # Another approval is news, and the first is none again once that is answered.
+      c = %{a | "id" => "rq3"}
+      {seen, [%{id: id}]} = Alerts.observe(seen, [Alerts.asking(starter, child(c))], @t0)
+      assert id != due.id
+      assert {_, []} = Alerts.observe(seen, [Alerts.asking(starter, child(a))], @t0)
+    end
+
+    test "says nothing under an archived thread, or of what it asked before the MC started" do
+      archived = thread(row("a", %{"archivedAt" => iso(@t0)}))
+      assert {_, []} = Alerts.observe(%{}, [Alerts.asking(archived, child(%{}))], @t0)
+      assert {_, []} = Alerts.observe(%{}, [Alerts.asking(thread(row("a")), child(%{}))], @t0 + 1)
+    end
+
+    test "has its starter's one row on the card, even when that is done" do
+      done = thread(completed("a", @t0))
+      secret = child(%{"kind" => "user_input", "secret" => true})
+      card = Alerts.activity([done, Alerts.asking(done, secret)], @t0 + 1)
+
+      assert %{"phase" => "waiting_for_input", "active" => true, "attentionCount" => 1} = card
+      assert [%{"status" => "Input", "threadId" => "a", "title" => "Thread a"}] = card["rows"]
+      assert Alerts.activity([done], @t0 + 1)["phase"] == "completed"
     end
   end
 
@@ -111,6 +224,15 @@ defmodule HalC2.Push.AlertsTest do
 
     test "a thread first seen finished after the MC started alerts" do
       assert {_, [%{kind: "completed"}]} = observe(%{}, [completed("a", @t0 + 1)])
+    end
+
+    test "a request made before startup is no news when a later one hid it" do
+      requests = [{"rq-b", "user_input", @t0 - 1}, {"rq-a", "command", @t0 - 2}]
+      assert {seen, []} = observe(%{}, [waits("a", requests)])
+      assert {_, []} = observe(seen, [waits("a", tl(requests))])
+      # Nor when the MC that has it joined with it.
+      seen = Alerts.baseline(%{}, [thread(waits("a", requests))])
+      assert {_, []} = observe(seen, [waits("a", tl(requests))], @t0 - 10)
     end
 
     test "a request first seen alerts only when it was made after startup" do

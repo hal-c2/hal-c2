@@ -710,6 +710,7 @@ defmodule HalC2.ThreadMove do
       Orchestration.upsert(state, "thread", id, fn thread ->
         thread
         |> Map.drop(["moving", "arrived"])
+        |> HalC2.RunUse.dropped()
         |> Map.merge(%{"movedTo" => moved, "worktreePath" => nil, "updatedAt" => at})
       end)
 

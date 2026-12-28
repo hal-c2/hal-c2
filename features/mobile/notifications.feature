@@ -748,7 +748,7 @@ Feature: Push notifications and live agent activity
 
   # Upstream #24079: a delegated subagent waiting on an approval left the phone showing "Agent is
   # working", or nothing once the parent's turn had ended.
-  @backlog @mc @mobile @plugin-web-push
+  @mc @mobile @backlog-mobile @plugin-web-push
   Scenario: A subagent waiting on an approval alerts the phone for the thread that started it
     Given the agent in "Fix checkout" delegated a task to a subagent
     When the subagent stops to ask for an approval
