@@ -1762,7 +1762,7 @@ Feature: Tool calls and file changes
     Then the user can go back to the first or forward to the third
 
   # Upstream #34332: preserve Unicode during command output overwrites.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Command output overwrites respect wide and combining characters
     Given a command printed "界éa"
     When the command replaces the fourth terminal column with "Z"
@@ -1794,7 +1794,7 @@ Feature: Tool calls and file changes
 
   # Upstream #30806: pretty-printing JSON tool output parsed through JavaScript Number and
   # silently rounded integers beyond 2^53 such as 64-bit IDs.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Tool output displays integers beyond 2^53 without rounding
     Given a tool returns JSON text containing a 64-bit integer such as 9007199254740993 or 1234567890123456789
     When the work log formats that tool output for display
