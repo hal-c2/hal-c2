@@ -22,6 +22,7 @@ defmodule HalC2.ShellSettledPropTest do
              {1, "snoozed"},
              {1, "woke"},
              {1, "active"},
+             {1, "moved"},
              {1, "subagent"}
            ])} do
       Map.merge(
@@ -35,6 +36,7 @@ defmodule HalC2.ShellSettledPropTest do
           "pinned" -> %{"pinnedAt" => JS.iso(@now)}
           "snoozed" -> %{"snoozedUntil" => JS.iso(@now + 60_000)}
           "woke" -> %{"snoozedUntil" => JS.iso(@now - 60_000)}
+          "moved" -> %{"movedTo" => %{"mc" => "hal_c2@other"}}
           "subagent" -> %{"lineage" => %{"relationshipToParent" => "subagent"}}
           _ -> %{}
         end
@@ -88,7 +90,7 @@ defmodule HalC2.ShellSettledPropTest do
     held =
       Enum.filter(kept, fn {_id, {_kind, row}} ->
         row["settledOverride"] == "settled" and row["pinnedAt"] == nil and
-          row["snoozedUntil"] == nil and row["lineage"] == nil
+          row["snoozedUntil"] == nil and row["lineage"] == nil and row["movedTo"] == nil
       end)
 
     for {shelf, _count} <- left_out, into: %{} do
