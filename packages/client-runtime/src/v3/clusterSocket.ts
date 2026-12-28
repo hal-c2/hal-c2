@@ -150,8 +150,15 @@ export class ClusterRpcError extends Error {
   }
 }
 
-/** The socket was not connected, or dropped before the MC answered: a call may still have run. */
-export class ClusterDisconnectedError extends Error {}
+/** The socket was not connected, or dropped before the MC answered. */
+export class ClusterDisconnectedError extends Error {
+  /** The call had gone out, so the MC may have run it, or be running it still. */
+  readonly sent: boolean;
+  constructor(message: string, sent = false) {
+    super(message);
+    this.sent = sent;
+  }
+}
 
 /** A server frame addressed to one subscription (`id` already stripped of meaning). */
 export type ShapeFrame = Record<string, unknown> & { readonly t: string };
@@ -511,7 +518,7 @@ export class ClusterSocket {
     this.socket = null;
     this.ready = false;
     for (const call of this.calls.values()) {
-      call.reject(new ClusterDisconnectedError("disconnected"));
+      call.reject(new ClusterDisconnectedError("disconnected", true));
     }
     this.calls.clear();
     this.stopPing();

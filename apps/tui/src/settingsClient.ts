@@ -168,11 +168,13 @@ export interface TuiSettingsClient {
     environmentId?: string,
   ) => () => void;
   /**
-   * This machine's provider entries (`getServerConfig().providers`): as they are on
-   * each (re)connection, then whenever one changes, as while it reads its secrets.
+   * A machine's provider entries (`getServerConfig().providers`; `environmentId` as for
+   * `subscribeUsageLimits`): as they are on each (re)connection, then whenever one changes,
+   * as while it reads its secrets or is being updated.
    */
   readonly subscribeProviders?: (
     onProviders: (providers: ReadonlyArray<ServerProvider>) => void,
+    environmentId?: string,
   ) => () => void;
   /**
    * This machine's pairing links and paired clients: a snapshot, then each
@@ -480,9 +482,14 @@ export function makeTuiSettingsClient(
         ),
       );
     },
-    subscribeProviders: (onProviders) =>
+    subscribeProviders: (onProviders, environmentId) =>
       drain(
-        subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
+        (environmentId === undefined
+          ? subscribe(WS_METHODS.subscribeServerConfig, {})
+          : onMachine(environmentId, (session) =>
+              session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
+            )
+        ).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
               if (event.type === "snapshot") onProviders(event.config.providers);

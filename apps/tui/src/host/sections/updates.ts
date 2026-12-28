@@ -4,8 +4,12 @@ import type { TuiClient } from "../../connection.ts";
 import type { MutedThreadsStore } from "../mutedThreads.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { providerUpdates, type WireProviderUpdate } from "./providerUpdates.ts";
+import { effectiveScopes } from "./secrets.ts";
 import { environmentOf, errorText, type Machine } from "./shared.ts";
 import { DEFAULT_KEY_NAMES, type KeyNameOf } from "../../keymap.ts";
+
+export { providerOutcome } from "./providerUpdates.ts";
 
 // Updating servers and their providers. The app and a server can be on
 // different versions: a server behind this app is offered its update where the
@@ -231,25 +235,6 @@ export function createUpdateNotice(ctx: {
   };
 }
 
-interface WireProvider {
-  readonly instanceId: string;
-  readonly driver: string;
-  readonly displayName?: string;
-  readonly versionAdvisory?: {
-    readonly status: string;
-    readonly currentVersion: string | null;
-    readonly latestVersion: string | null;
-    readonly canUpdate?: boolean;
-  } | null;
-  readonly updateState?: { readonly status: string; readonly message: string | null } | null;
-}
-
-/** A provider that is behind its latest release on one machine. */
-interface ProviderUpdate {
-  readonly machine: Machine;
-  readonly provider: WireProvider;
-}
-
 type Outcome =
   | { readonly kind: "running" }
   /** The server took the update; `from` is the version it still tells until it is back. */
@@ -261,19 +246,6 @@ type Outcome =
       readonly left: boolean;
     }
   | { readonly kind: "done"; readonly text: string; readonly ok: boolean };
-
-const providerName = (provider: WireProvider) => provider.displayName ?? provider.driver;
-
-/** What a provider update came to on a machine, from the state the MC reports for it. */
-export function providerOutcome(provider: WireProvider | undefined): {
-  readonly text: string;
-  readonly ok: boolean;
-} {
-  const state = provider?.updateState;
-  if (state?.status === "succeeded") return { text: "Updated", ok: true };
-  if (state?.status === "unchanged") return { text: "Already up to date", ok: true };
-  return { text: `Failed: ${state?.message ?? "the update did not finish."}`, ok: false };
-}
 
 export function updatesSection(
   host: SectionHost,
@@ -290,16 +262,15 @@ export function updatesSection(
   let sessionScopes: ReadonlyArray<string> | null = null;
   /** Why the MC did not describe the session on the last read, or null. */
   let sessionFailure: string | null = null;
-  let providers: ProviderUpdate[] = [];
-  let loading = true;
   const serverOutcomes = new Map<string, Outcome>();
-  /** By machine id and provider instance. */
-  const providerOutcomes = new Map<string, Outcome>();
+  const providers = providerUpdates(
+    host,
+    () => sessionScopes === null || effectiveScopes(sessionScopes).has("providers:manage"),
+  );
+  let stopFollowingProviders: (() => void) | undefined;
   let generation = 0;
 
   const behind = (machine: Machine) => serverIsBehind(appVersion, machine.version);
-  const providerKey = (update: ProviderUpdate) =>
-    `${update.machine.id}\u0000${update.provider.instanceId}`;
 
   /**
    * One-line reason why `server.updateServer` cannot start on `machine`, or
@@ -313,15 +284,6 @@ export function updatesSection(
     }
     return serverUpdateScopeReason(sessionScopes);
   };
-
-  const readProviders = (machine: Machine): Promise<ReadonlyArray<WireProvider>> =>
-    machine.local
-      ? client.getServerConfig().then((config) => config.providers as never)
-      : client
-          .mcCall<{
-            readonly providers: ReadonlyArray<WireProvider>;
-          }>("server.refreshProviders", {}, machine.id)
-          .then((result) => result.providers);
 
   /** Counts openings: a scope read belongs to the opening that asked it. */
   let opening = 0;
@@ -438,7 +400,6 @@ export function updatesSection(
 
   const load = () => {
     const asked = ++generation;
-    loading = true;
     readScopes();
     void host.track(
       host.machines().then(async (next) => {
@@ -447,24 +408,8 @@ export function updatesSection(
         settleUpdates(next);
         readCapabilities(asked);
         host.refresh();
-        const lists = await Promise.all(
-          next
-            .filter((machine) => machine.online)
-            .map((machine) =>
-              readProviders(machine).then(
-                (list) => ({ machine, list: list ?? [] }),
-                () => ({ machine, list: [] as ReadonlyArray<WireProvider> }),
-              ),
-            ),
-        );
-        if (asked !== generation) return;
-        providers = lists.flatMap(({ machine, list }) =>
-          list
-            .filter((provider) => provider.versionAdvisory?.status === "behind_latest")
-            .map((provider) => ({ machine, provider })),
-        );
-        loading = false;
-        host.refresh();
+        providers.cover(next);
+        await providers.read({ check: false });
       }),
     );
   };
@@ -530,41 +475,6 @@ export function updatesSection(
         run,
       );
     }
-  };
-
-  const updateProvider = (update: ProviderUpdate): Promise<void> => {
-    const key = providerKey(update);
-    if (providerOutcomes.get(key)?.kind === "running") return Promise.resolve();
-    providerOutcomes.set(key, { kind: "running" });
-    host.refresh();
-    return client
-      .mcCall<{ readonly providers: ReadonlyArray<WireProvider> }>(
-        "server.updateProvider",
-        { provider: update.provider.driver, instanceId: update.provider.instanceId },
-        environmentOf(update.machine),
-      )
-      .then(
-        (result) => {
-          const outcome = providerOutcome(
-            result.providers?.find(
-              (provider) => provider.instanceId === update.provider.instanceId,
-            ),
-          );
-          providerOutcomes.set(key, { kind: "done", ...outcome });
-          // A failed update says why where the user looks, not only in its row.
-          if (!outcome.ok) host.status(outcome.text.replace(/^Failed: /, ""), "error");
-          host.refresh();
-        },
-        (cause: unknown) => {
-          providerOutcomes.set(key, {
-            kind: "done",
-            ok: false,
-            text: `Failed: ${errorText(cause)}`,
-          });
-          host.status(errorText(cause), "error");
-          host.refresh();
-        },
-      );
   };
 
   const serverRow = (machine: Machine): SectionItem[] => {
@@ -675,9 +585,12 @@ export function updatesSection(
       machines = [];
       sessionScopes = null;
       sessionFailure = null;
-      providers = [];
       serverOutcomes.clear();
-      providerOutcomes.clear();
+      providers.open();
+      stopFollowingProviders?.();
+      stopFollowingProviders = client.subscribeProviders?.((next) =>
+        providers.told(next as unknown as ReadonlyArray<WireProviderUpdate>),
+      );
       stopFollowingConnection?.();
       followConnection();
       load();
@@ -690,6 +603,9 @@ export function updatesSection(
       callOffRetry = null;
       stopFollowingConnection?.();
       stopFollowingConnection = null;
+      stopFollowingProviders?.();
+      stopFollowingProviders = undefined;
+      providers.close();
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -725,46 +641,7 @@ export function updatesSection(
       }
       items.push({ kind: "blank" });
       items.push({ kind: "heading", text: "Providers" });
-      if (loading) items.push({ kind: "note", text: "Checking provider versions…" });
-      else if (providers.length === 0) {
-        items.push({ kind: "note", text: "Every provider is on its latest release." });
-      }
-      for (const update of providers) {
-        const outcome = providerOutcomes.get(providerKey(update));
-        const advisory = update.provider.versionAdvisory;
-        const versions = `${advisory?.currentVersion ?? "?"} → ${advisory?.latestVersion ?? "latest"}`;
-        items.push({
-          kind: "row",
-          id: `provider-${providerKey(update)}`,
-          label: `${providerName(update.provider)} on ${update.machine.label}`,
-          value:
-            outcome?.kind === "running"
-              ? `${versions} · Updating…`
-              : outcome?.kind === "done"
-                ? outcome.text
-                : `${versions} · Update`,
-          tone: outcome?.kind === "done" ? (outcome.ok ? "success" : "error") : "warning",
-          run: () => void host.track(updateProvider(update)),
-        });
-      }
-      // The same provider behind on several machines can be updated on all of them at once.
-      const drivers = new Map<string, ProviderUpdate[]>();
-      for (const update of providers) {
-        drivers.set(update.provider.driver, [
-          ...(drivers.get(update.provider.driver) ?? []),
-          update,
-        ]);
-      }
-      for (const [driver, updates] of drivers) {
-        if (updates.length < 2) continue;
-        items.push({
-          kind: "row",
-          id: `provider-all-${driver}`,
-          label: `Update ${providerName(updates[0]!.provider)} on ${updates.length} machines`,
-          tone: "accent",
-          run: () => void host.track(Promise.all(updates.map(updateProvider))),
-        });
-      }
+      items.push(...providers.rows(), ...providers.byProvider());
       return { title: "updates", items };
     },
   };

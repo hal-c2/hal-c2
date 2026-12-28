@@ -30,6 +30,19 @@ const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 const lostConnection = (error: object) =>
   error instanceof ClusterDisconnectedError || isUnavailable(error);
 
+/**
+ * Whether a call went out and its connection was lost before an answer: the one to this MC, or
+ * the MC's own to the machine it was for (which the MC words the same when it never had one).
+ * What the call asked for may have happened, or go on still.
+ */
+export const lostUnanswered = (error: unknown): boolean =>
+  causedBy(
+    error,
+    (at) =>
+      (at instanceof ClusterDisconnectedError && at.sent) ||
+      (at instanceof ClusterRpcError && at.message === "MC unavailable: noconnection"),
+  );
+
 /** The MC has the message and is still handing it to the agent: its answer comes later. */
 const stillSending = (error: object) =>
   error instanceof ClusterRpcError &&
