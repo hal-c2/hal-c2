@@ -235,6 +235,8 @@ export interface TimelineLine {
   readonly pan?: string;
   /** The text reads right to left: its rows are set against the right edge (`textDirection.ts`). */
   readonly rtl?: boolean;
+  /** A line of a table or a drawing: one row, its bars in place. */
+  readonly whole?: boolean;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
 }
@@ -444,10 +446,10 @@ const line = (
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
 /** A line of a message's text; one holding a thread link opens that thread when clicked. */
-const textLine = ({ text, rtl }: MarkdownLine): TimelineLine => {
+const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
   const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
   const drawn = url ? line(text, "link.open", { url }) : line(text);
-  return rtl ? { ...drawn, rtl } : drawn;
+  return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
 };
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
@@ -1889,6 +1891,7 @@ function replyLines(
       lines.push({
         ...line(text, "timeline.copy", { key, text: block.code.source, label }, toggle),
         ...(slid ? { pan: key } : {}),
+        ...(block.diagram && { whole: true }),
       });
       // Under a code block with a line past the edge: whether that line wraps or is cut.
       if (widest > 0 && blocks[position + 1]?.code?.index !== block.code.index) {
@@ -1919,7 +1922,7 @@ function replyLines(
     lines.push(
       farthest === 0
         ? textLine(block)
-        : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key },
+        : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key, whole: true },
     );
     if (blocks[position + 1]?.table?.index === table.index) return;
     const part = (label: string, action: string, payload: unknown) => ({

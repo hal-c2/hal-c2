@@ -8,11 +8,12 @@ import {
   type TuiFilesState,
 } from "./filesState.ts";
 import { plainText } from "./styledText.ts";
+import { setTerminalReorders } from "./textDirection.ts";
 
 const START = "line\n".repeat(4);
 
-/** The browser on `/w`, reading every file as `file` and recording the status row and clipboard. */
-function viewerOf(file: TuiFileText) {
+/** The browser on `/w`, reading every file as `file` (or with it) and recording the status row and clipboard. */
+function viewerOf(file: TuiFileText | ((path: string) => TuiFileText | null)) {
   const said: Array<{ text: string; kind: string | undefined }> = [];
   const copied: string[] = [];
   const written: string[] = [];
@@ -20,7 +21,7 @@ function viewerOf(file: TuiFileText) {
   const options: FilesControllerOptions = {
     client: {
       listEntries: async () => [],
-      readFile: async () => file,
+      readFile: async (_cwd, path) => (typeof file === "function" ? file(path) : file),
       writeFile: async (_cwd, path) => {
         written.push(path);
       },
@@ -75,6 +76,80 @@ describe("a rendered Markdown file", () => {
     expect(rows.join(" ").match(/word/g)).toHaveLength(30);
     expect(rows.every((row) => row.length <= 76)).toBe(true);
     expect(rows.at(-1)).toBe("םולש םולש םולש".padStart(76));
+  });
+
+  it("wraps a long quote", async () => {
+    const { files, state } = viewerOf({ contents: `> ${"word ".repeat(30)}`, truncated: false });
+    files.dispatch("files.view", { path: "notes.md" });
+    await files.settled();
+    const rows = state()!.viewer!.rendered!.map(plainText);
+    expect(rows.join(" ").match(/word/g)).toHaveLength(30);
+    expect(rows.every((row) => row.length <= 76)).toBe(true);
+  });
+
+  it("leaves a table's right-to-left cells to a terminal that turns them itself", async () => {
+    const contents = "| a | b |\n|---|---|\n| שלום עולם | say שלום |\n";
+    const cells = async () => {
+      const { files, state } = viewerOf({ contents, truncated: false });
+      files.dispatch("files.view", { path: "notes.md" });
+      await files.settled();
+      return state()!
+        .viewer!.rendered!.map(plainText)
+        .find((row) => /[א-ת]/.test(row))!
+        .split("│")
+        .map((cell) => cell.trim());
+    };
+    expect(await cells()).toEqual(["", "םלוע םולש", "say םולש", ""]);
+    setTerminalReorders(true);
+    try {
+      expect(await cells()).toEqual(["", "שלום עולם", "say שלום", ""]);
+    } finally {
+      setTerminalReorders(false);
+    }
+  });
+});
+
+describe("opening a file an agent names", () => {
+  it.each([
+    // In the workspace: the project's own file, however it is written.
+    ["src/app.ts", "src/app.ts"],
+    ["/w/src/app.ts", "src/app.ts"],
+    ["src/../lib/a.ts", "lib/a.ts"],
+    ["../w/src/app.ts", "src/app.ts"],
+    // Beside it: read where it is.
+    ["../other/a.ts", "/other/a.ts"],
+    ["/web/a.ts", "/web/a.ts"],
+    // The MC knows its home.
+    ["~/a.ts", "/home/me/a.ts"],
+    ["C:\\work\\a.ts", "C:\\work\\a.ts"],
+  ])("%s", async (named, shown) => {
+    const asked: string[] = [];
+    const { files, state } = viewerOf((path) => {
+      asked.push(path);
+      return {
+        contents: "a\nb\nc",
+        truncated: false,
+        path: path.replace(/^~/, "/home/me"),
+      };
+    });
+    files.dispatch("files.view", { path: named, line: 2 });
+    await files.settled();
+    expect(asked).toEqual([named.startsWith("~/") ? named : shown]);
+    expect(state()!.viewer).toMatchObject({ path: shown, status: "ready", top: 1 });
+  });
+
+  it("says why it cannot be read", async () => {
+    const { files, state } = viewerOf((path) => {
+      if (path === "gone.ts") return null;
+      throw new Error("'src/v1.2' is not a file.");
+    });
+    const said = async (path: string) => {
+      files.dispatch("files.view", { path });
+      await files.settled();
+      return state()!.viewer!.message;
+    };
+    expect(await said("gone.ts")).toBe("failed to read file: there is no gone.ts here.");
+    expect(await said("src/v1.2")).toBe("failed to read file: 'src/v1.2' is not a file.");
   });
 });
 

@@ -72,8 +72,16 @@ describe("right-to-left text on a terminal's row", () => {
 
   it("keeps a table's bars where they are, each cell reading its own way", () => {
     const row = styled(chunk("│"), chunk("אבג  "), chunk("│"), chunk("foo  "), chunk("│"));
-    expect(visualRows(row, 13, false).map((r) => plainText(styled(...r)))).toEqual([
+    expect(visualRows(row, 13, false, true).map((r) => plainText(styled(...r)))).toEqual([
       "│  גבא│foo  │",
+    ]);
+  });
+
+  it("wraps a quote before it turns the words, so a phrase reads on from row to row", () => {
+    const quote = styled(chunk("│ "), ...parts("say אבג דהו זחט now"));
+    expect(visualRows(quote, 13, false).map((r) => plainText(styled(...r)))).toEqual([
+      "│ say והד גבא",
+      "טחז now",
     ]);
   });
 

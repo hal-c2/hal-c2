@@ -165,6 +165,79 @@ describe("blocks inside other blocks", () => {
     expect(texts("> ```\n> a\nafter")).toEqual(["│ a", "", "after"]);
   });
 
+  it.each([
+    ["a reply", "", ""],
+    ["a quote", "> ", "> "],
+    ["a list item", "1. Run:\n   ", "   "],
+    ["a nested list item", "- one\n  - two\n    ", "    "],
+    ["a list item in a quote", "> - one\n>   ", ">   "],
+  ])("keeps a deeper fence inside the code of %s", (_place, first, rest) => {
+    const code = [
+      "def f():",
+      '    """',
+      "    ```",
+      "    f()",
+      "    ```",
+      '    """',
+      "    return 1",
+    ];
+    const markdown = `${first}\`\`\`python\n${code.map((line) => rest + line).join("\n")}\n${rest}\`\`\`\n\nAfter it.`;
+    const lines = drawn(markdown, 60);
+    const blocks = lines.filter((line) => line.code);
+    expect(blocks.map((line) => line.code!.source)).toEqual(code.map(() => code.join("\n")));
+    expect(blocks[0]!.code).toMatchObject({ index: 0, closed: true });
+    expect(plainText(lines.at(-1)!.text)).toBe("After it.");
+    expect(lines.at(-1)!.code).toBeUndefined();
+  });
+
+  it("starts a code block on its list item's own line", () => {
+    const address = "https://example.com";
+    const lines = drawn(
+      linkifyTimelineUrls(`1. \`\`\`sh\n   curl ${address}\n   \`\`\`\n2. See ${address}`),
+    );
+    expect(lines.map((line) => [plainText(line.text), line.code?.source])).toEqual([
+      ["1.", undefined],
+      [`   curl ${address}`, `curl ${address}`],
+      ["", undefined],
+      [`2. See ${address}`, undefined],
+    ]);
+  });
+
+  it("closes a fence that is as deep as the one that opened it", () => {
+    for (const markdown of [
+      "- one\n      ```\n      a\n      ```\nafter",
+      "- one\n\t```\n\ta\n\t```\nafter",
+      "```\na\n   ```\nafter",
+    ]) {
+      const lines = drawn(markdown);
+      expect(lines.flatMap((line) => line.code?.source ?? [])).toEqual(["a"]);
+      expect(plainText(lines.at(-1)!.text)).toBe("after");
+    }
+  });
+
+  it.each([
+    ["a quote", "> See:\n> ", "> "],
+    ["a list item two levels down", "- one\n  - two\n    ", "    "],
+    ["a list item in a quote", "> - one\n>   - two\n>     ", ">     "],
+  ])("leaves addresses and brackets in the code of %s as they are", (_place, first, rest) => {
+    const code = ["curl https://example.com", "open www.example.com", "echo [x] *a*"];
+    const markdown = `${first}\`\`\`sh\n${code.map((line) => rest + line).join("\n")}\n${rest}\`\`\`\n\nSee [x] at https://example.com\n\n[x]: https://x.example`;
+    const lines = drawn(linkifyTimelineUrls(markdown), 60);
+    const blocks = lines.filter((line) => line.code);
+    expect(blocks[0]!.code!.source).toBe(code.join("\n"));
+    expect(
+      blocks.map((line) =>
+        plainText(line.text)
+          .trimStart()
+          .replace(/^│ +/, ""),
+      ),
+    ).toEqual(code);
+    expect(lines.at(-1)!.text.chunks.flatMap((part) => part.link?.url ?? [])).toEqual([
+      "https://x.example",
+      "https://example.com",
+    ]);
+  });
+
   it("breaks a table cell between the characters of a script without spaces", () => {
     const rows = texts("| 名前 | b |\n|---|---|\n| 線性代數考試線性代數考試 | word |", 24);
     expect(rows.every((row) => Bun.stringWidth(row) <= 24)).toBe(true);

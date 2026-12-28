@@ -73,7 +73,7 @@ function lineChunks(line: DrawnLine, run: TimelineRun): ReadonlyArray<TextChunk>
   if (line.parts) return line.parts.flatMap((part) => part.text.chunks);
   const right = rightOf(line);
   const beside = run.right === null ? 0 : cellsOf(plainText(run.right.text));
-  const rows = reorderedRows(line.text, run.width - beside, line.rtl ?? false);
+  const rows = reorderedRows(line.text, run.width - beside, line.rtl ?? false, line.whole);
   const text =
     rows?.flatMap((row, index) => (index > 0 ? [chunk("\n"), ...row] : row)) ?? line.text.chunks;
   if (right === null || run.right !== null) return text;

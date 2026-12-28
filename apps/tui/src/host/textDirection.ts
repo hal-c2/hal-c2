@@ -5,6 +5,7 @@
 // quoting and copying go by; only what is drawn is reordered.
 import type { TextChunk } from "@opentui/core";
 
+import { printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
 import { chunk, type StyledText } from "./styledText.ts";
 
@@ -160,7 +161,12 @@ function setLevels(cells: ReadonlyArray<Cell>, base: number): void {
 
 const graphemes = new Intl.Segmenter();
 
-/** A line's characters with their levels; code and links are set as one, inside the text around them. */
+const isBar = (text: string) => /^[\u2500-\u257f]$/.test(text);
+
+/**
+ * A line's characters with their levels; code and links are set as one, inside the text around
+ * them. Bars, as of a quote or a drawing, stay where they are in a line that reads left to right.
+ */
 function cellsOf(parts: ReadonlyArray<TextChunk>, rtl: boolean): Cell[] {
   const line: Cell[] = [];
   const outer: Cell[] = [];
@@ -172,7 +178,7 @@ function cellsOf(parts: ReadonlyArray<TextChunk>, rtl: boolean): Cell[] {
       ({ segment }) => ({
         text: segment,
         style: part,
-        type: bidiOf(segment),
+        type: !rtl && isBar(segment) ? "L" : bidiOf(segment),
         level: 0,
       }),
     );
@@ -257,8 +263,6 @@ function chunksOf(cells: ReadonlyArray<Cell>): TextChunk[] {
   return chunks;
 }
 
-const isBar = (cell: Cell) => /^[\u2500-\u257f]$/.test(cell.text);
-
 /** A table's cell between its bars: text reading right to left stands on the right, unless aligned. */
 function tableCell(cells: ReadonlyArray<Cell>): Cell[] {
   const start = cells.findIndex((cell) => !isSpace(cell));
@@ -275,23 +279,36 @@ function tableCell(cells: ReadonlyArray<Cell>): Cell[] {
  * `visualRows` for a line that has right-to-left text in it, or null for one that OpenTUI may
  * wrap and draw by itself.
  */
-export const reorderedRows = (text: StyledText, room: number, rtl: boolean) =>
+export const reorderedRows = (text: StyledText, room: number, rtl: boolean, whole = false) =>
   !rtl && (leaveOrder || !text.chunks.some((part) => hasRtl(part.text)))
     ? null
-    : visualRows(text, room, rtl);
+    : visualRows(text, room, rtl, whole);
+
+/** A row of `room` cells as the terminal is to show it, against the right edge when `rtl`. */
+function drawnRow(row: ReadonlyArray<Cell>, room: number, rtl: boolean): TextChunk[] {
+  const chunks = chunksOf(leaveOrder ? row : inOrder(row));
+  const spare = room - width(row);
+  return rtl && spare > 0 ? [chunk(" ".repeat(spare)), ...chunks] : chunks;
+}
 
 /**
  * A line as the rows it is drawn on in `room` cells: its words in the order the terminal is to
  * show them, and against the right edge when it reads right to left. A line of a table or a
- * diagram keeps its bars in place.
+ * diagram is `whole`: one row, whatever its width, each cell between its bars read by itself.
  */
-export function visualRows(text: StyledText, room: number, rtl: boolean): TextChunk[][] {
+export function visualRows(
+  text: StyledText,
+  room: number,
+  rtl: boolean,
+  whole = false,
+): TextChunk[][] {
+  if (whole && leaveOrder) return [[...text.chunks]];
   const line = cellsOf(text.chunks, rtl);
-  if (!rtl && line.some(isBar)) {
+  if (whole && line.some((cell) => isBar(cell.text))) {
     const drawn: Cell[] = [];
     let cell: Cell[] = [];
     for (const one of line) {
-      if (!isBar(one)) cell.push(one);
+      if (!isBar(one.text)) cell.push(one);
       else {
         drawn.push(...tableCell(cell), one);
         cell = [];
@@ -299,11 +316,7 @@ export function visualRows(text: StyledText, room: number, rtl: boolean): TextCh
     }
     return [chunksOf([...drawn, ...tableCell(cell)])];
   }
-  return rowsOf(line, Math.max(1, room)).map((row) => {
-    const chunks = chunksOf(leaveOrder ? row : inOrder(row));
-    const spare = room - width(row);
-    return rtl && spare > 0 ? [chunk(" ".repeat(spare)), ...chunks] : chunks;
-  });
+  return rowsOf(line, Math.max(1, room)).map((row) => drawnRow(row, room, rtl));
 }
 
 /** Plain text as chunks, with what stands in backticks told apart as code. */
@@ -312,6 +325,26 @@ export const proseChunks = (text: string): TextChunk[] =>
     .split(/(```[^]*?(?:```|$)|`[^`\n]+`)/)
     .filter((part) => part !== "")
     .map((part) => (part.startsWith("`") ? { ...chunk(part), code: true } : chunk(part)));
+
+/**
+ * Plain text that has right-to-left words in it, on at most `most` rows of `room` cells: one
+ * with more to say ends in an ellipsis, where it is read to.
+ */
+export function drawnRows(text: string, room: number, most: number): string[] {
+  const parts = proseChunks(printable(text).trimEnd());
+  const rtl = readsRtl(parts);
+  const rows = rowsOf(cellsOf(parts, rtl), Math.max(1, room));
+  if (rows.length > most) {
+    const last = rows[most - 1]!;
+    while (last.length > 0 && width(last) + 2 > room) last.pop();
+    last.push(...cellsOf([chunk(" …")], rtl));
+  }
+  return rows.slice(0, most).map((row) =>
+    drawnRow(row, room, rtl)
+      .map((part) => part.text)
+      .join(""),
+  );
+}
 
 /** A label of one line, cut to `room` cells at its end, in the order the terminal is to show it. */
 export function drawnLabel(label: string, room: number): string {

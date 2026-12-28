@@ -5,7 +5,13 @@ import { printable } from "../controlCharacters.ts";
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
 import { parseThreadLink } from "../threadLinks.ts";
-import { FENCE_PATTERN, withReferenceLinks } from "../timelineLinks.ts";
+import {
+  codeFences,
+  FENCE_PATTERN,
+  LIST_ITEM,
+  QUOTE,
+  withReferenceLinks,
+} from "../timelineLinks.ts";
 import type { Palette } from "../theme.ts";
 import { GONE_LINK, UNREACHABLE_LINK } from "./linkedThread.ts";
 import { hasRtl, readsRtl } from "./textDirection.ts";
@@ -433,9 +439,6 @@ export function sliceChunks(text: StyledText, from: number, width: number): Styl
 }
 
 const HEADING = /^[ \t]{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
-const LIST_FENCE = /^\s*(`{3,}(?!`)(?!.*`)|~{3,})/;
-const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-const QUOTE = /^[ \t]{0,3}>\s?(.*)$/;
 const RULE = /^[ \t]{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 
@@ -674,13 +677,10 @@ export function markdownBlockLines(
   const separate = () => {
     if (!blankLast()) push(styled(chunk("")));
   };
-  let fence: string | null = null;
-  // Under a list item a fence may be indented as deep as the item's text is.
-  let inList = false;
+  const read = codeFences();
   // What stands before each line of the open code block and is no part of its code: the bar of
   // the quote it is in, or the indent its fence has under a list item.
   let codeMargin: TextChunk | null = null;
-  let fenceQuoted = false;
   let codeSource: string[] = [];
   let afterBlock = false;
   let table: string[] = [];
@@ -762,26 +762,17 @@ export function markdownBlockLines(
   };
   for (const raw of withReferenceLinks(printable(markdown)).split("\n")) {
     const quoted = raw.match(QUOTE);
-    if (fence !== null && fenceQuoted && !quoted) {
-      // The quote ended, and its code block with it.
-      fence = null;
-      closeCode(true);
-      afterBlock = true;
-    }
-    if (fence !== null) {
-      const body = fenceQuoted ? quoted![1]! : raw;
-      const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(body)?.[1];
-      if (closing?.[0] === fence[0] && closing!.length >= fence.length) {
-        fence = null;
-        closeCode(true);
-        afterBlock = !fenceQuoted;
-        continue;
-      }
-      const indent = codeMargin && !fenceQuoted ? codeMargin.text.length : 0;
-      const code = body.replace(new RegExp(`^ {0,${indent}}`), "");
-      codeSource.push(code);
-      push(styled(codeMargin, chunk(code, { fg: palette.warning })));
+    const place = read(raw);
+    if (place.kind === "code") {
+      codeSource.push(place.code);
+      push(styled(codeMargin, chunk(place.code, { fg: palette.warning })));
       continue;
+    }
+    if (codeStart >= 0) {
+      // Its fence closed it, or the quote it is in ended.
+      closeCode(true);
+      afterBlock = !(place.kind === "close" && quoted);
+      if (place.kind === "close") continue;
     }
     const startsQuote = quoted !== null && !quoteOpen;
     quoteOpen = quoted !== null;
@@ -794,21 +785,19 @@ export function markdownBlockLines(
       continue;
     }
     flushTable();
-    const opening = quoted ? quoted[1]! : raw;
-    if (/^\S/.test(raw)) inList = LIST_ITEM.test(raw);
-    const fenceMatch = opening.match(inList ? LIST_FENCE : FENCE_PATTERN);
-    if (fenceMatch?.[1]) {
-      fence = fenceMatch[1];
-      fenceQuoted = quoted !== null;
-      const info = opening.slice(fenceMatch[0].length);
-      const margin = fenceQuoted ? "│ " : /^ */.exec(raw)![0];
+    if (place.kind === "open") {
+      const margin = (quoted ? "│ " : "") + " ".repeat(place.indent);
       codeMargin = margin === "" ? null : chunk(margin, { fg: palette.faint });
       codeSource = [];
-      mermaid = isMermaidInfo(info);
-      language = info.trim().split(/\s+/)[0] ?? "";
+      mermaid = isMermaidInfo(place.info);
+      language = place.info.trim().split(/\s+/)[0] ?? "";
       endProse();
-      // As with a table, the bar sets a quoted block off.
-      if (!fenceQuoted) separate();
+      // As with a table, the bar sets a quoted block off, and so does the item it starts.
+      if (place.item === "" ? !quoted : afterBlock) separate();
+      if (place.item !== "") {
+        const bar = quoted && chunk("│ ", { fg: palette.faint });
+        push(styled(bar, chunk(place.item.trimEnd(), { fg: palette.accent, bold: true })));
+      }
       codeStart = lines.length;
       continue;
     }

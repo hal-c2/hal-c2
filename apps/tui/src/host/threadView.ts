@@ -43,7 +43,7 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import type { TextChunk } from "@opentui/core";
 import { chunk, styled } from "./styledText.ts";
-import { drawnLabel, proseChunks, readsRtl, visualRows } from "./textDirection.ts";
+import { drawnLabel, drawnRows, hasRtl, proseChunks, readsRtl } from "./textDirection.ts";
 import type { AssistantCitation, OrchestrationV2ThreadFindMatch } from "@hal-c2/contracts";
 import { locateCitation, renderedReply } from "../citation.ts";
 import { deriveTimelineEntries, type FoldableRow, type TimelineRow } from "../timeline.ts";
@@ -247,12 +247,8 @@ const questionsReadRtl = (questions: ReadonlyArray<UserInputQuestion>) =>
 
 /** A question as asked, its line breaks kept, wrapped to `width`. */
 function questionText(question: string, width: number): string {
-  const rtl = readsRtl(proseChunks(question));
-  const rows = rtl
-    ? visualRows({ chunks: proseChunks(question) }, width, true).map((row) =>
-        row.map(({ text }) => text).join(""),
-      )
-    : wrapCells(question, width, QUESTION_ROWS);
+  if (hasRtl(question)) return drawnRows(question, width, QUESTION_ROWS).join("\n");
+  const rows = wrapCells(question, width, QUESTION_ROWS);
   if (rows.length <= QUESTION_ROWS) return rows.join("\n");
   const last = rows[QUESTION_ROWS - 1]!;
   return [...rows.slice(0, QUESTION_ROWS - 1), clip(`${last} …`, width)].join("\n");
