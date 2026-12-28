@@ -352,10 +352,10 @@ defmodule HalC2.SpacePropTest do
             {1,
              {:call, __MODULE__, :edit_block,
               [elements(blocks), elements(Map.keys(@wikilinks)), nil, nil, nil, :keep, nil]}},
-            {2,
+            {if(tables(s) == [], do: 1, else: 5),
              {:call, __MODULE__, :edit_table,
               [
-                elements(blocks),
+                tabled(s, blocks),
                 elements(~w(x y)),
                 oneof([nil, :current, :stale, :ahead])
               ]}},
@@ -461,6 +461,16 @@ defmodule HalC2.SpacePropTest do
   end
 
   defp conflicted?(s), do: Enum.any?(s.blocks, fn {_, block} -> block.conflict end)
+
+  defp tables(s), do: for({block, %{kind: "table"}} <- s.blocks, do: block)
+
+  # Mostly a table, sometimes any block.
+  defp tabled(s, blocks) do
+    case tables(s) do
+      [] -> elements(blocks)
+      tables -> frequency([{5, elements(tables)}, {1, elements(blocks)}])
+    end
+  end
 
   # Mostly a block that takes words, sometimes any.
   defp worded(s, blocks) do
