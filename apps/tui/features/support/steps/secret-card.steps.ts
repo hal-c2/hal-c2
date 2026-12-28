@@ -5,6 +5,7 @@ import { expect } from "bun:test";
 import { step } from "../../steps.ts";
 import { thread } from "../fakeClient.ts";
 import {
+  activity,
   hostState,
   latestTurn,
   openThread,
@@ -106,4 +107,14 @@ step("it is not offered a saved login or kept by a password manager", async (ctx
   await updateThread(ctx, () => ({ activities: [again] }) as never);
   await settle(ctx);
   expect(findObject(ctx, "userInputAnswer").get("text")).toBe("");
+  // What was written for a question nobody answered goes to the prompt's draft; a secret does not.
+  await typeText(ctx, SECRET);
+  const closed = activity("secret-2-closed", 3, {
+    kind: "user-input.resolved",
+    payload: { ...(again.payload as object), requestStatus: "cancelled" },
+  });
+  await updateThread(ctx, () => ({ activities: [again, closed] }) as never);
+  await settle(ctx);
+  expect(hostState(ctx, "mode")).toBe("compose");
+  expect(hostState(ctx, "composer").text).toBe("");
 });
