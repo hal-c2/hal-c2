@@ -78,7 +78,7 @@ describe("wrappedRow", () => {
     expect(wrappedRow(["", "", "x"], { line: 2, at: 0 }, 8)).toBe(2);
   });
 
-  it("counts unwrapped lines when a very long timeline holds every native buffer", () => {
+  it("counts unwrapped lines when no native buffer is left", () => {
     const held: TextBuffer[] = [];
     try {
       expect(() => {

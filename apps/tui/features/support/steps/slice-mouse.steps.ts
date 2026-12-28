@@ -87,6 +87,8 @@ const KEY: Record<string, string> = {
   "select.detail.pageUp": "select.detail.pageUp",
   "select.detail.pageDown": "select.detail.pageDown",
   "sidebar.scroll": "thread.next",
+  // A project folder's "+": its menu (m in the list) has "New thread" too.
+  "thread.new": "menu",
   "space.select": "space.next",
   "terminal.scroll": "terminal.scroll.lineUp",
   "timeline.code.pan": "timeline.code.panRight",
@@ -139,6 +141,10 @@ const DYNAMIC: Record<string, string> = {
   "Conversation.qml": "timeline.showEnd",
   // A click selects a worker, a second opens it: the arrows and Enter.
   "AgentsPanel.qml": "agents.open",
+  // A subagent's question; its approval is "Open the subagent's request", driven below.
+  "Composer.qml": "userInput.reopen",
+  // The wheel over the conversation runs nothing of its own.
+  "Timeline.qml": "timeline.pageUp",
 };
 
 const boundActions = new Set(

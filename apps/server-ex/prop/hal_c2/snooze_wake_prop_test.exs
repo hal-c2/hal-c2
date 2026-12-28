@@ -2,17 +2,19 @@ defmodule HalC2.SnoozeWakePropTest do
   @moduledoc """
   A state machine over one thread's snooze and the runs that come and go around it
   (`features/threads/snooze.feature`): snooze, unsnooze, a queued message of the user's
-  or one the MC sent for the agent (a notification, a delegated result), a run starting
-  (the oldest queued one, or a run of its own), a run ending completed, failed,
+  or one the MC sent for the agent (a notification, a delegated result), a queued run
+  being held, a run starting (the oldest queued one, or a run of its own), a run ending
+  completed, failed,
   interrupted or cancelled, and the agent asking for an approval or asking the user a
   question, and the user answering it.
 
   The model keeps, for the latest run made, the snooze it began in and the one
   it ended in. After every command the test compares the real thread with it:
 
-  - snoozing is refused exactly while a queued run carries the user's own message or the
-    agent waits on an approval; a question waits in the snoozed thread (upstream
-    #20058), and a queued wake of the agent's does not stop it either;
+  - snoozing is refused exactly while a queued run that nothing holds carries the user's
+    own message or the agent waits on an approval; a question waits in the snoozed thread
+    (upstream #20058), and neither a queued wake of the agent's nor a held queue stops
+    it;
   - a snoozed thread is still parked (`Settlement.snoozed?/2`) exactly while nothing
     needs the user: it wakes while the agent waits on an approval or on a question asked
     during this snooze (not one it was snoozed over, or asked in an earlier one), and
@@ -77,8 +79,8 @@ defmodule HalC2.SnoozeWakePropTest do
 
   # snoozed, epoch: the number of the snooze in force (counts every snooze);
   # runs: %{id, ord, kind :user | :notification | :delegated | :direct, status :queued |
-  #   :running | :completed | :failed | :interrupted | :cancelled, began, ended} where
-  #   began and ended are the epoch whose snooze the run was in when it began and ended,
+  #   :running | :completed | :failed | :interrupted | :cancelled, held, began, ended}
+  #   where held is a queued run nothing starts by itself, and began and ended are the epoch whose snooze the run was in when it began and ended,
   #   nil when it was not snoozed.
   # asking: {id, kind, asked} for the request the agent waits on the user for, nil when
   #   none; asked is the epoch of the snooze it was asked in, nil when not snoozed.
@@ -94,13 +96,17 @@ defmodule HalC2.SnoozeWakePropTest do
         [] -> "r#{state.next}"
       end
 
+    loose = Enum.reject(queued, & &1.held)
+
     frequency(
-      [
-        {4, {:call, __MODULE__, :snooze, []}},
-        {3, {:call, __MODULE__, :unsnooze, []}},
-        {3,
-         {:call, __MODULE__, :queue, ["r#{state.next}", oneof(~w(user notification delegated)a)]}}
-      ] ++
+      if(loose == [], do: [], else: [{3, {:call, __MODULE__, :hold, [hd(loose).id]}}]) ++
+        [
+          {4, {:call, __MODULE__, :snooze, []}},
+          {3, {:call, __MODULE__, :unsnooze, []}},
+          {3,
+           {:call, __MODULE__, :queue,
+            ["r#{state.next}", oneof(~w(user notification delegated)a)]}}
+        ] ++
         if(state.asking == nil,
           do: [{2, {:call, __MODULE__, :ask, ["q#{state.next}", oneof(~w(approval question)a)]}}],
           else: [{3, {:call, __MODULE__, :answer, []}}]
@@ -128,6 +134,9 @@ defmodule HalC2.SnoozeWakePropTest do
 
   def precondition(state, {:call, _, :answer, []}), do: state.asking != nil
 
+  def precondition(state, {:call, _, :hold, [id]}),
+    do: Enum.any?(state.runs, &(&1.id == id and &1.status == :queued and not &1.held))
+
   def precondition(state, {:call, _, :start, [id]}) do
     not Enum.any?(state.runs, &(&1.status == :running)) and
       (id == "r#{state.next}" or Enum.any?(state.runs, &(&1.id == id and &1.status == :queued)))
@@ -146,9 +155,21 @@ defmodule HalC2.SnoozeWakePropTest do
   def next_state(state, _result, {:call, _, :unsnooze, []}), do: %{state | snoozed: false}
 
   def next_state(state, _result, {:call, _, :queue, [id, kind]}) do
-    run = %{id: id, ord: state.next, kind: kind, status: :queued, began: nil, ended: nil}
+    run = %{
+      id: id,
+      ord: state.next,
+      kind: kind,
+      status: :queued,
+      held: false,
+      began: nil,
+      ended: nil
+    }
+
     %{state | runs: state.runs ++ [run], next: state.next + 1}
   end
+
+  def next_state(state, _result, {:call, _, :hold, [id]}),
+    do: update_run(state, id, &%{&1 | held: true})
 
   def next_state(state, _result, {:call, _, :ask, [id, kind]}),
     do: %{state | asking: {id, kind, if(state.snoozed, do: state.epoch)}, next: state.next + 1}
@@ -165,6 +186,7 @@ defmodule HalC2.SnoozeWakePropTest do
           ord: state.next,
           kind: :direct,
           status: :running,
+          held: false,
           began: stamp,
           ended: nil
         }
@@ -172,7 +194,7 @@ defmodule HalC2.SnoozeWakePropTest do
         %{state | runs: state.runs ++ [run], next: state.next + 1}
 
       _ ->
-        update_run(state, id, &%{&1 | status: :running, began: stamp})
+        update_run(state, id, &%{&1 | status: :running, held: false, began: stamp})
     end
   end
 
@@ -184,18 +206,22 @@ defmodule HalC2.SnoozeWakePropTest do
   defp update_run(state, id, fun),
     do: %{state | runs: Enum.map(state.runs, &if(&1.id == id, do: fun.(&1), else: &1))}
 
-  # Snoozing is refused while a queued run carries the user's own message, or the agent
-  # waits on an approval.
+  # Snoozing is refused while a queued run that is not held carries the user's own
+  # message, or the agent waits on an approval.
   defp expected_snooze(state) do
     if match?({_, :approval, _}, state.asking) or
-         Enum.any?(state.runs, &(&1.status == :queued and &1.kind == :user)),
+         Enum.any?(state.runs, &(&1.status == :queued and not &1.held and &1.kind == :user)),
        do: :error,
        else: :ok
   end
 
   # The latest run made, a queued one included: it has not ended, so it hides the end
-  # of the run before it.
-  defp latest(state), do: Enum.max_by(state.runs, & &1.ord, fn -> nil end)
+  # of the run before it. A held one has not begun and is passed over.
+  defp latest(state) do
+    state.runs
+    |> Enum.reject(&(&1.status == :queued and &1.held))
+    |> Enum.max_by(& &1.ord, fn -> nil end)
+  end
 
   # The model's answer to whether the snoozed thread is awake: the agent waits on the
   # user, or its latest run failed and both its start and its end fall after this
@@ -295,6 +321,12 @@ defmodule HalC2.SnoozeWakePropTest do
     {:queue, :ok}
   end
 
+  # As a stop or a restart holds the queue: nothing starts the run by itself.
+  def hold(id) do
+    commit([{"run", id, %{"queueHeld" => true}}])
+    {:hold, :ok}
+  end
+
   # The agent stops for the user: a pending approval, or a question it asks them, asked
   # after the snooze in force, or before any snooze to come.
   def ask(id, kind) do
@@ -335,7 +367,8 @@ defmodule HalC2.SnoozeWakePropTest do
       end
 
     commit([
-      {"run", id, Map.merge(run, %{"status" => "running", "startedAt" => iso(at)})}
+      {"run", id,
+       Map.merge(run, %{"status" => "running", "queueHeld" => false, "startedAt" => iso(at)})}
     ])
 
     {:start, :ok}

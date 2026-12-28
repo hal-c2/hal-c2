@@ -1130,7 +1130,7 @@ Feature: Tool calls and file changes
       | "/tmp/outside.png" outside the workspace    | the path is shown and no image is loaded  |
       | "notes.txt" in the thread's workspace       | the path is shown and no image is loaded  |
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A file read that returned only an image shows the image without a placeholder
     Given Claude read "assets/logo.png" in the thread's workspace and got back only the image
     When the user opens the call's details
@@ -1243,7 +1243,7 @@ Feature: Tool calls and file changes
     Then the failure row stays open with its message
     And the row has nothing more to expand
 
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: The thinking row after a failed call still opens the run's tool calls
     Given the latest tool call of a running turn failed and the live row reads "Thinking"
     When the user opens that row
@@ -1257,7 +1257,7 @@ Feature: Tool calls and file changes
     And an input that is not JSON shows as plain text
 
   # Upstream #30389: images that MCP and OpenCode tools returned, such as the preview's screenshot, were not shown.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: An image a tool returned is shown in the call's details
     Given <provider> called a tool that returned text and an image
     When the user inspects the call
@@ -1268,7 +1268,7 @@ Feature: Tool calls and file changes
       | an agent, over MCP      |
       | OpenCode                |
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: An image a subagent's tool returned is shown in the subagent's call
     Given a subagent of <agent> called a tool that returned text and an image
     When the user inspects the call
@@ -1279,7 +1279,7 @@ Feature: Tool calls and file changes
       | Codex  |
       | Claude |
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: An image a Codex tool returned before calls had attachments is still shown
     Given a thread whose Codex tool call kept its image in its output
     When the user inspects the call
@@ -1299,14 +1299,13 @@ Feature: Tool calls and file changes
     Then the result is highlighted for the current theme
     And a result that is not JSON shows as plain text
 
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: An expanded command or tool call shows its output
     Given a finished command whose output was not sent with the thread
     When the user expands the call
     Then the MC supplies its stored output, limited to 256 KiB per value
     And a call with nothing more to show does not expand
 
-  # TUI: commands only; other tool calls carry no output the MC can supply.
   # Upstream #15506: an expanded tool call shows the call above a muted result, without cards.
   @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An expanded call shows the call above a muted result
@@ -1336,7 +1335,7 @@ Feature: Tool calls and file changes
     And a PowerShell command is highlighted as PowerShell
     And words wrap whole, control characters show as visible symbols, and a blank command gets no blank label
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A tool's screenshot shows as an image
     Given an agent took a device screenshot or a preview snapshot with an image
     When the user expands its tool row

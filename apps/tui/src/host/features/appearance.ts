@@ -138,13 +138,24 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
         action: "timestampFormat.pick",
       },
       {
-        id: "workingSection.toggle",
-        title: kit.store.getState().workingShelf
-          ? "Hide the Working section"
-          : "Show the Working section",
-        keywords: "settings sidebar thread list busy threads fold",
-        action: "workingSection.toggle",
+        id: "projectFolders.toggle",
+        title: `Turn ${kit.store.getState().projectFolders ? "off" : "on"} Boring sidebar (group by project)`,
+        keywords: "settings thread list folders projects",
+        action: "projectFolders.toggle",
       },
+      // Folders by project have no Working section to show or hide.
+      ...(kit.store.getState().projectFolders
+        ? []
+        : [
+            {
+              id: "workingSection.toggle",
+              title: kit.store.getState().workingShelf
+                ? "Hide the Working section"
+                : "Show the Working section",
+              keywords: "settings sidebar thread list busy threads fold",
+              action: "workingSection.toggle",
+            },
+          ]),
       {
         id: "effortDisplay.pick",
         title: "Change effort display…",
