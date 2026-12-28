@@ -44,11 +44,12 @@ async function send(ctx: SentWorld, ...sent: Array<{ text: string; with: Sent[] 
     served.set(`att-${name}`, holds);
   const messages = sent.map(({ text, with: files }, at) =>
     message(`m-${at}`, "user", text, at, {
-      attachments: files.map(({ holds: _, ...file }) => ({
+      attachments: files.map((file) => ({
         type: file.mimeType.startsWith("image/") ? "image" : "file",
         id: `att-${file.name}`,
         sizeBytes: 2048,
         ...file,
+        holds: undefined,
       })),
     } as never),
   );
