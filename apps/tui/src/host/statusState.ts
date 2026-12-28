@@ -18,6 +18,8 @@ export interface TuiStatusRowInput {
   readonly sourceControlOpen: boolean;
   readonly working: boolean;
   readonly draft: boolean;
+  /** The connection was lost and is being retried. */
+  readonly reconnecting: boolean;
   /** The error the user has not acknowledged yet (statusLog.ts), or null. */
   readonly pinnedError: string | null;
   /** The keys as they are bound now; a command without one is not promised one. */
@@ -125,10 +127,16 @@ export function buildStatusRow(input: TuiStatusRowInput): TuiStatusRowState {
     !input.addingProject &&
     !(!input.draft && input.questionBanner !== null) &&
     !input.terminalOpen;
-  const hintWithDismiss =
-    input.pinnedError !== null
-      ? `${composeInEffect && paletteKey !== null ? dismissHint(paletteKey) : DISMISS_HINT_CLICK_ONLY} · ${hint}`
-      : hint;
+  const hintWithDismiss = [
+    // Ahead of the rest, as the one key that matters while nothing else gets through.
+    ...(composeInEffect && input.reconnecting
+      ? keyed(keyName("connection.retry"), "retry now")
+      : []),
+    ...(input.pinnedError !== null
+      ? [composeInEffect && paletteKey !== null ? dismissHint(paletteKey) : DISMISS_HINT_CLICK_ONLY]
+      : []),
+    hint,
+  ].join(" · ");
   const room = Math.max(0, input.mainWidth - 2);
   // Widths are terminal cells, as `clip` counts them: a wide character takes two.
   const statusCells = Bun.stringWidth(statusLabel);

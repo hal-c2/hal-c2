@@ -306,6 +306,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
         }
         return reply;
       },
+      mcRead: (method, payload, environmentId) =>
+        fake.client.mcCall(method, payload, environmentId),
       getSessionScopes: () =>
         readSession(() => {
           fake.session.asked += 1;

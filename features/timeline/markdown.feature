@@ -152,7 +152,7 @@ Feature: Formatted messages
     Given a connected environment with the project "shop"
     And the user is looking at a thread in "shop"
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A reply shows its formatting
     When the agent answers with a heading, a list, a quote, a code block and a table
     Then the heading and the list are shown as text
@@ -225,18 +225,16 @@ Feature: Formatted messages
     When the agent answers with a line of text and, on the next line with no blank line between, a table <where>
     Then the table is shown as a table and not as a run-on paragraph
 
-    @backlog-mobile
     Examples:
       | where              |
       | at the top level   |
       | inside a list item |
 
-    @backlog-mobile
     Examples:
       | where          |
       | inside a quote |
 
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Character references in a reply are shown as their characters
     When the agent answers with "Tom &amp; Jerry &copy; 2026"
     Then the reply reads "Tom & Jerry © 2026"
@@ -247,7 +245,7 @@ Feature: Formatted messages
     Then the link's menu opens
     And no text is selected and no table or code block menu opens with it
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: The user copies a code block
     Given the agent's reply has a code block
     When the user copies the code block
@@ -272,7 +270,7 @@ Feature: Formatted messages
   # Inline code is one tinted run with no spaces added around it. Only a
   # span too long for a phone's line may break, and then only after a slash
   # or a hyphen.
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Inline code stays whole and reads as written
     Given the agent answers "The MC lives in `apps/server-ex`, so run (`mix test`)."
     Then the reply's words read "The MC lives in apps/server-ex, so run (mix test)."
@@ -296,7 +294,7 @@ Feature: Formatted messages
     When the user chooses "Select All" from the code block's right-click menu
     Then the code block's source is selected
 
-  @shared @backlog-mobile
+  @shared
   Scenario: Line wrap in a code block can be turned off and on
     Given the agent's reply has a code block with a long line
     When the user turns line wrap off for the code block
@@ -304,7 +302,7 @@ Feature: Formatted messages
     When the user turns line wrap on for the code block
     Then the long line wraps
 
-  @shared @backlog-mobile
+  @shared
   Scenario Outline: The user copies a table
     Given the agent's reply has a table
     When the user copies the table as <format>
@@ -316,7 +314,7 @@ Feature: Formatted messages
       | CSV      |
 
   # Passes today; upstream #26449 removed the collapsed mode, see the backlog scenario below.
-  @shared @backlog-mobile
+  @shared
   Scenario: Table cells can be collapsed and expanded
     Given the agent's reply has a table with a long cell
     When the user collapses the table cells
@@ -326,7 +324,7 @@ Feature: Formatted messages
 
   # the desktop drew every row at its padding alone, the text spilling over the row lines: the
   # row's height did not follow the cells made after it.
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A table's rows grow to fit their wrapped cells
     Given the agent's reply has a table with a long cell
     Then the long cell wraps
@@ -357,7 +355,7 @@ Feature: Formatted messages
     When the user looks at the reply
     Then "#9514" is shown on one line
 
-  @shared @backlog-mobile
+  @shared
   Scenario: Markup in a message is shown as it was written
     When the agent answers with HTML and an image
     Then the HTML is shown as written
@@ -366,7 +364,7 @@ Feature: Formatted messages
   # Upstream #13807: a trailing "_" or "~" is part of a bare web address.
   # Upstream #27794: the same fix again, for bare and "www." addresses only; explicit links and
   # emphasis keep their own rules.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario Outline: A bare web address in a reply keeps a trailing underscore or tilde
     When the reply contains the bare address "<address>"
     Then the link is "<address>" in full
@@ -378,7 +376,7 @@ Feature: Formatted messages
       | https://example.com/a_b_                |
 
   # Upstream #13807: sentence punctuation after a bare web address is left outside the link.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario Outline: Punctuation after a bare web address stays outside the link
     When the reply contains the bare address "<address>" followed by "<punctuation>"
     Then the link is "<address>"
@@ -391,7 +389,7 @@ Feature: Formatted messages
       | https://example.com   | 。          |
       | http://localhost:3000 | ,           |
 
-  @shared @backlog-mobile
+  @shared
   Scenario: A link to a script is not a link
     When the agent answers with a link to "javascript:alert(1)"
     Then the link's text is shown and nothing can be opened
@@ -402,20 +400,20 @@ Feature: Formatted messages
     When the agent answers with a link to "//attacker.test/share/notes.md"
     Then the link's text is shown and nothing can be opened
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A reply being written keeps what is already shown
     Given the agent is writing a reply of several paragraphs
     When the reply grows by another paragraph
     Then the paragraphs already shown are not drawn again
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A code block is shown as code while it is written
     Given the agent is writing a code block
     Then the code written so far is shown as a code block
     When the agent closes the code block
     Then the same code block is shown, finished
 
-  @shared @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario Outline: A GitHub alert shows its kind
     When the agent answers with a "<marker>" alert
     Then the quote is titled "<title>"
@@ -432,7 +430,7 @@ Feature: Formatted messages
   # (features/space/markdown.feature).
   # Upstream #32190: the phone draws Mermaid and math fences as the web does, and opens a tapped diagram full screen.
   # https://github.com/hal-c2/hal-c2/issues/843
-  @shared @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario: A Mermaid diagram in a reply is drawn
     When the agent answers with a "mermaid" code block holding a flowchart
     Then on the desktop and the phone the flowchart is drawn in place of the code block
@@ -440,7 +438,7 @@ Feature: Formatted messages
     And the user can switch to the diagram's source and copy it
 
   # https://github.com/hal-c2/hal-c2/issues/843
-  @shared @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario: A Mermaid diagram that cannot be drawn shows its source and says why
     When the agent answers with a "mermaid" code block holding a flowchart with an unclosed bracket
     Then the diagram's source is shown as a code block
@@ -490,7 +488,7 @@ Feature: Formatted messages
 
   # Upstream #18308: completed Mermaid blocks are drawn while the reply still streams.
   # https://github.com/hal-c2/hal-c2/issues/843
-  @shared @backlog-mobile
+  @shared
   Scenario: A Mermaid diagram being written is drawn once it is finished
     When the agent is still writing a "mermaid" code block
     Then the code written so far is shown as a code block
@@ -579,7 +577,7 @@ Feature: Formatted messages
       | it costs $5,$10              | the text is shown as written, not as math       |
 
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A user message keeps its line breaks
     Given the user's message has two lines
     Then the message is shown on two lines
@@ -836,7 +834,7 @@ Feature: Formatted messages
   # Upstream a12d6ed9428d8e64d76ca86d178abbf564b57cee: a network path in a reply made Windows open an SMB session to its host
   # and send the user's credentials, with no click. Network paths (\\h, //h, /\h) now resolve only
   # inside the thread's project, so a project on a share keeps working.
-  @backlog-desktop @backlog-mobile @desktop @mobile @mc @priority-high
+  @desktop @mobile @mc @priority-high
   Scenario Outline: A network path outside the project is never looked up
     Given the thread's project is "C:\work\shop"
     When the agent's reply <uses> "<path>"
@@ -900,13 +898,13 @@ Feature: Formatted messages
 
   # Upstream #22787: an image alone on its line keeps that line instead of joining the label
   # above it; inline images in a sentence stay inline.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: An image alone on its line is shown below its label
     When the agent's reply has a line "**Command palette**" with an image alone on the next line
     Then the image is shown below "Command palette", not beside it
 
   # Upstream #22787: an image inside a sentence stays inline.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: An image inside a sentence stays in the sentence
     When the agent's reply has a sentence with a badge image in the middle of it
     Then the badge is shown inline within the sentence
@@ -1103,7 +1101,7 @@ Feature: Formatted messages
 
   # Colours come from the fence's language, under its usual names and short forms; a fence that
   # names none, or one the app does not know, shows the code as it is.
-  @shared @backlog-mobile
+  @shared
   Scenario Outline: A code block is coloured only when its fence names a language
     Given the agent's reply has a code block whose fence reads "<fence>"
     When the user reads the reply
@@ -1137,7 +1135,7 @@ Feature: Formatted messages
       | plaintext |
       |           |
 
-  @shared @backlog-mobile
+  @shared
   Scenario: A code block still being written keeps the colours of its finished lines
     Given the agent is writing a code block whose fence reads "ts"
     And its first three lines are coloured
@@ -1145,7 +1143,7 @@ Feature: Formatted messages
     Then the first three lines stay coloured while the new line waits to be coloured
     And the block does not flash back to plain text
 
-  @shared @backlog-mobile
+  @shared
   Scenario: Code follows the theme without being read again
     Given the appearance is Light
     And the agent's reply has a code block whose fence reads "ts"
@@ -1693,7 +1691,7 @@ Feature: Formatted messages
     Then the link opens "https://cdn.example.com/clip.mp4" and not a file on the phone
 
   # Upstream #13795: bare addresses with a port or a one-word host were not links.
-  @shared @backlog-desktop @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario Outline: A bare address with a port or a one-word host in a reply is one link
     When the agent's reply contains "<address>"
     Then "<address>" is shown as one link
@@ -1825,7 +1823,7 @@ Feature: Formatted messages
     Then the sent message links to "Fix checkout"
 
   # Upstream #25802: the phone read the backslashes of a Windows image path as escapes.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Windows paths stay intact in links and images
     Given a message with an image destination like C:\Users\me\shot.png
     When it is shown
@@ -1834,7 +1832,7 @@ Feature: Formatted messages
   # Upstream #21069: a backslash inside a drive path is kept even before punctuation; escapes
   # outside paths still work, and collapsed thinking previews follow the same rule.
   # Upstream #21454: the phone's own renderer lost them as well.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario Outline: Windows paths in a message's text keep their backslashes
     When the agent's reply reads "<text>"
     Then the reply shows "<shown>"
@@ -2025,7 +2023,7 @@ Feature: Formatted messages
 
   # Upstream #35267: bare URLs followed directly by CJK or full-width punctuation swallowed the
   # punctuation and broke surrounding emphasis like **http://localhost:18780**（已重启）。.
-  @backlog @desktop
+  @desktop
   Scenario: Bare URLs end before Chinese and Japanese punctuation
     Given an agent message contains "**http://localhost:18780**（已重启）。"
     When the message is rendered in the timeline
@@ -2055,7 +2053,7 @@ Feature: Formatted messages
     Then the code is visible before the user turns wrapping on
 
   # Upstream #35859: preserve single tildes in sent user messages.
-  @backlog @shared @priority-high
+  @backlog-tui @shared @priority-high
   Scenario: Single tildes survive in sent paths
     When the user sends "compare ~/one with ~/two"
     Then both paths keep their literal tildes in the message and in thread search
@@ -2073,7 +2071,7 @@ Feature: Formatted messages
     Then the copied Markdown includes the quoted [!WARNING] marker and its body
 
   # Upstream #24006: one-letter link schemes no longer become file links on Windows.
-  @backlog @desktop @priority-high
+  @desktop @priority-high
   Scenario: A one-letter link scheme cannot open a local Windows file
     When a Windows user reads a Markdown link to "d:alert(1)"
     Then the link is not offered as a file on drive D
@@ -2163,7 +2161,7 @@ Feature: Formatted messages
 
   # Upstream #36977: Windows Markdown link and image destinations containing an ampersand lost the
   # path separator before the next segment when character references were decoded.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Windows Markdown link and image destinations keep path separators beside ampersands
     Given an assistant reply contains a Markdown link or image pointing to "C:\R&D folder\.t3\shot.png"
     When the Markdown destination is parsed
@@ -2171,7 +2169,7 @@ Feature: Formatted messages
 
   # Upstream #30966: paragraph-mode response streaming treated a line starting with inline
   # triple-backtick code as an unclosed code fence and froze updates until turn completion.
-  @backlog-desktop @backlog-mobile @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Streamed replies keep updating after a line that starts with inline triple-backtick code
     Given response streaming is set to paragraph mode
     When an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs
@@ -2189,7 +2187,7 @@ Feature: Formatted messages
 
   # Upstream #36779: bare URLs followed by Arabic punctuation (comma, semicolon, question mark or
   # full stop) absorbed the punctuation and closing bold markers into the link target.
-  @backlog @shared @priority-low
+  @backlog-tui @shared @priority-low
   Scenario: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
     Given an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop
     When the message is rendered in the timeline
