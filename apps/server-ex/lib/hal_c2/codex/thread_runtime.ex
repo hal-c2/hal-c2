@@ -900,33 +900,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {{:elicitation, rpc_id, params}, requests} ->
         decision = response["decision"] || "decline"
-        answer = HalC2.Codex.Elicitation.response(params, decision)
+        told = if by_user?(response), do: decision, else: once(decision)
+        answer = HalC2.Codex.Elicitation.response(params, told)
         Connection.respond(state.conn, rpc_id, {:ok, answer})
         state = resolve_request(%{state | requests: requests}, request_id, decision)
         {:reply, :ok, state}
 
-      {{:legacy, rpc_id}, requests} ->
+      {request, requests} ->
         decision = response["decision"] || "decline"
-
-        legacy =
-          case decision do
-            "accept" -> "approved"
-            "acceptForSession" -> "approved_for_session"
-            "acceptAlways" -> "approved_for_session"
-            "cancel" -> "abort"
-            _ -> "denied"
-          end
-
-        Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => legacy}})
-        state = %{state | requests: requests} |> answered(request_id, response)
-        state = resolve_request(state, request_id, decision)
-        {:reply, :ok, state}
-
-      {rpc_id, requests} ->
-        decision = response["decision"] || "decline"
-        # Codex has no "always"; the closest is for the rest of the session.
-        codex_decision = if decision == "acceptAlways", do: "acceptForSession", else: decision
-        Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => codex_decision}})
+        told = codex_decision(request, decision, by_user?(response))
+        Connection.respond(state.conn, request_rpc_id(request), {:ok, %{"decision" => told}})
         state = %{state | requests: requests} |> answered(request_id, response)
         state = resolve_request(state, request_id, decision)
         {:reply, :ok, state}
@@ -2107,22 +2090,54 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp allowed?(_state, _method, _params), do: false
 
-  # A plain accept: a session one would have Codex remember the command past the mode the
-  # user allowed it in.
   defp accept_allowed(state, rpc_id, method) do
-    accept =
-      if method in ["execCommandApproval", "applyPatchApproval"], do: "approved", else: "accept"
-
-    Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => accept}})
+    told = codex_decision(answerable(method, rpc_id), "accept", true)
+    Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => told}})
   end
 
+  # The older approval methods take their answers in other words.
+  defp answerable(method, rpc_id) when method in ["execCommandApproval", "applyPatchApproval"],
+    do: {:legacy, rpc_id}
+
+  defp answerable(_method, rpc_id), do: rpc_id
+
+  # What Codex is told. A session answer has it remember that exact command, patch or host
+  # until its session ends, whatever mode the user moves the thread to, and nothing takes
+  # that back. So a request `HalC2.Codex.Allowances` can remember is accepted this once, and
+  # only one that it cannot (`:untracked`) gets the session answer, from the user alone.
+  # Codex has no "always"; the closest is for the rest of the session.
+  defp codex_decision({:untracked, request}, decision, true)
+       when decision in ["acceptForSession", "acceptAlways"] do
+    if match?({:legacy, _}, request), do: "approved_for_session", else: "acceptForSession"
+  end
+
+  defp codex_decision({:untracked, request}, decision, by_user?),
+    do: codex_decision(request, decision, by_user?)
+
+  defp codex_decision({:legacy, _rpc_id}, decision, _by_user?) do
+    case once(decision) do
+      "accept" -> "approved"
+      "cancel" -> "abort"
+      _ -> "denied"
+    end
+  end
+
+  defp codex_decision(_rpc_id, decision, _by_user?), do: once(decision)
+
+  defp once(decision) when decision in ["acceptForSession", "acceptAlways"], do: "accept"
+  defp once(decision), do: decision
+
   # An agent that answers for the user (`"byAgent"`) decides this request, not the next.
+  defp by_user?(response), do: response["byAgent"] != true
+
   defp answered(state, request_id, response) do
     decision = response["decision"] || "decline"
-    by_user? = response["byAgent"] != true
     thread = HalC2.Streams.get(state.thread_id, "thread", state.thread_id) || %{}
     mode = thread["runtimeMode"] || "full-access"
-    allowances = Allowances.answered(state.allowances, request_id, decision, mode, by_user?)
+
+    allowances =
+      Allowances.answered(state.allowances, request_id, decision, mode, by_user?(response))
+
     %{state | allowances: allowances}
   end
 
@@ -2158,17 +2173,18 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     {state, request_id} = open_request(flush(state), native, kind, prompt)
 
-    answer =
-      if method in ["execCommandApproval", "applyPatchApproval"], do: {:legacy, id}, else: id
+    allows = Allowances.kind(method, params)
+    request = answerable(method, id)
+    request = if allows, do: request, else: {:untracked, request}
+    allowances = Allowances.asked(state.allowances, request_id, allows)
 
-    allowances = Allowances.asked(state.allowances, request_id, Allowances.kind(method, params))
-
-    %{state | requests: Map.put(state.requests, request_id, answer), allowances: allowances}
+    %{state | requests: Map.put(state.requests, request_id, request), allowances: allowances}
   end
 
   # The app-server request id a pending request is waiting to answer.
   defp request_rpc_id({:question, id, _question_ids}), do: id
   defp request_rpc_id({:elicitation, id, _params}), do: id
+  defp request_rpc_id({:untracked, request}), do: request_rpc_id(request)
   defp request_rpc_id({:legacy, id}), do: id
   defp request_rpc_id(id), do: id
 

@@ -331,16 +331,13 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     context
   end
 
-  step ~r/^the provider receives (?<received>accept|accept for the session|decline|allow|a denial saying "(?<message>[^"]*)"|its allow-always option|its reject-once option)$/,
+  step ~r/^the provider receives (?<received>accept|decline|allow|a denial saying "(?<message>[^"]*)"|its allow-always option|its reject-once option)$/,
        %{args: [received | rest]} = context do
     World.await_idle(context, @thread)
 
     case received do
       "accept" ->
         assert codex_decision(context) == "accept"
-
-      "accept for the session" ->
-        assert codex_decision(context) == "acceptForSession"
 
       "decline" ->
         assert codex_decision(context) == "decline"
@@ -970,6 +967,32 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     away_and_back(context)
     answer(context, request, "acceptForSession")
     {context, request} = asks(context, "approve running `ls config/dev`", "command")
+    answer(context, request, "accept")
+    context
+  end
+
+  # The very same request each time: the one Codex could remember by itself.
+  @codex_acts %{
+    "run one command" => {"approve running `ls lib`", "command"},
+    "change one file" => {"approve file again", "file-change"}
+  }
+
+  step ~r/^the user always allows Codex to (?<act>run one command|change one file)$/,
+       %{args: [act]} = context do
+    {text, kind} = @codex_acts[act]
+    always_allow(context, text, kind)
+  end
+
+  step ~r/^Codex may (?<act>run one command|change one file) again without asking$/,
+       %{args: [act]} = context do
+    runs_unasked(context, elem(@codex_acts[act], 0))
+  end
+
+  step ~r/^once the access mode was changed away and back, Codex asks to (?<act>run one command|change one file) again$/,
+       %{args: [act]} = context do
+    away_and_back(context)
+    {text, kind} = @codex_acts[act]
+    {context, request} = asks(context, text, kind)
     answer(context, request, "accept")
     context
   end

@@ -191,9 +191,21 @@ defmodule HalC2.Steps.Providers.Codex do
   end
 
   step "Codex runs matching commands for the session", context do
-    assert codex_decision(context) == "acceptForSession"
+    assert codex_decision(context) == "accept"
     World.await_runs(context, @thread, ["completed"])
     assert command_status(context) == "completed"
+
+    # The next one is asked of HAL-C2, which answers without the user.
+    context = World.post_message(context, @thread, "approve")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert [_only_the_first] = World.entities(context, @thread, "runtime-request")
+
+    assert [%{"result" => %{"decision" => "accept"}}, %{"result" => %{"decision" => "accept"}}] =
+             for(
+               %{"in" => %{"id" => "approval-1"} = reply} <- World.provider_log(context, "codex"),
+               do: reply
+             )
+
     context
   end
 

@@ -5,7 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/2829 (Codex interaction mode after resume, Grok permission mode)
 #   docs/user/permission-modes.md
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex (runtime mode map, approval decisions, plan capture)
-#   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (approval policy and sandbox map, acceptAlways -> acceptForSession, collaborationMode)
+#   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (approval policy and sandbox map, a session allowance is accepted once, collaborationMode)
 #   apps/server-ex/lib/hal_c2/acp.ex (grok and cursor launch flags per mode, opencode ignores the mode)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex (full-access auto-grant, allow/reject option choice, cancellation)
 #   apps/server-ex/lib/hal_c2/orchestration/delegation.ex (child runtime/interaction mode escalation refused)
@@ -117,6 +117,8 @@ Feature: Permission modes
     When the agent asks to run the same command again
     Then the user is asked again
 
+  # Codex is told to accept once whichever way the user allows a command: HAL-C2 remembers
+  # the session's allowance itself, since Codex would keep it in every access mode.
   Scenario Outline: The user's approval decision reaches the provider
     Given a <provider> thread waiting on a command approval
     When the user chooses "<decision>"
@@ -125,7 +127,7 @@ Feature: Permission modes
     Examples:
       | provider | decision                  | received                      |
       | Codex    | Allow once                | accept                        |
-      | Codex    | Always allow this session | accept for the session        |
+      | Codex    | Always allow this session | accept                        |
       | Codex    | Decline                   | decline                       |
       | Claude   | Always allow this session | allow                         |
       | Claude   | Decline                   | a denial saying "The user declined." |
@@ -215,6 +217,20 @@ Feature: Permission modes
     And changing the access mode away and back between turns ends the allowance
     And an approval answered after the mode changed does not bring the allowance back
     And the allowance is forgotten when the thread's Codex session is released
+
+  # Codex does not ask again about a command or file it was told to accept for the session,
+  # whatever access mode its later turns run in. So HAL-C2 never tells it that for these.
+  @plugin-codex @priority-high
+  Scenario Outline: Codex itself does not remember what the user allowed in another mode
+    Given a supervised Codex thread
+    When the user always allows Codex to <act>
+    Then Codex may <act> again without asking
+    But once the access mode was changed away and back, Codex asks to <act> again
+
+    Examples:
+      | act             |
+      | run one command |
+      | change one file |
 
   Scenario: Antigravity can still ask in full access
     Given an Antigravity thread in full access

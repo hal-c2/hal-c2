@@ -9,10 +9,15 @@ defmodule HalC2.CodexAllowancesPropTest do
   The promise: a request is accepted without the user exactly when they themselves always
   allowed its kind, for the thread that asks, in answer to a request asked since the mode was
   last set, in the mode of the turn, and neither was the mode set nor did the session end
-  since. All others are shown to the user, and what Codex is told is the answer given.
+  since. All others are shown to the user.
 
-  Turns run on the fake app-server in `test/support/fake_codex.py`: one saying "wait" stays
-  open until stopped, and each request is handed to the runtime as Codex's.
+  Codex has a memory of its own: what it is told to accept for the session it does not ask
+  about again, in any mode, until its session ends. So it is told that only by the user, and
+  only of a request the MC cannot remember the kind of; every other one is accepted once.
+
+  Turns run on the fake app-server in `test/support/fake_codex.py`, which keeps that memory
+  (`fake_codex_approvals.py`): one saying "wait" stays open until stopped, and "test/ask" has
+  it ask for an approval, or not when it remembers.
   """
 
   use ExUnit.Case, async: false
@@ -30,6 +35,8 @@ defmodule HalC2.CodexAllowancesPropTest do
   @wait_ms 10_000
   @ended ~w(completed failed interrupted cancelled)
   @modes ~w(approval-required auto-accept-edits)
+  # Two of each command, file and host, so the same one comes again and so does another.
+  @names ~w(a b)
   @wider [:network, :unknown_field, :terminal_input]
   @asks [:command, :file_change, :old_command, :old_patch | @wider]
   @parent "parent-thread"
@@ -121,11 +128,11 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   # n: the commands run so far, which number turns and requests. mode: the thread's access
   # mode. turn: the running turn's, or nil. open: the requests waiting on an answer, each
-  # with whether the mode was set since it was asked. once: every request whose
-  # kind was ever allowed, which are asked again the most: an allowance that outlives its
-  # end shows on no other.
+  # with whether the mode was set since it was asked. codex: what Codex itself remembers.
+  # once: every request ever answered for the session, by the user or an agent, which are
+  # asked again the most: an allowance that outlives its end shows on no other.
   def initial_state,
-    do: %{n: 0, mode: hd(@modes), turn: nil, allowed: [], open: [], once: []}
+    do: %{n: 0, mode: hd(@modes), turn: nil, allowed: [], open: [], codex: [], once: []}
 
   def command(%{turn: nil} = state) do
     n = state.n + 1
@@ -134,7 +141,7 @@ defmodule HalC2.CodexAllowancesPropTest do
       {6, {:call, __MODULE__, :turn, [n]}},
       {if(state.allowed == [], do: 1, else: 4), {:call, __MODULE__, :move, [n, moves(state)]}},
       # A session's end shows only on what it ends.
-      {if(state.allowed == [], do: 1, else: 6),
+      {if(state.allowed == [] and state.codex == [], do: 1, else: 6),
        {:call, __MODULE__, :end_session, [n, oneof([:released, :exited])]}}
     ])
   end
@@ -144,16 +151,18 @@ defmodule HalC2.CodexAllowancesPropTest do
 
     frequency(
       [
-        {6, {:call, __MODULE__, :ask, [n, elements(@asks), elements([:thread, :subagent])]}},
+        {6,
+         {:call, __MODULE__, :ask,
+          [n, {elements(@asks), elements([:thread, :subagent]), elements(@names)}]}},
         {if(state.allowed == [] and state.open == [], do: 1, else: 3),
          {:call, __MODULE__, :move, [n, moves(state)]}},
         {2, {:call, __MODULE__, :stop, [n]}}
       ] ++
         for(
-          {ask, from} <- state.once,
-          do: {6, {:call, __MODULE__, :ask, [n, ask, from]}}
+          ask <- state.once,
+          do: {6, {:call, __MODULE__, :ask, [n, ask]}}
         ) ++
-        for {id, _kind, _ask, _set?} <- state.open do
+        for {id, _ask, _set?} <- state.open do
           {4,
            {:call, __MODULE__, :answer,
             [
@@ -189,58 +198,74 @@ defmodule HalC2.CodexAllowancesPropTest do
     do: moved(%{state | n: n}, name, n, args)
 
   defp moved(state, :turn, _n, []), do: %{state | turn: state.mode}
-  defp moved(state, :end_session, _n, _), do: %{state | allowed: []}
+  defp moved(state, :end_session, _n, _), do: %{state | allowed: [], codex: []}
 
   defp moved(state, :move, _n, [modes]) do
-    open = for {id, kind, ask, _set?} <- state.open, do: {id, kind, ask, true}
+    open = for {id, ask, _set?} <- state.open, do: {id, ask, true}
     %{state | mode: List.last(modes), allowed: [], open: open}
   end
 
   defp moved(state, :stop, _n, []), do: %{state | turn: nil, open: []}
 
-  defp moved(state, :ask, n, [ask, from]) do
-    kind = kind(ask, from)
-
-    if kind in state.allowed,
+  defp moved(state, :ask, n, [ask]) do
+    if remembered(ask) in state.codex or kind(ask) in state.allowed,
       do: state,
-      else: %{state | open: [{n, kind, {ask, from}, false} | state.open]}
+      else: %{state | open: [{n, ask, false} | state.open]}
   end
 
   defp moved(state, :answer, _n, [id, {decision, by}]) do
-    {{_, kind, ask, set?}, open} = List.keytake(state.open, id, 0)
-    always? = decision in ~w(acceptForSession acceptAlways) and kind != nil
+    {{_, ask, set?}, open} = List.keytake(state.open, id, 0)
+    state = %{state | open: open}
+    kind = kind(ask)
 
-    if always? and by == :user and not set? and state.mode == state.turn,
-      do: %{
-        state
-        | open: open,
-          allowed: [kind | state.allowed],
-          once: Enum.uniq([ask | state.once])
-      },
-      else: %{state | open: open}
+    if decision in ~w(acceptForSession acceptAlways) do
+      state = %{state | once: Enum.uniq([ask | state.once])}
+
+      cond do
+        by == :parent -> state
+        kind == nil -> %{state | codex: List.wrap(remembered(ask)) ++ state.codex}
+        set? or state.mode != state.turn -> state
+        true -> %{state | allowed: [kind | state.allowed]}
+      end
+    else
+      state
+    end
   end
 
-  defp kind(ask, _from) when ask in @wider, do: nil
-  defp kind(ask, from) when ask in [:command, :old_command], do: {from, :command}
-  defp kind(ask, from) when ask in [:file_change, :old_patch], do: {from, :file_change}
+  defp kind({ask, _from, _name}) when ask in @wider, do: nil
+  defp kind({ask, from, _name}) when ask in [:command, :old_command], do: {from, :command}
+  defp kind({ask, from, _name}) when ask in [:file_change, :old_patch], do: {from, :file_change}
 
-  def postcondition(state, {:call, _, :ask, [_n, ask, from]}, seen) do
-    if kind(ask, from) in state.allowed,
-      do: seen == {:accepted, if(old?(ask), do: "approved", else: "accept")},
-      else: seen == :asked
+  # What Codex would remember the request by, or nil for one it asks every time.
+  defp remembered({:terminal_input, _from, _name}), do: nil
+  defp remembered(ask), do: ask
+
+  def postcondition(state, {:call, _, :ask, [_n, ask]}, seen) do
+    cond do
+      remembered(ask) in state.codex -> seen == :remembered
+      kind(ask) in state.allowed -> seen == {:accepted, accept(ask)}
+      true -> seen == :asked
+    end
   end
 
-  def postcondition(_state, {:call, _, :answer, [_n, _id, {decision, _by}]}, {told, status}),
-    do: status == "resolved" and told in told(decision)
+  def postcondition(state, {:call, _, :answer, [_n, id, {decision, by}]}, seen) do
+    {_, ask, _set?} = List.keyfind(state.open, id, 0)
+    seen == {told(ask, decision, by), "resolved"}
+  end
 
   def postcondition(_state, _call, result), do: result == :ok
 
-  # What Codex is told, in its words and an older one's.
-  defp told("accept"), do: ~w(accept approved)
-  defp told("decline"), do: ~w(decline denied)
-  defp told(_always), do: ~w(acceptForSession approved_for_session)
+  # What Codex is told, in its words or an older one's: to remember only what the user allowed
+  # and the MC cannot.
+  defp told(ask, "decline", _by), do: if(old?(ask), do: "denied", else: "decline")
+  defp told(ask, "accept", _by), do: accept(ask)
 
-  defp old?(ask), do: ask in [:old_command, :old_patch]
+  defp told(ask, _always, by),
+    do: if(kind(ask) || by != :user, do: accept(ask), else: "acceptForSession")
+
+  defp accept(ask), do: if(old?(ask), do: "approved", else: "accept")
+
+  defp old?({ask, _from, _name}), do: ask in [:old_command, :old_patch]
 
   # --- commands ------------------------------------------------------------------
 
@@ -299,16 +324,26 @@ defmodule HalC2.CodexAllowancesPropTest do
     :ok
   end
 
-  # Codex asks request `n`: what the MC answered at once, or that the user is asked.
-  def ask(n, ask, from) do
+  # Codex asks request `n`: what the MC answered at once, or that the user is asked. Or Codex
+  # remembers it, and asks nobody.
+  def ask(n, {ask, from, name}) do
     runtime = runtime()
     %{conn: conn, native_thread_id: native} = :sys.get_state(runtime)
     thread = if from == :thread, do: native, else: "subagent"
-    {method, params} = request(ask, thread, "item-#{n}")
-    send(runtime, {:json_rpc, conn, {:request, "ask-#{n}", method, params}})
+    {method, params} = request(ask, thread, "item-#{n}", name)
+
+    {:ok, %{"asked" => asked?}} =
+      Connection.call(
+        conn,
+        "test/ask",
+        %{"id" => "ask-#{n}", "method" => method, "params" => params, "paths" => [name]},
+        @wait_ms
+      )
+
     :sys.get_state(runtime)
 
     case {told_codex(n), entity("runtime-request", request_id(n))} do
+      {nil, nil} when not asked? -> :remembered
       {nil, %{"status" => "pending"}} -> :asked
       {decision, nil} when decision != nil -> {:accepted, decision}
       other -> other
@@ -335,30 +370,30 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   # --- the real side ---------------------------------------------------------------
 
-  defp request(:command, thread, item),
+  defp request(:command, thread, item, name),
     do:
       {"item/commandExecution/requestApproval",
-       %{"threadId" => thread, "itemId" => item, "command" => "run #{item}"}}
+       %{"threadId" => thread, "itemId" => item, "command" => "run #{name}"}}
 
-  defp request(:file_change, thread, item),
+  defp request(:file_change, thread, item, _name),
     do: {"item/fileChange/requestApproval", %{"threadId" => thread, "itemId" => item}}
 
-  defp request(:old_command, thread, item),
+  defp request(:old_command, thread, item, name),
     do:
       {"execCommandApproval",
-       %{"conversationId" => thread, "callId" => item, "command" => ["run", item]}}
+       %{"conversationId" => thread, "callId" => item, "command" => ["run", name]}}
 
-  defp request(:old_patch, thread, item),
+  defp request(:old_patch, thread, item, name),
     do:
       {"applyPatchApproval",
-       %{"conversationId" => thread, "callId" => item, "fileChanges" => %{}}}
+       %{"conversationId" => thread, "callId" => item, "fileChanges" => %{name => %{}}}}
 
-  defp request(wider, thread, item) do
-    {method, params} = request(:command, thread, item)
+  defp request(wider, thread, item, name) do
+    {method, params} = request(:command, thread, item, name)
 
     more =
       case wider do
-        :network -> %{"networkApprovalContext" => %{"host" => "example.test"}}
+        :network -> %{"networkApprovalContext" => %{"host" => "#{name}.test"}}
         :unknown_field -> %{"aFieldCodexAddsLater" => true}
         :terminal_input -> %{"kind" => "writeStdin"}
       end

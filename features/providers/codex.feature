@@ -199,6 +199,8 @@ Feature: Codex
       | change a file                 |
       | widen its sandbox permissions |
 
+  # HAL-C2 remembers what was allowed for the session, and Codex is told to accept it once:
+  # Codex would remember it in every access mode (providers/permission-modes.feature).
   Scenario Outline: Codex approval decisions keep their scope
     Given Codex asked to run a command
     When the user answers <decision>
@@ -1230,6 +1232,8 @@ Feature: Codex
     When Codex asks without a reason to approve that change, naming no files
     Then the approval lists "src/cart.ts" to edit and "src/old.ts" to delete
 
+  # Allowed for the session, a command is still approved once: an approved_for_session would
+  # outlive the access mode it was given in (providers/permission-modes.feature).
   @mc
   Scenario Outline: An older Codex's approval requests are answered too
     Given a Codex that asks for approvals in its older form
@@ -1237,13 +1241,13 @@ Feature: Codex
     Then Codex is told "<answer>"
 
     Examples:
-      | action        | decision              | answer               |
-      | run a command | allow once            | approved             |
-      | run a command | allow for the session | approved_for_session |
-      | run a command | decline               | denied               |
-      | run a command | cancel                | abort                |
-      | apply a patch | allow once            | approved             |
-      | apply a patch | cancel                | abort                |
+      | action        | decision              | answer   |
+      | run a command | allow once            | approved |
+      | run a command | allow for the session | approved |
+      | run a command | decline               | denied   |
+      | run a command | cancel                | abort    |
+      | apply a patch | allow once            | approved |
+      | apply a patch | cancel                | abort    |
 
   @mc
   Scenario: HAL-C2 introduces itself to Codex by name
