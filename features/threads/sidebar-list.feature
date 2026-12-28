@@ -1139,7 +1139,7 @@ Feature: The thread list
 
   # Upstream #20808: subagent threads a provider starts itself are not listed in the sidebar,
   # do not reorder projects and are skipped by the next and previous thread keys.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: A provider's own subagent threads are not sidebar rows
     Given thread "Fix cart" in project "shop" has a subagent thread its provider started
     When the subagent works
