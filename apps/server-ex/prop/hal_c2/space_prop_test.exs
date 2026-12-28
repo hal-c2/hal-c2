@@ -125,6 +125,42 @@ defmodule HalC2.SpacePropTest do
     end
   end
 
+  # #2579 (main check): the generated part, moved last once the restore left it as it
+  # was, takes the key of a page with nothing else on it, which is a revision on.
+  test "a restore that takes away the block above a page's generated part leaves the part" do
+    Process.flag(:trap_exit, true)
+    home = HalC2.Prop.scratch_home("space")
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams
+    ])
+
+    {:ok, space} = Space.create("Prop")
+    Process.put(:space, space["id"])
+    File.mkdir_p!(HalC2.Attachments.dir())
+    Process.put(:names, %{})
+    Process.put(:saves, %{})
+
+    steps = [
+      add_image: ["i2"],
+      create_page: ["p4", nil],
+      save_version: ["s1", "p4"],
+      set_update: ["p4", true],
+      place_image: ["b8", "p4", "i2"],
+      run_update: [{"g1", "p4"}, "H"],
+      restore_version: ["s1"]
+    ]
+
+    cmds =
+      for {{name, args}, i} <- Enum.with_index(steps, 1),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    {history, state, result} = run_commands(__MODULE__, cmds)
+    HalC2.Prop.stop_services()
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
   # The same model, its commands those that change what links to what.
   property "a Space's links and search follow its pages",
     numtests: HalC2.Prop.numtests(500),
@@ -1021,9 +1057,15 @@ defmodule HalC2.SpacePropTest do
           end
         end)
 
+      # Moved last, the generated part is a revision on when that gives it another key.
+      last =
+        for name <- List.wrap(kept),
+            into: %{},
+            do: {name, %{s.blocks[name] | rev: maybe(s.blocks[name].rev)}}
+
       next = %{
         s
-        | blocks: s.blocks |> Map.drop(gone) |> Map.merge(restored),
+        | blocks: s.blocks |> Map.drop(gone) |> Map.merge(restored) |> Map.merge(last),
           order: %{s.order | page => order ++ List.wrap(kept)}
       }
 

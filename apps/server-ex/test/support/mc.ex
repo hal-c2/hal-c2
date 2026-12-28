@@ -359,6 +359,26 @@ defmodule HalC2.Test.Mc do
   # --- added by W4 (terminal) ---
 
   @doc """
+  Makes this VM distributed on first use, under the scenario's running MC. An MC has its
+  name before its shell starts, so the shell starts again under the new one: the rows it
+  wrote so far are under the old, where nothing looks for them.
+  """
+  def distribute do
+    unless :erlang.is_alive() do
+      {_, 0} = System.cmd("epmd", ["-daemon"])
+      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
+      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
+
+      if Process.whereis(HalC2.Shell) do
+        :ok = Supervisor.terminate_child(HalC2.Shell.Supervisor, HalC2.Shell)
+        {:ok, _} = Supervisor.restart_child(HalC2.Shell.Supervisor, HalC2.Shell)
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
   Starts a second MC joined to this one: a `:peer` VM running the whole app in
   its own home under the scenario's `mc.home`. This VM becomes distributed on
   first use. Returns the peer's MC name; the peer stops when the scenario ends.
@@ -367,11 +387,7 @@ defmodule HalC2.Test.Mc do
   the scenario stop the MC itself (`:init.stop/0`) and still clean up after it.
   """
   def start_peer(mc, opts \\ []) do
-    unless :erlang.is_alive() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
-      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
-    end
+    distribute()
 
     {:ok, peer, name} =
       :peer.start(%{
@@ -1185,6 +1201,18 @@ defmodule HalC2.Test.Mc.World do
     case HalC2.Shell.row(node(), id) do
       {_kind, row} -> if fun.(row), do: row, else: await_next_row(id, fun, timeout, row)
       nil -> await_next_row(id, fun, timeout, nil)
+    end
+  end
+
+  @doc """
+  Forgets the rows told so far. `await_row/3` also takes a row told before it was called,
+  so call this before a change whose outcome an older row looks like.
+  """
+  def forget_rows do
+    receive do
+      {:hal_c2_shell, {:rows, _, _}} -> forget_rows()
+    after
+      0 -> :ok
     end
   end
 

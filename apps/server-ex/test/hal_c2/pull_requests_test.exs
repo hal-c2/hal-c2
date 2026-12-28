@@ -1195,8 +1195,8 @@ defmodule HalC2.PullRequestsTest do
       }
     ])
 
-    Application.put_env(:hal_c2, :stack_merge_backoff_ms, 0)
-    on_exit(fn -> Application.delete_env(:hal_c2, :stack_merge_backoff_ms) end)
+    Application.put_env(:hal_c2, :stack_merge_clock, fn asked -> if asked == :now, do: 0 end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :stack_merge_clock) end)
     heads = [%{"number" => 4, "headSha" => "aaa"}, %{"number" => 5, "headSha" => "bbb"}]
     input = %{"action" => "merge", "stackNumber" => 3, "expectedStackHeads" => heads}
 

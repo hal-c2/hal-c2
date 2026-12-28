@@ -686,8 +686,8 @@ defmodule HalC2.PullRequests.GitLab do
     page = cursor && Regex.match?(~r/^[1-9][0-9]{0,6}$/, cursor) && String.to_integer(cursor)
 
     cond do
-      commit != nil and not (is_binary(commit) and Regex.match?(~r/^[0-9a-f]{7,64}$/i, commit)) ->
-        {:error, {:failed, "The named commit was not a commit sha."}}
+      commit != nil and not sha?(commit) ->
+        not_a_sha()
 
       cursor != nil and not is_integer(page) ->
         {:error, {:failed, "The diff cursor was not one this pull request handed out."}}
@@ -696,6 +696,9 @@ defmodule HalC2.PullRequests.GitLab do
         diff_page(project, number, page || 1, commit)
     end
   end
+
+  defp sha?(value), do: is_binary(value) and Regex.match?(~r/^[0-9a-f]{7,64}$/i, value)
+  defp not_a_sha, do: {:error, {:failed, "The named commit was not a commit sha."}}
 
   defp diff_page(project, number, page, commit) do
     repository = "projects/#{encode(project.repository)}"
@@ -854,15 +857,26 @@ defmodule HalC2.PullRequests.GitLab do
   def hunks(project, number, path) do
     merge_request = path(project, number)
 
-    Enum.reduce_while(1..@pages, {:ok, ""}, fn page, none ->
-      whole = if page == 1, do: merge_request
+    with {:ok, file} <-
+           changed_file(
+             project,
+             merge_request <> "/diffs",
+             merge_request,
+             &(&1["new_path"] == path)
+           ),
+         do: {:ok, file["diff"] || ""}
+  end
 
-      case changed_files(project, merge_request <> "/diffs", page, whole) do
+  # The first file `match?` takes of those listed at `path`, a thousand at most, `%{}`
+  # when it takes none. `whole` as for `changed_files/4`.
+  defp changed_file(project, path, whole, match?) do
+    Enum.reduce_while(1..@pages, {:ok, %{}}, fn page, none ->
+      case changed_files(project, path, page, if(page == 1, do: whole)) do
         {:ok, files, more} ->
-          file = Enum.find(files, &(is_map(&1) and &1["new_path"] == path))
+          file = Enum.find(files, &(is_map(&1) and match?.(&1)))
 
           cond do
-            file -> {:halt, {:ok, file["diff"] || ""}}
+            file -> {:halt, {:ok, file}}
             more == :next -> {:cont, none}
             true -> {:halt, none}
           end
@@ -872,6 +886,101 @@ defmodule HalC2.PullRequests.GitLab do
       end
     end)
   end
+
+  @doc """
+  Both sides of one file of the merge request (or of one of its commits), as
+  `GitHub.file_contents/2`: only of a file it changes, under the names GitLab lists. A
+  commit is compared with its first parent, so of one without any only a file it adds can
+  be read.
+  """
+  def file_contents(project, number, input) do
+    commit = input["commit"]
+
+    if commit == nil or sha?(commit),
+      do: file_contents(project, number, commit, input),
+      else: not_a_sha()
+  end
+
+  defp file_contents(project, number, commit, input) do
+    merge_request = path(project, number)
+    named = "projects/#{encode(project.repository)}/repository/commits/#{commit}"
+
+    {listing, whole} =
+      if commit, do: {named <> "/diff", nil}, else: {merge_request <> "/diffs", merge_request}
+
+    [member, file, revisions] =
+      together([
+        fn -> commit && member(project, number, commit) end,
+        fn -> changed_file(project, listing, whole, &sides_of?(&1, input)) end,
+        fn -> get(project, if(commit, do: named, else: merge_request)) end
+      ])
+
+    with nil <- member,
+         {:ok, %{"new_path" => _}} <- file,
+         {:ok, %{} = revisions} <- revisions,
+         {:ok, base, head} <- sides(revisions, number, commit, input["changeType"]) do
+      [old, new] =
+        together([
+          fn ->
+            if input["changeType"] == "new",
+              do: {:ok, ""},
+              else: raw_file(project, base, input["oldPath"])
+          end,
+          fn ->
+            if input["changeType"] == "deleted",
+              do: {:ok, ""},
+              else: raw_file(project, head, input["newPath"])
+          end
+        ])
+
+      with {:ok, old} <- old,
+           {:ok, new} <- new,
+           do: {:ok, %{"oldContents" => old, "newContents" => new}}
+    else
+      {:ok, none} when none == %{} -> {:error, {:not_found, "The file was not found."}}
+      {:ok, _} -> unexpected()
+      error -> error
+    end
+  end
+
+  # The side a change type leaves empty is never read, so it need not match.
+  defp sides_of?(file, input) do
+    (input["changeType"] == "deleted" or file["new_path"] == input["newPath"]) and
+      (input["changeType"] == "new" or file["old_path"] == input["oldPath"])
+  end
+
+  defp sides(merge_request, number, nil, _type) do
+    case diff_refs(merge_request) do
+      %{base: base, head: head} ->
+        {:ok, base, head}
+
+      nil ->
+        {:error,
+         {:failed, "Merge request !#{number} reported no usable base and head revisions."}}
+    end
+  end
+
+  defp sides(read, _number, commit, type) do
+    case read["parent_ids"] do
+      [parent | _] when is_binary(parent) -> {:ok, parent, commit}
+      _ when type == "new" -> {:ok, nil, commit}
+      _ -> {:error, {:failed, "Commit #{commit} reported no parent revision."}}
+    end
+  end
+
+  defp raw_file(project, revision, path) do
+    file = "projects/#{encode(project.repository)}/repository/files/#{encode(path)}/raw"
+    args = ["api", "#{file}?ref=#{encode(revision)}"]
+    opts = [cd: project.root, host: project.host, timeout: @diff_timeout]
+
+    case Cli.run("glab", args, opts) do
+      {:ok, text, _} -> GitHub.expandable(text, path)
+      {:error, {:too_large, _}} -> GitHub.oversized(path)
+      error -> error
+    end
+  end
+
+  defp together(reads), do: reads |> Enum.map(&Task.async/1) |> Task.await_many(:infinity)
 
   # nil when `commit` is one of the merge request's. Its newest thousand are listed; past
   # those GitLab is asked which merge requests hold the commit. It names one for the commit

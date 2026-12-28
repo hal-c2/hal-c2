@@ -715,6 +715,76 @@ defmodule HalC2.PullRequestSyncTest do
              pull_requests(id)
   end
 
+  test "a layer put on top of a stack reaches the links of the layers below, in every thread", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule()])
+    counted!(late_answer({:ok, "open"}))
+    start_supervised!({Sync, interval: nil})
+    [below, top] = for id <- ~w(t-below t-top), do: thread!(id)
+    {:ok, _} = link(below, 5, "manual")
+    sweeps!(3, [below, top])
+
+    layers = fn id, number ->
+      Enum.map(numbered(id, number)["stack"]["layers"], & &1["number"])
+    end
+
+    assert [[5, 6], [5, 6]] = for(number <- [5, 6], do: layers.(below, number))
+    before = snapshots(below)
+
+    # Only the new layer is asked about: nothing changed of the ones below it.
+    rules!(dir, [stack_rule([5, 6, 7])])
+    asked = length(calls(dir, "stacks?"))
+    {:ok, _} = link(top, 7, "manual")
+    sweeps!(1, [below, top])
+    assert [[5, 6, 7], [5, 6, 7]] = for(number <- [5, 6], do: layers.(below, number))
+    assert Enum.take(snapshots(below), 2) == before
+    assert [%{"args" => args} | _] = Enum.drop(calls(dir, "stacks?"), asked)
+    assert Enum.join(args, " ") =~ "stacks?pull_request=7"
+
+    sweeps!(3, [below, top])
+
+    for id <- [below, top] do
+      assert [5, 6, 7] == id |> pull_requests() |> Enum.map(& &1["number"]) |> Enum.sort()
+      for number <- 5..7, do: assert(layers.(id, number) == [5, 6, 7])
+    end
+  end
+
+  test "only the host saying a pull request is in no stack takes its stack away", %{dir: dir} do
+    rules!(dir, [stack_rule()])
+    counted!(late_answer({:ok, "open"}))
+    start_supervised!({Sync, interval: nil})
+    id = thread!("t-stack-kept")
+    {:ok, _} = link(id, 5, "manual")
+    sweeps!(3, [id])
+    shown = pull_requests(id)
+    assert [%{"stack" => %{"layers" => [_, _]}}, %{"stack" => %{"layers" => [_, _]}}] = shown
+
+    # Both pull requests change, so the stack of each is looked up again, by every sweep
+    # until one is answered.
+    counted!(Map.put(late_answer({:ok, "open"}), "title", "Renamed"))
+
+    for answer <- [
+          %{"stderr" => "HTTP 502: Bad Gateway", "exit" => 1},
+          %{"stdout" => %{"message" => "Try again."}},
+          %{"stdout" => [%{"id" => 42, "number" => 1}]}
+        ] do
+      rules!(dir, [Map.put(answer, "args", ["stacks?pull_request="])])
+      asked = length(calls(dir, "stacks?"))
+      sweeps!(1, [id])
+      assert pull_requests(id) == shown
+      assert length(calls(dir, "stacks?")) == asked + 2
+    end
+
+    rules!(dir, [stack_rule(404)])
+    sweeps!(1, [id])
+
+    assert [
+             %{"stack" => nil, "snapshot" => %{"title" => "Renamed"}},
+             %{"stack" => nil, "snapshot" => %{"title" => "Renamed"}}
+           ] = pull_requests(id)
+  end
+
   test "a read that sees a thread's oldest finished link reopened syncs it, though its row leaves it out",
        %{dir: dir} do
     id = many_finished!("t-many")
@@ -2692,7 +2762,7 @@ defmodule HalC2.PullRequestSyncTest do
   defp stack_rule(404),
     do: %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 404: Not Found", "exit" => 1}
 
-  defp stack_rule do
+  defp stack_rule(numbers) do
     %{
       "args" => ["stacks?pull_request="],
       "stdout" => [
@@ -2701,12 +2771,19 @@ defmodule HalC2.PullRequestSyncTest do
           "number" => 1,
           "html_url" => "https://github.com/acme/widgets/stacks/1",
           "base" => "main",
-          "pull_requests" => [
-            %{"number" => 5, "head" => %{"ref" => "feature-5"}, "state" => "open"},
-            %{"number" => 6, "head" => %{"ref" => "feature-6"}, "state" => "open"}
-          ]
+          "pull_requests" =>
+            for(
+              number <- numbers,
+              do: %{
+                "number" => number,
+                "head" => %{"ref" => "feature-#{number}"},
+                "state" => "open"
+              }
+            )
         }
       ]
     }
   end
+
+  defp stack_rule, do: stack_rule([5, 6])
 end
