@@ -25,8 +25,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
   is a subagent's (`ThreadRuntime.subagent_tool?/2`, which refuses it `delegate_task`)
   exactly while the subagent that made it runs, never Claude's own.
 
-  A launch names no model. The first message a subagent sends that names one is what it
-  runs on from then on, whatever its later ones say or leave out.
+  A launch may name the model. If it does not, the first message the subagent sends that
+  names one is what it runs on from then on, whatever its later ones say or leave out. Its
+  thread shows the same, its parent's until one is named. So it is too when the MC was
+  updated from one that did not keep whether a model was still to come (`older_mc/1`).
 
   A subagent's command left open ends as its result says; once the user presses Stop,
   a result marked "user-rejected" ends it interrupted. A subagent that ends after the
@@ -326,7 +328,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
       if fresh == [],
         do: [],
         else: [
-          {2, {:call, __MODULE__, :start_agent, [oneof(fresh)]}},
+          {2, {:call, __MODULE__, :start_agent, [oneof(fresh), launch_model()]}},
           {1, {:call, __MODULE__, :resume_missed, [oneof(fresh)]}}
         ]
     )
@@ -338,6 +340,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
           {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_replies_on, [oneof(running), n, model()]}},
+          {1, {:call, __MODULE__, :older_mc, [oneof(running)]}},
           {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
           {2, {:call, __MODULE__, :agent_opens, [oneof(running), n]}},
           {1, {:call, __MODULE__, :fork_note, [oneof(running)]}}
@@ -391,6 +394,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> frequency()
   end
 
+  defp launch_model, do: oneof([nil, "claude-opus-4-6"])
   defp model, do: oneof(["claude-haiku-4-5", "claude-opus-4-6", "<synthetic>"])
 
   # A diff placed in the file, of a new file, none (a subagent's), or a refused edit.
@@ -415,7 +419,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def precondition(%{opens: opens, agents: agents}, {:call, _, :open_ends, [id, a, _]}),
     do: match?(%{agent: ^a, status: "running"}, opens[id]) and match?(%{done: false}, agents[a])
 
-  def precondition(%{agents: agents}, {:call, _, name, [a]})
+  def precondition(%{agents: agents}, {:call, _, name, [a | _]})
       when name in [:start_agent, :resume_missed],
       do: not is_map_key(agents, a)
 
@@ -439,6 +443,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
              :agent_streams,
              :agent_runs,
              :agent_replies_on,
+             :older_mc,
              :agent_calls,
              :agent_opens,
              :fork_note
@@ -501,14 +506,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
   defp step(state, {_, _, _, [who, n, how]}, :edits),
     do: %{state | edits: [{n, who, how} | state.edits]}
 
-  defp step(state, {_, _, _, [a]}, name) when name in [:start_agent, :resume_missed],
+  defp step(state, {_, _, _, [a | model]}, name) when name in [:start_agent, :resume_missed],
     do:
       put_in(state.agents[a], %{
         done: false,
         said: [],
         run_said: [],
         commands: 0,
-        model: nil,
+        model: List.first(model),
         status: "running",
         background: false
       })
@@ -686,7 +691,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
              prompt: "Do #{a}",
              said: agent.said,
              commands: agent.commands,
-             model: agent.model,
+             model: {agent.model, agent.model || "claude-sonnet-4-6"},
              status: agent.status,
              opens: opens
            }}
@@ -787,9 +792,12 @@ defmodule HalC2.ClaudeSubagentPropTest do
     says(if who == :parent, do: messages, else: Enum.map(messages, &under(who, &1)))
   end
 
-  def start_agent(a) do
+  # Claude starts a subagent on `model`, or names none.
+  def start_agent(a, model \\ nil) do
+    input = Map.reject(%{"prompt" => "Do #{a}", "model" => model}, &(elem(&1, 1) == nil))
+
     says([
-      assistant("start-#{a}", [tool_use("agent-#{a}", "Agent", %{"prompt" => "Do #{a}"})]),
+      assistant("start-#{a}", [tool_use("agent-#{a}", "Agent", input)]),
       %{
         "type" => "system",
         "subtype" => "task_started",
@@ -986,6 +994,22 @@ defmodule HalC2.ClaudeSubagentPropTest do
     says([under(a, said)])
   end
 
+  # The MC was updated while the subagent ran: what the runtime has of it is an older MC's.
+  def older_mc(a) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+
+    :sys.replace_state(pid, fn runtime ->
+      work =
+        Map.new(runtime.work, fn {tool, work} ->
+          {tool, if(tool == "agent-#{a}", do: Map.delete(work, :model_unknown), else: work)}
+        end)
+
+      %{runtime | work: work}
+    end)
+
+    :ok
+  end
+
   def agent_streams(a, n) do
     says(
       Enum.map(
@@ -1111,7 +1135,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
            prompt: prompt,
            said: Enum.map(said, &elem(&1, 1)),
            commands: Enum.count(child_items, &(&1["type"] == "command_execution")),
-           model: sub["model"],
+           model:
+             {sub["model"],
+              StreamState.get(current(child), "thread")[child]["modelSelection"]["model"]},
            status: sub["status"],
            opens:
              for(

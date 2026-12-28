@@ -6514,8 +6514,14 @@ defmodule HalC2.Codex.ThreadRuntime do
               if(item["reasoningEffort"] in [nil, ""], do: nil, else: item["reasoningEffort"])
           })
 
-        entry = %{sub: sub, done: false, origin_run_id: state.turn.ids.run, mcp_calls: %{}}
-        {thread, if(model, do: entry, else: Map.put(entry, :model_unknown, true))}
+        {thread,
+         %{
+           sub: sub,
+           done: false,
+           origin_run_id: state.turn.ids.run,
+           mcp_calls: %{},
+           model_unknown: model == nil
+         }}
       end
 
     Map.put(state, :subagents, subagents)
@@ -6524,16 +6530,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp spawned(state, _item), do: Map.put_new(state, :subagents, %{})
 
   # Codex can start a subagent before it says which model runs it: the spawn's later
-  # report names it. A report without one leaves what is known.
+  # report names it. A report without one leaves what is known. An entry of an MC from
+  # before `model_unknown` does not say, and its record is asked (`name_model/2`).
   defp named_model(subagents, _receivers, nil), do: subagents
 
   defp named_model(subagents, receivers, model) do
     for thread <- receivers,
-        %{model_unknown: true} = entry <- [subagents[thread]],
+        %{} = entry <- [subagents[thread]],
+        Map.get(entry, :model_unknown, true),
         reduce: subagents do
       subagents ->
-        HalC2.Orchestration.NativeSubagent.reported(entry.sub, %{"model" => model})
-        Map.put(subagents, thread, Map.delete(entry, :model_unknown))
+        HalC2.Orchestration.NativeSubagent.name_model(entry.sub, model)
+        Map.put(subagents, thread, Map.put(entry, :model_unknown, false))
     end
   end
 

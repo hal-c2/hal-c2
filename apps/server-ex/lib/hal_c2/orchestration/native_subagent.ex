@@ -647,6 +647,15 @@ defmodule HalC2.Orchestration.NativeSubagent do
     :ok
   end
 
+  @doc """
+  Records `model`, the first the provider names for the subagent, unless its record has one:
+  the runtime that asks may not know what the launch named, as over an update of the MC.
+  """
+  def name_model(sub, model) do
+    record = HalC2.Streams.read(sub.thread, &StreamState.fetch(&1, "subagent", sub.id))
+    if record["model"] == nil, do: reported(sub, %{"model" => model}), else: :ok
+  end
+
   defp ran(thread, said, offers?) do
     was = thread["modelSelection"] || %{}
     selection = subagent_selection(was, said["model"])

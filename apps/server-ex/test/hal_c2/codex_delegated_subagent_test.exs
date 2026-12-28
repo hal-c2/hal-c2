@@ -89,6 +89,44 @@ defmodule HalC2.CodexDelegatedSubagentTest do
     assert models.() == {"gpt-5.5", "gpt-5.5"}
   end
 
+  # The MC was updated while the subagent ran: what the runtime kept of it does not say
+  # whether its model is still to come (review of hal-c2#4365).
+  test "a subagent of an older MC's takes the model a later report names, unless it has one",
+       %{work: work} do
+    delegated(work)
+    {pid, runtime} = running_turn()
+    native = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+
+    reports = fn event, item ->
+      notify(pid, runtime, "item/#{event}", Map.put(native, "item", item))
+      _ = :sys.get_state(pid)
+    end
+
+    named = Map.merge(collab(), %{"id" => "collab-2", "receiverThreadIds" => ["native-child-2"]})
+    named = Map.merge(named, %{"model" => "gpt-5.4", "agentsStates" => %{}})
+    reports.("started", collab())
+    reports.("started", named)
+
+    :sys.replace_state(pid, fn runtime ->
+      update_in(runtime.subagents, fn subagents ->
+        Map.new(subagents, fn {id, entry} -> {id, Map.delete(entry, :model_unknown)} end)
+      end)
+    end)
+
+    reports.("completed", Map.put(collab(), "model", "gpt-5.5"))
+    reports.("completed", Map.put(named, "model", "gpt-5.5"))
+
+    models =
+      for %{"childThreadId" => child} = subagent <- list(@tid, "subagent"), into: %{} do
+        [thread] = list(child, "thread")
+
+        {subagent["nativeTaskRef"]["nativeId"],
+         {subagent["model"], thread["modelSelection"]["model"]}}
+      end
+
+    assert Map.values(models) |> Enum.sort() == [{"gpt-5.4", "gpt-5.4"}, {"gpt-5.5", "gpt-5.5"}]
+  end
+
   # Codex telling of the subagent's end in a report of its agents' states, between the
   # child's turns: no turn of the child's reports the end, so the runtime does.
   test "a subagent Codex reports ended between a delegated child's turns settles the task",

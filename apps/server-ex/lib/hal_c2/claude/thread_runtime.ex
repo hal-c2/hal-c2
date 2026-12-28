@@ -7156,16 +7156,16 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  # Each reply of a subagent names the model it ran on, which its launch may not have.
+  # Each reply of a subagent names the model it ran on, which its launch may not have. The
+  # work of an MC from before `model_unknown` does not say, and its record is asked.
   defp hear_model(state, parent, model) when is_binary(model) and model != "<synthetic>" do
-    case running_subagent(state, parent) do
-      {tool, %{model_unknown: true, sub: sub} = work} ->
-        instance = Entities.instance(work_ids(state))
-        NativeSubagent.reported(sub, %{"model" => Provider.slug(model, instance)})
-        put_in(state.work[tool], %{work | model_unknown: false})
-
-      _ ->
-        state
+    with {tool, %{sub: sub} = work} <- running_subagent(state, parent),
+         true <- Map.get(work, :model_unknown, true) do
+      instance = Entities.instance(work_ids(state))
+      NativeSubagent.name_model(sub, Provider.slug(model, instance))
+      put_in(state.work[tool], Map.put(work, :model_unknown, false))
+    else
+      _ -> state
     end
   end
 
