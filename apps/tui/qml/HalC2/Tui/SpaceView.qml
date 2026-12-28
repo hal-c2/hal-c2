@@ -51,12 +51,22 @@ Rectangle {
             flexShrink: 0
             height: 1
             color: modelData.selected || modelData.highlighted ? Theme.colors.selectedBg : Theme.colors.bg
-            onMouseDown: Shell.dispatch("space.select", { key: modelData.key })
+            onMouseDown: mouse => Shell.dispatch(mouse.button === 2 ? "space.blockMenuAt" : "space.press", { key: modelData.key })
             Text {
                 wrapMode: "none"
                 truncate: true
                 text: modelData.line
             }
         }
+    }
+
+    Image {
+        objectName: "spaceImage"
+        visible: view.space.image !== null
+        width: view.space.image ? view.space.image.columns : 0
+        height: view.space.image ? view.space.image.rows : 0
+        fit: "fill"
+        protocol: Shell.state.graphics.protocol
+        source: view.space.image ? view.space.image.source : null
     }
 }

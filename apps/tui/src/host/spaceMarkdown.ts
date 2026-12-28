@@ -53,11 +53,10 @@ export function listItems(blocks: ReadonlyArray<SpaceBlock>): Array<SpaceListIte
   });
 }
 
-/** What the MC writes above a block's text, before and after it on its line, and below it. */
+/** What the MC writes above a block's text, before it on its line, and below it. */
 export interface SpaceMarkdownFrame {
   readonly above: string;
   readonly lead: string;
-  readonly tail: string;
   readonly below: string;
 }
 
@@ -69,36 +68,18 @@ const closesFence = (line: string, fence: string) => {
 
 /**
  * What the MC writes around a block's text (`HalC2.Space.Markdown.render/2`), for the kinds
- * a page does not draw yet (#869, #877): a list item's indent and marker, an alert's kind,
- * a divider and a section's end (which have no text), a footnote's label, a section's
- * summary tags and math's fences. The text between stays the block's own.
+ * a page shows that way (#869, #877): a list item's indent and marker, a footnote's label
+ * and math's fences. The text between stays the block's own.
  */
 export function markdownFrame(block: SpaceBlock, item: SpaceListItem | null): SpaceMarkdownFrame {
-  const none = { above: "", lead: "", tail: "", below: "" };
+  const none = { above: "", lead: "", below: "" };
   if (item) {
     const tick = block.kind === "checklist" ? (block.checked ? " [x]" : " [ ]") : "";
     return { ...none, lead: `${" ".repeat(item.indent)}${item.marker}${tick} ` };
   }
   switch (block.kind) {
-    case "callout":
-      return block.alert ? { ...none, above: `[!${block.alert.toUpperCase()}]` } : none;
-    case "divider":
-      return { ...none, lead: block.marker ?? "---" };
     case "footnote":
       return { ...none, lead: `[^${block.label ?? ""}]: ` };
-    case "details": {
-      // The opening as the page wrote it, `<details>` then `<summary>` on its own line or both on one.
-      const opening = block.marker ?? "<details>\n<summary>";
-      const newline = opening.lastIndexOf("\n");
-      return {
-        ...none,
-        above: opening.slice(0, Math.max(newline, 0)),
-        lead: opening.slice(newline + 1),
-        tail: "</summary>",
-      };
-    }
-    case "details_end":
-      return { ...none, lead: "</details>" };
     case "code": {
       if (block.language !== "math") return none;
       const lines = block.text === "" ? [] : block.text.split("\n");
