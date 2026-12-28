@@ -9,6 +9,11 @@ defmodule HalC2.Orchestration.SecretRequests do
   A card is a question like any other to a client that knows nothing of secrets, and
   closes with its turn. Asking again for the same thing joins the open card, or gives the
   file already saved while it is there.
+
+  The user may answer with a secret provider reference (`HalC2.SecretProviders`) in place
+  of the value: the MC reads it once (`HalC2.SecretResolver.read_once/1`) and the file
+  keeps what it read, as it keeps a typed value. A reference that cannot be read leaves
+  the card open, with the reason, to unlock the provider and try again or type the value.
   """
 
   require Logger
@@ -257,22 +262,51 @@ defmodule HalC2.Orchestration.SecretRequests do
       Enum.any?(command["attachmentsByQuestionId"] || %{}, &(elem(&1, 1) != [])) or
         command["context"] != nil
 
-    case command["answers"] do
-      _ when attached ->
-        {:error, "A secret card takes only the value, without files or comments."}
+    if attached,
+      do: {:error, "A secret card takes only the value, without files or comments."},
+      else: answered(given(command["answers"]))
+  end
 
-      %{@question => typed} when is_binary(typed) ->
-        sized(typed)
+  # The shapes a client sends one answer in; `nil` for anything else.
+  defp given(%{@question => %{"answers" => [one]}}), do: one
+  defp given(%{@question => [one]}), do: one
+  defp given(%{@question => one}), do: one
+  defp given(_answers), do: nil
 
-      %{@question => [typed]} when is_binary(typed) ->
-        sized(typed)
+  defp answered(typed) when is_binary(typed), do: sized(typed)
 
-      %{@question => %{"answers" => [typed]}} when is_binary(typed) ->
-        sized(typed)
+  defp answered(%{} = answer) do
+    if HalC2.SecretProviders.reference?(answer),
+      do: resolved(answer),
+      else: {:error, "Enter the value first."}
+  end
 
-      _ ->
-        {:error, "Enter the value first."}
+  defp answered(_answer), do: {:error, "Enter the value first."}
+
+  # A user who keeps the secret in a secret provider answers with its reference. It is
+  # read here, once, and what it holds goes to the private file as a typed value does:
+  # nothing else keeps it, and a read that fails leaves the card open to try again.
+  defp resolved(reference) do
+    settings = HalC2.Settings.settings() || %{}
+
+    case HalC2.SecretProviders.reference_issue(settings, reference) do
+      nil ->
+        case HalC2.SecretResolver.read_once(reference) do
+          {:ok, value} -> sized(value)
+          {:error, _reason} -> {:error, unread(settings, reference)}
+        end
+
+      issue ->
+        {:error, issue}
     end
+  end
+
+  # Unlike a provider's own reference, a card's can be answered by hand instead.
+  defp unread(settings, reference) do
+    label = HalC2.SecretProviders.label(settings, reference["provider"])
+
+    "The secret could not be read from \"#{label}\". Unlock it in Settings and try " <>
+      "again, or enter the value."
   end
 
   defp sized(typed) do

@@ -8,7 +8,7 @@ defmodule HalC2.RequestSecretTest do
 
   alias HalC2.{Orchestration, SecretFiles, StreamState, Streams}
   alias HalC2.Orchestration.{Entities, TurnWriter}
-  alias HalC2.Test.{Env, KeptValues, Wait}
+  alias HalC2.Test.{Env, FakeOp, KeptValues, Wait}
 
   @moduletag :tmp_dir
   @project "project-secrets"
@@ -176,7 +176,60 @@ defmodule HalC2.RequestSecretTest do
     end
   end
 
-  defp kept(dir, value), do: KeptValues.places(dir, value, [SecretFiles.root()])
+  defp kept(dir, value, except \\ []),
+    do: KeptValues.places(dir, value, [SecretFiles.root() | except])
+
+  @work %{
+    "kind" => "one_password",
+    "label" => "Work",
+    "config" => %{"account" => "team.1password.com"}
+  }
+
+  test "a reference is read once into the file, and one that cannot be read keeps the card",
+       %{dir: dir} do
+    op = FakeOp.install(Path.join(dir, "op"))
+    FakeOp.hold(op, "op://v/forge/token", "sesame-vault")
+    HalC2.Settings.update(&Map.put(&1, "secretProviders", %{"work" => @work}))
+    assert HalC2.Settings.settings()["secretProviders"]["work"]["label"] == "Work"
+    # Running, so that what it holds after the answer is the resolver's own doing.
+    start_supervised!(HalC2.SecretResolver)
+    reference = %{"provider" => "work", "reference" => "op://v/forge/token"}
+
+    log =
+      capture_log(fn ->
+        call = asking()
+        request = card()
+        FakeOp.lock(op)
+
+        assert {:error, message} = respond(request, %{"secret" => reference})
+        assert message =~ ~s(could not be read from "Work")
+        assert message =~ "or enter the value"
+
+        # References no provider of this MC can read, and one that is not a reference.
+        for bad <- [
+              %{"provider" => "gone", "reference" => "op://v/forge/token"},
+              %{"provider" => "work", "reference" => "sesame-not-a-reference"},
+              %{"provider" => "work"}
+            ] do
+          assert {:error, refusal} = respond(request, %{"secret" => bad})
+          refute refusal =~ "sesame"
+        end
+
+        # The card is the one that was open all along, and nothing was saved.
+        assert files() == []
+        assert card()["id"] == request["id"]
+
+        FakeOp.unlock(op)
+        assert {:ok, _} = respond(request, %{"secret" => reference})
+        assert {:ok, %{"path" => path}} = Task.await(call, Wait.ms())
+        assert File.read!(path) == "sesame-vault"
+        # Read for the card alone: the resolver holds nothing of it.
+        assert HalC2.SecretResolver.status(reference) == :unknown
+      end)
+
+    refute log =~ "sesame"
+    assert kept(dir, "sesame", [op]) == []
+  end
 
   test "the answer goes to a private file, and the agent gets its path only", %{dir: dir} do
     value = " ghp_kept-nowhere \"1\" "

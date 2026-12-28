@@ -831,7 +831,7 @@ Feature: The HAL-C2 MCP server agents receive
     And the agent gets only its one-use reference
 
   # Upstream #31670: a retry after unlocking reads the reference again without a Settings refresh.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A secret card answered with a reference that cannot be read stays open
     Given an agent asks for a secret
     When the user answers the card with a reference that "Work" cannot read

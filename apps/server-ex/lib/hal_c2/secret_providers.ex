@@ -117,6 +117,32 @@ defmodule HalC2.SecretProviders do
   end
 
   @doc """
+  Why `reference` cannot be read as written, or nil when it can: it is not a reference,
+  its provider is gone or of a kind this MC cannot read, or the reference is not one
+  that kind takes. For a reference the user gives outside settings, which `validate/1`
+  never sees (a secret card answered with one, `HalC2.Orchestration.SecretRequests`).
+  """
+  @spec reference_issue(map, term) :: String.t() | nil
+  def reference_issue(settings, reference) do
+    providers = map(settings["secretProviders"])
+
+    cond do
+      not reference?(reference) ->
+        "A secret reference needs the provider to read it from and the reference itself."
+
+      error = reference_error(providers, reference) ->
+        error
+
+      source(settings, reference) == nil ->
+        "The secret provider \"#{label(settings, reference["provider"])}\" is of a kind " <>
+          "this MC cannot read."
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
   What `reference` is read with: its provider's kind and config, or nil when the
   provider is gone or of a kind this MC cannot read.
   """

@@ -30,6 +30,25 @@ defmodule HalC2.SecretProvidersTest do
              [{"ag", @ref}, {"claudeAgent", @ref}, {"opencode", @ref}]
   end
 
+  test "a reference given outside settings says why it cannot be read" do
+    settings = %{"secretProviders" => %{"work" => @work, "vault" => @vault}}
+
+    assert SecretProviders.reference_issue(settings, @ref) == nil
+
+    for {reference, reason} <- [
+          {%{"provider" => "gone", "reference" => "op://vault/item/field"},
+           "No secret provider \"gone\""},
+          {%{"provider" => "work", "reference" => "vault/item/field"},
+           "Use a 1Password reference"},
+          {%{"provider" => "vault", "reference" => "secret/data/item"},
+           "is of a kind this MC cannot read"},
+          {%{"provider" => "work"}, "needs the provider to read it from"},
+          {"op://vault/item/field", "needs the provider to read it from"}
+        ] do
+      assert SecretProviders.reference_issue(settings, reference) =~ reason
+    end
+  end
+
   test "a plugin's references are its own, read while it is on" do
     settings = %{
       "plugins" => %{
