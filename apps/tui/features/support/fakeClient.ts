@@ -593,6 +593,10 @@ export function fakeClient({
     getFullThreadDiff,
     getCommandOutput,
     createProject,
+    createNewProject: async (name: string) => ({
+      projectId: "p-new" as never,
+      workspaceRoot: `/projects/${name}`,
+    }),
     createThread,
     listEntries,
     readFile,

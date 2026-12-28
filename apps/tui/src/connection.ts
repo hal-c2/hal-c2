@@ -22,6 +22,7 @@ import {
   type ProjectId,
   ProjectId as ProjectIdSchema,
   type ProjectCloneSnapshot,
+  type ProjectCreateNewResult,
   type ProjectEntry,
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
@@ -601,6 +602,17 @@ const isMissingFile = (error: unknown): boolean =>
   "message" in error &&
   /: (enoent|enotdir)$/.test(String(error.message));
 
+/** What adding a project asks of the machine it is added on. */
+export type ProjectAdder = Pick<
+  TuiClient,
+  | "browseFilesystem"
+  | "discoverSourceControl"
+  | "lookupRepository"
+  | "cloneRepository"
+  | "createProject"
+  | "createNewProject"
+>;
+
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
   /** Live connection phase (emits the current one first). Returns an unsubscribe fn. */
@@ -712,6 +724,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
+  /** Start a project from just its name, in a new folder the MC makes. */
+  readonly createNewProject: (name: string) => Promise<ProjectCreateNewResult>;
+  /**
+   * Where a project is added on the machine `environmentId` of a cluster, naming what it adds
+   * as the merged list does. Absent on a client of one MC, which adds them itself.
+   */
+  readonly onMachine?: (environmentId: string) => ProjectAdder;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
   readonly implementPlan: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode">,
@@ -1311,6 +1330,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           });
           return projectId;
         }),
+      ),
+
+    createNewProject: (name) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsCreateNew, { name: TrimmedNonEmptyString.make(name) }),
       ),
 
     implementPlan: (thread, planId) =>

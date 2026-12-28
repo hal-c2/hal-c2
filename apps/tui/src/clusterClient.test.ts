@@ -128,6 +128,18 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`terminalOpen ${input.threadId}`);
       return Promise.resolve();
     },
+    createProject: (workspaceRoot: string) => {
+      calls.push(`createProject ${workspaceRoot}`);
+      return Promise.resolve("p-new");
+    },
+    createNewProject: (name: string) => {
+      calls.push(`createNewProject ${name}`);
+      return Promise.resolve({ projectId: "p-new", workspaceRoot: `/projects/${name}` });
+    },
+    browseFilesystem: (partialPath: string) => {
+      calls.push(`browseFilesystem ${partialPath}`);
+      return Promise.resolve({ parentPath: partialPath, entries: [] });
+    },
     publishRepository: (input: { readonly cwd: string }) => {
       calls.push(`publishRepository ${input.cwd}`);
       return Promise.resolve({});
@@ -222,7 +234,7 @@ async function clustered() {
 }
 
 const NAMES_ITS_MACHINE = "takes the environment it is for, this machine's when none is named";
-const ADDS_HERE = "a project is added on this machine";
+const ADDS_HERE = "a project is added on this machine, or through onMachine on another";
 const PAIRED_MC = "is about the MC this client is paired with, not a thread or project";
 
 /**
@@ -243,6 +255,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   lookupRepository: ADDS_HERE,
   cloneRepository: ADDS_HERE,
   createProject: ADDS_HERE,
+  createNewProject: ADDS_HERE,
   subscribeConnection: PAIRED_MC,
   subscribeCluster: PAIRED_MC,
   clusterInvite: PAIRED_MC,
@@ -916,6 +929,37 @@ describe("makeClusterClient", () => {
 
     expect(rows(last())).toEqual(["alpha@laptop"]);
     expect(desktop.calls).toEqual(["dispose"]);
+  });
+
+  it("Given a project added on another member, then that machine is asked and its answer is named as the list names it", async () => {
+    const { laptop, desktop, client, setStatus } = await clustered();
+    laptop.calls.length = 0;
+    desktop.calls.length = 0;
+
+    const there = client.onMachine!("env-desktop");
+    await there.browseFilesystem("~/");
+    expect(await there.createProject("/work/api")).toBe("env-desktop:p-new" as never);
+    expect(await there.createNewProject("notes")).toMatchObject({
+      projectId: "env-desktop:p-new",
+      workspaceRoot: "/projects/notes",
+    });
+    expect(desktop.calls).toEqual([
+      "browseFilesystem ~/",
+      "createProject /work/api",
+      "createNewProject notes",
+    ]);
+    expect(laptop.calls).toEqual([]);
+
+    // This machine's own projects go by their own ids.
+    expect(await client.onMachine!("env-laptop").createProject("/work/web")).toBe("p-new" as never);
+    expect(laptop.calls).toEqual(["createProject /work/web"]);
+
+    // One that left meanwhile refuses, rather than adding the project here.
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    await expect(client.onMachine!("env-desktop").createProject("/work/api")).rejects.toThrow(
+      "desktop has left the cluster.",
+    );
   });
 
   it("Given a member that was renamed, when the cluster is read again, then its rows carry the new name", async () => {
