@@ -51,7 +51,6 @@ Popup {
 
     objectName: "mobileMenu"
     modal: true
-    // With the keyboard's focus, the system's back closes it.
     focus: true
     x: (parent.width - width) / 2
     y: parent.height - height
@@ -69,6 +68,12 @@ Popup {
     contentItem: ListView {
         implicitHeight: contentHeight
         clip: true
+        focus: true
+        // Escape closes a popup by itself; the system's back does not.
+        Keys.onBackPressed: event => {
+            event.accepted = true;
+            sheet.close();
+        }
         boundsBehavior: Flickable.StopAtBounds
         model: sheet.rows
 

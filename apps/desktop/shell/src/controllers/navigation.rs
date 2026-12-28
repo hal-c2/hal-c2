@@ -41,6 +41,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use ljos::prelude::Engine;
 use serde_json::json;
@@ -156,6 +157,8 @@ impl Route {
     }
 }
 
+type Hook = Rc<dyn Fn(&Engine)>;
+
 pub struct Navigation {
     bridge: Bridge,
     me: Me<Self>,
@@ -195,6 +198,9 @@ pub struct Navigation {
     window_project: String,
     /// Bumped to bring the open window to the front.
     window_raise: u64,
+    /// Told when the open thread was deleted elsewhere and home took its
+    /// place.
+    thread_gone: Vec<Hook>,
 }
 
 impl Controller for Navigation {
@@ -235,6 +241,7 @@ impl Controller for Navigation {
             window: None,
             window_project: String::new(),
             window_raise: 0,
+            thread_gone: Vec::new(),
         }
     }
 
@@ -709,7 +716,19 @@ impl Navigation {
         if !self.thread_seen || parking {
             return;
         }
+        let deleted = thread_gone(engine, &key);
         self.replace(engine, Route::Home);
+        if deleted {
+            for f in self.thread_gone.clone() {
+                self.bridge.defer(engine, move |engine| f(engine));
+            }
+        }
+    }
+
+    /// Runs `f` when the open thread is deleted elsewhere, which leaves it
+    /// for home.
+    pub fn on_thread_gone(&mut self, f: impl Fn(&Engine) + 'static) {
+        self.thread_gone.push(Rc::new(f));
     }
 
     /// The places the palette offers; they have no default keys.

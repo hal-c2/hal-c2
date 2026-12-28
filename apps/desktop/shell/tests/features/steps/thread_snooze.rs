@@ -26,38 +26,13 @@ fn scene(world: &mut World) -> &mut ThreadScene {
     world.part::<ThreadScene>()
 }
 
+/// The thread the scenario's last step was about, empty when none was.
+pub(super) fn subject(world: &mut World) -> String {
+    scene(world).subject.clone()
+}
+
 fn iso(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn notice(world: &World) -> Value {
-    world.state("threadNotice")
-}
-
-/// Opens the thread, so the shell publishes its notice.
-fn open_thread(world: &mut World, key: &str) -> Outcome {
-    world.dispatch("thread.open", json!({"key": key}))?;
-    world.sync()
-}
-
-/// Waits for the open thread's notice to be `key`'s, of `kind`.
-fn wait_for_notice(world: &mut World, key: &str, kind: &str) -> Outcome {
-    let wanted = (key.to_owned(), kind.to_owned());
-    let said = wanted.clone();
-    world.wait_for_with(
-        move |w| {
-            let now = notice(w);
-            text(&now["threadKey"]) == wanted.0 && text(&now["kind"]) == wanted.1
-        },
-        move |w| {
-            format!(
-                "{}'s {} notice; the thread says {}",
-                said.0,
-                said.1,
-                show(&notice(w))
-            )
-        },
-    )
 }
 
 fn row_of(world: &World, key: &str) -> Option<Value> {
@@ -93,11 +68,7 @@ fn active_titles(world: &World) -> Vec<String> {
 /// The next time it is `hour:minute` on the day named `day`, in the
 /// scenarios' zone (UTC, as World pins the sidebar's).
 fn next_on(world: &World, day: &str, hour: &str, minute: &str) -> Outcome<DateTime<Utc>> {
-    on_day(world.now(), day, hour, minute)
-}
-
-/// The first `day` at `hour`:`minute` after `now`.
-fn on_day(now: DateTime<Utc>, day: &str, hour: &str, minute: &str) -> Outcome<DateTime<Utc>> {
+    let now = world.now();
     let time = NaiveTime::from_hms_opt(hour.parse().unwrap_or(99), minute.parse().unwrap_or(99), 0);
     let Some(time) = time else {
         fail!("{hour}:{minute} is not a time of day");
@@ -628,100 +599,6 @@ pub fn register(steps: &mut Steps) {
                 set_run(row, "completed", ended);
                 row.insert("latestRunCompletedAt".into(), json!(iso(ended)));
             })
-        },
-    );
-    // The open thread's own notice: the way out of a snooze for someone who
-    // opened the thread instead of its row.
-    steps.step(
-        &format!("the user has opened {Q}, which is snoozed until tomorrow"),
-        |world, c, _| {
-            let key = key_of(world, &c[0])?;
-            scene(world).subject = key.clone();
-            super::thread_list::snooze_until_tomorrow(world, &c[0])?;
-            open_thread(world, &key)
-        },
-    );
-    steps.step(
-        &format!("the user has opened {Q}, which is snoozed until (\\w+day) (\\d+):(\\d+)"),
-        |world, c, _| {
-            let key = key_of(world, &c[0])?;
-            scene(world).subject = key.clone();
-            let until = iso(next_on(world, &c[1], &c[2], &c[3])?);
-            let at = iso(world.now() - Duration::seconds(60));
-            update_row(world, id_in(&key), |row| {
-                row.insert("snoozedUntil".into(), json!(until));
-                row.insert("snoozedAt".into(), json!(at));
-            })?;
-            open_thread(world, &key)
-        },
-    );
-    steps.step(
-        &format!("the thread says {Q} and that sending a message wakes it"),
-        |world, c, _| {
-            let key = text(&world.state("route")["threadKey"]);
-            wait_for_notice(world, &key, "snoozed")?;
-            let now = notice(world);
-            expect!(
-                text(&now["title"]) == c[0]
-                    && text(&now["description"]) == "Send a message to wake it"
-                    && text(&now["actionLabel"]) == "Wake now",
-                "the thread says {}",
-                show(&now)
-            );
-            // The brick draws it: the notice the user reads, not only its state.
-            super::run_notice::notice_says(world, &c[0])?;
-            Ok(())
-        },
-    );
-    steps.step(
-        // The snooze was set to this very moment, so it is no longer after
-        // now: the day's time at or after the moment before it.
-        "it is (\\w+day) (\\d+):(\\d+)",
-        |world, c, _| {
-            let at = on_day(world.now() - Duration::milliseconds(1), &c[0], &c[1], &c[2])?;
-            world.set_time(at);
-            world.sync()
-        },
-    );
-    steps.step(
-        &format!("the thread says {Q} instead of {Q}"),
-        |world, c, _| {
-            let key = text(&world.state("route")["threadKey"]);
-            wait_for_notice(world, &key, "woke")?;
-            let now = notice(world);
-            expect!(
-                text(&now["title"]) == c[0]
-                    && text(&now["description"]) == "Send a message to continue",
-                "the thread says {}",
-                show(&now)
-            );
-            super::run_notice::notice_says(world, &c[0])?;
-            Ok(())
-        },
-    );
-    steps.step("the environment rejects the wake", |world, _, _| {
-        world.mc.refusals.insert(
-            "thread.unsnooze".into(),
-            "The thread cannot be woken".into(),
-        );
-        Ok(())
-    });
-    steps.step(
-        &format!("{Q} (?:stays snoozed|stays in Snoozed|is still snoozed)"),
-        |world, c, _| {
-            world.sync()?;
-            // A rename leaves the thread under a new title while the
-            // scenario still names it by the one it was given.
-            let found = key_of(world, &c[0]);
-            let subject = scene(world).subject.clone();
-            let key = match found {
-                Ok(key) => key,
-                Err(failure) if subject.is_empty() => return Err(failure),
-                Err(_) => subject,
-            };
-            let section = section_of(world, &key);
-            expect!(section == "snoozed", "{} is in \"{section}\"", c[0]);
-            Ok(())
         },
     );
 

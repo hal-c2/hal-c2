@@ -16,12 +16,14 @@ mod composer_phone;
 mod connection;
 mod files;
 mod flows;
+mod gestures;
 mod git;
 mod home;
 pub mod maintenance;
 pub mod notifications;
 mod offline;
 pub mod pairing;
+mod pending_thread;
 mod project;
 mod project_settings;
 mod pull_requests;
@@ -41,6 +43,7 @@ mod thread_menu_list;
 mod thread_menu_touch;
 mod thread_pin;
 mod thread_snooze;
+mod thread_status;
 mod thread_titles;
 mod timeline;
 mod usage;
@@ -65,6 +68,7 @@ pub fn register(steps: &mut Steps) {
     approvals::register(steps);
     files::register(steps);
     flows::register(steps);
+    gestures::register(steps);
     git::register(steps);
     pairing::register(steps);
     notifications::register(steps);
@@ -98,6 +102,8 @@ pub fn register(steps: &mut Steps) {
     thread_menu_list::register(steps);
     thread_pin::register(steps);
     thread_snooze::register(steps);
+    pending_thread::register(steps);
+    thread_status::register(steps);
     thread_titles::register(steps);
 }
 

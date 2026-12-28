@@ -28,7 +28,7 @@ Feature: Touch gestures on a phone
   Background:
     Given the phone is paired with an environment that supports settling threads
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario Outline: Swiping a thread offers the action that fits its state
     Given a thread is <state>
     When the user swipes the thread to reveal its actions
@@ -41,32 +41,32 @@ Feature: Touch gestures on a phone
       | settled  | Un-settle |
       | snoozed  | Wake      |
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A full swipe commits the main action
     Given a thread is active
     When the user swipes the thread all the way across
     Then the thread is settled
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A full swipe on a settled thread un-settles it
     Given a thread is settled
     When the user swipes the thread all the way across
     Then the thread is active again
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A full swipe on a snoozed thread wakes it
     Given a thread is snoozed until tomorrow
     When the user swipes the thread all the way across
     Then the thread is no longer snoozed
 
-  @backlog @mobile
+  @mobile
   Scenario: An environment without settling offers archive instead
     Given the environment predates settling threads
     When the user swipes an active thread to reveal its actions
     Then the main action offered is "Archive"
 
   # Upstream #21401: the row menu offers Archive on every environment, settling or not.
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Every thread's menu offers Archive
     Given the environment can settle threads
     When the user opens the menu of an active thread
@@ -74,7 +74,7 @@ Feature: Touch gestures on a phone
     When the user chooses "Archive"
     Then the thread is archived
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: Snoozing by swipe offers preset times
     Given a thread is active
     When the user swipes the thread and chooses to snooze it until <preset>
@@ -122,20 +122,20 @@ Feature: Touch gestures on a phone
     Then the thread is not snoozed
     And the user is told to choose a date and time in the future
 
-  @backlog @mobile
+  @mobile
   Scenario: Backing out of the snooze choice leaves the thread alone
     Given a thread is active
     When the user swipes the thread to snooze it but dismisses the choice
     Then the thread is still active
 
-  @backlog @mobile
+  @mobile
   Scenario: A swiped row that the environment rejects comes back
     Given the environment will reject settling the thread
     When the user swipes the thread all the way across
     Then the thread returns to its place in the list
     And the user is told the action failed
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Archiving is refused while the agent is working
     Given the environment predates settling threads
     And a thread has a turn running
@@ -143,7 +143,7 @@ Feature: Touch gestures on a phone
     Then the thread is not archived
     And the user is told to wait for the agent or stop it first
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Swipes do not trigger while the list is scrolling
     Given the user is scrolling the thread list
     When the user's finger moves sideways over a thread
@@ -155,7 +155,7 @@ Feature: Touch gestures on a phone
     When the user swipes sideways with two fingers over a thread
     Then the thread's actions are revealed
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario Outline: Long pressing a thread offers its actions
     Given a thread is <state>
     When the user long presses the thread
@@ -171,12 +171,16 @@ Feature: Touch gestures on a phone
       | active  | Regenerate title           |
       | active  | Copy thread ID             |
       | active  | New thread on branch       |
-      | active  | Arrange threads            |
       | active  | Delete                     |
       | settled | Un-settle                  |
       | snoozed | Wake thread                |
 
-  @backlog @mobile @priority-high
+    @backlog
+    Examples: Actions the phone does not have yet
+      | state   | action                     |
+      | active  | Arrange threads            |
+
+  @mobile @priority-high
   Scenario: Deleting from the long-press menu asks first
     When the user chooses to delete a thread from its long-press menu
     Then the user is asked to confirm
@@ -272,14 +276,14 @@ Feature: Touch gestures on a phone
     Then the thread's row and the dragged copy of it show both lines of its title
     And an arrangement under way is let go if the text size changes
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Long pressing an archived thread offers to unarchive or delete it
     Given the user is looking at archived threads
     When the user long presses an archived thread
     Then the user is offered to unarchive it
     And the user is offered to delete it
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Swiping from the edge goes back to the previous screen
     Given the user opened a thread from the home screen
     When the user swipes from the leading edge of the screen
@@ -333,14 +337,14 @@ Feature: Touch gestures on a phone
     Then the thread is not snoozed
     And the user is told to choose another time
 
-  @backlog @mobile
+  @mobile
   Scenario: An environment without settling offers archive in the long-press menu
     Given the environment predates settling threads
     When the user long presses an active thread
     Then the user is offered to "Archive"
     And the user is not offered to "Settle" or "Snooze"
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: The long-press menu of a settled thread leaves out the moves that do not apply
     Given a thread is <state>
     When the user long presses the thread
@@ -436,7 +440,7 @@ Feature: Touch gestures on a phone
     And zooming back to fit lets the user scroll the conversation again
 
   # Upstream #37011: diagonal thread-row swipes open on Android instead of scrolling the list.
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A diagonal swipe opens thread actions on Android
     Given the Android thread list is at rest
     When the user swipes a thread sideways with some upward drift

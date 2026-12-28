@@ -4321,6 +4321,7 @@ threads/snooze.feature: A snoozed thread whose failed run has no finish time sta
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
+threads/snooze.feature: A thread that woke says so in the conversation until dismissed
 threads/snooze.feature: A thread with a running agent can be snoozed
 threads/snooze.feature: A wake that fails is reported
 threads/snooze.feature: An open snoozed thread says it woke when its wake time comes
@@ -4329,6 +4330,7 @@ threads/snooze.feature: Dismissing the woke marker
 threads/snooze.feature: No more than eight snooze options can be added
 threads/snooze.feature: On Sunday "next week" and "tomorrow" are the same choice
 threads/snooze.feature: Opening a woken thread clears its woke marker
+threads/snooze.feature: Sending a message clears the woke notice
 threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]

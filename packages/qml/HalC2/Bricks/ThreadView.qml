@@ -29,6 +29,8 @@ Item {
     // For a layout that says itself how many subagents work, and one with no Agents tab to open.
     property bool agentsCounted: false
     property bool hasAgentsTab: true
+    // The notice under the conversation in a word or two, for a narrow layout.
+    property alias briefNotice: settledNotice.brief
     readonly property var route: Shell.state.route ?? null
     readonly property bool draft: route !== null && route.kind === "draft"
     // The user scrolled a thread's conversation away from its latest output (the composer rests then).
@@ -160,7 +162,7 @@ Item {
             spacing: 12
             Label {
                 Layout.fillWidth: true
-                text: qsTr("This thread's MC cannot be reached: %1").arg(view.model ? view.model.problem : "")
+                text: qsTr("This conversation could not be loaded: %1").arg(view.model ? view.model.problem : "")
                 color: Theme.palette.color("text", "#e4e4e7")
                 font.family: view.uiFamily
                 font.pixelSize: Theme.type.body.size

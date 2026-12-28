@@ -3,8 +3,7 @@
 //! expand and collapse, and changing threads (port of mobile-qt's
 //! tst_NoticeStackProp). One notice is in front at a time, most pressing
 //! first: the thread's error, a usage limit, what its provider says, the
-//! answer to "/usage-limits", background work, then what the thread
-//! itself is: settled, snoozed, or woken from a snooze.
+//! answer to "/usage-limits", background work, then a settled thread.
 //! Asking for the others only holds while there are others; going to
 //! another thread, whose controllers show nothing, collapses the stack and
 //! empties it.
@@ -50,8 +49,7 @@ impl Model {
         }
         match self.notice {
             1 => order.push("activity"),
-            // The thread's own state, whichever it is, takes one slot.
-            2 | 3 | 4 => order.push("settled"),
+            2..=4 => order.push("settled"),
             _ => {}
         }
         order
@@ -109,16 +107,6 @@ fn hub() -> Hub {
     hub
 }
 
-/// The `threadNotice` kind the model's `notice` stands for.
-fn kind(notice: u8) -> &'static str {
-    match notice {
-        1 => "background",
-        2 => "settled",
-        3 => "snoozed",
-        _ => "woke",
-    }
-}
-
 fn show(hub: &Hub, key: &str, on: bool, value: Json) {
     Bridge::of(&hub.engine).publish(&hub.engine, key, if on { value } else { Json::Null });
 }
@@ -166,12 +154,11 @@ proptest! {
                             on,
                             json!({"usageLimits": {"accounts": []}}),
                         ),
-                        _ => show(
-                            &hub,
-                            "threadNotice",
-                            on && notice > 0,
-                            json!({"kind": kind(notice)}),
-                        ),
+                        _ => {
+                            let kinds = ["", "background", "settled", "snoozed", "woke"];
+                            let kind = kinds[usize::from(notice)];
+                            show(&hub, "threadNotice", on && notice > 0, json!({"kind": kind}));
+                        }
                     }
                 }
                 Op::Expand => {

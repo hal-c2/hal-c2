@@ -418,7 +418,7 @@ Feature: Snoozing threads
     Then the user is told "Failed to wake thread" with the reason
     And "Refactor cart" stays snoozed
 
-  @backlog @desktop
+  @desktop
   Scenario: A thread that woke says so in the conversation until dismissed
     Given "Refactor cart" woke from a snooze and the user has not seen it since
     When the user is shown "Refactor cart"
@@ -426,7 +426,7 @@ Feature: Snoozing threads
     When the user dismisses that notice
     Then "Refactor cart" is no longer marked as woke in the thread list either
 
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Sending a message clears the woke notice
     Given "Refactor cart" says it woke from a snooze
     When the user sends a message in "Refactor cart"
