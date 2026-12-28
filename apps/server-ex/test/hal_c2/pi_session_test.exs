@@ -8,6 +8,7 @@ defmodule HalC2.PiSessionTest do
   alias HalC2.{Orchestration, Pi, StreamState}
   alias HalC2.Orchestration.Recovery
   alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
+  alias HalC2.Test.Env
 
   @moduletag :tmp_dir
   @fake_pi Path.expand("../support/fake_pi_rpc.py", __DIR__)
@@ -102,7 +103,8 @@ defmodule HalC2.PiSessionTest do
       thread_id = create_thread(work)
       {:ok, _} = dispatch(thread_id, "m1", "spin", %{"type" => "queue_after_active"})
       await(thread_id, &(shown(&1) == ["Frame 200"]))
-      assert writes(thread_id) <= 5
+      # Two hundred of them, and the log has each write that was made.
+      assert writes(thread_id) in 1..5
     end
 
     test "a status is no activity of the thread", %{work: work} do
@@ -133,6 +135,47 @@ defmodule HalC2.PiSessionTest do
       assert %{statuses: [], conn: nil} = :sys.get_state(runtime)
       send(runtime, :extension_statuses)
       assert %{status_due: false} = :sys.get_state(runtime)
+      assert shown(state(thread_id)) == []
+    end
+
+    test "a Pi still stopping leaves the statuses of the next one", %{work: work} do
+      thread_id = create_thread(work)
+      {:ok, _} = dispatch(thread_id, "m1", "hello", %{"type" => "queue_after_active"})
+      await(thread_id, &completed?/1)
+      emit(thread_id, "plan", "Planning")
+      await(thread_id, &(shown(&1) == ["Planning"]))
+
+      stopped = release_slowly(thread_id)
+      assert shown(state(thread_id)) == []
+      {:ok, _} = dispatch(thread_id, "m2", "again", %{"type" => "queue_after_active"})
+
+      await(
+        thread_id,
+        &(Enum.map(runs(&1), fn run -> run["status"] end) == ~w(completed completed))
+      )
+
+      emit(thread_id, "plan", "Next")
+      await(thread_id, &(shown(&1) == ["Next"]))
+      stopped.()
+      assert shown(state(thread_id)) == ["Next"]
+    end
+
+    test "a Pi too busy to be let go keeps its statuses, and changes them", %{work: work} do
+      thread_id = create_thread(work)
+      {:ok, _} = dispatch(thread_id, "m1", "hello", %{"type" => "queue_after_active"})
+      await(thread_id, &completed?/1)
+      emit(thread_id, "plan", "Planning")
+      await(thread_id, &(shown(&1) == ["Planning"]))
+
+      # Pi says it works on something no turn shows, which only the runtime learns of.
+      :sys.replace_state(runtime(thread_id), &%{&1 | compacting: true})
+      assert :busy = Orchestration.release_session(thread_id)
+      assert shown(state(thread_id)) == ["Planning"]
+      emit(thread_id, "plan", "Compacted")
+      await(thread_id, &(shown(&1) == ["Compacted"]))
+
+      :sys.replace_state(runtime(thread_id), &%{&1 | compacting: false})
+      assert :ok = Orchestration.release_session(thread_id)
       assert shown(state(thread_id)) == []
     end
 
@@ -168,6 +211,52 @@ defmodule HalC2.PiSessionTest do
       emit(thread_id, "plan", "Planning")
       await(thread_id, &(shown(&1) == ["Planning"]))
     end
+  end
+
+  # The copy is made by a Pi of its own, in the folder the thread moved to.
+  test "a moved thread's session is copied with no more trust than its project has",
+       %{tmp_dir: dir} = context do
+    %{work: work} = thread_setup(context)
+    Env.put_system("FAKE_SESSIONS", "1")
+    Env.put_system("PI_CODING_AGENT_DIR", Path.join(dir, "pi-agent"))
+    project = %{"id" => "project-1", "workspaceRoot" => work, "trusted" => false}
+
+    {:ok, _} =
+      HalC2.Streams.commit("project-1", :project, [{"project", "project-1", %{"s" => project}}])
+
+    {:ok, _} = HalC2.Settings.update(&put_in(&1, ["providers", "pi", "launchArgs"], "--approve"))
+
+    thread_id = create_thread(work)
+    {:ok, _} = dispatch(thread_id, "m1", "hello", %{"type" => "queue_after_active"})
+    await(thread_id, &completed?/1)
+    moved = Path.join(dir, "moved")
+    File.mkdir_p!(moved)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-move",
+        "threadId" => thread_id,
+        "branch" => "moved",
+        "worktreePath" => moved
+      })
+
+    {:ok, _} = dispatch(thread_id, "m2", "again", %{"type" => "queue_after_active"})
+
+    await(
+      thread_id,
+      &(Enum.map(runs(&1), fn run -> run["status"] end) == ~w(completed completed))
+    )
+
+    starts = for %{"start" => %{"argv" => argv}} <- log(dir), do: argv
+    assert [copy] = Enum.filter(starts, &("--fork" in &1))
+
+    for flag <- ~w(--no-approve --no-mcp --no-context-files --no-extensions),
+        do: assert(flag in copy)
+
+    refute "--approve" in copy
+    # As the thread's own Pi is started.
+    assert "--no-approve" in List.last(starts)
   end
 
   describe "members of a background run" do
@@ -274,6 +363,41 @@ defmodule HalC2.PiSessionTest do
       refute Enum.any?(models, &Map.has_key?(&1, "supportsTextGeneration"))
     end
 
+    # Setting it would change the user's own setting, in a Pi from before 0.84.3.
+    test "write without a chosen level when the Pi does not say its version", %{
+      work: work,
+      tmp_dir: dir
+    } do
+      turn = %{"match" => "User message:", "steps" => [%{"text" => ~s({"title":"Login fix"})}]}
+      deep = Map.put(@one, "reasoning", true)
+      config = %{"version" => "0.84.4", "models" => [deep], "turns" => [turn]}
+      configure(dir, config)
+      options = [%{"id" => "thinking", "value" => "high"}]
+      selection = %{"instanceId" => "pi", "model" => "fake/one", "options" => options}
+      {:ok, _} = HalC2.Settings.update(&Map.put(&1, "textGenerationModelSelection", selection))
+      HalC2.Acp.reload("pi")
+
+      levels = fn ->
+        for %{"recv" => %{"type" => "set_thinking_level"} = set} <- log(dir), do: set["level"]
+      end
+
+      assert {:ok, %{"title" => "Login fix"}} =
+               HalC2.TextGeneration.thread_title(work, "Fix login")
+
+      assert levels.() == ["high"]
+
+      # Another Pi was put in its place since, which does not say what it is.
+      configure(dir, Map.put(config, "version", "unknown"))
+      pi = Path.join([dir, "bin", "pi"])
+      File.cp!(pi, pi <> "-next")
+      File.rename!(pi <> "-next", pi)
+
+      assert {:ok, %{"title" => "Login fix"}} =
+               HalC2.TextGeneration.thread_title(work, "Fix login")
+
+      assert levels.() == ["high"]
+    end
+
     test "give way to Pi's own, and to the reason once it has none", %{work: work, tmp_dir: dir} do
       for command <- [:text_claude_command, :text_codex_command] do
         previous = Application.get_env(:hal_c2, command)
@@ -301,6 +425,9 @@ defmodule HalC2.PiSessionTest do
       assert message =~ "Pi has no model it can use without its extensions"
     end
   end
+
+  # What the fake Pi noted: its starts, and the commands it got.
+  defp log(dir), do: dir |> Path.join("log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
 
   defp configure(dir, config),
     do: File.write!(Path.join(dir, "config.json"), JSON.encode!(config))
@@ -455,12 +582,37 @@ defmodule HalC2.PiSessionTest do
 
   # How many of the stream's patches set the statuses.
   defp writes(thread_id) do
-    receive do
-      {:hal_c2_stream, ^thread_id, event} ->
-        count = if inspect(event, limit: :infinity) =~ "extensionStatuses", do: 1, else: 0
-        count + writes(thread_id)
-    after
-      0 -> 0
+    HalC2.Store.reduce_stream(HalC2.Store.path(), thread_id, 0, 0, fn event, count ->
+      if inspect(event.patch, limit: :infinity) =~ "extensionStatuses", do: count + 1, else: count
+    end)
+  end
+
+  # Lets the thread's idle Pi go, as `Orchestration.release_session/2` does, but with its
+  # connection held up: once this returns it no longer serves the thread, and is still
+  # stopping until the function it returns is called.
+  defp release_slowly(thread_id) do
+    runtime = runtime(thread_id)
+    %{conn: conn} = :sys.get_state(runtime)
+    ref = Process.monitor(runtime)
+    :erlang.suspend_process(conn)
+    # It answers once it has stopped.
+    let_go = Task.async(fn -> GenServer.call(runtime, :release, @wait) end)
+    gone(thread_id, System.monotonic_time(:millisecond) + @wait)
+
+    fn ->
+      assert Process.alive?(runtime)
+      :erlang.resume_process(conn)
+      assert :ok = Task.await(let_go, @wait)
+      assert_receive {:DOWN, ^ref, _, _, _}, @wait
+    end
+  end
+
+  # Returns once no Pi serves the thread.
+  defp gone(thread_id, deadline) do
+    if Registry.lookup(HalC2.Pi.Registry, thread_id) != [] do
+      if System.monotonic_time(:millisecond) > deadline, do: flunk("Pi still serves the thread")
+      Process.sleep(10)
+      gone(thread_id, deadline)
     end
   end
 

@@ -3754,7 +3754,7 @@ defmodule HalC2.Steps.Providers.Pi do
   end
 
   step "the work log shows {string} as a warning", %{args: [warning]} = context do
-    assert [%{"message" => ^warning, "level" => "warning"}] = items(context, "system_notice")
+    assert [%{"message" => ^warning, "tone" => "warning"}] = items(context, "system_notice")
     context
   end
 

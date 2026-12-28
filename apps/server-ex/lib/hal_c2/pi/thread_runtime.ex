@@ -143,10 +143,10 @@ defmodule HalC2.Pi.ThreadRuntime do
   as a refusal. That is why Pi alone does not steer through `HalC2.RuntimeSteer`:
   its answer timer, not a call timeout, says when Pi is taken to hold a steer.
 
-  `:queued` is a steer Pi took and has yet to read, whose message (`:id`) is marked as
-  waiting until it does.
+  The message (`:id`) of a steer Pi took and has yet to read is marked `steerWaiting`
+  until it does.
   """
-  @spec steer(String.t(), String.t(), map) :: :ok | :queued | :held | {:error, String.t()}
+  @spec steer(String.t(), String.t(), map) :: :ok | :held | {:error, String.t()}
   def steer(thread_id, run_id, message) do
     case lookup(thread_id) do
       nil -> {:error, "no active Pi turn in this thread"}
@@ -473,6 +473,8 @@ defmodule HalC2.Pi.ThreadRuntime do
     if release_kept?(state) do
       {:reply, :busy, state}
     else
+      # While the thread is still this runtime's: a new one's statuses are not its to drop.
+      state = for_good(state, &drop_statuses/1)
       Registry.unregister(@registry, state.thread_id)
       {:stop, {:shutdown, :released}, :ok, state}
     end
@@ -1088,16 +1090,18 @@ defmodule HalC2.Pi.ThreadRuntime do
       end)
 
   @impl true
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
     if state.conn, do: Connection.stop(state.conn)
-    if state.conn, do: left_for_good(state)
+    # A released runtime dropped its statuses before it let the thread go (`:release`).
+    left = if reason == {:shutdown, :released}, do: &end_async/1, else: &left_session/1
+    if state.conn, do: for_good(state, left)
     :ok
   end
 
   # The thread's stream can be gone already; a new Pi drops the statuses as it starts.
-  defp left_for_good(state) do
-    left_session(state)
+  defp for_good(state, left) do
+    left.(state)
   catch
     :exit, _ -> state
   end
@@ -1345,6 +1349,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     with {:ok, argv, env} <-
            HalC2.Pi.launch(turn.instance,
              bare: true,
+             trusted: trusted?(turn),
              review: Map.get(turn, :review_sandbox) == true,
              extra: ["--fork", source]
            )
@@ -1401,13 +1406,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp open(state, turn, moved) do
     if not moved and keeps_pi?(state, turn, turn.instance),
       do: switch(state, turn.native_thread_id),
-      else:
-        launch(
-          state,
-          turn,
-          if(sandboxed?(turn), do: false, else: HalC2.Projects.trusted?(turn.project_id))
-        )
+      else: launch(state, turn, trusted?(turn))
   end
+
+  # What every Pi started for a turn is launched by, the one that copies a session too.
+  defp trusted?(turn), do: not sandboxed?(turn) and HalC2.Projects.trusted?(turn.project_id)
 
   defp keeps_pi?(%{conn: nil}, _turn, _instance), do: false
 
@@ -2084,17 +2087,12 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp steer_waits(%{turn: %{} = turn} = state, {:reply, {:ok, _}}, %{id: id} = steer)
        when is_binary(id) do
-    mark_steers(state, [id], "waiting")
+    mark_steers(state, [id], true)
     waiting = Map.get(turn, :waiting_steers, []) ++ [{steer.sent, id}]
     %{state | turn: Map.put(turn, :waiting_steers, waiting)}
   end
 
   defp steer_waits(state, _reply, _steer), do: state
-
-  defp waits?(%{turn: %{} = turn}, id) when is_binary(id),
-    do: turn |> Map.get(:waiting_steers, []) |> List.keymember?(id, 1)
-
-  defp waits?(_state, _id), do: false
 
   # Pi read the message `text`: the oldest steer it had by it. Pi writes out a skill or
   # a prompt template it was sent as a command, so other words are such a steer's.
@@ -2106,22 +2104,24 @@ defmodule HalC2.Pi.ThreadRuntime do
         Enum.find(waiting, fn {sent, _id} -> String.starts_with?(sent, "/") end)
 
     if read do
-      mark_steers(state, [elem(read, 1)], nil)
+      mark_steers(state, [elem(read, 1)], false)
       %{state | turn: Map.put(turn, :waiting_steers, List.delete(waiting, read))}
     else
       state
     end
   end
 
-  defp mark_steers(_state, [], _mark), do: :ok
+  # A field of its own: a client from before it fails to read a thread with a `steer` it
+  # does not know, and passes over a field it does not know.
+  defp mark_steers(_state, [], _waits?), do: :ok
 
-  defp mark_steers(state, ids, mark) do
+  defp mark_steers(state, ids, waits?) do
     :ok =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
         marked = fn
           nil -> nil
-          message when mark == nil -> Map.delete(message, "steer")
-          message -> Map.put(message, "steer", mark)
+          message when waits? -> message |> Map.delete("steer") |> Map.put("steerWaiting", true)
+          message -> Map.drop(message, ["steer", "steerWaiting"])
         end
 
         changes = for id <- ids, do: Orchestration.upsert(stream, "message", id, marked)
@@ -3247,15 +3247,18 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp dialog("notify", ui_id, request, state) do
     native = "#{state.turn.ids.run}:ui:#{ui_id}"
     message = request["message"] || request["title"] || ""
-    # Pi's own default is a notification that only informs.
-    level = if request["notifyType"] in ~w(warning error), do: request["notifyType"], else: "info"
 
-    fields = %{
-      "title" => message,
-      "message" => message,
-      "origin" => "extension",
-      "level" => level
-    }
+    # Pi's own default is a notification that only informs. A client from before `tone`
+    # fails to read a thread with a `level` it does not know, and it knows only "error".
+    severity =
+      case request["notifyType"] do
+        "error" -> %{"level" => "error"}
+        "warning" -> %{"tone" => "warning"}
+        _ -> %{"tone" => "info"}
+      end
+
+    fields =
+      Map.merge(severity, %{"title" => message, "message" => message, "origin" => "extension"})
 
     state
     |> flush()
@@ -3424,7 +3427,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp steered(state, from, {:reply, {:error, reason}} = reply, steer) do
     cond do
       steer == nil or state.turn == nil or not compaction_rejection?(reason) ->
-        steered(state, from, reply, steer, :ok)
+        steered(state, from, reply)
 
       state.interrupted ->
         GenServer.reply(from, :ok)
@@ -3435,13 +3438,9 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   end
 
-  defp steered(state, from, reply, steer) do
-    # Pi queued it, and `steer_waits/3` marked it so.
-    taken = if steer && waits?(state, Map.get(steer, :id)), do: :queued, else: :ok
-    steered(state, from, reply, steer, taken)
-  end
+  defp steered(state, from, reply, _steer), do: steered(state, from, reply)
 
-  defp steered(state, from, reply, _steer, taken) do
+  defp steered(state, from, reply) do
     {answer, gone?} =
       case reply do
         {:reply, {:ok, _}} -> {:ok, false}
@@ -3458,7 +3457,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     cond do
       answer == :ok ->
-        GenServer.reply(from, taken)
+        GenServer.reply(from, :ok)
         refusals(%{state | settled: false})
 
       held? ->
@@ -3787,7 +3786,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       |> cancel_requests()
 
     # Nothing waits for a turn that ended: what Pi never read is in its notice.
-    mark_steers(state, for({_, id} <- Map.get(state.turn, :waiting_steers, []), do: id), nil)
+    mark_steers(state, for({_, id} <- Map.get(state.turn, :waiting_steers, []), do: id), false)
     finish(state, status, failure)
     state = refusals(state)
     state = answer_compact_steer(state, status)

@@ -2313,15 +2313,18 @@ defmodule HalC2.Acp do
   @doc """
   `:ok`, or `{:error, message}` when the Pi of instance `id` is one whose thinking level
   cannot be set for one session: before Pi 0.84.3 that changed the user's own setting for
-  every session (upstream #26069). A version HAL-C2 has not read is `:ok`, as in `pi_floor/3`.
+  every session (upstream #26069). A Pi whose version HAL-C2 has not read, one put in place
+  since the last check say, is asked for it now, and is `:unknown` when it does not answer:
+  nothing says then that its level may be set.
   """
-  @spec pi_thinking_floor(String.t()) :: :ok | {:error, String.t()}
+  @spec pi_thinking_floor(String.t()) :: :ok | :unknown | {:error, String.t()}
   def pi_thinking_floor(id) do
     settings = HalC2.Settings.settings()
+    program = binary_path(id, settings)
 
-    case pi_read_version(id, binary_path(id, settings), settings) do
+    case pi_read_version(id, program, settings) || pi_ask_version(id, program, settings) do
       nil ->
-        :ok
+        :unknown
 
       version ->
         if Version.compare(version, @pi_thinking_minimum) == :lt,
@@ -2343,6 +2346,11 @@ defmodule HalC2.Acp do
     else
       _ -> nil
     end
+  end
+
+  defp pi_ask_version(id, program, settings) do
+    with path when path != nil <- HalC2.ProviderCli.find(id, program, settings),
+         do: read_cli_version(path, instance_env(id))
   end
 
   defp pi_floor_error(version) do

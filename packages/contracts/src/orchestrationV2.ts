@@ -1018,9 +1018,11 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
-  // In the running turn: "pending" while the provider can still refuse it, "waiting"
-  // once the provider holds it queued and the turn has yet to read it.
-  steer: Schema.optional(Schema.Literals(["pending", "waiting"])),
+  // In the running turn, and the provider can still refuse it.
+  steer: Schema.optional(Schema.Literal("pending")),
+  // The provider holds it queued, and the running turn has yet to read it. Not a `steer`
+  // of its own, which clients from before this field cannot read.
+  steerWaiting: Schema.optional(Schema.Boolean),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with
@@ -1443,11 +1445,13 @@ export const OrchestrationV2TurnItem = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
+    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
+    level: Schema.optional(Schema.Literals(["error"])),
     /**
-     * An `error` notice reads as an error and stays in view when its turn folds; an agent
-     * extension's notice says its own level; absent is an ordinary notice.
+     * How an agent extension's notice below an error reads. Not a `level`, whose new values
+     * clients from before this field cannot read.
      */
-    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
+    tone: Schema.optional(Schema.Literals(["info", "warning"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2258,11 +2262,13 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
+    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
+    level: Schema.optional(Schema.Literals(["error"])),
     /**
-     * An `error` notice reads as an error and stays in view when its turn folds; an agent
-     * extension's notice says its own level; absent is an ordinary notice.
+     * How an agent extension's notice below an error reads. Not a `level`, whose new values
+     * clients from before this field cannot read.
      */
-    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
+    tone: Schema.optional(Schema.Literals(["info", "warning"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

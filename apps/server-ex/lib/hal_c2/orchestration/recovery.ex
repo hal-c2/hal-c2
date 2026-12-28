@@ -1410,10 +1410,12 @@ defmodule HalC2.Orchestration.Recovery do
                  })
              )},
             {"message",
-             &if(&1["streaming"] == true or Map.has_key?(&1, "steer"),
+             &if(
+               &1["streaming"] == true or Map.has_key?(&1, "steer") or
+                 Map.has_key?(&1, "steerWaiting"),
                do:
                  &1
-                 |> Map.delete("steer")
+                 |> Map.drop(["steer", "steerWaiting"])
                  |> Map.merge(%{"streaming" => false, "updatedAt" => at})
              )},
             # The provider that asked is gone, so nobody can answer an approval now. A

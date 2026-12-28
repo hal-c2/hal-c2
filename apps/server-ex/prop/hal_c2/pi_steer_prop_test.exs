@@ -56,7 +56,8 @@ defmodule HalC2.PiSteerPropTest do
   Pi goes on with after an abort, and have the store refuse one of its writes (a full
   disk, hal-c2#1285): the MC aborts the turn, Pi goes on, and once the time Pi has to
   end it runs out the turn ends, Pi with it, and its run fails. Have an extension set,
-  replace or clear a status, between turns and in them, and let an idle Pi go.
+  replace or clear a status, between turns and in them, and let an idle Pi go, or let one go
+  that is still stopping as the next turn's Pi sets a status of its own.
 
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
@@ -475,6 +476,7 @@ defmodule HalC2.PiSteerPropTest do
     frequency([
       {4, show_status()},
       {6, {:call, __MODULE__, :let_go, []}},
+      {3, {:call, __MODULE__, :let_go_slowly, [id(next)]}},
       {4, report_members()},
       {4, {:call, __MODULE__, :leave_members, [id(next)]}},
       {5,
@@ -595,6 +597,9 @@ defmodule HalC2.PiSteerPropTest do
   def precondition(state, {:call, _, :let_go, _}),
     do: state.turn == nil and state.abandoned == :none
 
+  def precondition(state, {:call, _, :let_go_slowly, _}),
+    do: state.turn == nil and state.abandoned == :none
+
   def precondition(state, {:call, _, :leave_members, _}),
     do: state.turn == nil and state.abandoned == :none
 
@@ -689,6 +694,12 @@ defmodule HalC2.PiSteerPropTest do
   def next_state(state, _result, {:call, _, call, _})
       when call in [:show_status, :let_go, :launch_members, :report_members],
       do: state
+
+  # The turn's Pi is a new one, and the turn works as any "joins" one.
+  def next_state(state, _result, {:call, _, :let_go_slowly, [msg]}) do
+    runs = state.runs ++ [{msg, "running"}]
+    %{state | next: state.next + 1, runs: runs, turn: msg, how: :joins}
+  end
 
   # Its turn is stopped, and then its Pi let go: `members?/0` knows what shows.
   def next_state(state, _result, {:call, _, :leave_members, [msg]}) do
@@ -2646,6 +2657,48 @@ defmodule HalC2.PiSteerPropTest do
     reply({:ok, %{}}, [])
   end
 
+  # A Pi let go is still stopping, its connection held up, as the next turn's Pi sets a
+  # status: that one stays once the old Pi is gone.
+  def let_go_slowly(msg) do
+    show_status("plan", "going")
+
+    with {conn, runtime} <- serving() do
+      ref = Process.monitor(runtime)
+      :erlang.suspend_process(conn)
+
+      try do
+        # The release goes on without Pi's answer, which it waits 2 seconds for, and
+        # answers once the old Pi is gone.
+        spawn(fn -> call_release(runtime) end)
+        let_go!(System.monotonic_time(:millisecond) + @wait_ms)
+        {sent, _} = __MODULE__.send(msg, :joins)
+        show_status("lint", "of the next Pi")
+        true = Process.alive?(runtime)
+        sent
+      after
+        :erlang.resume_process(conn)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          @wait_ms -> raise "the runtime let go never stopped"
+        end
+      end
+      |> then(&{&1, projection(current())})
+    else
+      nil -> __MODULE__.send(msg, :joins)
+    end
+  end
+
+  # Returns once no Pi serves the thread.
+  defp let_go!(deadline) do
+    if Registry.lookup(HalC2.Pi.Registry, @tid) != [] do
+      if System.monotonic_time(:millisecond) > deadline, do: raise("Pi still serves the thread")
+      Process.sleep(10)
+      let_go!(deadline)
+    end
+  end
+
   # The running turn's tool hands two members a run that works on in the background,
   # reported before the tool ends. A Pi that already has one running reports on that.
   def launch_members do
@@ -3072,7 +3125,7 @@ defmodule HalC2.PiSteerPropTest do
       # The steers marked as waiting for Pi to read them.
       waiting:
         for(
-          %{"steer" => "waiting"} = m <- StreamState.list(state, "message"),
+          %{"steerWaiting" => true} = m <- StreamState.list(state, "message"),
           do: m["id"]
         ),
       # Pi answers a steer it took in "steered: <text>", and one it ran on its own

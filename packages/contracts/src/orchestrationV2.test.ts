@@ -25,6 +25,7 @@ import {
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2CheckpointScope,
   OrchestrationV2Command,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2LimitRecovery,
   OrchestrationV2LimitRecoveryUpdate,
   OrchestrationV2DomainEvent,
@@ -1063,6 +1064,37 @@ it("round-trips typed notifications and keeps work outcome separate from item st
   expect(() =>
     decodeOrchestrationV2TurnItem({ ...base, source: { kind: "delegated_task" }, updatedAt: now }),
   ).toThrow();
+});
+
+// A client from before `tone` and `steerWaiting` passes over a field it does not know, and
+// fails to read the whole thread at a value it does not know.
+it("says a notice's tone and a steer's wait in fields of their own", () => {
+  const notice = {
+    id: "notice",
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-09-09T00:00:00Z"),
+    type: "system_notice",
+    message: "Tests are failing",
+  };
+  expect(decodeOrchestrationV2TurnItem({ ...notice, tone: "warning" })).toMatchObject({
+    tone: "warning",
+  });
+  expect(() => decodeOrchestrationV2TurnItem({ ...notice, level: "warning" })).toThrow();
+
+  const { steer, steerWaiting } = OrchestrationV2ConversationMessage.fields;
+  expect(Schema.decodeUnknownSync(steerWaiting)(true)).toBe(true);
+  expect(() => Schema.decodeUnknownSync(steer)("waiting")).toThrow();
 });
 
 it("keeps a delegated result's worker thread, title and result on its notification", () => {
