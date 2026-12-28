@@ -64,6 +64,7 @@ import {
   type VcsStatusResult,
   type VcsSwitchRefResult,
   McSettingsDocument,
+  NodeId,
   RunId,
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2ThreadProjection,
@@ -110,6 +111,7 @@ import {
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
+  stopSubagent,
   stopThreadWithoutRun,
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
@@ -972,6 +974,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
   /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
   readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
+  /** Stop one subagent the provider runs in `runId`, and nothing else (`subagent.stop`). */
+  readonly stopSubagent: (threadId: ThreadId, runId: string, subagentId: string) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
@@ -1085,10 +1089,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     turnCount: number,
     restoreFiles?: boolean,
   ) => Promise<void>;
-  /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
+  /**
+   * Live git status for a worktree (folded from the snapshot/local/remote stream). Here and in
+   * the git calls below, `projectId` says whose checkout it is: two machines can have one path.
+   */
   readonly subscribeVcsStatus: (
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
+    projectId?: ProjectId,
   ) => () => void;
   /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
   readonly subscribeProjectClones: (
@@ -1110,9 +1118,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     },
     /** Sees each phase, hook and line of hook output as the server reports it. */
     onProgress?: (event: GitActionProgressEvent) => void,
+    projectId?: ProjectId,
   ) => Promise<GitRunStackedActionResult | null>;
   /** Pull the worktree's branch from its upstream. */
-  readonly runGitPull: (cwd: string) => Promise<void>;
+  readonly runGitPull: (cwd: string, projectId?: ProjectId) => Promise<void>;
   /** Fetch the unified diff for the turn that produced the given checkpoint. */
   readonly getTurnDiff: (threadId: ThreadId, toTurnCount: number) => Promise<string>;
   /** Fetch the cumulative diff of all changes in the thread up to `toTurnCount`. */
@@ -1759,6 +1768,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     stopWithoutRun: (threadId) =>
       runtime.runPromise(stopThreadWithoutRun({ threadId }).pipe(Effect.asVoid)),
+
+    stopSubagent: (threadId, runId, subagentId) =>
+      runtime.runPromise(
+        stopSubagent({
+          threadId,
+          runId: RunId.make(runId),
+          subagentId: NodeId.make(subagentId),
+        }).pipe(Effect.asVoid),
+      ),
 
     interruptibleRun: (threadId) =>
       runtime.runPromise(

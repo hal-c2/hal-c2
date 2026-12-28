@@ -938,7 +938,7 @@ Feature: Acting on a pull request
 
   # Upstream #29005: a merge started on one pull request showed as pending on another after
   # switching threads.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A pending action shows only on the pull request it was started on
     Given the user started merging pull request 42 and it has not finished
     When the user switches to a thread whose pull request is 57

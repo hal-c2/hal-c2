@@ -16,6 +16,13 @@ export interface TestQmlOptions extends Omit<RunQmlOptions, "renderer" | "render
   height?: number;
   filename?: string;
   render?: boolean;
+  /** Runs QML timers and `Qt.callLater`, in place of the app's own manual one. */
+  scheduler?: {
+    setTimeout(run: () => void, ms: number): unknown;
+    clearTimeout(id: unknown): void;
+    setInterval(run: () => void, ms: number): unknown;
+    clearInterval(id: unknown): void;
+  };
   /** Test renderer options (e.g. `kittyKeyboard` to tell Shift+Enter from Enter). */
   renderer?: {
     kittyKeyboard?: boolean;
