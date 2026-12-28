@@ -702,6 +702,21 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert decided(thread_id) == nil
   end
 
+  # The stop had no recovery yet when it was settled, so the settings armed it afterwards.
+  test "settling a limited thread nothing had armed keeps the settings from arming it",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1", "usage limit m1", "start_immediately")
+    [failed] = await_statuses(thread_id, ["failed"])
+    assert recovery(thread_id) == nil
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsettle", "threadId" => thread_id})
+
+    assert %{"runId" => run_id, "autoResume" => false, "snooze" => false} = recovery(thread_id)
+    assert run_id == failed["id"]
+    assert armed_by_settings(thread_id, true, true) == nil
+  end
+
   # Found by the orchestration property: the second stop leaves the recovery as it is, and
   # its unchanged write reached the store as a nil change.
   test "stopping a limited thread twice gives up its resume once", %{thread_id: thread_id} do

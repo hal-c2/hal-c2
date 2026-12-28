@@ -3840,6 +3840,43 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  step "a usage-limited thread has auto-resume armed", context do
+    context
+    |> limit_stop("Port tests", "14:00")
+    |> choose_recovery("Port tests", %{"autoResume" => true})
+  end
+
+  step "the pending auto-resume is disarmed so un-settling later does not unexpectedly start a run",
+       context do
+    assert {:ok, _} = context.settle_reply
+    id = World.thread_id(context, context.thread)
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    refute World.row(context, context.thread)["limitRecovery"]["autoResume"]
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unsettle", "threadId" => id})
+
+    World.await_row(id, &(&1["settledOverride"] != "settled"))
+    assert recoveries(context, context.thread, context.limit_reset + 1_000) == []
+    context
+  end
+
+  step "any recovery request against the settled thread fails with a clear message saying a settled thread cannot configure recovery",
+       context do
+    id = World.thread_id(context, context.thread)
+    {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+
+    for choice <- [%{"autoResume" => true}, %{"snooze" => true}, %{"autoResume" => false}],
+        reduce: context do
+      context ->
+        context = choose_recovery(context, context.thread, choice)
+        assert {:error, message, _} = context.reply
+        assert message =~ "A settled thread cannot configure recovery"
+        context
+    end
+  end
+
   step "the choice names a reset time other than {word}", context do
     Map.put(context, :other_reset, true)
   end
