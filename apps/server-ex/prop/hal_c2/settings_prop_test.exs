@@ -559,7 +559,7 @@ defmodule HalC2.SettingsPropTest do
              {:call, __MODULE__, :carry_over, [oneof([:done, :killed, :unwritable, :no_store])]}},
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
             {5, {:call, __MODULE__, :put_snooze_options, [snooze_options()]}},
-            {4, {:call, __MODULE__, :offer_host, [oneof(["gitlab", "forgejo"]), offer()]}},
+            {6, {:call, __MODULE__, :offer_host, [oneof(["gitlab", "forgejo"]), offer()]}},
             {5, {:call, __MODULE__, :save_instance, [instance_id(), instance_config()]}},
             {3, {:call, __MODULE__, :break_instance, [instance_id(), instance_config()]}},
             {2, {:call, __MODULE__, :remove_instance, [instance_id()]}},
@@ -832,8 +832,8 @@ defmodule HalC2.SettingsPropTest do
   defp with_snooze_options(doc, :reset), do: Map.delete(doc, "snoozeOptions")
   defp with_snooze_options(doc, options), do: Map.put(doc, "snoozeOptions", options)
 
-  # A switch, now and then with something that is neither on nor off.
-  defp offer, do: frequency([{4, boolean()}, {1, oneof(["on", nil, 1])}])
+  # A switch, as often as not with something that is neither on nor off.
+  defp offer, do: oneof([boolean(), oneof(["on", nil, 1])])
 
   defp with_offer(doc, kind, on),
     do: Map.update(doc, "offeredSourceControlProviders", %{kind => on}, &Map.put(&1, kind, on))
