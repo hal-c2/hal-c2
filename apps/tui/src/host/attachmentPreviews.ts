@@ -12,6 +12,8 @@ export interface AttachmentPreview {
   readonly link: AttachmentLink;
   /** The decoded preview, once loaded; null while loading, refused, failed or not drawn. */
   readonly image: ImagePreview | null;
+  /** The terminal draws a preview for it: one that is loaded, or still on its way. */
+  readonly draws: boolean;
 }
 
 export interface AttachmentPreviews {
@@ -113,7 +115,9 @@ export function createAttachmentPreviews(options: {
       if (entry.resolvedAt !== null && nowMs() - entry.resolvedAt >= ATTACHMENT_LINK_TTL_MS) {
         resolve(attachmentId, entry);
       }
-      return { link: entry.link, image: entry.image };
+      const { link, image, failed } = entry;
+      const lost = failed || link.state === "unavailable";
+      return { link, image, draws: image !== null || (options.inlineImages && !lost) };
     },
     forgetFailures: () => {
       for (const [id, entry] of entries) {

@@ -211,7 +211,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #26769: a message of only images showed the prompt the agent receives for it
   # ("[User attached one or more files without additional text. ...]") as if the user had typed it.
-  @backlog @shared @mobile @priority-high
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-high
   Scenario Outline: A message of only images shows the images, not the agent's prompt
     Given the user sent <images> with no text
     Then the message shows <shown> without a text bubble behind them
@@ -239,7 +239,7 @@ Feature: Runs, interruptions and the queue
       | a link copied to the message's prompt |
 
   # Upstream #27383: editing a queued message of only images opened with the agent's prompt in it.
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: Editing a queued message of only images starts with no text
     Given the user queued "cart.png" with no text and the ultrathink effort
     When the user edits the queued message

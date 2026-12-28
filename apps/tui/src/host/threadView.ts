@@ -178,6 +178,8 @@ export interface ThreadView {
   readonly paletteCommands: () => PaletteCommand[];
   /** Resolves once attachment links and previews asked for so far have landed. */
   readonly settled: () => Promise<void>;
+  /** What a subagent of the open thread asks, for the composer to say; null when none does. */
+  readonly childQuestion: () => { readonly text: string; readonly open: boolean } | null;
   /** The question the composer shows (open, not set aside): how many options it lists. */
   readonly question: () => {
     readonly visibleOptions: number;
@@ -210,6 +212,8 @@ interface QuestionState {
   /** The thread that asked, and its questions in the order it asked them. */
   readonly threadId: string | null;
   readonly asked: ReadonlyArray<UserInputQuestion>;
+  /** A subagent of the open thread asked: its question waits set aside until the user takes it. */
+  readonly fromChild: boolean;
 }
 
 type ReviewComment = Extract<KnownComposerContextRecord, { kind: "review-comment" }>;
@@ -244,6 +248,7 @@ const NO_QUESTION: QuestionState = {
   comments: {},
   threadId: null,
   asked: [],
+  fromChild: false,
 };
 
 type DiffStatus = "loading" | "ready" | "empty" | "error";
@@ -357,6 +362,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** The selected request's row is out of view, as the timeline last said. */
   let approvalOffscreen = false;
   let questions: PendingUserInput[] = [];
+  /**
+   * The subagent of the open thread that last asked the user something, read beside it until
+   * the thread is left, so how its request ended is known too.
+   */
+  let child: {
+    readonly threadId: string;
+    stop: () => void;
+    detail: OrchestrationThread | null;
+  } | null = null;
+  /** What that subagent asks while the thread list says it waits for an answer. */
+  let childQuestions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
   /**
    * Half-written answers by request, kept while the request waits on a thread
@@ -405,7 +421,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const codeColours = options.codeColours ?? createCodeColours();
   const stopCodeColours = codeColours.listen(() => publishTimeline());
 
-  const activeQuestion = (): PendingUserInput | null => questions[0] ?? null;
+  const activeQuestion = (): PendingUserInput | null => questions[0] ?? childQuestions[0] ?? null;
   const questionOpen = () => activeQuestion() !== null && !question.deferred;
   const composeMode = (): TuiMode => (questionOpen() ? "userInput" : "compose");
   /** Enter or leave the question panel when the prompt has the keys. */
@@ -1192,6 +1208,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return questions.length > 1 ? "Submit answers" : "Submit answer";
   };
 
+  const childName = () => (child && threadTitle(child.threadId)) || "A subagent";
+
   const publishUserInput = () => {
     publishQuestion();
     options.onQuestionChange?.();
@@ -1265,6 +1283,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       customAnswer: question.customAnswer,
       comments: (question.comments[current.id] ?? []).map((record) => `▪ ${record.label}`),
       headerLine: styled(
+        question.fromChild
+          ? chunk(`${clip(childName(), Math.floor(labelRoom / 2))} asks · `, { fg: palette.dim })
+          : null,
         chunk(`${current.header}  `, { fg: palette.accent }),
         total > 1
           ? chunk(`(${question.questionIndex + 1} of ${total})`, { fg: palette.dim })
@@ -1431,14 +1452,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /**
    * Lets go of the held answers whose request is over, giving back those nobody
-   * answered. Only the shown thread says how its requests ended.
+   * answered. Only the shown thread, and the subagent read beside it, say how theirs ended.
    */
   const settleHeld = () => {
-    if (!detail) return;
     for (const [requestId, held] of heldAnswers) {
-      if (held.threadId !== detail.id) continue;
+      const asker = [detail, child?.detail].find((thread) => thread?.id === held.threadId);
+      if (!asker || activeQuestion()?.requestId === requestId) continue;
       if (questions.some((pending) => pending.requestId === requestId)) continue;
-      const over = detail.activities.findLast(
+      const over = asker.activities.findLast(
         (entry) =>
           entry.kind === "user-input.resolved" &&
           (entry.payload as { requestId?: string }).requestId === requestId,
@@ -1449,7 +1470,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       heldAnswers.delete(requestId);
       answering.delete(requestId);
       const status = (over.payload as { requestStatus?: string }).requestStatus;
-      if (sending !== "sent" && status && status !== "resolved") giveBack(detail.id, held);
+      if (sending !== "sent" && status && status !== "resolved") giveBack(asker.id, held);
     }
   };
 
@@ -1588,7 +1609,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const requestId = pending.requestId;
     answering.set(requestId, "sending");
     store.setStatus("Sending answer…", "busy");
-    const threadId = detail.id;
+    const threadId = question.threadId ?? detail.id;
     const { answers, context } = withComments(
       Object.fromEntries(pending.questions.map((entry) => [entry.id, answerOf(entry)!])),
     );
@@ -2010,6 +2031,67 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   // --- sync ------------------------------------------------------------------
 
+  /** Reads the subagent that waits for the user's answer, for what it asks. */
+  const followChild = () => {
+    const request = childRequest();
+    const asking = request?.kind === "input" ? request.threadId : null;
+    if (child && (!detail || (asking !== null && asking !== child.threadId))) {
+      child.stop();
+      child = null;
+    }
+    if (asking !== null && child === null) {
+      const next = {
+        threadId: asking,
+        detail: client.peekThread(asking as never),
+        stop: () => {},
+      };
+      child = next;
+      next.stop = client.subscribeThread(
+        asking as never,
+        (thread) => {
+          next.detail = thread;
+          if (child === next) syncChild();
+        },
+        { beside: true },
+      );
+    }
+    childQuestions =
+      asking !== null && child?.detail ? derivePendingUserInputs(child.detail.activities) : [];
+  };
+
+  /** Takes up the question that waits now, and what the user already wrote for it. */
+  const syncQuestion = () => {
+    const requestId = activeQuestion()?.requestId ?? null;
+    const fromChild = requestId !== null && questions.length === 0;
+    if (requestId !== question.requestId || fromChild !== question.fromChild) {
+      holdAnswer();
+      const held = (requestId ? heldAnswers.get(requestId) : undefined) ?? NO_QUESTION;
+      if (requestId) heldAnswers.delete(requestId);
+      question = {
+        ...NO_QUESTION,
+        requestId,
+        fromChild,
+        // The prompt stays the open thread's until the user takes the subagent's question.
+        deferred: requestId !== null && (fromChild || answering.has(requestId)),
+        selections: held.selections,
+        typed: held.typed,
+        comments: held.comments,
+        threadId: requestId === null ? null : ((fromChild ? child?.threadId : detail?.id) ?? null),
+        asked: activeQuestion()?.questions ?? [],
+        ...shownQuestion(activeQuestion(), held.questionIndex, held.typed),
+      };
+    }
+    settleHeld();
+  };
+
+  /** The subagent's question came, changed or went while the open thread stayed as it is. */
+  const syncChild = () => {
+    followChild();
+    syncQuestion();
+    publishInteraction();
+    reconcileMode();
+  };
+
   const sync = (next: StoreState, prev: StoreState | null) => {
     const selectedThreadId = next.selection?.kind === "thread" ? next.selection.id : null;
     const selectedProject =
@@ -2044,6 +2126,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       const facts = rowFacts();
       if (facts !== shownRow) {
         publishTimeline();
+        syncChild();
       }
       return;
     }
@@ -2071,24 +2154,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         answeringApprovals.delete(requestId);
     }
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
-    const requestId = activeQuestion()?.requestId ?? null;
-    if (requestId !== question.requestId) {
-      holdAnswer();
-      const held = (requestId ? heldAnswers.get(requestId) : undefined) ?? NO_QUESTION;
-      if (requestId) heldAnswers.delete(requestId);
-      question = {
-        ...NO_QUESTION,
-        requestId,
-        deferred: requestId !== null && answering.has(requestId),
-        selections: held.selections,
-        typed: held.typed,
-        comments: held.comments,
-        threadId: requestId === null ? null : (detail?.id ?? null),
-        asked: activeQuestion()?.questions ?? [],
-        ...shownQuestion(activeQuestion(), held.questionIndex, held.typed),
-      };
-    }
-    settleHeld();
+    followChild();
+    syncQuestion();
     if (threadChanged) {
       dropCommandOutputs();
     }
@@ -2530,6 +2597,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return new Map(heldAnswers);
     },
     dispose: () => {
+      child?.stop();
       if (copiedTimer) clearTimeout(copiedTimer);
       dropCommandOutputs();
       stopDiagrams();
@@ -2542,6 +2610,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     },
     addAnswerContext,
     declineApprovals,
+    childQuestion: () => {
+      const current = activeQuestion()?.questions[question.questionIndex];
+      return current && question.fromChild
+        ? { text: `${childName()} asks: ${current.question}`, open: !question.deferred }
+        : null;
+    },
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred

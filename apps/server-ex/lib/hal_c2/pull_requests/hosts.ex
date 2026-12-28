@@ -108,7 +108,31 @@ defmodule HalC2.PullRequests.Hosts do
     end
   end
 
-  def viewer(%{kind: "bitbucket", host: host, repository: repository}) do
+  def viewer(%{kind: "bitbucket"} = project) do
+    with :ok <- bitbucket_ready(project) do
+      case SourceControl.bitbucket_request("/user", host: project.host) do
+        {:ok, user} ->
+          account = user["username"] || user["nickname"]
+
+          if is_binary(account) and String.trim(account) != "",
+            do: {:ok, String.trim(account)},
+            else:
+              {:error,
+               {:failed, "Bitbucket returned no account name for the configured credentials."}}
+
+        {:error, {_reason, detail}} ->
+          {:error, {:failed, detail}}
+      end
+    end
+  end
+
+  def viewer(_project), do: {:error, {:missing, "This host cannot be browsed here yet."}}
+
+  @doc """
+  `:ok` when the Bitbucket of `project` can be asked: it is Bitbucket Cloud, or behind a
+  configured API address, and there is a login for it. Otherwise `{:error, {:missing, why}}`.
+  """
+  def bitbucket_ready(%{host: host, repository: repository}) do
     cond do
       bitbucket_server?(repository) ->
         {:error, {:missing, "Bitbucket Server cannot be browsed here yet."}}
@@ -122,23 +146,9 @@ defmodule HalC2.PullRequests.Hosts do
           "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN, or HAL_C2_BITBUCKET_ACCESS_TOKEN."}}
 
       true ->
-        case SourceControl.bitbucket_request("/user", host: host) do
-          {:ok, user} ->
-            account = user["username"] || user["nickname"]
-
-            if is_binary(account) and String.trim(account) != "",
-              do: {:ok, String.trim(account)},
-              else:
-                {:error,
-                 {:failed, "Bitbucket returned no account name for the configured credentials."}}
-
-          {:error, {_reason, detail}} ->
-            {:error, {:failed, detail}}
-        end
+        :ok
     end
   end
-
-  def viewer(_project), do: {:error, {:missing, "This host cannot be browsed here yet."}}
 
   @doc """
   One project's change requests in the requested state, newest update first:

@@ -1075,7 +1075,7 @@ Feature: Moving through a thread and following links
     Then the conversation scrolls in the requested direction
 
   # Upstream #24045: horizontal table scrolling preserves timeline follow.
-  @backlog-tui @shared @priority-high
+  @shared @priority-high
   Scenario: Scrolling across a wide table keeps following the reply
     Given the timeline is following a streaming reply
     When the user scrolls horizontally across a table with a slight upward drift
