@@ -1196,8 +1196,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly subscribeTerminalMetadata: (
     onEvent: (event: TerminalMetadataStreamEvent) => void,
   ) => () => void;
-  /** Resolve a message image attachment to an absolute URL, or null on failure. */
-  readonly getAttachmentUrl: (attachmentId: string) => Promise<string | null>;
+  /**
+   * Resolve a message attachment to an absolute URL, or null on failure. It is served as `file`
+   * when given, else as plain bytes without a name.
+   */
+  readonly getAttachmentUrl: (
+    attachmentId: string,
+    file?: { readonly fileName: string; readonly mimeType: string },
+  ) => Promise<string | null>;
   /** Download and decode a bounded native-image preview for a resolved attachment URL. */
   readonly getAttachmentImage: (
     attachmentId: string,
@@ -2217,11 +2223,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         )
         .catch(() => null),
 
-    getAttachmentUrl: (attachmentId) =>
+    getAttachmentUrl: (attachmentId, file) =>
       runtime
         .runPromise(
           request(WS_METHODS.assetsCreateUrl, {
-            resource: { _tag: "attachment", attachmentId },
+            resource: { _tag: "attachment", attachmentId, ...file },
           }).pipe(
             Effect.map((result) => {
               try {

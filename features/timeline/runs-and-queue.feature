@@ -287,7 +287,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27372: macOS and Windows give ".ts" files a video type, so a TypeScript file showed as
   # a black video player.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: A TypeScript file is not taken for a video
     When the user sent "clamp.ts" with the type "<type>"
     Then the message shows "clamp.ts" as a code file with a text preview
@@ -301,7 +301,7 @@ Feature: Runs, interruptions and the queue
   # Upstream #27306: images and videos sent with words were squeezed into the text bubble
   # as small thumbnails, unlike the same media sent alone.
   # Upstream #27373: same change as #27306.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: Images and videos sent with text sit above the text bubble
     When the user sent <media> with the text "Here is the bug"
     Then <shown> above the bubble holding "Here is the bug"
@@ -315,7 +315,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27324: a file sent without words was a bubble around a name chip.
   # Upstream #27373: same change as #27324.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: A file sent without text shows as a file card
     When the user sent "report.pdf" of 2 MB with no text
     Then the message shows a card for "report.pdf" with its icon, name, type and size and no text bubble
@@ -323,7 +323,7 @@ Feature: Runs, interruptions and the queue
     And a file sent with text still shows inline in its bubble
 
   # Upstream #27377: a few attachments still showed as a bubble around a label or in confusing states.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: An attachment sent on its own takes the shape of what it is
     When the user sent <attachment> with no text
     Then the message shows <shown>

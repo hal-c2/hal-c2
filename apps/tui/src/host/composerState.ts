@@ -178,6 +178,7 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
+import { type SentAttachment, sendingAttachments } from "./sentAttachments.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
@@ -855,6 +856,8 @@ export interface OutgoingRow {
   /** What it waits for. */
   readonly note: string;
   readonly canTakeBack: boolean;
+  /** What is sent with it, for the message to show meanwhile. */
+  readonly attachments: ReadonlyArray<SentAttachment>;
 }
 
 /** The thread's model changed elsewhere before a message arrived; the text says to what. */
@@ -6061,6 +6064,7 @@ export function createComposer(options: ComposerOptions): Composer {
                   ? "Waiting for the message before it…"
                   : "Waiting to be sent…",
             canTakeBack: !gone,
+            attachments: sendingAttachments(content),
           };
         }),
     sending: () => replyPending || creating > 0 || uploads.outgoing().length > 0,

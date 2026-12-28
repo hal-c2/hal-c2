@@ -708,6 +708,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           streaming: false,
           createdAt: at,
           updatedAt: at,
+          attachments: outgoing.attachments as never,
           outgoing,
         })),
       ],

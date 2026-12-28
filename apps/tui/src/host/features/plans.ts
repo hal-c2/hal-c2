@@ -50,14 +50,14 @@ export const planImplementationPrompt = (planMarkdown: string) =>
   `PLEASE IMPLEMENT THIS PLAN:\n${planMarkdown.trim()}`;
 
 /** Write `name` into `dir` without overwriting: `plan.md`, then `plan (2).md`, … */
-export function writeNewFile(dir: string, name: string, text: string): string {
+export function writeNewFile(dir: string, name: string, contents: string | Uint8Array): string {
   NodeFS.mkdirSync(dir, { recursive: true });
   const ext = NodePath.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let n = 1; ; n += 1) {
     const file = NodePath.join(dir, n === 1 ? name : `${stem} (${n})${ext}`);
     try {
-      NodeFS.writeFileSync(file, text, { flag: "wx" });
+      NodeFS.writeFileSync(file, contents, { flag: "wx" });
       return file;
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;

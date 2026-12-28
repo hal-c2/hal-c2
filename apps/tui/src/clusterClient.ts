@@ -629,7 +629,7 @@ export function makeClusterClient(
       };
     },
     // An attachment belongs to the thread on screen.
-    getAttachmentUrl: (attachmentId) => threadClient().getAttachmentUrl(attachmentId),
+    getAttachmentUrl: (attachmentId, file) => threadClient().getAttachmentUrl(attachmentId, file),
     getAttachmentImage: (attachmentId, resolvedUrl) =>
       threadClient().getAttachmentImage(attachmentId, resolvedUrl),
     viewProject: (projectId) => {
