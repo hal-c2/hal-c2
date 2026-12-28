@@ -2632,17 +2632,16 @@ defmodule HalC2.Orchestration.HandoffTest do
     runs = [taken, run.(2, [{:user, "next"}, {:assistant, "LAST"}])]
     assert Handoff.history(runs, 20_000) =~ work
 
-    newest = Handoff.history(runs, 6_000)
-    assert newest =~ "## Run 1: newest steps only"
-    assert newest =~ "carry on"
+    # The newest run keeps its newest steps, the merge its first and so the one cut.
+    newest = Handoff.history([taken], 6_000)
+    assert newest =~ "## Run 1 (codex): newest steps only"
+    assert newest =~ ~r/carry on.*BEGIN.*ls.*aaa/s
+    refute newest =~ work
     assert String.length(newest) <= 6_000
 
-    condensed =
-      Enum.find_value(5_900..1_000//-100, fn max ->
-        text = Handoff.history(runs, max)
-        if text =~ "## Run 1: condensed", do: text
-      end)
-
+    # One before it is condensed.
+    condensed = Handoff.history(runs, 6_000)
+    assert condensed =~ "## Run 1 (codex): condensed"
     assert condensed =~ "BEGIN"
     assert condensed =~ "END"
     refute condensed =~ work

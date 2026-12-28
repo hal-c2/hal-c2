@@ -385,6 +385,36 @@ Feature: Forking a thread and merging work back
     When the user merges "f1" back again after more work
     Then the handoff carries only the fork's work since the last merge the parent consumed
 
+  # hal-c2#4201: a merge counted as used once a run took it, so the fork's work was lost with a
+  # message that never reached its agent.
+  @mc
+  Scenario Outline: Merged work whose message never reached its agent goes along with the next one
+    Given "f1" was merged back into "t1"
+    And the user sent "never read" to "t1" and <lost> before Codex got it
+    When the user sends "Carry on" to "t1" for <agent>
+    Then the agent is given "write f1-work-1.txt" once, ahead of "Carry on"
+    And the merge-back transfer is consumed with a fork delta summary handoff
+    When the user sends "And now" to "t1" for <agent>
+    Then the agent is not given "write f1-work-1.txt" again
+
+    Examples:
+      | lost           | agent                    |
+      | stopped it     | the same agent           |
+      | its run failed | the same agent           |
+      | stopped it     | another account of Codex |
+      | its run failed | another agent            |
+
+  # hal-c2#4201: the history a new conversation is handed left out what was merged into its runs.
+  @mc
+  Scenario: An agent that takes a thread over is handed the work merged into it earlier
+    Given "f1" was merged back into "t1"
+    When the user sends "Carry on" to "t1" for the same agent
+    Then the agent is given "write f1-work-1.txt" once, ahead of "Carry on"
+    When the user sends "Take over" to "t1" for another agent
+    Then the agent is given "write f1-work-1.txt" once, ahead of "Take over"
+    When the user sends "And now" to "t1" for another agent
+    Then the agent is not given "write f1-work-1.txt" again
+
   # Upstream #22836: forking a Claude thread after its project's folder changed made a fork whose
   # first turn failed, because the session was looked for under the new folder.
   @backlog @mc @plugin-claude

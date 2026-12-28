@@ -9,7 +9,8 @@ sload model-checker
 --- A run's request (what was said) takes 2 whole: a heading of 1, and 1 that cutting
 --- every text to nothing saves. GA is what cutting what other agents sent to its floor
 --- saves, GU what cutting the user's words to theirs saves. Condensing a run adds O to
---- its request, showing it in full F more. The newest run's steps are rungs: each is
+--- its request, showing it in full F more. The newest run's steps (its commands and
+--- messages, and first what was merged into it) are rungs: each is
 --- what showing that many of its newest steps adds, the least its last step cut short.
 ---
 --- Each part of the design is a switch, cfg(Hold, Shrink, Order, Step):
