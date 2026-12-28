@@ -419,8 +419,9 @@ const proxySaid = (outer: string) =>
 
 /** The thread's shell row as the MC keeps it once a usage limit ended the turn. */
 async function limitReached(ctx: ClaudeRestWorld, said: string, resetAt: string | null) {
-  ctx.nowMs = NOW_MS;
   await updateThread(ctx, () => ({}));
+  // Once the thread is open: opening it goes back to the real clock.
+  ctx.nowMs = NOW_MS;
   ctx.fake!.emitShell(
     shell(
       [

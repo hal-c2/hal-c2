@@ -384,7 +384,7 @@ step(
 
 // A snoozed thread is woken before it is snoozed again; the resume stays set throughout.
 step(
-  "the user snoozes {string} until {word}",
+  /^the user snoozes "([^"]*)" until (\d\d:\d\d)$/,
   async (ctx: LimitWorld, title: string, at: string) => {
     const option = { kind: "at" as const, day: "today" as const, time: at };
     ctx.fake!.settings.emitServerSettings(decodeSettings({ snoozeOptions: [option] }));
