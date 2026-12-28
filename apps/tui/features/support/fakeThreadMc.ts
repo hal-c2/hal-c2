@@ -370,7 +370,7 @@ export function startFakeThreadMc(options: FakeThreadMcOptions): FakeThreadMc {
           if (frame.method === "hal-c2.threadRows" && payload.threadId === options.threadId) {
             const result = { rows: snapshotRows(), next: null, offset: head(), at: Date.now() };
             send(ws, { t: "rpc.result", id, result });
-          } else if (frame.method === "orchestration.dispatchCommand") {
+          } else if (frame.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
             commands.push(payload);
             send(ws, { t: "rpc.result", id, result: { sequence: head() } });
             changed();
