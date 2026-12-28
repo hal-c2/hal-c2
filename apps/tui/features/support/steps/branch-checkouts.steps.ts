@@ -6,7 +6,7 @@ import type { OrchestrationThread } from "@hal-c2/contracts";
 import { step } from "../../steps.ts";
 import { project, shell, thread } from "../fakeClient.ts";
 import { ready, scm, setCheckout, setDetail, settle, statusText, vcsStatus } from "../gitWorld.ts";
-import { pressKey, useClient, type World } from "../world.ts";
+import { useClient, type World } from "../world.ts";
 import { select } from "./controls.steps.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 

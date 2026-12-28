@@ -2695,8 +2695,10 @@ export function createComposer(options: ComposerOptions): Composer {
    * that is not archived if there is one, and closes when that was the last.
    */
   const leaveRemovedProject = () => {
+    // Before the first list arrives nothing is known to be gone.
+    if (!store.getState().shell) return;
     const before = listedProjects;
-    const now = store.getState().shell ? projects() : before;
+    const now = projects();
     listedProjects = now;
     const draft = newDraft;
     if (!draft?.projectId || now.some((project) => project.id === draft.projectId)) return;
