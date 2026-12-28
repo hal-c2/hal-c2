@@ -266,12 +266,6 @@ step(
   },
 );
 
-const picker = (ctx: World) =>
-  ctx.host!.state.get("select") as {
-    options: ReadonlyArray<{ label: string }>;
-    selectedIndex: number;
-  };
-
 step(
   "the user picks {string} in the toolbar's editor picker",
   async (ctx: PanelWorld, label: string) => {
