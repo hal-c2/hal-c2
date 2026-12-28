@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
@@ -9,7 +11,13 @@ import {
   shell,
   thread,
 } from "../../features/support/fakeClient.ts";
-import type { OrchestrationShellSnapshot } from "../connection.ts";
+import {
+  buildTuiRuntime,
+  makeTuiClient,
+  type OrchestrationShellSnapshot,
+  type TuiClient,
+  type TuiRuntime,
+} from "../connection.ts";
 import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 
@@ -207,7 +215,7 @@ describe("createHost", () => {
 
   describe("a link to a thread the list does not have", () => {
     /** Reading "Thread one", the user follows a link whose MC has not answered yet. */
-    const follow = () => {
+    const follow = (findThread?: TuiClient["findThread"]) => {
       const timers: Array<{ ms: number; run: () => void; cancelled: boolean }> = [];
       const answer = Promise.withResolvers<"open" | "archived" | "missing">();
       const started = boot(140, {
@@ -218,7 +226,15 @@ describe("createHost", () => {
         },
       });
       const { host, connect, emitShell, emitThread, override, get } = started;
-      override("findThread", () => answer.promise);
+      override(
+        "findThread",
+        findThread ??
+          ((_threadId, _environmentId, signal) =>
+            new Promise((resolve, reject) => {
+              answer.promise.then(resolve, reject);
+              signal!.addEventListener("abort", () => reject(signal!.reason));
+            })),
+      );
       connect();
       const row = { updatedAt: NOW, session: null, latestTurn: null };
       emitShell(
@@ -252,6 +268,72 @@ describe("createHost", () => {
       expect(get("status")).toEqual(ended);
       expect(get("page")).toMatchObject({ kind: "thread", threadId: "t1" });
       host.destroy();
+    });
+
+    describe("while the MC cannot be reached", () => {
+      /** The real client with no MC to answer it; `until` waits for how many fibers it runs. */
+      const offline = () => {
+        const runtime = buildTuiRuntime({
+          origin: "http://127.0.0.1:1",
+          bearerToken: "fake-bearer",
+          mintSocketUrl: () => Promise.reject(new Error("the MC cannot be reached")),
+          logPath: NodePath.join(
+            process.env.TMPDIR ?? NodeOS.tmpdir(),
+            `tui-offline-${process.pid}.log`,
+          ),
+          environmentId: "env-other",
+          orchestrationProtocolVersion: 3,
+        });
+        let running = 0;
+        const waiters = new Set<() => void>();
+        const changed = () => waiters.forEach((waiter) => waiter());
+        const client = makeTuiClient({
+          runFork: (effect: never) => {
+            const fiber = runtime.runFork(effect);
+            running += 1;
+            fiber.addObserver(() => {
+              running -= 1;
+              changed();
+            });
+            changed();
+            return fiber;
+          },
+          runSync: runtime.runSync,
+          runPromise: runtime.runPromise,
+          dispose: runtime.dispose,
+        } as unknown as TuiRuntime);
+        const until = (count: number) =>
+          new Promise<void>((resolve) => {
+            const waiter = () => {
+              if (running !== count) return;
+              waiters.delete(waiter);
+              resolve();
+            };
+            waiters.add(waiter);
+            waiter();
+          });
+        return { client, until };
+      };
+
+      it.each([
+        ["time runs out", (started: ReturnType<typeof follow>) => started.waiting()[0]!.run()],
+        [
+          "the user opens another thread",
+          (started: ReturnType<typeof follow>) =>
+            started.host.dispatch("thread.open", { key: "local:t2" }),
+        ],
+      ])("leaves nothing listening for it when %s", async (_how, giveUp) => {
+        const { client, until } = offline();
+        const started = follow(client.findThread);
+        // The thread itself, kept warm for the next look, and the look at it.
+        await until(2);
+        giveUp(started);
+        await until(1);
+        await started.host.settled();
+        expect(started.get("status").text).not.toBe("Looking for the thread…");
+        started.host.destroy();
+        await client.dispose();
+      });
     });
 
     it("ends the same when asking fails", async () => {

@@ -380,10 +380,11 @@ export function makeClusterClient(
         subscription.stop();
       };
     },
-    findThread: async (threadId, environmentId) => {
+    findThread: async (threadId, environmentId, signal) => {
       const found = await (members.get(environmentId)?.client ?? home).findThread(
         threadId,
         environmentId,
+        signal,
       );
       if (found === "open" && members.has(environmentId)) foundOn.set(threadId, environmentId);
       return found;

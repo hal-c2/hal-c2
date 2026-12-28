@@ -207,25 +207,21 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     if (status === LOOKING) kit.status(shell ? shellSummary(shell) : "");
   };
   const lookForThread = async (link: ThreadLink) => {
-    const given = Promise.withResolvers<"unanswered">();
-    const giveUp = () => given.resolve("unanswered");
-    const cancel = kit.after(LOOK_MS, giveUp);
+    const asking = new AbortController();
+    const cancel = kit.after(LOOK_MS, () => asking.abort());
     const mine = {
       from: here(),
       end: () => {
         look = null;
         cancel();
-        giveUp();
+        asking.abort();
       },
     };
     look = mine;
     kit.status(LOOKING, "busy");
-    const found = await Promise.race([
-      kit.client
-        .findThread(link.threadId as ThreadId, link.environmentId)
-        .catch(() => "unanswered" as const),
-      given.promise,
-    ]);
+    const found = await kit.client
+      .findThread(link.threadId as ThreadId, link.environmentId, asking.signal)
+      .catch(() => "unanswered" as const);
     if (look !== mine) return;
     if (here() !== mine.from) return stopLooking();
     mine.end();
