@@ -5,6 +5,7 @@
 import * as NodeFS from "node:fs";
 
 import {
+  CommandId,
   type ClusterInvite,
   type ClusterInviteInput,
   type ClusterStatus,
@@ -109,6 +110,7 @@ import {
   mcRequest,
   remoteHttpClientLayer,
   request,
+  resendOnDrop,
   layerWithOptions,
   RpcSessionFactory,
   runStream,
@@ -224,8 +226,6 @@ const TUI_LABEL = "HAL-C2";
 const RECONNECT_DELAY = Duration.seconds(1);
 /** A connection that held this long was a good one: the waits start over after it. */
 const STEADY_AFTER_MS = 30_000;
-/** How often a cut-off message is sent again, as upstream does. */
-const MESSAGE_RESENDS = 2;
 
 /** Trim a free-text field, returning a branded value or null when empty. */
 const toNullableTrimmed = (value: string | null) => {
@@ -536,6 +536,10 @@ export const makeTuiSupervisor = (
     });
   });
 
+/** Why the MC does not take this client, while that stands; null when it is only out of reach. */
+const refusalOf = (state: SupervisorConnectionState): string | null =>
+  state.lastFailure?._tag === "ConnectionBlockedError" ? state.lastFailure.detail : null;
+
 /**
  * Maps supervisor states to the phase the UI shows: "connecting" until the first
  * connection, "reconnecting" whenever it is lost after that.
@@ -714,8 +718,15 @@ const isMissingFile = (error: unknown): boolean =>
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
-  /** Live connection phase (emits the current one first). Returns an unsubscribe fn. */
-  readonly subscribeConnection: (onPhase: (phase: TuiConnectionPhase) => void) => () => void;
+  /**
+   * Live connection phase (emits the current one first), with why the MC refuses this
+   * client while it does (another protocol, a revoked session). Returns an unsubscribe fn.
+   */
+  readonly subscribeConnection: (
+    onPhase: (phase: TuiConnectionPhase, refusal: string | null) => void,
+  ) => () => void;
+  /** Tries a lost connection again at once instead of at its next retry. */
+  readonly retryNow: () => void;
   /** Told when a machine of this machine's cluster joins, leaves, goes offline or comes back. */
   readonly subscribeCluster: (onChange: () => void) => () => void;
   /**
@@ -1056,6 +1067,13 @@ interface WarmSubscriptionRef<S> {
   order: number;
 }
 
+interface WarmThread extends WarmSubscriptionRef<EnvironmentThreadState> {
+  /** How many views show the thread. */
+  readers: number;
+  /** Its subscription failed and is being retried. */
+  broken: boolean;
+}
+
 /** Number of recently-viewed threads whose live state we keep warm (LRU). */
 const THREAD_WARM_LIMIT = 8;
 
@@ -1135,7 +1153,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     };
   };
 
-  const warmThreads = new Map<string, WarmSubscriptionRef<EnvironmentThreadState>>();
+  const warmThreads = new Map<string, WarmThread>();
   // Last-seen detail per thread, kept in sync by the UI subscription, so a
   // re-select can paint instantly (no blank) before the fresh value streams in.
   const latestThreads = new Map<string, OrchestrationThread>();
@@ -1151,7 +1169,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     latestThreads.delete(key);
   };
 
-  const acquireThread = (threadId: ThreadId): WarmSubscriptionRef<EnvironmentThreadState> => {
+  const acquireThread = (threadId: ThreadId): WarmThread => {
     const key = threadId as string;
     const existing = warmThreads.get(key);
     if (existing) {
@@ -1160,8 +1178,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     }
     // Build the warm thread state and keep it live in its own scope. An internal
     // watcher keeps `latestThreads` fresh (so peekThread is instant) and evicts the
-    // entry if the thread is deleted — otherwise makeEnvironmentThreadState retries
-    // its now-failing subscription every 250ms forever and hammers the server.
+    // entry if the thread is deleted, or breaks with nobody reading it: its
+    // subscription would be retried for as long as it is kept.
     let resolveRef: (
       ref: SubscriptionRef.SubscriptionRef<EnvironmentThreadState>,
     ) => void = () => {};
@@ -1179,19 +1197,24 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 if (Option.isSome(state.data)) {
                   latestThreads.set(key, presentTuiThread(state.data.value));
                 }
-                if (state.status === "deleted") evictThread(key);
+                entry.broken = Option.isSome(state.error);
+                if (state.status === "deleted" || (entry.broken && entry.readers === 0)) {
+                  evictThread(key);
+                }
               }),
             ),
           );
         }),
       ),
     );
-    const entry: WarmSubscriptionRef<EnvironmentThreadState> = {
+    const entry: WarmThread = {
       ref,
       close: () => {
         runtime.runFork(Fiber.interrupt(fiber));
       },
       order: ++warmOrder,
+      readers: 0,
+      broken: false,
     };
     warmThreads.set(key, entry);
     // Evict the least-recently-used warm thread beyond the cap (never the new one).
@@ -1275,7 +1298,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
             const supervisor = yield* EnvironmentSupervisor;
             return SubscriptionRef.changes(supervisor.state);
           }),
-        ).pipe(Stream.tap((state) => Effect.sync(() => onPhase(toPhase(state))))),
+        ).pipe(Stream.tap((state) => Effect.sync(() => onPhase(toPhase(state), refusalOf(state))))),
+      );
+    },
+    retryNow: () => {
+      runtime.runFork(
+        Effect.gen(function* () {
+          const supervisor = yield* EnvironmentSupervisor;
+          yield* supervisor.retryNow;
+        }),
       );
     },
     subscribeCluster: (onChange) =>
@@ -1291,11 +1322,22 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     subscribeThread: (threadId, onThread) => {
       const entry = acquireThread(threadId);
-      return subscribeToWarmRef(entry, (state) => {
+      entry.readers += 1;
+      const unsubscribe = subscribeToWarmRef(entry, (state) => {
         if (Option.isSome(state.data)) {
           onThread(presentTuiThread(state.data.value), historyToPage(state.history));
         }
       });
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        unsubscribe();
+        entry.readers -= 1;
+        if (entry.broken && entry.readers === 0 && warmThreads.get(threadId) === entry) {
+          evictThread(threadId);
+        }
+      };
     },
 
     loadOlderThreadTurns: (threadId) => {
@@ -1350,17 +1392,22 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
+          // Both ids are the send's, not the attempt's: the MC takes a repeat as the same message.
           const messageId = MessageIdSchema.make(yield* randomUuid);
-          const result = yield* startThreadTurn(
-            buildThreadReplyTurn({
-              thread,
-              messageId,
-              text,
-              attachments,
-              ...(modelSelection ? { modelSelection } : {}),
-              ...(selectionBase === undefined ? {} : { selectionBase }),
-              ...(context ? { context } : {}),
-              ...(dispatchMode ? { dispatchMode } : {}),
+          const commandId = CommandId.make(yield* randomUuid);
+          const result = yield* resendOnDrop(
+            startThreadTurn({
+              commandId,
+              ...buildThreadReplyTurn({
+                thread,
+                messageId,
+                text,
+                attachments,
+                ...(modelSelection ? { modelSelection } : {}),
+                ...(selectionBase === undefined ? {} : { selectionBase }),
+                ...(context ? { context } : {}),
+                ...(dispatchMode ? { dispatchMode } : {}),
+              }),
             }),
           );
           // The revision the message moved the thread's selection to, when it moved it.

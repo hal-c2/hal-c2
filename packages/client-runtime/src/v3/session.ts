@@ -972,7 +972,7 @@ export function makeV3Session(input: {
       (_request: object, message, cause) =>
         Schema.decodeUnknownOption(PersistChatAttachmentsError)(
           cause instanceof ClusterRpcError ? cause.detail : undefined,
-        ).pipe(Option.getOrElse(() => new PersistChatAttachmentsError({ message }))),
+        ).pipe(Option.getOrElse(() => new PersistChatAttachmentsError({ message, cause }))),
     );
     const deleteAttachment = forward(
       WS_METHODS.attachmentsDelete,

@@ -370,7 +370,8 @@ export function fakeClient({
   /** The latest detail pushed or peeked for a thread. */
   readonly currentThread: (threadId: string) => OrchestrationThread | null;
   /** Move the connection to a phase (the client starts "connecting"). */
-  readonly emitConnection: (phase: TuiConnectionPhase) => void;
+  /** `refusal`: why the MC does not take this client. */
+  readonly emitConnection: (phase: TuiConnectionPhase, refusal?: string | null) => void;
   /** The MC's cluster: its members, the invite it hands out, why it refuses a join. */
   readonly cluster: FakeCluster;
   /** The MC behind the settings pages: its methods by wire name, and what was asked. */
@@ -401,8 +402,11 @@ export function fakeClient({
     members: cluster.members,
   });
   let connectionPhase: TuiConnectionPhase = "connecting";
+  let connectionRefusal: string | null = null;
   let latestShell = shellSnapshot;
-  const connectionSubscribers = new Set<(phase: TuiConnectionPhase) => void>();
+  const connectionSubscribers = new Set<
+    (phase: TuiConnectionPhase, refusal: string | null) => void
+  >();
   const clusterSubscribers = new Set<() => void>();
   const terminals = new Map<string, FakeTerminal>();
   const terminalFor = (threadId: string, terminalId: string): FakeTerminal => {
@@ -478,13 +482,14 @@ export function fakeClient({
     ...feature.client,
     ...settings.client,
     hostPlatform,
-    subscribeConnection: (onPhase: (phase: TuiConnectionPhase) => void) => {
+    subscribeConnection: (onPhase: (phase: TuiConnectionPhase, refusal: string | null) => void) => {
       connectionSubscribers.add(onPhase);
-      onPhase(connectionPhase);
+      onPhase(connectionPhase, connectionRefusal);
       return () => {
         connectionSubscribers.delete(onPhase);
       };
     },
+    retryNow: () => {},
     subscribeCluster: (onChange: () => void) => {
       clusterSubscribers.add(onChange);
       return () => {
@@ -713,7 +718,7 @@ export function fakeClient({
     connect: () => {
       connectionPhase = "connected";
       latestShell = shellSnapshot;
-      for (const onPhase of connectionSubscribers) onPhase(connectionPhase);
+      for (const onPhase of connectionSubscribers) onPhase(connectionPhase, connectionRefusal);
       shellSubscriber?.(shellSnapshot);
     },
     latestShell: () => latestShell,
@@ -767,9 +772,10 @@ export function fakeClient({
     emitCluster: () => {
       for (const subscriber of clusterSubscribers) subscriber();
     },
-    emitConnection: (phase) => {
+    emitConnection: (phase, refusal = null) => {
       connectionPhase = phase;
-      for (const onPhase of connectionSubscribers) onPhase(phase);
+      connectionRefusal = refusal;
+      for (const onPhase of connectionSubscribers) onPhase(phase, refusal);
     },
   };
 }
