@@ -958,6 +958,22 @@ defmodule HalC2.Plugins do
     end
   end
 
+  @doc """
+  When the limit that stopped a turn lifts, as the usage-limit-source plugin whose
+  source the turn ran through says (`c:HalC2.Plugins.UsageLimitSource.limit_reset/2`);
+  nil when none does.
+  """
+  def usage_limit_reset(request) do
+    Enum.find_value(running("usageLimitSource"), fn {_id, module, settings} ->
+      if function_exported?(module, :limit_reset, 2) do
+        case safely(fn -> module.limit_reset(request, settings) end) do
+          {:ok, reset} -> HalC2.ProviderUsageLimits.iso(reset)
+          _ -> nil
+        end
+      end
+    end)
+  end
+
   # --- usage sources ------------------------------------------------------------------
 
   @doc """

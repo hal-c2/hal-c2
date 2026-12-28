@@ -159,6 +159,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert %{"id" => id, "label" => "127.0.0.1:" <> _} = snapshot
     assert id == hub["id"]
     refute Map.has_key?(snapshot, "error")
+    assert %{"origin" => ^url, "endpoint" => ^url} = snapshot
 
     # Disabled and other providers' accounts are left out.
     assert [codex, claude] = snapshot["accounts"]
@@ -169,6 +170,10 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
              "email" => "a@example.com",
              "plan" => "ChatGPT Pro 200 Subscription"
            } = codex
+
+    # As the same account is published where it is signed in; Claude's names none.
+    assert codex["workspaceId"] == HalC2.ProviderUsageLimits.workspace_id("acct-1")
+    refute Map.has_key?(claude, "workspaceId")
 
     assert [
              %{
@@ -242,6 +247,95 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     bad = Enum.find(sources, &(&1["id"] == "cliproxy-not-a-url"))
     assert bad["label"] == "cliproxy-not-a-url"
     assert bad["error"] == "The hub's URL is not valid."
+  end
+
+  test "a source says where it is served, and nothing else its URL holds", %{dir: dir} do
+    # Never a user name, password, query or fragment.
+    for {url, origin, path} <- [
+          {"HTTP://me:pw@127.0.0.1:1/Deep/management.html?k=1#/login", "http://127.0.0.1:1",
+           "/Deep"},
+          {"http://127.0.0.1:2/", "http://127.0.0.1:2", ""}
+        ] do
+      {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
+      source = Enum.find(UsageLimits.sources(dir), &(&1["id"] == hub["id"]))
+      assert {source["origin"], source["endpoint"]} == {origin, origin <> path}
+    end
+
+    {:ok, hub} = Hubs.add(dir, %{"url" => "not a url", "key" => @key})
+    source = Enum.find(UsageLimits.sources(dir), &(&1["id"] == hub["id"]))
+    refute Map.has_key?(source, "origin") or Map.has_key?(source, "endpoint")
+  end
+
+  # Upstream #36238.
+  test "a pool is back when the first of its accounts is, and a spare one stops nothing" do
+    now = ~U[2026-12-27 12:00:00Z]
+    at = fn hours -> now |> DateTime.add(hours, :hour) |> DateTime.to_iso8601() end
+    window = &%{"id" => &1, "usedPercent" => &2, "resetsAt" => &3 && at.(&3)}
+    account = &%{"usageLimits" => %{"windows" => &1}}
+    reset = &UsageLimits.pool_reset(&1, &2, now)
+
+    # An account is back once the last window it spent is.
+    long = account.([window.("primary", 100, 1), window.("secondary", 100, 30)])
+    short = account.([window.("primary", 100, 3), window.("secondary", 99, 40)])
+    assert reset.([long, short], "gpt-5.4") == at.(3)
+    assert reset.([long], nil) == at.(30)
+
+    assert reset.([], "gpt-5.4") == nil
+    assert reset.([long, account.([window.("primary", 99, 1)])], "gpt-5.4") == nil
+    assert reset.([long, account.([window.("primary", 100, nil)])], "gpt-5.4") == nil
+    assert reset.([account.([window.("primary", 100, -1)])], "gpt-5.4") == nil
+
+    unread = %{"usageLimits" => %{"windows" => [], "unavailable" => %{"reason" => "probeFailed"}}}
+    assert reset.([long, unread], "gpt-5.4") == nil
+
+    # One model family's week stops only that family, the spending limit no turn.
+    fable = account.([window.("five_hour", 100, 2), window.("seven_day_fable", 100, 50)])
+    assert reset.([fable], "claude-fable-5-2") == at.(50)
+    assert reset.([fable], "claude-opus-5-6") == at.(2)
+    assert reset.([account.([window.("monthly_spending", 100, 2)])], "claude-opus-5-6") == nil
+  end
+
+  test "a limit's reset is asked of the source at the turn's endpoint", %{dir: dir} do
+    back = System.os_time(:second) + 3600
+
+    url =
+      answering(fn conn ->
+        body =
+          if conn.request_path =~ "auth-files" do
+            files =
+              for id <- ["a", "b"],
+                  do: %{"id" => id, "auth_index" => id, "provider" => "codex"}
+
+            other = %{"id" => "c", "auth_index" => "c", "provider" => "claude"}
+            %{"files" => [other | files]}
+          else
+            window = %{
+              "used_percent" => 100,
+              "reset_at" => back,
+              "limit_window_seconds" => 18_000
+            }
+
+            usage = %{"plan_type" => "pro", "rate_limit" => %{"primary_window" => window}}
+            %{"status_code" => 200, "body" => JSON.encode!(usage)}
+          end
+
+        Plug.Conn.send_resp(conn, 200, JSON.encode!(body))
+      end)
+
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
+    request = %{"driver" => "codex", "endpoint" => url, "model" => "gpt-5.4"}
+
+    # The Claude account, which cannot be read here, is not of the pool a Codex turn uses.
+    assert {:ok, at, _} = DateTime.from_iso8601(UsageLimits.limit_reset(dir, request))
+    assert DateTime.to_unix(at) == back
+
+    assert UsageLimits.limit_reset(dir, %{request | "endpoint" => "http://127.0.0.1:1"}) == nil
+    assert UsageLimits.limit_reset(dir, %{request | "driver" => "claudeAgent"}) == nil
+
+    own = %{"url" => url, "key" => @key}
+    Hubs.set_enabled(dir, hub["id"], false)
+    assert UsageLimits.limit_reset(dir, request) == nil
+    assert is_binary(UsageLimits.limit_reset(dir, request, own))
   end
 
   test "the management key lives beside the ledger, never in it", %{url: url, dir: dir} do
@@ -804,7 +898,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert {:error, message} = Task.await(add)
 
     assert message ==
-             ~s(No secret provider "work" is set up to read "#{@reference["reference"]}" from.)
+             ~s(No secret provider "work" is set up to read this reference from.)
 
     assert Hubs.list(dir) == [hub]
     assert key(dir, hub["id"]) == @key

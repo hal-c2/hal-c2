@@ -55,11 +55,13 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
+  alias HalC2.AgentSessions
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, ToolImages, UnreadSteers}
+  alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
 
   @state_version 14
   # Extension failures queued between turns: only the newest are kept, so an
@@ -71,6 +73,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # settles, wait less, so a slow Pi does not hold the turn's end.
   @call_ms 60_000
   @stats_ms 2_000
+  # An extension may redraw its status many times a second (a spinner): what it sets within
+  # this long of a write is written once, as it then stands.
+  @status_ms 500
   # Pi does not bound its answer to a steer, so the runtime gives it this long and
   # then answers it held (`steer_timeout/2`): a little over the 30s Codex gives a
   # steer, so one Pi is merely slow to answer is not cut off sooner than another
@@ -137,8 +142,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   runtime that stops surfaces as this call's exit, which the caller must treat
   as a refusal. That is why Pi alone does not steer through `HalC2.RuntimeSteer`:
   its answer timer, not a call timeout, says when Pi is taken to hold a steer.
+
+  `:queued` is a steer Pi took and has yet to read, whose message (`:id`) is marked as
+  waiting until it does.
   """
-  @spec steer(String.t(), String.t(), map) :: :ok | :held | {:error, String.t()}
+  @spec steer(String.t(), String.t(), map) :: :ok | :queued | :held | {:error, String.t()}
   def steer(thread_id, run_id, message) do
     case lookup(thread_id) do
       nil -> {:error, "no active Pi turn in this thread"}
@@ -318,7 +326,16 @@ defmodule HalC2.Pi.ThreadRuntime do
        # Pi at work by itself between turns: `%{open, buffer, ids}` (see Wakes above).
        wake: nil,
        # The last run this runtime took on, so background wakes keep its origin.
-       last_run_id: nil
+       last_run_id: nil,
+       # The statuses Pi's extensions set since the last write of them, oldest first, and
+       # whether a write is due (`@status_ms`): `ExtensionStatus`.
+       statuses: [],
+       status_due: false,
+       # The background runs Pi's subagents have (`AsyncSubagents`): those a turn launched
+       # and that have not ended, by id, as `%{ids, native, members}` (the turn's ids, its
+       # tool call, and each member shown, by id); and the runs of the latest snapshot.
+       async_runs: %{},
+       async_latest: %{}
      }}
   end
 
@@ -345,6 +362,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
       state = Durable.restored(restored, :conn, conn, snapshot)
       for {request_id, at} <- state.expiries, do: expire_at(request_id, at)
+      # The timer a due status waited on went with the old MC.
+      if state.status_due, do: send(self(), :extension_statuses)
       {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -419,7 +438,9 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
     else
       {:error, reason, state} ->
-        Logger.warning("pi turn failed to start: #{HalC2.Acp.Stderr.redact(inspect(reason))}")
+        # What Pi printed is the user's to read, in the failure, and never the log's.
+        logged = reason |> ProviderEnding.unprinted() |> inspect() |> HalC2.Acp.Stderr.redact()
+        Logger.warning("pi turn failed to start: #{logged}")
 
         why =
           if HalC2.Subprocess.Priority.not_started?(reason),
@@ -548,7 +569,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     }
 
     with true <- is_binary(entry) || {:error, "Pi has no native turn to rewind to.", state},
-         {:ok, state} <- open(state, session),
+         {:ok, state} <- open(state, session, false),
          {:ok, forked} <- call(state, "fork", %{"entryId" => entry}),
          :ok <-
            if(is_map(forked) and forked["cancelled"] == true,
@@ -709,6 +730,36 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   def handle_info({:stop_deadline, _run}, state), do: {:noreply, state}
 
+  # The live session's, whether or not a turn runs: a status starts no work.
+  def handle_info(
+        {:json_rpc, conn,
+         {:notification, "extension_ui_request", %{"method" => "setStatus"} = event}},
+        %{conn: conn} = state
+      ) do
+    case ExtensionStatus.read(event) do
+      :ignore -> {:noreply, state}
+      change -> {:noreply, set_status(state, change)}
+    end
+  end
+
+  def handle_info(:extension_statuses, state) do
+    due = state.statuses
+    {:noreply, write_statuses(%{state | statuses: [], status_due: false}, due)}
+  end
+
+  # Neither does a widget: it only says how the background runs of Pi's subagents go. Any
+  # other dresses Pi's own terminal.
+  def handle_info(
+        {:json_rpc, conn,
+         {:notification, "extension_ui_request", %{"method" => "setWidget"} = event}},
+        %{conn: conn} = state
+      ) do
+    case AsyncSubagents.snapshot(event) do
+      nil -> {:noreply, state}
+      runs -> {:noreply, async_snapshot(state, runs)}
+    end
+  end
+
   def handle_info({:json_rpc, conn, {:notification, type, event}}, %{conn: conn} = state) do
     event = if type == "extension_ui_request", do: put_expiry(event), else: event
 
@@ -815,7 +866,16 @@ defmodule HalC2.Pi.ThreadRuntime do
     # The MC ending Pi on the way down leaves the run for the next boot's recovery
     # (`HalC2.Orchestration.Recovery.stopping?/0`).
     stopped? = state.turn != nil and state.interrupted
-    if not stopped?, do: ProviderEnding.log("pi", state.thread_id, state.turn != nil, reason)
+
+    if not stopped?,
+      do:
+        ProviderEnding.log(
+          "pi",
+          state.thread_id,
+          state.turn != nil,
+          ProviderEnding.unprinted(reason)
+        )
+
     failure = ProviderEnding.exited("Pi", reason) || "Pi process exited unexpectedly."
     session_ended(state, :failed)
 
@@ -825,6 +885,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         else: %{state | steers: unanswered(state.steers, "failed")}
 
     if state.compact_steer, do: GenServer.reply(state.compact_steer, {:error, "Pi exited"})
+    state = left_session(state)
 
     {:noreply,
      %{
@@ -902,6 +963,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         {:noreply,
          %{state | steers: steers}
          |> steered_images(reply, steer)
+         |> steer_waits(reply, steer)
          |> steered(from, reply, steer)
          |> clear_late(late?, reply)
          |> stop_pi()}
@@ -1030,13 +1092,23 @@ defmodule HalC2.Pi.ThreadRuntime do
   def terminate(_reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
     if state.conn, do: Connection.stop(state.conn)
+    if state.conn, do: left_for_good(state)
     :ok
+  end
+
+  # The thread's stream can be gone already; a new Pi drops the statuses as it starts.
+  defp left_for_good(state) do
+    left_session(state)
+  catch
+    :exit, _ -> state
   end
 
   @impl true
   def code_change(_old, state, _extra), do: {:ok, migrate(state)}
 
   # Every older state shape migrates forward here.
+  # A field an older release can ignore is added at the same version, so going back to
+  # that release still works.
   defp migrate(%{v: @state_version} = state) do
     state =
       state
@@ -1048,6 +1120,10 @@ defmodule HalC2.Pi.ThreadRuntime do
       |> Map.put_new(:restart_late, [])
       |> Map.put_new(:late_run, nil)
       |> Map.put_new(:expiries, %{})
+      |> Map.put_new(:statuses, [])
+      |> Map.put_new(:status_due, false)
+      |> Map.put_new(:async_runs, %{})
+      |> Map.put_new(:async_latest, %{})
 
     if Map.has_key?(state, :last_run_id) do
       state
@@ -1136,6 +1212,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # Stops the session's Pi process, leaving the runtime to open a fresh one.
   defp stop_session(state) do
     if state.conn, do: Connection.stop(state.conn)
+    state = left_session(state)
 
     %{
       forget_late(state)
@@ -1151,6 +1228,57 @@ defmodule HalC2.Pi.ThreadRuntime do
         abandoned_compacts: MapSet.new(),
         compacting: false
     }
+  end
+
+  # The first status is written at once, those within `@status_ms` of a write with the next.
+  defp set_status(%{status_due: true} = state, change),
+    do: %{state | statuses: Enum.reject(state.statuses, &same_key?(&1, change)) ++ [change]}
+
+  defp set_status(state, change), do: write_statuses(state, [change])
+
+  defp same_key?({key, _}, {other, _}), do: key == other
+
+  defp write_statuses(state, []), do: state
+
+  defp write_statuses(state, changes) do
+    :ok = ExtensionStatus.record(state.thread_id, state.instance, changes)
+    Process.send_after(self(), :extension_statuses, @status_ms)
+    %{state | status_due: true}
+  end
+
+  # The session that showed them ended. An MC on its way down leaves them to the next
+  # one, whose Pi may still be the one that set them (`Recovery.settle/2` otherwise).
+  defp drop_statuses(state) do
+    if not HalC2.Orchestration.Recovery.stopping?(),
+      do: :ok = ExtensionStatus.clear(state.thread_id)
+
+    %{state | statuses: []}
+  end
+
+  # The session Pi had open ended, and what its extensions showed and ran with it.
+  defp left_session(state), do: state |> drop_statuses() |> end_async()
+
+  # An MC on its way down leaves the runs' members to the next one, as `drop_statuses/1`.
+  defp end_async(state) do
+    open =
+      for {_id, run} <- state.async_runs, {_id, %{open: true} = member} <- run.members, do: member
+
+    if open != [] and not HalC2.Orchestration.Recovery.stopping?() do
+      for member <- open,
+          do:
+            end_item(
+              state,
+              member.item,
+              member.node,
+              "interrupted",
+              &Orchestration.Recovery.cut_off/1
+            )
+
+      # A turn's own end tells what waits on the thread.
+      if state.turn == nil, do: Orchestration.Delegation.work_ended(state.thread_id)
+    end
+
+    %{state | async_runs: %{}, async_latest: %{}}
   end
 
   # The thread's title becomes the Pi session's name, so Pi's own session list
@@ -1177,8 +1305,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp ensure_session(state, turn) do
     turn = Map.merge(turn, %{instance: Entities.instance(turn.ids), thread_id: state.thread_id})
 
-    with {:ok, forked} <- fork_first(state, turn),
-         {:ok, state} <- open(state, forked) do
+    # Read once: it opens the session's file.
+    moved = moved?(turn)
+
+    with {:ok, forked} <- fork_first(state, turn, moved),
+         {:ok, state} <- open(state, forked, moved) do
       if state.session != turn.native_thread_id, do: record_session(state, state.session)
       {:ok, state}
     end
@@ -1186,7 +1317,32 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # A forked thread's first turn starts from a copy of the source's session, cut
   # before the turn after the fork point, made by a short-lived Pi of its own.
-  defp fork_first(state, %{fork: %{thread: source} = fork} = turn) when is_binary(source) do
+  defp fork_first(state, %{fork: %{thread: source} = fork} = turn, _moved) when is_binary(source),
+    do: copy_session(state, turn, source, fork)
+
+  # Pi works in the folder its session was started in, wherever Pi is launched. A thread
+  # that has moved since (into a worktree) goes on in a copy of the session that belongs
+  # to its folder now, which is what Pi's `--fork` makes; the original stays as it is.
+  defp fork_first(state, turn, true), do: copy_session(state, turn, turn.native_thread_id, %{})
+  defp fork_first(_state, turn, false), do: {:ok, turn}
+
+  # Reads only the first line of the session file this thread's own record names.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp moved?(%{native_thread_id: file, cwd: cwd}) when is_binary(file) and is_binary(cwd) do
+    with {:ok, header} <- File.open(file, [:read], &IO.binread(&1, :line)),
+         true <- is_binary(header),
+         {:ok, %{"type" => "session", "cwd" => started}} when is_binary(started) <-
+           JSON.decode(header) do
+      AgentSessions.real_path(started) != AgentSessions.real_path(cwd)
+    else
+      _ -> false
+    end
+  end
+
+  defp moved?(_turn), do: false
+
+  # A copy of the session `source`, made in the turn's folder and cut where `fork` says.
+  defp copy_session(state, turn, source, fork) do
     with {:ok, argv, env} <-
            HalC2.Pi.launch(turn.instance,
              bare: true,
@@ -1210,8 +1366,6 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
     end
   end
-
-  defp fork_first(_state, turn), do: {:ok, turn}
 
   # The turn after the fork point, where the copy is cut. A turn still running in the
   # source has no recorded entry yet, so it is found in the copy: the first message the
@@ -1244,8 +1398,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # So is a change of the project's trust, which sets what Pi discovers and loads.
   # A live Pi keeps its trust when the project's cannot be read; a new one fails
   # closed (`HalC2.Projects.trusted?/2`).
-  defp open(state, turn) do
-    if keeps_pi?(state, turn, turn.instance),
+  # A Pi still up in the folder a thread has moved from (`moved`) is replaced as well.
+  defp open(state, turn, moved) do
+    if not moved and keeps_pi?(state, turn, turn.instance),
       do: switch(state, turn.native_thread_id),
       else:
         launch(
@@ -1269,8 +1424,26 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp sandboxed?(turn),
     do: Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true
 
-  defp launch(state, turn, trusted) do
+  # A Pi started for a session it kept opens that session's file as it starts: switching
+  # to it afterwards has Pi load its extensions twice (upstream #21512). One that ends
+  # before it answers anything is replaced by one that starts without the file and
+  # switches. A Pi replacing a live one switches too, so an extension can refuse.
+  defp launch(%{conn: nil} = state, %{native_thread_id: file} = turn, trusted)
+       when is_binary(file) do
+    if File.regular?(file) do
+      with {:unopened, state} <- launch(state, turn, trusted, file),
+           do: launch(state, turn, trusted, nil)
+    else
+      launch(state, turn, trusted, nil)
+    end
+  end
+
+  defp launch(state, turn, trusted), do: launch(state, turn, trusted, nil)
+
+  defp launch(state, turn, trusted, attached) do
     if state.conn, do: Connection.stop(state.conn)
+    # Those of a Pi an MC that crashed left are here too.
+    state = left_session(state)
 
     state = %{
       state
@@ -1290,7 +1463,8 @@ defmodule HalC2.Pi.ThreadRuntime do
              runtime_mode: turn.runtime_mode,
              mcp: mcp,
              trusted: trusted,
-             review: Map.get(turn, :review_sandbox) == true
+             review: Map.get(turn, :review_sandbox) == true,
+             extra: if(attached, do: ["--session", attached], else: [])
            )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
@@ -1307,31 +1481,41 @@ defmodule HalC2.Pi.ThreadRuntime do
       # time a message mentions a skill (`prompt_skills/2`). Unknown is `nil`.
       commands = pi_call_within(conn, "get_commands", %{}, skills_ms())
 
-      # Another installed Pi takes the place of one that died as it started.
-      if failover(started, commands) == :next do
-        launch(state, turn, trusted)
-      else
-        {skills, extension_commands} =
-          case commands do
-            {:ok, data} -> {skill_names(data), HalC2.Pi.extension_commands(data)}
-            _ -> {nil, nil}
-          end
+      cond do
+        attached != nil and ended?(commands) ->
+          {:unopened, state}
 
-        switch(
-          %{
-            state
-            | conn: conn,
-              instance: turn.instance,
-              mode: turn.runtime_mode,
-              trusted: trusted,
-              skills: skills,
-              extension_commands: extension_commands
-          },
-          turn.native_thread_id
-        )
+        # Another installed Pi takes the place of one that died as it started.
+        failover(started, commands) == :next ->
+          launch(state, turn, trusted)
+
+        true ->
+          {skills, extension_commands} =
+            case commands do
+              {:ok, data} -> {skill_names(data), HalC2.Pi.extension_commands(data)}
+              _ -> {nil, nil}
+            end
+
+          switch(
+            %{
+              state
+              | conn: conn,
+                instance: turn.instance,
+                mode: turn.runtime_mode,
+                trusted: trusted,
+                skills: skills,
+                extension_commands: extension_commands
+            },
+            turn.native_thread_id,
+            attached
+          )
       end
     end
   end
+
+  defp ended?({:error, %{"ended" => true}}), do: true
+  defp ended?({:error, :closed}), do: true
+  defp ended?(_reply), do: false
 
   defp failover(started, {:ok, _commands}) do
     HalC2.ProviderCli.worked(started)
@@ -1357,7 +1541,11 @@ defmodule HalC2.Pi.ThreadRuntime do
            # A request open when Pi exits fails with Pi's exit code, and one that died as
            # it started with what it said (`HalC2.ProviderCli`).
            program: "pi",
-           stderr_tail: true
+           stderr_tail: true,
+           stderr_label: "pi #{state.thread_id}",
+           stop_ms: HalC2.Pi.stop_ms(),
+           # A Pi that closed its output and runs on has not exited, and is not said to.
+           eof_grace: 1_000
          ) do
       {:ok, conn} -> {:ok, conn}
       {:error, reason} -> {:error, reason, state}
@@ -1365,18 +1553,19 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   # Continues the thread's session file, or the new session Pi started with.
-  defp switch(%{session: file} = state, file) when is_binary(file), do: {:ok, state}
+  defp switch(state, file, attached \\ nil)
+  defp switch(%{session: file} = state, file, _attached) when is_binary(file), do: {:ok, state}
 
-  defp switch(state, file) do
-    with {:ok, switched} <-
-           if(is_binary(file),
-             do: open_call(state, "switch_session", %{"sessionPath" => file}),
-             else: {:ok, nil}
-           ),
-         :ok <- session_switch(switched),
-         {:ok, pi} <- open_call(state, "get_state", %{}),
+  defp switch(state, file, attached) do
+    new? = file == nil and state.session == nil
+    before = state.session
+
+    with {:ok, pi} <- opened(state, file, attached),
+         # What the session switched to sets is still on its way here.
+         state = if(before, do: left_session(state), else: state),
          :ok <- persisted(pi),
-         {:ok, entries} <- open_call(state, "get_entries", %{}) do
+         {:ok, entries} <- open_call(state, "get_entries", %{}),
+         :ok <- if(new?, do: distinct(entries), else: :ok) do
       state =
         remember_model(
           %{
@@ -1400,6 +1589,34 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   end
 
+  # Pi's state with the session of `file` open, or with the one it started with. A Pi
+  # started with the file (`attached`) that has another open is switched to it.
+  defp opened(state, nil, _attached), do: open_call(state, "get_state", %{})
+
+  defp opened(state, file, file) do
+    case open_call(state, "get_state", %{}) do
+      {:ok, %{"sessionFile" => ^file}} = open -> open
+      {:ok, _other} -> opened(state, file, nil)
+      error -> error
+    end
+  end
+
+  defp opened(state, file, _attached) do
+    with {:ok, switched} <- open_call(state, "switch_session", %{"sessionPath" => file}),
+         :ok <- session_switch(switched),
+         do: open_call(state, "get_state", %{})
+  end
+
+  # A new thread's session holds nothing anybody said: one that does is another
+  # conversation, which this thread would go on with.
+  defp distinct(%{"entries" => entries}) when is_list(entries) do
+    if Enum.any?(entries, &(is_map(&1) and get_in(&1, ["message", "role"]) == "user")),
+      do: {:error, "Pi did not create a distinct session file"},
+      else: :ok
+  end
+
+  defp distinct(_entries), do: :ok
+
   defp session_switch(%{"cancelled" => true}),
     do: {:error, "A Pi extension cancelled the session switch"}
 
@@ -1422,7 +1639,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp open_call(state, type, params) do
     case Connection.call(state.conn, type, params, open_ms()) do
       {:error, reason} ->
-        {:error, "Pi RPC #{type} failed: #{reason |> format() |> String.trim_trailing(".")}."}
+        {:error, "Pi RPC #{type} failed: #{reason |> opening() |> String.trim_trailing(".")}."}
 
       reply ->
         reply
@@ -1440,6 +1657,9 @@ defmodule HalC2.Pi.ThreadRuntime do
         :exit, _ -> {:error, "Pi session could not be opened"}
       end
   end
+
+  defp opening(%{"message" => "pi input stream ended."}), do: "pi process closed stdout"
+  defp opening(reason), do: format(reason)
 
   defp open_ms, do: Application.get_env(:hal_c2, :pi_open_ms, @call_ms)
 
@@ -1469,8 +1689,8 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp select_model(state, _model), do: {:ok, state}
 
   defp set_model(state, model) do
-    with [provider, id] when provider != "" and id != "" <-
-           String.split(model, "/", parts: 2),
+    with {provider, id} <-
+           HalC2.Pi.model_ref(model, fn -> call(state, "get_available_models", %{}) end),
          {:ok, _} <- call(state, "set_model", %{"provider" => provider, "modelId" => id}),
          {:ok, pi} <- call(state, "get_state", %{}) do
       # Pi applies the new model's own thinking level when the model changes;
@@ -1857,6 +2077,58 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp steered_images(state, _reply, _steer), do: state
+
+  # Pi puts a steer in its queue and reads it at the turn's next safe point: until then
+  # the message is marked as waiting (upstream #33982). One an extension's command
+  # handled waits for nothing.
+  defp steer_waits(state, {:reply, {:ok, %{"disposition" => "handled"}}}, _steer), do: state
+
+  defp steer_waits(%{turn: %{} = turn} = state, {:reply, {:ok, _}}, %{id: id} = steer)
+       when is_binary(id) do
+    mark_steers(state, [id], "waiting")
+    waiting = Map.get(turn, :waiting_steers, []) ++ [{steer.sent, id}]
+    %{state | turn: Map.put(turn, :waiting_steers, waiting)}
+  end
+
+  defp steer_waits(state, _reply, _steer), do: state
+
+  defp waits?(%{turn: %{} = turn}, id) when is_binary(id),
+    do: turn |> Map.get(:waiting_steers, []) |> List.keymember?(id, 1)
+
+  defp waits?(_state, _id), do: false
+
+  # Pi read the message `text`: the oldest steer it had by it. Pi writes out a skill or
+  # a prompt template it was sent as a command, so other words are such a steer's.
+  defp steer_read(%{turn: turn} = state, text) do
+    waiting = Map.get(turn, :waiting_steers, [])
+
+    read =
+      List.keyfind(waiting, text, 0) ||
+        Enum.find(waiting, fn {sent, _id} -> String.starts_with?(sent, "/") end)
+
+    if read do
+      mark_steers(state, [elem(read, 1)], nil)
+      %{state | turn: Map.put(turn, :waiting_steers, List.delete(waiting, read))}
+    else
+      state
+    end
+  end
+
+  defp mark_steers(_state, [], _mark), do: :ok
+
+  defp mark_steers(state, ids, mark) do
+    :ok =
+      HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
+        marked = fn
+          nil -> nil
+          message when mark == nil -> Map.delete(message, "steer")
+          message -> Map.put(message, "steer", mark)
+        end
+
+        changes = for id <- ids, do: Orchestration.upsert(stream, "message", id, marked)
+        {Enum.reject(changes, &is_nil/1), :ok}
+      end)
+  end
 
   # Names `texts` in the notice of stopped run `run`, which has ended.
   defp announce_late(state, run, texts) do
@@ -2314,12 +2586,14 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp event(
          "message_start",
          %{"message" => %{"role" => "user"} = message},
-         %{turn: %{follow_up: waiting}} = state
+         %{turn: turn} = state
        )
-       when waiting in [:sent, :queued] do
-    if user_text(message["content"]) == state.turn[:follow_up_message],
+       when turn != nil do
+    text = user_text(message["content"])
+
+    if turn[:follow_up] in [:sent, :queued] and text == turn[:follow_up_message],
       do: put_in(state.turn.follow_up, :taken),
-      else: state
+      else: steer_read(state, text)
   end
 
   defp event("message_start", %{"message" => %{"role" => "assistant"}}, state),
@@ -2355,6 +2629,18 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp event("tool_execution_start", %{"toolCallId" => id} = event, state) do
     {kind, fields} = tool_shape(event["toolName"], event["args"] || %{})
+
+    # A tool run through another, as a script's calls are, sits inside the caller's entry.
+    fields =
+      case event["parentToolCallId"] do
+        caller when is_binary(caller) ->
+          caller = item_id(state.turn.ids, tool_native(state, caller))
+          Map.put(fields, "parentItemId", caller)
+
+        _ ->
+          fields
+      end
+
     state |> flush() |> ensure_item(tool_native(state, id), kind, fields)
   end
 
@@ -2373,8 +2659,10 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp event("tool_execution_end", %{"toolCallId" => id, "toolName" => "subagent"} = event, state) do
-    state = tool_end(state, id, event)
-    subagents(state, id, event["result"], true)
+    state
+    |> tool_end(id, event)
+    |> subagents(id, event["result"], true)
+    |> async_launched(id, AsyncSubagents.launched(event))
   end
 
   defp event("tool_execution_end", %{"toolCallId" => id} = event, state),
@@ -2707,6 +2995,95 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp subagent(state, _call, _task, _n, _ended?), do: state
 
+  # The members of a run a turn's tool launched in the background, as the extension
+  # reports them, also once that turn has ended. Its first report comes before the tool
+  # ends (`AsyncSubagents`).
+  defp async_launched(state, _call, nil), do: state
+
+  defp async_launched(state, call, id) do
+    run = %{ids: state.turn.ids, native: tool_native(state, call), members: %{}}
+
+    state
+    |> Map.update!(:async_runs, &Map.put_new(&1, id, run))
+    |> async_run(id, state.async_latest[id])
+  end
+
+  defp async_snapshot(state, runs) do
+    state = %{state | async_latest: runs}
+    Enum.reduce(runs, state, fn {id, run}, state -> async_run(state, id, run) end)
+  end
+
+  defp async_run(state, id, reported)
+       when reported == nil or not is_map_key(state.async_runs, id),
+       do: state
+
+  defp async_run(state, id, reported) do
+    run = state.async_runs[id]
+
+    members =
+      Enum.reduce(reported.members, run.members, fn member, members ->
+        Map.put(members, member.id, async_member(state, run, members[member.id], member))
+      end)
+
+    if reported.ended do
+      # One it never got to, or gave no ending of its own, ends with it.
+      for {_id, %{open: true} = member} <- members,
+          do: end_item(state, member.item, member.node, "interrupted")
+
+      %{state | async_runs: Map.delete(state.async_runs, id)}
+    else
+      put_in(state.async_runs[id].members, members)
+    end
+  end
+
+  # Written only as it changes: a run reports all its members each time.
+  defp async_member(_state, _run, %{shown: member} = shown, member), do: shown
+
+  defp async_member(state, run, nil, member) do
+    native = "#{run.native}:subagent:#{member.id}"
+    # The launching turn's entry, whichever turn runs now, and none that turn's end closes.
+    launching = %{state | turn: %{ids: run.ids}, items: %{}}
+
+    fields = %{
+      "origin" => "provider_native",
+      "driver" => "pi",
+      "providerInstanceId" => Entities.instance(run.ids),
+      "childThreadId" => nil,
+      "title" => member.agent,
+      "prompt" => "",
+      "model" => member.model,
+      "result" => nil
+    }
+
+    %{items: %{^native => %{id: item, node: node}}} =
+      ensure_item(launching, native, :subagent, fields, confirms: false)
+
+    async_member(state, run, %{item: item, node: node, open: true, shown: nil}, member)
+  end
+
+  defp async_member(state, _run, %{item: item, node: node} = shown, member) do
+    fields = %{"subagentId" => node, "title" => member.agent, "model" => member.model}
+    open? = AsyncSubagents.open?(member.status)
+
+    if open? do
+      commit(state, fn stream ->
+        at = Entities.now()
+        # One started again has not completed.
+        open = %{"status" => member.status, "completedAt" => nil}
+        fields = fields |> Map.merge(open) |> Map.put("updatedAt", at)
+
+        [
+          Orchestration.upsert(stream, "turn-item", item, &Map.merge(&1, fields)),
+          Orchestration.upsert(stream, "node", node, &Map.merge(&1, open))
+        ]
+      end)
+    else
+      end_item(state, item, node, member.status, &Map.merge(&1, fields))
+    end
+
+    %{shown | open: open?, shown: member}
+  end
+
   defp subagent_status(%{"stopReason" => "aborted"}), do: "interrupted"
   defp subagent_status(%{"stopReason" => "error"}), do: "failed"
   defp subagent_status(%{"exitCode" => code}) when is_integer(code) and code != 0, do: "failed"
@@ -2871,7 +3248,15 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp dialog("notify", ui_id, request, state) do
     native = "#{state.turn.ids.run}:ui:#{ui_id}"
     message = request["message"] || request["title"] || ""
-    fields = %{"title" => message, "message" => message, "origin" => "extension"}
+    # Pi's own default is a notification that only informs.
+    level = if request["notifyType"] in ~w(warning error), do: request["notifyType"], else: "info"
+
+    fields = %{
+      "title" => message,
+      "message" => message,
+      "origin" => "extension",
+      "level" => level
+    }
 
     state
     |> flush()
@@ -3040,7 +3425,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp steered(state, from, {:reply, {:error, reason}} = reply, steer) do
     cond do
       steer == nil or state.turn == nil or not compaction_rejection?(reason) ->
-        steered(state, from, reply)
+        steered(state, from, reply, steer, :ok)
 
       state.interrupted ->
         GenServer.reply(from, :ok)
@@ -3051,9 +3436,13 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   end
 
-  defp steered(state, from, reply, _steer), do: steered(state, from, reply)
+  defp steered(state, from, reply, steer) do
+    # Pi queued it, and `steer_waits/3` marked it so.
+    taken = if steer && waits?(state, Map.get(steer, :id)), do: :queued, else: :ok
+    steered(state, from, reply, steer, taken)
+  end
 
-  defp steered(state, from, reply) do
+  defp steered(state, from, reply, _steer, taken) do
     {answer, gone?} =
       case reply do
         {:reply, {:ok, _}} -> {:ok, false}
@@ -3070,7 +3459,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     cond do
       answer == :ok ->
-        GenServer.reply(from, :ok)
+        GenServer.reply(from, taken)
         refusals(%{state | settled: false})
 
       held? ->
@@ -3341,7 +3730,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
 
     state =
-      case Connection.call(state.conn, "get_session_stats", %{}, @stats_ms) do
+      case session_stats(state.conn) do
         {:ok, %{"contextUsage" => %{"tokens" => used, "contextWindow" => window}} = stats}
         when is_integer(used) and is_integer(window) and window > 0 ->
           totals = stats["tokens"] || %{}
@@ -3378,6 +3767,14 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
   end
 
+  # Pi can be too busy to answer in time, a session's compaction right after the turn say:
+  # the turn then ends as it did, without its usage.
+  defp session_stats(conn) do
+    Connection.call(conn, "get_session_stats", %{}, @stats_ms)
+  catch
+    :exit, {:timeout, _} -> :timeout
+  end
+
   # A turn that ends while its prompt still waits on a compaction ends without Pi having
   # taken it.
   defp end_turn(state, status, failure) do
@@ -3390,6 +3787,8 @@ defmodule HalC2.Pi.ThreadRuntime do
       |> close_open_items(status)
       |> cancel_requests()
 
+    # Nothing waits for a turn that ended: what Pi never read is in its notice.
+    mark_steers(state, for({_, id} <- Map.get(state.turn, :waiting_steers, []), do: id), nil)
     finish(state, status, failure)
     state = refusals(state)
     state = answer_compact_steer(state, status)

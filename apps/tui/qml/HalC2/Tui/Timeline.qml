@@ -310,5 +310,28 @@ ScrollView {
                 onMouseDown: Shell.dispatch("composer.run.resume")
             }
         }
+
+        // The thread came back from its snooze: a click says it was seen (as does the palette).
+        Item {
+            id: woke
+            objectName: "woke"
+            readonly property var card: scroller.timeline.woke
+            visible: card !== null
+            flexDirection: "row"
+            flexShrink: 0
+            height: 1
+            marginBottom: 1
+            overflow: "hidden"
+
+            Text { flexShrink: 1; text: woke.card ? woke.card.text : "" }
+            Text { flexShrink: 0; text: "  " }
+            Text {
+                objectName: "wokeDismiss"
+                flexShrink: 0
+                text: woke.card ? woke.card.hint : ""
+                color: Theme.colors.dim
+                onMouseDown: Shell.dispatch("thread.wokeDismiss")
+            }
+        }
     }
 }

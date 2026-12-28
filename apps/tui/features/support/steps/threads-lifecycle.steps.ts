@@ -118,9 +118,13 @@ export const ago = (ctx: World, seconds: number) =>
   DateTime.makeUnsafe(new Date(ctx.nowMs! - seconds * 1000));
 
 /** The MC's row (HalC2.Projection.Shell) of thread `title`, through the TUI's own adapter. */
-export function rowFromMc(ctx: World, title: string, fields: Partial<Record<string, unknown>>) {
+export const rowFromMc = (ctx: World, title: string, fields: Partial<Record<string, unknown>>) =>
+  presentTuiThreadShell(mcRow(ctx, title, fields));
+
+/** The MC's row of thread `title` as it is sent, its run started a minute ago by default. */
+export function mcRow(ctx: World, title: string, fields: Partial<Record<string, unknown>>) {
   const thread = threadNamed(ctx, title);
-  return presentTuiThreadShell({
+  return {
     id: thread.id,
     projectId: thread.projectId,
     title: thread.title,
@@ -144,7 +148,7 @@ export function rowFromMc(ctx: World, title: string, fields: Partial<Record<stri
     settledOverride: null,
     settledAt: null,
     ...fields,
-  } as unknown as OrchestrationV2ThreadShell);
+  } as unknown as OrchestrationV2ThreadShell;
 }
 
 // Steering a queued message cancels the queued run and hands the message to the running

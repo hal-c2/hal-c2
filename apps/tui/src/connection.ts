@@ -81,6 +81,7 @@ import {
   forceStopThreadRun,
   interruptThreadTurn,
   interruptibleThreadRun,
+  markThreadUnread as markThreadUnreadOp,
   respondToThreadApproval,
   respondToThreadUserInput,
   allowSandboxHost,
@@ -99,6 +100,7 @@ import {
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
   updateThreadMetadata,
+  visitThread as visitThreadOp,
 } from "@hal-c2/client-runtime/operations";
 import { inferProjectTitleFromPath } from "@hal-c2/client-runtime/state/projects";
 import {
@@ -857,6 +859,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /** Hide the thread until `snoozedUntil` (ISO); the server refuses one that waits on the user. */
   readonly snoozeThread: (threadId: ThreadId, snoozedUntil: string) => Promise<void>;
   readonly unsnoozeThread: (threadId: ThreadId) => Promise<void>;
+  /** The user has seen the thread up to `visitedAt` (ISO), on every device. */
+  readonly visitThread: (threadId: ThreadId, visitedAt: string) => Promise<void>;
+  /** The thread's last finished turn reads as unseen again; refused when it has none. */
+  readonly markThreadUnread: (threadId: ThreadId) => Promise<void>;
   readonly stopSession: (threadId: ThreadId) => Promise<void>;
   /**
    * `worktreeSetup.retry`: runs a failed workspace preparation again for the same run. False
@@ -1590,6 +1596,12 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     unsnoozeThread: (threadId) =>
       runtime.runPromise(unsnoozeThreadOp({ threadId, reason: "user" }).pipe(Effect.asVoid)),
+
+    visitThread: (threadId, visitedAt) =>
+      runtime.runPromise(visitThreadOp({ threadId, visitedAt }).pipe(Effect.asVoid)),
+
+    markThreadUnread: (threadId) =>
+      runtime.runPromise(markThreadUnreadOp({ threadId }).pipe(Effect.asVoid)),
 
     stopSession: (threadId) =>
       runtime.runPromise(stopThreadSession({ threadId }).pipe(Effect.asVoid)),
