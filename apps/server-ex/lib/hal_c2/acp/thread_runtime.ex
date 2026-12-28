@@ -150,6 +150,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   def start_turn(thread_id, turn),
     do: thread_id |> ensure(turn.ids.instance) |> GenServer.call({:start_turn, turn}, 120_000)
 
+  @doc """
+  The queued run of the message `message_id` was cancelled. When it was to show a reply of
+  OpenCode's own, that reply waits no longer.
+  """
+  @spec queued_run_cancelled(String.t(), String.t()) :: :ok
+  def queued_run_cancelled(thread_id, message_id) do
+    pid = Process.whereis(@registry) && lookup(thread_id)
+    if pid, do: send(pid, {:wake_refused, message_id})
+    :ok
+  end
+
   @spec interrupt(String.t(), String.t() | nil) :: :ok | :held | {:error, String.t()}
   def interrupt(thread_id, run_id) do
     case lookup(thread_id) do
@@ -1321,6 +1332,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def handle_info({:opencode_asks, conn, event}, %{conn: conn} = state),
     do: {:noreply, child_ask(event, state)}
+
+  def handle_info({:wake_refused, message_id}, state),
+    do: {:noreply, drop_reply(state, message_id)}
 
   def handle_info(:kimi_wire, %{wire: %{} = wire} = state),
     do: {:noreply, read_wire(%{state | wire: %{wire | timer: nil}})}
@@ -6134,6 +6148,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A run of the thread's for what has ended since its last turn. `opts` are the wake's own.
   defp wake(state, opts \\ []) do
     thread = state.thread_id
+    runtime = self()
     finished = if state.finished == [], do: ["a subagent"], else: state.finished
 
     Orchestration.Wake.deliver(
@@ -6149,7 +6164,10 @@ defmodule HalC2.Acp.ThreadRuntime do
       [
         instance: state.last_ids && Entities.instance(state.last_ids),
         origin_run_id: state.last_ids && state.last_ids.run,
-        on_dropped: fn -> Orchestration.Delegation.work_ended(thread) end
+        on_dropped: fn ->
+          send(runtime, {:wake_refused, opts[:message_id]})
+          Orchestration.Delegation.work_ended(thread)
+        end
       ] ++ opts
     )
 
@@ -7490,11 +7508,42 @@ defmodule HalC2.Acp.ThreadRuntime do
   # While a turn runs, its prompt is in the session too and the reply is part of it.
   defp reply_begun(%{turn: nil} = state, message) do
     id = Entities.new_id("message")
+    state = drop_ended_replies(state)
     replies = OpenCode.Replies.woken(replies(state), message, id)
     wake(%{state | replies: replies}, message_id: id)
   end
 
   defp reply_begun(state, _message), do: state
+
+  # The run of the reply `id` will not start. What the reply asked is turned down, as the
+  # agent waits for the answer.
+  defp drop_reply(state, id) do
+    {asked, replies} = OpenCode.Replies.drop(replies(state), id)
+
+    for request <- asked,
+        do:
+          Connection.respond(
+            state.conn,
+            request,
+            {:ok, %{"outcome" => %{"outcome" => "cancelled"}}}
+          )
+
+    %{state | replies: replies}
+  end
+
+  # A run can also end before this runtime was asked for it (its provider was turned off,
+  # its checkout failed), of which nothing is sent here.
+  defp drop_ended_replies(state) do
+    case replies(state).waiting do
+      [] ->
+        state
+
+      waiting ->
+        runs = HalC2.StreamState.list(HalC2.Streams.state(state.thread_id), "run")
+        over = for %{"completedAt" => at} = run when at != nil <- runs, do: run["userMessageId"]
+        for(%{id: id} <- waiting, id in over, do: id) |> Enum.reduce(state, &drop_reply(&2, &1))
+    end
+  end
 
   defp reply_ended(state, ending) do
     showing? = state.turn != nil
@@ -7530,6 +7579,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp begin_turn(%{server: nil} = state, turn), do: prompt(state, turn)
 
   defp begin_turn(state, turn) do
+    state = drop_ended_replies(state)
+
     case OpenCode.Replies.begin(replies(state), turn.ids[:message]) do
       {:show, reply, replies} ->
         turn = Map.delete(turn, :resend)
