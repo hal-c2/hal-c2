@@ -15,6 +15,10 @@ defmodule HalC2.Steps.Composer.Attachments do
   @scripted_svg ~s{<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" onload="alert(1)">} <>
                   ~s{<script>alert(2)</script><circle cx="4" cy="4" r="4"/></svg>}
 
+  # A drawing with nothing but a drawing in it.
+  @drawing ~s{<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">} <>
+             ~s{<circle cx="4" cy="4" r="4" fill="#0f0"/></svg>}
+
   step "a client asks to upload a {word} of {int} MB", %{args: [kind, mb]} = context do
     {reply, context} =
       World.call(context, "attachments.createUploadUrl", %{
@@ -250,6 +254,100 @@ defmodule HalC2.Steps.Composer.Attachments do
       end
     end
 
+    context
+  end
+
+  # --- an SVG (upstream #21355) ------------------------------------------------------
+
+  # Choosing, pasting and dropping a drawing are one upload to the MC, of an image whose
+  # type it takes rather than refusing as an image it cannot show.
+  step ~r/^the user (?:chooses|pastes|drops) "(?<name>[^"]+)" to attach$/,
+       %{args: [name]} = context do
+    {reply, context} =
+      World.call(context, "attachments.createUploadUrl", %{
+        "type" => "image",
+        "name" => name,
+        "mimeType" => "image/svg+xml",
+        "sizeBytes" => byte_size(@drawing)
+      })
+
+    assert {:ok, %{"attachmentId" => id, "relativeUrl" => url}} = reply,
+           "the MC refused #{name}: #{inspect(reply)}"
+
+    assert {204, _, _} = Mc.request(context.mc, :post, url, body: @drawing)
+
+    Map.put(context, :svg_draft, %{
+      name: name,
+      attachment: %{
+        "type" => "image",
+        "id" => id,
+        "name" => name,
+        "mimeType" => "image/svg+xml",
+        "sizeBytes" => byte_size(@drawing)
+      }
+    })
+  end
+
+  # Sent, since what the agent is given is the other half of this: the message keeps the
+  # drawing as a picture a client draws (its asset URL serves the bytes as they were,
+  # as `image/svg+xml`), and the provider is handed no picture of it at all.
+  step "{string} is attached as a file showing a picture of the drawing",
+       %{args: [name]} = context do
+    %{attachment: attachment} = context.svg_draft
+    context = World.providers(context)
+    thread = World.current(context)
+    command = World.message_command(context, thread, "look", %{"attachments" => [attachment]})
+
+    settled =
+      &(&1
+        |> HalC2.StreamState.list("run")
+        |> Enum.count(fn run -> run["status"] not in ["starting", "queued"] end))
+
+    settled_before = settled.(World.state(context, thread))
+    before = length(World.provider_inputs(context))
+    {{:ok, _}, context} = World.dispatch(context, command)
+    World.await_state(context, thread, &(settled.(&1) > settled_before))
+
+    inputs = World.provider_inputs(context)
+    assert length(inputs) == before + 1
+    items = List.last(inputs)
+
+    [claimed] =
+      context
+      |> World.state(thread)
+      |> HalC2.StreamState.list("message")
+      |> Enum.find(&(&1["id"] == command["messageId"]))
+      |> Map.fetch!("attachments")
+
+    assert %{"type" => "image", "name" => ^name, "mimeType" => "image/svg+xml"} = claimed
+
+    {{status, headers, body}, context} =
+      fetch_asset(context, attachment_resource(claimed["id"], "inline"))
+
+    assert status == 200, "the picture answered #{status}: #{body}"
+    assert body == @drawing, "the picture is not the drawing as it was"
+
+    assert List.keyfind(headers, "content-type", 0) == {"content-type", "image/svg+xml"},
+           "the picture is not served as a drawing: #{inspect(headers)}"
+
+    refute Enum.any?(items, &(&1["type"] == "image")),
+           "the drawing was given to the provider as a picture, not as a file"
+
+    received = items |> Enum.filter(&(&1["type"] == "text")) |> Enum.map_join(& &1["text"])
+    Map.put(context, :received, received)
+  end
+
+  step "the agent receives its saved path", context do
+    %{name: name} = context.svg_draft
+
+    assert [_, path] =
+             Regex.run(
+               ~r/\[Attached image "#{Regex.escape(name)}" is saved at: ([^\]]+)\]/,
+               context.received
+             ),
+           "the agent was not told where #{name} is: #{context.received}"
+
+    assert File.read!(path) == @drawing, "#{path} is not the drawing"
     context
   end
 

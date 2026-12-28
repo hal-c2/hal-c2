@@ -24,6 +24,9 @@ mix hal_c2.pair http://<private-ip>:<port>
 hal-c2-service pair http://<private-ip>:<port>   # the installed MC file
 ```
 
+Over SSH, `hal-c2-service pair` waits up to two minutes for an MC that is still starting, or
+that the desktop app stopped to install an update, and then prints that MC's link.
+
 In a terminal the command prints the link and a QR code of it. A script that captures its
 output, as in `link=$(hal-c2-service pair)`, gets the link alone.
 
@@ -247,6 +250,10 @@ no link is made and you can try again a minute later.
 On a machine where Tailscale runs with userspace networking, as in many containers, your MC
 cannot open its own Tailscale address. You then get the link without that check, and opening
 it the first time can take as long.
+
+Some Tailscale installs, such as the macOS app, only publish an MC that listens on
+loopback. When yours refuses the MC's address, start the MC with `HAL_C2_MC_HOST=127.0.0.1`,
+or with `0.0.0.0` when devices on your network connect to it directly too.
 
 The mapping created for it persists across restarts, and publishing a page
 [over Tailscale](sites.md#who-can-open-the-link) creates the same one. Remove its

@@ -12,6 +12,14 @@ defmodule HalC2.Test.FakeTailscale do
     ["env", "FAKE_TAILSCALE_STATE=#{state}", interpreter(), @script]
   end
 
+  @doc "The arguments of each call of `command(state)`, oldest first."
+  def calls_of(state) do
+    case File.read(state <> ".calls") do
+      {:ok, text} -> String.split(text, "\n", trim: true)
+      {:error, :enoent} -> []
+    end
+  end
+
   @doc """
   A `tailscale` in `dir` that never answers and ignores SIGTERM, as the
   `:tailscale_command` setting takes it, and a watch on it for `await_gone/2`.

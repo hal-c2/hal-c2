@@ -341,6 +341,39 @@ defmodule HalC2.CodexLaunchArgsTest do
                {:ok, ["-c", ~s(model_provider="project")]}
     end
 
+    test "say which endpoint its turns go to", %{home: home} do
+      endpoint = fn args, env ->
+        environment = for {name, value} <- env, do: %{"name" => name, "value" => value}
+
+        {:ok, _} =
+          Settings.update(
+            &Map.put(&1, "providerInstances", %{
+              "codex" => %{
+                "driver" => "codex",
+                "environment" => environment,
+                "config" => %{"homePath" => home, "launchArgs" => args}
+              }
+            })
+          )
+
+        Provider.custom_base_url("codex")
+      end
+
+      hub = "-c model_provider=hub -c model_providers.hub.base_url=http://127.0.0.1:8317/v1/"
+      openai = %{"OPENAI_BASE_URL" => " https://proxy.test/api/ "}
+
+      assert endpoint.("", %{}) == nil
+      assert endpoint.(hub, %{}) == "http://127.0.0.1:8317"
+      # The variable is OpenAI's own provider's alone, and goes before its setting.
+      assert endpoint.(hub, openai) == "http://127.0.0.1:8317"
+      assert endpoint.("-c openai_base_url=https://other.test/v1", %{}) == "https://other.test"
+
+      assert endpoint.("-c openai_base_url=https://other.test/v1", openai) ==
+               "https://proxy.test/api"
+
+      assert endpoint.("-c model_provider=unknown", openai) == nil
+    end
+
     # Codex reads a relative `CODEX_HOME` against its own folder, not the MC's.
     test "read a relative home in the folder Codex starts in", %{home: home, tmp_dir: dir} do
       launch!(home, "--profile work")

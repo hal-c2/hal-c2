@@ -72,9 +72,9 @@ defmodule HalC2.ProviderUsageLimits do
   @doc """
   A provider entry with its published `usageLimits`, the slash commands its CLI
   reported, and the signed-in account's
-  email, type and label on its `auth` (clients merge one account seen on several
-  environments by its email). A Claude whose last check failed says so, and what it
-  shows of its account is what the check before said.
+  email, workspace, type and label on its `auth` (clients merge one account seen on
+  several environments by its email and `workspaceId`). A Claude whose last check failed
+  says so, and what it shows of its account is what the check before said.
   """
   def put(%{"instanceId" => instance} = entry) do
     entry =
@@ -135,7 +135,7 @@ defmodule HalC2.ProviderUsageLimits do
 
   @doc """
   Records the workspace `instance`'s limits were just read for, nil when that is not
-  known. Only a short hash of it is kept, and it is never published.
+  known. Only a short hash of it is kept.
   """
   def remember_workspace(instance, workspace),
     do: GenServer.cast(__MODULE__, {:workspace, instance, workspace_hash(workspace)})
@@ -144,6 +144,26 @@ defmodule HalC2.ProviderUsageLimits do
     do: binary_part(:crypto.hash(:sha256, id), 0, 8)
 
   defp workspace_hash(_), do: nil
+
+  @doc """
+  The `workspaceId` an account is published with for the provider's own workspace or
+  organization `id`: a short hash, the same on every MC and for a hub's account
+  (`HalC2.Plugins.Host.workspace_id/1`), so clients tell apart one email's workspaces
+  without being sent the provider's id. Nil for no id.
+  """
+  @spec workspace_id(term) :: String.t() | nil
+  def workspace_id(id) do
+    with hash when is_binary(hash) <- workspace_hash(id), do: Base.encode16(hash, case: :lower)
+  end
+
+  @doc "The `workspaceId` `instance` is published with while `email` is signed in to it, or nil."
+  @spec published_workspace(String.t(), String.t() | nil) :: String.t() | nil
+  def published_workspace(instance, email) do
+    case lookup({:account, instance}) do
+      %{"email" => ^email, "workspaceId" => id} -> id
+      _ -> nil
+    end
+  end
 
   @doc """
   The sign-in status a probe last recorded for `instance`

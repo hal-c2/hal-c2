@@ -6082,8 +6082,11 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # host-integration.feature says this too, of a command the MC runs for a client, which
   # its Given step has already run to its end: only an agent's background command
-  # (`bg_command`) is still pending here.
+  # (`bg_command`) is still pending here. Pi's feature says it of a command its fake runs.
   step "the command finishes", context do
+    if Path.basename(context[:feature_file] || "") == "pi.feature",
+      do: HalC2.Steps.Providers.PiRest.finish_command(context)
+
     if context[:bg_command] do
       World.codex_notify(context, @thread, "item/completed", %{
         "threadId" => context.native_thread,
