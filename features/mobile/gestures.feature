@@ -292,7 +292,7 @@ Feature: Touch gestures on a phone
   # Android hands Back to the app, never as a key, and leaves the app when nothing in it takes it.
   @mobile @priority-high
   Scenario Outline: Back closes a thread's menu before it leaves the screen under it
-    Given the user is looking at <screen>
+    Given a thread is shown in <screen>
     When the user long presses a thread there
     And the user presses the phone's Back
     Then the thread's menu is gone and the screen under it is as it was
@@ -300,9 +300,9 @@ Feature: Touch gestures on a phone
     Then <next>
 
     Examples:
-      | screen           | next                       |
-      | the thread list  | the phone leaves the app   |
-      | archived threads | the list of settings shows |
+      | screen               | next                       |
+      | the thread list      | the phone leaves the app   |
+      | the archived threads | the list of settings shows |
 
   @backlog @mobile
   Scenario: A thread chosen while the back swipe is still finishing opens

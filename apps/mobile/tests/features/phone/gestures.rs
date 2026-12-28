@@ -557,17 +557,20 @@ pub fn register(steps: &mut Steps) {
         expect!(!was_sent(world, "thread.delete"), "the thread is deleted");
         row(world, THREAD).map(|_| ())
     });
-    steps.step("the user is looking at archived threads", |world, _, _| {
-        let id = have_thread(world, THREAD);
-        update_row(world, &id, |row| {
-            row.insert("archivedAt".into(), json!("2026-09-23T09:30:00Z"));
-        })?;
-        open_archive(world)?;
-        world.wait_until(
-            |world| archived_row(world, THREAD).is_some(),
-            |world| format!("{THREAD} in the archive: {}", screen(world)),
-        )
-    });
+    steps.step(
+        "(?:the user is looking at|a thread is shown in the) archived threads",
+        |world, _, _| {
+            let id = have_thread(world, THREAD);
+            update_row(world, &id, |row| {
+                row.insert("archivedAt".into(), json!("2026-09-23T09:30:00Z"));
+            })?;
+            open_archive(world)?;
+            world.wait_until(
+                |world| archived_row(world, THREAD).is_some(),
+                |world| format!("{THREAD} in the archive: {}", screen(world)),
+            )
+        },
+    );
     steps.step("the user long presses an archived thread", |world, _, _| {
         let Some(item) = archived_row(world, THREAD) else {
             fail!("no archived row: {}", screen(world));
@@ -587,7 +590,7 @@ pub fn register(steps: &mut Steps) {
     );
 
     // Back over a thread's menu.
-    steps.step("the user is looking at the thread list", |world, _, _| {
+    steps.step("a thread is shown in the thread list", |world, _, _| {
         have_state(world, THREAD, "active")?;
         row(world, THREAD).map(drop)
     });
@@ -599,11 +602,14 @@ pub fn register(steps: &mut Steps) {
         world.hold(item, sheet_up, "the thread's menu")?;
         world.let_popups_settle()
     });
-    steps.step("the user presses the phone's Back(?: again)?", |world, _, _| {
-        let taken = world.back()?;
-        world.part::<UnderMenu>().taken = taken;
-        world.let_popups_settle()
-    });
+    steps.step(
+        "the user presses the phone's Back(?: again)?",
+        |world, _, _| {
+            let taken = world.back()?;
+            world.part::<UnderMenu>().taken = taken;
+            world.let_popups_settle()
+        },
+    );
     steps.step(
         "the thread's menu is gone and the screen under it is as it was",
         |world, _, _| {
