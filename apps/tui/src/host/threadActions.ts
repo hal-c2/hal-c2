@@ -19,6 +19,7 @@ import type { Row } from "../sidebar.logic.ts";
 import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects, type ProjectPinning, projectScopes } from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
+import type { TimestampFormat } from "../timestampFormat.ts";
 import { isUnseen, THEME, visibleWokeAt } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import {
@@ -107,6 +108,8 @@ export interface ThreadActionsContext {
   readonly offline: () => boolean;
   /** The clock (ISO), for what a thread may do now and the snooze choices. */
   readonly now: () => string;
+  /** How this device writes a time of day. */
+  readonly timestampFormat: () => TimestampFormat;
   /** Moving to another machine of the cluster (moveState.ts); offered only when there is one. */
   readonly canMove: () => boolean;
   readonly move: (thread: TuiThreadShell) => void;
@@ -325,7 +328,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   /** The times a thread can be snoozed until, as a submenu. */
   const snoozeMenu = (thread: TuiThreadShell): ThreadSubmenu => {
-    const presets = resolveSnoozePresets(new Date(ctx.now()), ctx.store.getState().snoozeOptions);
+    const presets = resolveSnoozePresets(
+      new Date(ctx.now()),
+      ctx.store.getState().snoozeOptions,
+      ctx.timestampFormat(),
+    );
     return {
       items: [
         { id: "header", label: `Snooze ${clip(thread.title, 24)} until`, header: true },

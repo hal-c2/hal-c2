@@ -340,6 +340,15 @@ describe("resolveSnoozePresets", () => {
   const labels = (presets: ReadonlyArray<{ readonly label: string }>) =>
     presets.map((preset) => preset.label);
 
+  it("writes the wake times in the time format the caller names", () => {
+    const evening = [{ kind: "at", day: "today", time: "18:00" }] as const;
+    const when = (format: "12-hour" | "24-hour") =>
+      resolveSnoozePresets(localDate(2026, 4, 8, 10), evening, format)[0]?.whenLabel;
+
+    expect(when("24-hour")).toBe("18:00");
+    expect(when("12-hour")).toMatch(/^6:00\sPM$/);
+  });
+
   it("offers the five default choices, soonest first", () => {
     const presets = resolveSnoozePresets(localDate(2026, 4, 8, 10));
     expect(labels(presets)).toEqual([
