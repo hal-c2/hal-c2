@@ -1059,7 +1059,9 @@ defmodule HalC2.Orchestration do
             {[], {:error, unsettleable(thread_id, blocker)}}
 
           true ->
-            fields = thread_fields("thread.settle", command, thread, Entities.now())
+            fields =
+              thread_fields("thread.settle", command, thread, Entities.now())
+              |> Map.merge(settled_recovery(state, thread))
 
             {Enum.reject([upsert(state, "thread", thread_id, &Map.merge(&1, fields))], &is_nil/1),
              :ok}
@@ -3431,7 +3433,7 @@ defmodule HalC2.Orchestration do
               {[], {:error, "Thread #{thread_id} is moving or has moved."}}
 
             true ->
-              fields = organize_fields(thread, changes, at)
+              fields = organize_fields(state, thread, changes, at)
 
               if Enum.any?(fields, fn {key, value} -> thread[key] != value end) do
                 {[upsert(state, "thread", thread_id, &Map.merge(&1, fields))], :ok}
@@ -3597,12 +3599,14 @@ defmodule HalC2.Orchestration do
     |> Enum.any?(&match?({:ok, _}, &1))
   end
 
-  defp organize_fields(thread, changes, at) do
+  defp organize_fields(state, thread, changes, at) do
     settled =
       case changes["settled"] do
         true ->
           if thread["pinnedAt"] == nil and thread["settledOverride"] != "active",
-            do: thread_fields("thread.settle", %{}, thread, at),
+            do:
+              thread_fields("thread.settle", %{}, thread, at)
+              |> Map.merge(settled_recovery(state, thread)),
             else: %{}
 
         false ->
@@ -5774,6 +5778,21 @@ defmodule HalC2.Orchestration do
   # good, scheduled or not yet armed; a snooze it had is kept, and the user can choose to
   # resume again. Returns the changes and whether the thread was limited.
   defp cancel_scheduled_resume(state, named_run) do
+    case given_up_recovery(state, named_run) do
+      nil ->
+        {[], false}
+
+      recovery ->
+        [%{"id" => id}] = StreamState.list(state, "thread")
+
+        # A second stop changes nothing, and `upsert/4` returns nil for that.
+        {List.wrap(upsert(state, "thread", id, &Map.put(&1, "limitRecovery", recovery))), true}
+    end
+  end
+
+  # The recovery that leaves the thread's usage-limit stop without a resume, or nil when the
+  # thread, or the run named, did not stop on a limit with a known reset.
+  defp given_up_recovery(state, named_run) do
     thread = StreamState.list(state, "thread") |> List.first()
     runs = StreamState.list(state, "run")
     run = HalC2.Projection.Shell.latest_run(runs)
@@ -5794,21 +5813,14 @@ defmodule HalC2.Orchestration do
         previous != nil and previous["runId"] == run["id"] and
           previous["resetAt"] == failure["resetAt"]
 
-      recovery =
-        if same?,
-          do: %{previous | "autoResume" => false},
-          else: %{
-            "runId" => run["id"],
-            "resetAt" => failure["resetAt"],
-            "autoResume" => false,
-            "snooze" => false
-          }
-
-      # A second stop changes nothing, and `upsert/4` returns nil for that.
-      {List.wrap(upsert(state, "thread", thread["id"], &Map.put(&1, "limitRecovery", recovery))),
-       true}
-    else
-      {[], false}
+      if same?,
+        do: %{previous | "autoResume" => false},
+        else: %{
+          "runId" => run["id"],
+          "resetAt" => failure["resetAt"],
+          "autoResume" => false,
+          "snooze" => false
+        }
     end
   end
 
@@ -6551,7 +6563,7 @@ defmodule HalC2.Orchestration do
   defp thread_fields("thread.delete", _, _, at), do: %{"deletedAt" => at}
 
   # Settling is "I'm done with this": it parks the thread, clears its pinned and active
-  # places and ends its snooze (thread.unsnoozed).
+  # places, ends its snooze (thread.unsnoozed) and gives up a limit stop's armed resume.
   # Settling a settled thread again keeps the time it was settled.
   defp thread_fields("thread.settle", command, thread, at) do
     kept =
@@ -6945,7 +6957,22 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  defp limit_recovery(state, %{"type" => "thread.settle"}, thread, _at),
+    do: settled_recovery(state, thread)
+
   defp limit_recovery(_state, _command, _thread, _at), do: %{}
+
+  # Settling gives up the resume as a stop does, armed yet or not, so the thread starts no
+  # run once it is unsettled (upstream #28360).
+  defp settled_recovery(state, thread) do
+    case given_up_recovery(state, nil) || thread["limitRecovery"] do
+      nil ->
+        %{}
+
+      recovery ->
+        %{"limitRecovery" => Map.merge(recovery, %{"autoResume" => false, "snooze" => false})}
+    end
+  end
 
   # A choice the update leaves out keeps the one made for the same run, reset and agent.
   defp choice(update, previous, keep?, key) do
@@ -6970,10 +6997,13 @@ defmodule HalC2.Orchestration do
     reset = JS.epoch_ms(update["resetAt"])
 
     cond do
+      thread["settledOverride"] == "settled" ->
+        {:error, "A settled thread cannot configure recovery. Unsettle it first."}
+
       update["snooze"] == true and reset != nil and reset <= now ->
         {:error, "The reset time has passed. Retry the thread manually."}
 
-      reset == nil or thread["archivedAt"] != nil or thread["settledOverride"] == "settled" or
+      reset == nil or thread["archivedAt"] != nil or
         run == nil or run["id"] != update["runId"] or failure["class"] != "usage_limit" or
         failure["resetAt"] != update["resetAt"] or
         reset <= JS.epoch_ms(run["completedAt"] || run["requestedAt"]) or
@@ -7058,8 +7088,9 @@ defmodule HalC2.Orchestration do
   end
 
   # A snoozed thread rests until its wake time, so it must be able to: no approval may be
-  # waiting on the user and no queued run may be about to start. A question waits in the
-  # snoozed thread for its answer (upstream #20058, `Settlement.snoozed?/2`).
+  # waiting on the user and no queued run may be about to start. A held run is not: nothing
+  # starts it by itself. A question waits in the snoozed thread for its answer (upstream
+  # #20058, `Settlement.snoozed?/2`).
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -7073,7 +7104,7 @@ defmodule HalC2.Orchestration do
 
       Enum.any?(
         StreamState.list(state, "run"),
-        &(&1["status"] == "queued" and not agent_run?(state, &1))
+        &(&1["status"] == "queued" and &1["queueHeld"] != true and not agent_run?(state, &1))
       ) ->
         {:error, "Thread #{id} has a queued run and cannot be snoozed."}
 

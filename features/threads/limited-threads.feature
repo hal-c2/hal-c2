@@ -415,16 +415,16 @@ Feature: Threads stopped by a usage limit
     Given "Port tests" stopped on a usage limit that resets at 14:00
     And <change>
     When the user chooses to resume at the reset
-    Then the choice is refused with "The provider limit changed before recovery could be configured."
+    Then the choice is refused with "<refusal>"
     And "Port tests" is not scheduled to resume
 
     Examples:
-      | change                                          |
-      | a newer turn has run on "Port tests" since      |
-      | "Port tests" is archived                        |
-      | the user settled "Port tests"                   |
-      | "Port tests" is waiting on an approval          |
-      | the choice names a reset time other than 14:00  |
+      | change                                          | refusal                                                          |
+      | a newer turn has run on "Port tests" since      | The provider limit changed before recovery could be configured.  |
+      | "Port tests" is archived                        | The provider limit changed before recovery could be configured.  |
+      | the user settled "Port tests"                   | A settled thread cannot configure recovery. Unsettle it first.   |
+      | "Port tests" is waiting on an approval          | The provider limit changed before recovery could be configured.  |
+      | the choice names a reset time other than 14:00  | The provider limit changed before recovery could be configured.  |
 
   # A limit stop holds the messages queued behind it, since they would only hit the same
   # limit. They do not stand in the way of a recovery choice, and the resume starts them
@@ -532,7 +532,7 @@ Feature: Threads stopped by a usage limit
     And "Port tests" is no longer snoozed
 
   # Upstream #36238: a limited thread with no known reset can be snoozed manually.
-  @backlog-desktop @backlog-mobile @backlog-mc @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A limited thread with no known reset can be snoozed manually
     Given a usage limit with no reset time holds a queued follow-up
     When the user snoozes the thread for an hour
@@ -540,7 +540,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #28360: settling a usage-limited thread left an already-armed auto-resume pending,
   # and requesting recovery on a settled thread returned the generic "limit changed" error.
-  @backlog @mc
+  @mc
   Scenario: Settling a usage-limited thread disarms pending auto-resume and names the refusal clearly
     Given a usage-limited thread has auto-resume armed
     When the user settles the thread
