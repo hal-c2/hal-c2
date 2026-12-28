@@ -79,6 +79,18 @@ interface TermRowLink {
   readonly href: string;
 }
 
+/**
+ * The addresses of a line. Each is looked at by itself: the search for file paths that comes
+ * with it takes half a second over a long line without spaces, such as a blob in hex.
+ */
+function* urlsIn(line: string) {
+  for (const { 0: run, index } of line.matchAll(/https?:\/\/[^\s"'`<>]+/gi)) {
+    for (const { kind, text, start, end } of extractTerminalLinks(run)) {
+      if (kind === "url") yield { text, start: index + start, end: index + end };
+    }
+  }
+}
+
 /** Resolve wrapped HTTP(S) matches to zero-based cell ranges in the visible frame. */
 function terminalUrlRanges(
   term: Terminal,
@@ -93,8 +105,9 @@ function terminalUrlRanges(
   for (let row = 0; row < term.rows; row++) {
     const bufferLineNumber = firstVisibleBufferLine + row;
     if (processedBufferRows.has(bufferLineNumber)) continue;
+    // Past its end a full buffer starts over, and one line filling it would go round for ever.
     const wrappedLine = collectWrappedTerminalLinkLine(bufferLineNumber, (index) =>
-      buffer.getLine(index),
+      index < buffer.length ? buffer.getLine(index) : undefined,
     );
     if (!wrappedLine) continue;
     for (const segment of wrappedLine.segments) {
@@ -102,8 +115,8 @@ function terminalUrlRanges(
     }
     if (wrappedLine.text.length > TERMINAL_LINK_SCAN_MAX_CHARS) continue;
 
-    for (const match of extractTerminalLinks(wrappedLine.text)) {
-      if (match.kind !== "url" || match.text.length > TERMINAL_LINK_MAX_CHARS) continue;
+    for (const match of urlsIn(wrappedLine.text)) {
+      if (match.text.length > TERMINAL_LINK_MAX_CHARS) continue;
       const range = resolveWrappedTerminalLinkRange(wrappedLine, match);
       const startRow = Math.max(range.start.y, firstVisibleBufferLine);
       const endRow = Math.min(range.end.y, lastVisibleBufferLine);

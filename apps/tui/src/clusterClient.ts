@@ -461,8 +461,8 @@ export function makeClusterClient(
           ...placement,
           projectId: projectKey(placement.environmentId, placement.projectId),
         })),
-    subscribeTerminal: (input, onEvent) =>
-      clientForThread(input.threadId).subscribeTerminal(input, onEvent),
+    subscribeTerminal: (input, ...rest) =>
+      clientForThread(input.threadId).subscribeTerminal(input, ...rest),
     sendReply: (thread, ...rest) => clientForThread(thread.id).sendReply(thread, ...rest),
     uploadFile: (machineId, ...rest) => clientOn(machineId).uploadFile(machineId, ...rest),
     discardUpload: (machineId, attachmentId) =>
@@ -672,6 +672,7 @@ export function makeClusterClient(
         absentClient(`${labels.get(environmentId)} has left the cluster.`);
       const { browseFilesystem, discoverSourceControl, lookupRepository, cloneRepository } = client;
       return {
+        getServerConfig: () => client.getServerConfig(),
         browseFilesystem,
         discoverSourceControl,
         lookupRepository,
