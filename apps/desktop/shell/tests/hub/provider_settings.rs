@@ -1329,7 +1329,7 @@ fn no_environment_reads_as_loading_only_while_one_may_come() {
     hub.advance(0);
     hub.mc.set_ready(&hub.engine, true);
     // The scripted MC tells no status of its own: the panel reads it as it opens.
-    open(&hub, "general");
+    open(&hub, "/settings/general");
     open(&hub, SECTION);
     assert_eq!(page(&hub)["status"], "loading");
 }
