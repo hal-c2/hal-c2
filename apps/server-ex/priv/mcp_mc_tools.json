@@ -152,7 +152,7 @@
   },
   {
     "name": "hal_c2_drive_list",
-    "description": "List the drives that hold threads' worktrees, temporary folders and registered directories, and those this thread watches (hal_c2_drive_watch), each with its size and free space in bytes, the limit this thread asked to be woken at (null when it does not watch the drive) and whether it is below it. Two mounts with the same filesystem are one drive. unread names the drives that did not answer.",
+    "description": "List the drives that hold threads' worktrees, temporary folders and registered directories, and those this thread watches (hal_c2_drive_watch), each with its size and free space in bytes, the limit this thread asked to be woken at (null when it does not watch the drive) and whether it is below it. Each mount is listed on its own, so two mounts of one filesystem are two entries for the same space. unread names the mounts that did not answer; such a mount is asked again only after a while.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -167,7 +167,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "An absolute path on the drive, or its mount as hal_c2_drive_list gives it."
+          "description": "An absolute path on the drive, or its mount as hal_c2_drive_list gives it. Its mount also works for a drive that is gone or does not answer. An agent kept to its project can name only a folder of its project's threads or a mount hal_c2_drive_list shows it."
         },
         "limitBytes": {
           "anyOf": [

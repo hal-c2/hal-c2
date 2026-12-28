@@ -6,7 +6,8 @@ defmodule HalC2.Mcp.Tools.Directories do
   (`HalC2.Drives`). No tool here deletes anything.
   """
 
-  import HalC2.Mcp.Tools, only: [live: 1, named_thread: 3, reaches?: 3, unrestricted: 2]
+  import HalC2.Mcp.Tools,
+    only: [kept_to_project?: 1, live: 1, named_thread: 3, reaches?: 3, unrestricted: 2]
 
   alias HalC2.{Drives, ThreadDirectories}
 
@@ -87,7 +88,8 @@ defmodule HalC2.Mcp.Tools.Directories do
     with :ok <- live(caller),
          {:path, true} <- {:path, absolute?(path)},
          {:limit, true} <- {:limit, limit == nil or (is_integer(limit) and limit >= @min_limit)},
-         {:ok, answer} <- watch(me["id"], path, limit) do
+         {:ok, on} <- allowed(me, path),
+         {:ok, answer} <- watch(me["id"], on, limit) do
       {:ok, answer}
     else
       {:path, false} -> refused("path must be an absolute path.")
@@ -99,6 +101,22 @@ defmodule HalC2.Mcp.Tools.Directories do
 
   def run("hal_c2_drive_watch", _args, _caller), do: refused("path and limitBytes are required.")
   def run(_name, _args, _caller), do: refused("path is required.")
+
+  # An agent kept to its project watches only what `hal_c2_drive_list` shows it. Any other
+  # path is refused unread, so the refusal does not tell whether it exists.
+  defp allowed(me, path) do
+    shown =
+      if kept_to_project?(me),
+        do: Drives.shown(me["id"], path, &reaches?(me, &1, :read)),
+        else: path
+
+    if shown,
+      do: {:ok, shown},
+      else:
+        {:error,
+         "this agent may name only a folder of its project's threads, or the mount of a " <>
+           "drive hal_c2_drive_list shows it"}
+  end
 
   defp watch(thread_id, path, nil) do
     with {:ok, mount} <- Drives.unwatch(thread_id, path),

@@ -9,6 +9,7 @@ defmodule HalC2.WakePropTest do
   - a thread archived or deleted is never sent the wake, and the wake is dropped;
   - otherwise the wake is tried until the engine takes it, at most ten times, waiting
     `retry_delay/1` of each failed attempt in turn; ten refusals drop it;
+  - a wake its sender no longer wants (`wanted`) is not tried again, and is dropped;
   - a wake stopped with its supervisor while the engine has a try of it, waiting for git
     or not, ends then: that try was its last, however many failed before it. So does one
     sent while no `Wake` runs, with the streams;
@@ -210,6 +211,8 @@ defmodule HalC2.WakePropTest do
           do: [],
           else: [
             {2, {:call, __MODULE__, :archive, [oneof(live)]}},
+            {2,
+             {:call, __MODULE__, :unwanted, [state.next, oneof(live), refusals(), range(0, 4)]}},
             {2, {:call, __MODULE__, :unarchive, [oneof(live)]}},
             {1, {:call, __MODULE__, :delete, [oneof(live)]}},
             {1,
@@ -268,6 +271,8 @@ defmodule HalC2.WakePropTest do
   def precondition(state, {:call, _, :stopped, [n, thread, _, _, _]}),
     do: n == state.next and thread not in state.away
 
+  def precondition(state, {:call, _, :unwanted, [n, _, _, _]}), do: n == state.next
+
   def precondition(state, {:call, _, :ran, [n, thread, _, _]}),
     do: n == state.next and thread not in state.deleted
 
@@ -289,6 +294,8 @@ defmodule HalC2.WakePropTest do
       | next: state.next + 1,
         at_work: state.at_work or task(state, thread, []) == ["running"]
     }
+
+  def next_state(state, _result, {:call, _, :unwanted, _}), do: %{state | next: state.next + 1}
 
   def next_state(state, _result, {:call, _, :wakes, [_, wakes]}),
     do: %{state | next: state.next + length(wakes)}
@@ -331,6 +338,17 @@ defmodule HalC2.WakePropTest do
 
   def postcondition(state, {:call, _, :stopped, [_, thread, refusals, _, _]}, result),
     do: result == {length(refusals) + 1, :shutdown, task(state, thread, [])}
+
+  def postcondition(state, {:call, _, :unwanted, [_, thread, refusals, wanted]}, result) do
+    needed = length(refusals) + 1
+
+    result ==
+      cond do
+        thread in state.away -> {0, [:dropped]}
+        needed <= min(wanted, @tries) -> {needed, [:sent]}
+        true -> {min(wanted, @tries), [:dropped]}
+      end
+  end
 
   # The tasks open before the delete, as they stand after it.
   def postcondition(%{at_work: at_work}, {:call, _, :delete, [thread]}, ended) do
@@ -491,6 +509,24 @@ defmodule HalC2.WakePropTest do
         tasks: added
       }
     end
+  end
+
+  # Wakes `thread` for something that matters for `wanted` tries. Answers how often the wake
+  # was tried and how it ended.
+  def unwanted(n, thread, refusals, wanted) do
+    text = "wake #{n}"
+    parent = self()
+    :ets.insert(__MODULE__, {{:script, text}, refusals})
+    tries = fn -> length(:ets.lookup(__MODULE__, {:try, text})) end
+
+    Wake.deliver(thread, %{"text" => text},
+      wanted: fn -> tries.() < wanted end,
+      on_sent: fn -> send(parent, {:ended, text, :sent}) end,
+      on_dropped: fn -> send(parent, {:ended, text, :dropped}) end
+    )
+
+    :ok = Wake.drain()
+    {tries.(), ended(text)}
   end
 
   # Every ending the wake told of, so one told twice is seen too.

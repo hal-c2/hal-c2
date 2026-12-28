@@ -36,7 +36,31 @@ defmodule HalC2.DrivesTest do
   end
 
   @doc false
+  # An engine that has the wake until the test lets it go on, and then takes it.
+  def slow_engine(test, command) do
+    engine(test, command)
+    wait(test, :taking)
+    {:ok, :sent}
+  end
+
+  @doc false
   def no_pause(_attempt), do: 0
+
+  @doc false
+  def long_pause(test, _attempt) do
+    wait(test, :paused)
+    0
+  end
+
+  defp wait(test, as) do
+    send(test, {as, self()})
+
+    receive do
+      :go -> :ok
+    after
+      5_000 -> raise "nobody let it go on"
+    end
+  end
 
   describe "what df prints" do
     test "names with spaces, and a drive filled past what it keeps for root" do
@@ -118,6 +142,58 @@ defmodule HalC2.DrivesTest do
     assert mounts.("kept") == {["/", "/build"], []}
   end
 
+  test "an agent kept to its project watches only the drives it is shown" do
+    FakeDf.put("/theirs", {80 * @gb, 100 * @gb})
+    Env.put_app(:drives_mounts, ["/", "/build", "/theirs"])
+    thread("t", %{"projectId" => "theirs", "worktreePath" => "/theirs/app"})
+    thread("u", %{"projectId" => "own", "worktreePath" => "/build/app"})
+    thread("kept", %{"projectId" => "own", "plugin" => %{"sandboxed" => true}})
+    for id <- ["u", "kept"], do: run(id)
+
+    watch = fn id, path, limit ->
+      Tools.run("hal_c2_drive_watch", %{"path" => path, "limitBytes" => limit}, caller(id))
+    end
+
+    # The same answer for a drive of another project's, a folder there, one on a drive it may
+    # watch by its mount, and one that is nowhere, none of them looked at.
+    FakeDf.put("/gone", :gone)
+    FakeDf.runs()
+
+    for path <- ["/theirs", "/theirs/app", "/etc", "/gone/x"], limit <- [@limit, nil] do
+      assert {:error, "invalid_request", message} = watch.("kept", path, limit)
+
+      assert message ==
+               "The watch of #{inspect(path)} is as it was: this agent may name only a folder " <>
+                 "of its project's threads, or the mount of a drive hal_c2_drive_list shows it."
+
+      asked = List.flatten(FakeDf.runs())
+      refute Enum.any?(asked, &String.starts_with?(&1, ["/theirs", "/etc", "/gone"]))
+    end
+
+    # A name in a folder of its project's is that folder, wherever it leads.
+    assert {:ok, %{"mount" => "/build"}} = watch.("kept", "/build/app/../../theirs", nil)
+    assert List.flatten(FakeDf.runs()) == ["/build/app"]
+
+    assert {:ok, %{"mount" => "/theirs"}} = watch.("u", "/theirs/app", @limit)
+    assert {:ok, %{"mount" => "/"}} = watch.("kept", "/", @limit)
+    assert {:ok, %{"mount" => "/build"}} = watch.("kept", "/build", @limit)
+    assert {:ok, %{"mount" => "/build"}} = watch.("kept", "/build/app/target", @limit)
+
+    # No thread of its project is on the drive any more, and then the drive goes too.
+    thread("u", %{"worktreePath" => nil})
+    assert {:ok, %{"limitBytes" => nil}} = watch.("kept", "/build", nil)
+    assert {:error, _, _} = watch.("kept", "/build", @limit)
+
+    for drive <- [:gone, :hung] do
+      FakeDf.put("/build", {80 * @gb, 100 * @gb})
+      assert {:ok, _} = Drives.watch("kept", "/build", @limit)
+      FakeDf.put("/build", drive)
+      assert {:ok, %{"mount" => "/build", "limitBytes" => nil}} = watch.("kept", "/build", nil)
+    end
+
+    assert Drives.limits("kept") == %{"/" => @limit}
+  end
+
   test "the server answers while a df hangs" do
     {:ok, _} = Drives.watch("t", "/build", @limit)
     Application.put_env(:hal_c2, :drives_df, {__MODULE__, :hang, [self()]})
@@ -147,13 +223,103 @@ defmodule HalC2.DrivesTest do
 
   @doc false
   def hang(test, args, options) do
-    send(test, {:hanging, self()})
+    wait(test, :hanging)
+    FakeDf.run(args, options)
+  end
 
-    receive do
-      :go -> FakeDf.run(args, options)
-    after
-      5_000 -> raise "nobody let df go on"
+  test "a watch made anew during a look is not judged by what the look had read" do
+    {:ok, _} = Drives.watch("t", "/build", @limit)
+    fake = Application.get_env(:hal_c2, :drives_df)
+    Application.put_env(:hal_c2, :drives_df, {__MODULE__, :read_and_hang, [self()]})
+    looking = Task.async(&Drives.check/0)
+    assert_receive {:hanging, df}
+
+    # It read 80 GB. The new watch is told of the 40 as it is made.
+    Application.put_env(:hal_c2, :drives_df, fake)
+    FakeDf.put("/build", {40 * @gb, 100 * @gb})
+    assert {:ok, %{free: 40_000_000_000}} = Drives.watch("t", "/build", @limit)
+    send(df, :go)
+    :ok = Task.await(looking)
+
+    look()
+    refute_received {:wake, _, _, _}
+  end
+
+  @doc false
+  def read_and_hang(test, args, options) do
+    read = FakeDf.run(args, options)
+    wait(test, :hanging)
+    read
+  end
+
+  test "a drive that recovers while its wake is on the way can fall again" do
+    {:ok, _} = Drives.watch("t", "/build", @limit)
+    FakeDf.put("/build", {40 * @gb, 100 * @gb})
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :slow_engine, [self()]})
+    :ok = Drives.check()
+    assert_receive {:taking, wake}
+    assert_received {:wake, "t", first, _}
+
+    FakeDf.put("/build", {80 * @gb, 100 * @gb})
+    :ok = Drives.check()
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :engine, [self()]})
+    send(wake, :go)
+    :ok = Wake.drain()
+
+    FakeDf.put("/build", {30 * @gb, 100 * @gb})
+    look()
+    assert_received {:wake, "t", second, "The drive at /build has 30 GB free" <> _}
+    assert second != first
+    look()
+    refute_received {:wake, _, _, _}
+  end
+
+  test "a wake that was refused is not tried again once its watch is gone or made anew" do
+    Env.put_app(:drives_test_engine, {:error, "not now"})
+    Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :long_pause, [self()]})
+
+    for ending <- [
+          fn -> Drives.unwatch("t", "/build") end,
+          fn -> Drives.watch("t", "/build", @limit + @gb) end
+        ] do
+      FakeDf.put("/build", {80 * @gb, 100 * @gb})
+      {:ok, _} = Drives.watch("t", "/build", @limit)
+      FakeDf.put("/build", {40 * @gb, 100 * @gb})
+      :ok = Drives.check()
+      assert_receive {:paused, wake}
+      assert_received {:wake, "t", _, _}
+
+      assert {:ok, _} = ending.()
+      send(wake, :go)
+      :ok = Wake.drain()
+      refute_received {:wake, _, _, _}
     end
+  end
+
+  test "asking again for a drive that hangs starts no other df until its wait is over" do
+    thread("t", %{"worktreePath" => "/build/app"})
+    FakeDf.put("/build", :hung)
+    asked = fn -> Enum.count(List.flatten(FakeDf.runs()), &String.starts_with?(&1, "/build")) end
+
+    assert {:error, "the drive did not answer"} = Drives.watch("t", "/build/app", @limit)
+    assert asked.() == 1
+
+    for _ <- 1..3 do
+      assert {[%{mount: "/"}], ["/build"], _} = Drives.list("t")
+      assert {:error, "the drive did not answer"} = Drives.watch("t", "/build", @limit)
+    end
+
+    assert asked.() == 0
+
+    FakeDf.pass(1)
+    assert {_, ["/build"], _} = Drives.list("t")
+    assert asked.() == 1
+    FakeDf.put("/build", {80 * @gb, 100 * @gb})
+    FakeDf.pass(1)
+    assert {_, ["/build"], _} = Drives.list("t")
+    FakeDf.pass(1)
+    assert {:ok, _} = Drives.watch("t", "/build", @limit)
+    assert {[_, %{mount: "/build"}], [], _} = Drives.list("t")
   end
 
   test "a drive that hangs is asked again ever more seldom, until it answers" do
@@ -279,7 +445,9 @@ defmodule HalC2.DrivesTest do
     assert Drives.limits("t") == %{}
   end
 
+  # A minute after the last.
   defp look do
+    FakeDf.pass(1)
     :ok = Drives.check()
     :ok = Wake.drain()
   end

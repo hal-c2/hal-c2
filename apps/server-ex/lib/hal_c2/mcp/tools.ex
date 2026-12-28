@@ -1015,6 +1015,9 @@ defmodule HalC2.Mcp.Tools do
     reach(plugin_mark(me), plugin_mark(row), access) == :ok
   end
 
+  @doc "Whether the caller stays in its project and reaches no other's threads (`reach/3`)."
+  def kept_to_project?(me), do: reach(plugin_mark(me), %{}, :read) != :ok
+
   defp kept?(%{"id" => nil}), do: true
   defp kept?(me), do: match?(%{"plugin" => %{"sandboxed" => true}}, me)
 

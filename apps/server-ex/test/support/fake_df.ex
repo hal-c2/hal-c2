@@ -7,14 +7,25 @@ defmodule HalC2.Test.FakeDf do
   @kib 1024
 
   @doc """
-  Answers for `df` from now on, with nothing mounted but `drives` (`put/2`). The caller puts
-  the settings `:drives_df` and `:drives_mounts` it returns, its own way to restore them.
+  Answers for `df` from now on, with nothing mounted but `drives` (`put/2`), and for the
+  clock, which stands still (`pass/1`). The caller puts the settings it returns
+  (`:drives_df`, `:drives_mounts` and `:drives_clock`), its own way to restore them.
   """
   def start(drives) do
     :ets.new(__MODULE__, [:named_table, :public, :ordered_set])
     for {mount, drive} <- drives, do: put(mount, drive)
-    [drives_df: {__MODULE__, :run, []}, drives_mounts: ["/" | Map.keys(drives)]]
+    :ets.insert(__MODULE__, {:clock, 0})
+
+    [
+      drives_df: {__MODULE__, :run, []},
+      drives_mounts: ["/" | Map.keys(drives)],
+      drives_clock: {:ets, :lookup_element, [__MODULE__, :clock, 2]}
+    ]
   end
+
+  @doc "Lets `minutes` pass."
+  def pass(minutes),
+    do: :ets.update_counter(__MODULE__, :clock, :timer.minutes(minutes))
 
   @doc """
   Sets what is at `mount`: a drive's `{free, total}` in bytes, `:unmounted` for a folder with
