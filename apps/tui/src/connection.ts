@@ -688,10 +688,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /**
    * What the MC has under a thread id the list does not show: "missing" when it has no
    * such thread or it was deleted. `environmentId` is the machine a link names ("" for none).
+   * Offline, nothing answers until the MC is back: abort `signal` to stop waiting, which
+   * rejects and stops following the thread.
    */
   readonly findThread: (
     threadId: ThreadId,
     environmentId: string,
+    signal?: AbortSignal,
   ) => Promise<"open" | "archived" | "missing">;
   /** Request the next bounded page of older turns for a live thread. */
   readonly loadOlderThreadTurns: (threadId: ThreadId) => boolean;
@@ -1250,8 +1253,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       });
     },
 
-    findThread: (threadId) =>
-      new Promise((resolve) => {
+    findThread: (threadId, _environmentId, signal) =>
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason);
         const stop = subscribeToWarmRef(acquireThread(threadId), (state) => {
           const missing = hasNoThread(state);
           // Held from before the connection dropped: the MC has not said yet.
@@ -1260,6 +1264,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           const thread = Option.getOrNull(state.data)?.thread;
           resolve(missing ? "missing" : thread?.archivedAt ? "archived" : "open");
         });
+        const giveUp = () => {
+          stop();
+          reject(signal?.reason);
+        };
+        signal?.addEventListener("abort", giveUp, { once: true });
       }),
 
     loadOlderThreadTurns: (threadId) => {
