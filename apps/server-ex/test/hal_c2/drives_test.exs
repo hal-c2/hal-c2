@@ -97,6 +97,27 @@ defmodule HalC2.DrivesTest do
     assert Drives.limits("t") == %{"/" => @limit}
   end
 
+  test "an agent kept to its project hears of no other project's drives" do
+    FakeDf.put("/theirs", {80 * @gb, 100 * @gb})
+    Env.put_app(:drives_mounts, ["/", "/build", "/theirs"])
+    thread("t", %{"projectId" => "theirs", "worktreePath" => "/theirs/app"})
+    thread("u", %{"projectId" => "own", "worktreePath" => "/build/app"})
+    thread("kept", %{"projectId" => "own", "plugin" => %{"sandboxed" => true}})
+
+    mounts = fn id ->
+      {:ok, %{"drives" => drives, "unread" => unread}} =
+        Tools.run("hal_c2_drive_list", %{}, caller(id))
+
+      {for(drive <- drives, do: drive["mount"]), for(drive <- unread, do: drive["mount"])}
+    end
+
+    assert mounts.("u") == {["/", "/build", "/theirs"], []}
+    assert mounts.("kept") == {["/", "/build"], []}
+    FakeDf.put("/theirs", :hung)
+    assert mounts.("u") == {["/", "/build"], ["/theirs"]}
+    assert mounts.("kept") == {["/", "/build"], []}
+  end
+
   test "the server answers while a df hangs" do
     {:ok, _} = Drives.watch("t", "/build", @limit)
     Application.put_env(:hal_c2, :drives_df, {__MODULE__, :hang, [self()]})

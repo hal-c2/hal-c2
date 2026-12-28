@@ -46,13 +46,13 @@ defmodule HalC2.Drives do
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
-  The drives that hold threads' files and those `thread_id` watches, by mount, and the
-  mounts among them that did not answer.
+  The drives that hold HAL-C2's folders or the files of a thread `known?` answers true to,
+  and those `thread_id` watches, by mount, and the mounts among them that did not answer.
   """
-  @spec list(String.t()) :: {[drive], [String.t()]}
-  def list(thread_id) do
+  @spec list(String.t(), (String.t() -> boolean)) :: {[drive], [String.t()]}
+  def list(thread_id, known? \\ fn _id -> true end) do
     watched = Map.keys(limits(thread_id))
-    {drives, silent} = read(folders() ++ watched)
+    {drives, silent} = read(folders(known?) ++ watched)
 
     silent =
       for({mount, _paths} <- silent, do: mount) ++ (watched -- Enum.map(drives, & &1.mount))
@@ -323,14 +323,16 @@ defmodule HalC2.Drives do
 
   # --- drives -----------------------------------------------------------------------------
 
-  defp folders do
+  defp folders(known?) do
     worktrees =
-      for {_, {"thread", %{"worktreePath" => "/" <> _ = path} = row}} <-
+      for {{_mc, id}, {"thread", %{"worktreePath" => "/" <> _ = path} = row}} <-
             Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
-          row["deletedAt"] == nil,
+          row["deletedAt"] == nil and known?.(id),
           do: path
 
-    registered = for %{path: path} <- HalC2.ThreadDirectories.all(), do: path
+    registered =
+      for %{path: path, thread_id: id} <- HalC2.ThreadDirectories.all(), known?.(id), do: path
+
     HalC2.WorktreeLocation.roots() ++ HalC2.Scratch.roots() ++ worktrees ++ registered
   end
 
