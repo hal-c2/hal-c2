@@ -193,6 +193,11 @@ The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. Sending a new message, archiving, or settling the
 thread prevents a pending continuation from starting.
 
+In the terminal client, choose **Resume thread** on the limit notice, in the thread's
+menu or in the command palette to continue right away, for example after switching to
+another model. The agent continues on the model and mode the composer shows, before any
+queued messages.
+
 Choose **Snooze until reset** to hide the thread until its allowance returns.
 Snooze and auto-resume are independent: snooze alone wakes the thread without
 sending a message; enabling both wakes and continues it. **Wake now** cancels
