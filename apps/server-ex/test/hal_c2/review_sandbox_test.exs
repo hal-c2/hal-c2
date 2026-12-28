@@ -5,23 +5,7 @@ defmodule HalC2.ReviewSandboxTest do
   alias HalC2.AgentSandbox.{Bubblewrap, MicroVM, Paths, Proxy, Seatbelt}
   alias HalC2.ReviewSandbox
 
-  # A stand-in CLIProxyAPI: answers an Anthropic message whose input is the request's `input`.
-  defmodule Usage do
-    @behaviour Plug
-    import Plug.Conn
-
-    def init(opts), do: opts
-
-    def call(conn, _opts) do
-      {:ok, body, conn} = read_body(conn)
-      %{"input" => input} = JSON.decode!(body)
-      usage = %{"input_tokens" => input, "output_tokens" => 0}
-
-      conn
-      |> put_resp_content_type("application/json")
-      |> send_resp(200, JSON.encode!(%{"type" => "message", "usage" => usage}))
-    end
-  end
+  import HalC2.Test.BuiltInReview, only: [fill: 1, fill: 2, stopped_receipts: 1, upstream: 0]
 
   # An agent that hangs up: before its answer begins, or once it has.
   defmodule HangUp do
@@ -587,27 +571,6 @@ defmodule HalC2.ReviewSandboxTest do
       })
     end
 
-    # Sends `{:review_stopped, thread_id, metadata}` here for each review stop's receipt.
-    defp stopped_receipts(thread_id) do
-      test = self()
-      id = {__MODULE__, thread_id}
-
-      :telemetry.attach(
-        id,
-        [:hal_c2, :review_sandbox, :stopped],
-        fn
-          _, _, %{thread_id: ^thread_id} = meta, _ ->
-            send(test, {:review_stopped, thread_id, meta})
-
-          _, _, _, _ ->
-            :ok
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
-    end
-
     defp lease_file(thread_id) do
       Path.join([
         HalC2.Paths.cache_dir(),
@@ -731,8 +694,7 @@ defmodule HalC2.ReviewSandboxTest do
     test "each model call through the gateway counts in full, a context read again included",
          %{checkout: checkout, clone: clone} do
       # A CLIProxyAPI that answers each call with the usage the request asks for.
-      server = start_supervised!({Bandit, plug: __MODULE__.Usage, port: 0, ip: :loopback})
-      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+      port = upstream()
       HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:#{port}", key: "k"})
 
       thread_id = "review-calls-#{System.unique_integer([:positive])}"
@@ -1128,12 +1090,6 @@ defmodule HalC2.ReviewSandboxTest do
       send(ReviewSandbox, {:measured, thread_id, old_token, "storage", 0})
       assert ReviewSandbox.ended_settled(thread_id) == nil
       assert ReviewSandbox.binding(thread_id).gateway_token == token
-    end
-
-    defp fill(dir, bytes \\ 1_000_000) do
-      File.mkdir_p!(dir)
-      name = "filled-#{System.unique_integer([:positive])}"
-      File.write!(Path.join(dir, name), :crypto.strong_rand_bytes(bytes))
     end
 
     for place <- ~w(checkout home scratch output) do
