@@ -345,7 +345,7 @@ Feature: Settings scopes and inheritance
   Rule: The user chooses where settings apply
 
     # Upstream #36856: Settings > Projects list follows the selected environment.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Opening project settings keeps the selected environment
       Given only "api" is checked out on the selected environment "Build box"
       When the user opens Projects in settings

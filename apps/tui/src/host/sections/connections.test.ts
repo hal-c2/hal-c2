@@ -19,6 +19,7 @@ function rows(scopes: string[], others: ReadonlyArray<object> = [session("phone"
   const host = {
     refresh: () => {},
     client: {
+      subscribeConnection: () => () => {},
       subscribeAuthAccess: (onEvent: (event: AuthAccessStreamEvent) => void) => {
         onEvent({
           type: "snapshot",
@@ -31,7 +32,7 @@ function rows(scopes: string[], others: ReadonlyArray<object> = [session("phone"
       },
     },
   } as unknown as SectionHost;
-  const section = connectionsSection(host);
+  const section = connectionsSection(host, { after: () => () => {} });
   section.open!({ id: "connections" });
   return section.page().items;
 }
