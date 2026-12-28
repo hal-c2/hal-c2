@@ -12,8 +12,8 @@ use ljos::prelude::{Engine, ObjectId, Value};
 use serde_json::{Value as Json, json};
 
 use super::stream::{
-    PROJECT, THREAD, add_command, add_item, describe, look, read, role, set, settle_run, start_run,
-    timeline_object,
+    PROJECT, THREAD, add_command, add_item, describe, look, look_at_thread, read, role, set,
+    settle_run, start_run, timeline_object,
 };
 use crate::brick::{self, Brick};
 use crate::fake_mc::Download;
@@ -1361,11 +1361,150 @@ fn right_click(world: &mut World, path: &str) -> Outcome {
     world.sync()
 }
 
+/// The arguments the skill with arguments ran with.
+const SKILL_ARGS: &str = "--fast the-branch";
+
+/// The two skill calls "Claude calls a skill" adds, by turn-item id.
+#[derive(Default)]
+struct Skills {
+    with_args: String,
+    bare: String,
+}
+
+/// The call line of the call whose turn-item is `id`.
+fn call_line(world: &mut World, brick: Brick, id: &str) -> Outcome<ObjectId> {
+    let wanted = id.to_owned();
+    drawn(world, brick, "workCall", move |w, item| {
+        parent_of(w, item).is_some_and(|parent| call_field(w, parent, "id") == wanted)
+    })
+}
+
+/// The newest work row's call whose turn-item is `id`.
+fn call_of(world: &World, id: &str) -> Outcome<Json> {
+    let rows = read(world, |t| t.row_count())?;
+    for row in (0..rows).rev() {
+        if text(&role(world, row, "kind")) != "work" {
+            continue;
+        }
+        for call in entries_of(world, row) {
+            if text(&call["id"]) == id {
+                return Ok(call);
+            }
+        }
+    }
+    fail!("no call {id} is shown; {}", describe(world))
+}
+
+/// A Claude skill call reads by the skill it ran, and expanding it shows
+/// only the arguments (features/providers/claude.feature).
+fn register_skills(steps: &mut Steps) {
+    steps.step("Claude calls a skill", |world, _, _| {
+        look_at_thread(world, PROJECT)?;
+        start_run(world, 30, "running")?;
+        // What HalC2.Claude.ThreadRuntime makes of a Skill call: the skill
+        // in the title, its arguments as the whole input.
+        let with_args = add_item(
+            world,
+            "dynamic_tool",
+            json!({"toolName": "Skill", "title": "Skill: deploy", "input": SKILL_ARGS}),
+        )?;
+        let bare = add_item(
+            world,
+            "dynamic_tool",
+            json!({"toolName": "Skill", "title": "Skill: lint", "input": ""}),
+        )?;
+        let skills = world.part::<Skills>();
+        skills.with_args = with_args;
+        skills.bare = bare;
+        world.sync()
+    });
+
+    steps.step("the row reads \"Skill: <name>\"", |world, _, _| {
+        let brick = timeline_brick(world)?;
+        let shown = shown(world, brick);
+        let with_args = world.part::<Skills>().with_args.clone();
+        let bare = world.part::<Skills>().bare.clone();
+        for (id, name) in [(with_args, "deploy"), (bare, "lint")] {
+            let reads = format!("Skill: {name}");
+            let label = text(&call_of(world, &id)?["label"]);
+            expect!(
+                label == reads,
+                "the {name} call reads {label:?}, not {reads:?}; {}",
+                describe(world)
+            );
+            expect!(
+                shown.contains(&reads),
+                "the timeline draws {shown:?}, without {reads:?}"
+            );
+        }
+        Ok(())
+    });
+
+    steps.step(
+        "expanding it shows only the arguments as plain text",
+        |world, _, _| {
+            let brick = timeline_brick(world)?;
+            let id = world.part::<Skills>().with_args.clone();
+            let before = shown(world, brick);
+            let line = call_line(world, brick, &id)?;
+            expect!(
+                world.engine().read_by_name(line, "interactive") == Value::Bool(true),
+                "the deploy call does not expand"
+            );
+            click(world, brick, line)?;
+            world.sync()?;
+            let mut after = shown(world, brick);
+            for was in &before {
+                if let Some(at) = after.iter().position(|now| now == was) {
+                    after.remove(at);
+                }
+            }
+            expect!(
+                after == vec![SKILL_ARGS.to_owned()],
+                "expanding the deploy call added {after:?}, not just its arguments"
+            );
+            // Plain text, so Markdown or HTML in the arguments reads as
+            // itself: Text.PlainText is 0.
+            let args = drawn(world, brick, "", |w, item| {
+                str_of(w, item, "text") == SKILL_ARGS
+            })?;
+            let format = world.engine().read_by_name(args, "textFormat");
+            expect!(
+                format == Value::Int(0),
+                "the arguments draw with textFormat {format:?}, not plain text"
+            );
+            Ok(())
+        },
+    );
+
+    steps.step("a call with no arguments does not expand", |world, _, _| {
+        let brick = timeline_brick(world)?;
+        let id = world.part::<Skills>().bare.clone();
+        let detail = text(&call_of(world, &id)?["detail"]);
+        expect!(detail.is_empty(), "the lint call has details {detail:?}");
+        let line = call_line(world, brick, &id)?;
+        expect!(
+            world.engine().read_by_name(line, "interactive") != Value::Bool(true),
+            "the lint call still expands"
+        );
+        let before = shown(world, brick);
+        click(world, brick, line)?;
+        world.sync()?;
+        let after = shown(world, brick);
+        expect!(
+            after == before,
+            "clicking the lint call showed {after:?}, not {before:?}"
+        );
+        Ok(())
+    });
+}
+
 pub fn register(steps: &mut Steps) {
     register_details(steps);
     register_viewed(steps);
     register_groups(steps);
     register_changed(steps);
+    register_skills(steps);
 }
 
 /// The agent's run renames the file c[0] to c[1] (the phone defers to it when its review is not up).
