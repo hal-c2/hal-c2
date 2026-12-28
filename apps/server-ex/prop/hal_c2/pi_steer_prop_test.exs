@@ -2844,8 +2844,17 @@ defmodule HalC2.PiSteerPropTest do
     end
   end
 
-  # How many Pis have started, which tells the one serving from those before it.
-  defp pi_starts, do: Enum.count(fake_log(), &match?({%{"start" => _}, _}, &1))
+  # How many Pis have started for the thread, which tells the one serving from those before
+  # it. One asked its version, or to write a title, starts whenever it does.
+  defp pi_starts do
+    Enum.count(fake_log(), fn
+      {%{"start" => %{"argv" => argv}}, _} ->
+        not Enum.any?(argv, &(&1 in ~w(--version --no-session)))
+
+      _ ->
+        false
+    end)
+  end
 
   defp shown_statuses do
     for session <- StreamState.list(current(), "provider-session"),
