@@ -7,6 +7,7 @@ import type {
   TuiThreadPage,
 } from "./connection.ts";
 import { memoryProjectFilter } from "./host/projectFilterSetting.ts";
+import { memoryProjectFolders } from "./host/projectFoldersSetting.ts";
 import { createStore, outcomeLines } from "./store.ts";
 
 /** A fake TuiClient that captures the shell/thread callbacks so the test can drive them. */
@@ -317,5 +318,97 @@ describe("outcomeLines", () => {
     expect(outcomeLines(result({ pr }), false)).toEqual([
       "PR opened for feature/tax; its link could not be looked up.",
     ]);
+  });
+});
+
+describe("project folders", () => {
+  const twoProjects = shell(
+    [
+      { id: "p1", title: "One" },
+      { id: "p2", title: "Two" },
+    ],
+    ["a1:p1", "a2:p1", "b1:p2"].map((spec) => {
+      const [id, projectId] = spec.split(":") as [string, string];
+      return { id, title: id, projectId, updatedAt: "2020-01-01T00:00:00.000Z" };
+    }),
+  );
+  const start = (projectFolders = memoryProjectFolders({ on: true, closed: [] })) => {
+    const f = fakeClient();
+    const store = createStore(f.client, { projectFolders });
+    store.start();
+    f.pushShell(twoProjects);
+    const open = (id: string) => store.select({ kind: "thread", id });
+    open("a1");
+    /** Where the list's keys are: a folder, or the open thread. */
+    const at = () => {
+      const { focusedFolder, selection } = store.getState();
+      return focusedFolder === null ? selection?.id : `folder ${focusedFolder}`;
+    };
+    return { store, open, at, kept: projectFolders };
+  };
+
+  it("Given folders, when the list's keys move, then they rest on folders and leave the open thread open", () => {
+    const { store, at } = start();
+    store.moveListFocus(-1);
+    expect(at()).toBe("folder p1");
+    expect(store.getState().selection?.id).toBe("a1");
+    store.moveListFocus(-1);
+    expect(at()).toBe("folder p1");
+    const visited = [1, 2, 3, 4, 5].map(() => {
+      store.moveListFocus(1);
+      return at();
+    });
+    expect(visited).toEqual(["a1", "a2", "folder p2", "b1", "b1"]);
+    store.moveListFocus(-1);
+    store.leaveList();
+    expect(at()).toBe("b1");
+  });
+
+  it("Given folders, when they are gone in and out of, then they close, open and give their first thread", () => {
+    const { store, open, at } = start();
+    const closed = () => [...store.getState().closedFolders];
+    open("a2");
+    expect(store.foldList("in")).toBe(false);
+    expect(store.foldList("out")).toBe(true);
+    expect([at(), closed()]).toEqual(["folder p1", []]);
+    expect(store.foldList("out")).toBe(true);
+    expect([at(), closed()]).toEqual(["folder p1", ["p1"]]);
+    expect(store.foldList("out")).toBe(false);
+    expect(store.foldList("in")).toBe(true);
+    expect([at(), closed()]).toEqual(["folder p1", []]);
+    expect(store.foldList("in")).toBe(true);
+    expect(at()).toBe("a1");
+  });
+
+  it("Given a closed folder, when the next thread is asked for, then its hidden ones are passed over", () => {
+    const { store, open, at } = start();
+    store.toggleFolder("p2");
+    open("a2");
+    store.moveThreadSelection(1);
+    expect(at()).toBe("a2");
+    // Opened from elsewhere, a hidden thread is listed while it is open.
+    open("b1");
+    expect(at()).toBe("b1");
+    store.moveThreadSelection(-1);
+    expect(at()).toBe("a2");
+  });
+
+  it("Given a search, when a folder is toggled, then what was closed stays as it was", () => {
+    const { store } = start();
+    store.toggleFolder("p2");
+    store.setFilter("one");
+    store.toggleFolder("p1");
+    expect([...store.getState().closedFolders]).toEqual(["p2"]);
+  });
+
+  it("Given the setting, when it and a folder change, then both are kept on this device", () => {
+    const { store, kept } = start();
+    store.toggleFolder("p1");
+    expect(kept.load()).toEqual({ on: true, closed: ["p1"] });
+    store.setProjectFolders(false);
+    expect(kept.load()).toEqual({ on: false, closed: ["p1"] });
+    expect(store.foldList("out")).toBe(false);
+    store.setProjectFolders(true);
+    expect([...start(kept).store.getState().closedFolders]).toEqual(["p1"]);
   });
 });

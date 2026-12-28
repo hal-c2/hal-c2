@@ -87,6 +87,8 @@ const KEY: Record<string, string> = {
   "select.detail.pageUp": "select.detail.pageUp",
   "select.detail.pageDown": "select.detail.pageDown",
   "sidebar.scroll": "thread.next",
+  // A project folder's "+": its menu (m in the list) has "New thread" too.
+  "thread.new": "menu",
   "space.select": "space.next",
   "terminal.scroll": "terminal.scroll.lineUp",
   "timeline.code.pan": "timeline.code.panRight",

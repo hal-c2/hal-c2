@@ -25,6 +25,7 @@ import {
   type Selection,
   selectionEquals,
 } from "./sidebar.logic.ts";
+import { memoryProjectFolders, type ProjectFoldersStore } from "./host/projectFoldersSetting.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
 import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
@@ -53,6 +54,12 @@ export interface StoreState {
   readonly snoozeOptions: ReadonlyArray<SnoozeOption>;
   /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
   readonly workingShelf: boolean;
+  /** Whether active threads list in a folder per project (per device, off by default). */
+  readonly projectFolders: boolean;
+  /** The projects whose folders are closed, kept while `projectFolders` is off. */
+  readonly closedFolders: ReadonlySet<string>;
+  /** The folder the list's keys rest on, by its row's id; the open thread stays open. */
+  readonly focusedFolder: string | null;
   readonly selection: Selection | null;
   /** A list update made this selection, the row before having left the list; not the user. */
   readonly movedByList: boolean;
@@ -145,6 +152,19 @@ export interface Store {
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
   /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
   readonly setWorkingShelf: (on: boolean) => void;
+  /** Set whether active threads list in a folder per project, and keep that on this device. */
+  readonly setProjectFolders: (on: boolean) => void;
+  /** Close an open project folder or open a closed one, by its row's id, and keep that. */
+  readonly toggleFolder: (id: string) => void;
+  /** Move the list's keys a row on or back, over the threads and the project folders. */
+  readonly moveListFocus: (delta: 1 | -1) => void;
+  /**
+   * Go out of a folder's threads to the folder, and close an open one ("out"); open a closed
+   * folder, and go to its first thread ("in"). False where the list has no folder to do it with.
+   */
+  readonly foldList: (way: "in" | "out") => boolean;
+  /** The list lost the keys: no folder has them. */
+  readonly leaveList: () => void;
   /** Filter the list to these projects (none: every project), and keep that on this device. */
   readonly setProjectScope: (projectIds: ReadonlyArray<string>) => void;
   /** The user follows a thread or project that a filter without its project would hide. */
@@ -179,6 +199,8 @@ export interface StoreOptions {
   readonly now?: () => string;
   /** Where this device keeps the project filter (default: this run only). */
   readonly projectFilter?: ProjectFilterStore;
+  /** Where this device keeps the project folders (default: off, and this run only). */
+  readonly projectFolders?: ProjectFoldersStore;
 }
 
 /** The project the list is filtered to, when it is exactly one. */
@@ -205,6 +227,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   const projectFilter = options.projectFilter ?? memoryProjectFilter();
   // As the user chose it: a project the MC does not list (yet) filters nothing.
   let chosenScope = projectFilter.load();
+  const foldersKept = options.projectFolders ?? memoryProjectFolders();
+  const folders = foldersKept.load();
   let state: StoreState = {
     shell: null,
     expanded: new Set<string>([SIDEBAR_SETTLED_SECTION_ID]),
@@ -212,6 +236,9 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     showSettledPluginThreads: false,
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
+    projectFolders: folders.on,
+    closedFolders: new Set(folders.closed),
+    focusedFolder: null,
     selection: null,
     movedByList: false,
     detail: null,
@@ -246,6 +273,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state.showSettledPluginThreads,
       undefined,
       state.workingShelf,
+      state.projectFolders ? state.closedFolders : null,
     );
 
   const emit = () => {
@@ -301,7 +329,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     });
   };
 
-  const selectionFromRow = (row: Row): Selection => ({ kind: row.kind, id: row.id });
+  /** The rows the selection can rest on; a folder only ever has the list's keys. */
+  const selectable = (rows: Row[]) => rows.filter((row) => row.kind !== "folder");
+  const selectionFromRow = (row: ReturnType<typeof selectable>[number]): Selection => ({
+    kind: row.kind,
+    id: row.id,
+  });
 
   const applySelection = (selection: Selection | null, movedByList = false) => {
     const threadId = selection?.kind === "thread" ? selection.id : null;
@@ -309,7 +342,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     // Seed from the warm cache so re-selecting a thread paints instantly; the
     // live value streams in immediately after (no refetch, no blank).
     const cached = threadId ? client.peekThread(threadId as never) : null;
-    set({ selection, movedByList, detail: cached, threadPage: null });
+    set({ selection, movedByList, focusedFolder: null, detail: cached, threadPage: null });
     syncVcs();
   };
 
@@ -317,7 +350,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   // absence says nothing, least of all that it was deleted.
   let unlisted: string | null = null;
 
-  const ensureValidSelection = (rows: Row[], movedByList = false) => {
+  const ensureValidSelection = (listed: Row[], movedByList = false) => {
+    const rows = selectable(listed);
     if (unlisted !== null) {
       if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
       else if (state.selection?.kind === "thread" && state.selection.id === unlisted) return;
@@ -369,6 +403,38 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     emit();
   };
 
+  const saveFolders = () =>
+    foldersKept.save({ on: state.projectFolders, closed: [...state.closedFolders] });
+  const folderRow = (id: string | null) =>
+    rowsNow().find(
+      (row): row is Extract<Row, { kind: "folder" }> => row.kind === "folder" && row.id === id,
+    );
+  const toggleFolder = (id: string) => {
+    const row = folderRow(id);
+    // A search opens every folder; what the user closed holds again after it.
+    if (!row || state.filter.trim() !== "") return;
+    const closedFolders = new Set(state.closedFolders);
+    for (const project of row.projectIds) {
+      if (row.expanded) closedFolders.add(project);
+      else closedFolders.delete(project);
+    }
+    state = { ...state, closedFolders };
+    saveFolders();
+    ensureValidSelection(rowsNow());
+    emit();
+  };
+  const moveThreadSelection = (delta: 1 | -1) => {
+    const threads = rowsNow().filter((row) => row.kind === "thread");
+    if (threads.length === 0) return;
+    const currentId = selectedThreadId();
+    let index = threads.findIndex((row) => row.id === currentId);
+    // Not on a thread yet: step into the first (next) or last (prev) one.
+    if (index < 0) index = delta > 0 ? -1 : threads.length;
+    const nextIndex = Math.min(threads.length - 1, Math.max(0, index + delta));
+    const next = threads[nextIndex];
+    if (next) applySelection(selectionFromRow(next));
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -396,7 +462,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       unsubVcs?.();
     },
     moveSelection: (delta) => {
-      const rows = rowsNow();
+      const rows = selectable(rowsNow());
       if (rows.length === 0) return;
       let index = rows.findIndex((row) => selectionEquals(state.selection, row));
       if (index < 0) index = 0;
@@ -404,16 +470,41 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       const next = rows[nextIndex];
       if (next) applySelection(selectionFromRow(next));
     },
-    moveThreadSelection: (delta) => {
-      const threads = rowsNow().filter((row) => row.kind === "thread");
-      if (threads.length === 0) return;
-      const currentId = selectedThreadId();
-      let index = threads.findIndex((row) => row.id === currentId);
-      // Not on a thread yet: step into the first (next) or last (prev) one.
-      if (index < 0) index = delta > 0 ? -1 : threads.length;
-      const nextIndex = Math.min(threads.length - 1, Math.max(0, index + delta));
-      const next = threads[nextIndex];
-      if (next) applySelection(selectionFromRow(next));
+    moveThreadSelection,
+    moveListFocus: (delta) => {
+      if (!state.projectFolders) return moveThreadSelection(delta);
+      const rows = rowsNow().filter((row) => row.kind === "thread" || row.kind === "folder");
+      const focused = rows.findIndex(
+        (row) => row.kind === "folder" && row.id === state.focusedFolder,
+      );
+      const at =
+        focused >= 0 ? focused : rows.findIndex((row) => selectionEquals(state.selection, row));
+      const next = rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : at + delta];
+      if (next?.kind === "folder") set({ focusedFolder: next.id });
+      else if (next?.kind === "thread") applySelection(selectionFromRow(next));
+    },
+    foldList: (way) => {
+      if (!state.projectFolders) return false;
+      const folder = folderRow(state.focusedFolder);
+      const rows = rowsNow();
+      if (!folder) {
+        const open = rows.find((row) => selectionEquals(state.selection, row));
+        const inside = open?.kind === "thread" ? open.folder : undefined;
+        if (way === "in" || inside === undefined) return false;
+        set({ focusedFolder: inside });
+        return true;
+      }
+      if (folder.expanded !== (way === "in")) {
+        toggleFolder(folder.id);
+        return true;
+      }
+      const first = rows.find((row) => row.kind === "thread" && row.folder === folder.id);
+      if (way === "out" || first?.kind !== "thread") return false;
+      applySelection(selectionFromRow(first));
+      return true;
+    },
+    leaveList: () => {
+      if (state.focusedFolder !== null) set({ focusedFolder: null });
     },
     selectThreadByIndex: (index) => {
       const target = rowsNow().filter((row) => row.kind === "thread")[index - 1];
@@ -470,6 +561,14 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       ensureValidSelection(rowsNow());
       emit();
     },
+    setProjectFolders: (projectFolders) => {
+      if (projectFolders === state.projectFolders) return;
+      state = { ...state, projectFolders, focusedFolder: null };
+      saveFolders();
+      ensureValidSelection(rowsNow());
+      emit();
+    },
+    toggleFolder,
     setShowSettledPluginThreads: (showSettledPluginThreads) => {
       if (showSettledPluginThreads === state.showSettledPluginThreads) return;
       state = { ...state, showSettledPluginThreads };

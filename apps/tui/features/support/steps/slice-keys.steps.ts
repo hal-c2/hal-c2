@@ -544,7 +544,7 @@ step("the user has several keybinding overrides", async (ctx: KeysWorld) => {
     "Ctrl+E": undefined,
     "Ctrl+O": "terminal.toggle",
   });
-  expect(await runsOf(ctx, LIST_KEYS, true)).toEqual({ j: undefined, x: "thread.next" });
+  expect(await runsOf(ctx, LIST_KEYS, true)).toEqual({ j: undefined, x: "sidebar.list.next" });
 });
 
 step("the user resets keybindings to the defaults", async (ctx: KeysWorld) => {
@@ -574,7 +574,7 @@ step("only the built-in bindings apply", async (ctx: KeysWorld) => {
   });
   const builtIn = async () => {
     expect(await runsOf(ctx, PROMPT_KEYS)).toEqual(DEFAULT_RUNS);
-    expect(await runsOf(ctx, LIST_KEYS, true)).toEqual({ j: "thread.next", x: undefined });
+    expect(await runsOf(ctx, LIST_KEYS, true)).toEqual({ j: "sidebar.list.next", x: undefined });
     // What the reference lists is the built-in keymap, key for key.
     const { groups } = ctx.host!.state.get("keybindings") as { groups: KeyBindingGroup[] };
     expect(groups.map(({ bindings }) => bindings.map(({ keys }) => keys))).toEqual(
