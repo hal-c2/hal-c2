@@ -427,6 +427,11 @@ def ask_once():
     send({"type": "control_request", "request_id": "perm-once", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"},
           "decision_reason": "rm -rf on a path Claude could not verify always asks", "decision_reason_type": "safetyCheck", "suppress_always_allow_rule": True,
           "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}]}})
+# Claude's check on a delete whose variable may be empty, which names the safe spelling.
+def ask_rm(perm):
+    send({"type": "control_request", "request_id": perm, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "L=$TMPDIR/out; mkdir -p $L; rm -f $L/*"},
+          "decision_reason": "Dangerous rm operation on possibly-empty variable path: $L/* in `rm -f $L/*` (rewrite it as \"${L:?}\"/* or use a literal path)",
+          "decision_reason_type": "safetyCheck", "suppress_always_allow_rule": True}})
 
 
 for line in sys.stdin:
@@ -436,6 +441,12 @@ for line in sys.stdin:
         reply = msg["response"]["response"]
         if stopping and msg["response"].get("request_id") == stopping[0]:
             stop_hook_answered(reply)
+            continue
+        # "approve stubborn": told to rewrite the delete, it sends the same one again.
+        if msg["response"].get("request_id") == "perm-rm-first":
+            ask_rm("perm-rm")
+            continue
+        if msg["response"].get("request_id") == "perm-steered":
             continue
         # A cancelled approval interrupts the turn (the reply's interrupt flag).
         if reply.get("interrupt"):
@@ -749,6 +760,11 @@ for line in sys.stdin:
         # check, which asks and forbids remembering the answer (Upstream #22546).
         if steer_text.startswith("ask once"):
             ask_once()
+            continue
+        # A steer "ask rewrite": the running turn's next tool call is a delete Claude's
+        # check names a safer spelling of. The turn runs on once it is answered.
+        if steer_text.startswith("ask rewrite"):
+            ask_rm("perm-steered")
             continue
         # Claude says it took the steer in.
         msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
@@ -1582,6 +1598,14 @@ for line in sys.stdin:
     # "approve once": the safety check's ask, which a session rule does not skip.
     if text.startswith("approve once"):
         ask_once()
+        continue
+    # "approve rewrite": a delete whose check names a safer spelling, asked about once;
+    # "approve stubborn" asks about the very same command a second time.
+    if text.startswith("approve rewrite"):
+        ask_rm("perm-rewrite")
+        continue
+    if text.startswith("approve stubborn"):
+        ask_rm("perm-rm-first")
         continue
     # "approve future": an ask of a kind a newer Claude Code added, which HAL-C2 does
     # not know whether bypassing permissions would skip (#1536).

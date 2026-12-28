@@ -1309,69 +1309,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
   end
 
-  def handle_info({:claude, _session, {:permission, id, tool, input, context}}, state) do
-    kind =
-      cond do
-        tool in @file_tools -> "file-change"
-        tool in ["Read", "Glob", "Grep", "LS"] -> "file-read"
-        # Bash, the subagent and web tools, and any tool HAL-C2 does not know.
-        true -> "command"
-      end
+  # A command Claude's own check names the safe spelling of goes back to Claude to write
+  # that way, without waiting on the user.
+  def handle_info({:claude, session, {:permission, id, tool, input, context}}, state) do
+    case hand_back(state, input, context) do
+      {message, state} ->
+        Session.answer_permission(session, id, {:deny, message})
+        {:noreply, state}
 
-    # The user approves what will actually run: a request carrying a command
-    # shows that command, and Claude's description of it only stands in when
-    # there is no command to show.
-    prompt =
-      context["title"] ||
-        if(command?(input),
-          do: summarize_tool(tool, input),
-          else:
-            context["description"] || context["decision_reason"] || summarize_tool(tool, input)
-        )
-
-    # When Claude forbids an always-allow rule, the approval offers only decline and
-    # approve (Upstream #22546).
-    # The CLI writes it snake_case; the SDKs' camelCase spelling stays read.
-    once? =
-      context["suppress_always_allow_rule"] == true or context["suppressAlwaysAllowRule"] == true
-
-    options =
-      if once?,
-        do: [
-          %{"decision" => "decline", "label" => "Decline"},
-          %{"decision" => "accept", "label" => "Approve"}
-        ]
-
-    {state, request_id} =
-      open_request(
-        flush(state),
-        id,
-        kind,
-        prompt,
-        options,
-        request_reason(state, prompt, context)
-      )
-
-    request =
-      {:permission, id, tool, if(once?, do: :once, else: context["permission_suggestions"])}
-
-    state = %{state | requests: Map.put(state.requests, request_id, request)}
-
-    # Claude reuses an answered request's id, so each ask sets its own id's place.
-    mode_ask? = not once? and mode_ask?(context)
-
-    mode_asks =
-      if mode_ask?,
-        do: MapSet.put(state.mode_asks, request_id),
-        else: MapSet.delete(state.mode_asks, request_id)
-
-    state = %{state | mode_asks: mode_asks}
-
-    # Claude wrote it before it read the switch to Full access, so it goes as the
-    # switch's others did.
-    state = if mode_ask? and state.switching, do: allow_mode_asks(state), else: state
-
-    {:noreply, state}
+      nil ->
+        ask_permission(state, id, tool, input, context)
+    end
   end
 
   # Nobody can be asked without a turn, so the request is cancelled rather than
@@ -1637,6 +1585,96 @@ defmodule HalC2.Claude.ThreadRuntime do
       context["decision_reason_code"] == nil and context["matched_ask_rule"] == nil and
       context["classifier_approvable"] == nil and context["requires_user_interaction"] != true
   end
+
+  defp ask_permission(state, id, tool, input, context) do
+    kind =
+      cond do
+        tool in @file_tools -> "file-change"
+        tool in ["Read", "Glob", "Grep", "LS"] -> "file-read"
+        # Bash, the subagent and web tools, and any tool HAL-C2 does not know.
+        true -> "command"
+      end
+
+    # The user approves what will actually run: a request carrying a command
+    # shows that command, and Claude's description of it only stands in when
+    # there is no command to show.
+    prompt =
+      context["title"] ||
+        if(command?(input),
+          do: summarize_tool(tool, input),
+          else:
+            context["description"] || context["decision_reason"] || summarize_tool(tool, input)
+        )
+
+    # When Claude forbids an always-allow rule, the approval offers only decline and
+    # approve (Upstream #22546).
+    # The CLI writes it snake_case; the SDKs' camelCase spelling stays read.
+    once? =
+      context["suppress_always_allow_rule"] == true or context["suppressAlwaysAllowRule"] == true
+
+    options =
+      if once?,
+        do: [
+          %{"decision" => "decline", "label" => "Decline"},
+          %{"decision" => "accept", "label" => "Approve"}
+        ]
+
+    {state, request_id} =
+      open_request(
+        flush(state),
+        id,
+        kind,
+        prompt,
+        options,
+        request_reason(state, prompt, context)
+      )
+
+    request =
+      {:permission, id, tool, if(once?, do: :once, else: context["permission_suggestions"])}
+
+    state = %{state | requests: Map.put(state.requests, request_id, request)}
+
+    # Claude reuses an answered request's id, so each ask sets its own id's place.
+    mode_ask? = not once? and mode_ask?(context)
+
+    mode_asks =
+      if mode_ask?,
+        do: MapSet.put(state.mode_asks, request_id),
+        else: MapSet.delete(state.mode_asks, request_id)
+
+    state = %{state | mode_asks: mode_asks}
+
+    # Claude wrote it before it read the switch to Full access, so it goes as the
+    # switch's others did.
+    state = if mode_ask? and state.switching, do: allow_mode_asks(state), else: state
+
+    {:noreply, state}
+  end
+
+  # Claude's check on a delete whose variable may be empty names the spelling it would
+  # let through (`rewrite it as "${DIR:?}"/*`). The command is not edited and approved
+  # here: an approval covers the whole command, and the check names only the first thing
+  # wrong with it, so Claude writes it again and its checks read it again. The same
+  # command sent twice in a turn is the user's to answer.
+  @rm_rewrite ~r/\ADangerous rm operation .*\(rewrite it as ./s
+  defp hand_back(%{turn: turn} = state, %{"command" => command}, %{"decision_reason" => reason})
+       when is_binary(command) and is_binary(reason) do
+    reason = plain_reason(reason)
+    # In the turn's map, which a turn of an earlier MC's has no key for.
+    handed_back = Map.get(turn, :handed_back, [])
+    hash = :erlang.phash2(command, 4_294_967_296)
+
+    if reason =~ @rm_rewrite and hash not in handed_back do
+      message =
+        "HAL-C2 did not run this command. The user was not asked and did not decline it: " <>
+          "Claude Code's own check stops it only for how it is written. " <>
+          "#{bounded(reason, 2000)}. Make that change and run the whole command again."
+
+      {message, %{state | turn: Map.put(turn, :handed_back, [hash | handed_back])}}
+    end
+  end
+
+  defp hand_back(_state, _input, _context), do: nil
 
   # The tool approvals Claude asked only for its mode (`mode_asks`), which a session
   # bypassing permissions would not have asked, answered as the user's "Approve" would
@@ -6373,7 +6411,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     reason =
       case context["decision_reason"] do
         reason when is_binary(reason) ->
-          reason = reason |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.trim()
+          reason = plain_reason(reason)
           if reason != "" and reason != prompt, do: bounded(reason, 2000)
 
         _ ->
@@ -6391,6 +6429,10 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     Map.reject(%{"reason" => reason, "fullAccessOverride" => override}, fn {_, v} -> is_nil(v) end)
   end
+
+  # Claude's reason without its terminal colours.
+  defp plain_reason(reason),
+    do: reason |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.trim()
 
   defp bounded(text, max), do: text |> String.trim() |> String.slice(0, max)
 
