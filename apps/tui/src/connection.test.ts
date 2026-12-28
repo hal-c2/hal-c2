@@ -16,6 +16,7 @@ import { startFakeClusterMc } from "../features/support/fakeClusterMc.ts";
 import { clientOver } from "../features/support/launchClient.ts";
 import { manualClock, onClock } from "../features/support/manualClock.ts";
 import {
+  AttachmentUploadSigningKeyError,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderInstanceId,
@@ -257,7 +258,7 @@ describe("a file uploaded to the MC", () => {
   const file = { name: "design.pdf", mimeType: "application/pdf", sizeBytes: 3 };
 
   /** An MC that signs an address of its own and takes what is posted there with `status`. */
-  async function upload(status: number, sign?: () => never) {
+  async function upload(status: number, sign?: () => never, said: string | null = null) {
     const asked: unknown[] = [];
     const posted: unknown[] = [];
     await using server = Bun.serve({
@@ -269,10 +270,11 @@ describe("a file uploaded to the MC", () => {
           request.headers.get("content-type"),
           [...(await request.bytes())],
         ]);
-        return new Response(null, { status });
+        return new Response(said, { status });
       },
     });
     let reads = 0;
+    let lost = false;
     const client = clientOver(
       {
         [WS_METHODS.attachmentsCreateUploadUrl]: (input: unknown) => {
@@ -288,8 +290,11 @@ describe("a file uploaded to the MC", () => {
         reads += 1;
         return Promise.resolve(new Uint8Array([1, 2, 3]));
       })
-      .catch((error: Error) => error.message);
-    return { asked, posted, reads, result };
+      .catch((error: Error) => {
+        lost = connectionWasLost(error);
+        return error.message;
+      });
+    return { asked, posted, reads, result, lost };
   }
 
   it("Given the MC takes it, then its bytes go to the address the MC signed and its id is told", async () => {
@@ -298,19 +303,36 @@ describe("a file uploaded to the MC", () => {
       posted: [["POST", "/uploads/signed", "application/pdf", [1, 2, 3]]],
       reads: 1,
       result: "pending-1",
+      lost: false,
     });
   });
 
   it("Given the MC refuses its size, then it says why and the file is not read", async () => {
     const refused = await upload(204, () => {
-      throw new Error("The file is larger than 50 MB.");
+      throw new AttachmentUploadSigningKeyError({ cause: "The file is larger than 50 MB." });
     });
-    expect(refused).toMatchObject({ posted: [], reads: 0 });
-    expect(refused.result).toContain("The file is larger than 50 MB.");
+    expect(refused).toMatchObject({
+      posted: [],
+      reads: 0,
+      result: "The file is larger than 50 MB.",
+      lost: false,
+    });
   });
+
+  it.each(["disconnected", "not connected"])(
+    "Given the connection was lost under it (%s), then that is known",
+    async (cause) => {
+      const refused = await upload(204, () => {
+        throw new AttachmentUploadSigningKeyError({ cause });
+      });
+      expect(refused).toMatchObject({ posted: [], reads: 0, result: cause, lost: true });
+    },
+  );
 
   it("Given the MC refuses its bytes, then the upload has failed", async () => {
     expect((await upload(413)).result).toBe("The MC refused the upload (413).");
+    const refused = await upload(403, undefined, "The link is invalid or expired.");
+    expect(refused).toMatchObject({ result: "The link is invalid or expired.", lost: false });
   });
 
   it("Given an answer with files, when it is sent, then each file is named under its question", async () => {
@@ -374,6 +396,16 @@ describe("connectionWasLost", () => {
       "a client says so in its own error",
       new Error("Sending failed", { cause: unavailable }),
       true,
+    ],
+    [
+      "it went away under the request for an upload address",
+      new AttachmentUploadSigningKeyError({ cause: "disconnected" }),
+      true,
+    ],
+    [
+      "the MC refused an upload address",
+      new AttachmentUploadSigningKeyError({ cause: "The file is larger than 50 MB." }),
+      false,
     ],
     ["the MC refused", new Error("The thread is archived."), false],
     ["something else was thrown", "disconnected", false],

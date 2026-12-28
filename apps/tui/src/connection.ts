@@ -5,6 +5,7 @@
 import * as NodeFS from "node:fs";
 
 import {
+  AttachmentUploadSigningKeyError,
   type ChatAttachment,
   type ClusterInvite,
   type ClusterInviteInput,
@@ -251,9 +252,23 @@ export interface TuiSendIds {
 export function connectionWasLost(error: unknown): boolean {
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
     if (cause.name === "EnvironmentRpcUnavailableError") return true;
-    if (cause.message === "disconnected" || cause.message === "not connected") return true;
+    if (saysLost(cause.message)) return true;
+    // The request for an upload address keeps only the text of what went wrong.
+    if (cause instanceof AttachmentUploadSigningKeyError && saysLost(cause.cause)) return true;
   }
   return false;
+}
+
+const saysLost = (said: unknown) => said === "disconnected" || said === "not connected";
+
+/**
+ * Why the MC gave no address for an upload, in its own words: the error itself always
+ * talks of a signing key, whatever the MC said (`cause`).
+ */
+function uploadAddressError(error: unknown): unknown {
+  if (!(error instanceof AttachmentUploadSigningKeyError)) return error;
+  const said = error.cause instanceof Error ? error.cause.message : error.cause;
+  return typeof said === "string" && said ? new Error(said, { cause: error }) : error;
 }
 
 export interface TuiCreateThreadInput {
@@ -1594,9 +1609,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       ),
 
     uploadFile: async (_machineId, file, read) => {
-      const { attachmentId, relativeUrl } = await runtime.runPromise(
-        request(WS_METHODS.attachmentsCreateUploadUrl, { type: "file", ...file }),
-      );
+      const { attachmentId, relativeUrl } = await runtime
+        .runPromise(request(WS_METHODS.attachmentsCreateUploadUrl, { type: "file", ...file }))
+        .catch((error: unknown) => {
+          throw uploadAddressError(error);
+        });
       await uploadToMc(new URL(relativeUrl, origin || undefined), await read(), file.mimeType);
       return attachmentId;
     },
