@@ -43,6 +43,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
     prompt = task["prompt"] || ""
     parent_state = stream(ids.thread)
     parent = parent_state |> StreamState.get("thread") |> Map.get(ids.thread, %{})
+    run = StreamState.get(parent_state, "run")[ids.run]
     ordinal = length(StreamState.list(parent_state, "subagent")) + 1
 
     HalC2.Streams.transact(ids.thread, :thread, fn state ->
@@ -113,7 +114,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
           "title" => title(parent["title"] || "", task["title"], prompt, ordinal),
           "modelSelection" => child_selection(parent["modelSelection"], task),
           "runtimeMode" => parent["runtimeMode"],
-          "interactionMode" => parent["interactionMode"],
+          "interactionMode" => Entities.in_run(parent, run)["interactionMode"],
           "createdBy" => "agent",
           "creationSource" => "provider"
         },

@@ -3,7 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { resolveEditorCommand, type EditorCommand } from "../../promptEditor.ts";
-import { TRUNCATED_READ_ONLY } from "../filesState.ts";
+import { TRUNCATED_READ_ONLY, workspacePath } from "../filesState.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 export interface EditorOptions {
@@ -100,7 +100,7 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
     void kit.track(
       (async () => {
         const { cwd } = workspace;
-        let path = cited;
+        let path = workspacePath(cwd, cited);
         let read = await client.readFile(cwd, path);
         for (const checkout of checkouts) {
           if (read !== null) break;

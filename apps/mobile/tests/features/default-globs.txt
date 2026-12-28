@@ -9,6 +9,8 @@ composer/queue-and-steer.feature:A queued message can be removed on the phone
 composer/queue-and-steer.feature:A queued message cannot be edited while a question is open
 composer/queue-and-steer.feature:A queued message offers to send it now*
 composer/queue-and-steer.feature:A queued message that quotes the agent*
+composer/queue-and-steer.feature:A queued message says the mode*
+composer/queue-and-steer.feature:A message is sent in the mode*
 composer/queue-and-steer.feature:A queued message on a stopped thread*
 composer/queue-and-steer.feature:Send now during a compaction offers to skip it
 composer/queue-and-steer.feature:A second save of a queued message*

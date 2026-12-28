@@ -17,6 +17,8 @@ Item {
 
     flexDirection: "row"
     flexShrink: 0
+    // An image of a message that reads right to left stands on the right.
+    justifyContent: run && run.lines[0].rtl && image ? "flex-end" : "flex-start"
 
     function activate(action, payload) {
         Shell.dispatch(action, payload)

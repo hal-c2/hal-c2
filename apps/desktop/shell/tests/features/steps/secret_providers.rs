@@ -15,6 +15,7 @@ use ljos::prelude::Value as QmlValue;
 use serde_json::{Map, Value, json};
 
 use super::files_identity::set_scopes;
+use super::provider_models::open_card;
 use super::provider_settings::{
     act, config_providers, entry, open_panel, pane, panel, provider, saved_instance, seed_instance,
     wait_for_entry,
@@ -267,9 +268,9 @@ fn pick_secret(
     open_panel(world)?;
     world.part::<Shown>().0 = None;
     let brick = pane(world, 1600.0)?;
-    let card = brick.item(world, &format!("provider_{instance}"))?;
-    brick.write(world, card, "configuring", QmlValue::from(true))?;
+    open_card(world, instance)?;
     world.pump()?;
+    let card = brick.item(world, &format!("provider_{instance}"))?;
     let Some(item) = brick.find_in(world, card, row)? else {
         fail!("the {instance} card has no {row}");
     };
@@ -794,9 +795,8 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             open_panel(world)?;
             world.part::<Shown>().0 = None;
-            let brick = pane(world, 1600.0)?;
-            let card = brick.item(world, &format!("provider_{CLAUDE}"))?;
-            brick.write(world, card, "configuring", QmlValue::from(true))
+            pane(world, 1600.0)?;
+            open_card(world, CLAUDE)
         },
     );
     steps.step(

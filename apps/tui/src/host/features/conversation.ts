@@ -6,70 +6,45 @@ import { clip, oneLine, plainLines } from "../../format.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
-import { isSafeLink, linkDestination } from "../styledText.ts";
+import { fileLink, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
-/**
- * `[the cart](src/cart.ts#L42)`, whose line may be missing, or `src/cart.ts:42`,
- * `./lib/a.test.tsx:7:3`: a path with an extension, then a line. In `[it](<my notes.md#L7>)`
- * the path may hold anything.
- */
-const FILE_REFERENCE =
-  /\]\(<(?![A-Za-z][A-Za-z0-9+.-]+:|[\\/]{2})([^<>\n#]+)(?:#(?:L(\d+))?[^<>\n]*)?>\)|\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#(?:L(\d+))?[^)]*)?\)|(?<![\w/.-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+):(\d+)/g;
+/** A Markdown link's destination, else a path with an extension standing on its own, and its line. */
+const FILE_MENTION =
+  /\]\((?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?::(\d+)|(?![\w/]))/g;
 
-export interface FileReference {
-  readonly path: string;
-  /** Null for a link that names no line. */
-  readonly line: number | null;
+/** The files a message links to, and the paths it writes out, in order. */
+const mentions = (text: string) =>
+  [...text.matchAll(FILE_MENTION)].flatMap(([, angled, url, path, line]) => {
+    if (path === undefined) {
+      const file = fileLink(angled ?? url!);
+      return file ? [{ ...file, linked: true }] : [];
+    }
+    const at = line === undefined ? null : Number(line);
+    return [{ path: path.replace(/^\.\//, ""), line: at, linked: false }];
+  });
+
+/** The file locations a message names, in order, each once: links, and paths with a line. */
+export function fileReferences(text: string): FileLink[] {
+  const named = mentions(text).filter((file) => file.linked || file.line !== null);
+  return [
+    ...new Map(named.map(({ path, line }) => [`${path}:${line ?? ""}`, { path, line }])).values(),
+  ];
 }
-
-/** The path a link's destination names, or null for one that is not safe to ask for. */
-function linkedPath(destination: string): string | null {
-  const read = linkDestination(destination);
-  let path = read;
-  try {
-    path = decodeURIComponent(read);
-  } catch {
-    // A `%` that encodes nothing is the file's own.
-  }
-  return isSafeLink(path) ? path : null;
-}
-
-/** The file locations a message names, in order, each once. */
-export function fileReferences(text: string): FileReference[] {
-  const seen = new Set<string>();
-  const references: FileReference[] = [];
-  for (const match of text.matchAll(FILE_REFERENCE)) {
-    const named = match[1] === undefined ? (match[3] ?? match[5])! : linkedPath(match[1]);
-    if (named === null) continue;
-    const path = named.replace(/^\.\//, "");
-    const line = match[2] ?? match[4] ?? match[6];
-    const key = `${path}:${line ?? ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    references.push({ path, line: line === undefined ? null : Number(line) });
-  }
-  return references;
-}
-
-/** A Markdown link's target, or a path with an extension standing on its own. */
-const FILE_PATH =
-  /\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#[^)]*)?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?![\w/])/g;
 
 /**
  * The relative paths a message names, in order, each once. Words that only look like
  * paths come along too; the MC's list of a project's Space files sifts them.
  */
-export function filePaths(text: string): string[] {
-  const paths = new Set<string>();
-  for (const match of text.matchAll(FILE_PATH)) {
-    const path = (match[1] ?? match[2])!.replace(/^\.\//, "");
-    if (!path.startsWith("../")) paths.add(path);
-  }
-  return [...paths];
-}
+export const filePaths = (text: string): string[] => [
+  ...new Set(
+    mentions(text)
+      .map((file) => file.path)
+      .filter((path) => !/^(?:\.\.\/|[~/]|[A-Za-z]:)/.test(path)),
+  ),
+];
 
 const ARCHIVED = "That thread is archived: open it from the archive.";
 const LOOKING = "Looking for the thread…";

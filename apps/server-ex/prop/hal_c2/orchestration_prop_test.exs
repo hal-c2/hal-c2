@@ -94,6 +94,13 @@ defmodule HalC2.OrchestrationPropTest do
   showed (`selectionBase`); against one the thread has moved past, a switch to an
   instance the thread is not on is refused as stale and changes nothing.
 
+  A message the user sends names the interaction mode its client showed, as each client
+  does; the user switches the thread's while messages wait. Each run works in the mode
+  its message named, the one Codex is told as its turn starts, whatever the thread's
+  became and however the message came up from the queue; one that names none (the MC's
+  own, another agent's, an answer) works in the thread's as it starts. What continues a
+  stopped run works in that run's mode, but for one the user picked since (#4315).
+
   Turns run on the fake Codex app-server in `test/support/fake_codex.py`, through the
   bundled Codex plugin as on an MC. Every
   message says "wait", so its turn runs until it is interrupted or steered, and the
@@ -144,6 +151,7 @@ defmodule HalC2.OrchestrationPropTest do
   @unattended "t1"
   @threads ~w(t1 t2)
   @instances ~w(codex codex-work)
+  @modes ~w(default plan)
   @ended [:completed, :failed, :interrupted]
   # An instance switched to but turned off in settings, which refuses the switch.
   @disabled "codex-off"
@@ -230,6 +238,25 @@ defmodule HalC2.OrchestrationPropTest do
     ])
   end
 
+  # #4315: the mode switched while a message waits is not the one it runs in.
+  test "a queued message runs in the mode it was sent in" do
+    state =
+      replay([
+        {:create, ["t1"]},
+        {:send, ["t1", "m1", :auto, "codex"]},
+        {:send, ["t1", "m2", :queue, "codex"]},
+        {:switch_mode, ["t1", "plan"]},
+        {:send, ["t1", "m3", :queue, "codex"]},
+        {:interrupt, ["t1"]},
+        {:start_queued, ["t1", "m2"]},
+        {:interrupt, ["t1"]},
+        {:switch_mode, ["t1", "default"]},
+        {:start_queued, ["t1", "m3"]}
+      ])
+
+    assert state.threads["t1"].ran == %{"m1" => "default", "m2" => "default", "m3" => "plan"}
+  end
+
   defp replay(steps) do
     Process.flag(:trap_exit, true)
 
@@ -257,6 +284,7 @@ defmodule HalC2.OrchestrationPropTest do
     Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
     Process.put(:refused_steers, [])
     Process.put(:steer_log, {0, []})
+    Process.put(:start_log, {0, []})
     # The plugin starts enabled each run; a run that ended with it gone must not leak.
     Process.put(:gone, false)
     Process.put(:gave_up, false)
@@ -332,9 +360,13 @@ defmodule HalC2.OrchestrationPropTest do
   # threads: id -> %{status: :live | :archived | :deleted, title, instance, runs, queue,
   #   messages}
   #   instance: the instance of the run that started last, else the one it was created on;
-  #   runs: [%{msg, status, held, instance}] in ordinal order: a run is made last, and
+  #   mode: the interaction mode the user last switched the thread to;
+  #   ran: msg -> the mode Codex was told as the message's turn started (a continuation,
+  #     whose text names no message, is left out; its run has its mode);
+  #   runs: [%{msg, status, held, instance, mode}] in ordinal order: a run is made last, and
   #     when it starts it goes after every run that left the queue, with the runs still
-  #     queued after it in queue order (`in_start_order/2`);
+  #     queued after it in queue order (`in_start_order/2`); `mode` is the one its
+  #     message was sent in, nil when it named none;
   #   queue: queued messages, first to start first;
   #   recovery: %{msg, instance}, the limit stop the user chose to resume at its reset and
   #     the agent the thread was on as they chose it, or nil;
@@ -408,6 +440,7 @@ defmodule HalC2.OrchestrationPropTest do
       {1, {:call, __MODULE__, :steer_unnamed, [tid, msg, oneof(@instances), oneof([nil, ""])]}},
       {1, {:call, __MODULE__, :rename, [tid, oneof(["Alpha", "Beta"])]}},
       {2, {:call, __MODULE__, :switch, [tid, oneof(@instances)]}},
+      {4, {:call, __MODULE__, :switch_mode, [tid, oneof(@modes)]}},
       {2,
        let(
          [t <- oneof(@threads), i <- oneof(@instances), stale <- boolean()],
@@ -697,6 +730,21 @@ defmodule HalC2.OrchestrationPropTest do
     busy = for {t, %{status: :live} = th} <- threads, run = running(th), do: {t, run.instance}
     behind = for {t, _} <- busy, threads[t].queue != [], do: t
 
+    # The mode switched while a message waits on a stopped thread, and that message started
+    # (#4315): too rare a run of commands to draw otherwise.
+    moded =
+      for {t, %{status: :live} = thread} <- threads,
+          %{status: :queued, mode: mode, msg: m} when mode != nil <- thread.runs,
+          m in thread.queue,
+          do: {t, m, mode}
+
+    on_moded =
+      for {t, m, mode} <- moded, running(threads[t]) == nil do
+        if threads[t].mode == mode,
+          do: {120, {:call, __MODULE__, :switch_mode, [t, hd(@modes -- [mode])]}},
+          else: {400, {:call, __MODULE__, :start_queued, [t, m]}}
+      end
+
     on_held =
       if(busy == [],
         do: [],
@@ -854,6 +902,7 @@ defmodule HalC2.OrchestrationPropTest do
         after_row_held ++
         on_messages ++
         on_queued ++
+        on_moded ++
         on_running ++
         on_requests ++
         on_limits ++
@@ -993,7 +1042,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   # An agent switches the thread it runs in; one put away has no agent to switch it.
   def precondition(%{threads: threads}, {:call, _, fun, [tid | _]})
-      when fun in [:switch, :switch_seen],
+      when fun in [:switch, :switch_seen, :switch_mode],
       do: match?(%{status: :live}, threads[tid])
 
   def precondition(state, {:call, _, :send_racing, [tid, _msg, instance]}),
@@ -1139,11 +1188,12 @@ defmodule HalC2.OrchestrationPropTest do
   # Its provider never had it, so it closes none of the questions its start would have
   # (`close_written_over/2`), as a start Codex refuses closes none (#2801).
   defp step(state, result, {:call, m, :send_unreadable, [tid, msg, instance]}) do
-    asked = state.threads[tid] && state.threads[tid].requests
+    # It fails before Codex is told anything: no question asked, and no mode.
+    before = Map.take(state.threads[tid] || %{}, [:requests, :ran])
     state = step(state, result, {:call, m, :send, [tid, msg, :queue, instance]})
 
     if match?(%{msg: ^msg}, state.threads[tid] && running(state.threads[tid])),
-      do: update(state, tid, &(%{&1 | requests: asked} |> end_running(:failed) |> start_next())),
+      do: update(state, tid, &(&1 |> Map.merge(before) |> end_running(:failed) |> start_next())),
       else: state
   end
 
@@ -1251,6 +1301,8 @@ defmodule HalC2.OrchestrationPropTest do
           status: :live,
           title: "Thread #{tid}",
           instance: "codex",
+          mode: "default",
+          ran: %{},
           rev: 0,
           runs: [],
           queue: [],
@@ -1479,6 +1531,21 @@ defmodule HalC2.OrchestrationPropTest do
       else: update(state, tid, &move_to(&1, instance, false))
   end
 
+  # The messages already sent keep the mode they named. A run that is over gives its own
+  # up to the pick, which is for what continues it too.
+  defp step(state, _result, {:call, _, :switch_mode, [tid, mode]}) do
+    update(state, tid, fn thread ->
+      over = thread.runs |> Enum.reverse() |> Enum.find(&(&1.status not in [:queued, :cancelled]))
+      # A new mode is a change of what the thread runs on, to which a queued message's
+      # instance gives way as to any; its mode does not.
+      thread = if thread.mode == mode, do: thread, else: moved_on(%{thread | mode: mode}, false)
+
+      if over != nil and over.status != :running,
+        do: set_runs(thread, &if(&1.msg == over.msg, do: %{&1 | mode: nil}, else: &1)),
+        else: thread
+    end)
+  end
+
   defp step(state, _result, {:call, _, :switch_seen, [tid, instance, base]}) do
     if stale?(state.threads[tid], instance, base),
       do: state,
@@ -1700,8 +1767,10 @@ defmodule HalC2.OrchestrationPropTest do
   # starts (`taken?`), those still picked (`Selection.stamp/2`).
   defp move_to(%{instance: instance} = thread, instance, _taken?), do: thread
 
-  defp move_to(thread, instance, taken?) do
-    %{thread | instance: instance, rev: thread.rev + 1}
+  defp move_to(thread, instance, taken?), do: moved_on(%{thread | instance: instance}, taken?)
+
+  defp moved_on(%{instance: instance} = thread, taken?) do
+    %{thread | rev: thread.rev + 1}
     |> set_runs(fn run ->
       notice? = match?(%{notice: true}, thread.messages[run.msg])
       kept? = taken? and Map.get(run, :picked, true)
@@ -2308,7 +2377,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp started(thread, msg) do
     thread = in_start_order(thread, msg)
     off = off_refusal(thread, instance_of(thread, msg))
-    thread = if off, do: thread, else: close_written_over(thread, msg)
+    thread = if off, do: thread, else: thread |> close_written_over(msg) |> told(msg)
 
     cond do
       off ->
@@ -2331,6 +2400,12 @@ defmodule HalC2.OrchestrationPropTest do
       true ->
         set_runs(thread, &if(&1.msg == msg, do: %{&1 | status: :running}, else: &1))
     end
+  end
+
+  # Codex is told the mode the message was sent in, or the thread's when it named none.
+  defp told(thread, msg) do
+    run = Enum.find(thread.runs, &(&1.msg == msg))
+    put_in(thread.ran[msg], run.mode || thread.mode)
   end
 
   defp limit_text?(text), do: String.starts_with?(text, "usage limit")
@@ -2402,7 +2477,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp continued(thread, msg) do
     resume = "resume:#{msg}"
-    run = %{msg: resume, status: :completed, held: false, instance: thread.instance}
+    # In the mode the stopped run kept, if it still keeps one.
+    mode = Enum.find(thread.runs, &(&1.msg == msg)).mode
+    run = %{msg: resume, status: :completed, held: false, instance: thread.instance, mode: mode}
 
     message = %{
       text: "Continue where you left off.",
@@ -2441,6 +2518,7 @@ defmodule HalC2.OrchestrationPropTest do
       status: :queued,
       held: false,
       instance: instance,
+      mode: if(names_mode?(msg, mode), do: thread.mode),
       picked: mode not in [:scheduled, :agent]
     }
 
@@ -2483,6 +2561,10 @@ defmodule HalC2.OrchestrationPropTest do
         |> put_in([:messages, msg], message)
     end
   end
+
+  # Only what a client sends names a mode; an answer is sent by the MC.
+  defp names_mode?("async-answer:" <> _, _mode), do: false
+  defp names_mode?(_msg, mode), do: mode not in [:notice, :scheduled, :agent]
 
   defp hold_queue(thread),
     do: set_runs(thread, &if(&1.msg in thread.queue, do: %{&1 | held: true}, else: &1))
@@ -2583,8 +2665,10 @@ defmodule HalC2.OrchestrationPropTest do
           run <- thread.runs,
           do:
             {run.msg, Atom.to_string(run.status), run.held, run.instance, Map.get(run, :by),
-             Map.get(run, :continues)}
+             Map.get(run, :continues), run.mode}
         ),
+      mode: thread.mode,
+      ran: thread.ran,
       queue: thread.queue,
       foreign: [],
       marks: [],
@@ -2716,6 +2800,7 @@ defmodule HalC2.OrchestrationPropTest do
   # does; returns the run's id.
   defp prepared(tid, msg, instance) do
     alias HalC2.Orchestration.Entities
+    mode = thread_mode(tid)
 
     {:ok, run_id} =
       HalC2.Streams.transact(tid, :thread, fn state ->
@@ -2743,6 +2828,7 @@ defmodule HalC2.OrchestrationPropTest do
           |> Map.merge(%{
             "status" => "preparing",
             "selectionPicked" => true,
+            "interactionMode" => mode,
             "workspacePreparation" => %{"type" => "worktree"}
           })
 
@@ -3141,10 +3227,15 @@ defmodule HalC2.OrchestrationPropTest do
       "attachments" => [],
       "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"}
     }
-    # `Delegation`, bound scheduled tasks and agents name no model: the message takes the
-    # thread's.
+    # A client names the mode it shows, which is the thread's.
+    |> Map.put("interactionMode", thread_mode(tid))
+    # `Delegation`, bound scheduled tasks and agents name no model and no mode: the
+    # message takes the thread's.
     |> then(
-      &if(mode in [:notice, :scheduled, :agent], do: Map.delete(&1, "modelSelection"), else: &1)
+      &if(mode in [:notice, :scheduled, :agent],
+        do: Map.drop(&1, ["modelSelection", "interactionMode"]),
+        else: &1
+      )
     )
     |> Map.merge(extra)
   end
@@ -3353,6 +3444,14 @@ defmodule HalC2.OrchestrationPropTest do
         "threadId" => tid,
         "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"},
         "selectionBase" => base
+      })
+
+  def switch_mode(tid, mode),
+    do:
+      thread_command(%{
+        "type" => "thread.interaction-mode.set",
+        "threadId" => tid,
+        "interactionMode" => mode
       })
 
   # As `hal_c2_thread_configure` switches the agent's own thread.
@@ -4606,6 +4705,9 @@ defmodule HalC2.OrchestrationPropTest do
     thread["modelSelection"]["instanceId"] || thread["providerInstanceId"]
   end
 
+  defp thread_mode(tid),
+    do: (StreamState.get(current(tid), "thread")[tid] || %{})["interactionMode"]
+
   defp run_of(tid, msg) do
     case Enum.find(runs(current(tid)), &(&1["userMessageId"] == msg)) do
       %{"id" => id} -> id
@@ -4755,8 +4857,11 @@ defmodule HalC2.OrchestrationPropTest do
               do:
                 {run["userMessageId"], run["status"], run["queueHeld"] == true,
                  run["providerInstanceId"], by_id[run["steeredByRunId"]]["userMessageId"],
-                 by_id[run["usageLimitContinuationOfRunId"]]["userMessageId"]}
+                 by_id[run["usageLimitContinuationOfRunId"]]["userMessageId"],
+                 run["interactionMode"]}
             ),
+          mode: thread["interactionMode"],
+          ran: told_modes(runs),
           queue: queue,
           foreign: foreign(state, runs),
           marks: marks(state, by_id),
@@ -4861,11 +4966,39 @@ defmodule HalC2.OrchestrationPropTest do
         message["attachments"] || []
       )
 
-  # The texts of every `turn/steer` Codex was sent, in order. Each call reads only
-  # the lines the log gained since the last (`:steer_log` holds where it stopped and
-  # what it read), up to the last complete one.
-  defp steer_requests do
-    {offset, texts} = Process.get(:steer_log)
+  # The texts of every `turn/steer` Codex was sent, in order.
+  defp steer_requests,
+    do: requests(:steer_log, "turn/steer", &hd(&1["input"])["text"])
+
+  # The mode Codex was told at each turn it was asked to start, by the message its text
+  # ends with (a switch between instances puts the history it hands over ahead of it).
+  defp told_modes(runs) do
+    starts =
+      requests(:start_log, "turn/start", fn params ->
+        text = Enum.map_join(params["input"], "\n", &(&1["text"] || ""))
+        {text, params["collaborationMode"]["mode"]}
+      end)
+
+    for %{"userMessageId" => msg} <- runs,
+        {text, mode} <- starts,
+        starts?(text, msg),
+        into: %{},
+        do: {msg, mode}
+  end
+
+  # Whether a turn's text is this message's own: "wait m3", "usage limit m3", "wait m3 edit
+  # 1", or a question's answer ("wait ask-1").
+  defp starts?(text, msg) do
+    own = Regex.replace(~r/\A(?:<(\w+)>\n.*?\n<\/\1>\n\n)+/s, text, "")
+    id = msg |> String.split(":") |> List.last()
+    not String.starts_with?(msg, "resume:") and own =~ ~r/^(?:wait|usage limit) #{id}(?![\w-])/
+  end
+
+  # What Codex was asked under `method`, in order, as `read` takes it from the params.
+  # Each call reads only the lines the log gained since the last (`key` holds where it
+  # stopped and what it read), up to the last complete one.
+  defp requests(key, method, read) do
+    {offset, taken} = Process.get(key)
 
     added =
       case File.open(Process.get(:codex_log), [:read, :binary]) do
@@ -4885,13 +5018,13 @@ defmodule HalC2.OrchestrationPropTest do
         newlines -> binary_part(added, 0, elem(List.last(newlines), 0) + 1)
       end
 
-    texts =
-      texts ++
+    taken =
+      taken ++
         for line <- String.split(complete, "\n", trim: true),
-            %{"method" => "turn/steer", "params" => params} <- [JSON.decode!(line)],
-            do: hd(params["input"])["text"]
+            %{"method" => ^method, "params" => params} <- [JSON.decode!(line)],
+            do: read.(params)
 
-    Process.put(:steer_log, {offset + byte_size(complete), texts})
-    texts
+    Process.put(key, {offset + byte_size(complete), taken})
+    taken
   end
 end

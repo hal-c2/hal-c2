@@ -4,7 +4,7 @@ import HalC2.Shell
 import "js/providerIcons.js" as ProviderIcons
 
 // A provider instance's mark: the
-// driver's glyph (or the ACP registry icon), initials when there is neither,
+// driver's glyph (or the ACP registry icon once it has loaded), initials when there is neither,
 // and optionally the initials badge that tells two instances of one driver
 // apart, filled with the instance's accent colour.
 Item {
@@ -21,6 +21,10 @@ Item {
 
     readonly property var glyph: ProviderIcons.glyph(driverKind)
     readonly property string bitmap: iconUrl ? iconUrl : ProviderIcons.bitmap(driverKind)
+    // The glyph stands in for a picture that is on its way or never comes.
+    readonly property bool pictured: bitmap.length > 0 && (glyph === null || picture.status === Image.Ready)
+    // Where the picture has got to, as an Image says it.
+    property alias status: picture.status
     readonly property bool dark: ProviderIcons.darkFor(Theme.palette.color("text", "#e4e4e7"))
     readonly property var viewBox: glyph ? glyph.viewBox : [0, 0, 1, 1]
     readonly property real glyphScale: size / Math.max(viewBox[2], viewBox[3])
@@ -30,8 +34,10 @@ Item {
     Accessible.ignored: true
 
     Image {
+        id: picture
+
         anchors.fill: parent
-        visible: icon.bitmap.length > 0
+        visible: icon.pictured
         source: icon.bitmap.length > 0 ? (icon.iconUrl ? icon.bitmap : Qt.resolvedUrl(icon.bitmap)) : ""
         sourceSize: Qt.size(icon.size * 2, icon.size * 2)
         fillMode: Image.PreserveAspectFit
@@ -40,7 +46,8 @@ Item {
     }
 
     Shape {
-        visible: icon.bitmap.length === 0 && icon.glyph !== null
+        objectName: "providerGlyph"
+        visible: !icon.pictured && icon.glyph !== null
         width: icon.viewBox[0] + icon.viewBox[2]
         height: icon.viewBox[1] + icon.viewBox[3]
         preferredRendererType: Shape.CurveRenderer

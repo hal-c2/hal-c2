@@ -18,6 +18,7 @@ import {
 } from "../usageViewSetting.ts";
 import { environmentOf, errorText, plural, type Machine } from "./shared.ts";
 import { bars, usageSteps } from "./usageBars.ts";
+import { createPriceEditor } from "./usagePrices.ts";
 
 const WINDOW_LABELS: Readonly<Record<UsageView["days"], string>> = {
   1: "past 24 hours",
@@ -323,7 +324,12 @@ const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
  * dimmed and marked as refreshing until the exact totals land. The window shown
  * before stays, dimmed under its own name, until the new one has figures.
  */
-export function usageSection(host: SectionHost, views: UsageViewStore): SettingsSection {
+export function usageSection(
+  host: SectionHost,
+  views: UsageViewStore,
+  /** Whether the client is connected to its MC. */
+  connected: () => boolean = () => true,
+): SettingsSection {
   let view = views.load();
   let machines: Machine[] = [];
   /** The machine chosen alone; null adds them all up. */
@@ -566,9 +572,34 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
     return items;
   };
 
+  /** The models of the window on the page that have no price for any of their responses. */
+  const unpricedModels = (): string[] => {
+    const priced = new Map<string, boolean>();
+    for (const machine of targets()) {
+      const answer = shown?.answers.get(machine.id);
+      if (answer?.status !== "ready" || fit(answer.summary) !== "ok") continue;
+      for (const bucket of answer.summary.buckets)
+        if (bucket.records > 0 && !view.hidden?.includes(bucket.provider))
+          priced.set(
+            bucket.model,
+            priced.get(bucket.model) === true || bucket.unpricedRecords < bucket.records,
+          );
+    }
+    return [...priced].flatMap(([model, known]) => (known ? [] : [model])).toSorted();
+  };
+
+  const prices = createPriceEditor(host, {
+    connected,
+    unpriced: unpricedModels,
+    saved: () => read(),
+  });
+
   return {
     id: "usage",
-    machinesChanged: () => read(),
+    machinesChanged: () => {
+      read();
+      if (prices.isOpen()) prices.machinesChanged();
+    },
     commands: () => [
       {
         id: "section.usage",
@@ -577,19 +608,41 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
         action: "section.open",
         payload: { id: "usage" },
       },
+      {
+        id: "section.usage.prices",
+        title: "Model prices",
+        keywords: "usage cost custom rates set price reset automatic unpriced tokens settings",
+        action: "section.open",
+        payload: { id: "usage", prices: true },
+      },
     ],
-    open: () => {
+    open: (payload) => {
+      const asksPrices = (payload as { readonly prices?: unknown } | null)?.prices === true;
+      // Asked for again from its own page: what is staged there stays.
+      if (asksPrices && prices.isOpen()) return;
+      prices.close();
       view = views.load();
       machines = [];
       scope = null;
       shown = null;
       coming = null;
       read();
+      if (asksPrices) prices.open(null);
     },
     close: () => {
       generation += 1;
+      prices.close();
+    },
+    back: () => {
+      if (!prices.isOpen()) return false;
+      prices.back(() => {
+        prices.close();
+        host.select("prices");
+      });
+      return true;
     },
     page: () => {
+      if (prices.isOpen()) return prices.page();
       const items: SectionItem[] = [];
       const several = machines.length > 1;
       items.push({
@@ -693,6 +746,19 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
       }
       items.push({ kind: "blank" });
       items.push({ kind: "row", id: "refresh", label: "Read usage again", run: () => read(true) });
+      const unpriced = unpricedModels().length;
+      items.push({
+        kind: "row",
+        id: "prices",
+        label: "Model prices",
+        ...(unpriced > 0
+          ? { value: `${plural(unpriced, "model")} without a price`, tone: "warning" as const }
+          : {}),
+        run: () => {
+          prices.open(scope);
+          host.refresh();
+        },
+      });
       return { title: "usage", items };
     },
   };

@@ -84,6 +84,21 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     Map.delete(context, :reply)
   end
 
+  step "{string} has a running turn on {string} and a message {string} queued in {string} mode",
+       %{args: [thread, provider, text, mode]} = context do
+    context =
+      context
+      |> provider_turn(thread, provider)
+      |> World.dispatch_message(thread, text, %{
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "interactionMode" => mode
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    assert %{"status" => "queued", "id" => id} = run_for(context, text)
+    context |> Map.delete(:reply) |> Map.put(:queued, [id])
+  end
+
   step "{string} has a queued message {string}", %{args: [thread, text]} = context do
     context |> World.running_turn(thread) |> World.queue_message(thread, text)
   end
@@ -810,6 +825,75 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
   end
 
   # --- cancelling, editing and reordering --------------------------------------------
+
+  # --- the mode a message was sent in --------------------------------------------------
+
+  step "the user switches {string} to {string} mode", %{args: [thread, mode]} = context do
+    queue_command(Map.put(context, :thread, thread), "thread.interaction-mode.set", %{
+      "interactionMode" => mode
+    })
+  end
+
+  step "the running turn ends", context do
+    step_complete(context)
+    await_ended(context)
+  end
+
+  step "the user edits {string} and the running turn ends", %{args: [text]} = context do
+    context =
+      queue_command(context, "queued-run.edit", %{
+        "runId" => run_for(context, text)["id"],
+        "text" => text <> ", as edited"
+      })
+
+    step_complete(context)
+    await_ended(context)
+  end
+
+  step "the user sends {string} now and the running turn does not take it",
+       %{args: [text]} = context do
+    File.write!(Path.join(context.mc.home, "reject-steer"), "")
+
+    context =
+      queue_command(context, "queued-message.promote-to-steer", %{
+        "queuedRunId" => run_for(context, text)["id"],
+        "targetRunId" => context.running
+      })
+
+    # The refusal ends the running turn, and the message runs next in a turn of its own.
+    await_ended(context)
+    assert [_refused] = World.codex_requests(context, "turn/steer")
+    assert run(context, context.running)["status"] == "interrupted"
+    context
+  end
+
+  step "the MC restarts and the user resumes the queue", context do
+    context |> restart_mc(context.thread) |> queue_command("queue.resume", %{})
+  end
+
+  # What Codex was asked for, not only what the run says of itself.
+  step "{string} is sent to Codex in {string} mode", %{args: [text, mode]} = context do
+    [id] = context.queued
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] == "completed"))
+    # A message that named no mode leaves none on its run.
+    assert run(context, id)["interactionMode"] in [nil, mode]
+    assert [_first, turn] = World.codex_requests(context, "turn/start")
+    assert JSON.encode!(turn["input"]) =~ text
+    assert turn["collaborationMode"]["mode"] == mode
+    context
+  end
+
+  step "{string} stays in {string} mode", %{args: [thread, mode]} = context do
+    assert World.thread(context, thread)["interactionMode"] == mode
+    context
+  end
+
+  step "Codex was asked for one turn, in {string} mode", %{args: [mode]} = context do
+    assert [turn] = World.codex_requests(context, "turn/start")
+    assert turn["collaborationMode"]["mode"] == mode
+    assert run(context, context.running)["interactionMode"] in [nil, mode]
+    context
+  end
 
   step "the user cancels queued message {string}", %{args: [text]} = context do
     queue_command(context, "queued-run.cancel", %{"runId" => run_for(context, text)["id"]})

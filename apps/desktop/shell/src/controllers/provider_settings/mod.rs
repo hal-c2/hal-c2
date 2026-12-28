@@ -31,7 +31,7 @@
 //! sign-in: `.signIn
 //! {instanceId, methodId?}`, `.signInTerminal {instanceId, data, columns?,
 //! rows?}`, `.signInCredentials {instanceId, values}`, `.signInCallback
-//! {instanceId, url}`, `.copySignInLink`, `.openSignIn`, `.cancelSignIn`,
+//! {instanceId, url, flowId?}`, `.copySignInLink`, `.openSignIn`, `.cancelSignIn`,
 //! `.openDocs`, `.continueUrlAuth`, `.signOut` (asks first); versions:
 //! `.update`, `.install` (the recommended version), `.copyUpdateCommand`; and
 //! those of the submodules.
@@ -60,7 +60,7 @@ use crate::controllers::terminals;
 use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
 use crate::environment_settings::{EnvironmentSettings, Outcome, Refusable};
 use crate::json::Json;
-use crate::mc::{Frame, Mc, McError, SubId};
+use crate::mc::{Frame, Mc, McError, Phase, SubId};
 use crate::provider::drivers;
 use crate::store;
 
@@ -646,6 +646,8 @@ struct Wizard {
     /// Ids the environment already had when this wizard's add reached it:
     /// another client added them first.
     refused: BTreeSet<String>,
+    /// Settings typed and refused, by driver.
+    refused_fields: HashMap<String, instances::TypedFields>,
 }
 
 impl Wizard {
@@ -667,6 +669,7 @@ impl Wizard {
             selected: Map::new(),
             manual: false,
             refused: BTreeSet::new(),
+            refused_fields: HashMap::new(),
         }
     }
 }
@@ -708,9 +711,13 @@ pub struct ProviderSettings {
     acp: HashMap<String, Acp>,
     wizard: Option<Wizard>,
     wizards: u64,
-    /// Variable rows being edited that cannot be saved yet (a blank or
-    /// invalid name), by instance.
-    variables: HashMap<String, Vec<Json>>,
+    /// Variable rows being edited, by instance, until they are saved.
+    variables: HashMap<String, instances::VariableDraft>,
+    row_ids: instances::RowIds,
+    /// Settings typed and not saved, by instance.
+    typed: HashMap<String, instances::TypedFields>,
+    /// Counts the edits of those.
+    field_edits: u64,
     /// The custom model being edited ({slug, name, options}), and why the
     /// last custom model change was refused, by instance.
     model_draft: HashMap<String, Json>,
@@ -749,7 +756,23 @@ impl Controller for ProviderSettings {
             });
         });
         let me = init.me.clone();
-        scope.on_changed(move |engine| me.run(engine, |c, engine| c.publish(engine)));
+        scope.on_changed(move |engine| {
+            me.run(engine, |c, engine| {
+                c.settle_fields();
+                c.settle_variables();
+                c.release_variables();
+                c.publish(engine);
+            })
+        });
+        let me = init.me.clone();
+        // Whether there is an environment to wait for is the connection's to say.
+        init.mc.on_status(Box::new(move |engine, _| {
+            me.run(engine, |c, engine| {
+                if c.open && c.chosen(engine).is_empty() {
+                    c.publish(engine);
+                }
+            });
+        }));
         ProviderSettings {
             bridge: init.bridge,
             me: init.me,
@@ -776,6 +799,9 @@ impl Controller for ProviderSettings {
             wizard: None,
             wizards: 0,
             variables: HashMap::new(),
+            row_ids: instances::RowIds::default(),
+            typed: HashMap::new(),
+            field_edits: 0,
             model_draft: HashMap::new(),
             model_error: HashMap::new(),
             model_filter: HashMap::new(),
@@ -967,7 +993,17 @@ impl Controller for ProviderSettings {
                 // The final localhost address, pasted when its page did not load.
                 let url = input_string(payload, "url").trim().to_owned();
                 let flow_id = str_at(&auth, "flowId").to_owned();
-                if url.is_empty() || flow_id.is_empty() {
+                if url.is_empty() {
+                    return true;
+                }
+                // It finishes only the sign-in it was pasted for.
+                let pasted_for = input_string(payload, "flowId");
+                let over = flow_id.is_empty() || !signing_in(&auth);
+                if over || (!pasted_for.is_empty() && pasted_for != flow_id) {
+                    self.reread_auth(engine, &instance_id);
+                    let why = if over { OVER } else { REPLACED };
+                    self.auth_error.insert(instance_id, why.to_owned());
+                    self.publish(engine);
                     return true;
                 }
                 self.call(
@@ -1001,6 +1037,8 @@ impl Controller for ProviderSettings {
                         "Could not copy the sign-in link.",
                     );
                     return true;
+                } else {
+                    self.auth_error.remove(&instance_id);
                 }
                 self.publish(engine);
             }
@@ -1062,6 +1100,17 @@ fn insert_defined(map: &mut Map<String, Json>, key: &str, value: &Json) {
     if !value.is_null() {
         map.insert(key.into(), value.clone());
     }
+}
+
+const TERMINAL_GONE: &str = "The provider sign-in terminal is no longer available.";
+const NOT_OPENED: &str =
+    "Could not open the sign-in page. Copy the sign-in link and open it in a browser.";
+const REPLACED: &str = "That address belongs to an earlier sign-in. Finish the current one.";
+const OVER: &str = "That sign-in is over. Start a new one.";
+
+/// Whether a sign-in is under way; its state stays when it has ended.
+fn signing_in(auth: &Json) -> bool {
+    matches!(str_at(auth, "phase"), "starting" | "waiting" | "verifying")
 }
 
 /// The sign-in's page: a browser or device code interaction's, else the
@@ -1196,6 +1245,8 @@ impl ProviderSettings {
         self.terminal_queue.clear();
         self.wizard = None;
         self.variables.clear();
+        self.row_ids.forget();
+        self.typed.clear();
         self.model_draft.clear();
         self.model_slug.clear();
         self.model_added.clear();
@@ -1266,8 +1317,17 @@ impl ProviderSettings {
         }
     }
 
-    /// The chosen environment, or this machine; one that went away falls back
-    /// to this machine until it comes back.
+    /// Asks the environment for an instance's sign-in state again; what was
+    /// known shows until it answers.
+    fn reread_auth(&mut self, engine: &Engine, instance_id: &str) {
+        if let Some(sub) = self.auth.remove(instance_id) {
+            self.mc.unsubscribe(sub);
+        }
+        self.follow_auth(engine);
+    }
+
+    /// The chosen environment, or this machine, or the first there is; one
+    /// that went away is shown again once it comes back.
     fn chosen(&self, engine: &Engine) -> String {
         let environments = store::with(engine, |s| s.environments());
         if !self.environment.is_empty() && environments.contains(&self.environment) {
@@ -1275,10 +1335,21 @@ impl ProviderSettings {
         }
         let local = self.mc.environment();
         if environments.contains(&local) {
-            local
-        } else {
-            String::new()
+            return local;
         }
+        environments
+            .into_iter()
+            .min_by_key(|id| (self.label(engine, id), id.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Whether environments may yet come: a connection is there or being made,
+    /// and has not said what it has.
+    fn still_reading(&self, engine: &Engine) -> bool {
+        matches!(
+            self.mc.status().phase,
+            Phase::Connecting | Phase::Retrying | Phase::Ready
+        ) && !store::with(engine, |s| s.synchronized())
     }
 
     fn label(&self, engine: &Engine, environment: &str) -> String {
@@ -1493,10 +1564,14 @@ impl ProviderSettings {
                         return;
                     }
                     if result.is_err() {
-                        c.terminal_queue.remove(&id);
+                        let dropped = c.terminal_queue.remove(&id).is_some_and(|q| !q.is_empty());
                         c.auth_error.insert(
                             id,
-                            "The provider sign-in terminal is no longer available.".into(),
+                            if dropped {
+                                format!("Some of your input was not sent. {TERMINAL_GONE}")
+                            } else {
+                                TERMINAL_GONE.to_owned()
+                            },
                         );
                         c.publish(engine);
                         return;
@@ -1513,8 +1588,11 @@ impl ProviderSettings {
         if url.is_empty() {
             return;
         }
+        // Why the last try did not open it.
+        self.auth_error.remove(instance_id);
         if str_at(interaction, "type") != "browser" || !bool_at(interaction, "requiresConsent") {
-            self.bridge.open_external(engine, &url);
+            self.open_sign_in_page(engine, instance_id, &url);
+            self.publish(engine);
             return;
         }
         // The environment records consent before its provider's page opens here.
@@ -1538,12 +1616,20 @@ impl ProviderSettings {
                         Err(error) => {
                             c.auth_error.insert(id, error.message);
                         }
-                        Ok(_) => c.bridge.open_external(engine, &url),
+                        Ok(_) => c.open_sign_in_page(engine, &id, &url),
                     }
                     c.publish(engine);
                 });
             }),
         );
+    }
+
+    /// Opens the page here, or tells the user how to reach it themselves.
+    fn open_sign_in_page(&mut self, engine: &Engine, instance_id: &str, url: &str) {
+        if !self.bridge.try_open_external(engine, url) {
+            self.auth_error
+                .insert(instance_id.to_owned(), NOT_OPENED.to_owned());
+        }
     }
 
     /// A sign-in page the agent asked for outside a sign-in: it opens here
@@ -1955,7 +2041,7 @@ impl ProviderSettings {
         };
         self.configuration(result, instance_id, driver);
         result.insert("acp".into(), self.acp_entry(engine, provider));
-        result.insert("runtime".into(), self.runtime_entry(provider));
+        result.insert("runtime".into(), self.runtime_entry(provider, result));
         // A sign-in page the agent is waiting on (server.acceptAcpRegistryUrlAuth).
         let url_auth = at(auth, "action");
         result.insert(
@@ -1968,6 +2054,17 @@ impl ProviderSettings {
         );
         if signs_in(provider) {
             let account = self.account(engine, provider, result);
+            // What the runtime and the sign-in both report reads once.
+            let problem = str_at(&account, "error");
+            if !problem.is_empty()
+                && let Some(Json::Object(runtime)) = result.get_mut("runtime")
+            {
+                for key in ["message", "error"] {
+                    if runtime.get(key).and_then(Json::as_str) == Some(problem) {
+                        runtime.insert(key.into(), json!(""));
+                    }
+                }
+            }
             result.insert("account".into(), account);
         }
         std::mem::take(result)
@@ -1983,7 +2080,7 @@ impl ProviderSettings {
         let phase = str_at(state, "phase");
         let interaction = at(state, "interaction");
         let interaction_type = str_at(interaction, "type");
-        let active = matches!(phase, "starting" | "waiting" | "verifying");
+        let active = signing_in(state);
         let auth_status = str_at(auth, "status");
         let signed_in =
             auth_status == "authenticated" || (auth_status == "unknown" && phase == "succeeded");
@@ -2100,6 +2197,7 @@ impl ProviderSettings {
             "canCancel": !busy && active && !str_at(state, "flowId").is_empty(),
             "canSignOut": known && !busy && !active && signed_in && can_logout,
             "url": if active { url } else { "" },
+            "flowId": if active { str_at(state, "flowId") } else { "" },
             "userCode": if interaction_type == "deviceCode" { str_at(interaction, "userCode") } else { "" },
             "error": error,
             "methods": methods,
@@ -2158,7 +2256,13 @@ impl ProviderSettings {
             })
             .collect();
         let environment = self.chosen(engine);
-        let (status, title, description) = if environment.is_empty() {
+        let (status, title, description) = if environment.is_empty() && self.still_reading(engine) {
+            (
+                "loading",
+                "Loading provider settings".to_owned(),
+                "Reading connected execution environments.".to_owned(),
+            )
+        } else if environment.is_empty() {
             (
                 "none",
                 "No connected devices".to_owned(),
@@ -2183,8 +2287,11 @@ impl ProviderSettings {
                 ),
                 Some(providers) if providers.is_empty() => (
                     "ready",
-                    "No providers".to_owned(),
-                    format!("{} reports no providers.", self.label(engine, &environment)),
+                    "No providers configured".to_owned(),
+                    format!(
+                        "{} has no providers configured.",
+                        self.label(engine, &environment)
+                    ),
                 ),
                 Some(_) => ("ready", String::new(), String::new()),
             }
