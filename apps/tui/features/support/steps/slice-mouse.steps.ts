@@ -80,6 +80,7 @@ const KEY: Record<string, string> = {
   "contextMenu.select": "contextMenu.run",
   "contextMenu.hover": "contextMenu.next",
   "files.select": "files.activate",
+  "diff.toggleFile": "diff.toggleFile",
   "git.activate": "rightPanel.activate",
   "project.add.focusInput": "project.add.toggleFocus",
   "project.add.select": "project.add.activate",

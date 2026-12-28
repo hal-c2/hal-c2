@@ -23,8 +23,8 @@ import type { ReviewDiff } from "../featureClient.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
-import { printable } from "../controlCharacters.ts";
-import { clip, wrapCells } from "../format.ts";
+import { type CommandOutput, parseCommandOutput, parseToolResult } from "../commandOutput.ts";
+import { clip, oneLine, wrapCells } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
@@ -388,6 +388,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** An edit's rollback also puts the workspace's files back. */
   let editFiles = true;
   let diff: DiffState = CLOSED_DIFF;
+  /** The files the user folded in the thread's diffs, by path; kept while the viewer is closed. */
+  let foldedFiles: ReadonlySet<string> = new Set();
+  /** The file the diff's fold key acts on, by path; the first one shown until the user moves. */
+  let diffFile: string | null = null;
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
   let alertSeq = 0;
@@ -436,6 +440,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shellThread = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId) ?? null;
   const threadTitle = (threadId: string) => shellThread(threadId)?.title ?? null;
+  /** The threads the timeline names by title: a rename or archive of one of those redraws. */
+  const namedThreads = new Set<string>();
+  const openableTitle = (threadId: string) => {
+    const thread = shellThread(threadId);
+    return !thread || thread.archivedAt ? null : oneLine(thread.title).trim() || null;
+  };
   /** Thread links as they read now, looked up once per list the MC sends. */
   let labelled: {
     readonly shell: StoreState["shell"];
@@ -538,6 +548,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       childRequest(),
       woke(),
       [...linkedUrls].map(linkLabel),
+      [...namedThreads].map(openableTitle),
     ]);
   /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
@@ -558,6 +569,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const publishTimeline = () => {
     linkedUrls.clear();
+    namedThreads.clear();
     const threadKeys = keyPair(keyName("thread.previous"), keyName("thread.next"));
     timeline = buildTimelineState({
       keyName,
@@ -580,6 +592,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       openTurns: interruptedTurns,
       copied,
       threadTitle,
+      openableTitle: (threadId) => {
+        namedThreads.add(threadId);
+        return openableTitle(threadId);
+      },
       agentName: options.agentName?.(detail?.session?.providerInstanceId ?? null),
       linkLabels: (url) => {
         const label = linkLabel(url);
@@ -604,7 +620,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       codeColours: codeColours.lines,
       commandOutput: (id) => {
         const held = commandOutputs.get(id);
-        return held?.failed ? { failed: true } : (held?.text ?? null);
+        return held?.failed ? { failed: true } : (held?.output ?? null);
       },
       workspaceRoot:
         detail?.worktreePath ??
@@ -750,7 +766,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const commandOutputs = new Map<
     string,
     {
-      text: string | null;
+      output: CommandOutput | null;
       failed: boolean;
       seq: number;
       key: string;
@@ -793,7 +809,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       const threadId = detail.id;
       const seq = ++commandSeq;
       commandOutputs.set(id, {
-        text: current?.text ?? null,
+        output: current?.output ?? null,
         failed: false,
         seq,
         key: latestKey,
@@ -804,7 +820,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ({ output }) => {
           const now = commandOutputs.get(id);
           if (!now || now.seq !== seq || detail?.id !== threadId) return;
-          now.text = printable(output);
+          const parse = latest?.type === "dynamic_tool" ? parseToolResult : parseCommandOutput;
+          now.output = parse(output);
           publishTimeline();
           syncCommand(id);
         },
@@ -1889,6 +1906,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return additions + deletions > 0 ? `+${additions} -${deletions}` : "";
     };
     const count = files.length + unshown.length;
+    const current = files.some((file) => file.path === diffFile) ? diffFile : files[0]?.path;
     const status: DiffStatus =
       diff.status === "ready" && count === 0 && notice === "" ? "empty" : diff.status;
     state.set("diff", {
@@ -1900,7 +1918,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       title: `diff · ${scopeLabel}`,
       header: `  ${count} file${count === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
         diff.view === "unified" ? "split" : "stacked"
-      } · PgUp/PgDn scroll · Esc close`,
+      } · Tab file · Enter fold · PgUp/PgDn scroll · Esc close`,
       message:
         status === "loading"
           ? "loading…"
@@ -1923,8 +1941,31 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         filetype: file.filetype ?? "",
         label: fileLabel(file.change, file.filetype, lineCounts(file)),
         body: file.body,
+        folded: foldedFiles.has(file.path),
+        current: file.path === current,
       })),
     });
+  };
+
+  const shownDiffFiles = () =>
+    (state.get("diff") as { files: { path: string; current: boolean }[] }).files;
+
+  const moveDiffFile = (delta: number) => {
+    const files = shownDiffFiles();
+    if (files.length === 0) return;
+    const at = files.findIndex((file) => file.current);
+    diffFile = files[(at + delta + files.length) % files.length]!.path;
+    publishDiff();
+  };
+
+  /** Fold a file's changes away, or show them again. */
+  const toggleDiffFile = (path = shownDiffFiles().find((file) => file.current)?.path) => {
+    if (path === undefined) return;
+    const folded = new Set(foldedFiles);
+    if (!folded.delete(path)) folded.add(path);
+    foldedFiles = folded;
+    diffFile = path;
+    publishDiff();
   };
 
   /**
@@ -1973,6 +2014,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ? -1
         : checkpoints().findIndex((checkpoint) => checkpoint.checkpointTurnCount === turnCount);
     const wasOpen = diff.open;
+    // A file asked for by name is asked for to be read.
+    if (path !== null) foldedFiles = new Set([...foldedFiles].filter((file) => file !== path));
     diff = {
       ...diff,
       open: true,
@@ -2140,6 +2183,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       found = null;
       pendingOlder = null;
       approvalIndex = 0;
+      foldedFiles = new Set();
       if (diff.open) closeDiff();
       if (options.mode() === "revert") closeRevert();
       closeImage();
@@ -2487,6 +2531,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "diff.previous":
         moveDiff(-1);
         return true;
+      case "diff.nextFile":
+        moveDiffFile(1);
+        return true;
+      case "diff.previousFile":
+        moveDiffFile(-1);
+        return true;
+      case "diff.toggleFile": {
+        const path = field(payload, "path");
+        toggleDiffFile(typeof path === "string" ? path : undefined);
+        return true;
+      }
       case "diff.close":
         closeDiff();
         return true;

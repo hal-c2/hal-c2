@@ -28,7 +28,9 @@ import {
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { breakCells, clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import type { CommandOutput } from "../commandOutput.ts";
+import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
   formatChatTimestampTooltip,
@@ -62,8 +64,14 @@ import {
   workingStartedAt,
 } from "../timeline.ts";
 import { parseThreadLink } from "../threadLinks.ts";
+import { firstSentence } from "../thoughtPreview.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
-import { commandDisplayText, summarizeToolCalls, workspaceRelative } from "../toolSummary.ts";
+import {
+  callFailed,
+  commandDisplayText,
+  summarizeToolCalls,
+  workspaceRelative,
+} from "../toolSummary.ts";
 import {
   workLogIcon,
   workLogLabel,
@@ -90,6 +98,7 @@ import {
   styled,
   type StyledText,
 } from "./styledText.ts";
+import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -368,6 +377,8 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** The title of a thread the user can open from here; null for one unknown, archived or deleted. */
+  readonly openableTitle?: (threadId: string) => string | null;
   /** What the thread's agent is called ("Claude"). */
   readonly agentName?: string | undefined;
   /** What thread links read now (`linkedThread.ts`). */
@@ -395,7 +406,7 @@ export interface TimelineInput {
   /** Colours a reply's code by its language (`codeColours.ts`); without it code is one colour. */
   readonly codeColours?: CodeColouring;
   /** A command's output as fetched (`orchestration.getCommandOutput`); null until it arrives. */
-  readonly commandOutput?: (itemId: string) => string | { readonly failed: true } | null;
+  readonly commandOutput?: (itemId: string) => CommandOutput | { readonly failed: true } | null;
   /** Where the thread works; a file change in it is named relative to it. */
   readonly workspaceRoot?: string | null;
   /** How this device writes times (default: the locale's). */
@@ -590,6 +601,8 @@ function drawTimeline(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    openableTitle: input.openableTitle ?? (() => null),
+    limitedTurn: input.error?.usageLimit ? (detail.latestTurn?.turnId ?? null) : null,
     agentName: input.agentName ?? "the agent",
     marked: input.marked ?? null,
     threadEffort: input.threadEffort ?? (() => null),
@@ -687,7 +700,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
         "background",
         "background",
         width,
-        isWorking(detail) ? listedWork(background, palette) : workLeftRunning(background, palette),
+        isWorking(detail)
+          ? listedWork(background, palette)
+          : workLeftRunning(background, detail.activities, ctx),
         { marginTop: 1 },
       ),
     );
@@ -935,8 +950,10 @@ const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
  */
 function workLeftRunning(
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
-  palette: Palette,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  ctx: RowContext,
 ): TimelineLine[] {
+  const { palette } = ctx;
   const awaited = holdingBackgroundWork(tasks);
   const named = (task: PendingBackgroundWorkTask) =>
     task.description ?? task.taskType ?? "background work";
@@ -962,18 +979,75 @@ function workLeftRunning(
         ]),
     ...left
       .filter(isCommand)
-      .map((task) => line(styled(chunk(`● Running: ${named(task)}`, { fg: palette.dim })))),
+      .flatMap((task) => runningCommandLines(task, named(task), activities, ctx)),
     ...(others.length === 0 ? [] : listedWork(others, palette)),
   ];
   return rows.map((row, index) =>
     index > 0
       ? row
-      : line(row.text, null, null, {
+      : line(row.text, row.action, row.payload, {
           action: "composer.interrupt",
           payload: null,
           text: styled(chunk("■ Stop", { fg: palette.error })),
         }),
   );
+}
+
+/** The cells a "Running:" row leaves for its Stop. */
+const STOP_CELLS = 8;
+/** Most rows a background command's details take. */
+const COMMAND_DETAIL_ROWS = 200;
+
+/**
+ * "Running: <command>" for a command a finished turn left behind. One the row cannot say
+ * whole (too wide, or cut by the MC) opens into the command as the agent ran it.
+ */
+function runningCommandLines(
+  task: PendingBackgroundWorkTask,
+  name: string,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { palette, width } = ctx;
+  const dim = (text: string) => styled(chunk(text, { fg: palette.dim }));
+  const label = `● Running: ${name}`;
+  const whole = backgroundCommand(task.taskId, activities) ?? name;
+  if (whole.trim() === name && Bun.stringWidth(label) <= width - STOP_CELLS) {
+    return [line(dim(label))];
+  }
+  const id = `background:${task.taskId}`;
+  const open = ctx.view.expandedGroups.has(id);
+  const hint = open ? " ▾ hide details" : " ▸ details";
+  const head = line(
+    styled(
+      chunk(clip(label, Math.max(12, width - STOP_CELLS - hint.length)), { fg: palette.dim }),
+      chunk(hint, { fg: palette.accent }),
+    ),
+    "timeline.workGroup.toggle",
+    { id },
+  );
+  if (!open) return [head];
+  const rows = wrapCells(whole, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
+  const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+  return [
+    head,
+    ...[...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map((row) => line(dim(`    ${row}`))),
+  ];
+}
+
+/** The command a background task runs, from its call in the thread; null when it is not loaded. */
+function backgroundCommand(
+  taskId: string,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): string | null {
+  for (let index = activities.length - 1; index >= 0; index -= 1) {
+    const item = (activities[index]!.payload as { turnItem?: WorkLogEntry["item"] } | null)
+      ?.turnItem;
+    if (item?.type !== "command_execution" || typeof item.input !== "string") continue;
+    const native = item.nativeItemRef as { readonly nativeId?: unknown } | null | undefined;
+    if (item.id === taskId || native?.nativeId === taskId) return item.input;
+  }
+  return null;
 }
 
 /**
@@ -1129,6 +1203,9 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly openableTitle: (threadId: string) => string | null;
+  /** The turn a usage limit stopped: its calls stay grouped above the limit's row. */
+  readonly limitedTurn: string | null;
   readonly agentName: string;
   readonly marked: TimelineMark | null;
   readonly threadEffort: (threadId: string) => string | null;
@@ -1138,7 +1215,7 @@ interface RowContext {
   readonly diagrams: ((source: string) => MermaidRenderResult | undefined) | null;
   readonly codeColours: CodeColouring | undefined;
   readonly workspaceRoot: string | null;
-  readonly commandOutput: (itemId: string) => string | { readonly failed: true } | null;
+  readonly commandOutput: (itemId: string) => CommandOutput | { readonly failed: true } | null;
   readonly nowMs: number;
   readonly timestampFormat: TimestampFormat;
   /** The replies that end a settled turn, which carry its time and actions. */
@@ -1383,7 +1460,9 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
     ),
   );
   // The work of a turn that starts open starts open too: it shows where the turn stopped.
-  const settled = { startsOpen: ctx.openTurns.has(row.turnId) };
+  const settled = {
+    startsOpen: ctx.openTurns.has(row.turnId) && row.turnId !== ctx.limitedTurn,
+  };
   if (!expanded) return;
   if (row.missing > 0) pushMissing(items, row.missing, ctx);
   for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
@@ -1898,6 +1977,30 @@ const previousCalls = (count: number) => `+${count} previous tool call${count ==
 const isThinkingEntry = ({ item }: WorkLogEntry) =>
   item?.type === "reasoning" && (item.streaming === true || item.status === "running");
 
+/**
+ * What a folded live row says above the call that runs now: the first sentence of the agent's
+ * latest thought. Null when nothing runs, or when the agent has thought nothing in words.
+ */
+function liveThought(entries: ReadonlyArray<WorkLogEntry>, ctx: RowContext) {
+  const call = entries.findLast(
+    ({ item }) =>
+      item !== undefined &&
+      item.type !== "reasoning" &&
+      (item.status === "running" || item.status === "pending"),
+  );
+  // These have a row of their own that never folds.
+  if (!call || call.childThreadId || ctx.approvalFor.has(call.id)) return null;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.item?.type !== "reasoning" || typeof entry.item.text !== "string") continue;
+    const words = firstSentence(entry.item.text);
+    if (words === null) continue;
+    const text = clip(`${workLogIcon(entry)} ${words}`, Math.max(8, ctx.width));
+    return { call, text: styled(chunk(text, { fg: ctx.palette.dim })) };
+  }
+  return null;
+}
+
 function workGroupLines(
   id: string,
   entries: ReadonlyArray<WorkLogEntry>,
@@ -1909,20 +2012,23 @@ function workGroupLines(
   // Folded, the live row is the latest call; a subagent's row never folds, so its
   // state stays in view.
   // Nor does a call waiting for approval.
+  const thought = hasOverflow && !expanded ? liveThought(entries, ctx) : null;
   const visible =
     hasOverflow && !expanded
       ? entries.filter(
           (entry, index) =>
-            index >= entries.length - MAX_VISIBLE_WORK_LOG_ENTRIES ||
+            (thought
+              ? entry === thought.call
+              : index >= entries.length - MAX_VISIBLE_WORK_LOG_ENTRIES) ||
             entry.childThreadId ||
             ctx.approvalFor.has(entry.id),
         )
       : entries;
-  const hidden = entries.length - visible.length;
+  const hidden = entries.length - visible.length - (thought ? 1 : 0);
   // Thinking has nothing of its own to open, so its live row opens the run's calls, and
   // stays above them to close them.
   const live = entries.at(-1);
-  if (hasOverflow && live && isThinkingEntry(live) && (expanded || hidden > 0)) {
+  if (hasOverflow && !thought && live && isThinkingEntry(live) && (expanded || hidden > 0)) {
     const calls = (expanded ? entries : visible).slice(0, -1);
     const below = calls.flatMap((entry) => callLines(entry, toolRow(entry, ctx), ctx));
     const [head] = callLines(live, toolRow(live, ctx), ctx);
@@ -1935,21 +2041,22 @@ function workGroupLines(
     return expanded ? [row, ...below] : [...below, row];
   }
   const shown = visible.map((entry) => callLines(entry, toolRow(entry, ctx), ctx));
-  const lines = shown.flat();
   if (hasOverflow && !expanded) {
+    const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
     // The count of the folded calls sits beside the latest call, which opens every call.
-    if (hidden === 0) return lines;
-    const [latest, ...output] = shown.at(-1)!;
-    return [
-      ...shown.slice(0, -1).flat(),
-      line(latest!.text, latest!.action, latest!.payload, {
-        text: styled(chunk(previousCalls(hidden), { fg: palette.dim })),
-        action: "timeline.workGroup.toggle",
-        payload: { id },
-      }),
-      ...output,
-    ];
+    if (hidden > 0) {
+      const [latest, ...output] = shown.at(-1)!;
+      const count = styled(chunk(previousCalls(hidden), { fg: palette.dim }));
+      const row = line(latest!.text, latest!.action, latest!.payload, { text: count, ...toggle });
+      shown[shown.length - 1] = [row, ...output];
+    }
+    if (!thought) return shown.flat();
+    const said = line(thought.text, toggle.action, toggle.payload);
+    return visible.flatMap((entry, index) =>
+      entry === thought.call ? [said, ...shown[index]!] : shown[index]!,
+    );
   }
+  const lines = shown.flat();
   if (hasOverflow) {
     lines.push(
       line(
@@ -2256,6 +2363,8 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       : text;
     return [line(row, "thread.open", { key: threadKey(entry.childThreadId) })];
   }
+  const read = threadRead(entry, ctx);
+  if (read) return read;
   const changes = fileChanges(entry);
   if (entry.diff && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
@@ -2290,6 +2399,30 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
 }
 
 /**
+ * A call that read another thread, named by that thread's title now: its row opens the thread,
+ * and what the call returned opens beside it. Null for a thread the user cannot open.
+ */
+function threadRead(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null {
+  const item = entry.item;
+  if (item?.type !== "dynamic_tool" || typeof item.toolName !== "string") return null;
+  const threadId = readThreadId(item.toolName, item.input);
+  const title = threadId === null ? null : ctx.openableTitle(threadId);
+  if (threadId === null || !title) return null;
+  const running = item.status === "running" || item.status === "pending";
+  const does = running ? "Reading" : callFailed(item) ? "Failed to read" : "Read";
+  const text = toolRow(entry, ctx, { label: `${does} thread “${title}”`, preview: null });
+  const [head, ...returned] = openedCallLines(item, text, ctx);
+  const right = head!.action
+    ? {
+        text: styled(chunk("output", { fg: ctx.palette.dim })),
+        action: head!.action,
+        payload: head!.payload,
+      }
+    : null;
+  return [line(text, "thread.open", { key: threadKey(threadId) }, right), ...returned];
+}
+
+/**
  * A command or a tool call, whose row opens into what it returned: the text the MC keeps for
  * it, asked for once the row opens, and its images. One that returned nothing does not open.
  */
@@ -2308,21 +2441,28 @@ function openedCallLines(
   const head = line(text, "command.toggle", { id });
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  if (output === "" && images.length === 0 && !working) return [line(text)];
-  const body =
-    output === null
-      ? ["Loading output…"]
-      : typeof output === "object"
-        ? ["Output unavailable"]
-        : output !== ""
-          ? tailLines(output, Math.max(8, ctx.width - 6))
-          : images.length > 0
-            ? []
-            : ["No output yet"];
+  const printed = output !== null && "lines" in output ? output : null;
+  if (printed?.lines.length === 0 && images.length === 0 && !working) return [line(text)];
+  const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
+  const body = printed?.lines.length
+    ? outputRows(
+        inItsLanguage(printed, ctx.codeColours, ctx.palette),
+        Math.max(8, ctx.width - 6),
+        ctx.palette,
+      )
+    : output === null
+      ? said("Loading output…")
+      : !printed
+        ? said("Output unavailable")
+        : images.length > 0
+          ? []
+          : said("No output yet");
   return [
     head,
-    ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim })))),
-    ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
+    ...body.map((row) => line(row)),
+    ...images.slice(0, SHOWN_IMAGES).flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
+    // The rest are marked where they would be, rather than fetched and drawn or left out.
+    ...images.slice(SHOWN_IMAGES).flatMap(() => said("[image]").map((row) => line(row))),
   ];
 }
 
@@ -2337,6 +2477,9 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
     .slice(0, 8)
     .map((result) => `${result.fileName}  ${result.preview}`);
 }
+
+/** Most images an opened call draws. */
+const SHOWN_IMAGES = 8;
 
 /** The images a tool call returned, which the MC saves as attachments of the thread. */
 function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
@@ -2369,24 +2512,6 @@ function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null 
   return rows.length <= ERROR_DETAIL_ROWS
     ? rows
     : [...rows.slice(0, ERROR_DETAIL_ROWS), "… more lines"];
-}
-
-/** The last lines of an output, a long one over several rows: what an opened command shows. */
-const COMMAND_OUTPUT_LINES = 200;
-export function tailLines(output: string, width: number): string[] {
-  const lines = output.replace(/\n$/, "").split("\n");
-  const shown: string[][] = [];
-  for (let rows = 0; rows < COMMAND_OUTPUT_LINES && shown.length < lines.length;) {
-    const line = breakCells(
-      lines[lines.length - 1 - shown.length]!,
-      width,
-      COMMAND_OUTPUT_LINES - rows,
-    );
-    shown.push(line);
-    rows += line.length;
-  }
-  const earlier = lines.length - shown.length;
-  return [...(earlier > 0 ? [`… ${earlier} earlier lines`] : []), ...shown.toReversed().flat()];
 }
 
 /**
