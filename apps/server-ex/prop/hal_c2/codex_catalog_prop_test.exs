@@ -1,14 +1,19 @@
 defmodule HalC2.CodexCatalogPropTest do
   @moduledoc """
-  A state machine over Codex's model check (`HalC2.Codex.Provider.load/0`) for a
-  ChatGPT account whose models come from Codex's shared catalog cache
+  A state machine over Codex's model check (`HalC2.Codex.Provider.load/0`) for an
+  account whose models come from Codex's shared catalog cache
   (`$CODEX_HOME/models_cache.json`, pingdotgg/t3code#18200): the account gains or
   loses the Ultrafast tier, another Codex client on the machine rewrites the cache
-  with or without it, and the MC checks Codex or reads what it last found.
+  with or without it, the user signs in with ChatGPT or an API key under another Codex
+  config, or Codex does not say which login it has, and the MC checks Codex or reads what
+  it last found.
 
-  The promise: a check lists Ultrafast exactly when the account is entitled to it at
-  that check, whatever another client last wrote to the cache, and between checks
-  the MC shows what its last check found.
+  The promise: a check for a ChatGPT account lists Ultrafast exactly when the account is
+  entitled to it at that check, whatever another client last wrote to the cache (an API
+  key gets the cache as it is); the model offers its cyber access programs unless the
+  login is or may be an API key and the config turns them off or cannot be read, by default the one
+  the config says; a turn sends the picked program or that default, and none without the
+  choice; and between checks the MC shows and sends what its last check found.
 
   The app-server is the fake in `test/support/fake_codex.py` playing the catalog
   (`fake_codex_models.py`): its first model list refreshes the cache for its own
@@ -25,10 +30,18 @@ defmodule HalC2.CodexCatalogPropTest do
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @sol "gpt-6.1-sol"
 
-  property "a Codex check lists Ultrafast exactly when the account has it",
-    numtests: HalC2.Prop.numtests(15),
-    max_size: 10 do
-    forall cmds <- commands(__MODULE__) do
+  # What Codex's config/read answers.
+  @configs %{
+    plain: "{}",
+    daybreak: ~s({"daybreak": true}),
+    off: ~s({"features": {"api_key_cyber_access_programs": false}}),
+    unread: "error"
+  }
+
+  property "a Codex check lists Ultrafast and Cyber Access exactly when the account has them",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 20 do
+    forall cmds <- more_commands(3, commands(__MODULE__)) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -55,6 +68,7 @@ defmodule HalC2.CodexCatalogPropTest do
     HalC2.Prop.put_env(:codex_command, ["python3", "-u", @fake_codex])
     HalC2.Prop.put_system_env("CODEX_HOME", codex_home)
     HalC2.Prop.put_system_env("FAKE_CODEX_ACCOUNT", "chatgpt")
+    HalC2.Prop.put_system_env("FAKE_CODEX_CONFIG", @configs.plain)
     HalC2.Prop.put_system_env("FAKE_CODEX_CATALOG", "1")
     HalC2.Prop.put_system_env("FAKE_ULTRAFAST_ENTITLED", "0")
     HalC2.Prop.put_system_env("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", nil)
@@ -73,15 +87,37 @@ defmodule HalC2.CodexCatalogPropTest do
 
   # --- model ---------------------------------------------------------------------
 
-  # entitled: whether the account has Ultrafast now; listed: whether the MC's last
-  # check listed it, nil before a check.
-  def initial_state, do: %{entitled: false, listed: nil}
+  # entitled: whether the account has Ultrafast now; cached: whether the cache lists it;
+  # listed: what the MC's last check found (`found/1`), nil before a check.
+  def initial_state,
+    do: %{entitled: false, cached: false, login: "chatgpt", config: :plain, listed: nil}
+
+  # What a check finds: Ultrafast, the default cyber access program (`:none` without the
+  # choice, nil without a default), and what a turn sends with Daybreak Red picked and with
+  # nothing picked.
+  defp found(state) do
+    ultrafast = if state.login == "chatgpt", do: state.entitled, else: state.cached
+
+    case state do
+      %{login: login, config: config} when login != "chatgpt" and config in [:off, :unread] ->
+        {ultrafast, :none, {nil, nil}}
+
+      %{config: config} ->
+        default =
+          %{plain: "standard", off: "standard", daybreak: "daybreakBlue", unread: nil}[config]
+
+        {ultrafast, default, {"daybreakRed", default}}
+    end
+  end
 
   def command(_state) do
     frequency([
       {2, {:call, __MODULE__, :entitle, [boolean()]}},
       {2, {:call, __MODULE__, :other_client, [boolean()]}},
-      {3, {:call, __MODULE__, :check, []}},
+      {4,
+       {:call, __MODULE__, :sign_in,
+        [oneof(["chatgpt", "apiKey", "unnamed", "unread"]), oneof(Map.keys(@configs))]}},
+      {4, {:call, __MODULE__, :check, []}},
       {1, {:call, __MODULE__, :read, []}}
     ])
   end
@@ -91,10 +127,19 @@ defmodule HalC2.CodexCatalogPropTest do
   def next_state(state, _result, {:call, _, :entitle, [entitled]}),
     do: %{state | entitled: entitled}
 
-  def next_state(state, _result, {:call, _, :check, []}), do: %{state | listed: state.entitled}
+  def next_state(state, _result, {:call, _, :other_client, [cached]}),
+    do: %{state | cached: cached}
+
+  def next_state(state, _result, {:call, _, :sign_in, [login, config]}),
+    do: %{state | login: login, config: config}
+
+  # The check's app-server also refreshes the cache for its account.
+  def next_state(state, _result, {:call, _, :check, []}),
+    do: %{state | listed: found(state), cached: state.entitled}
+
   def next_state(state, _result, _call), do: state
 
-  def postcondition(state, {:call, _, :check, []}, seen), do: seen == state.entitled
+  def postcondition(state, {:call, _, :check, []}, seen), do: seen == found(state)
   def postcondition(state, {:call, _, :read, []}, seen), do: seen == state.listed
   def postcondition(_state, _call, seen), do: seen == :ok
 
@@ -109,18 +154,29 @@ defmodule HalC2.CodexCatalogPropTest do
   # cache a minute ago.
   def other_client(ultrafast), do: write_cache(ultrafast)
 
+  # The user signs in, under a Codex config of their own.
+  def sign_in(login, config) do
+    HalC2.Prop.put_system_env("FAKE_CODEX_ACCOUNT", login)
+    HalC2.Prop.put_system_env("FAKE_CODEX_CONFIG", @configs[config])
+    :ok
+  end
+
   def check do
     HalC2.Codex.Provider.load()
     read()
   end
 
-  # Whether the MC's entry offers Ultrafast for the model, nil while it shows none.
+  # What the MC shows and sends for the model (`found/1`), nil while it lists none.
   def read do
     with %{"models" => models} <- HalC2.Codex.Provider.entry("codex"),
          %{"capabilities" => %{"optionDescriptors" => descriptors}} <-
            Enum.find(models, &(&1["slug"] == @sol)),
          %{"options" => options} <- Enum.find(descriptors, &(&1["id"] == "serviceTier")) do
-      Enum.any?(options, &(&1["id"] == "ultrafast"))
+      cyber = Enum.find(descriptors, &(&1["id"] == "cyberAccessProgram"))
+      sent = &HalC2.Codex.Provider.cyber_access_program("codex", @sol, &1)
+
+      {Enum.any?(options, &(&1["id"] == "ultrafast")),
+       if(cyber, do: cyber["currentValue"], else: :none), {sent.("daybreakRed"), sent.(nil)}}
     else
       _ -> nil
     end
@@ -139,6 +195,7 @@ defmodule HalC2.CodexCatalogPropTest do
       "description" => "",
       "hidden" => false,
       "isDefault" => true,
+      "availableAccessPrograms" => %{"cyber" => ~w(standard daybreakBlue daybreakRed)},
       "serviceTiers" => for(t <- tiers, do: %{"id" => t, "name" => t, "description" => ""})
     }
 

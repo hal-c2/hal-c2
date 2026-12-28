@@ -237,6 +237,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   subscribeScheduledTasks: NAMES_ITS_MACHINE,
   subscribeMcStream: NAMES_ITS_MACHINE,
   subscribeStoreSpace: NAMES_ITS_MACHINE,
+  readCapabilities: NAMES_ITS_MACHINE,
   subscribePlugins: NAMES_ITS_MACHINE,
   subscribePluginTopic: NAMES_ITS_MACHINE,
   lookupRepository: ADDS_HERE,
