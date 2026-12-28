@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as NodeCrypto from "node:crypto";
 
+import { parseMergeRequestChangesLink } from "../mergeRequestLinks.ts";
 import { placeInDiff } from "./diffFocus.ts";
 import { createDiffSections } from "./diffSections.ts";
 
@@ -56,6 +57,32 @@ describe("placeInDiff", () => {
     expect(on("old", 11)).toEqual({ side: "old", number: 11 });
     expect(on("new", 11)).toEqual({ side: "new", number: 11 });
     expect(on("old", 12)).toEqual({ side: "new", number: 12 });
+  });
+
+  it("finds the line GitLab's anchor means where the old and new numbers differ", () => {
+    // Two lines were added above, so the line left as it was is 12 before and 14 after.
+    const shifted = createDiffSections().of(
+      [
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -11,3 +11,5 @@",
+        " eleven",
+        "+one",
+        "+two",
+        " twelve",
+        " thirteen",
+        "",
+      ].join("\n"),
+    );
+    const named = (anchor: string) => {
+      const { file, line } = parseMergeRequestChangesLink(
+        `https://gitlab.com/acme/shop/-/merge_requests/7/diffs#line_${sha1("src/a.ts").slice(0, 9)}_${anchor}`,
+      )!;
+      return placeInDiff(shifted, { file: file!, line }, true).line;
+    };
+    expect(named("12")).toEqual({ side: "new", number: 14 });
+    expect(named("A12")).toEqual({ side: "new", number: 12 });
   });
 
   it("says what is missing", () => {

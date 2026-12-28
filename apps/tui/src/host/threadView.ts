@@ -378,6 +378,9 @@ const fileLabel = (...parts: ReadonlyArray<string | null | undefined>) =>
     .map((part) => `  · ${part}`)
     .join("");
 
+/** The sections the user folded in a thread's diffs: the path of each, by its key. */
+type FoldedSections = ReadonlyMap<string, string>;
+
 const CLOSED_DIFF: DiffState = {
   open: false,
   index: 0,
@@ -479,9 +482,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let editFiles = true;
   let diff: DiffState = CLOSED_DIFF;
   /** What the viewer showed in the threads left with it open, and the turn when it was one's. */
-  const leftDiffs = new Map<string, { readonly diff: DiffState; readonly turn: number | null }>();
-  /** The sections the user folded in the thread's diffs, by key; kept while the viewer is closed. */
-  let foldedFiles: ReadonlySet<string> = new Set();
+  const leftDiffs = new Map<
+    string,
+    { readonly diff: DiffState; readonly turn: number | null; readonly folded: FoldedSections }
+  >();
+  /** Kept while the viewer is closed. */
+  let foldedFiles: FoldedSections = new Map();
   const sections = createDiffSections();
   /** The section the diff's fold key acts on, by key; the first one shown until the user moves. */
   let diffFile: string | null = null;
@@ -2274,12 +2280,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   /** Fold a file's changes away, or show them again. */
-  const toggleDiffFile = (key = shownDiffFiles().find((file) => file.current)?.key) => {
-    if (key === undefined) return;
-    const folded = new Set(foldedFiles);
-    if (!folded.delete(key)) folded.add(key);
+  const toggleDiffFile = (key?: string) => {
+    const file = shownDiffFiles().find((each) =>
+      key === undefined ? each.current : each.key === key,
+    );
+    if (!file) return;
+    const folded = new Map(foldedFiles);
+    if (!folded.delete(file.key)) folded.set(file.key, file.path);
     foldedFiles = folded;
-    diffFile = key;
+    diffFile = file.key;
     publishDiff();
   };
 
@@ -2331,7 +2340,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const place = placeInDiff(sections.of(diff.text), focus, whole);
     diff = { ...diff, place };
     if (place.key === null) return;
-    foldedFiles = new Set([...foldedFiles].filter((key) => key !== place.key));
+    foldedFiles = new Map([...foldedFiles].filter(([key]) => key !== place.key));
     diffFile = place.key;
     diffReveals += 1;
   };
@@ -2345,9 +2354,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const wasOpen = diff.open;
     // A file asked for by name is asked for to be read.
     if (path !== null) {
-      foldedFiles = new Set(
-        [...foldedFiles].filter((key) => key !== path && !key.startsWith(`${path}#`)),
-      );
+      foldedFiles = new Map([...foldedFiles].filter(([, folded]) => folded !== path));
     }
     diff = {
       ...diff,
@@ -2418,14 +2425,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   /** The viewer gives its pane to a page or another thread, and is back with this one. */
-  const leaveDiff = (threadId: string | undefined, turns = checkpoints()) => {
+  const leaveDiff = (threadId: string | undefined, turns = checkpoints(), folded = foldedFiles) => {
     if (!diff.open) return;
     const { text: _text, preview: _preview, ...left } = diff;
     const turn = turns[diff.index - 1]?.checkpointTurnCount ?? null;
     hideDiff();
     if (options.mode() === "diff") options.setMode("compose");
     // Kept last: the mode's change would bring it straight back.
-    if (threadId) leftDiffs.set(threadId, { diff: { ...left, text: "" }, turn });
+    if (threadId) leftDiffs.set(threadId, { diff: { ...left, text: "" }, turn, folded });
     publishDiff();
   };
 
@@ -2436,7 +2443,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     leftDiffs.delete(detail.id);
     // Turns that ran since moved the places of those before them.
     const at = checkpoints().findIndex((entry) => entry.checkpointTurnCount === left.turn);
-    diff = { ...left.diff, view: diff.view, index: left.turn === null ? 0 : at + 1 };
+    diff = { ...left.diff, index: left.turn === null ? 0 : at + 1 };
+    foldedFiles = left.folded;
     options.paneReplacedChanged?.();
     const mode = options.mode();
     if (mode === "compose" || mode === "userInput") options.setMode("diff");
@@ -2565,7 +2573,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return;
     }
     const threadChanged = (detail?.id ?? null) !== (next.detail?.id ?? null);
-    const left = { id: detail?.id, turns: checkpoints() };
+    const left = { id: detail?.id, turns: checkpoints(), folded: foldedFiles };
     detail = next.detail;
     page = next.threadPage;
     if (threadChanged) {
@@ -2574,8 +2582,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       found = null;
       pendingOlder = null;
       approvalIndex = 0;
-      foldedFiles = new Set();
-      leaveDiff(left.id, left.turns);
+      // Before leaving: that may already bring back this thread's own diff, with its folds.
+      foldedFiles = new Map();
+      leaveDiff(left.id, left.turns, left.folded);
       if (options.mode() === "revert") closeRevert();
       closeImage();
       attachments.forgetFailures();

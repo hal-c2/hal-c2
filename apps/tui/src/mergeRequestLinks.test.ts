@@ -12,7 +12,7 @@ describe("parseMergeRequestChangesLink", () => {
     [`${MR}/diffs`, nothing],
     [`${MR}/diffs#${SHA}_107_106`, { file: SHA, line: { at: "code", old: 107, new: 106 } }],
     [`${MR}/diffs#line_${SHA.slice(0, 9)}_A253`, { line: { at: "side", side: "new", line: 253 } }],
-    [`${MR}/diffs#line_${SHA.slice(0, 9)}_253`, { line: { at: "side", side: "new", line: 253 } }],
+    [`${MR}/diffs#line_${SHA.slice(0, 9)}_253`, { line: { at: "side", side: "old", line: 253 } }],
     [`${MR}/diffs#line_${SHA.slice(0, 9)}_R7`, { line: { at: "side", side: "old", line: 7 } }],
     [`${MR}/diffs#diff-content-${SHA}`, { file: SHA, line: null }],
     [`${MR}/diffs#${SHA}`, { file: SHA, line: null }],

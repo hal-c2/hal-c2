@@ -355,6 +355,53 @@ describe("git actions of two checkouts", () => {
     open("t2");
     expect(git()).toEqual([true, [], "Pulling…"]);
   });
+
+  it("Given two machines with a checkout at one path, when a push on one fails, then only that one says so and is read again", async () => {
+    let fail: (error: Error) => void = () => {};
+    const asked: unknown[] = [];
+    const f = fakeClient();
+    const store = createStore(
+      Object.assign(f.client, {
+        runGitStackedAction: (_input, _onProgress, projectId) => {
+          asked.push(["push", projectId]);
+          return new Promise((_, reject) => (fail = reject));
+        },
+        refreshVcsStatus: (cwd, projectId) => {
+          asked.push(["refresh", cwd, projectId]);
+          return Promise.resolve({ refName: "theirs" } as never);
+        },
+        subscribeVcsStatus: (cwd, _onStatus, projectId) => {
+          asked.push(["watch", cwd, projectId]);
+          return () => {};
+        },
+      } satisfies Partial<TuiClient>),
+    );
+    store.start();
+    f.pushShell(oneProjectTwoThreads);
+    const open = (id: string, projectId: string) => {
+      store.select({ kind: "thread", id });
+      f.pushThread({ id, projectId, worktreePath: "/w/shop" } as never, null);
+    };
+    const git = () => {
+      const { gitBusy, gitLog, status, vcsStatus } = store.getState();
+      return [gitBusy, gitLog.map((line) => line.text), status, vcsStatus];
+    };
+    open("t1", "env-desktop:p1");
+    store.runGitAction("push");
+    open("t2", "p1");
+    expect(git()).toEqual([false, [], "", null]);
+    fail(new Error("refused"));
+    await Bun.sleep(0);
+    expect(git()).toEqual([false, [], "", null]);
+    expect(asked).toEqual([
+      ["watch", "/w/shop", "env-desktop:p1"],
+      ["push", "env-desktop:p1"],
+      ["watch", "/w/shop", "p1"],
+      ["refresh", "/w/shop", "env-desktop:p1"],
+    ]);
+    open("t1", "env-desktop:p1");
+    expect(git()).toEqual([false, ["refused"], "Git failed: Error: refused", null]);
+  });
 });
 
 describe("outcomeLines", () => {

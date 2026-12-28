@@ -79,7 +79,8 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
   /** Marks the action as under way; the returned function ends that. */
   readonly begin: (on: Key, action: PullRequestAction) => () => void;
 } {
-  const pending = new Map<string, { readonly action: PullRequestAction }>();
+  /** The actions under way on each pull request, the one started last at the end. */
+  const pending = new Map<string, ReadonlyArray<{ readonly action: PullRequestAction }>>();
   let shown = JSON.stringify(NONE);
   kit.state.set("pullRequests", NONE);
 
@@ -99,7 +100,9 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
       links.length === 0
         ? NONE
         : {
-            rows: links.slice(0, ROWS).map((link) => rowOf(link, pending.get(keyOf(link))?.action)),
+            rows: links
+              .slice(0, ROWS)
+              .map((link) => rowOf(link, pending.get(keyOf(link))?.at(-1)?.action)),
             more: links.length > ROWS ? `+${links.length - ROWS} more` : "",
           };
     const text = JSON.stringify(next);
@@ -113,11 +116,12 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
     begin: (on, action) => {
       const key = keyOf(on);
       const mine = { action };
-      pending.set(key, mine);
+      pending.set(key, [...(pending.get(key) ?? []), mine]);
       sync();
       return () => {
-        // Another action started on it since is still under way.
-        if (pending.get(key) === mine) pending.delete(key);
+        const others = (pending.get(key) ?? []).filter((each) => each !== mine);
+        if (others.length > 0) pending.set(key, others);
+        else pending.delete(key);
         sync();
       };
     },

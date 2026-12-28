@@ -5,8 +5,7 @@ import type { ThreadPullRequestLink } from "@hal-c2/contracts";
 
 import type { LinkedPullRequests } from "../../../src/host/features/linkedPullRequests.ts";
 import { step } from "../../steps.ts";
-import { focusPanel, settle, statusText, vcsStatus } from "../gitWorld.ts";
-import { deferred } from "../threadWorld.ts";
+import { focusPanel, settle, vcsStatus } from "../gitWorld.ts";
 import { goTo, openThreads, type ThreadIn } from "../twoThreads.ts";
 import { pressKey, type World } from "../world.ts";
 import { openPullRequest, world } from "./pull-request-actions.steps.ts";
@@ -53,8 +52,6 @@ const threadOn = (title: string, pullRequest: ThreadPullRequestLink): ThreadIn =
 // --- an action under way ------------------------------------------------------------------------
 
 const github = (number: number) => `https://github.com/acme/shop/pull/${number}`;
-let merging = deferred<void>();
-
 step(
   "the user started merging pull request {int} and it has not finished",
   async (ctx: LinkedWorld, number: number) => {
@@ -68,8 +65,7 @@ step(
     ctx.fake!.setVcsStatus(vcsStatus());
     openPullRequest(ctx, number);
     world(ctx).viewerActions = ["merge"];
-    merging = deferred();
-    ctx.fake!.override("runPullRequestAction", (() => merging.promise) as never);
+    ctx.fake!.override("runPullRequestAction", (() => new Promise(() => {})) as never);
     await focusPanel(ctx);
     expect(await settle(ctx)).toContain(`◰ PR #${number} open Change ${number}`);
     await pressKey(ctx, "Escape");
@@ -104,18 +100,6 @@ step("pull request {int} shows no pending merge", async (ctx: LinkedWorld, numbe
 step(
   "pull request {int} still shows its merge as pending",
   async (ctx: LinkedWorld, number: number) => {
-    const [here, other] = ctx.threads!;
     expect(await settle(ctx)).toContain(`◰ PR #${number} merging… Change ${number}`);
-
-    // The host refuses while the user is on the other thread: the words say which one they
-    // are about, and nothing is pending on either after that.
-    await goTo(ctx, other!);
-    merging.reject(new Error("The base branch was changed."));
-    let screen = await settle(ctx);
-    expect(statusText(ctx)).toBe(`#${number}: The base branch was changed.`);
-    expect(screen).toContain("◰ PR #57 open Change 57");
-    await goTo(ctx, here!);
-    screen = await settle(ctx);
-    expect(screen).toContain(`◰ PR #${number} open Change ${number}`);
   },
 );

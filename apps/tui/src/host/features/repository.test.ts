@@ -21,6 +21,7 @@ async function openActions(
   refusal?: string,
   client: Record<string, unknown> = {},
   onUpdate: (next: Pick<Menu, "options">) => void = () => {},
+  over: Record<string, unknown> = {},
 ) {
   const menus: Menu[] = [];
   const statuses: string[] = [];
@@ -77,6 +78,7 @@ async function openActions(
     state: { set: () => {} },
     status: (text: string) => statuses.push(text),
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+    ...over,
   } as unknown as FeatureKit;
   const settle = async () => {
     while (pending.length > 0) await pending.shift();
@@ -135,6 +137,57 @@ describe("pull request actions", () => {
     menus.at(-1)!.onChoose("merge");
     await settle();
     expect(statuses.at(-1)).toContain(refusal);
+  });
+
+  it("names the pull request whose merge is refused once another thread is open, and ends its pending merge", async () => {
+    let open = { id: "t1", number: 42 };
+    let rows: ReadonlyArray<{ name: string; state: string }> = [];
+    const refused = Promise.withResolvers<void>();
+    const { menus, statuses, settle } = await openActions(
+      { actions: ["merge"] },
+      {},
+      undefined,
+      { runPullRequestAction: () => refused.promise },
+      undefined,
+      {
+        workspace: () => ({ projectId: "p1", cwd: "/repo", threadId: open.id }),
+        store: {
+          getState: () => ({
+            vcsStatus: null,
+            selection: { kind: "thread", id: open.id },
+            detail: {
+              id: open.id,
+              pullRequests: [
+                {
+                  host: "github.com",
+                  repository: "acme/shop",
+                  number: open.number,
+                  url: `https://github.com/acme/shop/pull/${open.number}`,
+                  snapshot: { state: "open", title: "Add tax", isDraft: false },
+                },
+              ],
+            },
+          }),
+        },
+        state: {
+          set: (key: string, value: { rows: typeof rows }) => {
+            if (key === "pullRequests") rows = value.rows;
+          },
+        },
+      },
+    );
+    menus.at(-1)!.onChoose("merge");
+    expect(rows.map((row) => row.state)).toEqual(["merging…"]);
+    open = { id: "t2", number: 57 };
+    refused.reject(new Error("The base branch was changed."));
+    await settle();
+    expect(statuses.at(-1)).toBe("#42: The base branch was changed.");
+    expect(rows.map(({ name, state }) => [name, state])).toEqual([["◰ PR #57", "open"]]);
+    // Nothing is left pending on its own thread either: once another merge ends, no older one shows.
+    open = { id: "t1", number: 42 };
+    menus.at(-1)!.onChoose("merge");
+    await settle();
+    expect(rows.map((row) => row.state)).toEqual(["open"]);
   });
 
   it("asks the team chosen, not the person of the same name", async () => {

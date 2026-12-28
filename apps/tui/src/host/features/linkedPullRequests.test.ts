@@ -40,6 +40,15 @@ it("shows the action started last until that one ends", () => {
   expect(shown().rows[0]!.state).toBe("open");
 });
 
+it("goes back to the action still under way when the one started after it ends first", () => {
+  const { begin, shown } = card([link(42)]);
+  const endMerge = begin(link(42), "merge");
+  begin(link(42), "ready")();
+  expect(shown().rows[0]!.state).toBe("merging…");
+  endMerge();
+  expect(shown().rows[0]!.state).toBe("open");
+});
+
 it("says each state, and shows only the text and web links of a host's answer", () => {
   const { shown } = card([
     link(1, { isDraft: true, title: "A\u001b[31m red\u0007 title that is far too long to fit" }),

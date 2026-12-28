@@ -8,6 +8,7 @@ import {
   type VcsStatusResult,
 } from "@hal-c2/contracts";
 
+import { machineOfProject } from "./clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
 import { plainLines } from "./format.ts";
 import { organizeProjects } from "./host/projectCheckouts.ts";
@@ -44,6 +45,13 @@ import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
  * state the user cannot fix by typing something else (offline, not connected).
  */
 export type StatusKind = "info" | "success" | "warning" | "error" | "busy";
+
+/** Where a git action runs. `key` tells one path on two machines apart. */
+interface Checkout {
+  readonly key: string;
+  readonly cwd: string;
+  readonly projectId: OrchestrationThread["projectId"];
+}
 
 export interface StoreState {
   readonly shell: OrchestrationShellSnapshot | null;
@@ -263,8 +271,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   let unsubShell: (() => void) | null = null;
   let unsubThread: (() => void) | null = null;
   let unsubVcs: (() => void) | null = null;
-  // The worktree currently subscribed for git status, so we only resubscribe on change.
-  let vcsCwd: string | null = null;
+  // The checkout (by key) currently subscribed for git status, so we only resubscribe on change.
+  let vcsKey: string | null = null;
 
   const selectedThreadId = () => (state.selection?.kind === "thread" ? state.selection.id : null);
   const rowsNow = (filter = state.filter, selectedId = selectedThreadId()) =>
@@ -302,49 +310,56 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     return listed.join("\n") === state.projectScopeIds.join("\n") ? state.projectScopeIds : listed;
   };
 
-  /** The cwd to query git status for: the thread's worktree, else its project root. */
-  const currentCwd = (): string | null => {
+  /** The checkout git works on: the open thread's worktree, else its project's root. */
+  const currentCheckout = (): Checkout | null => {
     const detail = state.detail;
     if (!detail) return null;
-    if (detail.worktreePath) return detail.worktreePath;
     const project = state.shell?.projects.find((p) => p.id === detail.projectId);
-    return project?.workspaceRoot ?? null;
+    const cwd = detail.worktreePath || project?.workspaceRoot;
+    if (!cwd) return null;
+    const { projectId } = detail;
+    return { key: `${machineOfProject(projectId)}\n${cwd}`, cwd, projectId };
   };
 
   /**
-   * What each checkout's last git action reported, under its path: an action belongs to
-   * the checkout it was started in, and runs on there when the user opens another thread.
+   * What each checkout's last git action reported, by the checkout's key: an action belongs
+   * to the checkout it was started in, and runs on there when the user opens another thread.
    */
   const gitRuns = new Map<string, GitRun>();
   /** What an action said while another checkout was open, for the status line on return. */
   const gitUnheard = new Map<string, Said>();
   /** Note what a checkout's action reports; it is shown only while that checkout is open. */
-  const setGit = (cwd: string, patch: Partial<GitRun>, said?: Said) => {
-    const run = { ...(gitRuns.get(cwd) ?? NO_GIT_RUN), ...patch };
-    gitRuns.set(cwd, run);
-    if (currentCwd() === cwd) set({ ...run, ...said });
-    else if (said) gitUnheard.set(cwd, said);
+  const setGit = ({ key }: Checkout, patch: Partial<GitRun>, said?: Said) => {
+    const run = { ...(gitRuns.get(key) ?? NO_GIT_RUN), ...patch };
+    gitRuns.set(key, run);
+    if (currentCheckout()?.key === key) set({ ...run, ...said });
+    else if (said) gitUnheard.set(key, said);
   };
 
-  /** (Re)subscribe the git-status stream when the selected worktree changes. */
+  /** (Re)subscribe the git-status stream when the selected checkout changes. */
   const syncVcs = () => {
-    const cwd = currentCwd();
-    if (cwd === vcsCwd) return;
+    const checkout = currentCheckout();
+    const key = checkout?.key ?? null;
+    if (key === vcsKey) return;
     // A running action's words are the checkout's that is left, not the next one's.
     const left = state.gitBusy && state.statusKind === "busy";
-    if (left && vcsCwd) gitUnheard.set(vcsCwd, { status: state.status, statusKind: "busy" });
-    vcsCwd = cwd;
+    if (left && vcsKey) gitUnheard.set(vcsKey, { status: state.status, statusKind: "busy" });
+    vcsKey = key;
     unsubVcs?.();
     unsubVcs = null;
-    const said = cwd ? gitUnheard.get(cwd) : undefined;
-    if (cwd) gitUnheard.delete(cwd);
+    const said = key ? gitUnheard.get(key) : undefined;
+    if (key) gitUnheard.delete(key);
     set({
       vcsStatus: null,
-      ...((cwd && gitRuns.get(cwd)) || NO_GIT_RUN),
+      ...((key && gitRuns.get(key)) || NO_GIT_RUN),
       ...(said ?? (left ? { status: "", statusKind: "info" } : {})),
     });
-    if (!cwd) return;
-    unsubVcs = client.subscribeVcsStatus(cwd, (status) => set({ vcsStatus: status }));
+    if (!checkout) return;
+    unsubVcs = client.subscribeVcsStatus(
+      checkout.cwd,
+      (status) => set({ vcsStatus: status }),
+      checkout.projectId,
+    );
   };
 
   const subscribeDetail = (threadId: string | null) => {
@@ -652,15 +667,16 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         set({ status: "Commit needs a message.", statusKind: "warning" });
         return;
       }
-      const cwd = currentCwd();
-      if (!cwd) {
+      const checkout = currentCheckout();
+      if (!checkout) {
         runOptions.onNotCommitted?.();
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
+      const { key, cwd, projectId } = checkout;
       const startedAtMs = Date.parse(now());
-      const run = (patch: Partial<GitRun>, said?: Said) => setGit(cwd, patch, said);
-      const logged = (...lines: GitLogLine[]) => [...gitRuns.get(cwd)!.gitLog, ...lines].slice(-50);
+      const run = (patch: Partial<GitRun>, said?: Said) => setGit(checkout, patch, said);
+      const logged = (...lines: GitLogLine[]) => [...gitRuns.get(key)!.gitLog, ...lines].slice(-50);
       run(
         {
           gitBusy: true,
@@ -673,7 +689,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       const log = (line: GitLogLine) => run({ gitLog: logged(line) });
       /** Each report from the server moves the stage's clock on. */
       const progress = (patch: Partial<GitProgress> = {}) => {
-        const current = gitRuns.get(cwd)?.gitProgress;
+        const current = gitRuns.get(key)?.gitProgress;
         if (!current) return;
         const next = { ...current, ...patch, elapsedMs: Date.parse(now()) - startedAtMs };
         run(
@@ -699,6 +715,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
               log({ kind: "hook", text: `hook ${event.hookName}` });
             } else if (event.kind === "hook_output") log({ kind: "output", text: event.text });
           },
+          projectId,
         )
         .then((result) =>
           run(
@@ -718,7 +735,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         )
         .catch((error: unknown) => {
           // The phase it stopped in stays with the error.
-          const phase = gitRuns.get(cwd)?.gitProgress?.phase;
+          const phase = gitRuns.get(key)?.gitProgress?.phase;
           if (phase !== "push" && phase !== "pr") runOptions.onNotCommitted?.();
           const reason = error instanceof Error ? error.message : String(error);
           run(
@@ -735,32 +752,34 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           );
           // A failed action may have got part of the way (a commit made before the
           // push was refused): read the checkout again rather than wait for the stream.
-          void client.refreshVcsStatus(cwd).then(
+          void client.refreshVcsStatus(cwd, projectId).then(
             (status) => {
-              if (currentCwd() === cwd) set({ vcsStatus: status });
+              if (currentCheckout()?.key === key) set({ vcsStatus: status });
             },
             () => {},
           );
         });
     },
     dismissGitLog: () => {
-      const cwd = currentCwd();
-      if (cwd && state.gitLog.length > 0) setGit(cwd, { gitLog: [], gitRemedy: null });
+      const checkout = currentCheckout();
+      if (checkout && state.gitLog.length > 0) setGit(checkout, { gitLog: [], gitRemedy: null });
     },
     pullGit: () => {
       if (state.gitBusy) return;
-      const cwd = currentCwd();
-      if (!cwd) {
+      const checkout = currentCheckout();
+      if (!checkout) {
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
-      setGit(cwd, { gitBusy: true }, { status: "Pulling…", statusKind: "busy" });
+      setGit(checkout, { gitBusy: true }, { status: "Pulling…", statusKind: "busy" });
       void client
-        .runGitPull(cwd)
-        .then(() => setGit(cwd, { gitBusy: false }, { status: "Pulled.", statusKind: "success" }))
+        .runGitPull(checkout.cwd, checkout.projectId)
+        .then(() =>
+          setGit(checkout, { gitBusy: false }, { status: "Pulled.", statusKind: "success" }),
+        )
         .catch((error: unknown) =>
           setGit(
-            cwd,
+            checkout,
             { gitBusy: false },
             { status: `Pull failed: ${String(error)}`, statusKind: "error" },
           ),

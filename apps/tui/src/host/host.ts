@@ -1870,7 +1870,8 @@ export function createHost(options: HostOptions): Host {
         if (typeof key !== "string") return true;
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
-        setMode("compose");
+        // The thread already open keeps its diff, and that the keys.
+        setMode(restingMode());
         // A thread a link found before the list has it stays open until the list does.
         if (payloadField(payload, "unlisted") === true) store.openMade(idFromKey(key));
         else store.select({ kind: "thread", id: idFromKey(key) });

@@ -26,8 +26,9 @@ const anchor = (hash: string): Pick<MergeRequestChangesLink, "file" | "line"> | 
   }
   const rapid = RAPID_LINE.exec(hash);
   if (rapid) {
-    // A for an added line; a line of the old side is named as removed.
-    const side = /^[RDL]$/i.test(rapid[2]!) ? "old" : "new";
+    // GitLab writes A and the new number for an added line. Any other line, one left as it was
+    // too, is named by its old number (`id` in GitLab's `lib/gitlab/diff/line.rb`).
+    const side = rapid[2]!.toUpperCase() === "A" ? "new" : "old";
     return { file: rapid[1]!, line: { at: "side", side, line: Number(rapid[3]) } };
   }
   const file = FILE_ANCHOR.exec(hash);

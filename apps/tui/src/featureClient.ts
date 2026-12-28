@@ -93,8 +93,8 @@ export interface TuiFeatureClient {
   readonly openPreview: (threadId: ThreadId, url: string) => Promise<PreviewSessionSnapshot>;
   readonly refreshPreview: (threadId: ThreadId, tabId: string) => Promise<void>;
   readonly closePreview: (threadId: ThreadId, tabId: string) => Promise<void>;
-  /** Read a checkout's status again now (`vcs.refreshStatus`). */
-  readonly refreshVcsStatus: (cwd: string) => Promise<VcsStatusResult>;
+  /** Read the status of a checkout of that project again now (`vcs.refreshStatus`). */
+  readonly refreshVcsStatus: (cwd: string, projectId?: ProjectId) => Promise<VcsStatusResult>;
   /** Create a branch and, by default, switch the checkout to it (`vcs.createRef`). */
   readonly createRef: (cwd: string, refName: string) => Promise<string>;
   /** A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`). */
