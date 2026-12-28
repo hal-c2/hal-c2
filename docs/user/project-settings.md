@@ -194,7 +194,7 @@ everything in it once every pull request linked to the thread is merged or close
 no work left. Turning it on also removes those of threads already done. It takes no account of other
 threads or programs using the same directory. **Registered directories** on the same page says which
 will go and why the others stay. To see what one thread takes on disk in the terminal client, open
-the thread's menu and choose **Thread details**.
+the thread's menu and choose **Thread details…**.
 
 Browser captures and rotated logs have separate retention periods. Expired capture links stop
 working. Current logs, message attachments, and browser profiles are kept.
