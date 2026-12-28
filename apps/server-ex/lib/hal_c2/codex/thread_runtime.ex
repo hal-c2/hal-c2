@@ -3894,8 +3894,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           "toolName" => item["tool"]
         })
 
-    # Between turns only their states still land (a subagent finishing after
+    # Between turns only their models and states still land (a subagent finishing after
     # its parent's turn): nothing new is spawned for a turn that has ended.
+    state = named_models(state, item)
+
     if state.turn && not held?(state),
       do: state |> flush() |> spawned(item) |> subagent_states(item),
       else: subagent_states(state, item)
@@ -6497,12 +6499,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp spawned(state, %{"tool" => "spawnAgent", "id" => id} = item) do
-    model = if(item["model"] in [nil, ""], do: nil, else: item["model"])
-    receivers = Enum.filter(item["receiverThreadIds"] || [], &is_binary/1)
-    known = state |> Map.get(:subagents, %{}) |> named_model(receivers, model)
+    model = spawn_model(item)
+    known = Map.get(state, :subagents, %{})
 
     subagents =
-      for thread <- receivers, not is_map_key(known, thread), into: known do
+      for thread <- spawn_receivers(item), not is_map_key(known, thread), into: known do
         sub =
           HalC2.Orchestration.NativeSubagent.start(state.turn.ids, "#{id}:#{thread}", %{
             "id" => thread,
@@ -6529,21 +6530,31 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp spawned(state, _item), do: Map.put_new(state, :subagents, %{})
 
-  # Codex can start a subagent before it says which model runs it: the spawn's later
-  # report names it. A report without one leaves what is known. An entry of an MC from
-  # before `model_unknown` does not say, and its record is asked (`name_model/2`).
-  defp named_model(subagents, _receivers, nil), do: subagents
+  defp spawn_model(item), do: if(item["model"] in [nil, ""], do: nil, else: item["model"])
+  defp spawn_receivers(item), do: Enum.filter(item["receiverThreadIds"] || [], &is_binary/1)
 
-  defp named_model(subagents, receivers, model) do
-    for thread <- receivers,
-        %{} = entry <- [subagents[thread]],
-        Map.get(entry, :model_unknown, true),
-        reduce: subagents do
-      subagents ->
+  # Codex can start a subagent before it says which model runs it: the spawn's later
+  # report names it, also once the turn that spawned it ended. A report without one leaves
+  # what is known. An entry of an MC from before `model_unknown` does not say, and its
+  # record is asked (`name_model/2`).
+  defp named_models(state, %{"tool" => "spawnAgent"} = item) do
+    model = spawn_model(item)
+    known = Map.get(state, :subagents, %{})
+
+    named =
+      for thread <- spawn_receivers(item),
+          model != nil,
+          %{} = entry <- [known[thread]],
+          Map.get(entry, :model_unknown, true),
+          into: known do
         HalC2.Orchestration.NativeSubagent.name_model(entry.sub, model)
-        Map.put(subagents, thread, Map.put(entry, :model_unknown, false))
-    end
+        {thread, Map.put(entry, :model_unknown, false)}
+      end
+
+    Map.put(state, :subagents, named)
   end
+
+  defp named_models(state, _item), do: state
 
   @agent_status %{
     "pendingInit" => "pending",

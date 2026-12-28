@@ -127,6 +127,20 @@ defmodule HalC2.CodexDelegatedSubagentTest do
     assert Map.values(models) |> Enum.sort() == [{"gpt-5.4", "gpt-5.4"}, {"gpt-5.5", "gpt-5.5"}]
   end
 
+  test "a subagent shows the model Codex names once the turn that spawned it ended",
+       %{work: work} do
+    {pid, runtime} = waiting_on_subagent(work)
+    native = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn_id}
+    item = Map.put(collab(), "model", "gpt-5.5")
+    notify(pid, runtime, "item/completed", Map.put(native, "item", item))
+    :ok = GenServer.call(pid, :settle)
+
+    assert [%{"childThreadId" => child, "model" => "gpt-5.5", "status" => "running"}] =
+             list(@tid, "subagent")
+
+    assert [%{"modelSelection" => %{"model" => "gpt-5.5"}}] = list(child, "thread")
+  end
+
   # Codex telling of the subagent's end in a report of its agents' states, between the
   # child's turns: no turn of the child's reports the end, so the runtime does.
   test "a subagent Codex reports ended between a delegated child's turns settles the task",
