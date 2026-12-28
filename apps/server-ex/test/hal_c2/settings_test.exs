@@ -169,6 +169,19 @@ defmodule HalC2.SettingsTest do
              JSON.decode!(File.read!(path))
   end
 
+  test "a settle action the MC saves wins over one the file got meanwhile", %{path: path} do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => &2}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", false), action.("b", true)]})
+    edited = %{"defaultProjectScripts" => [action.("a", true), action.("b", false)]}
+    File.write!(path, JSON.encode!(edited))
+
+    chosen = [action.("a", true), action.("b", true)]
+    {:ok, _} = Settings.update(&Map.put(&1, "defaultProjectScripts", chosen))
+
+    assert %{"defaultProjectScripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]} =
+             JSON.decode!(File.read!(path))
+  end
+
   # The secret goes from the store; the file the user edited or removed stays theirs.
   describe "secrets taken out by hand are forgotten, not written about," do
     setup %{tmp_dir: dir} do
