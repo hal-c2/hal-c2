@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { FALLBACK_PROVIDERS, HAIKU } from "../../../features/support/fallbackWorld.ts";
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
-import { fallbackModelSection } from "./fallbackModel.ts";
+import { fallbackModelSection } from "./modelSetting.ts";
 import type { Machine } from "./shared.ts";
 
 const machine = (id: string, local: boolean): Machine => ({

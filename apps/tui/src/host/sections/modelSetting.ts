@@ -10,19 +10,57 @@ import {
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
-/** `settings.fallbackModelSelection` as stored; null for none. */
-export function readFallback(settings: Readonly<Record<string, unknown>>): ModelSelection | null {
-  const stored = settings.fallbackModelSelection as Partial<ModelSelection> | null | undefined;
+/** A setting that names a model, and how its page calls it. */
+interface ModelSetting {
+  readonly key: "fallbackModelSelection" | "defaultModelSelection";
+  /** The section's id, and the page's name in a sentence. */
+  readonly id: string;
+  readonly name: string;
+  readonly label: string;
+  readonly keywords: string;
+  readonly note: string;
+}
+
+/** The model a setting names, as stored; null for none. */
+function readModel(
+  settings: Readonly<Record<string, unknown>>,
+  key: ModelSetting["key"],
+): ModelSelection | null {
+  const stored = settings[key] as Partial<ModelSelection> | null | undefined;
   return typeof stored?.instanceId === "string" && typeof stored.model === "string"
     ? (stored as ModelSelection)
     : null;
 }
 
+const sameModel = (left: ModelSelection | null | undefined, right: ModelSelection): boolean =>
+  left?.instanceId === right.instanceId && left.model === right.model;
+
 /**
  * The model new threads start on while their default is out of usage, and its effort
  * (`settings.fallbackModelSelection`), per machine: each MC falls back by its own setting.
  */
-export function fallbackModelSection(host: SectionHost): SettingsSection {
+export const fallbackModelSection = (host: SectionHost): SettingsSection =>
+  modelSettingSection(host, {
+    key: "fallbackModelSelection",
+    id: "fallbackModel",
+    name: "fallback model",
+    label: "Fallback model",
+    keywords: "threads new thread default out of usage limit effort reasoning settings",
+    note: "Used for new threads when the default model's provider is out of usage.",
+  });
+
+/** The model a machine's new threads start on, and its effort (`settings.defaultModelSelection`). */
+export const defaultModelSection = (host: SectionHost): SettingsSection =>
+  modelSettingSection(host, {
+    key: "defaultModelSelection",
+    id: "defaultModel",
+    name: "default model",
+    label: "Default model",
+    keywords: "threads new thread provider effort reasoning settings",
+    note: "New threads start on this model, unless their project has its own.",
+  });
+
+function modelSettingSection(host: SectionHost, setting: ModelSetting): SettingsSection {
   const { client } = host;
   let machines: Machine[] = [];
   let machineId: string | null = null;
@@ -91,7 +129,7 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
             reloadWhenDrained = true;
             return;
           }
-          value = readFallback(document.settings);
+          value = readModel(document.settings, setting.key);
           error = null;
           host.refresh();
         })
@@ -99,10 +137,11 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
     );
   };
 
-  const write = (next: ModelSelection | null) => {
+  /** `change` is applied to the selection as the machine holds it when the save lands. */
+  const write = (change: (stored: ModelSelection | null) => ModelSelection | null) => {
     const target = machine();
     if (!target) return;
-    value = next;
+    value = change(value ?? null);
     host.refresh();
     pendingSaves += 1;
     // One save behind the other, in press order.
@@ -110,13 +149,13 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
       .then(() =>
         changeSettings(client, target, (settings) => ({
           ...settings,
-          fallbackModelSelection: next,
+          [setting.key]: change(readModel(settings, setting.key)),
         })),
       )
       .then(
-        () => host.status("Fallback model saved.", "success"),
+        () => host.status(`${setting.label} saved.`, "success"),
         (cause: unknown) => {
-          host.status(`Could not save the fallback model: ${errorText(cause)}`, "error");
+          host.status(`Could not save the ${setting.name}: ${errorText(cause)}`, "error");
           reloadWhenDrained = true;
         },
       )
@@ -133,41 +172,36 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
     picking = list;
     host.refresh();
   };
-  const choose = (row: "model" | "effort", next: ModelSelection | null) => {
+  const choose = (row: "model" | "effort", change: Parameters<typeof write>[0]) => {
     picking = null;
-    write(next);
+    write(change);
     host.select(row);
   };
 
   const modelList = (listed: ReadonlyArray<ModelOption>): SectionItem[] => [
-    { kind: "row", id: "model-none", label: "None", run: () => choose("model", null) },
+    { kind: "row", id: "model-none", label: "None", run: () => choose("model", () => null) },
     ...listed.map((option): SectionItem => ({
       kind: "row",
       id: `model-${option.instanceId}/${option.model}`,
       label: `${option.providerLabel} · ${option.label}`,
       run: () => {
+        const picked = { instanceId: option.instanceId, model: option.model } as ModelSelection;
         // Its effort stays when the model is the one already chosen.
-        const same = value?.instanceId === option.instanceId && value.model === option.model;
-        choose(
-          "model",
-          same
-            ? (value ?? null)
-            : ({ instanceId: option.instanceId, model: option.model } as ModelSelection),
-        );
+        choose("model", (stored) => (sameModel(stored, picked) ? stored : picked));
       },
     })),
   ];
 
   return {
-    id: "fallbackModel",
+    id: setting.id,
     machinesChanged: () => load(),
     commands: () => [
       {
-        id: "section.fallbackModel",
-        title: "Fallback model",
-        keywords: "threads new thread default out of usage limit effort reasoning settings",
+        id: `section.${setting.id}`,
+        title: setting.label,
+        keywords: setting.keywords,
         action: "section.open",
-        payload: { id: "fallbackModel" },
+        payload: { id: setting.id },
       },
     ],
     open: () => {
@@ -192,20 +226,26 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
       const effort = value ? reasoningChoicesForSelection(models ?? [], value) : null;
       if (picking === "model" && value !== undefined) {
         return {
-          title: "fallback model · Model",
+          title: `${setting.name} · Model`,
           items: models ? modelList(models) : [{ kind: "note", text: "Loading…" }],
         };
       }
       if (picking === "effort" && value && effort) {
         const current = value;
         return {
-          title: "fallback model · Effort",
+          title: `${setting.name} · Effort`,
           items: effort.choices.map((choice) => ({
             kind: "row",
             id: `effort-${choice.id}`,
             label: choice.label,
             run: () =>
-              choose("effort", withModelSelectionOption(current, effort.descriptorId, choice.id)),
+              choose("effort", (stored) =>
+                withModelSelectionOption(
+                  stored && sameModel(stored, current) ? stored : current,
+                  effort.descriptorId,
+                  choice.id,
+                ),
+              ),
           })),
         };
       }
@@ -228,8 +268,8 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
       }
       if (error !== null) items.push({ kind: "note", text: error, tone: "error" });
       if (value === undefined) {
-        if (error === null) items.push({ kind: "note", text: "Reading the fallback model…" });
-        return { title: "fallback model", items };
+        if (error === null) items.push({ kind: "note", text: `Reading the ${setting.name}…` });
+        return { title: setting.name, items };
       }
       const current = value;
       const option = models?.find(
@@ -238,7 +278,7 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
       items.push({
         kind: "row",
         id: "model",
-        label: "Fallback model",
+        label: setting.label,
         value: !current
           ? "None"
           : option
@@ -260,9 +300,9 @@ export function fallbackModelSection(host: SectionHost): SettingsSection {
       }
       items.push({
         kind: "note",
-        text: "Used for new threads when the default model's provider is out of usage.",
+        text: setting.note,
       });
-      return { title: "fallback model", items };
+      return { title: setting.name, items };
     },
   };
 }
