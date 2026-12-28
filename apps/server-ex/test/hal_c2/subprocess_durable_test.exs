@@ -1182,13 +1182,18 @@ defmodule HalC2.SubprocessDurableTest do
     Logger.put_module_level(Connection, :info)
     on_exit(fn -> Logger.delete_module_level(Connection) end)
 
-    script =
-      ~s(trap 'printf "%0100d" 0 >&2; exit 0' TERM; printf up >&2; echo {}; ) <>
-        "while :; do sleep 0.05; done"
+    # Not a shell: some report a child that the stop's signal ends on stderr too.
+    script = """
+    import os, signal
+    signal.signal(signal.SIGTERM, lambda *_: (os.write(2, b"0" * 100), os._exit(0)))
+    os.write(2, b"up")
+    os.write(1, b"{}\\n")
+    while True: signal.pause()
+    """
 
     {:ok, conn} =
       Connection.start_link(
-        cmd: ["sh", "-c", script],
+        cmd: ["python3", "-c", script],
         handler: self(),
         durable: "t1",
         stderr_tail: true,
