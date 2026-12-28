@@ -257,7 +257,7 @@ describe("what a message that waits was sent with", () => {
     expect(kept(ctx)[0]).toBe("default");
   });
 
-  it("goes in Plan also when it is asked again after a lost connection", async () => {
+  it("goes in its mode and on its model also when asked again after a lost connection", async () => {
     const ctx = await start(planned());
     await attachByPath(ctx, "design.pdf");
     await send(ctx, "review this");
@@ -267,15 +267,18 @@ describe("what a message that waits was sent with", () => {
     });
     await endUpload(ctx, done("pending-a"));
     await mode(ctx, "default");
+    await pick(ctx, "gpt-5-codex");
     expect(asked(ctx)).toEqual([["review this", "plan", null]]);
     ctx.fake!.override("sendReply", async () => undefined);
     await reconnect(ctx, 0);
     expect(asked(ctx)).toEqual([
       ["review this", "plan", null],
       ["review this", "plan", null],
+      "model gpt-5-codex",
       "mode default",
     ]);
     expect(composer(ctx).interactionModeLabel).toBe("Build");
+    expect(kept(ctx)).toEqual(["default", "gpt-5-codex"]);
   });
 
   it("goes in its own mode, as does each one behind it", async () => {
