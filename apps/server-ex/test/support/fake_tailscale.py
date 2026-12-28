@@ -9,7 +9,7 @@ named by FAKE_TAILSCALE_STATE:
      "tun": false, "summary_bytes": 0, "serve_hangs": false}
 
 `tun` is what `status --json` says of the daemon's own network interface, which it leaves
-out without one here. `summary_bytes` more are written to standard output by a `serve` that
+out without one here. Each call's arguments are added to the state file's `.calls`. `summary_bytes` more are written to standard output by a `serve` that
 worked; with `serve_hangs` it makes the mapping and never ends.
 """
 import json, os, signal, sys
@@ -18,6 +18,8 @@ path = os.environ["FAKE_TAILSCALE_STATE"]
 with open(path) as f:
     state = json.load(f)
 args = sys.argv[1:]
+with open(path + ".calls", "a") as f:
+    f.write(" ".join(args) + "\n")
 name = state["self"].get("DNSName", "").rstrip(".")
 
 if args == ["status", "--json"]:

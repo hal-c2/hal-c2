@@ -24,17 +24,20 @@ defmodule HalC2.RemoteOpenTargets do
   end
 
   defp resolve do
+    # sshd can be bound to one address family only.
+    local? = listening?(["127.0.0.1", "::1"])
+    status = HalC2.TailscaleServe.status()
+
     cond do
-      # sshd can be bound to one address family only.
-      listening?(["127.0.0.1", "::1"]) -> tailnet() ++ mdns()
-      tailnet_ssh?() -> tailnet()
+      local? -> tailnet(status) ++ mdns()
+      tailnet_ssh?(status) -> tailnet(status)
       true -> []
     end
   end
 
   # A daemon that was taken down still tells the machine's name and addresses.
-  defp tailnet_ssh? do
-    case HalC2.TailscaleServe.status() do
+  defp tailnet_ssh?(status) do
+    case status do
       {:ok, %{"BackendState" => state}} when state != "Running" -> false
       {:ok, %{"Self" => %{"TailscaleIPs" => [_ | _] = ips}}} -> listening?(ips) or ssh?()
       {:ok, _} -> ssh?()
@@ -67,8 +70,8 @@ defmodule HalC2.RemoteOpenTargets do
   end
 
   # Tailscale absent or down is the common case.
-  defp tailnet do
-    case HalC2.TailscaleServe.magic_dns_name() do
+  defp tailnet(status) do
+    case HalC2.TailscaleServe.magic_dns_name(status) do
       {:ok, name} -> [%{"kind" => "tailscale", "host" => name}]
       {:error, _} -> []
     end
